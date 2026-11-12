@@ -30,6 +30,9 @@ import java.io.PrintWriter;
 import java.lang.reflect.Field;
 import java.nio.file.Paths;
 import java.time.Duration;
+import org.apache.ozone.test.GenericTestUtils.PrintStreamCapturer;
+import org.apache.ozone.test.GenericTestUtils.SystemErrCapturer;
+import org.apache.ozone.test.GenericTestUtils.SystemOutCapturer;
 import org.junit.jupiter.api.Test;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -90,22 +93,17 @@ class TestOzoneLocal {
   }
 
   @Test
-  void runCommandResolvesConfigurationQuietlyUntilRuntimeStartup()
-      throws Exception {
+  void runCommandResolvesConfigurationQuietlyUntilRuntimeStartup() {
     OzoneLocal local = new OzoneLocal();
-    CommandLine commandLine = local.getCmd();
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    ByteArrayOutputStream err = new ByteArrayOutputStream();
-    commandLine.setOut(new PrintWriter(new OutputStreamWriter(out, UTF_8),
-        true));
-    commandLine.setErr(new PrintWriter(new OutputStreamWriter(err, UTF_8),
-        true));
 
-    int exitCode = local.execute(new String[] {"run"});
+    try (PrintStreamCapturer out = new SystemOutCapturer();
+        PrintStreamCapturer err = new SystemErrCapturer()) {
+      int exitCode = local.execute(new String[]{"run"});
 
-    assertEquals(0, exitCode);
-    assertEquals("", out.toString(UTF_8.name()));
-    assertEquals("", err.toString(UTF_8.name()));
+      assertEquals(0, exitCode);
+      assertEquals("", out.toString());
+      assertEquals("", err.toString());
+    }
   }
 
   @Test
@@ -254,17 +252,15 @@ class TestOzoneLocal {
   }
 
   @Test
-  void genericCliErrorOutputIncludesOffendingConfigSource()
-      throws Exception {
+  void genericCliErrorOutputIncludesOffendingConfigSource() {
     OzoneLocal local = new OzoneLocal();
-    ByteArrayOutputStream err = new ByteArrayOutputStream();
-    local.getCmd().setErr(new PrintWriter(new OutputStreamWriter(err, UTF_8),
-        true));
 
-    int exitCode = local.execute(new String[] {"run", "--datanodes", "0"});
+    try (PrintStreamCapturer err = new SystemErrCapturer()) {
+      int exitCode = local.execute(new String[] {"run", "--datanodes", "0"});
 
-    assertEquals(-1, exitCode);
-    assertTrue(err.toString(UTF_8.name()).contains("--datanodes"));
+      assertEquals(-1, exitCode);
+      assertTrue(err.toString().contains("--datanodes"));
+    }
   }
 
   private static LocalOzoneClusterConfig resolve(String... args) {

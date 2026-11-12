@@ -27,8 +27,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.File;
 import java.io.IOException;
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Set;
@@ -56,6 +54,8 @@ import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.ozone.test.GenericTestUtils;
+import org.apache.ozone.test.GenericTestUtils.PrintStreamCapturer;
+import org.apache.ozone.test.GenericTestUtils.SystemOutCapturer;
 import org.apache.ozone.test.NonHATests;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -143,33 +143,32 @@ public abstract class TestOzoneDebugShell implements NonHATests.TestCase {
   @ParameterizedTest
   @EnumSource
   public void testLdbCliForOzoneSnapshot(BucketLayout layout) throws Exception {
-    String columnFamily = omMetadataManager.getKeyTable(layout).getName();
-    StringWriter stdout = new StringWriter();
-    PrintWriter pstdout = new PrintWriter(stdout);
-    CommandLine cmd = new CommandLine(new RDBParser())
-        .setOut(pstdout);
-    final String volumeName = UUID.randomUUID().toString();
-    final String bucketName = UUID.randomUUID().toString();
-    final String keyName = UUID.randomUUID().toString();
+    try (PrintStreamCapturer stdout = new SystemOutCapturer()) {
+      String columnFamily = omMetadataManager.getKeyTable(layout).getName();
+      CommandLine cmd = new CommandLine(new RDBParser());
+      final String volumeName = UUID.randomUUID().toString();
+      final String bucketName = UUID.randomUUID().toString();
+      final String keyName = UUID.randomUUID().toString();
 
-    writeKey(volumeName, bucketName, keyName, false, layout);
+      writeKey(volumeName, bucketName, keyName, false, layout);
 
-    String snapshotName =
-        client.getObjectStore().createSnapshot(volumeName, bucketName, "snap1");
-    OzoneSnapshot snapshot =
-        client.getObjectStore().listSnapshot(volumeName, bucketName, null, null)
-            .next();
-    assertEquals(snapshotName, snapshot.getName());
-    String dbPath = getSnapshotDBPath(snapshot.getCheckpointDir());
-    String snapshotCurrent = dbPath + OM_KEY_PREFIX + "CURRENT";
-    GenericTestUtils
-        .waitFor(() -> new File(snapshotCurrent).exists(), 1000, 120000);
-    String[] args =
-        new String[] {"--db=" + dbPath, "scan", "--cf", columnFamily};
-    int exitCode = cmd.execute(args);
-    assertEquals(0, exitCode);
-    String cmdOut = stdout.toString();
-    assertThat(cmdOut).contains(keyName);
+      String snapshotName =
+          client.getObjectStore().createSnapshot(volumeName, bucketName, "snap1");
+      OzoneSnapshot snapshot =
+          client.getObjectStore().listSnapshot(volumeName, bucketName, null, null)
+              .next();
+      assertEquals(snapshotName, snapshot.getName());
+      String dbPath = getSnapshotDBPath(snapshot.getCheckpointDir());
+      String snapshotCurrent = dbPath + OM_KEY_PREFIX + "CURRENT";
+      GenericTestUtils
+          .waitFor(() -> new File(snapshotCurrent).exists(), 1000, 120000);
+      String[] args =
+          new String[]{"--db=" + dbPath, "scan", "--cf", columnFamily};
+      int exitCode = cmd.execute(args);
+      assertEquals(0, exitCode);
+      String cmdOut = stdout.toString();
+      assertThat(cmdOut).contains(keyName);
+    }
   }
 
   private String getSnapshotDBPath(String checkPointDir) {
