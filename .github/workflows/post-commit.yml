@@ -23,10 +23,17 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  cache:
+    uses: $/.github/workflows/populate-cache.yml
+    if: github.event_name != 'pull_request'
+
   CI:
-    if: github.event_name == 'pull_request'
+    if: ${{ !cancelled() &&
+      (github.event_name == 'pull_request'
       || (github.repository == 'apache/ozone' && !startsWith(github.ref_name, 'dependabot'))
-      || (github.repository != 'apache/ozone' && github.ref_name != 'master')
+      || (github.repository != 'apache/ozone' && github.ref_name != 'master')) }} # even if cache is skipped or fails
+    needs:
+      - cache
     uses: $/.github/workflows/ci.yml
     secrets:
       DEVELOCITY_ACCESS_KEY: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
