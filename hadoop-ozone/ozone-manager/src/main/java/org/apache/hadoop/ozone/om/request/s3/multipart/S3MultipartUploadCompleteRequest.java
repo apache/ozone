@@ -41,6 +41,7 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneConfigUtil;
@@ -141,9 +142,12 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       throw ex;
     }
 
+    // Decided once here and carried in the Ratis log entry, so every OM applying this request numbers the parts
+    // the same way, even while a rolling upgrade has not finalized MULTIPART_PART_RENUMBERING yet.
+    boolean renumberParts = ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.MULTIPART_PART_RENUMBERING);
     return getOmRequest().toBuilder().setCompleteMultiPartUploadRequest(
         multipartUploadCompleteRequest.toBuilder().setKeyArgs(
-            resolvedArgs)).setUserInfo(getUserInfo()).build();
+            resolvedArgs).setRenumberParts(renumberParts)).setUserInfo(getUserInfo()).build();
   }
 
   @Override
@@ -315,7 +319,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
         List<OmKeyLocationInfo> partLocationInfos = new ArrayList<>();
         long dataSize = getMultipartDataSize(requestedVolume, requestedBucket,
                 keyName, ozoneKey, partKeyInfoMap, partsListSize,
-                partLocationInfos, partsList, ozoneManager);
+                partLocationInfos, partsList, multipartUploadCompleteRequest.getRenumberParts(), ozoneManager);
 
         // All parts have same replication information. Here getting from last
         // part.
@@ -664,7 +668,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       String requestedBucket, String keyName, String ozoneKey,
       OmMultipartKeyInfo.PartKeyInfoMap partKeyInfoMap,
       int partsListSize, List<OmKeyLocationInfo> partLocationInfos,
-      List<OzoneManagerProtocolProtos.Part> partsList,
+      List<OzoneManagerProtocolProtos.Part> partsList, boolean renumberParts,
       OzoneManager ozoneManager) throws OMException {
     long dataSize = 0;
     int currentPartCount = 0;
@@ -707,11 +711,12 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
           .getKeyLocationVersions().get(0);
 
       // S3 addresses the parts of a completed object as 1..N. partsList is strictly ascending, so the 1-based
-      // position of a part is its final part number, regardless of the part number used to upload it.
-      final int renumberedPartNumber = currentPartCount;
+      // position of a part is its final part number, regardless of the part number used to upload it. Until
+      // MULTIPART_PART_RENUMBERING is finalized the upload part number is kept, as OMs of the previous version do.
+      final int finalPartNumber = renumberParts ? currentPartCount : partNumber;
       currentKeyInfoGroup.getLocationLists().forEach(locationList -> {
         locationList.forEach(
-            omKeyLocationInfo -> omKeyLocationInfo.setPartNumber(renumberedPartNumber));
+            omKeyLocationInfo -> omKeyLocationInfo.setPartNumber(finalPartNumber));
         partLocationInfos.addAll(locationList);
       });
       dataSize += currentPartKeyInfo.getDataSize();

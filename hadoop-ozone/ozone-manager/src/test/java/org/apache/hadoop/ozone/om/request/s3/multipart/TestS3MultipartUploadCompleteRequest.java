@@ -66,6 +66,7 @@ import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests S3 Multipart Upload Complete request.
@@ -81,6 +82,24 @@ public class TestS3MultipartUploadCompleteRequest
 
     doPreExecuteCompleteMPU(volumeName, bucketName, keyName,
         UUID.randomUUID().toString(), new ArrayList<>());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testPreExecuteStampsRenumberParts(boolean renumberingFinalized) throws Exception {
+    if (renumberingFinalized) {
+      finalizeMultipartPartRenumbering();
+    }
+    OMRequest omRequest = OMRequestTestUtils.createCompleteMPURequest(UUID.randomUUID().toString(),
+        UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(),
+        Collections.emptyList());
+    // A client cannot opt in or out: preExecute overwrites whatever it sent with the OM's finalization state.
+    omRequest = omRequest.toBuilder().setCompleteMultiPartUploadRequest(
+        omRequest.getCompleteMultiPartUploadRequest().toBuilder().setRenumberParts(!renumberingFinalized)).build();
+
+    OMRequest modifiedRequest = getS3MultipartUploadCompleteReq(omRequest).preExecute(ozoneManager);
+
+    assertEquals(renumberingFinalized, modifiedRequest.getCompleteMultiPartUploadRequest().getRenumberParts());
   }
 
   @Test
@@ -649,12 +668,16 @@ public class TestS3MultipartUploadCompleteRequest
         .get(getOzoneDBKey(volumeName, bucketName, keyName)).getMetadata().get(OzoneConsts.ETAG));
   }
 
-  @Test
-  public void testPartsRenumberedSequentiallyOnComplete() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testPartsRenumberedSequentiallyOnComplete(boolean renumberingFinalized) throws Exception {
     String volumeName = UUID.randomUUID().toString();
     String bucketName = UUID.randomUUID().toString();
     String keyName = getKeyName();
     OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    if (renumberingFinalized) {
+      finalizeMultipartPartRenumbering();
+    }
 
     OMClientResponse initiateResponse = getS3InitiateMultipartUploadReq(
         doPreExecuteInitiateMPU(volumeName, bucketName, keyName)).validateAndUpdateCache(ozoneManager, 1L);
@@ -692,8 +715,9 @@ public class TestS3MultipartUploadCompleteRequest
         .get(getOzoneDBKey(volumeName, bucketName, keyName));
     assertNotNull(completedKeyInfo);
     List<OmKeyLocationInfo> locations = completedKeyInfo.getLatestVersionLocations().getBlocksLatestVersionOnly();
-    // Parts uploaded as 1, 3 and 5 are renumbered to 1..3 at completion, keeping the ascending order of the data.
-    assertEquals(Arrays.asList(1, 2, 3),
+    // Once MULTIPART_PART_RENUMBERING is finalized, parts uploaded as 1, 3 and 5 are renumbered to 1..3 at
+    // completion; before that they keep their upload part numbers. The ascending order of the data is unchanged.
+    assertEquals(renumberingFinalized ? Arrays.asList(1, 2, 3) : Arrays.asList(1, 3, 5),
         locations.stream().map(OmKeyLocationInfo::getPartNumber).collect(Collectors.toList()));
     assertEquals(Arrays.asList(1001L, 1003L, 1005L),
         locations.stream().map(OmKeyLocationInfo::getContainerID).collect(Collectors.toList()));
