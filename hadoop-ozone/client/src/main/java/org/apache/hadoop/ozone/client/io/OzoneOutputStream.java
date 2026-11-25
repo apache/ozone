@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.client.io;
 
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -26,6 +27,7 @@ import java.util.Objects;
 import java.util.Optional;
 import org.apache.hadoop.crypto.CryptoOutputStream;
 import org.apache.hadoop.fs.Syncable;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartCommitUploadPartInfo;
 import org.apache.ratis.util.function.CheckedRunnable;
 
@@ -146,6 +148,16 @@ public class OzoneOutputStream extends ByteArrayStreamOutput
       return keyOutputStream.getModificationTime();
     }
     throw new IllegalStateException("OutputStream is not a KeyOutputStream: " + outputStream.getClass());
+  }
+
+  /**
+   * @return when the committed key expires under the bucket lifecycle configuration, or null if no enabled
+   *     Expiration rule applies to the key or it is not known
+   */
+  @Nullable
+  public LifecycleExpirationInfo getLifecycleExpiration() {
+    final KeyOutputStream keyOutputStream = getKeyOutputStream();
+    return keyOutputStream != null ? keyOutputStream.getLifecycleExpiration() : null;
   }
 
   public OutputStream getOutputStream() {

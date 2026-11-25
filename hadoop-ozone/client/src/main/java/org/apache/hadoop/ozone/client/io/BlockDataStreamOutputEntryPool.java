@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.client.io;
 
 import com.google.common.base.Preconditions;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.ZoneOffset;
@@ -34,7 +35,9 @@ import org.apache.hadoop.hdds.scm.XceiverClientFactory;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.storage.StreamBuffer;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
@@ -61,6 +64,7 @@ public class BlockDataStreamOutputEntryPool implements KeyMetadataAware {
   private final XceiverClientFactory xceiverClientFactory;
   private OmMultipartCommitUploadPartInfo commitUploadPartInfo;
   private long modificationTime;
+  private LifecycleExpirationInfo lifecycleExpiration;
   private final long openID;
   private final ExcludeList excludeList;
   private List<StreamBuffer> bufferList;
@@ -257,7 +261,9 @@ public class BlockDataStreamOutputEntryPool implements KeyMetadataAware {
             omClient.commitMultipartUploadPart(buildKeyArgs(), openID);
         modificationTime = commitUploadPartInfo.getModificationTime();
       } else {
-        modificationTime = omClient.commitKey(buildKeyArgs(), openID);
+        final OmKeyCommitInfo commitInfo = omClient.commitKey(buildKeyArgs(), openID);
+        modificationTime = commitInfo.getModificationTime();
+        lifecycleExpiration = commitInfo.getLifecycleExpiration();
       }
     } else {
       LOG.warn("Closing KeyDataStreamOutput, but key args is null");
@@ -308,6 +314,15 @@ public class BlockDataStreamOutputEntryPool implements KeyMetadataAware {
 
   public long getModificationTime() {
     return modificationTime;
+  }
+
+  /**
+   * @return when the committed key expires under the bucket lifecycle configuration, or null if no enabled
+   *     Expiration rule applies to the key, it is not known, or the key is a multipart upload part
+   */
+  @Nullable
+  public LifecycleExpirationInfo getLifecycleExpiration() {
+    return lifecycleExpiration;
   }
 
   public ExcludeList getExcludeList() {

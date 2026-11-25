@@ -31,13 +31,14 @@ import java.util.function.Consumer;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import org.apache.commons.codec.binary.Hex;
-import org.apache.commons.lang3.tuple.Pair;
+import org.apache.commons.lang3.tuple.Triple;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.io.OzoneDataStreamOutput;
 import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
@@ -62,7 +63,7 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static Pair<String, Long> put(
+  public static Triple<String, Long, LifecycleExpirationInfo> put(
       OzoneBucket bucket, String keyPath,
       long length, ReplicationConfig replicationConfig,
       int chunkSize, Map<String, String> keyMetadata,
@@ -103,7 +104,7 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static Pair<String, Long> putKeyWithStream(
+  public static Triple<String, Long, LifecycleExpirationInfo> putKeyWithStream(
       OzoneBucket bucket,
       String keyPath,
       long length,
@@ -122,10 +123,11 @@ final class ObjectEndpointStreaming {
     final String amzContentSha256Header = validateSignatureHeader(headers, keyPath, isSignedPayload);
     long writeLen;
     String md5Hash;
+    final OzoneDataStreamOutput streamOutput = openStreamKeyForPut(bucket,
+        keyPath, length, replicationConfig, keyMetadata, tags,
+        writeConditions, derivedKeyPiggyBacking);
     try (S3ObjectStreamingWriteGuard writeGuard =
-        new S3ObjectStreamingWriteGuard(openStreamKeyForPut(bucket,
-            keyPath, length, replicationConfig, keyMetadata, tags,
-            writeConditions, derivedKeyPiggyBacking), length, keyPath)) {
+        new S3ObjectStreamingWriteGuard(streamOutput, length, keyPath)) {
       long metadataLatencyNs = METRICS.updatePutKeyMetadataStats(startNanos);
       writeGuard.onKeyOpened(onKeyOpened);
       writeLen = writeGuard.copyFrom(body, bufferSize);
@@ -144,7 +146,7 @@ final class ObjectEndpointStreaming {
       writeGuard.checkContentSha256(body, amzContentSha256Header);
       writeGuard.markTransferComplete();
     }
-    return Pair.of(md5Hash, writeLen);
+    return Triple.of(md5Hash, writeLen, streamOutput.getLifecycleExpiration());
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")

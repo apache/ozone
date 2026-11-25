@@ -46,9 +46,11 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
@@ -405,9 +407,8 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       omMetadataManager.getBucketTable().addCacheEntry(
           omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);
 
-      omResponse.setCommitKeyResponse(CommitKeyResponse.newBuilder()
-          .setModificationTime(commitKeyArgs.getModificationTime())
-          .build());
+      omResponse.setCommitKeyResponse(
+          getCommitKeyResponse(ozoneManager, commitKeyArgs, omKeyInfo, isHSync || isRecovery));
 
       omClientResponse = new OMKeyCommitResponse(omResponse.build(),
           omKeyInfo, dbOzoneKey, dbOpenKey, omBucketInfo.copyObject(),
@@ -441,6 +442,39 @@ public class OMKeyCommitRequest extends OMKeyRequest {
     }
 
     return omClientResponse;
+  }
+
+  /**
+   * Builds the commit response. When the commit closes the key, the response also carries when the key expires under
+   * the bucket lifecycle configuration, for the S3 x-amz-expiration header of PutObject. As for HeadObject and
+   * GetObject, nothing is returned while the lifecycle service is disabled, since no key would be expired. A failed
+   * lookup only omits the expiration, it never fails the commit.
+   *
+   * @param omKeyInfo the committed key, with its modification time already set
+   * @param isHSyncOrRecovery whether the commit is an hsync or a lease recovery, which are not S3 writes
+   */
+  protected static CommitKeyResponse getCommitKeyResponse(OzoneManager ozoneManager, KeyArgs commitKeyArgs,
+      OmKeyInfo omKeyInfo, boolean isHSyncOrRecovery) {
+    CommitKeyResponse.Builder response = CommitKeyResponse.newBuilder()
+        .setModificationTime(commitKeyArgs.getModificationTime());
+    if (isHSyncOrRecovery || !ozoneManager.getKeyLifecycleServiceConfig().isEnabled()) {
+      return response.build();
+    }
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    String volumeName = commitKeyArgs.getVolumeName();
+    String bucketName = commitKeyArgs.getBucketName();
+    try {
+      OmLifecycleConfiguration lifecycleConfiguration = omMetadataManager.getLifecycleConfigurationTable()
+          .get(omMetadataManager.getBucketKey(volumeName, bucketName));
+      LifecycleExpirationInfo expiration = lifecycleConfiguration == null ? null
+          : lifecycleConfiguration.getExpiration(omKeyInfo, commitKeyArgs.getKeyName());
+      if (expiration != null) {
+        response.setLifecycleExpiration(expiration.getProtobuf());
+      }
+    } catch (IOException ex) {
+      LOG.debug("Failed to get lifecycle configuration of bucket {}/{}", volumeName, bucketName, ex);
+    }
+    return response.build();
   }
 
   @Nonnull

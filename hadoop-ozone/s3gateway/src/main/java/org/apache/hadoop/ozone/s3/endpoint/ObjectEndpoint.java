@@ -50,6 +50,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
 import com.google.common.collect.ImmutableMap;
+import jakarta.annotation.Nullable;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -85,6 +86,7 @@ import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
+import org.apache.commons.lang3.tuple.Triple;
 import org.apache.hadoop.fs.StreamCapabilities;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -299,25 +301,26 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       long putLength;
       final String md5Hash;
+      final LifecycleExpirationInfo lifecycleExpiration;
       if (isDatastreamEnabled() && !enableEC && length > getDatastreamMinLength()) {
         perf.appendStreamMode();
-        Pair<String, Long> keyWriteResult = ObjectEndpointStreaming
+        Triple<String, Long, LifecycleExpirationInfo> keyWriteResult = ObjectEndpointStreaming
             .put(bucket, keyPath, length, replicationConfig, getChunkSize(),
                 customMetadata, tags, multiDigestInputStream, getHeaders(),
                 signatureInfo.isSignPayload(), perf, writeConditions,
                 wantDerivedKey,
                 derivedKey -> attachChunkValidator(chunkInputStreamInfo, keyPath, derivedKey));
-        md5Hash = keyWriteResult.getKey();
-        putLength = keyWriteResult.getValue();
+        md5Hash = keyWriteResult.getLeft();
+        putLength = keyWriteResult.getMiddle();
+        lifecycleExpiration = keyWriteResult.getRight();
       } else {
         final String amzContentSha256Header =
             validateSignatureHeader(getHeaders(), keyPath, signatureInfo.isSignPayload());
         final long expectedLength = length;
-        try (S3ObjectWriteGuard output =
-            new S3ObjectWriteGuard(openKeyForPut(
-                bucket.getVolumeName(), bucketName, keyPath, expectedLength,
-                replicationConfig, customMetadata, tags, writeConditions, wantDerivedKey),
-                expectedLength, keyPath)) {
+        final OzoneOutputStream keyOutput = openKeyForPut(
+            bucket.getVolumeName(), bucketName, keyPath, expectedLength,
+            replicationConfig, customMetadata, tags, writeConditions, wantDerivedKey);
+        try (S3ObjectWriteGuard output = new S3ObjectWriteGuard(keyOutput, expectedLength, keyPath)) {
           long metadataLatencyNs =
               getMetrics().updatePutKeyMetadataStats(startNanos);
           perf.appendMetaLatencyNanos(metadataLatencyNs);
@@ -338,15 +341,17 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           output.checkContentSha256(multiDigestInputStream, amzContentSha256Header);
           output.markTransferComplete();
         }
+        lifecycleExpiration = keyOutput.getLifecycleExpiration();
       }
       getMetrics().incPutKeySuccessLength(putLength);
       perf.appendSizeBytes(putLength);
       long opLatencyNs = getMetrics().updateCreateKeySuccessStats(startNanos);
       perf.appendOpLatencyNanos(opLatencyNs);
-      return ServerSideEncryption.withHeaders(Response.ok()
+      ResponseBuilder responseBuilder = Response.ok()
           .header(HttpHeaders.ETAG, wrapInQuotes(md5Hash))
-          .status(HttpStatus.SC_OK)
-          .build(), sseHeaders);
+          .status(HttpStatus.SC_OK);
+      addExpirationIfAny(responseBuilder, lifecycleExpiration);
+      return ServerSideEncryption.withHeaders(responseBuilder.build(), sseHeaders);
     } catch (IOException | RuntimeException ex) {
       if (copyHeader != null) {
         getMetrics().updateCopyObjectFailureStats(startNanos);
@@ -543,7 +548,12 @@ public class ObjectEndpoint extends ObjectOperationHandler {
    * which the RFC 1123 date cannot represent.
    */
   static void addExpirationIfAny(ResponseBuilder responseBuilder, S3KeyReadResult<?> readResult) {
-    readResult.getLifecycleExpiration()
+    addExpirationIfAny(responseBuilder, readResult.getLifecycleExpiration().orElse(null));
+  }
+
+  /** Same as {@link #addExpirationIfAny(ResponseBuilder, S3KeyReadResult)}, for the expiration OM returns on commit. */
+  static void addExpirationIfAny(ResponseBuilder responseBuilder, @Nullable LifecycleExpirationInfo expiration) {
+    Optional.ofNullable(expiration)
         .flatMap(ObjectEndpoint::formatExpirationHeader)
         .ifPresent(value -> responseBuilder.header(EXPIRATION_HEADER, value));
   }

@@ -62,6 +62,7 @@ import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
@@ -93,6 +94,7 @@ public final class OzoneBucketStub extends OzoneBucket {
   private ReplicationConfig replicationConfig;
   private Map<String, OzoneLifecycleConfiguration> lifecyclesMap = new HashMap<>();
   private byte[] derivedKey;
+  private LifecycleExpirationInfo lifecycleExpiration;
 
   public static Builder newBuilder() {
     return new Builder();
@@ -190,6 +192,11 @@ public final class OzoneBucketStub extends OzoneBucket {
                 UserGroupInformation.getCurrentUser().getShortUserName(),
                 tags
             ));
+          }
+
+          @Override
+          public LifecycleExpirationInfo getLifecycleExpiration() {
+            return lifecycleExpiration;
           }
         };
 
@@ -358,6 +365,11 @@ public final class OzoneBucketStub extends OzoneBucket {
 
           @Override
           public void flush() throws IOException {
+          }
+
+          @Override
+          public LifecycleExpirationInfo getLifecycleExpiration() {
+            return lifecycleExpiration;
           }
         };
 
@@ -1046,6 +1058,11 @@ public final class OzoneBucketStub extends OzoneBucket {
     }
   }
 
+  /** Sets the lifecycle expiration that OM would return on commit for keys written to this bucket. */
+  public void setLifecycleExpiration(LifecycleExpirationInfo lifecycleExpiration) {
+    this.lifecycleExpiration = lifecycleExpiration;
+  }
+
   @Override
   public void setLifecycleConfiguration(
       OmLifecycleConfiguration lifecycleConfiguration) throws IOException {
@@ -1163,6 +1180,11 @@ public final class OzoneBucketStub extends OzoneBucket {
     }
 
     @Override
+    public LifecycleExpirationInfo getLifecycleExpiration() {
+      return null;
+    }
+
+    @Override
     public void setPreCommits(List<CheckedRunnable<IOException>> preCommits) {
       this.preCommits = preCommits != null ? preCommits : Collections.emptyList();
     }
@@ -1216,6 +1238,11 @@ public final class OzoneBucketStub extends OzoneBucket {
     @Override
     public long getModificationTime() {
       return modificationTime;
+    }
+
+    @Override
+    public LifecycleExpirationInfo getLifecycleExpiration() {
+      return null;
     }
 
     @Override
