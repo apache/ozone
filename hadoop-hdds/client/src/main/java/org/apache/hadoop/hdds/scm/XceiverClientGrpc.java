@@ -923,7 +923,13 @@ public class XceiverClientGrpc extends XceiverClientSpi {
       stub = stub.withExecutor((Executor) replyFuture);
     }
     // create a new grpc message stream pair for each call.
-    final StreamObserver<ContainerCommandRequestProto> requestObserver = stub.send(reply);
+    final ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver =
+        (ClientCallStreamObserver<ContainerCommandRequestProto>) stub.send(reply);
+    if (replyFuture instanceof CallerRunsReplyFuture) {
+      // once its waiter gave up, a late reply would be parsed on the event loop: cancel the call instead
+      ((CallerRunsReplyFuture) replyFuture).setDeadline(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout),
+          () -> requestObserver.cancel("request abandoned by the client", null));
+    }
     requestObserver.onNext(request);
     requestObserver.onCompleted();
     return new XceiverClientReply(replyFuture);
@@ -1115,7 +1121,7 @@ public class XceiverClientGrpc extends XceiverClientSpi {
     private static final Runnable WAKE_UP = () -> { };
     private final LinkedBlockingQueue<Runnable> tasks = new LinkedBlockingQueue<>();
     private boolean detached;
-    // set for a request on a pooled stream, which has no gRPC deadline
+    // set by the blocking calls; a request on a pooled stream has no gRPC deadline but this one
     private long deadlineNanos;
     private Runnable onAbandon;
 

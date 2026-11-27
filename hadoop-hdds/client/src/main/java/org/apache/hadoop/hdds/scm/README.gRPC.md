@@ -99,7 +99,7 @@ Traced blocking calls, `sendCommandOnAllNodes` and the async path (the
 one-argument `sendCommandAsync`) still open one bi-directional stream per call
 with a gRPC deadline, send in one request proto message, get back the response
 proto message, and close the stream. A traced blocking call still completes on
-the waiting thread (the `CallerRunsReplyFuture` is its call executor too);
+the waiting thread (the `CallerRunsReplyFuture` is its call executor too), and is cancelled if its waiter gives up;
 `sendCommandOnAllNodes` and the async path complete on gRPC's executor. The reasons for not sending multiple requests
 at once via the same stream are discussed with more details later on.
 

@@ -59,7 +59,6 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandResponseProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.XceiverClientProtocolServiceGrpc;
-import org.apache.hadoop.hdds.ratis.conf.RatisClientConfig;
 import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
 import org.apache.hadoop.ozone.common.utils.BufferUtils;
 import org.apache.ozone.test.GenericTestUtils;
@@ -73,6 +72,8 @@ import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests that {@link XceiverClientGrpc} delivers the reply of a blocking call
@@ -190,30 +191,23 @@ class TestXceiverClientGrpcCallerRuns {
         .build();
   }
 
-  /** Holds the next replies until the test thread has been waiting for a while. */
-  private void releaseRepliesLater() {
+  /** Holds the next reply until the returned latch is counted down. */
+  private CountDownLatch holdReply() {
     CountDownLatch gate = new CountDownLatch(2);
     barrier = gate;
-    Thread release = new Thread(() -> {
-      try {
-        Thread.sleep(50);
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-      }
-      gate.countDown();
-    });
-    release.setDaemon(true);
-    release.start();
+    return gate;
   }
 
   @Test
   void blockingCallCompletesOnCaller() throws Exception {
     for (int i = 0; i < 10; i++) {
-      releaseRepliesLater();
+      CountDownLatch reply = holdReply();
       CompletableFuture<ContainerCommandResponseProto> future =
           client.sendCommandAsync(readContainer(), dn).getResponse();
       AtomicReference<Thread> completedOn = new AtomicReference<>();
       CompletableFuture<Void> dependent = future.thenRun(() -> completedOn.set(Thread.currentThread()));
+      // released only now, so a reply completed on another thread runs the dependent there
+      reply.countDown();
 
       assertEquals(ContainerProtos.Result.SUCCESS, future.get().getResult());
       dependent.get();
@@ -261,6 +255,36 @@ class TestXceiverClientGrpcCallerRuns {
     future.execute(() -> future.completeExceptionally(new IOException("late")));
     ExecutionException e = assertThrows(ExecutionException.class, future::get);
     assertThat(e).hasCauseInstanceOf(IOException.class);
+  }
+
+  /** A pooled stream's reply may be processed on another request's waiter, which then completes this future. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void completionOnAnotherThreadWakesTheWaiter(boolean success) throws Exception {
+    XceiverClientGrpc.CallerRunsReplyFuture future = new XceiverClientGrpc.CallerRunsReplyFuture();
+    future.setDeadline(System.nanoTime() + TimeUnit.MINUTES.toNanos(10), () -> { });
+    CompletableFuture<Object> result = new CompletableFuture<>();
+    Thread waiter = new Thread(() -> {
+      try {
+        result.complete(future.get());
+      } catch (Exception e) {
+        result.complete(e);
+      }
+    });
+    waiter.start();
+    // parked waiting for a task
+    GenericTestUtils.waitFor(() -> waiter.getState() == Thread.State.TIMED_WAITING, 10, 10_000);
+
+    if (success) {
+      future.complete(ContainerCommandResponseProto.newBuilder()
+          .setCmdType(ContainerProtos.Type.ReadContainer)
+          .setResult(ContainerProtos.Result.SUCCESS)
+          .build());
+      assertThat(result.get(10, TimeUnit.SECONDS)).isInstanceOf(ContainerCommandResponseProto.class);
+    } else {
+      future.completeExceptionally(new IOException("injected"));
+      assertThat(result.get(10, TimeUnit.SECONDS)).isInstanceOf(ExecutionException.class);
+    }
   }
 
   /**
@@ -456,8 +480,16 @@ class TestXceiverClientGrpcCallerRuns {
     assertEquals(permits, client.getAvailablePermits());
   }
 
-  @Test
-  void interruptedWaiterCancelsTheStream() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void interruptedWaiterCancelsTheStream(boolean pooled) throws Exception {
+    OzoneConfiguration config = new OzoneConfiguration();
+    config.setBoolean("ozone.client.grpc.pooled.streams.enabled", pooled);
+    client.close();
+    client = newClient(Collections.singletonList(dn), config);
+    // the request must not stay open until its deadline, so its late reply would not run on the event loop
+    client.setTimeout(TimeUnit.MINUTES.toMillis(10));
+    final int permits = client.getAvailablePermits();
     hang = true;
     CompletableFuture<ContainerCommandResponseProto> future = client.sendCommandAsync(readContainer(), dn)
         .getResponse();
@@ -467,6 +499,7 @@ class TestXceiverClientGrpcCallerRuns {
     GenericTestUtils.waitFor(future::isDone, 10, 10_000);
     ExecutionException e = assertThrows(ExecutionException.class, future::get);
     assertEquals(Status.Code.CANCELLED, Status.fromThrowable(e.getCause()).getCode());
+    GenericTestUtils.waitFor(() -> client.getAvailablePermits() == permits, 10, 10_000);
 
     hang = false;
     assertEquals(ContainerProtos.Result.SUCCESS,
@@ -481,16 +514,35 @@ class TestXceiverClientGrpcCallerRuns {
   }
 
   @Test
+  void streamOfARequestInFlightDoesNotHoldUpServerShutdown() throws Exception {
+    // connected, so the next request goes out on the pooled stream before its waiter calls get
+    client.sendCommand(readContainer(), Collections.emptyList());
+    CountDownLatch gate = new CountDownLatch(2);
+    barrier = gate;
+    CompletableFuture<ContainerCommandResponseProto> future = client.sendCommandAsync(readContainer(), dn)
+        .getResponse();
+    GenericTestUtils.waitFor(() -> gate.getCount() == 1, 10, 10_000);
+    // GOAWAY reaches the client before the reply, so the stream is released after the channel left READY
+    server.shutdown();
+    gate.countDown();
+    assertEquals(ContainerProtos.Result.SUCCESS, future.get().getResult());
+    assertTrue(server.awaitTermination(3, TimeUnit.SECONDS));
+    assertEquals(0, client.getIdleStreamCount(dn));
+  }
+
+  @Test
   void tracedCommandsUseStreamPerCall() throws Exception {
     SpanContext context = SpanContext.create("0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331",
         TraceFlags.getSampled(), TraceState.getDefault());
     try (Scope ignored = Span.wrap(context).makeCurrent()) {
       for (int i = 0; i < 3; i++) {
-        releaseRepliesLater();
+        CountDownLatch reply = holdReply();
         CompletableFuture<ContainerCommandResponseProto> future =
             client.sendCommandAsync(readContainer(), dn).getResponse();
         AtomicReference<Thread> completedOn = new AtomicReference<>();
         CompletableFuture<Void> dependent = future.thenRun(() -> completedOn.set(Thread.currentThread()));
+        // released only now, so a reply completed on another thread runs the dependent there
+        reply.countDown();
 
         assertEquals(ContainerProtos.Result.SUCCESS, future.get().getResult());
         dependent.get();
@@ -542,36 +594,21 @@ class TestXceiverClientGrpcCallerRuns {
   }
 
   @Test
-  void saturatedClientOpensNoMoreStreamsThanPermits() throws Exception {
-    final int permits = 2;
-    OzoneConfiguration config = new OzoneConfiguration();
-    RatisClientConfig.RaftConfig raftConfig = config.getObject(RatisClientConfig.RaftConfig.class);
-    raftConfig.setMaxOutstandingRequests(permits);
-    config.setFromObject(raftConfig);
-    client.close();
-    client = newClient(Collections.singletonList(dn), config);
-    assertEquals(permits, client.getAvailablePermits());
-
-    final int threads = 4 * permits;
-    ExecutorService executor = Executors.newFixedThreadPool(threads);
-    try {
-      List<Future<?>> futures = new ArrayList<>();
-      for (int i = 0; i < threads; i++) {
-        futures.add(executor.submit(() -> {
-          for (int j = 0; j < 50; j++) {
-            client.sendCommand(readContainer(), Collections.emptyList());
-          }
-          return null;
-        }));
-      }
-      for (Future<?> f : futures) {
-        f.get(60, TimeUnit.SECONDS);
-      }
-    } finally {
-      executor.shutdownNow();
-    }
-    assertThat(streamsOpened.get()).isLessThanOrEqualTo(permits);
-    assertThat(client.getIdleStreamCount(dn)).isLessThanOrEqualTo(permits);
+  void streamIsBackInThePoolBeforeThePermitIsReleased() throws Exception {
+    final int permits = client.getAvailablePermits();
+    CompletableFuture<ContainerCommandResponseProto> future = client.sendCommandAsync(readContainer(), dn)
+        .getResponse();
+    // runs when the reply completes the future, which is before the reply releases the permit
+    AtomicInteger idleStreams = new AtomicInteger(-1);
+    AtomicInteger freePermits = new AtomicInteger(-1);
+    CompletableFuture<Void> dependent = future.thenRun(() -> {
+      idleStreams.set(client.getIdleStreamCount(dn));
+      freePermits.set(client.getAvailablePermits());
+    });
+    future.get();
+    dependent.get();
+    assertEquals(permits - 1, freePermits.get());
+    assertEquals(1, idleStreams.get());
   }
 
   @Test
