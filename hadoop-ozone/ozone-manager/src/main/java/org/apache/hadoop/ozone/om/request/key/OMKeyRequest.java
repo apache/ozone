@@ -1017,12 +1017,12 @@ public abstract class OMKeyRequest extends OMClientRequest {
           @Nullable OmBucketInfo omBucketInfo,
           OMFileRequest.OMPathInfo omPathInfo,
           long transactionLogIndex, long objectID,
-          ReplicationConfig replicationConfig, OmConfig config)
+          ReplicationConfig replicationConfig, OmConfig config, boolean recordOpenTime)
           throws IOException {
 
     return prepareFileInfo(omMetadataManager, keyArgs, dbKeyInfo, size,
             locations, encInfo, prefixManager, omBucketInfo, omPathInfo,
-            transactionLogIndex, objectID, replicationConfig, config);
+            transactionLogIndex, objectID, replicationConfig, config, recordOpenTime);
   }
 
   /**
@@ -1041,7 +1041,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
           OMFileRequest.OMPathInfo omPathInfo,
           long transactionLogIndex, long objectID,
           ReplicationConfig replicationConfig,
-          OmConfig config) throws IOException {
+          OmConfig config, boolean recordOpenTime) throws IOException {
     if (keyArgs.getIsMultipartKey()) {
       return prepareMultipartFileInfo(omMetadataManager, keyArgs,
               size, locations, encInfo, prefixManager, omBucketInfo,
@@ -1071,6 +1071,10 @@ public abstract class OMKeyRequest extends OMClientRequest {
           .setUpdateID(transactionLogIndex)
           .setTags(KeyValueUtil.getFromProtobuf(keyArgs.getTagsList()))
           .setFileEncryptionInfo(encInfo);
+
+      if (recordOpenTime) {
+        builder.setCreationTime(keyArgs.getModificationTime());
+      }
 
       if (keyArgs.hasExpectedDataGeneration()) {
         builder.setExpectedDataGeneration(keyArgs.getExpectedDataGeneration());

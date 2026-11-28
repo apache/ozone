@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
@@ -258,7 +259,8 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
       // happens under the narrowed bucket write lock with the other mutations.
     }
 
-    buildCommittedKey(commitKeyRequest, prepared, locationInfoList, auditMap, trxnLogIndex);
+    buildCommittedKey(commitKeyRequest, prepared, locationInfoList, auditMap, trxnLogIndex,
+        ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME));
   }
 
   /**
@@ -268,7 +270,8 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
    * the walk they belong to.
    */
   private void buildCommittedKey(CommitKeyRequest commitKeyRequest, PreparedCommit prepared,
-      List<OmKeyLocationInfo> locationInfoList, Map<String, String> auditMap, long trxnLogIndex)
+      List<OmKeyLocationInfo> locationInfoList, Map<String, String> auditMap, long trxnLogIndex,
+      boolean recordOpenTime)
       throws IOException {
     KeyArgs commitKeyArgs = commitKeyRequest.getKeyArgs();
     final boolean isHSync = commitKeyRequest.hasHsync() && commitKeyRequest.getHsync();
@@ -290,6 +293,8 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     // Set the new metadata from the request and UpdateID to current
     // transactionLogIndex
     prepared.omKeyInfo = prepared.omKeyInfo.toBuilder()
+        .setCreationTime(recordOpenTime && prepared.keyToDelete != null ? prepared.keyToDelete.getCreationTime() :
+            prepared.omKeyInfo.getCreationTime())
         .addAllMetadata(KeyValueUtil.getFromProtobuf(
             commitKeyArgs.getMetadataList()))
         .setDataSize(commitKeyArgs.getDataSize())

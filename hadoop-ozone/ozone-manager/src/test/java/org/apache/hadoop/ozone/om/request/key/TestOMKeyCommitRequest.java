@@ -47,6 +47,7 @@ import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
@@ -67,6 +68,7 @@ import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Class tests OMKeyCommitRequest class.
@@ -220,8 +222,11 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
         omKeyInfo.getLatestVersionLocations().createLocationList());
   }
 
-  @Test
-  public void testAtomicRewrite() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testAtomicRewrite(boolean finalized) throws Exception {
+    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME))
+        .thenReturn(finalized);
     Table<String, OmKeyInfo> openKeyTable = omMetadataManager.getOpenKeyTable(getBucketLayout());
     Table<String, OmKeyInfo> closedKeyTable = omMetadataManager.getKeyTable(getBucketLayout());
 
@@ -264,6 +269,7 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
     assertEquals(ATOMIC_WRITE_CONFLICT, omClientResponse.getOMResponse().getStatus());
 
     omKeyInfoBuilder.setUpdateID(1L);
+    omKeyInfoBuilder.setCreationTime(1L);
     OmKeyInfo closedKeyInfo = omKeyInfoBuilder.build();
 
     closedKeyTable.delete(getOzonePathKey());
@@ -274,6 +280,8 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
     assertEquals(OK, omClientResponse.getOMResponse().getStatus());
 
     OmKeyInfo committedKey = closedKeyTable.get(getOzonePathKey());
+    assertEquals(finalized ? closedKeyInfo.getCreationTime() : openKeyInfo.getCreationTime(),
+        committedKey.getCreationTime());
     // Generation should be changed
     assertNotEquals(closedKeyInfo.getGeneration(), committedKey.getGeneration());
     assertEquals(acls, committedKey.getAcls());

@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.om;
 
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.ONE;
 import static org.apache.hadoop.ozone.OzoneConsts.APPARENT_VERSION_KEY;
 import static org.apache.hadoop.ozone.OzoneConsts.FINALIZATION_IN_PROGRESS_KEY;
 import static org.apache.hadoop.ozone.om.TestOzoneManagerHAWithStoppedNodes.createKey;
@@ -24,14 +25,19 @@ import static org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature.INITIAL_VERSION
 import static org.apache.ozone.test.GenericTestUtils.waitFor;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
@@ -39,10 +45,15 @@ import org.apache.hadoop.ozone.DataTestUtil;
 import org.apache.hadoop.ozone.MiniOzoneCluster;
 import org.apache.hadoop.ozone.MiniOzoneHAClusterImpl;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
+import org.apache.hadoop.ozone.client.BucketArgs;
 import org.apache.hadoop.ozone.client.ObjectStore;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
+import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.conf.OMClientConfig;
+import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OpenKeySession;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
@@ -63,6 +74,60 @@ class TestOMUpgradeFinalization {
   // transactions, so a lagging OM has to install a snapshot on startup.
   private static final long SNAPSHOT_THRESHOLD = 5;
   private static final int LOG_PURGE_GAP = 5;
+
+  @Test
+  void testOverwriteOpenKeyTimeAcrossFinalization() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setInt(OMStorage.TESTING_INIT_APPARENT_VERSION_KEY,
+        OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize());
+    conf.set(OMConfigKeys.OZONE_OM_UPGRADE_FINALIZATION_CHECK_INTERVAL, "10ms");
+
+    try (MiniOzoneCluster cluster = MiniOzoneCluster.newBuilder(conf).setNumDatanodes(1).build()) {
+      cluster.waitForClusterToBeReady();
+      OzoneManager om = cluster.getOzoneManager();
+      try (OzoneClient client = cluster.newClient()) {
+        ObjectStore store = client.getObjectStore();
+        String volumeName = "vol-" + UUID.randomUUID();
+        store.createVolume(volumeName);
+        OzoneVolume volume = store.getVolume(volumeName);
+        OzoneManagerProtocol omClient = store.getClientProxy().getOzoneManagerClient();
+        List<OmKeyArgs> keys = new ArrayList<>();
+        List<OpenKeySession> openedBeforeFinalization = new ArrayList<>();
+        List<Long> originalTimes = new ArrayList<>();
+
+        assertFalse(om.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME));
+        for (BucketLayout layout : new BucketLayout[]{BucketLayout.OBJECT_STORE, BucketLayout.FILE_SYSTEM_OPTIMIZED}) {
+          String bucketName = "bucket-" + layout.name().toLowerCase().replace('_', '-');
+          volume.createBucket(bucketName, BucketArgs.newBuilder().setBucketLayout(layout).build());
+          OmKeyArgs key = new OmKeyArgs.Builder().setVolumeName(volumeName).setBucketName(bucketName)
+              .setKeyName("key").setDataSize(0).setAcls(Collections.emptyList())
+              .setReplicationConfig(RatisReplicationConfig.getInstance(ONE)).build();
+          key.setLocationInfoList(Collections.emptyList());
+          OpenKeySession initial = omClient.openKey(key);
+          long originalTime = initial.getKeyInfo().getCreationTime();
+          omClient.commitKey(key, initial.getId());
+          OpenKeySession overwrite = omClient.openKey(key);
+          assertEquals(originalTime, overwrite.getKeyInfo().getCreationTime());
+          keys.add(key);
+          originalTimes.add(originalTime);
+          openedBeforeFinalization.add(overwrite);
+        }
+
+        omClient.finalizeUpgrade();
+        OMUpgradeTestUtils.waitForFinalization(omClient);
+        assertTrue(om.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME));
+        for (int i = 0; i < keys.size(); i++) {
+          OmKeyArgs key = keys.get(i);
+          omClient.commitKey(key, openedBeforeFinalization.get(i).getId());
+          assertEquals(originalTimes.get(i).longValue(), om.lookupKey(key).getCreationTime());
+          OpenKeySession overwrite = omClient.openKey(key);
+          assertTrue(overwrite.getKeyInfo().getCreationTime() > originalTimes.get(i));
+          omClient.commitKey(key, overwrite.getId());
+          assertEquals(originalTimes.get(i).longValue(), om.lookupKey(key).getCreationTime());
+        }
+      }
+    }
+  }
 
   /**
    * A lagging OM that has to install a Ratis snapshot should finalize

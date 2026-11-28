@@ -286,7 +286,8 @@ public class OMKeyCreateRequest extends OMKeyRequest {
           keyArgs.getDataSize(), locations, getFileEncryptionInfo(keyArgs),
           ozoneManager.getPrefixManager(), bucketInfo, pathInfo, trxnLogIndex,
           ozoneManager.getObjectIdFromTxId(trxnLogIndex),
-          replicationConfig, ozoneManager.getConfig());
+          replicationConfig, ozoneManager.getConfig(),
+          ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME));
 
       validateEncryptionKeyInfo(bucketInfo, keyArgs);
 

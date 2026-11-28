@@ -135,6 +135,29 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
         new Object[]{false, false});
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testOverwriteOfOldKeyIsNotExpiredOpenKey(boolean finalized) throws Exception {
+    when(ozoneManager.getOzoneLockProvider()).thenReturn(new OzoneLockProvider(false, false));
+    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME))
+        .thenReturn(finalized);
+    addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    OmKeyInfo existingKey = createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig)
+        .setCreationTime(1L).build();
+    omMetadataManager.getKeyTable(getBucketLayout()).put(getOzoneKey(), existingKey);
+
+    OMRequest request = doPreExecute(createKeyRequest(false, 0, 100, replicationConfig, null));
+    OMClientResponse response = getOMKeyCreateRequest(request).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OK, response.getOMResponse().getStatus());
+    String openKey = getOpenKey(request.getCreateKeyRequest().getClientID());
+    OmKeyInfo openKeyInfo = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(openKey);
+    omMetadataManager.getOpenKeyTable(getBucketLayout()).put(openKey, openKeyInfo);
+
+    Duration threshold = Duration.ofDays(7);
+    assertEquals(finalized, omMetadataManager.getExpiredOpenKeys(threshold, 100, getBucketLayout(), threshold)
+        .getOpenKeyBuckets().isEmpty());
+  }
+
   @Test
   public void testPreExecuteWithNormalKey() throws Exception {
     ReplicationConfig ratis3Config =
@@ -523,8 +546,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     assertNotNull(openKeyInfo);
     assertEquals(existingKeyInfo.getUpdateID(),
         openKeyInfo.getExpectedDataGeneration());
-    // Creation time should remain the same on rewrite
-    assertEquals(existingKeyInfo.getCreationTime(),
+    assertEquals(modifiedOmRequest.getCreateKeyRequest().getKeyArgs().getModificationTime(),
         openKeyInfo.getCreationTime());
   }
 
@@ -740,13 +762,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     assertEquals(modifiedOmRequest.getCreateKeyRequest()
         .getKeyArgs().getModificationTime(), omKeyInfo.getModificationTime());
 
-    if (!override) {
-      assertEquals(omKeyInfo.getModificationTime(),
-          omKeyInfo.getCreationTime());
-    } else {
-      assertNotEquals(omKeyInfo.getModificationTime(),
-          omKeyInfo.getCreationTime());
-    }
+    assertEquals(omKeyInfo.getModificationTime(), omKeyInfo.getCreationTime());
   }
 
   @ParameterizedTest
@@ -1606,8 +1622,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
         .get(getOpenKey(omRequest.getCreateKeyRequest().getClientID()));
 
     assertEquals(existingKeyInfo.getGeneration(), openKeyInfo.getExpectedDataGeneration());
-    // Creation time should remain the same on rewrite.
-    assertEquals(existingKeyInfo.getCreationTime(), openKeyInfo.getCreationTime());
+    assertEquals(omRequest.getCreateKeyRequest().getKeyArgs().getModificationTime(), openKeyInfo.getCreationTime());
     // Update ID should change
     assertNotEquals(existingKeyInfo.getGeneration(), openKeyInfo.getGeneration());
     assertEquals(metadata, existingKeyInfo.getMetadata());
