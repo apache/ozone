@@ -1092,6 +1092,32 @@ public class TestContainerEndpoint {
   }
 
   @Test
+  public void testUnhealthyContainersSkipsRowOfContainerNotInRecon() throws IOException, TimeoutException {
+    containerHealthSchemaManager.clearAllUnhealthyContainerRecords();
+    putContainerInfos(1);
+    id1 = newDatanode("host1", "127.0.0.1");
+    id2 = newDatanode("host2", "127.0.0.2");
+    id3 = newDatanode("host3", "127.0.0.3");
+    id4 = newDatanode("host4", "127.0.0.4");
+    // Container 100000 keeps a MISSING row but is no longer in Recon, as after an SCM snapshot replaced Recon's DB.
+    createUnhealthyRecord(1, UnHealthyContainerStates.MISSING.toString(), 3, 0, 3, null, false);
+    createUnhealthyRecord(100000, UnHealthyContainerStates.MISSING.toString(), 3, 0, 3, null, false);
+
+    UnhealthyContainersResponse all =
+        (UnhealthyContainersResponse) containerEndpoint.getUnhealthyContainers(1000, 0, 0).getEntity();
+    assertEquals(1, all.getContainers().size());
+    assertEquals(1L, all.getContainers().iterator().next().getContainerID());
+    assertEquals(1L, all.getFirstKey());
+    assertEquals(100000L, all.getLastKey());
+
+    // A page that holds only the skipped row still returns its key, so that paging goes on past it.
+    UnhealthyContainersResponse page = (UnhealthyContainersResponse) containerEndpoint.getUnhealthyContainers(
+        UnHealthyContainerStates.MISSING.toString(), 1, 0, 1).getEntity();
+    assertTrue(page.getContainers().isEmpty());
+    assertEquals(100000L, page.getLastKey());
+  }
+
+  @Test
   public void testReplicaHistorySurvivesOmReprocess() throws Exception {
     reconContainerManager.addNewContainer(getTestContainer(HddsProtos.LifeCycleState.CLOSED, 1L));
     List<ContainerReplica> replicas = new ArrayList<>();

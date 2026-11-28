@@ -40,6 +40,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import javax.inject.Inject;
@@ -59,6 +60,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
+import org.apache.hadoop.hdds.scm.container.ContainerNotFoundException;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineManager;
@@ -418,6 +420,7 @@ public class ContainerEndpoint {
       long maxContainerId,
       long minContainerId) {
     List<UnhealthyContainerMetadata> unhealthyMeta;
+    List<ContainerHealthSchemaManager.UnhealthyContainerRecord> unhealthyContainers;
     List<UnhealthyContainersSummary> summary = new ArrayList<>();
 
     try {
@@ -435,11 +438,12 @@ public class ContainerEndpoint {
       }
 
       // Get containers from UNHEALTHY_CONTAINERS table
-      List<ContainerHealthSchemaManager.UnhealthyContainerRecord> unhealthyContainers =
+      unhealthyContainers =
           containerHealthSchemaManager.getUnhealthyContainers(containerState, minContainerId, maxContainerId, limit);
 
       unhealthyMeta = unhealthyContainers.stream()
           .map(this::toUnhealthyMetadata)
+          .filter(Objects::nonNull)
           .collect(Collectors.toList());
     } catch (UncheckedIOException ex) {
       throw new WebApplicationException(ex.getCause(),
@@ -450,11 +454,12 @@ public class ContainerEndpoint {
 
     UnhealthyContainersResponse response =
         new UnhealthyContainersResponse(unhealthyMeta);
-    if (!unhealthyMeta.isEmpty()) {
-      response.setFirstKey(unhealthyMeta.stream().map(UnhealthyContainerMetadata::getContainerID)
-          .min(Long::compareTo).orElse(0L));
-      response.setLastKey(unhealthyMeta.stream().map(UnhealthyContainerMetadata::getContainerID)
-          .max(Long::compareTo).orElse(0L));
+    // Taken from the rows read, so that skipped rows do not end the paging early.
+    if (!unhealthyContainers.isEmpty()) {
+      response.setFirstKey(unhealthyContainers.stream()
+          .mapToLong(ContainerHealthSchemaManager.UnhealthyContainerRecord::getContainerId).min().orElse(0L));
+      response.setLastKey(unhealthyContainers.stream()
+          .mapToLong(ContainerHealthSchemaManager.UnhealthyContainerRecord::getContainerId).max().orElse(0L));
     }
     for (UnhealthyContainersSummary s : summary) {
       response.setSummaryCount(s.getContainerState(), s.getCount());
@@ -483,6 +488,11 @@ public class ContainerEndpoint {
           record.getReason());
       return new UnhealthyContainerMetadata(unhealthyContainers, datanodes,
           pipelineID, keyCount);
+    } catch (ContainerNotFoundException e) {
+      // The row can outlive the container, for example after Recon replaced its SCM DB with an SCM snapshot.
+      LOG.warn("Skipping {} row of container {}, which is not in Recon.", record.getContainerState(),
+          record.getContainerId());
+      return null;
     } catch (IOException ioEx) {
       throw new UncheckedIOException(ioEx);
     }
