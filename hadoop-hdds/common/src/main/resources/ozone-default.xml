@@ -2063,6 +2063,16 @@
   </property>
 
   <property>
+    <name>ozone.s3g.dev.s3vectors.enabled</name>
+    <value>false</value>
+    <tag>OZONE, S3GATEWAY</tag>
+    <description>
+      Development-only flag for the unsupported S3 Vectors API
+      (SigV4 service s3vectors) on S3 Gateway. Do not enable in production.
+    </description>
+  </property>
+
+  <property>
     <name>ozone.s3g.list.max.keys.limit</name>
     <value>1000</value>
     <description>
