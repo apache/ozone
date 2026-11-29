@@ -120,6 +120,13 @@ import org.slf4j.LoggerFactory;
  */
 public abstract class OMKeyRequest extends OMClientRequest {
 
+  protected boolean useOverwriteOpenKeyTime() {
+    // The request version is replicated with the log, so replay uses the original behavior.
+    // Requests without a version predate this feature and use the legacy behavior.
+    return getOmRequest().hasLayoutVersion()
+        && getOmRequest().getLayoutVersion().getVersion() >= OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME.serialize();
+  }
+
   // The maximum number of directories which can be created through a single
   // transaction (recursive directory creations) is 2^8 - 1 as only 8
   // bits are set aside for this in ObjectID.

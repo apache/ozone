@@ -68,7 +68,6 @@ import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Class tests OMKeyCommitRequest class.
@@ -223,14 +222,27 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  public void testAtomicRewrite(boolean finalized) throws Exception {
-    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME))
-        .thenReturn(finalized);
+  @CsvSource({"false, false", "true, false", "false, true"})
+  public void testAtomicRewrite(boolean finalized, boolean legacy) throws Exception {
+    when(ozoneManager.getVersionManager().getApparentVersion()).thenReturn(finalized
+        ? OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO);
     Table<String, OmKeyInfo> openKeyTable = omMetadataManager.getOpenKeyTable(getBucketLayout());
     Table<String, OmKeyInfo> closedKeyTable = omMetadataManager.getKeyTable(getBucketLayout());
 
-    OMRequest modifiedOmRequest = doPreExecute(createCommitKeyRequest());
+    OMRequest input = createCommitKeyRequest();
+    input = input.toBuilder().setLayoutVersion(OzoneManagerProtocolProtos.LayoutVersion.newBuilder()
+        .setVersion((finalized ? OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO
+            : OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME).serialize())).build();
+    OMRequest modifiedOmRequest = doPreExecute(input);
+    assertEquals((finalized ? OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME
+        : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO).serialize(),
+        modifiedOmRequest.getLayoutVersion().getVersion());
+    if (legacy) {
+      modifiedOmRequest = modifiedOmRequest.toBuilder().clearLayoutVersion().build();
+    }
+    // Simulate replay after the local gate state changes.
+    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME))
+        .thenReturn(!finalized);
     OMKeyCommitRequest omKeyCommitRequest = getOmKeyCommitRequest(modifiedOmRequest);
     KeyArgs keyArgs = modifiedOmRequest.getCommitKeyRequest().getKeyArgs();
 

@@ -28,7 +28,6 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.ozone.ClientVersion;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
@@ -217,8 +216,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
             getFileEncryptionInfo(keyArgs), ozoneManager.getPrefixManager(),
             bucketInfo, pathInfoFSO, trxnLogIndex,
             pathInfoFSO.getLeafNodeObjectId(),
-        repConfig, ozoneManager.getConfig(),
-        ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME));
+        repConfig, ozoneManager.getConfig(), useOverwriteOpenKeyTime());
     validateEncryptionKeyInfo(bucketInfo, keyArgs);
 
     String dbOpenFileName = omMetadataManager

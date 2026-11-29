@@ -30,7 +30,6 @@ import java.util.List;
 import java.util.Map;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.OzoneConsts;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
@@ -260,7 +259,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     }
 
     buildCommittedKey(commitKeyRequest, prepared, locationInfoList, auditMap, trxnLogIndex,
-        ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME));
+        useOverwriteOpenKeyTime());
   }
 
   /**

@@ -302,8 +302,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       // Set the UpdateID to current transactionLogIndex
       omKeyInfo = omKeyInfo.toBuilder()
           .setExpectedDataGeneration(null)
-          .setCreationTime(keyToDelete != null &&
-              ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME) ?
+          .setCreationTime(keyToDelete != null && useOverwriteOpenKeyTime() ?
               keyToDelete.getCreationTime() : omKeyInfo.getCreationTime())
           .addAllMetadata(KeyValueUtil.getFromProtobuf(
                 commitKeyArgs.getMetadataList()))

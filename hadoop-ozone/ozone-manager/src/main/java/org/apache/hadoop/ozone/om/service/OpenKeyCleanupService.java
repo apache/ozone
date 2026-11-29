@@ -46,6 +46,7 @@ import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteOpenKeysRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LayoutVersion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OpenKeyBucket;
@@ -255,6 +256,8 @@ public class OpenKeyCleanupService extends BackgroundService {
       return OMRequest.newBuilder()
           .setCmdType(Type.CommitKey)
           .setCommitKeyRequest(request)
+          .setLayoutVersion(LayoutVersion.newBuilder()
+              .setVersion(ozoneManager.getVersionManager().getApparentVersion().serialize()))
           .setClientId(clientId.toString())
           .setVersion(ClientVersion.CURRENT.serialize())
           .build();

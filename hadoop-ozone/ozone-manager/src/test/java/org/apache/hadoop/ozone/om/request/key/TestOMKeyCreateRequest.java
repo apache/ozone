@@ -136,17 +136,29 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  public void testOverwriteOfOldKeyIsNotExpiredOpenKey(boolean finalized) throws Exception {
+  @CsvSource({"false, false", "true, false", "false, true"})
+  public void testOverwriteOfOldKeyIsNotExpiredOpenKey(boolean finalized, boolean legacy) throws Exception {
     when(ozoneManager.getOzoneLockProvider()).thenReturn(new OzoneLockProvider(false, false));
-    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME))
-        .thenReturn(finalized);
+    when(ozoneManager.getVersionManager().getApparentVersion()).thenReturn(finalized
+        ? OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO);
     addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
     OmKeyInfo existingKey = createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig)
         .setCreationTime(1L).build();
     omMetadataManager.getKeyTable(getBucketLayout()).put(getOzoneKey(), existingKey);
 
-    OMRequest request = doPreExecute(createKeyRequest(false, 0, 100, replicationConfig, null));
+    OMRequest input = createKeyRequest(false, 0, 100, replicationConfig, null);
+    input = input.toBuilder().setLayoutVersion(OzoneManagerProtocolProtos.LayoutVersion.newBuilder()
+        .setVersion((finalized ? OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO
+            : OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME).serialize())).build();
+    OMRequest request = doPreExecute(input);
+    assertEquals((finalized ? OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME
+        : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO).serialize(), request.getLayoutVersion().getVersion());
+    if (legacy) {
+      request = request.toBuilder().clearLayoutVersion().build();
+    }
+    // Simulate replay after the local gate state changes.
+    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME))
+        .thenReturn(!finalized);
     OMClientResponse response = getOMKeyCreateRequest(request).validateAndUpdateCache(ozoneManager, 100L);
     assertEquals(OK, response.getOMResponse().getStatus());
     String openKey = getOpenKey(request.getCreateKeyRequest().getClientID());
