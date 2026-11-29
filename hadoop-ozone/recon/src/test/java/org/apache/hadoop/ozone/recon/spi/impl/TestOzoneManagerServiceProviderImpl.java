@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -59,13 +60,17 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.commons.compress.archivers.ArchiveOutputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.io.FileUtils;
@@ -93,6 +98,7 @@ import org.apache.hadoop.ozone.recon.common.ReconTestUtils;
 import org.apache.hadoop.ozone.recon.metrics.OzoneManagerSyncMetrics;
 import org.apache.hadoop.ozone.recon.recovery.ReconOMMetadataManager;
 import org.apache.hadoop.ozone.recon.tasks.OMUpdateEventBatch;
+import org.apache.hadoop.ozone.recon.tasks.ReconOmTask;
 import org.apache.hadoop.ozone.recon.tasks.ReconTaskController;
 import org.apache.hadoop.ozone.recon.tasks.ReconTaskControllerImpl;
 import org.apache.hadoop.ozone.recon.tasks.ReconTaskReInitializationEvent;
@@ -975,6 +981,82 @@ public class TestOzoneManagerServiceProviderImpl {
     response = serviceProvider.triggerTaskRebuild();
     assertEquals(OMDBReprocessResponse.Status.RETRY, response.getStatus());
     verify(noDbController, never()).queueReInitializationEvent(any());
+  }
+
+  @Test
+  public void testTriggerTaskRebuildWaitsForDeltaHandOff(
+      @TempDir File dirOmMetadata, @TempDir File dirReconMetadata) throws Exception {
+    ReconOMMetadataManager omMetadataManager = stopAfterTest(getTestReconOmMetadataManager(
+        initializeNewOmMetadataManager(dirOmMetadata), dirReconMetadata));
+    DBUpdates dbUpdates = new DBUpdates();
+    dbUpdates.setCurrentSequenceNumber(0);
+    ReconTaskController reconTaskControllerMock = getMockTaskController();
+    OzoneManagerServiceProviderImpl serviceProvider = new OzoneManagerServiceProviderImpl(configuration,
+        omMetadataManager, reconTaskControllerMock, new ReconUtils(), getMockOzoneManagerClient(dbUpdates),
+        reconContext, getMockTaskStatusUpdaterManager());
+
+    AtomicBoolean handingOff = new AtomicBoolean();
+    AtomicBoolean queuedDuringHandOff = new AtomicBoolean();
+    when(reconTaskControllerMock.queueReInitializationEvent(any())).thenAnswer(invocation -> {
+      queuedDuringHandOff.compareAndSet(false, handingOff.get());
+      return ReconTaskController.ReInitializationResult.SUCCESS;
+    });
+    // Request a rebuild from another thread after the sync has applied a delta batch and before it hands it over.
+    CompletableFuture<OMDBReprocessResponse> rebuild = new CompletableFuture<>();
+    doAnswer(invocation -> {
+      handingOff.set(true);
+      Thread rebuildThread = new Thread(() -> rebuild.complete(serviceProvider.triggerTaskRebuild()));
+      rebuildThread.start();
+      GenericTestUtils.waitFor(() -> rebuild.isDone() || rebuildThread.getState() == Thread.State.WAITING, 10, 10000);
+      handingOff.set(false);
+      return null;
+    }).when(reconTaskControllerMock).updateOMMetadataManager(any(ReconOMMetadataManager.class));
+
+    assertTrue(serviceProvider.syncDataFromOM());
+    assertThat(rebuild.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(OMDBReprocessResponse.Status.ACCEPTED);
+    assertThat(queuedDuringHandOff).isFalse();
+    verify(reconTaskControllerMock, times(1)).queueReInitializationEvent(
+        ReconTaskReInitializationEvent.ReInitializationReason.MANUAL_OM_DB_REBUILD);
+  }
+
+  @Test
+  public void testStartupReconciliationReprocessesTaskOnLineageRegression() {
+    ReconTaskController reconTaskController = mock(ReconTaskController.class);
+    ReconTaskStatusUpdaterManager taskStatusUpdaterManager = mock(ReconTaskStatusUpdaterManager.class);
+    ReconOMMetadataManager omMetadataManager = mock(ReconOMMetadataManager.class);
+    OzoneManagerServiceProviderImpl serviceProvider = new OzoneManagerServiceProviderImpl(
+        configuration, omMetadataManager, reconTaskController, new ReconUtils(),
+        ozoneManagerProtocol, reconContext, taskStatusUpdaterManager);
+
+    String derivedTaskName = "ContainerKeyMapperTask";
+    Map<String, ReconOmTask> registeredTasks = new HashMap<>();
+    registeredTasks.put(derivedTaskName, mock(ReconOmTask.class));
+    when(reconTaskController.getRegisteredTasks()).thenReturn(registeredTasks);
+
+    ReconTaskStatusUpdater deltaUpdater = mock(ReconTaskStatusUpdater.class);
+    ReconTaskStatusUpdater derivedUpdater = mock(ReconTaskStatusUpdater.class);
+    when(taskStatusUpdaterManager.getTaskStatusUpdater(derivedTaskName)).thenReturn(derivedUpdater);
+
+    // Lineage regression: a full-snapshot swap installed an OM DB copy whose sequence number (2) is
+    // lower than what the derived task recorded against the previous lineage (5). The stale derived
+    // cursor is numerically ahead of the delta cursor, so a strict "less than" check would treat the
+    // stale derived tables as caught up and skip the rebuild.
+    when(deltaUpdater.getLastUpdatedSeqNumber()).thenReturn(2L);
+    when(derivedUpdater.getLastUpdatedSeqNumber()).thenReturn(5L);
+    assertThat(serviceProvider.getTasksToReprocessOnStartup(deltaUpdater))
+        .as("derived task must be reprocessed when its cursor is ahead of a lower new-lineage delta cursor")
+        .containsKey(derivedTaskName);
+
+    // Normal lag (derived cursor behind delta cursor) is still reprocessed: original behavior preserved.
+    when(derivedUpdater.getLastUpdatedSeqNumber()).thenReturn(1L);
+    assertThat(serviceProvider.getTasksToReprocessOnStartup(deltaUpdater))
+        .containsKey(derivedTaskName);
+
+    // Healthy caught-up state (equal cursors) must NOT trigger a reprocess (no over-triggering).
+    when(derivedUpdater.getLastUpdatedSeqNumber()).thenReturn(2L);
+    assertThat(serviceProvider.getTasksToReprocessOnStartup(deltaUpdater))
+        .as("equal cursors mean the derived tables are current and must not be rebuilt")
+        .isEmpty();
   }
 
   private <T extends OMMetadataManager> T stopAfterTest(T omMetadataManager) {
