@@ -4745,6 +4745,18 @@
   </property>
 
   <property>
+    <name>ozone.fs.file.permission.reported</name>
+    <value>666</value>
+    <tag>OZONE, CLIENT</tag>
+    <description>
+      Permission that ofs and o3fs report for files, in octal or symbolic form. Ozone does not persist or enforce
+      this permission; access is controlled by ACLs. When ACLs are enabled, set it to 600 so that applications which
+      check whether a file is readable by others, such as YARN when deciding if a resource can be localized
+      publicly, do not treat every file as world-readable. Directories are always reported as 777.
+    </description>
+  </property>
+
+  <property>
     <name>ozone.recon.nssummary.flush.db.max.threshold</name>
     <value>150000</value>
     <tag>OZONE, RECON, PERFORMANCE</tag>

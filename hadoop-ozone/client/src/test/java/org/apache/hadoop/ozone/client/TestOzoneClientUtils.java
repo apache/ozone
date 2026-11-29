@@ -34,6 +34,8 @@ import org.apache.hadoop.hdds.scm.OzoneClientConfig;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests the behavior of OzoneClientUtils APIs.
@@ -252,6 +254,26 @@ public class TestOzoneClientUtils {
     ReplicationConfig replicationConfig = OzoneClientUtils
         .validateAndGetClientReplicationConfig(null, null, clientSideConfig);
     assertNull(replicationConfig);
+  }
+
+  @Test
+  public void testReportedFilePermissionDefault() {
+    assertEquals((short) 0666, OzoneClientUtils.getReportedFilePermission(new OzoneConfiguration()));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"600", "0600", "u=rw"})
+  public void testReportedFilePermissionConfigured(String value) {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OzoneConfigKeys.OZONE_FS_FILE_PERMISSION_REPORTED, value);
+    assertEquals((short) 0600, OzoneClientUtils.getReportedFilePermission(conf));
+  }
+
+  @Test
+  public void testReportedFilePermissionInvalid() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OzoneConfigKeys.OZONE_FS_FILE_PERMISSION_REPORTED, "rw");
+    assertThrows(IllegalArgumentException.class, () -> OzoneClientUtils.getReportedFilePermission(conf));
   }
 
 }

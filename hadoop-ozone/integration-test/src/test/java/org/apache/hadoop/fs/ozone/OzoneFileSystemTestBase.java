@@ -23,6 +23,7 @@ import static org.apache.hadoop.fs.CommonPathCapabilities.FS_CHECKSUMS;
 import static org.apache.hadoop.fs.contract.ContractTestUtils.assertHasPathCapabilities;
 import static org.apache.hadoop.hdds.utils.ClusterContainersUtil.corruptData;
 import static org.apache.hadoop.hdds.utils.ClusterContainersUtil.getContainerByID;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_FS_FILE_PERMISSION_REPORTED;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_REPLICATION;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_REPLICATION_TYPE;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
@@ -51,6 +52,7 @@ import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.fs.PathFilter;
 import org.apache.hadoop.fs.RemoteIterator;
 import org.apache.hadoop.fs.contract.ContractTestUtils;
+import org.apache.hadoop.fs.permission.FsPermission;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.ozone.MiniOzoneCluster;
@@ -429,6 +431,34 @@ public abstract class OzoneFileSystemTestBase {
       noChecksumFs.setVerifyChecksum(false);
       assertThat(ContractTestUtils.readDataset(noChecksumFs, path, data.length)).isNotEqualTo(data);
       assertThrows(OzoneChecksumException.class, () -> ContractTestUtils.readDataset(fs, path, data.length));
+    }
+  }
+
+  /**
+   * Files are reported with {@code ozone.fs.file.permission.reported}, by both getFileStatus and listStatus, and
+   * directories with 777. Deletes the test directory.
+   */
+  void reportedFilePermission(Path root) throws IOException {
+    Path dir = new Path(root, "testReportedFilePermission");
+    Path file = new Path(dir, "file");
+    FileSystem fs = getFs();
+    fs.mkdirs(dir);
+    ContractTestUtils.touch(fs, file);
+    try {
+      assertEquals(FsPermission.getFileDefault(), fs.getFileStatus(file).getPermission());
+
+      OzoneConfiguration conf = new OzoneConfiguration(fs.getConf());
+      conf.set(OZONE_FS_FILE_PERMISSION_REPORTED, "600");
+      FsPermission ownerOnly = new FsPermission((short) 0600);
+      try (FileSystem ownerOnlyFs = FileSystem.newInstance(fs.getUri(), conf)) {
+        assertEquals(ownerOnly, ownerOnlyFs.getFileStatus(file).getPermission());
+        FileStatus[] listing = ownerOnlyFs.listStatus(dir);
+        assertEquals(1, listing.length);
+        assertEquals(ownerOnly, listing[0].getPermission());
+        assertEquals(FsPermission.getDirDefault(), ownerOnlyFs.getFileStatus(dir).getPermission());
+      }
+    } finally {
+      fs.delete(dir, true);
     }
   }
 

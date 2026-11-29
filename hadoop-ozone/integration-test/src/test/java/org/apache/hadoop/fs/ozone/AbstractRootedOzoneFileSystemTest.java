@@ -2403,6 +2403,11 @@ abstract class AbstractRootedOzoneFileSystemTest extends OzoneFileSystemTestBase
   }
 
   @Test
+  void testReportedFilePermission() throws Exception {
+    reportedFilePermission(bucketPath);
+  }
+
+  @Test
   public void testSetTimesForLinkedBucketPath() throws Exception {
     // Create a file
     OzoneBucket sourceBucket =
