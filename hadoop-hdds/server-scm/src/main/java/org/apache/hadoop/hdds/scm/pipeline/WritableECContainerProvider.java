@@ -96,7 +96,7 @@ public class WritableECContainerProvider
       ECReplicationConfig repConfig, String owner, ExcludeList excludeList,
       @Nonnull StorageTier storageTier)
       throws IOException {
-    int maximumPipelines = getMaximumPipelines(repConfig);
+    int maximumPipelines = getMaximumPipelines(repConfig, storageTier);
     int openPipelineCount;
     synchronized (this) {
       openPipelineCount = pipelineManager.getPipelines(repConfig, Pipeline.PipelineState.OPEN, storageTier).size();
@@ -184,11 +184,11 @@ public class WritableECContainerProvider
     }
   }
 
-  private int getMaximumPipelines(ECReplicationConfig repConfig) {
+  private int getMaximumPipelines(ECReplicationConfig repConfig, StorageTier storageTier) {
     final double factor = providerConfig.getPipelinePerVolumeFactor();
     int volumeBasedCount = 0;
     if (factor > 0) {
-      int volumes = nodeManager.totalHealthyVolumeCount();
+      int volumes = nodeManager.totalHealthyVolumeCount(storageTier.getUniformStorageType());
       volumeBasedCount = (int) (factor * volumes / repConfig.getRequiredNodes());
     }
     return Math.max(volumeBasedCount, providerConfig.getMinimumPipelines());
@@ -305,8 +305,9 @@ public class WritableECContainerProvider
         reconfigurable = true,
         tags = {SCM},
         description = "Factor used to calculate the maximum number of open pipelines for each EC replication " +
-            "config, based on the number of healthy volumes in the cluster. The limit is " +
-            "max(factor * total healthy volumes / (data + parity), ozone.scm.ec.pipeline.minimum). " +
+            "config and storage tier, based on the number of healthy volumes of that storage type in the cluster. " +
+            "The limit is max(factor * healthy volumes of the storage type / (data + parity), " +
+            "ozone.scm.ec.pipeline.minimum). " +
             "Setting it to 0 disables the volume-based limit, so only ozone.scm.ec.pipeline.minimum applies."
     )
     private double pipelinePerVolumeFactor = PIPELINE_PER_VOLUME_FACTOR_DEFAULT;

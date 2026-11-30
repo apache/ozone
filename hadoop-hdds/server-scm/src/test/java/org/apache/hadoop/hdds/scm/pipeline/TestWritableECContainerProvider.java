@@ -51,6 +51,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -202,6 +203,28 @@ public class TestWritableECContainerProvider {
     int pipelineLimit = (int) (factor * volumeCount / repConfig.getRequiredNodes());
     Set<ContainerInfo> allocated = assertDistinctContainers(pipelineLimit);
     assertReusesExisting(allocated, pipelineLimit);
+  }
+
+  /**
+   * The limit of a tier counts only the healthy volumes of that tier. Each datanode has 10 healthy volumes, but only
+   * 5 of them are SSD, so the SSD limit is half of the DISK limit.
+   */
+  @ParameterizedTest
+  @MethodSource("policies")
+  void testPipelineLimitCountsOnlyVolumesOfRequestedTier(PipelineChoosePolicy policy) throws IOException {
+    provider = createSubject(policy);
+    providerConf.setMinimumPipelines(1);
+    nodeManager.setNumHealthyVolumes(10);
+    nodeManager.setNumHealthyVolumes(StorageType.SSD, 5);
+
+    int ssdLimit = nodeManager.totalHealthyVolumeCount(StorageType.SSD) / repConfig.getRequiredNodes();
+    int diskLimit = nodeManager.totalHealthyVolumeCount(StorageType.DISK) / repConfig.getRequiredNodes();
+    assertThat(ssdLimit).isLessThan(diskLimit);
+
+    Set<ContainerInfo> ssd = assertDistinctContainers(ssdLimit, StorageTier.SSD);
+    assertReusesExisting(ssd, ssdLimit, StorageTier.SSD);
+    Set<ContainerInfo> disk = assertDistinctContainers(diskLimit, StorageTier.DISK);
+    assertReusesExisting(disk, diskLimit, StorageTier.DISK);
   }
 
   @ParameterizedTest

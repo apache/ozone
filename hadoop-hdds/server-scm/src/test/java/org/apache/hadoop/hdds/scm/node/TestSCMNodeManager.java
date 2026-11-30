@@ -1836,6 +1836,50 @@ public class TestSCMNodeManager {
     }
   }
 
+  /**
+   * The healthy volume count of a storage type adds up the healthy volumes of that type on the in-service, healthy
+   * datanodes. A failed volume and a volume of a datanode that is not in service are not counted.
+   */
+  @Test
+  public void testTotalHealthyVolumeCountPerStorageType()
+      throws IOException, AuthenticationException, NodeNotFoundException {
+    OzoneConfiguration conf = getConf();
+    conf.setTimeDuration(OZONE_SCM_HEARTBEAT_PROCESS_INTERVAL, 1000, MILLISECONDS);
+    try (SCMNodeManager nodeManager = createNodeManager(conf)) {
+      // 2 DISK and 1 SSD volume
+      DatanodeDetails dn1 = MockDatanodeDetails.randomDatanodeDetails();
+      register(nodeManager, dn1, volumeReport(dn1, 0, StorageTypeProto.DISK, false),
+          volumeReport(dn1, 1, StorageTypeProto.DISK, false), volumeReport(dn1, 2, StorageTypeProto.SSD, false));
+      // 1 DISK and 1 SSD volume, and 1 failed SSD volume
+      DatanodeDetails dn2 = MockDatanodeDetails.randomDatanodeDetails();
+      register(nodeManager, dn2, volumeReport(dn2, 0, StorageTypeProto.DISK, false),
+          volumeReport(dn2, 1, StorageTypeProto.SSD, false), volumeReport(dn2, 2, StorageTypeProto.SSD, true));
+      // Not in service, so none of its volumes is counted
+      DatanodeDetails decommissioned = MockDatanodeDetails.randomDatanodeDetails();
+      register(nodeManager, decommissioned, volumeReport(decommissioned, 0, StorageTypeProto.DISK, false),
+          volumeReport(decommissioned, 1, StorageTypeProto.SSD, false));
+      nodeManager.setNodeOperationalState(decommissioned, HddsProtos.NodeOperationalState.DECOMMISSIONED);
+      ((EventQueue) scm.getEventQueue()).processAll(8000L);
+
+      assertThat(nodeManager.totalHealthyVolumeCount(StorageType.DISK)).isEqualTo(3);
+      assertThat(nodeManager.totalHealthyVolumeCount(StorageType.SSD)).isEqualTo(2);
+      assertThat(nodeManager.totalHealthyVolumeCount(StorageType.ARCHIVE)).isEqualTo(0);
+      // Every storage type
+      assertThat(nodeManager.totalHealthyVolumeCount(null)).isEqualTo(5);
+      assertThat(nodeManager.totalHealthyVolumeCount()).isEqualTo(5);
+    }
+  }
+
+  private StorageReportProto volumeReport(DatanodeDetails dn, int index, StorageTypeProto type, boolean failed) {
+    return HddsTestUtils.createStorageReport(dn.getID(), testDir.getAbsolutePath() + "/" + dn.getID() + "/" + index,
+        2000, 100, 1900, type, failed);
+  }
+
+  private void register(SCMNodeManager nodeManager, DatanodeDetails dn, StorageReportProto... reports) {
+    nodeManager.register(dn, HddsTestUtils.createNodeReport(Arrays.asList(reports), emptyList()), null);
+    nodeManager.processHeartbeat(dn);
+  }
+
   private List<StorageReportProto> generateStorageReportProto(
       int volumeCount, DatanodeID dnId, long capacity, long used, long remaining) {
     List<StorageReportProto> reports = new ArrayList<>(volumeCount);

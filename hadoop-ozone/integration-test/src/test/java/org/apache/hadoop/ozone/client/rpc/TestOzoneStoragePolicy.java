@@ -483,16 +483,15 @@ public class TestOzoneStoragePolicy {
   }
 
   /**
-   * The EC pipeline limit is counted per storage tier. With the limit set to one pipeline, a tier that reached
-   * its limit reuses its pipeline, while another tier still gets a pipeline of its own.
+   * The EC pipeline limit is counted per storage tier, from the healthy volumes of that tier. The datanodes have
+   * one volume of each tier, so each tier has 5 volumes and a limit of one pipeline. A tier that reached its
+   * limit reuses its pipeline, while another tier still gets a pipeline of its own.
    */
   @Test
   public void testEcPipelineLimitIsPerTier() throws Exception {
-    // The limit is max(factor * healthy volumes / 5, minimum). A factor of 0 leaves only the minimum.
-    startCluster(allTierTopology(EC_RS_3_2.getRequiredNodes()), c -> {
-      c.setInt("ozone.scm.ec.pipeline.minimum", 1);
-      c.setDouble("ozone.scm.ec.pipeline.per.volume.factor", 0);
-    });
+    // The limit is max(factor * healthy volumes of the tier / 5, minimum), with the default factor of 1.
+    // It is 1 for each tier. The volumes of all tiers together would give 15 / 5 = 3.
+    startCluster(allTierTopology(EC_RS_3_2.getRequiredNodes()), c -> c.setInt("ozone.scm.ec.pipeline.minimum", 1));
     byte[] data = ecStripeData();
     OzoneBucket bucket = createBucket(null, BucketLayout.OBJECT_STORE);
 

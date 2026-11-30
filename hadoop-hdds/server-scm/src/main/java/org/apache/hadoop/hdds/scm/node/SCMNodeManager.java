@@ -1731,9 +1731,14 @@ public class SCMNodeManager implements NodeManager, ContainerReplicaPendingOpsSu
 
   @Override
   public int totalHealthyVolumeCount() {
+    return totalHealthyVolumeCount(null);
+  }
+
+  @Override
+  public int totalHealthyVolumeCount(StorageType storageType) {
     int sum = 0;
     for (DatanodeInfo dn : nodeStateManager.getNodes(IN_SERVICE, HEALTHY)) {
-      sum += dn.getHealthyVolumeCount();
+      sum += dn.getHealthyVolumeCount(storageType);
     }
     return sum;
   }
