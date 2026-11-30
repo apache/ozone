@@ -292,7 +292,17 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
         retries = 0;
         return hasRemaining(readBuffer);
       } catch (IOException ex) {
-        handleExceptions(ex);
+        try {
+          handleExceptions(ex);
+        } catch (IOException e) {
+          // The datanode may still be serving the requests of the failed read: cancel the call now,
+          // and let the next read start a fresh stream from the current position.
+          if (streamingReader != null) {
+            streamingReader.abandon(e);
+            closeReader("failed read");
+          }
+          throw e;
+        }
       }
     }
   }

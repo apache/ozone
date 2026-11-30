@@ -40,6 +40,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -1610,6 +1611,58 @@ public class TestStreamBlockInputStream {
     assertEquals(2, observers.size(), "a fresh stream should have been initialized for the retry");
     verify(observers.get(0)).cancel(eq("StreamBlockInputStream stream failed"), isNull());
     verify(observers.get(0), never()).onCompleted();
+    verify(observers.get(1)).onCompleted();
+    verify(observers.get(1), never()).cancel(any(), any());
+    verify(xceiverClient, times(2)).completeStreamRead();
+  }
+
+  /**
+   * A failed read that is not retried (here an interrupted request) must cancel its stream right away, not leave it
+   * to be half-closed later, and must not break the input stream: the next read starts a fresh stream.
+   */
+  @Test
+  public void testFailedReadWithoutRetryCancelsStream() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    byte[] data = {1, 2, 3, 4};
+    List<ClientCallStreamObserver<ContainerCommandRequestProto>> observers = new ArrayList<>();
+    Map<StreamingReadResponse, StreamingReaderSpi> readers = new ConcurrentHashMap<>();
+    XceiverClientGrpc xceiverClient = mock(XceiverClientGrpc.class);
+    doAnswer(inv -> {
+      ClientCallStreamObserver<ContainerCommandRequestProto> observer = mock(ClientCallStreamObserver.class);
+      observers.add(observer);
+      StreamingReaderSpi reader = inv.getArgument(1);
+      StreamingReadResponse response = new StreamingReadResponse(
+          MockDatanodeDetails.randomDatanodeDetails(), observer);
+      reader.setStreamingReadResponse(response);
+      readers.put(response, reader);
+      return null;
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    AtomicInteger requests = new AtomicInteger();
+    doAnswer(inv -> {
+      StreamingReadResponse response = inv.getArgument(1);
+      if (requests.getAndIncrement() == 0) {
+        throw new InterruptedIOException("Interrupted while waiting for stream to become ready: " + response);
+      }
+      StreamingReaderSpi reader = readers.get(response);
+      reader.onNext(buildResponseProto(data, 0));
+      reader.onCompleted();
+      return null;
+    }).when(xceiverClient).streamRead(any(), any());
+    XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
+    when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
+
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(newBlockInfo(new BlockID(1L, 28L), data.length),
+        mockStandalonePipeline(), null, xceiverClientFactory, NO_REFRESH, clientConfig)) {
+      assertThrows(InterruptedIOException.class, () -> sbis.read(ByteBuffer.allocate(data.length)));
+      verify(observers.get(0)).cancel(eq("StreamBlockInputStream stream failed"), isNull());
+      verify(observers.get(0), never()).onCompleted();
+
+      ByteBuffer buf = ByteBuffer.allocate(data.length);
+      assertEquals(data.length, sbis.read(buf));
+      assertArrayEquals(data, buf.array());
+    }
+
+    assertEquals(2, observers.size(), "the read after the failure should have started a fresh stream");
     verify(observers.get(1)).onCompleted();
     verify(observers.get(1), never()).cancel(any(), any());
     verify(xceiverClient, times(2)).completeStreamRead();
