@@ -369,6 +369,8 @@ public class ContainerEndpoint {
                     containerInfo.getReplicationConfig().getRequiredNodes());
             missingContainers.add(new MissingContainerMetadata(containerID,
                 container.getInStateSince(), keyCount, pipelineID, datanodes));
+          } catch (ContainerNotFoundException e) {
+            LOG.warn("Skipping MISSING row of container {}, which is not in Recon.", containerID);
           } catch (IOException ioEx) {
             throw new WebApplicationException(ioEx,
                 Response.Status.INTERNAL_SERVER_ERROR);

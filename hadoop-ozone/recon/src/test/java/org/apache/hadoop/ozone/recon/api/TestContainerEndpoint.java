@@ -1118,7 +1118,24 @@ public class TestContainerEndpoint {
   }
 
   @Test
-  public void testReplicaHistorySurvivesOmReprocess() throws Exception {
+  public void testGetMissingContainersSkipsRowOfContainerNotInRecon() throws IOException, TimeoutException {
+    containerHealthSchemaManager.clearAllUnhealthyContainerRecords();
+    putContainerInfos(1);
+    id1 = newDatanode("host1", "127.0.0.1");
+    id2 = newDatanode("host2", "127.0.0.2");
+    id3 = newDatanode("host3", "127.0.0.3");
+    id4 = newDatanode("host4", "127.0.0.4");
+    createUnhealthyRecord(1, UnHealthyContainerStates.MISSING.toString(), 3, 0, 3, null, false);
+    createUnhealthyRecord(100000, UnHealthyContainerStates.MISSING.toString(), 3, 0, 3, null, false);
+
+    MissingContainersResponse response =
+        (MissingContainersResponse) containerEndpoint.getMissingContainers(1000).getEntity();
+    assertEquals(1, response.getTotalCount());
+    assertEquals(1L, response.getContainers().iterator().next().getContainerID());
+  }
+
+  @Test
+  public void testReplicaHistorySurvivesOmReprocess()throws Exception {
     reconContainerManager.addNewContainer(getTestContainer(HddsProtos.LifeCycleState.CLOSED, 1L));
     List<ContainerReplica> replicas = new ArrayList<>();
     for (int i = 1; i <= 4; i++) {
