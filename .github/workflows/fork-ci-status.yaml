@@ -20,6 +20,12 @@ on:
     - cron: '6,21,36,51 * * * *'
   workflow_dispatch:
 
+  # fork-ci-status only reads API metadata and writes checks.
+  # It does not run PR code, read artifacts, approve workflows, or edit PRs.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [Fork CI ping]
+    types: [completed]
+
 permissions:
   actions: read
   checks: write
@@ -28,6 +34,7 @@ permissions:
 concurrency:
   group: fork-ci-status
   cancel-in-progress: false
+  queue: max # do not cancel pending jobs
 
 jobs:
   bridge:
@@ -38,8 +45,14 @@ jobs:
       - uses: apache/infrastructure-actions/fork-ci@fork-ci/v1
         with:
           workflow: post-commit.yml
+          # the list must match on.pull_request.branches-ignore in post-commit.yml
+          # the list should match on.pull_request.branches in fork-ci-ping.yaml
           base-branches: |
             master
+            HDDS-11233
+            HDDS-11541
+            HDDS-15728
+            HDDS-15945-worm
           check-name: build-branch (fork)
           recent-hours: 6
           sweep-minutes: '15'
