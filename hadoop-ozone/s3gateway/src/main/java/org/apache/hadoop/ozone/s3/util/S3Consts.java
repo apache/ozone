@@ -75,6 +75,13 @@ public final class S3Consts {
   public static final String COPY_SOURCE_IF_UNMODIFIED_SINCE =
       COPY_SOURCE_IF_PREFIX + "unmodified-since";
 
+  public static final String RENAME_SOURCE_HEADER = "x-amz-rename-source";
+  public static final String RENAME_SOURCE_IF_PREFIX = "x-amz-rename-source-if-";
+  public static final String RENAME_SOURCE_IF_MATCH = RENAME_SOURCE_IF_PREFIX + "match";
+  public static final String RENAME_SOURCE_IF_NONE_MATCH = RENAME_SOURCE_IF_PREFIX + "none-match";
+  public static final String RENAME_SOURCE_IF_MODIFIED_SINCE = RENAME_SOURCE_IF_PREFIX + "modified-since";
+  public static final String RENAME_SOURCE_IF_UNMODIFIED_SINCE = RENAME_SOURCE_IF_PREFIX + "unmodified-since";
+
   // Constants related to Range Header
   public static final String RANGE_HEADER_SUPPORTED_UNIT = "bytes";
   public static final String RANGE_HEADER = "Range";

@@ -434,6 +434,8 @@ public class ClientProtocolStub implements ClientProtocol {
   @Override
   public void renameObject(String volumeName, String bucketName, String fromKeyName, String toKeyName,
       RenameObjectOptions options) throws IOException {
+    ((OzoneBucketStub) getBucket(volumeName, bucketName)).renameObject(fromKeyName, toKeyName,
+        options.getExpectedSourceETag(), options.getExpectedDestinationGeneration());
   }
 
   @Override

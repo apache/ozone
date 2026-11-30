@@ -680,6 +680,24 @@ public final class OzoneBucketStub extends OzoneBucket {
     deleteKey(key);
   }
 
+  /** Mimics OM for RenameObject: replaces the destination, unless it is expected not to exist. */
+  public void renameObject(String fromKey, String toKey, String expectedFromETag, Long expectedToGeneration)
+      throws IOException {
+    OzoneKeyDetails source = keyDetails.get(fromKey);
+    if (source == null) {
+      throw new OMException("Key not found " + fromKey, ResultCodes.KEY_NOT_FOUND);
+    }
+    if (expectedFromETag != null && !source.isEtagEquals(expectedFromETag)) {
+      throw new OMException("ETag mismatch", ResultCodes.ETAG_MISMATCH);
+    }
+    if (expectedToGeneration != null && expectedToGeneration == EXPECTED_GEN_CREATE_IF_ABSENT
+        && keyDetails.containsKey(toKey)) {
+      throw new OMException("Key already exists " + toKey, ResultCodes.KEY_ALREADY_EXISTS);
+    }
+    keyDetails.put(toKey, keyDetails.remove(fromKey));
+    keyContents.put(toKey, keyContents.remove(fromKey));
+  }
+
   @Override
   public Map<String, ErrorInfo> deleteKeys(List<String> keyList, boolean quiet) throws IOException {
     Map<String, ErrorInfo> keyErrorMap = new HashMap<>();
