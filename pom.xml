@@ -3287,5 +3287,40 @@
         </plugins>
       </build>
     </profile>
+    <profile>
+      <!-- extract protolock early, so the plugin does not write and exec it at once (Text file busy with -T) -->
+      <id>protolock</id>
+      <activation>
+        <file>
+          <exists>${basedir}/src/main/resources/proto.lock</exists>
+        </file>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-antrun-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>extract-protolock</id>
+                <goals>
+                  <goal>run</goal>
+                </goals>
+                <phase>initialize</phase>
+                <configuration>
+                  <target>
+                    <unzip dest="${project.build.directory}/protolock-bin" src="${settings.localRepository}/com/salesforce/servicelibs/proto-backwards-compatibility/${proto-backwards-compatibility.version}/proto-backwards-compatibility-${proto-backwards-compatibility.version}.jar">
+                      <patternset includes="${os.detected.classifier}/protolock*" />
+                      <mapper type="flatten" />
+                    </unzip>
+                    <chmod dir="${project.build.directory}/protolock-bin" includes="protolock*" perm="ugo+rx" />
+                  </target>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
   </profiles>
 </project>
