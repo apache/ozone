@@ -37,6 +37,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -62,6 +63,7 @@ import org.apache.hadoop.hdds.scm.container.ContainerManager;
 import org.apache.hadoop.hdds.scm.container.ContainerReplicaInfo;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
+import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineManager;
 import org.apache.hadoop.hdds.scm.storage.ContainerProtocolCalls;
 import org.apache.hadoop.hdds.utils.IOUtils;
@@ -135,9 +137,16 @@ public class TestOzoneStoragePolicy {
    */
   private void startCluster(List<List<StorageType>> storageTypeList)
       throws Exception {
+    startCluster(storageTypeList, c -> { });
+  }
+
+  /** Same as {@link #startCluster(List)}, with {@code extraConf} applied to the configuration first. */
+  private void startCluster(List<List<StorageType>> storageTypeList, Consumer<OzoneConfiguration> extraConf)
+      throws Exception {
     conf = new OzoneConfiguration();
     conf.setInt(OZONE_SCM_RATIS_PIPELINE_LIMIT, 10);
     conf.setStorageSize(OZONE_SCM_BLOCK_SIZE, 4, StorageUnit.MB);
+    extraConf.accept(conf);
     cluster = MiniOzoneCluster.newBuilder(conf)
         .setNumDatanodes(storageTypeList.size())
         .setNumDataVolumes(storageTypeList.get(0).size())
@@ -471,6 +480,48 @@ public class TestOzoneStoragePolicy {
       assertMultipartKey(doMultipartUpload(bucket, UUID.randomUUID().toString(), OzoneStoragePolicy.COLD),
           OzoneStoragePolicy.COLD);
     }
+  }
+
+  /**
+   * The EC pipeline limit is counted per storage tier. With the limit set to one pipeline, a tier that reached
+   * its limit reuses its pipeline, while another tier still gets a pipeline of its own.
+   */
+  @Test
+  public void testEcPipelineLimitIsPerTier() throws Exception {
+    // The limit is max(factor * healthy volumes / 5, minimum). A factor of 0 leaves only the minimum.
+    startCluster(allTierTopology(EC_RS_3_2.getRequiredNodes()), c -> {
+      c.setInt("ozone.scm.ec.pipeline.minimum", 1);
+      c.setDouble("ozone.scm.ec.pipeline.per.volume.factor", 0);
+    });
+    byte[] data = ecStripeData();
+    OzoneBucket bucket = createBucket(null, BucketLayout.OBJECT_STORE);
+
+    Set<PipelineID> ssdPipelines = new HashSet<>();
+    for (int i = 0; i < 3; i++) {
+      String keyName = UUID.randomUUID().toString();
+      writeKey(bucket, keyName, OzoneStoragePolicy.HOT, EC_RS_3_2, data);
+      ssdPipelines.add(ecPipelineIdOf(lookupKey(bucket, keyName)));
+    }
+    assertThat(ssdPipelines).hasSize(1);
+    assertThat(openEcPipelines(StorageTier.SSD)).hasSize(1);
+
+    String diskKey = UUID.randomUUID().toString();
+    writeKey(bucket, diskKey, OzoneStoragePolicy.WARM, EC_RS_3_2, data);
+    OmKeyInfo diskKeyInfo = lookupKey(bucket, diskKey);
+    assertEcKeyOnTier(diskKeyInfo, OzoneStoragePolicy.WARM);
+
+    assertThat(openEcPipelines(StorageTier.DISK)).hasSize(1);
+    assertThat(openEcPipelines(StorageTier.SSD)).hasSize(1);
+    assertThat(ecPipelineIdOf(diskKeyInfo)).isNotIn(ssdPipelines);
+  }
+
+  private List<Pipeline> openEcPipelines(StorageTier tier) {
+    return pipelineManager.getPipelines(EC_RS_3_2, Pipeline.PipelineState.OPEN, tier);
+  }
+
+  private PipelineID ecPipelineIdOf(OmKeyInfo keyInfo) throws IOException {
+    long containerId = keyInfo.getLatestVersionLocations().getBlocksLatestVersionOnly().get(0).getContainerID();
+    return containerManager.getContainer(ContainerID.valueOf(containerId)).getPipelineID();
   }
 
   /**

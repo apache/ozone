@@ -669,6 +669,29 @@ public class TestWritableECContainerProvider {
     assertThat(pipelineManager.getPipeline(legacy.getPipelineID()).getPipelineState()).isEqualTo(CLOSED);
   }
 
+  /**
+   * A container whose tier differs from the requested tier must not be reused, even though it has a tier.
+   * Its pipeline is closed instead, and a new container is allocated.
+   */
+  @ParameterizedTest
+  @MethodSource("policies")
+  public void testContainerOfMismatchedTierIsNotReused(PipelineChoosePolicy policy) throws IOException {
+    // Limit of one pipeline, so the second request has to look at the existing pipeline.
+    providerConf.setMinimumPipelines(1);
+    nodeManager.setNumHealthyVolumes(0);
+    // The pipeline is created for DISK, but its container reports SSD.
+    stubContainerAllocation(pipeline -> StorageTier.SSD);
+    provider = createSubject(policy);
+
+    ContainerInfo mismatched = provider.getContainer(1, repConfig, OWNER, new ExcludeList(), StorageTier.DISK);
+    assertThat(mismatched.getStorageTier()).isEqualTo(StorageTier.SSD);
+    assertPipelineTier(mismatched, StorageTier.DISK);
+
+    ContainerInfo next = provider.getContainer(1, repConfig, OWNER, new ExcludeList(), StorageTier.DISK);
+    assertThat(next.containerID()).isNotEqualTo(mismatched.containerID());
+    assertThat(pipelineManager.getPipeline(mismatched.getPipelineID()).getPipelineState()).isEqualTo(CLOSED);
+  }
+
   private ContainerInfo createContainer(Pipeline pipeline,
       ReplicationConfig repConf, long containerID, StorageTier storageTier) {
     return new ContainerInfo.Builder()
