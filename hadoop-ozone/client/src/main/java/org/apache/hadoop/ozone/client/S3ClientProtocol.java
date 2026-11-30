@@ -44,6 +44,7 @@ import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
@@ -895,6 +896,11 @@ final class S3ClientProtocol implements ClientProtocol {
       String volumeName, String bucketName, String keyName) throws IOException {
     return delegate.getObjectTagging(
         resolveVolumeName(volumeName), bucketName, keyName);
+  }
+
+  @Override
+  public ObjectRetention getObjectRetention(String volumeName, String bucketName, String keyName) throws IOException {
+    return delegate.getObjectRetention(resolveVolumeName(volumeName), bucketName, keyName);
   }
 
   private String resolveVolumeName(String volumeName) throws IOException {

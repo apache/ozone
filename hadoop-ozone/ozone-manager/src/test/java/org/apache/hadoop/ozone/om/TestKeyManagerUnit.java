@@ -71,7 +71,10 @@ import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInter
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.EventHold;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs.Builder;
@@ -87,8 +90,11 @@ import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.OpenKeySession;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
+import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.apache.ozone.test.OzoneTestBase;
@@ -616,6 +622,75 @@ class TestKeyManagerUnit extends OzoneTestBase {
     return new ResolvedBucket(keyArgs.getVolumeName(), keyArgs.getBucketName(),
         keyArgs.getVolumeName(), keyArgs.getBucketName(), "",
         BucketLayout.DEFAULT);
+  }
+
+  @Test
+  public void testGetObjectRetention() throws IOException {
+    ObjectRetention expired = new ObjectRetention(RetentionMode.GOVERNANCE, Time.now() - 1, null);
+    OmKeyArgs keyArgs = insertKeyWithRetention(true, expired);
+    assertEquals(expired, keyManager.getObjectRetention(keyArgs, resolveBucket(keyArgs)));
+
+    ObjectRetention released = new ObjectRetention(RetentionMode.COMPLIANCE, Time.now() + 1000,
+        new EventHold(false, null));
+    keyArgs = insertKeyWithRetention(true, released);
+    assertEquals(released, keyManager.getObjectRetention(keyArgs, resolveBucket(keyArgs)));
+  }
+
+  @Test
+  public void testGetObjectRetentionWithEventHold() throws IOException {
+    final long day = 86_400_000L;
+    EventHold eventHold = new EventHold(true, new RetentionDuration(RetentionTimeUnit.DAYS, 1));
+
+    OmKeyArgs keyArgs = insertKeyWithRetention(true, new ObjectRetention(RetentionMode.GOVERNANCE, 0, eventHold));
+    long before = Time.now();
+    ObjectRetention actual = keyManager.getObjectRetention(keyArgs, resolveBucket(keyArgs));
+    long after = Time.now();
+    assertEquals(RetentionMode.GOVERNANCE, actual.getRetentionMode());
+    assertEquals(eventHold, actual.getEventHold());
+    assertThat(actual.getRetentionDate()).isBetween(before + day, after + day);
+
+    ObjectRetention later = new ObjectRetention(RetentionMode.GOVERNANCE, Time.now() + 10 * day, eventHold);
+    keyArgs = insertKeyWithRetention(true, later);
+    assertEquals(later, keyManager.getObjectRetention(keyArgs, resolveBucket(keyArgs)));
+  }
+
+  @Test
+  public void testGetObjectRetentionFailures() throws IOException {
+    ObjectRetention retention = new ObjectRetention(RetentionMode.GOVERNANCE, Time.now(), null);
+
+    OmKeyArgs bucketWithoutObjectLock = insertKeyWithRetention(false, retention);
+    assertGetObjectRetentionFails(OMException.ResultCodes.INVALID_REQUEST, bucketWithoutObjectLock);
+
+    OmKeyArgs keyWithoutRetention = insertKeyWithRetention(true, null);
+    assertGetObjectRetentionFails(OMException.ResultCodes.OBJECT_LOCK_CONFIG_NOT_FOUND, keyWithoutRetention);
+
+    OmKeyArgs missingKey = keyWithoutRetention.toBuilder().setKeyName("missing").build();
+    assertGetObjectRetentionFails(OMException.ResultCodes.KEY_NOT_FOUND, missingKey);
+
+    OmKeyArgs missingBucket = keyWithoutRetention.toBuilder().setBucketName("missing").build();
+    assertGetObjectRetentionFails(OMException.ResultCodes.BUCKET_NOT_FOUND, missingBucket);
+  }
+
+  private void assertGetObjectRetentionFails(OMException.ResultCodes expected, OmKeyArgs keyArgs) {
+    OMException e = assertThrows(OMException.class,
+        () -> keyManager.getObjectRetention(keyArgs, resolveBucket(keyArgs)));
+    assertEquals(expected, e.getResult());
+  }
+
+  private OmKeyArgs insertKeyWithRetention(boolean objectLockEnabled, ObjectRetention retention) throws IOException {
+    final String volume = volumeName();
+    final String bucket = "bucketOne";
+    final String key = UUID.randomUUID().toString();
+    insertVolume(volume);
+    OMRequestTestUtils.addBucketToOM(metadataManager, OmBucketInfo.newBuilder()
+        .setVolumeName(volume)
+        .setBucketName(bucket)
+        .setObjectLockEnabled(objectLockEnabled)
+        .build());
+    metadataManager.getKeyTable(BucketLayout.DEFAULT).put(metadataManager.getOzoneKey(volume, bucket, key),
+        OMRequestTestUtils.createOmKeyInfo(volume, bucket, key,
+            RatisReplicationConfig.getInstance(ReplicationFactor.THREE)).setRetention(retention).build());
+    return new Builder().setVolumeName(volume).setBucketName(bucket).setKeyName(key).build();
   }
 
   @Test

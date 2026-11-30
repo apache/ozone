@@ -37,6 +37,7 @@ import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.ListKeysLightResult;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
@@ -198,6 +199,11 @@ public class OmSnapshot implements IOmMetadataReader, Closeable {
   @Override
   public Map<String, String> getObjectTagging(OmKeyArgs args) throws IOException {
     return omMetadataReader.getObjectTagging(normalizeOmKeyArgs(args));
+  }
+
+  @Override
+  public ObjectRetention getObjectRetention(OmKeyArgs args) throws IOException {
+    return omMetadataReader.getObjectRetention(normalizeOmKeyArgs(args));
   }
 
   @Override

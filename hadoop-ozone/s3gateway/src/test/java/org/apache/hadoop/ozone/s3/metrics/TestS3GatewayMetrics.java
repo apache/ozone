@@ -30,6 +30,7 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.deleteBucket
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.deleteTagging;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.get;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.getBucketTagging;
+import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.getRetention;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.getTagging;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.listParts;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
@@ -57,8 +58,11 @@ import javax.ws.rs.core.StreamingOutput;
 import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
+import org.apache.hadoop.ozone.client.OzoneBucketStub;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode;
 import org.apache.hadoop.ozone.s3.endpoint.BucketEndpoint;
 import org.apache.hadoop.ozone.s3.endpoint.CompleteMultipartUploadRequest.Part;
 import org.apache.hadoop.ozone.s3.endpoint.EndpointBuilder;
@@ -551,6 +555,27 @@ public class TestS3GatewayMetrics {
     assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> getTagging(keyEndpoint, bucketName, "nonexistent"));
 
     long curMetric = metrics.getGetObjectTaggingFailure();
+    assertEquals(1L, curMetric - oriMetric);
+  }
+
+  @Test
+  public void testGetObjectRetentionSuccess() throws Exception {
+    long oriMetric = metrics.getGetObjectRetentionSuccess();
+    assertSucceeds(() -> put(keyEndpoint, bucketName, keyName, CONTENT));
+    ((OzoneBucketStub) bucket).setObjectRetention(keyName, new ObjectRetention(RetentionMode.GOVERNANCE, 1L, null));
+    assertSucceeds(() -> getRetention(keyEndpoint, bucketName, keyName));
+
+    long curMetric = metrics.getGetObjectRetentionSuccess();
+    assertEquals(1L, curMetric - oriMetric);
+  }
+
+  @Test
+  public void testGetObjectRetentionFailure() {
+    long oriMetric = metrics.getGetObjectRetentionFailure();
+
+    assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> getRetention(keyEndpoint, bucketName, "nonexistent"));
+
+    long curMetric = metrics.getGetObjectRetentionFailure();
     assertEquals(1L, curMetric - oriMetric);
   }
 

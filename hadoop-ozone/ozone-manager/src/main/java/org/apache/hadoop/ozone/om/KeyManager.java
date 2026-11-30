@@ -33,6 +33,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.fs.OzoneManagerFS;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
@@ -268,6 +269,16 @@ public interface KeyManager extends OzoneManagerFS, IOzoneAcl {
    * @throws IOException
    */
   Map<String, String> getObjectTagging(OmKeyArgs args, ResolvedBucket bucket) throws IOException;
+
+  /**
+   * Look up an existing key from the OM table and retrieve the retention from the key info.
+   *
+   * @param args the args of the key provided by client.
+   * @param bucket the resolved parent bucket of the key.
+   * @return Retention of the key, with the calculated expiration time while the event hold is enabled.
+   * @throws IOException
+   */
+  ObjectRetention getObjectRetention(OmKeyArgs args, ResolvedBucket bucket) throws IOException;
 
   /**
    * Returns the metadataManager.
