@@ -37,6 +37,9 @@ public interface S3SecretCache {
    */
   void invalidate(String id);
 
+  /** Mark a secret as deleted until the given transaction is flushed. */
+  void invalidate(String id, long transactionLogIndex);
+
   /**
    * Clears the cache, removing all entries, this is called when the
    * doubleBuffer is flushed to the DB.
