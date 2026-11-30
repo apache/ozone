@@ -55,9 +55,9 @@ import org.apache.commons.io.FileUtils;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.LifeCycleState;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto.ExecutionState;
-import org.apache.hadoop.hdds.scm.container.ContainerHealthState;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerManager;
+import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.ha.NonRetriableException;
 import org.apache.hadoop.hdds.utils.Archiver;
@@ -108,7 +108,7 @@ public class TestContainerExportManager {
     exportManager.shutdown();
     exportManager = newExportManager(TEST_PART_SIZE, TEST_BATCH_SIZE, TEST_MAX_RETAINED, () -> false);
     SCMException e = assertThrows(SCMException.class, () ->
-        submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING));
+        submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING));
     assertEquals(SCMException.ResultCodes.SCM_NOT_LEADER, e.getResult());
   }
 
@@ -116,7 +116,7 @@ public class TestContainerExportManager {
   public void testRejectSubmitAfterShutdown() {
     exportManager.shutdown();
     IOException e = assertThrows(IOException.class, () ->
-        submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING));
+        submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING));
     assertTrue(e.getMessage().contains("shut down"));
   }
 
@@ -142,19 +142,19 @@ public class TestContainerExportManager {
   @Test
   public void testRejectConcurrentExport() throws Exception {
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(ids(1));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(2)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(2)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenAnswer(invocation -> {
           Thread.sleep(60_000);
           return Collections.emptyList();
         });
 
-    ExportJob first = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    ExportJob first = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertNotNull(first);
     IOException e = assertThrows(NonRetriableException.class, () ->
-        submit(ContainerID.valueOf(0), null, ContainerHealthState.EMPTY));
+        submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.EMPTY));
     assertTrue(e.getMessage().contains("already running"));
   }
 
@@ -178,54 +178,54 @@ public class TestContainerExportManager {
     });
 
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(ids(1));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(2)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(2)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenAnswer(invocation -> {
           allIdsWritten.set(true);
           return Collections.emptyList();
         });
 
-    ExportJob first = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    ExportJob first = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertTrue(archivingStarted.await(30, TimeUnit.SECONDS));
     assertFalse(isDone(statusOf(first.getId())));
 
     IOException e = assertThrows(NonRetriableException.class, () ->
-        submit(ContainerID.valueOf(0), null, ContainerHealthState.EMPTY));
+        submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.EMPTY));
     assertTrue(e.getMessage().contains("already running"));
 
     releaseArchiving.countDown();
     GetContainerIdExportStatusResponseProto status = waitForDone(first.getId());
     assertFalse(status.hasErrorMessage());
     assertTrue(archiveFile(first).exists());
-    assertNotNull(submit(ContainerID.valueOf(0), null, ContainerHealthState.EMPTY));
+    assertNotNull(submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.EMPTY));
   }
 
   @Test
   public void testNullStartDefaultsToZeroCursor() throws Exception {
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(Collections.emptyList());
 
-    ExportJob job = submit(null, null, ContainerHealthState.MISSING);
+    ExportJob job = submit(null, null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertNotNull(job);
     waitForDone(job.getId());
 
     verify(containerManager).getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING));
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING));
   }
 
   @Test
   public void testExportStartsFromRequestedCursor() throws Exception {
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(5)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(5)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(ids(5, 6));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(7)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(7)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(Collections.emptyList());
 
-    ExportJob job = submit(ContainerID.valueOf(5), null, ContainerHealthState.MISSING);
+    ExportJob job = submit(ContainerID.valueOf(5), null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertNotNull(job);
 
     GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
@@ -233,7 +233,7 @@ public class TestContainerExportManager {
     assertEquals(2, status.getIdsWritten());
 
     verify(containerManager).getContainerIDs(
-        eq(ContainerID.valueOf(5)), anyInt(), isNull(), eq(ContainerHealthState.MISSING));
+        eq(ContainerID.valueOf(5)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING));
   }
 
   @Test
@@ -256,10 +256,10 @@ public class TestContainerExportManager {
   @Test
   public void testZeroMatchesSucceedsWithoutArchive() throws Exception {
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(Collections.emptyList());
 
-    ExportJob job = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertNotNull(job);
 
     GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
@@ -274,13 +274,13 @@ public class TestContainerExportManager {
     exportManager = newExportManager(100, TEST_BATCH_SIZE, TEST_MAX_RETAINED, () -> true);
 
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(ids(1, 2, 3, 4));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(5)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(5)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(Collections.emptyList());
 
-    ExportJob job = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertNotNull(job);
 
     GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
@@ -294,22 +294,22 @@ public class TestContainerExportManager {
   public void testMultiPartExportCreatesTar() throws Exception {
     // partSize=3, batchSize=2: part 1 ends mid-batch (after 3), part 2 ends exactly where batch (5,6) runs out.
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(ids(1, 2));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(3)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(3)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(ids(3, 4));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(5)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(5)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(ids(5, 6));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(7)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(7)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(ids(7));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(8)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(8)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(Collections.emptyList());
 
-    ExportJob job = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertNotNull(job);
 
     GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
@@ -350,7 +350,8 @@ public class TestContainerExportManager {
   @Test
   public void testLeadershipLostWhileArchivingLeavesNoArchive() throws Exception {
     ExportFileManager fileManager = new ExportFileManager(tempDir.getAbsolutePath());
-    ExportJob job = new ExportJob(ExportScope.of(null, ContainerHealthState.MISSING), ContainerID.valueOf(0), 
+    ExportJob job = new ExportJob(ExportScope.of(
+        null, SimplifiedContainerHealthStateForReporting.MISSING), ContainerID.valueOf(0), 
         new ExportSizing(0, TEST_BATCH_SIZE, TEST_PART_SIZE, TEST_BATCH_SIZE, TEST_PART_SIZE), null);
     fileManager.createJobDirectory(job.getId());
     try (OutputStream out = fileManager.newPartOutputStream(job.getId(), job.partFileName(1))) {
@@ -376,7 +377,7 @@ public class TestContainerExportManager {
     final CountDownLatch workerBusy = new CountDownLatch(1);
     final CountDownLatch releaseWorker = new CountDownLatch(1);
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenAnswer(invocation -> {
           workerBusy.countDown();
           try {
@@ -388,7 +389,7 @@ public class TestContainerExportManager {
           return Collections.emptyList();
         });
 
-    ExportJob job = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertTrue(workerBusy.await(30, TimeUnit.SECONDS));
 
     // Returns after the 5s timeout while the worker is still running.
@@ -411,12 +412,12 @@ public class TestContainerExportManager {
 
   @Test
   public void testOldestFinishedJobAndArchiveEvictedOverCap() throws Exception {
-    final ExportJob first = exportOneContainer(ContainerHealthState.MISSING, 1);
-    final ExportJob second = exportOneContainer(ContainerHealthState.EMPTY, 10);
+    final ExportJob first = exportOneContainer(SimplifiedContainerHealthStateForReporting.MISSING, 1);
+    final ExportJob second = exportOneContainer(SimplifiedContainerHealthStateForReporting.EMPTY, 10);
     assertTrue(archiveFile(first).exists());
     assertTrue(archiveFile(second).exists());
 
-    final ExportJob third = exportOneContainer(ContainerHealthState.UNDER_REPLICATED, 20);
+    final ExportJob third = exportOneContainer(SimplifiedContainerHealthStateForReporting.UNDER_REPLICATED, 20);
 
     assertNull(statusOf(first.getId()));
     assertFalse(archiveFile(first).exists());
@@ -428,15 +429,15 @@ public class TestContainerExportManager {
 
   @Test
   public void testFailedJobsDoNotEvictArchives() throws Exception {
-    final ExportJob archived = exportOneContainer(ContainerHealthState.MISSING, 1);
+    final ExportJob archived = exportOneContainer(SimplifiedContainerHealthStateForReporting.MISSING, 1);
 
     // More failed jobs than the cap: their records are evicted, but they own no archive to push out the first one.
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.EMPTY)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY)))
         .thenThrow(new RuntimeException("listing failed"));
     final List<ExportJob> failed = new ArrayList<>();
     for (int i = 0; i < TEST_MAX_RETAINED + 1; i++) {
-      final ExportJob job = submit(ContainerID.valueOf(0), null, ContainerHealthState.EMPTY);
+      final ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.EMPTY);
       assertEquals(ExecutionState.FAILED, waitForDone(job.getId()).getState());
       failed.add(job);
     }
@@ -449,15 +450,17 @@ public class TestContainerExportManager {
 
   @Test
   public void testCompletedArchivesTrimmedAndOthersKeptOnRestart() throws Exception {
-    final ExportJob first = exportOneContainer(ContainerHealthState.MISSING, 1);
-    final ExportJob second = exportOneContainer(ContainerHealthState.EMPTY, 10);
+    final ExportJob first = exportOneContainer(SimplifiedContainerHealthStateForReporting.MISSING, 1);
+    final ExportJob second = exportOneContainer(SimplifiedContainerHealthStateForReporting.EMPTY, 10);
     exportManager.shutdown();
 
     // Two more archives left by earlier runs, plus a file that is not an export archive.
     final File oldest = new File(tempDir, ExportFileManager.archiveFileName(
-        ExportScope.of(null, ContainerHealthState.MISSING), "2020-01-01-00-00-00", ExportJob.Id.newId()));
+        ExportScope.of(null, SimplifiedContainerHealthStateForReporting.MISSING), "2020-01-01-00-00-00",
+        ExportJob.Id.newId()));
     final File newest = new File(tempDir, ExportFileManager.archiveFileName(
-        ExportScope.of(null, ContainerHealthState.MISSING), "2099-01-01-00-00-00", ExportJob.Id.newId()));
+        ExportScope.of(null, SimplifiedContainerHealthStateForReporting.MISSING), "2099-01-01-00-00-00",
+        ExportJob.Id.newId()));
     final List<File> unrelated = Arrays.asList(
         new File(tempDir, "notes.tar.gz"),
         // Same shape as an archive name, but no export prefix.
@@ -482,13 +485,13 @@ public class TestContainerExportManager {
 
   @Test
   public void testContainerExportStatusOfSucceededJob() throws Exception {
-    final ExportJob job = exportOneContainer(ContainerHealthState.MISSING, 1);
+    final ExportJob job = exportOneContainer(SimplifiedContainerHealthStateForReporting.MISSING, 1);
 
     final GetContainerIdExportStatusResponseProto status = statusOf(job.getId());
     assertEquals(ExecutionState.SUCCEEDED, status.getState());
     assertTrue(isDone(status));
     assertEquals(job.getId().toString(), status.getJobId());
-    assertEquals(ContainerHealthState.MISSING.name(), status.getHealthState());
+    assertEquals(SimplifiedContainerHealthStateForReporting.MISSING.name(), status.getHealthState());
     assertFalse(status.hasLifecycleState());
     assertEquals(1, status.getIdsWritten());
     // The sizing the job runs with, defaults applied.
@@ -521,10 +524,10 @@ public class TestContainerExportManager {
 
   @Test
   public void testContainerExportStatusOfFailedJob() throws Exception {
-    when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(0)), 
+        anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenThrow(new RuntimeException("container listing failed"));
-    final ExportJob job = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    final ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     waitForDone(job.getId());
 
     final GetContainerIdExportStatusResponseProto status = statusOf(job.getId());
@@ -538,9 +541,9 @@ public class TestContainerExportManager {
   @Test
   public void testContainerExportStatusOfFailureWithoutMessageNamesTheException() throws Exception {
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenThrow(new IllegalStateException());
-    final ExportJob job = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    final ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     waitForDone(job.getId());
 
     final GetContainerIdExportStatusResponseProto status = statusOf(job.getId());
@@ -551,23 +554,24 @@ public class TestContainerExportManager {
   @Test
   public void testRepeatedSubmitWithSameRequestIdReturnsTheSameJob() throws Exception {
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(Collections.emptyList());
 
     final ExportJob first = exportManager.submitJob(
-        ContainerID.valueOf(0), null, ContainerHealthState.MISSING, 0, 0, 0, "req-1");
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "req-1");
     waitForDone(first.getId());
     // The client lost the reply and sends the same request again, after the first export has finished.
     final ExportJob again = exportManager.submitJob(
-        ContainerID.valueOf(0), null, ContainerHealthState.MISSING, 0, 0, 0, "req-1");
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "req-1");
     assertEquals(first.getId(), again.getId());
 
     // A different request id, or none, is a new export.
     final ExportJob other = exportManager.submitJob(
-        ContainerID.valueOf(0), null, ContainerHealthState.MISSING, 0, 0, 0, "req-2");
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "req-2");
     assertNotEquals(first.getId(), other.getId());
     waitForDone(other.getId());
-    assertNotEquals(other.getId(), submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING).getId());
+    assertNotEquals(other.getId(), submit(ContainerID.valueOf(0), null, 
+        SimplifiedContainerHealthStateForReporting.MISSING).getId());
   }
 
   @Test
@@ -575,18 +579,18 @@ public class TestContainerExportManager {
     final CountDownLatch listing = new CountDownLatch(1);
     final CountDownLatch release = new CountDownLatch(1);
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenAnswer(invocation -> {
           listing.countDown();
           release.await();
           return Collections.emptyList();
         });
     final ExportJob first = exportManager.submitJob(
-        ContainerID.valueOf(0), null, ContainerHealthState.MISSING, 0, 0, 0, "req-1");
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "req-1");
     assertTrue(listing.await(30, TimeUnit.SECONDS));
 
     assertEquals(first.getId(), exportManager.submitJob(
-        ContainerID.valueOf(0), null, ContainerHealthState.MISSING, 0, 0, 0, "req-1").getId());
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "req-1").getId());
     release.countDown();
     waitForDone(first.getId());
   }
@@ -594,18 +598,18 @@ public class TestContainerExportManager {
   @Test
   public void testRequestIdIsForgottenWhenItsJobIsEvicted() throws Exception {
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(Collections.emptyList());
     final ExportJob first = exportManager.submitJob(
-        ContainerID.valueOf(0), null, ContainerHealthState.MISSING, 0, 0, 0, "req-1");
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "req-1");
     waitForDone(first.getId());
     // TEST_MAX_RETAINED is 2, so two more finished jobs push the first one out.
-    waitForDone(submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING).getId());
-    waitForDone(submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING).getId());
+    waitForDone(submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING).getId());
+    waitForDone(submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING).getId());
     assertNull(statusOf(first.getId()));
 
     final ExportJob again = exportManager.submitJob(
-        ContainerID.valueOf(0), null, ContainerHealthState.MISSING, 0, 0, 0, "req-1");
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "req-1");
     assertNotEquals(first.getId(), again.getId());
     waitForDone(again.getId());
   }
@@ -619,13 +623,14 @@ public class TestContainerExportManager {
     final long[] firstBatch = new long[maxParts + 1];
     Arrays.setAll(firstBatch, i -> i + 1L);
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(ids(firstBatch));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(firstBatch.length + 1L)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(firstBatch.length + 1L)), anyInt(), isNull(), 
+        eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(Collections.emptyList());
 
-    final ExportJob job = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    final ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     final GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
 
     assertEquals(ExecutionState.FAILED, status.getState());
@@ -639,16 +644,16 @@ public class TestContainerExportManager {
     final CountDownLatch release = new CountDownLatch(1);
     // batchSize 2: the first fetch returns two IDs, the second fetch blocks so the job stays RUNNING.
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(5)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(5)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(ids(5, 6));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(7)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(7)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenAnswer(invocation -> {
           secondFetch.countDown();
           release.await();
           return Collections.emptyList();
         });
-    final ExportJob job = submit(ContainerID.valueOf(5), null, ContainerHealthState.MISSING);
+    final ExportJob job = submit(ContainerID.valueOf(5), null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertTrue(secondFetch.await(30, TimeUnit.SECONDS));
 
     final GetContainerIdExportStatusResponseProto status = statusOf(job.getId());
@@ -663,9 +668,9 @@ public class TestContainerExportManager {
   @Test
   public void testStatusStartContainerIdDefaultsToZero() throws Exception {
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(Collections.emptyList());
-    final ExportJob job = submit(null, null, ContainerHealthState.MISSING);
+    final ExportJob job = submit(null, null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertEquals(0, waitForDone(job.getId()).getStartContainerID().getId());
   }
 
@@ -674,14 +679,14 @@ public class TestContainerExportManager {
     final CountDownLatch listing = new CountDownLatch(1);
     final CountDownLatch release = new CountDownLatch(1);
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenAnswer(invocation -> {
           listing.countDown();
           release.await();
           return Collections.emptyList();
         });
     final ExportJob job = exportManager.submitJob(
-        ContainerID.valueOf(0), null, ContainerHealthState.MISSING, 5, 1, 2, null);
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 5, 1, 2, null);
     assertTrue(listing.await(30, TimeUnit.SECONDS));
 
     final GetContainerIdExportStatusResponseProto status = statusOf(job.getId());
@@ -700,22 +705,22 @@ public class TestContainerExportManager {
   @Test
   public void testSubmitAfterPreviousJobCompletes() throws Exception {
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(ids(1));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(2)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(2)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenReturn(Collections.emptyList());
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.EMPTY)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY)))
         .thenReturn(ids(10));
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(11)), anyInt(), isNull(), eq(ContainerHealthState.EMPTY)))
+        eq(ContainerID.valueOf(11)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY)))
         .thenReturn(Collections.emptyList());
 
-    ExportJob first = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    ExportJob first = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     waitForDone(first.getId());
 
-    ExportJob second = submit(ContainerID.valueOf(0), null, ContainerHealthState.EMPTY);
+    ExportJob second = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.EMPTY);
     assertNotNull(second);
     GetContainerIdExportStatusResponseProto status = waitForDone(second.getId());
     assertFalse(status.hasErrorMessage());
@@ -729,13 +734,13 @@ public class TestContainerExportManager {
     exportManager = newExportManager(TEST_PART_SIZE, TEST_BATCH_SIZE, TEST_MAX_RETAINED, leader::get);
 
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenAnswer(invocation -> {
           leader.set(false);
           return ids(1);
         });
 
-    ExportJob job = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertNotNull(job);
 
     GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
@@ -746,10 +751,10 @@ public class TestContainerExportManager {
   @Test
   public void testFailsWhenContainerManagerThrows() throws Exception {
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenThrow(new RuntimeException("container listing failed"));
 
-    ExportJob job = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertNotNull(job);
 
     GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
@@ -761,13 +766,13 @@ public class TestContainerExportManager {
   @Test
   public void testShutdownCancelsRunningExport() throws Exception {
     when(containerManager.getContainerIDs(
-        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(ContainerHealthState.MISSING)))
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
         .thenAnswer(invocation -> {
           Thread.sleep(60_000);
           return Collections.emptyList();
         });
 
-    ExportJob job = submit(ContainerID.valueOf(0), null, ContainerHealthState.MISSING);
+    ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
     assertNotNull(job);
 
     exportManager.shutdown();
@@ -776,8 +781,8 @@ public class TestContainerExportManager {
     exportManager = null;
   }
   
-  private ExportJob submit(ContainerID start, LifeCycleState lifeCycle, ContainerHealthState health)
-      throws IOException {
+  private ExportJob submit(ContainerID start, LifeCycleState lifeCycle,
+      SimplifiedContainerHealthStateForReporting health) throws IOException {
     return exportManager.submitJob(start, lifeCycle, health, 0, 0, 0, null);
   }
 
@@ -799,7 +804,8 @@ public class TestContainerExportManager {
   }
 
   /** Runs an export that matches exactly one container, so it produces an archive. */
-  private ExportJob exportOneContainer(ContainerHealthState health, long containerId) throws Exception {
+  private ExportJob exportOneContainer(SimplifiedContainerHealthStateForReporting health, long containerId)
+      throws Exception {
     when(containerManager.getContainerIDs(
         eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(health))).thenReturn(ids(containerId));
     when(containerManager.getContainerIDs(

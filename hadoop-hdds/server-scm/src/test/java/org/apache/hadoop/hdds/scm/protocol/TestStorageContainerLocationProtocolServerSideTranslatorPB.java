@@ -62,9 +62,9 @@ import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolPro
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.SubmitContainerIdExportRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.Type;
 import org.apache.hadoop.hdds.scm.HddsTestUtils;
-import org.apache.hadoop.hdds.scm.container.ContainerHealthState;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
+import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.ha.NonRetriableException;
@@ -174,19 +174,23 @@ class TestStorageContainerLocationProtocolServerSideTranslatorPB {
     StorageContainerLocationProtocolClientSideTranslatorPB client = metadataClient();
 
     assertEquals("job-1", client.submitContainerIdExport(
-        ContainerID.valueOf(7), LifeCycleState.CLOSED, ContainerHealthState.MISSING, 1000, 20, 30, "req-7"));
+        ContainerID.valueOf(7), LifeCycleState.CLOSED, SimplifiedContainerHealthStateForReporting.MISSING, 
+        1000, 20, 30, "req-7"));
     verify(impl).submitContainerIdExport(
-        ContainerID.valueOf(7), LifeCycleState.CLOSED, ContainerHealthState.MISSING, 1000, 20, 30, "req-7");
+        ContainerID.valueOf(7), LifeCycleState.CLOSED, SimplifiedContainerHealthStateForReporting.MISSING,
+        1000, 20, 30, "req-7");
 
     // The request id is what lets SCM recognise a resend of the same submit.
-    client.submitContainerIdExport(null, null, ContainerHealthState.EMPTY, 0, 0, 0, "resend-me");
-    verify(impl).submitContainerIdExport(isNull(), isNull(), eq(ContainerHealthState.EMPTY), eq(0L), eq(0), eq(0),
-        eq("resend-me"));
+    client.submitContainerIdExport(null, null, SimplifiedContainerHealthStateForReporting.EMPTY, 
+        0, 0, 0, "resend-me");
+    verify(impl).submitContainerIdExport(isNull(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY), 
+        eq(0L), eq(0), eq(0), eq("resend-me"));
 
     // Every optional argument left out reaches the server as null / 0, and an unset request id as "".
-    client.submitContainerIdExport(null, null, ContainerHealthState.EMPTY, 0, 0, 0, null);
-    verify(impl).submitContainerIdExport(isNull(), isNull(), eq(ContainerHealthState.EMPTY), eq(0L), eq(0), eq(0),
-        eq(""));
+    client.submitContainerIdExport(null, null, SimplifiedContainerHealthStateForReporting.EMPTY,
+        0, 0, 0, null);
+    verify(impl).submitContainerIdExport(isNull(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY), 
+        eq(0L), eq(0), eq(0), eq(""));
   }
 
   @Test
@@ -211,7 +215,7 @@ class TestStorageContainerLocationProtocolServerSideTranslatorPB {
         .setJobId("job-1")
         .setState(GetContainerIdExportStatusResponseProto.ExecutionState.SUCCEEDED)
         .setLifecycleState(LifeCycleState.OPEN)
-        .setHealthState(ContainerHealthState.UNDER_REPLICATED.name())
+        .setHealthState(SimplifiedContainerHealthStateForReporting.UNDER_REPLICATED.name())
         .setMaxRows(5).setBatchSize(2).setPartSize(3)
         .setIdsWritten(4).setElapsedMs(1234)
         .setTarPath("/data/exports/job-1.tar.gz")
@@ -219,7 +223,7 @@ class TestStorageContainerLocationProtocolServerSideTranslatorPB {
     GetContainerIdExportStatusResponseProto failed = GetContainerIdExportStatusResponseProto.newBuilder()
         .setJobId("job-2")
         .setState(GetContainerIdExportStatusResponseProto.ExecutionState.FAILED)
-        .setHealthState(ContainerHealthState.MISSING.name())
+        .setHealthState(SimplifiedContainerHealthStateForReporting.MISSING.name())
         .setErrorMessage("SCM lost leadership")
         .build();
     when(impl.getContainerIdExportStatus("job-1")).thenReturn(succeeded);

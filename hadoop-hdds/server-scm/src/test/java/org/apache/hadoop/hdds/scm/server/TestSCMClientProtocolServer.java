@@ -59,11 +59,11 @@ import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolPro
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.DecommissionScmResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto;
 import org.apache.hadoop.hdds.scm.HddsTestUtils;
-import org.apache.hadoop.hdds.scm.container.ContainerHealthState;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerManagerImpl;
 import org.apache.hadoop.hdds.scm.container.ContainerNotFoundException;
+import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting;
 import org.apache.hadoop.hdds.scm.container.export.ContainerExportManager;
 import org.apache.hadoop.hdds.scm.container.export.ExportJob;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
@@ -276,11 +276,13 @@ public class TestSCMClientProtocolServer {
         mockScm, mock(ReconfigurationHandler.class));
     try {
       assertEquals("job-1", scmServer.submitContainerIdExport(
-          ContainerID.valueOf(5), LifeCycleState.OPEN, ContainerHealthState.MISSING, 10, 20, 30, "req-1"));
+          ContainerID.valueOf(5), LifeCycleState.OPEN, SimplifiedContainerHealthStateForReporting.MISSING,
+          10, 20, 30, "req-1"));
       // Submitting starts a job, so it needs write access (readOnly=false).
       verify(mockScm).checkAdminAccess(any(), eq(false));
       verify(exportManager).submitJob(
-          ContainerID.valueOf(5), LifeCycleState.OPEN, ContainerHealthState.MISSING, 10, 20, 30, "req-1");
+          ContainerID.valueOf(5), LifeCycleState.OPEN, SimplifiedContainerHealthStateForReporting.MISSING, 
+          10, 20, 30, "req-1");
     } finally {
       scmServer.stop();
     }

@@ -149,10 +149,10 @@ import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolPro
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.SuppressContainerResponseProto;
 import org.apache.hadoop.hdds.scm.DatanodeAdminError;
 import org.apache.hadoop.hdds.scm.ScmInfo;
-import org.apache.hadoop.hdds.scm.container.ContainerHealthState;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerListResult;
+import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.ha.NonRetriableException;
@@ -1526,10 +1526,10 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
     final ContainerID start = request.hasStartContainerID()
         ? ContainerID.getFromProtobuf(request.getStartContainerID()) : null;
     final HddsProtos.LifeCycleState lifeCycleState = request.hasLifecycleState() ? request.getLifecycleState() : null;
-    ContainerHealthState healthState = null;
+    SimplifiedContainerHealthStateForReporting healthState = null;
     if (request.hasHealthState()) {
       try {
-        healthState = ContainerHealthState.valueOf(request.getHealthState());
+        healthState = SimplifiedContainerHealthStateForReporting.valueOf(request.getHealthState());
       } catch (IllegalArgumentException e) {
         throw new NonRetriableException("Unknown health state: " + request.getHealthState());
       }
