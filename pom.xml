@@ -3308,6 +3308,7 @@
                 </goals>
                 <phase>initialize</phase>
                 <configuration>
+                  <failOnError>false</failOnError>
                   <target>
                     <unzip dest="${project.build.directory}/protolock-bin" src="${settings.localRepository}/com/salesforce/servicelibs/proto-backwards-compatibility/${proto-backwards-compatibility.version}/proto-backwards-compatibility-${proto-backwards-compatibility.version}.jar">
                       <patternset includes="${os.detected.classifier}/protolock*" />
