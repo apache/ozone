@@ -91,6 +91,7 @@ import org.apache.hadoop.hdds.utils.db.RDBStore;
 import org.apache.hadoop.hdds.utils.db.TypedTable;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
+import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.codec.OMDBDefinition;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
@@ -974,7 +975,8 @@ public class TestOmMetadataManager {
           expiredOpenKeyCreationTime : Time.now();
       final OmKeyInfo.Builder keyInfoBuilder = OMRequestTestUtils.createOmKeyInfo(
               volumeName, bucketName, "expired" + i, RatisReplicationConfig.getInstance(ONE))
-          .setCreationTime(creationTime);
+          .setCreationTime(creationTime)
+          .setModificationTime(creationTime);
       if (bucketLayout.isFileSystemOptimized()) {
         keyInfoBuilder.setParentObjectID(i);
       }
@@ -1018,6 +1020,53 @@ public class TestOmMetadataManager {
     names = getOpenKeyNames(allExpiredKeys);
     assertEquals(numExpiredOpenKeys, names.size());
     assertThat(expiredKeys).containsAll(names);
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  public void testGetExpiredOpenKeysForOverwrite(BucketLayout bucketLayout) throws Exception {
+    final String bucketName = UUID.randomUUID().toString();
+    final String volumeName = UUID.randomUUID().toString();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager,
+        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+    final long clientID = 1000L;
+    final Duration expireThreshold = Duration.ofMillis(ozoneConfiguration.getTimeDuration(
+        OZONE_OM_OPEN_KEY_EXPIRE_THRESHOLD, OZONE_OM_OPEN_KEY_EXPIRE_THRESHOLD_DEFAULT, TimeUnit.MILLISECONDS));
+    final long expiredTime = expireThreshold.negated().plusMillis(Time.now()).toMillis();
+    final long now = Time.now();
+
+    // An overwrite inherits the creation time of the existing key, but it was opened recently.
+    final String recentOverwrite = addOpenKey(bucketLayout, OMRequestTestUtils.createOmKeyInfo(volumeName,
+            bucketName, "recentOverwrite", RatisReplicationConfig.getInstance(ONE))
+        .setCreationTime(expiredTime).setModificationTime(now).setParentObjectID(1).build(), clientID);
+    // An overwrite that was opened longer ago than the threshold.
+    final String expiredOverwrite = addOpenKey(bucketLayout, OMRequestTestUtils.createOmKeyInfo(volumeName,
+            bucketName, "expiredOverwrite", RatisReplicationConfig.getInstance(ONE))
+        .setCreationTime(expiredTime).setModificationTime(expiredTime).setParentObjectID(2).build(), clientID);
+    // A hsync key overwritten in the key table should still expire based on its creation time.
+    final String overwrittenHsync = addOpenKey(bucketLayout, OMRequestTestUtils.createOmKeyInfo(volumeName,
+            bucketName, "overwrittenHsync", RatisReplicationConfig.getInstance(ONE))
+        .setCreationTime(expiredTime).setModificationTime(now).setParentObjectID(3)
+        .addMetadata(OzoneConsts.HSYNC_CLIENT_ID, String.valueOf(clientID))
+        .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true").build(), clientID);
+
+    final List<String> names = getOpenKeyNames(omMetadataManager.getExpiredOpenKeys(expireThreshold, 100,
+        bucketLayout, expireThreshold).getOpenKeyBuckets());
+    assertThat(names).containsExactlyInAnyOrder(expiredOverwrite, overwrittenHsync);
+    assertThat(names).doesNotContain(recentOverwrite);
+  }
+
+  private String addOpenKey(BucketLayout bucketLayout, OmKeyInfo keyInfo, long clientID) throws Exception {
+    if (bucketLayout.isFileSystemOptimized()) {
+      OMRequestTestUtils.addFileToKeyTable(true, false, keyInfo.getFileName(), keyInfo, clientID, 0L,
+          omMetadataManager);
+      return omMetadataManager.getOpenFileName(omMetadataManager.getVolumeId(keyInfo.getVolumeName()),
+          omMetadataManager.getBucketId(keyInfo.getVolumeName(), keyInfo.getBucketName()),
+          keyInfo.getParentObjectID(), keyInfo.getFileName(), clientID);
+    }
+    OMRequestTestUtils.addKeyToTable(true, false, keyInfo, clientID, 0L, omMetadataManager);
+    return omMetadataManager.getOpenKey(keyInfo.getVolumeName(), keyInfo.getBucketName(), keyInfo.getKeyName(),
+        clientID);
   }
 
   @ParameterizedTest

@@ -1492,7 +1492,10 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
               .filter(id -> id.equals(String.valueOf(openKey.getClientId())))
               .isPresent();
 
-          if ((!isHsync && openKeyInfo.getCreationTime() <= expiredCreationTimestamp) ||
+          // An open key for an overwrite inherits the creation time of the existing key, so use the later of
+          // the creation and modification times to avoid expiring an overwrite that was opened recently.
+          final long openKeyTime = Math.max(openKeyInfo.getCreationTime(), openKeyInfo.getModificationTime());
+          if ((!isHsync && openKeyTime <= expiredCreationTimestamp) ||
               (openKeyInfo.getMetadata().containsKey(OzoneConsts.DELETED_HSYNC_KEY)) ||
               (openKeyInfo.getMetadata().containsKey(OzoneConsts.OVERWRITTEN_HSYNC_KEY))) {
             // add non-hsync'ed keys
