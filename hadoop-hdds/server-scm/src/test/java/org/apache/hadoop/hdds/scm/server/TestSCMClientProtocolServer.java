@@ -365,20 +365,6 @@ public class TestSCMClientProtocolServer {
   }
 
   @Test
-  public void testGetContainerIdExportStatusOfUnknownJobExplainsLeaderChange() throws Exception {
-    final SCMClientProtocolServer scmServer = new SCMClientProtocolServer(new OzoneConfiguration(),
-        scmWithExportManager(mock(ContainerExportManager.class)), mock(ReconfigurationHandler.class));
-    try {
-      assertThatThrownBy(() -> scmServer.getContainerIdExportStatus("job-9"))
-          .isInstanceOf(NonRetriableException.class)
-          .hasMessageContaining("job-9")
-          .hasMessageContaining("leader");
-    } finally {
-      scmServer.stop();
-    }
-  }
-
-  @Test
   public void testGetContainerIdExportStatusChecksReadAccessAndDelegates() throws Exception {
     final ContainerExportManager exportManager = mock(ContainerExportManager.class);
     final GetContainerIdExportStatusResponseProto expected = GetContainerIdExportStatusResponseProto.newBuilder()
@@ -419,7 +405,8 @@ public class TestSCMClientProtocolServer {
     try {
       assertThatThrownBy(() -> scmServer.getContainerIdExportStatus("no-such-job"))
           .isInstanceOf(NonRetriableException.class)
-          .hasMessageContaining("no-such-job");
+          .hasMessageContaining("no-such-job")
+          .hasMessageContaining("leader");
     } finally {
       scmServer.stop();
     }

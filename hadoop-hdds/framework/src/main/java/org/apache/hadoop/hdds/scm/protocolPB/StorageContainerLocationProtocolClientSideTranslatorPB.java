@@ -1369,9 +1369,7 @@ public final class StorageContainerLocationProtocolClientSideTranslatorPB
         .setMaxRows(maxRows)
         .setBatchSize(batchSize)
         .setPartSize(partSize);
-    if (requestId != null) {
-      request.setRequestId(requestId);
-    }
+    request.setRequestId(requestId == null || requestId.isEmpty() ? UUID.randomUUID().toString() : requestId);
     if (startContainerId != null) {
       request.setStartContainerID(startContainerId.getProtobuf());
     }

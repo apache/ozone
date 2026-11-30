@@ -580,7 +580,7 @@ public interface StorageContainerLocationInternalInterface extends Closeable {
    * @param batchSize container IDs fetched per listing query, or 0 for the SCM default
    * @param partSize container IDs written per part file, or 0 for the SCM default
    * @param requestId id the caller keeps across retries of one submit. If SCM already started a job for it, that
-   *                  job's id is returned and no second export starts.
+   *                  job's id is returned and no second export starts. If null or empty, the RPC client picks one.
    * @return the id of the submitted job
    * @throws IOException if the request is invalid, another export is running, or this is not the SCM leader
    */

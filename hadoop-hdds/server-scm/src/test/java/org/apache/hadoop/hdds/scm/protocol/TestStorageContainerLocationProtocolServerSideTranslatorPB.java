@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -85,6 +86,7 @@ import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.container.upgrade.UpgradeUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 /**
  * Tests that {@link StorageContainerLocationProtocolServerSideTranslatorPB} forwards each datanode's own current
@@ -186,11 +188,26 @@ class TestStorageContainerLocationProtocolServerSideTranslatorPB {
     verify(impl).submitContainerIdExport(isNull(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY), 
         eq(0L), eq(0), eq(0), eq("resend-me"));
 
-    // Every optional argument left out reaches the server as null / 0, and an unset request id as "".
-    client.submitContainerIdExport(null, null, SimplifiedContainerHealthStateForReporting.EMPTY,
-        0, 0, 0, null);
-    verify(impl).submitContainerIdExport(isNull(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY), 
-        eq(0L), eq(0), eq(0), eq(""));
+    // Every optional argument left out reaches the server as null / 0.
+    client.submitContainerIdExport(null, null, SimplifiedContainerHealthStateForReporting.EMPTY, 0, 0, 0, "last");
+    verify(impl).submitContainerIdExport(isNull(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY),
+        eq(0L), eq(0), eq(0), eq("last"));
+  }
+
+  @Test
+  void testSubmitContainerIdExportPicksAnIdWhenTheCallerGivesNone() throws Exception {
+    when(impl.submitContainerIdExport(any(), any(), any(), anyLong(), anyInt(), anyInt(), any())).thenReturn("job-1");
+    StorageContainerLocationProtocolClientSideTranslatorPB client = metadataClient();
+
+    client.submitContainerIdExport(null, null, SimplifiedContainerHealthStateForReporting.EMPTY, 0, 0, 0, null);
+    client.submitContainerIdExport(null, null, SimplifiedContainerHealthStateForReporting.EMPTY, 0, 0, 0, "");
+
+    ArgumentCaptor<String> requestIds = ArgumentCaptor.forClass(String.class);
+    verify(impl, times(2)).submitContainerIdExport(
+        any(), any(), any(), anyLong(), anyInt(), anyInt(), requestIds.capture());
+    assertThat(requestIds.getAllValues()).allSatisfy(id -> assertThat(id).isNotEmpty());
+    // Each call is a new export, so each gets its own id.
+    assertNotEquals(requestIds.getAllValues().get(0), requestIds.getAllValues().get(1));
   }
 
   @Test

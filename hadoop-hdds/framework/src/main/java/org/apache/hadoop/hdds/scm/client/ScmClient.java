@@ -447,7 +447,8 @@ public interface ScmClient extends Closeable {
    * @param partSize container IDs written per part file, or 0 for the SCM default
    * @param requestId id chosen by the caller for this one export request. If a reply is lost and the same request
    *                  is sent again with the same id, SCM returns the job it already started instead of starting a
-   *                  second export. Use a new id for each new export.
+   *                  second export. Use a new id for each new export. If null or empty, the RPC client picks one, which
+   *                  still protects the automatic retries of this one call.
    * @return the id of the submitted job
    * @throws IOException if the request is invalid, another export is running, or this is not the SCM leader
    */

@@ -37,10 +37,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.List;
+import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -575,6 +572,22 @@ public class TestContainerExportManager {
   }
 
   @Test
+  public void testEmptyRequestIdIsNotAnId() throws Exception {
+    when(containerManager.getContainerIDs(
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
+        .thenReturn(Collections.emptyList());
+
+    // The RPC layer hands over "" when a client sent no id. Two such submits must not be mistaken for one request.
+    final ExportJob first = exportManager.submitJob(
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "");
+    waitForDone(first.getId());
+    final ExportJob second = exportManager.submitJob(
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "");
+    assertNotEquals(first.getId(), second.getId());
+    waitForDone(second.getId());
+  }
+
+  @Test
   public void testRepeatedSubmitWhileRunningReturnsTheRunningJobNotAnError() throws Exception {
     final CountDownLatch listing = new CountDownLatch(1);
     final CountDownLatch release = new CountDownLatch(1);
@@ -636,6 +649,42 @@ public class TestContainerExportManager {
     assertEquals(ExecutionState.FAILED, status.getState());
     assertTrue(status.getErrorMessage().contains("more than " + maxParts + " part files"), status.getErrorMessage());
     assertFalse(Files.exists(tempDir.toPath().resolve(ExportFileManager.exportJobDirName(job.getId()))));
+  }
+
+  @Test
+  public void testExportWritingExactlyMaxPartsSucceeds() throws Exception {
+    // The limit is on the part count, so exactly maxParts parts is allowed and one more is not.
+    final int maxParts = 3;
+    exportManager.shutdown();
+    exportManager = newExportManager(1, 1_000, TEST_MAX_RETAINED, maxParts, () -> true);
+    when(containerManager.getContainerIDs(
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
+        .thenReturn(ids(1, 2, 3));
+    when(containerManager.getContainerIDs(
+        eq(ContainerID.valueOf(4)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
+        .thenReturn(Collections.emptyList());
+
+    final ExportJob job = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING);
+    final GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
+
+    assertEquals(ExecutionState.SUCCEEDED, status.getState());
+    assertEquals(maxParts, status.getIdsWritten());
+    assertTrue(archiveFile(job).exists());
+  }
+
+  @Test
+  public void testPartFileNamesSortInPartOrderUpToMaxParts() {
+    // The archive adds part files in name order, so the names must sort like the part numbers do.
+    final ExportJob job = new ExportJob(ExportScope.of(null, SimplifiedContainerHealthStateForReporting.MISSING),
+        ContainerID.valueOf(0), new ExportSizing(0, 1, 1, 1, 1), null);
+    final List<String> names = new ArrayList<>();
+    for (int part = 1; part <= ExportLimits.MAX_PARTS; part++) {
+      names.add(job.partFileName(part));
+    }
+    final List<String> sorted = new ArrayList<>(names);
+    Collections.sort(sorted);
+    assertEquals(names, sorted);
+    assertEquals(ExportLimits.MAX_PARTS, new HashSet<>(names).size());
   }
 
   @Test
