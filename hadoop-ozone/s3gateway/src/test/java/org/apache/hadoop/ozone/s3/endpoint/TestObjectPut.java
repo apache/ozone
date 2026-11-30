@@ -1204,6 +1204,8 @@ class TestObjectPut {
     assertEquals(
         RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE),
         bucket.getKey(KEY_NAME).getReplicationConfig());
+    // An empty storage-class header makes ObjectEndpoint pass no storage policy. OzoneBucketStub is used here, so no
+    // request reaches OM and no default policy is resolved; the key's storage policy stays null.
     assertNull(bucket.getKey(KEY_NAME).getStoragePolicy());
   }
 

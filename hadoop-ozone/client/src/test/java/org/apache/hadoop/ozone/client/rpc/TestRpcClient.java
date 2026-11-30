@@ -1275,31 +1275,13 @@ public class TestRpcClient {
     }
   }
 
-  private static OmTransport captureCreateKey(OzoneManagerVersion omVersion,
-      AtomicReference<CreateKeyRequest> captured) {
-    return new MockOmTransport() {
-      @Override
-      public OMResponse submitRequest(OMRequest request) throws IOException {
-        if (request.getCmdType() == Type.ServiceList) {
-          return OMResponse.newBuilder().setCmdType(Type.ServiceList).setStatus(Status.OK).setSuccess(true)
-              .setServiceListResponse(ServiceListResponse.newBuilder().addServiceInfo(om(omVersion).getProtobuf()))
-              .build();
-        }
-        if (request.getCmdType() == Type.CreateKey) {
-          captured.set(request.getCreateKeyRequest());
-          throw new IOException("Captured CreateKey request");
-        }
-        return super.submitRequest(request);
-      }
-    };
-  }
-
   /** Each options-based write sends the storage policy, the piggyback flag and its own condition field. */
   @ParameterizedTest
   @EnumSource(OptionsKeyWrite.class)
   void testCreateKeyOptionsWriteSendsStoragePolicy(OptionsKeyWrite operation) throws IOException {
     AtomicReference<CreateKeyRequest> captured = new AtomicReference<>();
-    RpcClient client = createRpcClient(captureCreateKey(OzoneManagerVersion.SOFTWARE_VERSION, captured));
+    RpcClient client = createRpcClient(transportWithOmVersion(OzoneManagerVersion.SOFTWARE_VERSION, Type.CreateKey,
+        request -> captured.set(request.getCreateKeyRequest())));
     try {
       CreateKeyOptions options = CreateKeyOptions.builder()
           .setReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE))
@@ -1309,7 +1291,7 @@ public class TestRpcClient {
 
       assertThatThrownBy(() -> operation.open(client, options))
           .isInstanceOf(IOException.class)
-          .hasMessage("Captured CreateKey request");
+          .hasMessage("captured");
       KeyArgs keyArgs = captured.get().getKeyArgs();
       assertThat(keyArgs.getStoragePolicy()).isEqualTo(HddsProtos.StoragePolicyProto.COLD);
       assertThat(captured.get().getDerivedKeyPiggyBacking()).isTrue();
@@ -1329,7 +1311,8 @@ public class TestRpcClient {
   @EnumSource(OptionsKeyWrite.class)
   void testCreateKeyOptionsWriteWithStoragePolicyRequiresSupportedOm(OptionsKeyWrite operation) throws IOException {
     AtomicReference<CreateKeyRequest> captured = new AtomicReference<>();
-    RpcClient client = createRpcClient(captureCreateKey(OzoneManagerVersion.S3_IF_NONE_MATCH_ETAG, captured));
+    RpcClient client = createRpcClient(transportWithOmVersion(OzoneManagerVersion.S3_IF_NONE_MATCH_ETAG,
+        Type.CreateKey, request -> captured.set(request.getCreateKeyRequest())));
     try {
       ReplicationConfig replication = RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE);
       CreateKeyOptions withPolicy = CreateKeyOptions.builder()
@@ -1346,7 +1329,7 @@ public class TestRpcClient {
 
       assertThatThrownBy(() -> operation.open(client, CreateKeyOptions.builder().setReplicationConfig(replication)
           .build()))
-          .hasMessage("Captured CreateKey request");
+          .hasMessage("captured");
       assertThat(captured.get().getKeyArgs().hasStoragePolicy()).isFalse();
     } finally {
       client.close();
