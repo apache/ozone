@@ -187,11 +187,6 @@ class TestStorageContainerLocationProtocolServerSideTranslatorPB {
         0, 0, 0, "resend-me");
     verify(impl).submitContainerIdExport(isNull(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY), 
         eq(0L), eq(0), eq(0), eq("resend-me"));
-
-    // Every optional argument left out reaches the server as null / 0.
-    client.submitContainerIdExport(null, null, SimplifiedContainerHealthStateForReporting.EMPTY, 0, 0, 0, "last");
-    verify(impl).submitContainerIdExport(isNull(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY),
-        eq(0L), eq(0), eq(0), eq("last"));
   }
 
   @Test
