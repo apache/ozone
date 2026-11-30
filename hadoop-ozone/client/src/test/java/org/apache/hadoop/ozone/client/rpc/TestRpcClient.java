@@ -64,6 +64,7 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.client.MockOmTransport;
 import org.apache.hadoop.ozone.client.MockXceiverClientFactory;
+import org.apache.hadoop.ozone.client.protocol.RenameObjectOptions;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
@@ -489,6 +490,25 @@ public class TestRpcClient {
       assertThat(reachedOm).hasMessage("Reached OM after version check");
       assertEquals(s3AuthCheck, transport.lastObjectTaggingRequest.getAssumeS3Context());
       assertEquals(2, transport.serviceInfoCalls.get());
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
+  void testRenameObjectNeedsOmSupport() throws Exception {
+    RpcClient client = createRpcClient();
+    try {
+      OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+      FieldUtils.writeField(client, "omVersion", OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+
+      // An older OM would ignore objectRename and rename with file system semantics.
+      OMException e = assertThrows(OMException.class, () -> client.renameObject("volume", "bucket", "from", "to",
+          RenameObjectOptions.newBuilder().build()));
+
+      assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, e.getResult());
+      verifyNoInteractions(om);
     } finally {
       client.close();
     }

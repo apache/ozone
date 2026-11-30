@@ -22,6 +22,7 @@ import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
+import java.util.Collections;
 import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
@@ -64,6 +65,28 @@ public class TestOMKeyRenameResponseWithFSO extends TestOMKeyRenameResponse {
     assertThat(omMetadataManager.getDirectoryTable().get(getDBKeyName(toDirInfo))).isNotNull();
     String renameDbKey = omMetadataManager.getRenameKey(volumeName, bucketName, toDirInfo.getObjectID());
     assertThat(omMetadataManager.getSnapshotRenamedTable().get(renameDbKey)).isEqualTo(dbFromKey);
+  }
+
+  /**
+   * An object rename that creates no directory and replaces no file leaves the bucket alone, and records the name
+   * the file has in the snapshot, as the file system rename does.
+   */
+  @Test
+  public void testObjectRenameRecordsSnapshotName() throws Exception {
+    OMRequestTestUtils.addSnapshotToTable(volumeName, bucketName, "snap", omMetadataManager);
+    OmKeyInfo fromKeyInfo = getOmKeyInfo(UUID.randomUUID().toString());
+    String dbFromKey = addKeyToTable(fromKeyInfo);
+    OmKeyInfo toKeyInfo = getOmKeyInfo(fromKeyInfo, "toKey");
+
+    new OMObjectRenameResponseWithFSO(getOkRenameResponse(), dbFromKey, getDBKeyName(toKeyInfo), toKeyInfo,
+        omMetadataManager.getVolumeId(volumeName), Collections.emptyList(), null, null, getBucketLayout())
+        .addToDBBatch(omMetadataManager, batchOperation);
+    omMetadataManager.getStore().commitBatchOperation(batchOperation);
+
+    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).get(dbFromKey)).isNull();
+    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).get(getDBKeyName(toKeyInfo))).isNotNull();
+    assertThat(omMetadataManager.getSnapshotRenamedTable().get(
+        omMetadataManager.getRenameKey(volumeName, bucketName, toKeyInfo.getObjectID()))).isEqualTo(dbFromKey);
   }
 
   private OMKeyRenameResponseWithFSO getDirectoryRenameResponse(OmKeyInfo fromDirInfo, OmKeyInfo toDirInfo)

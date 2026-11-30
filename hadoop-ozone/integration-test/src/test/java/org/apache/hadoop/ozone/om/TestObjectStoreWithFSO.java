@@ -22,8 +22,10 @@ import static org.apache.hadoop.hdds.client.ReplicationType.RATIS;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_FS_ITERATE_BATCH_SIZE;
 import static org.apache.hadoop.ozone.OzoneConsts.OZONE_URI_DELIMITER;
 import static org.apache.hadoop.ozone.OzoneConsts.OZONE_URI_SCHEME;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.ATOMIC_WRITE_CONFLICT;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_ALREADY_EXISTS;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.UPDATE_ID_NOT_MATCH;
 import static org.apache.ozone.test.OzoneTestBase.uniqueObjectName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -67,6 +69,7 @@ import org.apache.hadoop.ozone.client.OzoneKeyDetails;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.io.KeyOutputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
+import org.apache.hadoop.ozone.client.protocol.RenameObjectOptions;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -656,6 +659,40 @@ public abstract class TestObjectStoreWithFSO implements ClusterForTests.TestCase
         assertThrows(OMException.class, () -> bucket.renameKey(keyName1, keyName2),
             "Should throw exception as destin key already exists!");
     assertEquals(KEY_ALREADY_EXISTS, e.getResult());
+  }
+
+  /** The conditions of an object rename reach OM, which replaces an existing destination when they hold. */
+  @Test
+  public void testRenameObject() throws Exception {
+    String fromKeyName = "dir1/file1";
+    String toKeyName = "dir2/file2";
+    ObjectStore objectStore = client.getObjectStore();
+    OzoneBucket bucket = objectStore.getVolume(volumeName).getBucket(bucketName);
+    createTestKey(bucket, fromKeyName, "from");
+    createTestKey(bucket, toKeyName, "to");
+    final long fromGeneration = bucket.getKey(fromKeyName).getGeneration();
+    final long toGeneration = bucket.getKey(toKeyName).getGeneration();
+
+    assertObjectRenameFails(KEY_ALREADY_EXISTS, fromKeyName, toKeyName, RenameObjectOptions.newBuilder()
+        .setExpectedDestinationGeneration(OzoneConsts.EXPECTED_GEN_CREATE_IF_ABSENT));
+    assertObjectRenameFails(ATOMIC_WRITE_CONFLICT, fromKeyName, toKeyName, RenameObjectOptions.newBuilder()
+        .setExpectedDestinationGeneration(toGeneration + 1));
+    assertObjectRenameFails(UPDATE_ID_NOT_MATCH, fromKeyName, toKeyName, RenameObjectOptions.newBuilder()
+        .setExpectedSourceGeneration(fromGeneration + 1));
+
+    objectStore.getClientProxy().renameObject(volumeName, bucketName, fromKeyName, toKeyName,
+        RenameObjectOptions.newBuilder().setExpectedSourceGeneration(fromGeneration)
+            .setExpectedDestinationGeneration(toGeneration).build());
+
+    assertKeyRenamedEx(bucket, fromKeyName);
+    assertEquals("from".length(), bucket.getKey(toKeyName).getDataSize());
+  }
+
+  private void assertObjectRenameFails(OMException.ResultCodes expected, String fromKeyName, String toKeyName,
+      RenameObjectOptions.Builder options) {
+    OMException e = assertThrows(OMException.class, () -> client.getObjectStore().getClientProxy()
+        .renameObject(volumeName, bucketName, fromKeyName, toKeyName, options.build()));
+    assertEquals(expected, e.getResult());
   }
 
   @Test
