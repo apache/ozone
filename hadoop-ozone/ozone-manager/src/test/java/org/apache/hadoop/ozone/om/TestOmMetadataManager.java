@@ -1035,7 +1035,7 @@ public class TestOmMetadataManager {
     final long expiredTime = expireThreshold.negated().plusMillis(Time.now()).toMillis();
     final long now = Time.now();
 
-    // An overwrite inherits the creation time of the existing key, but it was opened recently.
+    // An overwrite inherits the creation time of the existing key, although it was opened recently.
     final String recentOverwrite = addOpenKey(bucketLayout, OMRequestTestUtils.createOmKeyInfo(volumeName,
             bucketName, "recentOverwrite", RatisReplicationConfig.getInstance(ONE))
         .setCreationTime(expiredTime).setModificationTime(now).setParentObjectID(1).build(), clientID);
