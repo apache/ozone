@@ -53,6 +53,7 @@ import org.apache.hadoop.ozone.client.protocol.ListStatusLightOptions;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
@@ -1350,6 +1351,16 @@ public class OzoneBucket extends WithMetadata {
    */
   public void deleteObjectTagging(String keyName) throws IOException {
     proxy.deleteObjectTagging(volumeName, name, keyName);
+  }
+
+  /**
+   * Enables Object Lock and sets the default retention for this bucket.
+   *
+   * @param defaultRetention the default retention, or null to clear the default
+   * @throws IOException if the configuration could not be set
+   */
+  public void setObjectLockConfiguration(BucketRetention defaultRetention) throws IOException {
+    proxy.setBucketObjectLockConfiguration(volumeName, name, defaultRetention, null);
   }
 
   /**

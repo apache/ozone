@@ -141,6 +141,7 @@ import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketEncryptionKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketInfoWithS3Context;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.CallerIdentityInfo;
 import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
@@ -3313,6 +3314,14 @@ public class RpcClient implements ClientProtocol {
         ozoneManagerClient.getLifecycleConfiguration(volumeName, bucketName);
     return OzoneLifecycleConfiguration.fromOmLifecycleConfiguration(
         lifecycleConfiguration);
+  }
+
+  @Override
+  public void setBucketObjectLockConfiguration(String volumeName, String bucketName,
+      BucketRetention defaultRetention, String expectedBucketOwner) throws IOException {
+    verifyVolumeName(volumeName);
+    verifyBucketName(bucketName);
+    ozoneManagerClient.setBucketObjectLockConfiguration(volumeName, bucketName, defaultRetention, expectedBucketOwner);
   }
 
   @Override

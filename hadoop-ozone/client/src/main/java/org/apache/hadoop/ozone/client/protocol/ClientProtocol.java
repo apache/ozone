@@ -50,6 +50,7 @@ import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.CallerIdentityInfo;
 import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
@@ -1805,6 +1806,14 @@ public interface ClientProtocol {
    * @throws IOException            if an error occurs while revoking the STS token
    */
   void revokeSTSToken(String originalAccessKeyId) throws IOException;
+
+  /**
+   * Enables Object Lock and sets the bucket's optional default retention.
+   */
+  default void setBucketObjectLockConfiguration(String volumeName, String bucketName,
+      BucketRetention defaultRetention, String expectedBucketOwner) throws IOException {
+    throw new UnsupportedOperationException("Bucket Object Lock is not supported");
+  }
 
   /**
    * Gets the lifecycle configuration information.

@@ -39,6 +39,7 @@ import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.client.protocol.ListStatusLightOptions;
 import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.CallerIdentityInfo;
 import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
@@ -936,6 +937,12 @@ final class S3ClientProtocol implements ClientProtocol {
   public OzoneLifecycleConfiguration getLifecycleConfiguration(String volumeName, String bucketName)
       throws IOException {
     return delegate.getLifecycleConfiguration(volumeName, bucketName);
+  }
+
+  @Override
+  public void setBucketObjectLockConfiguration(String volumeName, String bucketName,
+      BucketRetention defaultRetention, String expectedBucketOwner) throws IOException {
+    delegate.setBucketObjectLockConfiguration(volumeName, bucketName, defaultRetention, expectedBucketOwner);
   }
 
   @Override
