@@ -237,7 +237,14 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
       final long generation = idlePreadGeneration.get();
       final Pipeline pipeline = pipelineRef.get();
       // after an idle reader failed, retry on a new stream: the other idle readers may be just as stale
-      final IdlePreadReader idle = preadReuseEnabled && !retriedIdleReader ? leaseIdlePreadReader(pipeline) : null;
+      final IdlePreadReader idle;
+      try {
+        idle = preadReuseEnabled && !retriedIdleReader ? leaseIdlePreadReader(pipeline) : null;
+      } catch (IOException e) {
+        // Waiting for a stream permit timed out or was interrupted: retried like the same failure in initStreamRead.
+        handlePreadException(e, null, blockOffset, callRetries++);
+        continue;
+      }
       final XceiverClientGrpc client = idle != null ? idle.client : acquireGrpcClientForReadData(factory, pipeline);
       final StreamingReader reader = idle != null ? idle.reader : new StreamingReader(client);
       boolean reuse = false;
@@ -290,7 +297,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
 
   /**
    * Takes an idle reader that can serve a positioned read on {@code pipeline}, closing the ones that cannot, and
-   * takes a client permit back for it.
+   * takes a stream permit back for it.
    *
    * @return the reader, or null if there is none
    */
@@ -318,7 +325,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
    * @param generation {@link #idlePreadGeneration} when the positioned read started
    */
   private void returnIdlePreadReader(IdlePreadReader idle, long generation) {
-    // An idle reader must not hold one of the client's permits, which bound the requests in flight.
+    // An idle reader must not hold one of the client's stream permits, which bound the streams in use.
     idle.reader.releasePermitWhileIdle();
     if (closed || generation != idlePreadGeneration.get() || !reserveIdlePreadReaderSlot()) {
       closeIdlePreadReader(idle);
@@ -929,14 +936,14 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
       return !future.isDone() && responseQueue.isEmpty();
     }
 
-    /** Gives the client permit back while this open reader waits for its next request, see {@link #resumePermit}. */
+    /** Gives the stream permit back while this open reader waits for its next request, see {@link #resumePermit}. */
     void releasePermitWhileIdle() {
       releaseResources();
     }
 
-    /** Takes a client permit again before this reader sends another request. */
+    /** Takes a stream permit again before this reader sends another request. */
     void resumePermit() throws IOException {
-      client.resumeStreamRead();
+      client.resumeStreamRead(blockID);
       // Only after the permit is taken: a release in between, e.g. when the stream fails, must not release it.
       semaphoreReleased.set(false);
     }
