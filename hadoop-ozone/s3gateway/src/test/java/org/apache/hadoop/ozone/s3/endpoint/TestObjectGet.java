@@ -231,7 +231,7 @@ public class TestObjectGet {
       throws IOException, OS3Exception {
     when(headers.getHeaderString(IF_MODIFIED_SINCE_HEADER))
         .thenReturn(formatHttpDate(bucket.getKey(KEY_NAME)
-            .getModificationTime().plusSeconds(60)));
+            .getModificationTime()));
 
     Response response = get(rest, BUCKET_NAME, KEY_NAME);
     assertEquals(Response.Status.NOT_MODIFIED.getStatusCode(),
@@ -512,6 +512,20 @@ public class TestObjectGet {
     bucket.createDirectory(keyPath);
 
     assertErrorResponse(NO_SUCH_KEY, () -> get(rest, BUCKET_NAME, keyPath));
+  }
+
+  @Test
+  public void testGetWhenKeyIsDirectoryAndEndsWithASlash()
+      throws IOException, OS3Exception {
+    final String keyPath = "keyDir/";
+    OzoneConfiguration config = new OzoneConfiguration();
+    config.set(OZONE_S3G_FSO_DIRECTORY_CREATION_ENABLED, "true");
+    rest.setOzoneConfiguration(config);
+    bucket.createDirectory(keyPath);
+
+    Response response = get(rest, BUCKET_NAME, keyPath);
+    assertEquals(200, response.getStatus());
+    assertEquals("application/x-directory", response.getHeaderString("Content-Type"));
   }
 
   private static String formatHttpDate(Instant instant) {
