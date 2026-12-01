@@ -38,7 +38,7 @@ public class ECBlockReconstructedInputStream extends BlockExtendedInputStream {
   private ByteBuffer[] bufs;
   private final ByteBufferPool byteBufferPool;
   private boolean closed = false;
-  // Set by unbuffer() and by a failed stripe read: the next read must first seek to the current position.
+  // Set after unbuffer() or a failed stripe read, and cleared after a successful seek.
   private boolean unBuffered = false;
 
   private long position = 0;
@@ -92,7 +92,6 @@ public class ECBlockReconstructedInputStream extends BlockExtendedInputStream {
     allocateBuffers();
     if (unBuffered) {
       seek(getPos());
-      unBuffered = false;
     }
     int totalRead = 0;
     while (buf.hasRemaining() && getRemaining() > 0) {
@@ -203,6 +202,7 @@ public class ECBlockReconstructedInputStream extends BlockExtendedInputStream {
     // stripe offset.
     readAndSeekStripe(partial);
     position = pos;
+    unBuffered = false;
   }
 
   private void readAndSeekStripe(int offset) throws IOException {

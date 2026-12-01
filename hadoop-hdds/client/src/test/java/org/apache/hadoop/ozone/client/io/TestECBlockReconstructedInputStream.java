@@ -30,6 +30,8 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import com.google.common.util.concurrent.Uninterruptibles;
 import java.io.IOException;
@@ -422,6 +424,38 @@ public class TestECBlockReconstructedInputStream {
       resetAndAdvanceDataGenerator(readBufferSize);
       ECStreamTestUtil.assertBufferMatches(b, dataGenerator);
       assertEquals(readBufferSize * 2, stream.getPos());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testReadReusesStripeLoadedBySeek(boolean afterFailedSeek) throws IOException {
+    int stripeSize = repConfig.getEcChunkSize() * repConfig.getData();
+    int blockLength = stripeSize * 2;
+    ByteBuffer[] dataBufs = allocateBuffers(repConfig.getData(), repConfig.getEcChunkSize() * 2);
+    ECStreamTestUtil.randomFill(dataBufs, repConfig.getEcChunkSize(), dataGenerator, blockLength);
+    addDataStreamsToFactory(dataBufs, generateParity(dataBufs, repConfig));
+
+    Map<DatanodeDetails, Integer> dnMap = ECStreamTestUtil.createIndexMap(1, 2, 4, 5);
+    try (ECBlockReconstructedStripeInputStream stripeStream = spy(createStripeInputStream(dnMap, blockLength));
+        ECBlockReconstructedInputStream stream = new ECBlockReconstructedInputStream(repConfig, bufferPool,
+            stripeStream)) {
+      if (afterFailedSeek) {
+        IOException failure = new IOException("injected");
+        doThrow(failure).doCallRealMethod().when(stripeStream).readStripe(any());
+        assertThatThrownBy(() -> stream.seek(stripeSize + 100)).isSameAs(failure);
+      } else {
+        stream.unbuffer();
+      }
+
+      int seekPosition = 100;
+      stream.seek(seekPosition);
+      ByteBuffer b = ByteBuffer.allocate(1000);
+      assertEquals(b.capacity(), stream.read(b));
+      resetAndAdvanceDataGenerator(seekPosition);
+      ECStreamTestUtil.assertBufferMatches(b, dataGenerator);
+      assertEquals(seekPosition + b.capacity(), stream.getPos());
+      verify(stripeStream, times(afterFailedSeek ? 2 : 1)).readStripe(any());
     }
   }
 
