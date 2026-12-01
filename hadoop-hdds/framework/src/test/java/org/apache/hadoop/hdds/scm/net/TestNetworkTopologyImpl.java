@@ -971,6 +971,19 @@ class TestNetworkTopologyImpl {
     assertEquals(Integer.MAX_VALUE, cluster.getDistanceCost(dataNodes[0], removed));
   }
 
+  @Test
+  void testDistanceCostIsMaxWhenPathIsNotVisible() {
+    initNetworkTopology(new NodeSchema[] {ROOT_SCHEMA, RACK_SCHEMA, LEAF_SCHEMA},
+        new Node[] {createDatanode("1.1.1.1", "/r1"), createDatanode("2.2.2.2", "/r1")});
+    // In the tree, but its path is null, as a lock-free reader could see a node that is still being built.
+    Node unbuilt = mock(Node.class);
+    when(unbuilt.getLevel()).thenReturn(dataNodes[1].getLevel());
+    when(unbuilt.getAncestor(dataNodes[1].getLevel() - 1)).thenReturn(cluster.getNode(ROOT));
+
+    assertEquals(Integer.MAX_VALUE, cluster.getDistanceCost(unbuilt, dataNodes[0]));
+    assertEquals(Integer.MAX_VALUE, cluster.getDistanceCost(dataNodes[0], unbuilt));
+  }
+
   @ParameterizedTest
   @MethodSource("topologies")
   void testSortByDistanceCostWhileTopologyChanges(NodeSchema[] schemas, Node[] nodeArray) throws Exception {

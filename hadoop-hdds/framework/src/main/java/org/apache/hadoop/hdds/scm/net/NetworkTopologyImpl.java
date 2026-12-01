@@ -727,7 +727,8 @@ public class NetworkTopologyImpl implements NetworkTopology {
    * Same as {@link #getDistanceCost(Node, Node)} without taking {@link #netlock}, like HDFS
    * {@code NetworkTopology#getWeight}. Tree nodes are compared by path, like HDFS {@code NodeBase#equals},
    * so no child maps are read. A concurrent topology change can only make the result stale or
-   * {@link Integer#MAX_VALUE}, which is acceptable for ordering replicas.
+   * {@link Integer#MAX_VALUE}, which is acceptable for ordering replicas. Parents are read through the volatile
+   * {@code NodeImpl#parent}, so a node added concurrently is seen fully built.
    */
   private int getDistanceCostWithoutLock(Node node1, Node node2) {
     if (Objects.equals(node1, node2)) {
@@ -783,8 +784,13 @@ public class NetworkTopologyImpl implements NetworkTopology {
     return cost;
   }
 
+  /** Null-safe, so that a node or path that is not visible yet is never the same and cannot fail the sort. */
   private static boolean isSamePath(Node node1, Node node2) {
-    return node1 != null && node1.getNetworkFullPath().equals(node2.getNetworkFullPath());
+    if (node1 == null || node2 == null) {
+      return false;
+    }
+    final String path = node1.getNetworkFullPath();
+    return path != null && path.equals(node2.getNetworkFullPath());
   }
 
   /**
