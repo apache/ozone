@@ -49,6 +49,7 @@ import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientFactory;
 import org.apache.hadoop.ozone.client.io.OzoneInputStream;
+import org.apache.hadoop.ozone.container.common.statemachine.DatanodeConfiguration;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
@@ -86,7 +87,13 @@ public class TestStreamPositionedReadBenchmark {
 
   @BeforeAll
   void init() throws Exception {
-    cluster = MiniOzoneCluster.newBuilder(new OzoneConfiguration()).setNumDatanodes(5).build();
+    OzoneConfiguration conf = new OzoneConfiguration();
+    DatanodeConfiguration dnConfig = conf.getObject(DatanodeConfiguration.class);
+    // The gRPC event loop of a datanode gets a tenth of these threads; with the default one volume would get a single
+    // thread, and the datanode serving all RATIS preads would saturate it on socket writes.
+    dnConfig.setNumReadThreadPerVolume(80);
+    conf.setFromObject(dnConfig);
+    cluster = MiniOzoneCluster.newBuilder(conf).setNumDatanodes(5).build();
     cluster.waitForClusterToBeReady();
     oneShotClient = newClient(false);
     reuseClient = newClient(true);
