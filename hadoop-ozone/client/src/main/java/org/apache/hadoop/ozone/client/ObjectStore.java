@@ -132,14 +132,12 @@ public class ObjectStore {
    * @throws IOException - On failure, throws an exception like Bucket exists.
    */
   public void createS3Bucket(String bucketName) throws IOException {
-    OzoneVolume volume = getS3Volume();
     // Backwards compatibility:
     // When OM is pre-finalized for the bucket layout feature, it will block
     // the creation of all bucket types except legacy. If OBS bucket creation
     // fails for this reason, retry with legacy bucket layout.
     try {
-      volume.createBucket(bucketName,
-          BucketArgs.newBuilder().setBucketLayout(s3BucketLayout).build());
+      createS3Bucket(bucketName, s3BucketLayout);
     } catch (OMException ex) {
       if (ex.getResult() ==
           OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION) {
@@ -148,12 +146,21 @@ public class ObjectStore {
                 "pre-finalized for bucket layouts. Retrying creation with a " +
                 "{} bucket.",
             s3BucketLayout, fallbackLayout);
-        volume.createBucket(bucketName, BucketArgs.newBuilder()
-            .setBucketLayout(fallbackLayout).build());
+        createS3Bucket(bucketName, fallbackLayout);
       } else {
         throw ex;
       }
     }
+  }
+
+  /**
+   * Creates an S3 bucket with the given layout.
+   * @param bucketName - S3 bucket Name.
+   * @param bucketLayout - Layout of the bucket.
+   * @throws IOException - On failure, throws an exception like Bucket exists.
+   */
+  public void createS3Bucket(String bucketName, BucketLayout bucketLayout) throws IOException {
+    getS3Volume().createBucket(bucketName, BucketArgs.newBuilder().setBucketLayout(bucketLayout).build());
   }
 
   public OzoneBucket getS3Bucket(String bucketName) throws IOException {

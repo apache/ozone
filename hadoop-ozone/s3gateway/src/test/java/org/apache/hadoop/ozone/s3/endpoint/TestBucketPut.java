@@ -21,20 +21,29 @@ import static java.net.HttpURLConnection.HTTP_OK;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_ALREADY_EXISTS;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_ALREADY_OWNED_BY_YOU;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_BUCKET;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import javax.ws.rs.core.Response;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.BucketArgs;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
+import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.s3.signature.SignatureInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * This class test Create Bucket functionality.
@@ -43,6 +52,19 @@ public class TestBucketPut {
 
   private static final String BUCKET_OWNER = "my-s3-owner";
   private static final String OTHER_BUCKET_OWNER = "other-s3-owner";
+  private static final String DIRECTORY_BUCKET_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<Location><Type>AvailabilityZone</Type><Name>usw2-az1</Name></Location>"
+          + "<Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy><Type>Directory</Type></Bucket>"
+          + "</CreateBucketConfiguration>";
+  private static final String GENERAL_PURPOSE_BUCKET_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<LocationConstraint>us-west-2</LocationConstraint>"
+          + "</CreateBucketConfiguration>";
+  private static final String UNKNOWN_BUCKET_TYPE_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<Bucket><Type>Unknown</Type></Bucket>"
+          + "</CreateBucketConfiguration>";
 
   private String bucketName = OzoneConsts.BUCKET;
   private BucketEndpoint bucketEndpoint;
@@ -93,6 +115,37 @@ public class TestBucketPut {
     Response response = bucketEndpoint.put(bucketName, null);
     assertEquals(HTTP_OK, response.getStatus());
     assertNotNull(response.getLocation());
+  }
+
+  @Test
+  public void testCreateDirectoryBucket() throws Exception {
+    Response response = bucketEndpoint.put(bucketName, toInputStream(DIRECTORY_BUCKET_CONFIGURATION));
+
+    assertEquals(HTTP_OK, response.getStatus());
+    assertEquals(BucketLayout.FILE_SYSTEM_OPTIMIZED,
+        clientStub.getObjectStore().getS3Bucket(bucketName).getBucketLayout());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", GENERAL_PURPOSE_BUCKET_CONFIGURATION})
+  public void testCreateBucketWithoutBucketType(String body) throws Exception {
+    Response response = bucketEndpoint.put(bucketName, toInputStream(body));
+
+    assertEquals(HTTP_OK, response.getStatus());
+    assertNotEquals(BucketLayout.FILE_SYSTEM_OPTIMIZED,
+        clientStub.getObjectStore().getS3Bucket(bucketName).getBucketLayout());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"<CreateBucketConfiguration>", UNKNOWN_BUCKET_TYPE_CONFIGURATION})
+  public void testCreateBucketWithInvalidConfiguration(String body) throws Exception {
+    assertErrorResponse(MALFORMED_XML, () -> bucketEndpoint.put(bucketName, toInputStream(body)));
+
+    assertErrorResponse(NO_SUCH_BUCKET, () -> bucketEndpoint.head(bucketName));
+  }
+
+  private static InputStream toInputStream(String body) {
+    return new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
   }
 
   private BucketEndpoint newBucketEndpointWithRequestOwner(String requestOwner) {

@@ -17,15 +17,23 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
+
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PushbackInputStream;
+import java.util.function.Supplier;
+import javax.ws.rs.WebApplicationException;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.client.OzoneBucket;
+import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import org.apache.http.HttpStatus;
+import org.apache.ratis.util.MemoizedSupplier;
 
 /**
  * Handler for default bucket CRUD operations.
@@ -40,6 +48,11 @@ import org.apache.http.HttpStatus;
  * (configuration, headers, request context, audit logging, metrics, etc.).
  */
 public class BucketCrudHandler extends BucketOperationHandler {
+
+  private static final String DIRECTORY_BUCKET_TYPE = "Directory";
+
+  private static final Supplier<MessageUnmarshaller<CreateBucketConfiguration>> UNMARSHALLER =
+      MemoizedSupplier.valueOf(() -> new MessageUnmarshaller<>(CreateBucketConfiguration.class));
 
   /**
    * Handle only plain PUT bucket (create bucket), not subresources.
@@ -66,7 +79,11 @@ public class BucketCrudHandler extends BucketOperationHandler {
     context.setAction(S3GAction.CREATE_BUCKET);
 
     try {
-      getClient().getObjectStore().createS3Bucket(bucketName);
+      if (isDirectoryBucketRequest(bucketName, body)) {
+        getClient().getObjectStore().createS3Bucket(bucketName, BucketLayout.FILE_SYSTEM_OPTIMIZED);
+      } else {
+        getClient().getObjectStore().createS3Bucket(bucketName);
+      }
       getMetrics().updateCreateBucketSuccessStats(context.getStartNanos());
       return Response.status(HttpStatus.SC_OK)
           .header(HttpHeaders.LOCATION, "/" + bucketName)
@@ -75,6 +92,37 @@ public class BucketCrudHandler extends BucketOperationHandler {
       getMetrics().updateCreateBucketFailureStats(context.getStartNanos());
       throw e;
     }
+  }
+
+  /**
+   * Check whether the CreateBucketConfiguration in the request body, if any, asks for a directory bucket.
+   */
+  private static boolean isDirectoryBucketRequest(String bucketName, InputStream body)
+      throws IOException, OS3Exception {
+    if (body == null) {
+      return false;
+    }
+    // Read one byte to detect an empty body: InputStream#available() may return 0 before the body is buffered.
+    PushbackInputStream configuration = new PushbackInputStream(body);
+    int firstByte = configuration.read();
+    if (firstByte == -1) {
+      return false;
+    }
+    configuration.unread(firstByte);
+
+    String bucketType;
+    try {
+      bucketType = UNMARSHALLER.get().readFrom(configuration).getBucketType();
+    } catch (WebApplicationException ex) {
+      throw newError(MALFORMED_XML, bucketName, ex);
+    }
+    if (bucketType == null) {
+      return false;
+    }
+    if (!DIRECTORY_BUCKET_TYPE.equals(bucketType)) {
+      throw newError(MALFORMED_XML, bucketName);
+    }
+    return true;
   }
 
   /**

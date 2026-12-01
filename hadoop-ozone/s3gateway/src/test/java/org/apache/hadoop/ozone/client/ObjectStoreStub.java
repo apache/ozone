@@ -30,6 +30,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.scm.client.HddsClientUtils;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.util.Time;
 
 /**
@@ -134,6 +135,14 @@ public class ObjectStoreStub extends ObjectStore {
       createVolume(s3VolumeName);
     }
     volumes.get(s3VolumeName).createBucket(s3BucketName);
+  }
+
+  @Override
+  public void createS3Bucket(String s3BucketName, BucketLayout bucketLayout) throws IOException {
+    if (!volumes.containsKey(s3VolumeName)) {
+      createVolume(s3VolumeName);
+    }
+    volumes.get(s3VolumeName).createBucket(s3BucketName, BucketArgs.newBuilder().setBucketLayout(bucketLayout).build());
   }
 
   @Override
