@@ -73,10 +73,9 @@ import org.slf4j.LoggerFactory;
 public final class XceiverServerGrpc implements XceiverServerSpi {
   /**
    * Write-buffer watermarks of each client connection. Netty's default high watermark (64 KiB) is below one
-   * positioned-read reply (a 64 KiB range plus framing), so every reply flipped the connection unwritable and back:
-   * the HTTP/2 flow controller stopped part-way through the reply, the connection wrote that part to the socket, and
-   * the writable event made the flow controller flush the rest in a separate socket write. HTTP/2 flow control
-   * (gRPC's default 1 MiB connection window) still bounds how much each connection buffers.
+   * positioned-read reply (64 KiB plus framing), so every reply flipped the connection unwritable and back, costing an
+   * extra socket write. Raising it hardly changes memory use: replies wait in the flow controller's queue anyway. The
+   * low watermark is half the high one, as in Netty's default, so a connection does not flip back on every small drain.
    */
   @VisibleForTesting
   static final WriteBufferWaterMark CHILD_WRITE_BUFFER_WATER_MARK = new WriteBufferWaterMark(512 << 10, 1 << 20);
