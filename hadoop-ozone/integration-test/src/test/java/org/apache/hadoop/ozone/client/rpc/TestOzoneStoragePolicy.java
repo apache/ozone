@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.client.rpc;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_RATIS_PIPELINE_LIMIT;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_SCM_BLOCK_SIZE;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -27,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -94,9 +97,11 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OpenKeySession;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
+import org.apache.hadoop.ozone.shell.OzoneShell;
 import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -341,6 +346,61 @@ public class TestOzoneStoragePolicy {
         OzoneStoragePolicy.HOT.getCreationTier());
     assertDatanodeContainerAndBlock(keyInfo,
         OzoneStoragePolicy.HOT.getCreationTier());
+  }
+
+  /**
+   * {@code ozone sh key put --storage-policy} sets the storage policy of the key, and a put without it
+   * inherits the policy of the bucket. In both cases the data lands on the tier of the policy.
+   */
+  @Test
+  public void testShellPutKey(@TempDir Path tempDir) throws Exception {
+    startCluster(allTierTopology(RATIS_THREE.getRequiredNodes()));
+    Path dataFile = tempDir.resolve("data.txt");
+    Files.write(dataFile, UUID.randomUUID().toString().getBytes(UTF_8));
+
+    assertShellPutKeyHonoursPolicy(dataFile);
+    assertShellPutKeyInheritsAndOverridesBucketPolicy(dataFile);
+  }
+
+  private void assertShellPutKeyHonoursPolicy(Path dataFile) throws Exception {
+    OzoneBucket bucket = createBucket(null, BucketLayout.OBJECT_STORE);
+    for (OzoneStoragePolicy storagePolicy : OzoneStoragePolicy.values()) {
+      String keyName = UUID.randomUUID().toString();
+      shellPutKey(bucket, keyName, dataFile, "--storage-policy", storagePolicy.name());
+      assertKeyOnTier(lookupKey(bucket, keyName), storagePolicy);
+    }
+  }
+
+  private void assertShellPutKeyInheritsAndOverridesBucketPolicy(Path dataFile) throws Exception {
+    OzoneStoragePolicy bucketPolicy = OzoneStoragePolicy.COLD;
+    OzoneStoragePolicy keyPolicy = OzoneStoragePolicy.HOT;
+    OzoneBucket bucket = createBucket(bucketPolicy, BucketLayout.OBJECT_STORE);
+
+    String inheritedKey = UUID.randomUUID().toString();
+    shellPutKey(bucket, inheritedKey, dataFile);
+    assertKeyOnTier(lookupKey(bucket, inheritedKey), bucketPolicy);
+
+    String overriddenKey = UUID.randomUUID().toString();
+    shellPutKey(bucket, overriddenKey, dataFile, "-s", keyPolicy.name());
+    assertKeyOnTier(lookupKey(bucket, overriddenKey), keyPolicy);
+  }
+
+  private void assertKeyOnTier(OmKeyInfo keyInfo, OzoneStoragePolicy storagePolicy) throws IOException {
+    assertKeyInfo(keyInfo, storagePolicy);
+    assertScmContainerAndPipeline(keyInfo, storagePolicy.getCreationTier());
+    assertDatanodeContainerAndBlock(keyInfo, storagePolicy.getCreationTier());
+  }
+
+  /** Runs {@code ozone sh key put} against the cluster, with the replication the assertions expect. */
+  private void shellPutKey(OzoneBucket bucket, String keyName, Path dataFile, String... extraArgs) {
+    OzoneShell shell = new OzoneShell();
+    shell.setConfigurationOverrides(Collections.singletonMap(
+        OZONE_OM_ADDRESS_KEY, cluster.getConf().get(OZONE_OM_ADDRESS_KEY)));
+    List<String> args = new ArrayList<>(Arrays.asList("key", "put",
+        "--type", "RATIS", "--replication", "THREE",
+        bucket.getVolumeName() + "/" + bucket.getName() + "/" + keyName, dataFile.toString()));
+    args.addAll(Arrays.asList(extraArgs));
+    assertThat(shell.getCmd().execute(args.toArray(new String[0]))).isEqualTo(0);
   }
 
   /**

@@ -21,6 +21,7 @@ import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CHUNK_SIZE_DEFA
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CHUNK_SIZE_KEY;
 
 import com.google.common.base.Preconditions;
+import com.google.common.base.Strings;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -34,7 +35,9 @@ import java.util.Map;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
+import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
+import org.apache.hadoop.hdds.client.StoragePolicy;
 import org.apache.hadoop.io.IOUtils;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
@@ -42,6 +45,7 @@ import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.io.OzoneDataStreamOutput;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
+import org.apache.hadoop.ozone.client.protocol.CreateKeyOptions;
 import org.apache.hadoop.ozone.shell.OzoneAddress;
 import org.apache.hadoop.ozone.shell.ShellReplicationOptions;
 import picocli.CommandLine.Command;
@@ -69,9 +73,24 @@ public class PutKeyHandler extends KeyHandler {
       description = "Store key only if it already exists and its generation matches the value provided")
   private Long expectedGeneration;
 
+  @Option(names = {"--storage-policy", "-s"},
+      description = "Key StoragePolicy. Allowed values: HOT, WARM, COLD, null. "
+          + "If not specified, the key inherits the StoragePolicy of the bucket.")
+  private String storagePolicyStr;
+
+  private static final String NULL_STORAGE_POLICY = "null";
+
   @Override
   protected void execute(OzoneClient client, OzoneAddress address)
       throws IOException {
+
+    StoragePolicy storagePolicy = parseStoragePolicy(storagePolicyStr);
+    // TODO(HDDS-16679): Streaming writes support StoragePolicy.
+    Preconditions.checkArgument(!(stream && storagePolicy != null),
+        "--storage-policy is not supported together with --stream");
+    // TODO(HDDS-17963): rewriteKey supports StoragePolicy.
+    Preconditions.checkArgument(!(expectedGeneration != null && storagePolicy != null),
+        "--storage-policy is not supported together with --expected-generation");
 
     String volumeName = address.getVolumeName();
     String bucketName = address.getBucketName();
@@ -106,27 +125,46 @@ public class PutKeyHandler extends KeyHandler {
           replicationConfig, chunkSize);
     } else {
       async(dataFile, bucket, keyName, keyMetadata,
-          replicationConfig, chunkSize);
+          replicationConfig, chunkSize, storagePolicy);
+    }
+  }
+
+  /**
+   * Parse a user-supplied {@code --storage-policy} value into a {@link StoragePolicy}. Returns {@code null} when the
+   * caller passed "null" (any case) or an empty value, so that the key inherits the StoragePolicy of the bucket.
+   *
+   * @throws IllegalArgumentException if the value is not one of HOT, WARM, COLD, or "null".
+   */
+  private static StoragePolicy parseStoragePolicy(String value) {
+    if (Strings.isNullOrEmpty(value) || NULL_STORAGE_POLICY.equalsIgnoreCase(value)) {
+      return null;
+    }
+    try {
+      return OzoneStoragePolicy.valueOf(value.toUpperCase());
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException("Invalid storage policy: " + value
+          + ". Allowed String values are: HOT, WARM, COLD, or null.");
     }
   }
 
   private void async(
       File dataFile, OzoneBucket bucket,
       String keyName, Map<String, String> keyMetadata,
-      ReplicationConfig replicationConfig, int chunkSize)
+      ReplicationConfig replicationConfig, int chunkSize, StoragePolicy storagePolicy)
       throws IOException {
     if (isVerbose()) {
       out().println("API: async");
     }
     try (InputStream input = Files.newInputStream(dataFile.toPath());
-         OutputStream output = createOrReplaceKey(bucket, keyName, dataFile.length(), keyMetadata, replicationConfig)) {
+         OutputStream output = createOrReplaceKey(bucket, keyName, dataFile.length(), keyMetadata, replicationConfig,
+             storagePolicy)) {
       IOUtils.copyBytes(input, output, chunkSize);
     }
   }
 
   private OzoneOutputStream createOrReplaceKey(OzoneBucket bucket, String keyName,
-      long size, Map<String, String> keyMetadata, ReplicationConfig replicationConfig
-  ) throws IOException {
+      long size, Map<String, String> keyMetadata, ReplicationConfig replicationConfig,
+      StoragePolicy storagePolicy) throws IOException {
     if (expectedGeneration != null) {
       final long existingGeneration = expectedGeneration;
       Preconditions.checkArgument(existingGeneration > 0,
@@ -134,7 +172,12 @@ public class PutKeyHandler extends KeyHandler {
       return bucket.rewriteKey(keyName, size, existingGeneration, replicationConfig, keyMetadata);
     }
 
-    return bucket.createKey(keyName, size, replicationConfig, keyMetadata);
+    return bucket.createKey(keyName, CreateKeyOptions.builder()
+        .setSize(size)
+        .setReplicationConfig(replicationConfig)
+        .setMetadata(keyMetadata)
+        .setStoragePolicy(storagePolicy)
+        .build());
   }
 
   private void stream(
