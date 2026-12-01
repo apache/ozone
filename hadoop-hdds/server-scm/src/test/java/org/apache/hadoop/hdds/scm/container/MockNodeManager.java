@@ -117,6 +117,8 @@ public class MockNodeManager implements NodeManager {
   private NetworkTopology clusterMap;
   private ConcurrentMap<String, Set<String>> dnsToUuidMap;
   private int numHealthyDisksPerDatanode;
+  // Per datanode healthy volume count of a storage type. A storage type not in the map uses numHealthyDisksPerDatanode.
+  private final Map<StorageType, Integer> numHealthyVolumesPerType = new HashMap<>();
   private int numPipelinePerDatanode;
   private PendingContainerTracker pendingContainerTracker;
   private final OzoneConfiguration conf = new OzoneConfiguration();
@@ -994,7 +996,12 @@ public class MockNodeManager implements NodeManager {
 
   @Override
   public int totalHealthyVolumeCount() {
-    return healthyNodes.size() * numHealthyDisksPerDatanode;
+    return totalHealthyVolumeCount(null);
+  }
+
+  @Override
+  public int totalHealthyVolumeCount(StorageType type) {
+    return healthyNodes.size() * numHealthyVolumesPerType.getOrDefault(type, numHealthyDisksPerDatanode);
   }
 
   @Override
@@ -1029,6 +1036,11 @@ public class MockNodeManager implements NodeManager {
 
   public void setNumHealthyVolumes(int value) {
     numHealthyDisksPerDatanode = value;
+  }
+
+  /** Sets the healthy volume count per datanode for one storage type, in place of the count for all types. */
+  public void setNumHealthyVolumes(StorageType type, int value) {
+    numHealthyVolumesPerType.put(type, value);
   }
 
   /**

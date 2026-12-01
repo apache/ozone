@@ -17,22 +17,40 @@
 
 package org.apache.hadoop.ozone.client.io;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import org.apache.hadoop.fs.StorageType;
+import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
+import org.apache.hadoop.hdds.scm.ContainerClientMetrics;
+import org.apache.hadoop.hdds.scm.OzoneClientConfig;
+import org.apache.hadoop.hdds.scm.StreamBufferArgs;
+import org.apache.hadoop.hdds.scm.XceiverClientFactory;
 import org.apache.hadoop.hdds.scm.XceiverClientManager;
 import org.apache.hadoop.hdds.scm.XceiverClientSpi;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
+import org.apache.hadoop.hdds.scm.storage.BufferPool;
+import org.apache.hadoop.hdds.scm.storage.ECBlockOutputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullSource;
 
 /**
  * {@link ECBlockOutputStreamEntry} tests.
@@ -116,6 +134,48 @@ public class TestECBlockOutputStreamEntry {
           clients.stream().filter(c -> c.getRefcount() == 3).count());
       assertEquals(2,
           clients.stream().filter(c -> c.getRefcount() == 1).count());
+    }
+  }
+
+  /**
+   * Every node stream of an EC block gets the storage type of the entry, so that it is sent to the datanodes.
+   */
+  @ParameterizedTest
+  @NullSource
+  @EnumSource(value = StorageType.class, names = {"SSD", "DISK", "ARCHIVE"})
+  public void testNodeStreamsGetStorageTypeOfEntry(StorageType storageType) throws IOException {
+    ECReplicationConfig replicationConfig = new ECReplicationConfig("RS-3-2-1024k");
+    List<DatanodeDetails> nodes = IntStream.range(0, replicationConfig.getRequiredNodes())
+        .mapToObj(i -> aNode("127.0.0.1", "localhost", 2001 + i))
+        .collect(Collectors.toList());
+    Pipeline pipeline = Pipeline.newBuilder()
+        .setId(PipelineID.randomId())
+        .setReplicationConfig(replicationConfig)
+        .setState(Pipeline.PipelineState.OPEN)
+        .setNodes(nodes)
+        .build();
+    XceiverClientFactory clientFactory = mock(XceiverClientFactory.class);
+    when(clientFactory.acquireClient(any())).thenReturn(mock(XceiverClientSpi.class));
+    OzoneClientConfig clientConfig = new OzoneClientConfig();
+
+    ECBlockOutputStreamEntry.Builder builder = new ECBlockOutputStreamEntry.Builder();
+    builder.setBlockID(new BlockID(1, 1))
+        .setXceiverClientManager(clientFactory)
+        .setPipeline(pipeline)
+        .setLength(1024)
+        .setConfig(clientConfig)
+        .setBufferPool(BufferPool.empty())
+        .setClientMetrics(ContainerClientMetrics.acquire())
+        .setStreamBufferArgs(StreamBufferArgs.getDefaultStreamBufferArgs(replicationConfig, clientConfig))
+        .setExecutorServiceSupplier(() -> mock(ExecutorService.class))
+        .setStorageType(storageType);
+    ECBlockOutputStreamEntry entry = builder.build();
+
+    entry.checkStream();
+
+    for (int i = 0; i < replicationConfig.getRequiredNodes(); i++) {
+      assertThat(((ECBlockOutputStream) entry.getOutputStream()).getStorageType()).isEqualTo(storageType);
+      entry.useNextBlockStream();
     }
   }
 

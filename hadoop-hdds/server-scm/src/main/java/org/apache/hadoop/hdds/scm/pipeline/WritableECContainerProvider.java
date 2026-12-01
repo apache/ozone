@@ -96,12 +96,10 @@ public class WritableECContainerProvider
       ECReplicationConfig repConfig, String owner, ExcludeList excludeList,
       @Nonnull StorageTier storageTier)
       throws IOException {
-    // TODO StoragePolicy Support EC
-    int maximumPipelines = getMaximumPipelines(repConfig);
+    int maximumPipelines = getMaximumPipelines(repConfig, storageTier);
     int openPipelineCount;
     synchronized (this) {
-      openPipelineCount = pipelineManager.getPipelineCount(repConfig,
-          Pipeline.PipelineState.OPEN);
+      openPipelineCount = pipelineManager.getPipelines(repConfig, Pipeline.PipelineState.OPEN, storageTier).size();
       if (openPipelineCount < maximumPipelines) {
         try {
           return allocateContainer(repConfig, size, owner, excludeList, storageTier);
@@ -117,8 +115,8 @@ public class WritableECContainerProvider
             excludeList);
       }
     }
-    List<Pipeline> existingPipelines = pipelineManager.getPipelines(
-        repConfig, Pipeline.PipelineState.OPEN);
+    List<Pipeline> existingPipelines =
+        pipelineManager.getPipelines(repConfig, Pipeline.PipelineState.OPEN, storageTier);
     final int pipelineCount = existingPipelines.size();
     LOG.debug("Checking existing pipelines: {}", existingPipelines);
 
@@ -137,7 +135,7 @@ public class WritableECContainerProvider
       Pipeline pipeline = existingPipelines.get(pipelineIndex);
       synchronized (pipeline.getId()) {
         try {
-          ContainerInfo containerInfo = getContainerFromPipeline(pipeline);
+          ContainerInfo containerInfo = getContainerFromPipeline(pipeline, storageTier);
           if (containerInfo == null
               || !containerHasSpace(containerInfo, size)) {
             existingPipelines.remove(pipelineIndex);
@@ -186,11 +184,11 @@ public class WritableECContainerProvider
     }
   }
 
-  private int getMaximumPipelines(ECReplicationConfig repConfig) {
+  private int getMaximumPipelines(ECReplicationConfig repConfig, StorageTier storageTier) {
     final double factor = providerConfig.getPipelinePerVolumeFactor();
     int volumeBasedCount = 0;
     if (factor > 0) {
-      int volumes = nodeManager.totalHealthyVolumeCount();
+      int volumes = nodeManager.totalHealthyVolumeCount(storageTier.getUniformStorageType());
       volumeBasedCount = (int) (factor * volumes / repConfig.getRequiredNodes());
     }
     return Math.max(volumeBasedCount, providerConfig.getMinimumPipelines());
@@ -249,7 +247,7 @@ public class WritableECContainerProvider
     return false;
   }
 
-  private ContainerInfo getContainerFromPipeline(Pipeline pipeline)
+  private ContainerInfo getContainerFromPipeline(Pipeline pipeline, StorageTier storageTier)
       throws IOException {
     // Assume the container is still open if the below method returns it. On
     // container FINALIZE, ContainerManager will remove the container from the
@@ -258,12 +256,15 @@ public class WritableECContainerProvider
     // on a stale / dead node event (via close pipeline).
     NavigableSet<ContainerID> containers =
         pipelineManager.getContainersInPipeline(pipeline.getId());
-    // Assume 1 container per pipeline for EC
-    if (containers.isEmpty()) {
-      return null;
+    // Assume 1 container per pipeline for EC. Only a container of the requested StorageTier can be used;
+    // a container without a StorageTier (created before StorageTiers) never matches.
+    for (ContainerID containerID : containers) {
+      ContainerInfo container = containerManager.getContainer(containerID);
+      if (storageTier.equals(container.getStorageTier())) {
+        return container;
+      }
     }
-    ContainerID containerID = containers.first();
-    return containerManager.getContainer(containerID);
+    return null;
   }
 
   private boolean containerHasSpace(ContainerInfo container, long size) {
@@ -304,8 +305,9 @@ public class WritableECContainerProvider
         reconfigurable = true,
         tags = {SCM},
         description = "Factor used to calculate the maximum number of open pipelines for each EC replication " +
-            "config, based on the number of healthy volumes in the cluster. The limit is " +
-            "max(factor * total healthy volumes / (data + parity), ozone.scm.ec.pipeline.minimum). " +
+            "config and storage tier, based on the number of healthy volumes of that storage type in the cluster. " +
+            "The limit is max(factor * healthy volumes of the storage type / (data + parity), " +
+            "ozone.scm.ec.pipeline.minimum). " +
             "Setting it to 0 disables the volume-based limit, so only ozone.scm.ec.pipeline.minimum applies."
     )
     private double pipelinePerVolumeFactor = PIPELINE_PER_VOLUME_FACTOR_DEFAULT;

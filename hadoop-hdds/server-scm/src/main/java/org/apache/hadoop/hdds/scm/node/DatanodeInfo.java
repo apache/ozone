@@ -24,8 +24,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.hdds.ComponentVersion;
 import org.apache.hadoop.hdds.HDDSVersion;
+import org.apache.hadoop.hdds.client.StorageTypeUtils;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.CommandQueueReportProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.DatanodeVersionProto;
@@ -245,6 +247,26 @@ public class DatanodeInfo extends DatanodeDetails {
     try {
       lock.readLock().lock();
       return storageReports.size() - failedVolumeCount;
+    } finally {
+      lock.readLock().unlock();
+    }
+  }
+
+  /**
+   * Returns count of healthy volumes of one storage type reported from datanode.
+   * @param storageType the storage type of the volumes to count, or {@code null} to count every storage type
+   * @return count of healthy volumes
+   */
+  public int getHealthyVolumeCount(StorageType storageType) {
+    if (storageType == null) {
+      return getHealthyVolumeCount();
+    }
+    try {
+      lock.readLock().lock();
+      return (int) storageReports.stream()
+          .filter(r -> !(r.hasFailed() && r.getFailed()))
+          .filter(r -> StorageTypeUtils.getFromProtobuf(r.getStorageType()) == storageType)
+          .count();
     } finally {
       lock.readLock().unlock();
     }

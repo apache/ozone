@@ -514,6 +514,13 @@ public interface NodeManager extends StorageContainerNodeProtocol,
 
   int totalHealthyVolumeCount();
 
+  /**
+   * Returns the number of healthy volumes of one storage type on the in-service, healthy datanodes.
+   * @param storageType the storage type of the volumes to count, or {@code null} to count every storage type
+   * @return the number of healthy volumes
+   */
+  int totalHealthyVolumeCount(StorageType storageType);
+
   int pipelineLimit(DatanodeDetails dn);
 
   /**

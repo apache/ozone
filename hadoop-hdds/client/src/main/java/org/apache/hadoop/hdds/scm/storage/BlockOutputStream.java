@@ -331,6 +331,10 @@ public class BlockOutputStream extends OutputStream {
     return bufferPool;
   }
 
+  public StorageType getStorageType() {
+    return storageType;
+  }
+
   public IOException getIoException() {
     return ioException.get();
   }

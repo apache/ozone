@@ -386,6 +386,11 @@ public class SimpleMockNodeManager implements NodeManager {
 
   @Override
   public int totalHealthyVolumeCount() {
+    return totalHealthyVolumeCount(null);
+  }
+
+  @Override
+  public int totalHealthyVolumeCount(StorageType storageType) {
     return 0;
   }
 
