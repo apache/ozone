@@ -254,12 +254,11 @@ jobs:
 
       - name: Restore Hadoop AWS dependencies
         id: restore-hadoop-deps
-        # TODO reduce hard-code in HDDS-17509
-        if: ${{ inputs.script == 'acceptance' && contains(inputs.split, 'test-s3a.sh') }}
+        if: ${{ steps.versions.outputs.hadoop_version != '' }}
         uses: apache/infrastructure-actions/stash/restore@restore/v1
         with:
           path: ~/.cache/ozone/maven-repo
-          key: hadoop-${{ env.HADOOP_VERSION }}-deps
+          key: hadoop-${{ steps.versions.outputs.hadoop_version }}
 
       - name: Restore Ranger
         id: restore-ranger
