@@ -281,6 +281,8 @@ public class SCMStateMachine extends BaseStateMachine {
     addRatisEvent(message);
 
     scm.getScmContext().updateLeaderAndTerm(false, 0);
+    // The new leader is not known yet. notifyLeaderChanged updates the metrics again once it is.
+    scm.scmHAMetricsUpdate(null);
     scm.getSCMServiceManager().notifyStatusChanged();
   }
 
