@@ -122,11 +122,7 @@ public final class OmBucketInfo extends WithObjectID implements Auditable, CopyO
     this.volumeName = b.volumeName;
     this.bucketName = b.bucketName;
     this.acls = b.acls.build();
-    // A null versioningStatus means the bucket carries no S3 versioning status
-    // at all, mirroring the optional proto field: such a bucket is driven by the
-    // legacy isVersionEnabled flag alone. The flag is derived from the status
-    // only when a status was actually set, so that a legacy client enabling
-    // versioning does not silently opt an existing bucket into S3 versioning.
+    // Without a status, the bucket is driven by the legacy flag alone.
     this.versioningStatus = b.versioningStatus;
     this.isVersionEnabled = b.versioningStatus != null
         ? b.versioningStatus.toVersionEnabledFlag() : b.isVersionEnabled;
@@ -185,10 +181,7 @@ public final class OmBucketInfo extends WithObjectID implements Auditable, CopyO
   }
 
   /**
-   * Returns the S3-compatible versioning status; never null. A bucket that only
-   * carries the legacy isVersionEnabled flag is UNVERSIONED as far as S3
-   * versioning is concerned: the legacy flag selects the in-record block version
-   * list, which is a different feature.
+   * Returns the S3-compatible versioning status; never null. A bucket with only the legacy flag is UNVERSIONED.
    * @return BucketVersioningStatus
    */
   public BucketVersioningStatus getVersioningStatus() {
@@ -197,8 +190,7 @@ public final class OmBucketInfo extends WithObjectID implements Auditable, CopyO
   }
 
   /**
-   * Whether an S3 versioning status was explicitly set on this bucket, as
-   * opposed to the bucket carrying only the legacy isVersionEnabled flag.
+   * Whether an S3 versioning status was explicitly set on this bucket.
    * @return whether the optional status field is present
    */
   public boolean hasVersioningStatus() {
@@ -443,9 +435,7 @@ public final class OmBucketInfo extends WithObjectID implements Auditable, CopyO
     return toBuilder()
         .setStorageType(source.getStorageType())
         .setIsVersionEnabled(source.getIsVersionEnabled())
-        // Only when the real bucket actually carries a status: copying the
-        // value getVersioningStatus() derives for a legacy bucket would give
-        // the link an explicit status the real bucket does not have.
+        // Copy only a status the source bucket actually has set.
         .setVersioningStatus(source.hasVersioningStatus()
             ? source.getVersioningStatus() : null)
         .setBucketEncryptionKey(source.getEncryptionKeyInfo())
@@ -528,10 +518,7 @@ public final class OmBucketInfo extends WithObjectID implements Auditable, CopyO
     }
 
     /**
-     * Sets the legacy flag only. It deliberately does not derive a
-     * versioningStatus: a legacy client enabling versioning must not opt the
-     * bucket into S3 versioning semantics. Deriving the status is the job of
-     * OMBucketSetPropertyRequest, where an actual state transition is requested.
+     * Sets the legacy flag only; no versioning status is derived from it.
      */
     public Builder setIsVersionEnabled(boolean versionFlag) {
       this.isVersionEnabled = versionFlag;
@@ -695,9 +682,7 @@ public final class OmBucketInfo extends WithObjectID implements Auditable, CopyO
         .setQuotaInNamespace(quotaInNamespace)
         .setSnapshotUsedBytes(snapshotUsedBytes)
         .setSnapshotUsedNamespace(snapshotUsedNamespace);
-    // Written only when actually set, so that hasVersioningStatus() keeps
-    // telling a legacy-flag bucket apart from an S3-versioned one after a
-    // round trip through RocksDB.
+    // Written only when set, to keep hasVersioningStatus() across round trips.
     if (versioningStatus != null) {
       bib.setVersioningStatus(versioningStatus.toProto());
     }

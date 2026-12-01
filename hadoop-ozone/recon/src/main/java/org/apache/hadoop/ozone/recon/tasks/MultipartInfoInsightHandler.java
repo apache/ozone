@@ -17,11 +17,12 @@
 
 package org.apache.hadoop.ozone.recon.tasks;
 
+import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.MULTIPART_INFO_TABLE;
+
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.MutablePair;
-import org.apache.commons.lang3.tuple.Triple;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.TableIterator;
@@ -52,17 +53,39 @@ import org.slf4j.LoggerFactory;
  *   {@code uploadId/partNumber}.</li>
  * </ul>
  *
- * <p>The event handlers below only access {@code multipartInfoTable} events,
- * whose values embed parts only for the legacy schema. Split-schema part
- * sizes therefore cannot be accounted incrementally from these events (the
- * handler has no DB access and the event carries no part data).
- * So they are reconciled during the periodic reprocess in {@link #getTableSizeAndCount(String, OMMetadataManager)},
- * which reads the split {@code multipartPartsTable} directly.
+ * <p>Split-schema part sizes are accounted incrementally, one
+ * {@code multipartPartsTable} event at a time (see {@link #handlePartPutEvent},
+ * {@link #handlePartDeleteEvent}, {@link #handlePartUpdateEvent}), each O(1).
+ * {@code OmMultipartPartInfo} does not carry a replication config, so the parent
+ * MPU's config is cached here, keyed by uploadId, from the {@code multipartInfoTable}
+ * PUT/UPDATE events handled below; OM always writes {@code multipartInfoTable}
+ * before the corresponding {@code multipartPartsTable} row in the same batch, so the
+ * cache entry is available by the time a part event for that upload is processed.
+ * The cache is bounded (LRU) rather than explicitly evicted per upload, since a
+ * part-delete event can follow an info-table delete for the same upload within the
+ * same batch and still needs the cached config.
  */
 public class MultipartInfoInsightHandler implements OmTableHandler {
 
   private static final Logger LOG =
       LoggerFactory.getLogger(MultipartInfoInsightHandler.class);
+
+  private static final int MAX_CACHED_SPLIT_SCHEMA_UPLOADS = 10_000;
+
+  /**
+   * uploadId -> parent replication config, for split-schema MPUs, used to compute
+   * the replicated size of {@code multipartPartsTable} events in O(1). Bounded
+   * (LRU, access-order) so long-lived Recon processes do not grow this unbounded;
+   * a cache miss (e.g. under eviction pressure) simply skips that part's size
+   * update, which is reconciled by the next {@link #getTableSizeAndCount} reprocess.
+   */
+  private final Map<String, ReplicationConfig> splitSchemaUploadReplicationConfig =
+      new LinkedHashMap<String, ReplicationConfig>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, ReplicationConfig> eldest) {
+          return size() > MAX_CACHED_SPLIT_SCHEMA_UPLOADS;
+        }
+      };
 
   /**
    * Consumes the (unreplicated, replicated) size of a single multipart part.
@@ -85,6 +108,7 @@ public class MultipartInfoInsightHandler implements OmTableHandler {
       objectCountMap.computeIfPresent(getTableCountKeyFromTable(tableName),
           (k, count) -> count + 1L);
       applyLegacyPartSizes(multipartKeyInfo, tableName, unReplicatedSizeMap, replicatedSizeMap, true);
+      cacheSplitSchemaReplicationConfig(multipartKeyInfo);
     } else {
       LOG.warn("Put event does not have the Multipart Key Info for {}.", event.getKey());
     }
@@ -129,9 +153,54 @@ public class MultipartInfoInsightHandler implements OmTableHandler {
       OmMultipartKeyInfo newMultipartKeyInfo = (OmMultipartKeyInfo) event.getValue();
       applyLegacyPartSizes(oldMultipartKeyInfo, tableName, unReplicatedSizeMap, replicatedSizeMap, false);
       applyLegacyPartSizes(newMultipartKeyInfo, tableName, unReplicatedSizeMap, replicatedSizeMap, true);
+      // A split-schema MPU's multipartInfoTable row is rewritten (PUT->UPDATE) on
+      // every part commit, so refresh/populate the cache here too.
+      cacheSplitSchemaReplicationConfig(newMultipartKeyInfo);
     } else {
       LOG.warn("Update event does not have the Multipart Key Info for {}.", event.getKey());
     }
+  }
+
+  /**
+   * Invoked for a PUT (part committed) event on the {@code multipartPartsTable}.
+   * Adds this part's size to the {@code multipartInfoTable} totals in O(1).
+   */
+  public void handlePartPutEvent(OMDBUpdateEvent<OmMultipartPartKey, OmMultipartPartInfo> event,
+      Map<String, Long> unReplicatedSizeMap, Map<String, Long> replicatedSizeMap) {
+    if (event.getValue() != null) {
+      applyPartSize(event.getKey(), event.getValue(), unReplicatedSizeMap, replicatedSizeMap, true);
+    } else {
+      LOG.warn("Put event does not have the Multipart Part Info for {}.", event.getKey());
+    }
+  }
+
+  /**
+   * Invoked for a DELETE (part removed on abort/complete) event on the
+   * {@code multipartPartsTable}. Subtracts this part's size from the
+   * {@code multipartInfoTable} totals in O(1).
+   */
+  public void handlePartDeleteEvent(OMDBUpdateEvent<OmMultipartPartKey, OmMultipartPartInfo> event,
+      Map<String, Long> unReplicatedSizeMap, Map<String, Long> replicatedSizeMap) {
+    if (event.getValue() != null) {
+      applyPartSize(event.getKey(), event.getValue(), unReplicatedSizeMap, replicatedSizeMap, false);
+    } else {
+      LOG.warn("Delete event does not have the Multipart Part Info for {}.", event.getKey());
+    }
+  }
+
+  /**
+   * Invoked for an UPDATE (part re-uploaded with the same part number) event on
+   * the {@code multipartPartsTable}. Subtracts the old size and adds the new
+   * size from/to the {@code multipartInfoTable} totals in O(1).
+   */
+  public void handlePartUpdateEvent(OMDBUpdateEvent<OmMultipartPartKey, OmMultipartPartInfo> event,
+      Map<String, Long> unReplicatedSizeMap, Map<String, Long> replicatedSizeMap) {
+    if (event.getValue() == null || event.getOldValue() == null) {
+      LOG.warn("Update event does not have the old/new Multipart Part Info for {}.", event.getKey());
+      return;
+    }
+    applyPartSize(event.getKey(), event.getOldValue(), unReplicatedSizeMap, replicatedSizeMap, false);
+    applyPartSize(event.getKey(), event.getValue(), unReplicatedSizeMap, replicatedSizeMap, true);
   }
 
   /**
@@ -148,12 +217,12 @@ public class MultipartInfoInsightHandler implements OmTableHandler {
    * schema.
    */
   @Override
-  public Triple<Long, Long, Long> getTableSizeAndCount(String tableName,
+  public TableSizeAndCount getTableSizeAndCount(String tableName,
       OMMetadataManager omMetadataManager) throws IOException {
     long count = 0;
-    // left = unreplicated size, right = replicated size. A mutable pair is used
-    // so the running totals can be updated from the part-iteration lambda below.
-    final MutablePair<Long, Long> sizes = MutablePair.of(0L, 0L);
+    // SizeTotals is used so the running totals can be updated from the
+    // part-iteration callback below.
+    final SizeTotals sizes = new SizeTotals();
 
     // uploadId -> parent replication config, for split-schema MPUs. Their parts
     // live in multipartPartsTable but do not carry a replication config, so the
@@ -169,10 +238,7 @@ public class MultipartInfoInsightHandler implements OmTableHandler {
         if (kv != null && kv.getValue() != null) {
           OmMultipartKeyInfo multipartKeyInfo = kv.getValue();
           if (isLegacySchema(multipartKeyInfo)) {
-            forEachLegacyPart(multipartKeyInfo, (dataSize, replicatedSize) -> {
-              sizes.setLeft(sizes.getLeft() + dataSize);
-              sizes.setRight(sizes.getRight() + replicatedSize);
-            });
+            forEachLegacyPart(multipartKeyInfo, sizes::add);
           } else {
             // Split schema: parts are stored in multipartPartsTable. Remember
             // the parent replication config keyed by uploadId (last component
@@ -201,21 +267,19 @@ public class MultipartInfoInsightHandler implements OmTableHandler {
               continue;
             }
             long partDataSize = kv.getValue().getDataSize();
-            sizes.setLeft(sizes.getLeft() + partDataSize);
-            sizes.setRight(sizes.getRight()
-                + QuotaUtil.getReplicatedSize(partDataSize, replicationConfig));
+            sizes.add(partDataSize, QuotaUtil.getReplicatedSize(partDataSize, replicationConfig));
           }
         }
       }
     }
 
-    return Triple.of(count, sizes.getLeft(), sizes.getRight());
+    return new TableSizeAndCount(count, sizes.dataSize, sizes.replicatedSize);
   }
 
   /**
    * Adds (or subtracts) the sizes of a legacy MPU's embedded parts to the size
    * maps. Split-schema MPUs carry no embedded parts and are ignored here (their
-   * sizes are reconciled during reprocess; see class Javadoc).
+   * sizes are accounted per-part via {@link #handlePartPutEvent} and friends).
    *
    * @param add {@code true} to add the part sizes (PUT / new value in UPDATE),
    *            {@code false} to subtract them (DELETE / old value in UPDATE).
@@ -226,6 +290,39 @@ public class MultipartInfoInsightHandler implements OmTableHandler {
       updateSize(unReplicatedSizeMap, getUnReplicatedSizeKeyFromTable(tableName), dataSize, add, "unreplicated");
       updateSize(replicatedSizeMap, getReplicatedSizeKeyFromTable(tableName), replicatedSize, add, "replicated");
     });
+  }
+
+  /**
+   * Caches the replication config of a split-schema MPU, keyed by uploadId, for use
+   * by {@link #applyPartSize}. No-op for legacy-schema MPUs.
+   */
+  private void cacheSplitSchemaReplicationConfig(OmMultipartKeyInfo multipartKeyInfo) {
+    if (isLegacySchema(multipartKeyInfo)) {
+      return;
+    }
+    splitSchemaUploadReplicationConfig.put(multipartKeyInfo.getUploadID(), multipartKeyInfo.getReplicationConfig());
+  }
+
+  /**
+   * Adds (or subtracts) a single split-schema part's size to/from the
+   * {@code multipartInfoTable} size maps, using the parent MPU's replication
+   * config cached by {@link #cacheSplitSchemaReplicationConfig}. If the parent's
+   * config is not cached (e.g. evicted under memory pressure), the update is
+   * skipped with a warning; it is reconciled by the next reprocess.
+   */
+  private void applyPartSize(OmMultipartPartKey partKey, OmMultipartPartInfo partInfo,
+      Map<String, Long> unReplicatedSizeMap, Map<String, Long> replicatedSizeMap, boolean add) {
+    ReplicationConfig replicationConfig = splitSchemaUploadReplicationConfig.get(partKey.getUploadId());
+    if (replicationConfig == null) {
+      LOG.warn("No cached replication config for upload {}; skipping part size update.", partKey.getUploadId());
+      return;
+    }
+    long partDataSize = partInfo.getDataSize();
+    long partReplicatedSize = QuotaUtil.getReplicatedSize(partDataSize, replicationConfig);
+    updateSize(unReplicatedSizeMap, getUnReplicatedSizeKeyFromTable(MULTIPART_INFO_TABLE), partDataSize, add,
+        "unreplicated");
+    updateSize(replicatedSizeMap, getReplicatedSizeKeyFromTable(MULTIPART_INFO_TABLE), partReplicatedSize, add,
+        "replicated");
   }
 
   /**
@@ -276,5 +373,19 @@ public class MultipartInfoInsightHandler implements OmTableHandler {
   private static String getUploadIdFromMultipartKey(String multipartKey) {
     int idx = multipartKey.lastIndexOf(OzoneConsts.OM_KEY_PREFIX);
     return idx >= 0 ? multipartKey.substring(idx + OzoneConsts.OM_KEY_PREFIX.length()) : multipartKey;
+  }
+
+  /**
+   * The running unreplicated size of multipart parts paired with their running replicated size,
+   * used to accumulate the totals while iterating over the parts.
+   */
+  private static final class SizeTotals {
+    private long dataSize;
+    private long replicatedSize;
+
+    private void add(long data, long replicated) {
+      dataSize += data;
+      replicatedSize += replicated;
+    }
   }
 }

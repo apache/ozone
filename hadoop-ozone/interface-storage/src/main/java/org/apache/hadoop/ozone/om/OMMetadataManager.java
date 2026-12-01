@@ -17,8 +17,6 @@
 
 package org.apache.hadoop.ozone.om;
 
-import static org.apache.hadoop.ozone.OzoneConsts.OM_KEY_PREFIX;
-
 import com.google.common.annotations.VisibleForTesting;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -38,7 +36,6 @@ import org.apache.hadoop.hdds.utils.db.TablePrefixInfo;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.common.BlockGroup;
-import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
 import org.apache.hadoop.ozone.om.helpers.ListOpenFilesResult;
@@ -176,20 +173,14 @@ public interface OMMetadataManager extends DBStoreHAManager, AutoCloseable {
   String getOzoneKey(String volume, String bucket, String key);
 
   /**
-   * Given a volume, bucket, key and versionId, return the corresponding
-   * versionedKeyTable DB key: the versionId is appended as fixed-width hex of
-   * (Long.MAX_VALUE - versionId), so all versions of a key are adjacent and
-   * ordered newest first.
+   * Returns the versionedKeyTable DB key of the given key version. Versions
+   * of a key sort newest first.
    */
   String getVersionedOzoneKey(String volume, String bucket, String key, long versionId);
 
   /**
-   * Prefix under which all noncurrent versions of the given key are stored in
-   * the versionedKeyTable. The key name is separated from the versionId suffix
-   * by OM_VERSIONED_KEY_SEPARATOR rather than OM_KEY_PREFIX, so that a key's
-   * versions stay contiguous under this prefix and sort before any key nested
-   * under it: seeking this prefix yields exactly that key's versions, newest
-   * first.
+   * Returns the versionedKeyTable prefix covering exactly the versions of the
+   * given key.
    */
   String getVersionedOzoneKeyPrefix(String volume, String bucket, String key);
 
@@ -238,17 +229,6 @@ public interface OMMetadataManager extends DBStoreHAManager, AutoCloseable {
    * @return bytes of DB key.
    */
   String getOpenKey(String volume, String bucket, String key, String clientId);
-
-  /**
-   * Returns client ID in Long of an OpenKeyTable DB Key String.
-   * @param dbOpenKeyName An OpenKeyTable DB Key String.
-   * @return Client ID (Long)
-   */
-  static long getClientIDFromOpenKeyDBKey(String dbOpenKeyName) {
-    final int lastPrefix = dbOpenKeyName.lastIndexOf(OM_KEY_PREFIX);
-    final String clientIdString = dbOpenKeyName.substring(lastPrefix + 1);
-    return Long.parseLong(clientIdString);
-  }
 
   /**
    * Given a volume, check if it is empty, i.e there are no buckets inside it.
@@ -427,10 +407,7 @@ public interface OMMetadataManager extends DBStoreHAManager, AutoCloseable {
   Table<String, OmKeyInfo> getKeyTable(BucketLayout bucketLayout);
 
   /**
-   * Returns the versionedKeyTable holding noncurrent object versions
-   * (including noncurrent delete markers) of versioning-enabled buckets.
-   *
-   * @return versionedKeyTable.
+   * Returns the table of noncurrent object versions.
    */
   Table<String, OmKeyInfo> getVersionedKeyTable();
 
@@ -536,7 +513,7 @@ public interface OMMetadataManager extends DBStoreHAManager, AutoCloseable {
   /**
    * @return list all LifecycleConfigurations.
    */
-  List<OmLifecycleConfiguration> listLifecycleConfigurations() throws OMException;
+  List<OmLifecycleConfiguration> listLifecycleConfigurations() throws IOException;
 
   /**
    * Fetches the lifecycle configuration by bucketName.
@@ -553,6 +530,14 @@ public interface OMMetadataManager extends DBStoreHAManager, AutoCloseable {
    * @return meta table reference.
    */
   Table<String, String> getMetaTable();
+
+  /**
+   * Gets the S3RevokedStsTokenTable.
+   *
+   * @return Table.
+   */
+  Table<String, Long> getS3RevokedStsTokenTable();
+
 
   /**
    * Returns number of rows in a table.  This should not be used for very
@@ -574,6 +559,18 @@ public interface OMMetadataManager extends DBStoreHAManager, AutoCloseable {
    */
   <KEY, VALUE> long countEstimatedRowsInTable(Table<KEY, VALUE> table)
       throws IOException;
+
+  /**
+   * Returns the number of buckets that exist in the bucket table cache,
+   * excluding entries marked for deletion (cache values with a null payload).
+   * Used for enforcing {@code ozone.om.max.buckets} where
+   * {@link Table#getEstimatedKeyCount()} would still count delete tombstones
+   * until cache cleanup runs.
+   *
+   * @return number of live buckets
+   * @throws IOException
+   */
+  long countLiveBuckets() throws IOException;
 
   /**
    * Return the existing upload keys which includes volumeName, bucketName,
@@ -610,6 +607,9 @@ public interface OMMetadataManager extends DBStoreHAManager, AutoCloseable {
    * @return table names in OM DB.
    */
   Set<String> listTableNames();
+
+  Iterator<Map.Entry<CacheKey<String>, CacheValue<OmVolumeArgs>>>
+      getVolumeIterator();
 
   Iterator<Map.Entry<CacheKey<String>, CacheValue<OmBucketInfo>>>
       getBucketIterator();

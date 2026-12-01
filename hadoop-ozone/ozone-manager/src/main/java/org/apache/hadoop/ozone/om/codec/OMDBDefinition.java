@@ -53,13 +53,14 @@ import org.apache.ozone.compaction.log.CompactionLogEntry;
  * OM database definitions.
  * <pre>
  * {@code
- * User, Token and Secret Tables:
+ * User, Token, Secret and Revoked STS Token Tables:
  * |------------------------------------------------------------------------|
- * |        Column Family |                 Mapping                         |
+ * |          Column Family |                 Mapping                       |
  * |------------------------------------------------------------------------|
- * |            userTable |             /user :- UserVolumeInfo             |
- * |          dTokenTable |      OzoneTokenID :- renew_time                 |
- * |        s3SecretTable | s3g_access_key_id :- s3Secret                   |
+ * |              userTable |             /user :- UserVolumeInfo           |
+ * |            dTokenTable |      OzoneTokenID :- renew_time               |
+ * |          s3SecretTable | s3g_access_key_id :- s3Secret                 |
+ * | s3RevokedStsTokenTable | originalAccessKeyId :- revocationTimeMillis   |
  * |------------------------------------------------------------------------|
  * }
  * </pre>
@@ -146,7 +147,7 @@ import org.apache.ozone.compaction.log.CompactionLogEntry;
 public final class OMDBDefinition extends DBDefinition.WithMap {
 
   //---------------------------------------------------------------------------
-  // User, Token and Secret Tables:
+  // User, Token, Secret and Revoked STS Token Tables:
   public static final String USER_TABLE = "userTable";
   /** userTable: /user :- UserVolumeInfo. */
   public static final DBColumnFamilyDefinition<String, PersistedUserVolumeInfo> USER_TABLE_DEF
@@ -167,6 +168,16 @@ public final class OMDBDefinition extends DBDefinition.WithMap {
       = new DBColumnFamilyDefinition<>(S3_SECRET_TABLE,
           StringCodec.get(),
           S3SecretValue.getCodec());
+
+  public static final String S3_REVOKED_STS_TOKEN_TABLE = "s3RevokedStsTokenTable";
+  /**
+   * s3RevokedStsTokenTable: originalAccessKeyId :- revocationTimeMillis.
+   * The value is the revocation cutoff in milliseconds.
+   */
+  public static final DBColumnFamilyDefinition<String, Long> S3_REVOKED_STS_TOKEN_TABLE_DEF
+      = new DBColumnFamilyDefinition<>(S3_REVOKED_STS_TOKEN_TABLE,
+          StringCodec.get(),
+          LongCodec.get());
 
   //---------------------------------------------------------------------------
   // Volume, Bucket, Prefix and Transaction Tables:
@@ -217,12 +228,8 @@ public final class OMDBDefinition extends DBDefinition.WithMap {
   public static final String VERSIONED_KEY_TABLE = "versionedKeyTable";
   /**
    * versionedKeyTable: /volume/bucket/key\0revVersionId :- KeyInfo.
-   * Noncurrent object versions (including noncurrent delete markers) of
-   * versioning-enabled buckets; the current version stays in keyTable.
-   * revVersionId is the fixed-width hex of (Long.MAX_VALUE - versionId), so
-   * versions of a key are adjacent and ordered newest first. The separator is
-   * OM_VERSIONED_KEY_SEPARATOR (0x00), not '/', because OBJECT_STORE key names
-   * contain '/' verbatim.
+   * Noncurrent object versions; the current version stays in keyTable.
+   * revVersionId is hex(Long.MAX_VALUE - versionId), so newest sorts first.
    */
   public static final DBColumnFamilyDefinition<String, OmKeyInfo> VERSIONED_KEY_TABLE_DEF
       = new DBColumnFamilyDefinition<>(VERSIONED_KEY_TABLE,
@@ -388,6 +395,7 @@ public final class OMDBDefinition extends DBDefinition.WithMap {
           USER_TABLE_DEF,
           VERSIONED_KEY_TABLE_DEF,
           VOLUME_TABLE_DEF,
+          S3_REVOKED_STS_TOKEN_TABLE_DEF,
           LIFECYCLE_CONFIGURATION_TABLE_DEF,
           LIFECYCLE_SCAN_STATE_TABLE_DEF);
 

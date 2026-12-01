@@ -39,7 +39,7 @@ import org.apache.hadoop.ozone.client.OzoneClientFactory;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
-import org.apache.ozone.test.NonHATests;
+import org.apache.ozone.test.ClusterForTests;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -50,7 +50,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * with/without versioning.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-public abstract class TestOzoneRpcClientWithKeyLatestVersion implements NonHATests.TestCase {
+public abstract class TestOzoneRpcClientWithKeyLatestVersion implements ClusterForTests.TestCase {
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
@@ -67,12 +67,12 @@ public abstract class TestOzoneRpcClientWithKeyLatestVersion implements NonHATes
 
       for (boolean versioning : new boolean[] {false, true}) {
         String bucketName = UUID.randomUUID().toString();
-        volume.createBucket(bucketName,
-            BucketArgs.newBuilder()
-                .setVersioning(versioning)
-                .build());
+        volume.createBucket(bucketName, BucketArgs.newBuilder().build());
 
         OzoneBucket bucket = volume.getBucket(bucketName);
+        if (versioning) {
+          bucket.setVersioning(true);
+        }
         String keyName = UUID.randomUUID().toString();
         byte[] content = RandomUtils.secure().randomBytes(128);
         int versions = RandomUtils.secure().randomInt(2, 5);

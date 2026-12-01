@@ -29,11 +29,13 @@ import org.apache.hadoop.hdds.protocol.StorageType;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.common.BekInfoUtils;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
+import org.apache.hadoop.ozone.om.OzoneConfigUtil;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
@@ -80,14 +82,20 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
   @Override
   public OMRequest preExecute(OzoneManager ozoneManager)
       throws IOException {
+    final OMRequest omRequest = super.preExecute(ozoneManager);
+
     long modificationTime = Time.now();
     OzoneManagerProtocolProtos.SetBucketPropertyRequest.Builder
-        setBucketPropertyRequestBuilder = getOmRequest()
+        setBucketPropertyRequestBuilder = omRequest
         .getSetBucketPropertyRequest().toBuilder()
         .setModificationTime(modificationTime);
 
     BucketArgs bucketArgs =
-        getOmRequest().getSetBucketPropertyRequest().getBucketArgs();
+        omRequest.getSetBucketPropertyRequest().getBucketArgs();
+
+    if (bucketArgs.hasDefaultReplicationConfig()) {
+      OzoneConfigUtil.toDefaultReplicationConfig(bucketArgs.getDefaultReplicationConfig());
+    }
 
     if (bucketArgs.hasBekInfo()) {
       KeyProviderCryptoExtension kmsProvider = ozoneManager.getKmsProvider();
@@ -98,9 +106,8 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
       setBucketPropertyRequestBuilder.setBucketArgs(bucketArgsBuilder.build());
     }
 
-    return getOmRequest().toBuilder()
+    return omRequest.toBuilder()
         .setSetBucketPropertyRequest(setBucketPropertyRequestBuilder)
-        .setUserInfo(getUserInfo())
         .build();
   }
 
@@ -118,7 +125,7 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
     omMetrics.incNumBucketUpdates();
 
     BucketArgs bucketArgs = setBucketPropertyRequest.getBucketArgs();
-    OmBucketArgs omBucketArgs = OmBucketArgs.getFromProtobuf(bucketArgs);
+    OmBucketArgs omBucketArgs = null;
 
     String volumeName = bucketArgs.getVolumeName();
     String bucketName = bucketArgs.getBucketName();
@@ -133,6 +140,12 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
     boolean acquiredBucketLock = false, success = true;
     OMClientResponse omClientResponse = null;
     try {
+      // Parse here, so that an invalid replication config fails the request
+      if (bucketArgs.hasDefaultReplicationConfig()) {
+        OzoneConfigUtil.toDefaultReplicationConfig(bucketArgs.getDefaultReplicationConfig());
+      }
+      omBucketArgs = OmBucketArgs.getFromProtobuf(bucketArgs);
+
       // check Acl
       if (ozoneManager.getAclsEnabled()) {
         checkAclPermission(ozoneManager, volumeName, bucketName);
@@ -177,20 +190,13 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
       Boolean versioning = omBucketArgs.getIsVersionEnabled();
       BucketVersioningStatus newVersioningStatus = omBucketArgs.getVersioningStatus();
       if (versioning != null) {
-        // Apply the legacy flag on its own; setVersioningStatus below overrides
-        // it when a status is also being set.
+        // Overridden below when a status is also being set.
         bucketInfoBuilder.setIsVersionEnabled(versioning);
       }
       if (newVersioningStatus == null && versioning != null
           && dbBucketInfo.hasVersioningStatus()) {
-        // Legacy flag from an older client against a bucket that already has an
-        // S3 versioning status: keep the two consistent. Disabling maps to
-        // SUSPENDED, since the S3 state machine forbids returning to
-        // UNVERSIONED once versioning has been enabled.
-        //
-        // On a bucket without a status the flag is left alone: it selects the
-        // legacy in-record block version list, and an old client must not be
-        // able to opt a bucket into S3 versioning semantics.
+        // Legacy flag on a bucket that already has a status: true maps to ENABLED, false to SUSPENDED.
+        // On a bucket without a status, the flag only drives the legacy feature.
         newVersioningStatus = versioning
             ? BucketVersioningStatus.ENABLED : BucketVersioningStatus.SUSPENDED;
       }
@@ -259,7 +265,7 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
 
     // Performing audit logging outside of the lock.
     markForAudit(auditLogger, buildAuditMessage(OMAction.UPDATE_BUCKET,
-        omBucketArgs.toAuditMap(), exception, userInfo));
+        omBucketArgs == null ? null : omBucketArgs.toAuditMap(), exception, userInfo));
 
     // return response.
     if (success) {
@@ -410,8 +416,7 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
   )
   public static OMRequest disallowSetBucketPropertyWithVersioningStatus(
       OMRequest req, ValidationContext ctx) throws OMException {
-    if (!ctx.versionManager()
-        .isAllowed(OMLayoutFeature.OBJECT_VERSIONING)) {
+    if (!ctx.versionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_VERSIONING)) {
       SetBucketPropertyRequest propReq =
           req.getSetBucketPropertyRequest();
       if (propReq.hasBucketArgs()
