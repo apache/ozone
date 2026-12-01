@@ -138,16 +138,7 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
   Pair<Pair<Integer, Long>, Boolean> processKeyDeletes(Map<String, PurgedKey> keyBlocksList,
       Map<String, RepeatedOmKeyInfo> keysToModify, List<String> renameEntries,
       String snapTableKey, UUID expectedPreviousSnapshotId) throws IOException {
-    return TracingUtil.executeInternalSpan("KeyDeletingService", () -> {
-      TracingUtil.addAttributesToCurrentSpan("keyCount", keyBlocksList.size());
-      return processKeyDeletesInternal(keyBlocksList, keysToModify, renameEntries, snapTableKey,
-          expectedPreviousSnapshotId);
-    });
-  }
-
-  private Pair<Pair<Integer, Long>, Boolean> processKeyDeletesInternal(Map<String, PurgedKey> keyBlocksList,
-      Map<String, RepeatedOmKeyInfo> keysToModify, List<String> renameEntries,
-      String snapTableKey, UUID expectedPreviousSnapshotId) throws IOException {
+    TracingUtil.addAttributesToCurrentSpan("keyCount", keyBlocksList.size());
     long startTime = Time.monotonicNow();
     Pair<Pair<Integer, Long>, Boolean> purgeResult = Pair.of(Pair.of(0, 0L), false);
     
@@ -177,13 +168,11 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
       LOG.info("Skipping SCM call as all {} keys are empty", keyBlocksList.size());
     } else {
       int blockGroupCount = nonEmptyKeyBlocksList.size();
-      blockDeletionResults = TracingUtil.executeInternalSpan(
-          "deleteKeyBlocks",
-          () -> {
-            TracingUtil.addAttributesToCurrentSpan("blockGroupCount", blockGroupCount);
-            return scmClient.deleteKeyBlocks(nonEmptyKeyBlocksList.values().stream()
-                .map(PurgedKey::getBlockGroup).collect(Collectors.toList()));
-          });
+      blockDeletionResults = TracingUtil.executeInNewSpan("deleteKeyBlocks", () -> {
+        TracingUtil.addAttributesToCurrentSpan("blockGroupCount", blockGroupCount);
+        return scmClient.deleteKeyBlocks(nonEmptyKeyBlocksList.values().stream()
+            .map(PurgedKey::getBlockGroup).collect(Collectors.toList()));
+      });
     }
 
     if (keyBlocksList.size() != nonEmptyKeyBlocksList.size()) {
@@ -723,19 +712,22 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
           } else if (!isPreviousPurgeTransactionFlushed()) {
             return EmptyTaskResult.newResult();
           }
-          try (UncheckedAutoCloseableSupplier<OmSnapshot> omSnapshot = snapInfo == null ? null :
-              omSnapshotManager.getActiveSnapshot(snapInfo.getVolumeName(), snapInfo.getBucketName(),
-                  snapInfo.getName())) {
-            KeyManager keyManager = snapInfo == null ? getOzoneManager().getKeyManager()
-                : omSnapshot.get().getKeyManager();
-            processDeletedKeysForStore(snapInfo, keyManager, omSnapshot, remainNum);
-          }
+          final SnapshotInfo storeSnapInfo = snapInfo;
+          TracingUtil.executeInternalSpan("KeyDeletingService", () -> {
+            try (UncheckedAutoCloseableSupplier<OmSnapshot> omSnapshot = storeSnapInfo == null ? null :
+                omSnapshotManager.getActiveSnapshot(storeSnapInfo.getVolumeName(), storeSnapInfo.getBucketName(),
+                    storeSnapInfo.getName())) {
+              KeyManager keyManager = storeSnapInfo == null ? getOzoneManager().getKeyManager()
+                  : omSnapshot.get().getKeyManager();
+              processDeletedKeysForStore(storeSnapInfo, keyManager, omSnapshot, remainNum);
+            } catch (InterruptedException e) {
+              LOG.error("Interruption while running delete files background task for store {}.", storeSnapInfo, e);
+              Thread.currentThread().interrupt();
+            }
+          });
         } catch (IOException e) {
           LOG.error("Error while running delete files background task for store {}. Will retry at next run.",
               snapInfo, e);
-        } catch (InterruptedException e) {
-          LOG.error("Interruption while running delete files background task for store {}.", snapInfo, e);
-          Thread.currentThread().interrupt();
         }
       }
       // By design, no one cares about the results of this call back.

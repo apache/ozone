@@ -562,6 +562,15 @@ public class TestTracingUtil {
   }
 
   @Test
+  public void testExecuteInternalSpanReturnsEmptyExportWhenTracingOff() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean("ozone.tracing.enabled", false);
+    TracingUtil.initTracing("test-tracing-off", conf.getObject(TracingConfig.class));
+    TracingUtil.executeInternalSpan("root", () ->
+        assertEquals("", exportCurrentSpan()));
+  }
+
+  @Test
   public void testExecuteInternalSpanSuppressesNestedWhenInternalTracingOff() {
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.setBoolean("ozone.tracing.enabled", true);

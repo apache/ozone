@@ -71,15 +71,15 @@ public final class TracingUtil {
   private static BatchSpanProcessor batchSpanProcessor;
   private static boolean mdcContextStorageInstalled;
   public static final String GLOBAL_TRACER_NAME = "ozone";
+  private static final IdGenerator NON_SAMPLED_ID_GENERATOR = IdGenerator.random();
 
   private TracingUtil() {
   }
 
   /** OTel no-op span with a valid, non-sampled context: nested and remote spans inherit "not sampled". */
   private static Span nonSampledSpan() {
-    IdGenerator ids = IdGenerator.random();
-    return Span.wrap(SpanContext.create(ids.generateTraceId(), ids.generateSpanId(),
-        TraceFlags.getDefault(), TraceState.getDefault()));
+    return Span.wrap(SpanContext.create(NON_SAMPLED_ID_GENERATOR.generateTraceId(),
+        NON_SAMPLED_ID_GENERATOR.generateSpanId(), TraceFlags.getDefault(), TraceState.getDefault()));
   }
 
   /**
@@ -544,16 +544,6 @@ public final class TracingUtil {
   }
 
   /**
-   * Execute timer-driven internal work in a span gated by {@code ozone.tracing.internal.enabled}.
-   * If no root may be started, runs under a non-sampled (no-op) context, so nested and remote spans are not
-   * recorded.
-   */
-  public static <R, E extends Exception> R executeInternalSpan(String spanName,
-      CheckedSupplier<R, E> supplier) throws E {
-    return executeInSpan(buildInternalSpan(spanName), supplier);
-  }
-
-  /**
    * Execute {@code supplier} in the given {@code span}.
    *
    * @return the value returned by {@code supplier}
@@ -724,6 +714,8 @@ public final class TracingUtil {
    * Creates a new span, using the current context as a parent if valid;
    * Otherwise starts a root span only when {@code ozone.tracing.enabled=true};
    * if not, returns an invalid span so application-aware mode never starts a new trace.
+   * A valid but non-sampled parent yields a non-recording span carrying that context, so the decision
+   * not to sample propagates to nested and remote spans.
    */
   private static Span buildSpan(String spanName, SpanKind spanKind) {
     Context currentContext = Context.current();
@@ -749,25 +741,10 @@ public final class TracingUtil {
   }
 
   private static Span buildInternalSpan(String spanName) {
-    Context currentContext = Context.current();
-    Span parentSpan = Span.fromContext(currentContext);
-    SpanContext parentContext = parentSpan.getSpanContext();
-    if (parentContext.isValid()) {
-      if (!parentContext.isSampled()) {
-        return Span.wrap(parentContext);
-      }
-      return tracer.spanBuilder(spanName)
-          .setParent(currentContext)
-          .setSpanKind(SpanKind.INTERNAL)
-          .startSpan();
+    if (!Span.current().getSpanContext().isValid() && !canStartInternalRootSpan()) {
+      return tracingEnabled ? nonSampledSpan() : Span.getInvalid();
     }
-    if (!canStartInternalRootSpan()) {
-      return nonSampledSpan();
-    }
-    return tracer.spanBuilder(spanName)
-        .setNoParent()
-        .setSpanKind(SpanKind.INTERNAL)
-        .startSpan();
+    return buildSpan(spanName, SpanKind.INTERNAL);
   }
 
   /**

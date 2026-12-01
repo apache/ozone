@@ -248,32 +248,36 @@ public class DeletedBlockLogImpl
     try {
       ArrayList<DeletedBlocksTransaction> txsToBeAdded = new ArrayList<>();
       long currentBatchSizeBytes = 0;
-      long batchFirstTxID = -1;
-      long batchLastTxID = -1;
+      long firstTxID = -1;
+      long lastTxID = -1;
       for (Map.Entry<Long, List<DeletedBlock>> entry :
           containerBlocksMap.entrySet()) {
         long nextTXID = sequenceIdGen.getNextId(SequenceIdType.delTxnId);
+        if (firstTxID == -1) {
+          firstTxID = nextTXID;
+        }
+        lastTxID = nextTXID;
         DeletedBlocksTransaction tx = constructNewTransaction(nextTXID,
             entry.getKey(), entry.getValue());
-        if (txsToBeAdded.isEmpty()) {
-          batchFirstTxID = nextTXID;
-        }
-        batchLastTxID = nextTXID;
         txsToBeAdded.add(tx);
         long txSize = tx.getSerializedSize();
         currentBatchSizeBytes += txSize;
 
         if (currentBatchSizeBytes >= logAppenderQueueByteLimit) {
-          int txCount = txsToBeAdded.size();
-          addTransactionsWithTracing(txsToBeAdded, batchFirstTxID, batchLastTxID, txCount);
-          metrics.incrBlockDeletionTransactionCreated(txCount);
+          transactionStatusManager.addTransactions(txsToBeAdded);
+          metrics.incrBlockDeletionTransactionCreated(txsToBeAdded.size());
           txsToBeAdded.clear();
           currentBatchSizeBytes = 0;
         }
       }
       if (!txsToBeAdded.isEmpty()) {
-        addTransactionsWithTracing(txsToBeAdded, batchFirstTxID, batchLastTxID, txsToBeAdded.size());
+        transactionStatusManager.addTransactions(txsToBeAdded);
         metrics.incrBlockDeletionTransactionCreated(txsToBeAdded.size());
+      }
+      if (!containerBlocksMap.isEmpty()) {
+        TracingUtil.addAttributesToCurrentSpan("firstTxID", firstTxID);
+        TracingUtil.addAttributesToCurrentSpan("lastTxID", lastTxID);
+        TracingUtil.addAttributesToCurrentSpan("txCount", containerBlocksMap.size());
       }
     } finally {
       lock.unlock();
@@ -560,15 +564,5 @@ public class DeletedBlockLogImpl
         lock.unlock();
       }
     }
-  }
-
-  private void addTransactionsWithTracing(ArrayList<DeletedBlocksTransaction> txs,
-      long firstTxID, long lastTxID, int txCount) throws IOException {
-    TracingUtil.executeInNewSpan("DeletedBlockLog.addTransactions", () -> {
-      TracingUtil.addAttributesToCurrentSpan("firstTxID", firstTxID);
-      TracingUtil.addAttributesToCurrentSpan("lastTxID", lastTxID);
-      TracingUtil.addAttributesToCurrentSpan("txCount", txCount);
-      transactionStatusManager.addTransactions(txs);
-    });
   }
 }
