@@ -648,6 +648,8 @@ public final class TracingUtil {
   /**
    * A TextMapGetter implementation to extract tracing info from String.
    * The carrier has the form {@code key1=value1;key2=value2;} as written by {@link #exportCurrentSpan()}.
+   * A value is everything after the first '=' of its entry, so W3C {@code tracestate} values keep their '='.
+   * Entries are not trimmed or validated here; the propagator validates the values it reads.
    * Stateless: each lookup scans the carrier instead of building a map, so one instance is shared.
    */
   public static class TextExtractor implements io.opentelemetry.context.propagation.TextMapGetter<String> {
@@ -656,24 +658,9 @@ public final class TracingUtil {
     @Override
     public Iterable<String> keys(String carrier) {
       Set<String> keys = new LinkedHashSet<>();
-      scan(carrier, null, keys);
-      return keys;
-    }
-
-    @Override
-    public String get(String carrier, String key) {
-      return key == null ? null : scan(carrier, key, null);
-    }
-
-    /**
-     * Same rules as {@code split(";")} then {@code split("=")} with {@code length == 2} and trimmed key/value;
-     * the last duplicate wins. Returns the value of {@code key}, or collects all keys into {@code keysOut}.
-     */
-    private static String scan(String carrier, String key, Set<String> keysOut) {
       if (carrier == null) {
-        return null;
+        return keys;
       }
-      String found = null;
       int len = carrier.length();
       int start = 0;
       while (start < len) {
@@ -681,42 +668,34 @@ public final class TracingUtil {
         if (end < 0) {
           end = len;
         }
-        // Like String.split("="): trailing '=' characters produce no value.
-        int valueEnd = end;
-        while (valueEnd > start && carrier.charAt(valueEnd - 1) == '=') {
-          valueEnd--;
-        }
         int eq = carrier.indexOf('=', start);
-        if (eq >= 0 && eq < valueEnd) {
-          int eq2 = carrier.indexOf('=', eq + 1);
-          if (eq2 < 0 || eq2 >= valueEnd) {
-            int ks = trimStart(carrier, start, eq);
-            int ke = trimEnd(carrier, ks, eq);
-            if (keysOut != null) {
-              keysOut.add(carrier.substring(ks, ke));
-            } else if (ke - ks == key.length() && carrier.startsWith(key, ks)) {
-              int vs = trimStart(carrier, eq + 1, valueEnd);
-              found = carrier.substring(vs, trimEnd(carrier, vs, valueEnd));
-            }
-          }
+        if (eq >= 0 && eq < end) {
+          keys.add(carrier.substring(start, eq));
         }
         start = end + 1;
       }
-      return found;
+      return keys;
     }
 
-    private static int trimStart(String s, int from, int to) {
-      while (from < to && s.charAt(from) <= ' ') {
-        from++;
+    @Override
+    public String get(String carrier, String key) {
+      if (carrier == null || key == null) {
+        return null;
       }
-      return from;
-    }
-
-    private static int trimEnd(String s, int from, int to) {
-      while (to > from && s.charAt(to - 1) <= ' ') {
-        to--;
+      int len = carrier.length();
+      int start = 0;
+      while (start < len) {
+        int end = carrier.indexOf(';', start);
+        if (end < 0) {
+          end = len;
+        }
+        int eq = start + key.length();
+        if (eq < end && carrier.charAt(eq) == '=' && carrier.startsWith(key, start)) {
+          return carrier.substring(eq + 1, end);
+        }
+        start = end + 1;
       }
-      return to;
+      return null;
     }
   }
 
