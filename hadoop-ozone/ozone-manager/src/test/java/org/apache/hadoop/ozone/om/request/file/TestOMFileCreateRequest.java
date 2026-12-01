@@ -45,7 +45,6 @@ import static org.mockito.Mockito.when;
 import com.google.protobuf.ByteString;
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -62,7 +61,6 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.ozone.OzoneAcl;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketEncryptionKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
@@ -87,62 +85,6 @@ import org.junit.jupiter.params.provider.ValueSource;
  * Tests OMFileCreateRequest.
  */
 public class TestOMFileCreateRequest extends OMKeyRequestTests {
-
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  public void testPreExecuteSetsLayoutVersion(boolean finalized) throws Exception {
-    when(ozoneManager.getVersionManager().getApparentVersion()).thenReturn(finalized
-        ? OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO);
-    OMRequest request = createFileRequest(volumeName, bucketName, keyName,
-        HddsProtos.ReplicationFactor.ONE, HddsProtos.ReplicationType.RATIS, true, false);
-    request = request.toBuilder().setLayoutVersion(OzoneManagerProtocolProtos.LayoutVersion.newBuilder()
-        .setVersion((finalized ? OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO
-            : OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME).serialize())).build();
-    OMRequest result = getOMFileCreateRequest(request).preExecute(ozoneManager);
-    assertEquals((finalized ? OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME
-        : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO).serialize(), result.getLayoutVersion().getVersion());
-  }
-
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  public void testOverwriteOfOldFileIsNotExpired(boolean finalized) throws Exception {
-    when(ozoneManager.getOzoneLockProvider()).thenReturn(new OzoneLockProvider(false, false));
-    when(ozoneManager.getVersionManager().getApparentVersion()).thenReturn(finalized
-        ? OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO);
-    addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
-    OmKeyInfo.Builder existing = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName,
-        replicationConfig).setCreationTime(1L);
-    String dbKey;
-    if (getBucketLayout().isFileSystemOptimized()) {
-      long volumeId = omMetadataManager.getVolumeId(volumeName);
-      long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
-      existing.setParentObjectID(bucketId).setObjectID(bucketId + 1);
-      dbKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, bucketId, keyName);
-    } else {
-      dbKey = omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
-    }
-    omMetadataManager.getKeyTable(getBucketLayout()).put(dbKey, existing.build());
-
-    OMRequest input = createFileRequest(volumeName, bucketName, keyName,
-        HddsProtos.ReplicationFactor.ONE, HddsProtos.ReplicationType.RATIS, true, false);
-    OMRequest request = getOMFileCreateRequest(input).preExecute(ozoneManager);
-    OMClientResponse response = getOMFileCreateRequest(request).validateAndUpdateCache(ozoneManager, 100L);
-    assertTrue(response.getOMResponse().getSuccess());
-    long clientId = request.getCreateFileRequest().getClientID();
-    OmKeyInfo openKeyInfo = verifyPathInOpenKeyTable(keyName, clientId, true);
-    String dbOpenKey;
-    if (getBucketLayout().isFileSystemOptimized()) {
-      long volumeId = omMetadataManager.getVolumeId(volumeName);
-      long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
-      dbOpenKey = omMetadataManager.getOpenFileName(volumeId, bucketId, bucketId, keyName, clientId);
-    } else {
-      dbOpenKey = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, clientId);
-    }
-    omMetadataManager.getOpenKeyTable(getBucketLayout()).put(dbOpenKey, openKeyInfo);
-    Duration threshold = Duration.ofDays(7);
-    assertEquals(finalized, omMetadataManager.getExpiredOpenKeys(threshold, 100, getBucketLayout(), threshold)
-        .getOpenKeyBuckets().isEmpty());
-  }
 
   @Test
   public void testPreExecute() throws Exception {

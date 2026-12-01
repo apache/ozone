@@ -131,13 +131,6 @@ public abstract class OMKeyRequest extends OMClientRequest {
 
   private BucketLayout bucketLayout = BucketLayout.DEFAULT;
 
-  protected boolean useOverwriteOpenKeyTime() {
-    // The request version is replicated with the log, so replay uses the original behavior.
-    // Requests without a version predate this feature and use the legacy behavior.
-    return getOmRequest().hasLayoutVersion()
-        && getOmRequest().getLayoutVersion().getVersion() >= OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME.serialize();
-  }
-
   public OMKeyRequest(OMRequest omRequest) {
     super(omRequest);
   }
@@ -1024,12 +1017,12 @@ public abstract class OMKeyRequest extends OMClientRequest {
           @Nullable OmBucketInfo omBucketInfo,
           OMFileRequest.OMPathInfo omPathInfo,
           long transactionLogIndex, long objectID,
-          ReplicationConfig replicationConfig, OmConfig config, boolean recordOpenTime)
+          ReplicationConfig replicationConfig, OmConfig config)
           throws IOException {
 
     return prepareFileInfo(omMetadataManager, keyArgs, dbKeyInfo, size,
             locations, encInfo, prefixManager, omBucketInfo, omPathInfo,
-            transactionLogIndex, objectID, replicationConfig, config, recordOpenTime);
+            transactionLogIndex, objectID, replicationConfig, config);
   }
 
   /**
@@ -1048,7 +1041,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
           OMFileRequest.OMPathInfo omPathInfo,
           long transactionLogIndex, long objectID,
           ReplicationConfig replicationConfig,
-          OmConfig config, boolean recordOpenTime) throws IOException {
+          OmConfig config) throws IOException {
     if (keyArgs.getIsMultipartKey()) {
       return prepareMultipartFileInfo(omMetadataManager, keyArgs,
               size, locations, encInfo, prefixManager, omBucketInfo,
@@ -1078,10 +1071,6 @@ public abstract class OMKeyRequest extends OMClientRequest {
           .setUpdateID(transactionLogIndex)
           .setTags(KeyValueUtil.getFromProtobuf(keyArgs.getTagsList()))
           .setFileEncryptionInfo(encInfo);
-
-      if (recordOpenTime) {
-        builder.setCreationTime(keyArgs.getModificationTime());
-      }
 
       if (keyArgs.hasExpectedDataGeneration()) {
         builder.setExpectedDataGeneration(keyArgs.getExpectedDataGeneration());

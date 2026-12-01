@@ -135,41 +135,6 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
         new Object[]{false, false});
   }
 
-  @ParameterizedTest
-  @CsvSource({"false, false", "true, false", "false, true"})
-  public void testOverwriteOfOldKeyIsNotExpiredOpenKey(boolean finalized, boolean legacy) throws Exception {
-    when(ozoneManager.getOzoneLockProvider()).thenReturn(new OzoneLockProvider(false, false));
-    when(ozoneManager.getVersionManager().getApparentVersion()).thenReturn(finalized
-        ? OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO);
-    addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
-    OmKeyInfo existingKey = createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig)
-        .setCreationTime(1L).build();
-    omMetadataManager.getKeyTable(getBucketLayout()).put(getOzoneKey(), existingKey);
-
-    OMRequest input = createKeyRequest(false, 0, 100, replicationConfig, null);
-    input = input.toBuilder().setLayoutVersion(OzoneManagerProtocolProtos.LayoutVersion.newBuilder()
-        .setVersion((finalized ? OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO
-            : OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME).serialize())).build();
-    OMRequest request = doPreExecute(input);
-    assertEquals((finalized ? OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME
-        : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO).serialize(), request.getLayoutVersion().getVersion());
-    if (legacy) {
-      request = request.toBuilder().clearLayoutVersion().build();
-    }
-    // Simulate replay after the local gate state changes.
-    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME))
-        .thenReturn(!finalized);
-    OMClientResponse response = getOMKeyCreateRequest(request).validateAndUpdateCache(ozoneManager, 100L);
-    assertEquals(OK, response.getOMResponse().getStatus());
-    String openKey = getOpenKey(request.getCreateKeyRequest().getClientID());
-    OmKeyInfo openKeyInfo = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(openKey);
-    omMetadataManager.getOpenKeyTable(getBucketLayout()).put(openKey, openKeyInfo);
-
-    Duration threshold = Duration.ofDays(7);
-    assertEquals(finalized, omMetadataManager.getExpiredOpenKeys(threshold, 100, getBucketLayout(), threshold)
-        .getOpenKeyBuckets().isEmpty());
-  }
-
   @Test
   public void testPreExecuteWithNormalKey() throws Exception {
     ReplicationConfig ratis3Config =
@@ -558,7 +523,8 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     assertNotNull(openKeyInfo);
     assertEquals(existingKeyInfo.getUpdateID(),
         openKeyInfo.getExpectedDataGeneration());
-    assertEquals(modifiedOmRequest.getCreateKeyRequest().getKeyArgs().getModificationTime(),
+    // Creation time should remain the same on rewrite
+    assertEquals(existingKeyInfo.getCreationTime(),
         openKeyInfo.getCreationTime());
   }
 
@@ -774,7 +740,13 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     assertEquals(modifiedOmRequest.getCreateKeyRequest()
         .getKeyArgs().getModificationTime(), omKeyInfo.getModificationTime());
 
-    assertEquals(omKeyInfo.getModificationTime(), omKeyInfo.getCreationTime());
+    if (!override) {
+      assertEquals(omKeyInfo.getModificationTime(),
+          omKeyInfo.getCreationTime());
+    } else {
+      assertNotEquals(omKeyInfo.getModificationTime(),
+          omKeyInfo.getCreationTime());
+    }
   }
 
   @ParameterizedTest
@@ -1634,7 +1606,8 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
         .get(getOpenKey(omRequest.getCreateKeyRequest().getClientID()));
 
     assertEquals(existingKeyInfo.getGeneration(), openKeyInfo.getExpectedDataGeneration());
-    assertEquals(omRequest.getCreateKeyRequest().getKeyArgs().getModificationTime(), openKeyInfo.getCreationTime());
+    // Creation time should remain the same on rewrite.
+    assertEquals(existingKeyInfo.getCreationTime(), openKeyInfo.getCreationTime());
     // Update ID should change
     assertNotEquals(existingKeyInfo.getGeneration(), openKeyInfo.getGeneration());
     assertEquals(metadata, existingKeyInfo.getMetadata());

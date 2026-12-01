@@ -23,6 +23,7 @@ import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_OPEN_KEY_EXPIRE_T
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.when;
@@ -52,7 +53,6 @@ import org.apache.hadoop.hdds.utils.db.DBConfigFromFile;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.ExpiredOpenKeys;
 import org.apache.hadoop.ozone.om.KeyManager;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
@@ -136,56 +136,84 @@ class TestOpenKeyCleanupService {
   }
 
   @Test
-  void testCleanupOfHsyncOverwritePreservesCreationTime() throws Exception {
-    assertTrue(om.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME));
-    OpenKeyCleanupService service = (OpenKeyCleanupService) keyManager.getOpenKeyCleanupService();
-    service.suspend();
+  void testFsoFileOverwriteSurvivesCleanup() throws Exception {
+    OpenKeyCleanupService scheduled = (OpenKeyCleanupService) keyManager.getOpenKeyCleanupService();
+    scheduled.suspend();
+    OpenKeyCleanupService cleanupService = null;
     try {
-      service.shutdown();
-      assertTrue(service.getExecutorService().isTerminated());
+      scheduled.shutdown();
+      assertTrue(scheduled.getExecutorService().isTerminated());
+      OzoneConfiguration conf = new OzoneConfiguration();
+      conf.setTimeDuration(OZONE_OM_OPEN_KEY_EXPIRE_THRESHOLD, 7, TimeUnit.DAYS);
+      cleanupService = new OpenKeyCleanupService(1, TimeUnit.HOURS, 0, om, conf);
       String volume = UUID.randomUUID().toString();
       String bucket = UUID.randomUUID().toString();
       String keyName = UUID.randomUUID().toString();
-      createVolumeAndBucket(volume, bucket, BucketLayout.DEFAULT);
+      createVolumeAndBucket(volume, bucket, BucketLayout.FILE_SYSTEM_OPTIMIZED);
       OmKeyArgs key = new OmKeyArgs.Builder().setVolumeName(volume).setBucketName(bucket).setKeyName(keyName)
           .setAcls(Collections.emptyList()).setReplicationConfig(RatisReplicationConfig.getInstance(
               HddsProtos.ReplicationFactor.ONE)).setLocationInfoList(new ArrayList<>())
           .setOwnerName(UserGroupInformation.getCurrentUser().getShortUserName()).build();
-      OpenKeySession initial = writeClient.openKey(key);
-      long originalTime = initial.getKeyInfo().getCreationTime();
+      OpenKeySession initial = writeClient.createFile(key, false, false);
+      key.addLocationInfo(writeClient.allocateBlock(key, initial.getId(), new ExcludeList()));
       writeClient.commitKey(key, initial.getId());
-      GenericTestUtils.waitFor(() -> Time.now() > originalTime, 10, 5000);
-      OpenKeySession overwrite = writeClient.openKey(key);
-      assertTrue(overwrite.getKeyInfo().getCreationTime() > originalTime);
-      writeClient.hsyncKey(key, overwrite.getId());
+      om.awaitDoubleBufferFlush();
 
-      GenericTestUtils.waitFor(() -> {
-        try {
-          return keyManager.getExpiredOpenKeys(EXPIRE_THRESHOLD, 100, BucketLayout.DEFAULT, EXPIRE_THRESHOLD)
-              .getHsyncKeys().stream().anyMatch(expired -> expired.getClientID() == overwrite.getId()
-                  && expired.getKeyArgs().getVolumeName().equals(volume)
-                  && expired.getKeyArgs().getBucketName().equals(bucket)
-                  && expired.getKeyArgs().getKeyName().equals(keyName));
-        } catch (IOException e) {
-          throw new UncheckedIOException(e);
-        }
-      }, SERVICE_INTERVAL, WAIT_TIME);
-      service.resume();
-      service.start();
-      String dbOpenKey = omMetadataManager.getOpenKey(volume, bucket, keyName, overwrite.getId());
-      GenericTestUtils.waitFor(() -> {
-        try {
-          return omMetadataManager.getOpenKeyTable(BucketLayout.DEFAULT).get(dbOpenKey) == null;
-        } catch (IOException e) {
-          throw new UncheckedIOException(e);
-        }
-      }, SERVICE_INTERVAL, WAIT_TIME);
-      String dbKey = omMetadataManager.getOzoneKey(volume, bucket, keyName);
-      assertEquals(originalTime, omMetadataManager.getKeyTable(BucketLayout.DEFAULT).get(dbKey).getCreationTime());
+      long volumeId = omMetadataManager.getVolumeId(volume);
+      long bucketId = omMetadataManager.getBucketId(volume, bucket);
+      long parentId = initial.getKeyInfo().getParentObjectID();
+      String dbKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, parentId, keyName);
+      Table<String, OmKeyInfo> fileTable = omMetadataManager.getKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED);
+      OmKeyInfo committed = fileTable.get(dbKey).toBuilder().setCreationTime(1L).build();
+      fileTable.put(dbKey, committed);
+      fileTable.addCacheEntry(dbKey, committed, committed.getUpdateID());
+
+      String orphanName = UUID.randomUUID().toString();
+      OmKeyArgs orphanArgs = new OmKeyArgs.Builder().setVolumeName(volume).setBucketName(bucket).setKeyName(orphanName)
+          .setAcls(Collections.emptyList()).setReplicationConfig(RatisReplicationConfig.getInstance(
+              HddsProtos.ReplicationFactor.ONE)).setLocationInfoList(new ArrayList<>())
+          .setOwnerName(UserGroupInformation.getCurrentUser().getShortUserName()).build();
+      OpenKeySession orphan = writeClient.createFile(orphanArgs, false, false);
+      om.awaitDoubleBufferFlush();
+      String orphanKey = omMetadataManager.getOpenFileName(volumeId, bucketId,
+          orphan.getKeyInfo().getParentObjectID(), orphanName, orphan.getId());
+      Table<String, OmKeyInfo> openFileTable =
+          omMetadataManager.getOpenKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED);
+      openFileTable.put(orphanKey, openFileTable.getSkipCache(orphanKey).toBuilder()
+          .setCreationTime(1L).setModificationTime(1L).build());
+
+      OmKeyArgs overwriteArgs = new OmKeyArgs.Builder().setVolumeName(volume).setBucketName(bucket).setKeyName(keyName)
+          .setAcls(Collections.emptyList()).setReplicationConfig(RatisReplicationConfig.getInstance(
+              HddsProtos.ReplicationFactor.ONE)).setLocationInfoList(new ArrayList<>())
+          .setOwnerName(UserGroupInformation.getCurrentUser().getShortUserName()).build();
+      OpenKeySession overwrite = writeClient.createFile(overwriteArgs, true, false);
+      assertEquals(1L, overwrite.getKeyInfo().getCreationTime());
+      assertTrue(overwrite.getKeyInfo().getModificationTime() > 1L);
+      overwriteArgs.addLocationInfo(writeClient.allocateBlock(overwriteArgs, overwrite.getId(), new ExcludeList()));
+      String openFile = omMetadataManager.getOpenFileName(volumeId, bucketId,
+          overwrite.getKeyInfo().getParentObjectID(), keyName, overwrite.getId());
+      om.awaitDoubleBufferFlush();
+      assertThat(keyManager.getExpiredOpenKeys(Duration.ofDays(7), 100, BucketLayout.FILE_SYSTEM_OPTIMIZED,
+          EXPIRE_THRESHOLD).getOpenKeyBuckets().stream()
+          .flatMap(entry -> entry.getKeysList().stream()).map(entry -> entry.getName()))
+          .contains(orphanKey).doesNotContain(openFile);
+      cleanupService.runPeriodicalTaskNow();
+      assertTrue(cleanupService.getSubmittedOpenKeyCount() > 0);
+      om.awaitDoubleBufferFlush();
+      assertNull(openFileTable.get(orphanKey));
+      assertNotNull(openFileTable.get(openFile));
+      writeClient.commitKey(overwriteArgs, overwrite.getId());
+      assertEquals(1L, fileTable.get(dbKey).getCreationTime());
     } finally {
-      service.resume();
-      if (service.getExecutorService().isShutdown()) {
-        service.start();
+      try {
+        if (cleanupService != null) {
+          cleanupService.shutdown();
+        }
+      } finally {
+        scheduled.resume();
+        if (scheduled.getExecutorService().isShutdown()) {
+          scheduled.start();
+        }
       }
     }
   }
@@ -238,7 +266,7 @@ class TestOpenKeyCleanupService {
       assertEquals(1, orphanKeys.size());
       var orphan = orphanKeys.get(0);
       omMetadataManager.getOpenKeyTable(BucketLayout.DEFAULT).put(orphan.getKey(),
-          orphan.getValue().toBuilder().setCreationTime(1L).build());
+          orphan.getValue().toBuilder().setCreationTime(1L).setModificationTime(1L).build());
       assertEquals(1L, omMetadataManager.getKeyTable(BucketLayout.DEFAULT).get(dbKey).getCreationTime());
 
       OmKeyArgs overwriteArgs = new OmKeyArgs.Builder().setVolumeName(volume).setBucketName(bucket).setKeyName(keyName)

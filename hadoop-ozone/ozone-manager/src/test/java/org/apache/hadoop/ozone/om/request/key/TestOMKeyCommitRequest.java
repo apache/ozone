@@ -47,7 +47,6 @@ import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
@@ -221,28 +220,12 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
         omKeyInfo.getLatestVersionLocations().createLocationList());
   }
 
-  @ParameterizedTest
-  @CsvSource({"false, false", "true, false", "false, true"})
-  public void testAtomicRewrite(boolean finalized, boolean legacy) throws Exception {
-    when(ozoneManager.getVersionManager().getApparentVersion()).thenReturn(finalized
-        ? OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO);
+  @Test
+  public void testAtomicRewrite() throws Exception {
     Table<String, OmKeyInfo> openKeyTable = omMetadataManager.getOpenKeyTable(getBucketLayout());
     Table<String, OmKeyInfo> closedKeyTable = omMetadataManager.getKeyTable(getBucketLayout());
 
-    OMRequest input = createCommitKeyRequest();
-    input = input.toBuilder().setLayoutVersion(OzoneManagerProtocolProtos.LayoutVersion.newBuilder()
-        .setVersion((finalized ? OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO
-            : OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME).serialize())).build();
-    OMRequest modifiedOmRequest = doPreExecute(input);
-    assertEquals((finalized ? OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME
-        : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO).serialize(),
-        modifiedOmRequest.getLayoutVersion().getVersion());
-    if (legacy) {
-      modifiedOmRequest = modifiedOmRequest.toBuilder().clearLayoutVersion().build();
-    }
-    // Simulate replay after the local gate state changes.
-    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.OVERWRITE_OPEN_KEY_TIME))
-        .thenReturn(!finalized);
+    OMRequest modifiedOmRequest = doPreExecute(createCommitKeyRequest());
     OMKeyCommitRequest omKeyCommitRequest = getOmKeyCommitRequest(modifiedOmRequest);
     KeyArgs keyArgs = modifiedOmRequest.getCommitKeyRequest().getKeyArgs();
 
@@ -281,7 +264,6 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
     assertEquals(ATOMIC_WRITE_CONFLICT, omClientResponse.getOMResponse().getStatus());
 
     omKeyInfoBuilder.setUpdateID(1L);
-    omKeyInfoBuilder.setCreationTime(1L);
     OmKeyInfo closedKeyInfo = omKeyInfoBuilder.build();
 
     closedKeyTable.delete(getOzonePathKey());
@@ -292,8 +274,6 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
     assertEquals(OK, omClientResponse.getOMResponse().getStatus());
 
     OmKeyInfo committedKey = closedKeyTable.get(getOzonePathKey());
-    assertEquals(finalized ? closedKeyInfo.getCreationTime() : openKeyInfo.getCreationTime(),
-        committedKey.getCreationTime());
     // Generation should be changed
     assertNotEquals(closedKeyInfo.getGeneration(), committedKey.getGeneration());
     assertEquals(acls, committedKey.getAcls());

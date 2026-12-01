@@ -105,8 +105,6 @@ public enum OzoneManagerVersion implements ComponentVersion {
           + "so file system clients no longer need the client-side InfoBucket "
           + "layout check for rename"),
 
-  OVERWRITE_OPEN_KEY_TIME(107, "OzoneManager version that records the open time for overwritten keys"),
-
   UNKNOWN_VERSION(-1, "Used when a version cannot be deserialized to any version recognized by this" +
       " component, which may indicate it came from a component in a newer version");
 

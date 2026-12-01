@@ -258,8 +258,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
       // happens under the narrowed bucket write lock with the other mutations.
     }
 
-    buildCommittedKey(commitKeyRequest, prepared, locationInfoList, auditMap, trxnLogIndex,
-        useOverwriteOpenKeyTime());
+    buildCommittedKey(commitKeyRequest, prepared, locationInfoList, auditMap, trxnLogIndex);
   }
 
   /**
@@ -269,8 +268,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
    * the walk they belong to.
    */
   private void buildCommittedKey(CommitKeyRequest commitKeyRequest, PreparedCommit prepared,
-      List<OmKeyLocationInfo> locationInfoList, Map<String, String> auditMap, long trxnLogIndex,
-      boolean recordOpenTime)
+      List<OmKeyLocationInfo> locationInfoList, Map<String, String> auditMap, long trxnLogIndex)
       throws IOException {
     KeyArgs commitKeyArgs = commitKeyRequest.getKeyArgs();
     final boolean isHSync = commitKeyRequest.hasHsync() && commitKeyRequest.getHsync();
@@ -292,8 +290,6 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     // Set the new metadata from the request and UpdateID to current
     // transactionLogIndex
     prepared.omKeyInfo = prepared.omKeyInfo.toBuilder()
-        .setCreationTime(recordOpenTime && prepared.keyToDelete != null ? prepared.keyToDelete.getCreationTime() :
-            prepared.omKeyInfo.getCreationTime())
         .addAllMetadata(KeyValueUtil.getFromProtobuf(
             commitKeyArgs.getMetadataList()))
         .setDataSize(commitKeyArgs.getDataSize())

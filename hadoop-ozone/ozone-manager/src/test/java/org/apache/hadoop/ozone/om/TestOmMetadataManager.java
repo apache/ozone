@@ -974,7 +974,8 @@ public class TestOmMetadataManager {
           expiredOpenKeyCreationTime : Time.now();
       final OmKeyInfo.Builder keyInfoBuilder = OMRequestTestUtils.createOmKeyInfo(
               volumeName, bucketName, "expired" + i, RatisReplicationConfig.getInstance(ONE))
-          .setCreationTime(creationTime);
+          .setCreationTime(creationTime)
+          .setModificationTime(creationTime);
       if (bucketLayout.isFileSystemOptimized()) {
         keyInfoBuilder.setParentObjectID(i);
       }
@@ -1018,6 +1019,40 @@ public class TestOmMetadataManager {
     names = getOpenKeyNames(allExpiredKeys);
     assertEquals(numExpiredOpenKeys, names.size());
     assertThat(expiredKeys).containsAll(names);
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  public void testGetExpiredOpenKeysForOverwrite(BucketLayout bucketLayout) throws Exception {
+    final String bucketName = UUID.randomUUID().toString();
+    final String volumeName = UUID.randomUUID().toString();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, bucketLayout);
+    final long clientID = 1000L;
+    final Duration threshold = Duration.ofDays(7);
+    final long now = Time.now();
+    final long old = now - Duration.ofDays(8).toMillis();
+    final long volumeId = omMetadataManager.getVolumeId(volumeName);
+    final long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
+    List<String> names = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      OmKeyInfo keyInfo = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, "overwrite" + i,
+              RatisReplicationConfig.getInstance(ONE))
+          .setCreationTime(i == 2 ? now : old)
+          .setModificationTime(i == 0 ? now : old)
+          .setParentObjectID(i + 1).build();
+      if (bucketLayout.isFileSystemOptimized()) {
+        OMRequestTestUtils.addFileToKeyTable(true, false, keyInfo.getFileName(), keyInfo, clientID, 0L,
+            omMetadataManager);
+        names.add(omMetadataManager.getOpenFileName(volumeId, bucketId, keyInfo.getParentObjectID(),
+            keyInfo.getFileName(), clientID));
+      } else {
+        OMRequestTestUtils.addKeyToTable(true, false, keyInfo, clientID, 0L, omMetadataManager);
+        names.add(omMetadataManager.getOpenKey(volumeName, bucketName, keyInfo.getKeyName(), clientID));
+      }
+    }
+    List<String> expired = getOpenKeyNames(
+        omMetadataManager.getExpiredOpenKeys(threshold, 100, bucketLayout, threshold).getOpenKeyBuckets());
+    assertThat(expired).containsExactly(names.get(1));
   }
 
   @ParameterizedTest
