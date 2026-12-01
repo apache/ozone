@@ -19,11 +19,33 @@ package org.apache.hadoop.ozone.container.common.transport.server;
 
 import static org.apache.ratis.thirdparty.io.netty.handler.codec.http2.Http2CodecUtil.DEFAULT_WINDOW_SIZE;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.scm.XceiverClientGrpc;
+import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
+import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
+import org.apache.hadoop.ozone.OzoneConfigKeys;
+import org.apache.hadoop.ozone.container.ContainerTestHelper;
+import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher;
+import org.apache.ratis.thirdparty.io.grpc.InternalChannelz;
+import org.apache.ratis.thirdparty.io.grpc.InternalChannelz.ServerStats;
+import org.apache.ratis.thirdparty.io.grpc.InternalInstrumented;
+import org.apache.ratis.thirdparty.io.grpc.InternalWithLogId;
 import org.apache.ratis.thirdparty.io.netty.buffer.Unpooled;
 import org.apache.ratis.thirdparty.io.netty.channel.ChannelHandlerContext;
 import org.apache.ratis.thirdparty.io.netty.channel.ChannelInboundHandlerAdapter;
+import org.apache.ratis.thirdparty.io.netty.channel.ChannelOption;
 import org.apache.ratis.thirdparty.io.netty.channel.WriteBufferWaterMark;
 import org.apache.ratis.thirdparty.io.netty.channel.embedded.EmbeddedChannel;
 import org.apache.ratis.thirdparty.io.netty.handler.codec.http2.DefaultHttp2Connection;
@@ -55,6 +77,51 @@ class TestXceiverServerGrpc {
   @Test
   void childWaterMarkKeepsConnectionWritable() throws Exception {
     assertThat(writabilityChanges(XceiverServerGrpc.CHILD_WRITE_BUFFER_WATER_MARK)).isZero();
+  }
+
+  @Test
+  void serverAppliesChildWaterMarkToConnections() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(OzoneConfigKeys.HDDS_CONTAINER_IPC_RANDOM_PORT, true);
+    Pipeline pipeline = MockPipeline.createSingleNodePipeline();
+    ContainerDispatcher dispatcher = mock(ContainerDispatcher.class);
+    when(dispatcher.dispatch(any(), any()))
+        .thenAnswer(invocation -> ContainerTestHelper.getCreateContainerResponse(invocation.getArgument(0)));
+    ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 60, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    XceiverServerGrpc server = new XceiverServerGrpc(pipeline.getFirstNode(), conf, executor, dispatcher, null);
+    server.start();
+    XceiverClientGrpc client = new XceiverClientGrpc(pipeline, conf);
+    try {
+      client.connect();
+      client.sendCommand(ContainerTestHelper.getCreateContainerRequest(ContainerTestHelper.getTestContainerID(),
+          pipeline));
+      assertThat(connectionWaterMarks(server.getIPCPort()))
+          .containsOnly(XceiverServerGrpc.CHILD_WRITE_BUFFER_WATER_MARK.toString());
+    } finally {
+      client.close();
+      server.stop();
+      executor.shutdownNow();
+    }
+  }
+
+  /** @return the write-buffer watermarks of the server's connections on port, as gRPC's channelz reports them */
+  private static List<String> connectionWaterMarks(int port) {
+    InternalChannelz channelz = InternalChannelz.instance();
+    List<String> waterMarks = new ArrayList<>();
+    for (InternalInstrumented<ServerStats> grpcServer : channelz.getServers(0, 100).servers) {
+      for (InternalWithLogId socket : channelz.getServerSockets(InternalChannelz.id(grpcServer), 0, 100).sockets) {
+        InternalChannelz.SocketStats stats;
+        try {
+          stats = channelz.getSocket(InternalChannelz.id(socket)).getStats().get();
+        } catch (InterruptedException | ExecutionException e) {
+          throw new IllegalStateException(e);
+        }
+        if (((InetSocketAddress) stats.local).getPort() == port) {
+          waterMarks.add(stats.socketOptions.others.get(ChannelOption.WRITE_BUFFER_WATER_MARK.name()));
+        }
+      }
+    }
+    return waterMarks;
   }
 
   /**
