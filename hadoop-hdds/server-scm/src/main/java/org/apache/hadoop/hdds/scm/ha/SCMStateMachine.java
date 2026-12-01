@@ -353,46 +353,38 @@ public class SCMStateMachine extends BaseStateMachine {
     }
 
     final boolean isLeader = groupMemberId.getPeerId().equals(newLeaderId);
+    final String message;
 
-    if (!isLeader) {
-      // Follower: capture the (possibly new) leader's current committed index
-      // as the fixed catch-up target, then start the datanode protocol server
-      // if we are already caught up with it; otherwise applyTransaction /
-      // notifyTermIndexUpdated start it as catch-up completes. Set it always:
-      // getLeaderCommitIndex() returns -1 when the leader is not known yet,
-      // which isFollowerCaughtUp() treats as uncaptured and re-reads later.
+    if (isLeader) {
+      long currentTerm = scm.getScmHAManager().getRatisServer().getDivision().getInfo().getCurrentTerm();
+      message = "current SCM " + scm.getScmId() + " becomes leader of term " + currentTerm;
+
+      scm.getScmContext().updateLeaderAndTerm(true, currentTerm);
+      scm.getSequenceIdGen().invalidateBatch();
+
+      DeletedBlockLog deletedBlockLog = scm.getScmBlockManager().getDeletedBlockLog();
+      Preconditions.checkArgument(deletedBlockLog instanceof DeletedBlockLogImpl);
+      ((DeletedBlockLogImpl) deletedBlockLog).onBecomeLeader();
+      scm.getScmDecommissionManager().onBecomeLeader();
+    } else {
+      // Follower: capture the (possibly new) leader's current committed index as the fixed catch-up target. Set it
+      // always: getLeaderCommitIndex() returns -1 when the leader is not known yet, which isFollowerCaughtUp() treats
+      // as uncaptured and re-reads later.
       if (!isStateMachineReady.get()) {
         leaderCommitIndexOnStart = getLeaderCommitIndex();
       }
-      tryStartDNServerAndRefreshSafeMode();
-      scheduleDNServerStartRetry();
-      String message = "Leader changed to " + newLeaderId +
-          ", current SCM " + scm.getScmId() + " is still follower.";
-      LOG.info(message);
-      addRatisEvent(message);
-      return;
+      message = "Leader changed to " + newLeaderId + ", current SCM " + scm.getScmId() + " is still follower.";
     }
 
-    long currentTerm = scm.getScmHAManager().getRatisServer().getDivision()
-        .getInfo().getCurrentTerm();
-    String message = "current SCM " + scm.getScmId() +
-        " becomes leader of term " + currentTerm;
     LOG.info(message);
     addRatisEvent(message);
 
-    scm.getScmContext().updateLeaderAndTerm(true, currentTerm);
-    scm.getSequenceIdGen().invalidateBatch();
-
-    // isLeader() is now true -> start the datanode protocol server for the new
-    // leader (a leader has applied all committed entries) and refresh safe mode.
+    // Start the datanode protocol server and refresh safe mode if this SCM is the leader (a leader has applied all
+    // committed entries) or a follower that has caught up. Otherwise the retry, applyTransaction and
+    // notifyTermIndexUpdated start it as catch-up completes. The retry is a no-op on the leader, since the datanode
+    // protocol server is already started by then.
     tryStartDNServerAndRefreshSafeMode();
-
-    DeletedBlockLog deletedBlockLog = scm.getScmBlockManager()
-        .getDeletedBlockLog();
-    Preconditions.checkArgument(
-        deletedBlockLog instanceof DeletedBlockLogImpl);
-    ((DeletedBlockLogImpl) deletedBlockLog).onBecomeLeader();
-    scm.getScmDecommissionManager().onBecomeLeader();
+    scheduleDNServerStartRetry();
 
     scm.scmHAMetricsUpdate(newLeaderId.toString());
   }

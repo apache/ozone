@@ -203,6 +203,13 @@ public class TestSCMStateMachine {
   }
 
   @Test
+  void testFollowerUpdatesHAMetricsOnLeaderChange() {
+    stateMachine.notifyLeaderChanged(memberId(), leaderId);
+
+    verify(mockScm).scmHAMetricsUpdate(leaderId.toString());
+  }
+
+  @Test
   void testRetryStartsDNServerWhenLeaderCommitIndexBecomesAvailable() throws Exception {
     LogCapturer executorLogs = LogCapturer.captureLogs(ExecutorHelper.class);
     try {
