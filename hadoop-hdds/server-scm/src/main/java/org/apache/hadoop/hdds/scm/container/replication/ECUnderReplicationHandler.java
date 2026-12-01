@@ -537,9 +537,10 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
 
     LOG.debug("Processing decommissioning indexes {} for container {}.",
         decomIndexes, container.containerID());
-    final TargetSelection decomTargets = selectCopyTargetsWithFallback(
-        container, decomIndexes.size(), usedNodes, excludedNodes);
-    final List<DatanodeDetails> selectedDatanodes = decomTargets.targets();
+    final ReplicationManagerUtil.TargetSelection decomTargets = ReplicationManagerUtil.selectTargetsWithFallback(
+        ReplicationManagerUtil.getTargetStorageType(container),
+        storageType -> getTargetDatanodes(container, decomIndexes.size(), usedNodes, excludedNodes, storageType));
+    final List<DatanodeDetails> selectedDatanodes = decomTargets.getTargets();
 
     ContainerPlacementStatus placementStatusWithSelectedTargets =
         validatePlacement(container, availableSourceNodes, selectedDatanodes);
@@ -578,7 +579,7 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
       }
       try {
         createReplicateCommand(
-            container, iterator, sourceReplica, replicaCount, decomTargets.storageType());
+            container, iterator, sourceReplica, replicaCount, decomTargets.getStorageType());
         commandsSent++;
       } catch (CommandTargetOverloadedException e) {
         LOG.debug("Unable to send Replicate command for container {}" +
@@ -636,9 +637,10 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
     LOG.debug("Number of maintenance replicas of container {} that need " +
             "additional copies: {}.", container.containerID(),
         additionalMaintenanceCopiesNeeded);
-    final TargetSelection maintTargets = selectCopyTargetsWithFallback(
-        container, maintIndexes.size(), usedNodes, excludedNodes);
-    List<DatanodeDetails> targets = maintTargets.targets();
+    final ReplicationManagerUtil.TargetSelection maintTargets = ReplicationManagerUtil.selectTargetsWithFallback(
+        ReplicationManagerUtil.getTargetStorageType(container),
+        storageType -> getTargetDatanodes(container, maintIndexes.size(), usedNodes, excludedNodes, storageType));
+    List<DatanodeDetails> targets = maintTargets.getTargets();
     usedNodes.addAll(targets);
 
     Iterator<DatanodeDetails> iterator = targets.iterator();
@@ -670,7 +672,7 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
       }
       try {
         createReplicateCommand(
-            container, iterator, sourceReplica, replicaCount, maintTargets.storageType());
+            container, iterator, sourceReplica, replicaCount, maintTargets.getStorageType());
         commandsSent++;
         additionalMaintenanceCopiesNeeded -= 1;
       } catch (CommandTargetOverloadedException e) {
@@ -717,50 +719,6 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
         Long.MAX_VALUE, 0, targetStorageType));
   }
 
-  /**
-   * Selects copy targets of the container's storage tier, falling back the same way RATIS repair does: on
-   * FAILED_TO_FIND_SUITABLE_NODE, retry with {@link ReplicationManagerUtil#getFallbackStorageType} (SSD to DISK;
-   * others have no fallback). A container with no tier resolves to {@link StorageType#DEFAULT}.
-   */
-  private TargetSelection selectCopyTargetsWithFallback(ContainerInfo container, int requiredNodes,
-      List<DatanodeDetails> usedNodes, List<DatanodeDetails> excludedNodes) throws SCMException {
-    StorageType preferred = ReplicationManagerUtil.getTargetStorageType(container);
-    try {
-      return new TargetSelection(
-          getTargetDatanodes(container, requiredNodes, usedNodes, excludedNodes, preferred), preferred);
-    } catch (SCMException e) {
-      if (e.getResult() != SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE) {
-        throw e;
-      }
-      StorageType fallback = ReplicationManagerUtil.getFallbackStorageType(preferred);
-      if (fallback == null) {
-        throw e;
-      }
-      List<DatanodeDetails> targets = getTargetDatanodes(container, requiredNodes, usedNodes, excludedNodes, fallback);
-      if (targets.isEmpty()) {
-        throw e;
-      }
-      return new TargetSelection(targets, fallback);
-    }
-  }
-
-  private static final class TargetSelection {
-    private final List<DatanodeDetails> targets;
-    private final StorageType storageType;
-
-    private TargetSelection(List<DatanodeDetails> targets, StorageType storageType) {
-      this.targets = targets;
-      this.storageType = storageType;
-    }
-
-    private List<DatanodeDetails> targets() {
-      return targets;
-    }
-
-    private StorageType storageType() {
-      return storageType;
-    }
-  }
 
   static ByteString integers2ByteString(List<Integer> src) {
     byte[] dst = new byte[src.size()];

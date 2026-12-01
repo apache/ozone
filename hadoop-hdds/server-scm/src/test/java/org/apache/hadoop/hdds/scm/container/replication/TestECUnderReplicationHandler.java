@@ -425,6 +425,121 @@ public class TestECUnderReplicationHandler {
     assertEquals(StorageType.DISK, cmd.getTargetVolumeStorageType());
   }
 
+  @Test
+  public void testUnderReplicationDoesNotFallbackFromArchive() throws IOException {
+    container = TestContainerInfo.newBuilderForTest()
+        .setReplicationConfig(repConfig)
+        .setState(HddsProtos.LifeCycleState.CLOSED)
+        .setStorageTier(StorageTier.ARCHIVE)
+        .build();
+    // ARCHIVE has no fallback tier (only SSD falls back, to DISK), so a DISK target must never be requested.
+    when(ecPlacementPolicy.chooseDatanodes(anyList(), anyList(), any(), eq(1), anyLong(), anyLong(),
+        eq(StorageType.ARCHIVE))).thenThrow(new SCMException("No ARCHIVE target",
+            SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE));
+    when(ecPlacementPolicy.chooseDatanodes(anyList(), anyList(), any(), eq(1), anyLong(), anyLong(),
+        eq(StorageType.DISK))).thenReturn(ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails()));
+
+    Set<ContainerReplica> availableReplicas = ReplicationTestUtil
+        .createReplicas(new NodeOperationalStateAndIndex(DECOMMISSIONING, 1),
+            new NodeOperationalStateAndIndex(IN_SERVICE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
+            new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5));
+
+    ECUnderReplicationHandler ecURH = new ECUnderReplicationHandler(ecPlacementPolicy, conf, replicationManager);
+    UnderReplicatedHealthResult result = mock(UnderReplicatedHealthResult.class);
+    when(result.isUnrecoverable()).thenReturn(false);
+    when(result.getContainerInfo()).thenReturn(container);
+
+    assertThrows(SCMException.class, () -> ecURH.processAndSendCommands(
+        availableReplicas, ImmutableList.of(), result, remainingMaintenanceRedundancy));
+    assertTrue(commandsSent.isEmpty());
+    verify(ecPlacementPolicy, never()).chooseDatanodes(anyList(), anyList(), any(), anyInt(), anyLong(), anyLong(),
+        eq(StorageType.DISK));
+  }
+
+  @Test
+  public void testUnderReplicationDoesNotFallbackFromDiskOrMissingTier() throws IOException {
+    for (StorageTier tier : new StorageTier[] {StorageTier.DISK, null}) {
+      commandsSent.clear();
+      clearInvocations(ecPlacementPolicy);
+      container = TestContainerInfo.newBuilderForTest()
+          .setReplicationConfig(repConfig)
+          .setState(HddsProtos.LifeCycleState.CLOSED)
+          .setStorageTier(tier)
+          .build();
+      // DISK and missing-tier (DEFAULT) have no fallback, so the copy is strict and SSD must never be requested.
+      when(ecPlacementPolicy.chooseDatanodes(anyList(), anyList(), any(), eq(1), anyLong(), anyLong(),
+          eq(StorageType.DISK))).thenThrow(new SCMException("No DISK target",
+              SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE));
+
+      Set<ContainerReplica> availableReplicas = ReplicationTestUtil
+          .createReplicas(new NodeOperationalStateAndIndex(DECOMMISSIONING, 1),
+              new NodeOperationalStateAndIndex(IN_SERVICE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
+              new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5));
+
+      ECUnderReplicationHandler ecURH = new ECUnderReplicationHandler(ecPlacementPolicy, conf, replicationManager);
+      UnderReplicatedHealthResult result = mock(UnderReplicatedHealthResult.class);
+      when(result.isUnrecoverable()).thenReturn(false);
+      when(result.getContainerInfo()).thenReturn(container);
+
+      assertThrows(SCMException.class, () -> ecURH.processAndSendCommands(
+          availableReplicas, ImmutableList.of(), result, remainingMaintenanceRedundancy));
+      assertTrue(commandsSent.isEmpty());
+      verify(ecPlacementPolicy).chooseDatanodes(anyList(), anyList(), any(), eq(1), anyLong(), anyLong(),
+          eq(StorageType.DISK));
+      verify(ecPlacementPolicy, never()).chooseDatanodes(anyList(), anyList(), any(), anyInt(), anyLong(), anyLong(),
+          eq(StorageType.SSD));
+    }
+  }
+
+  @Test
+  public void testMaintenanceCopyPreservesStorageTier() throws IOException {
+    container = TestContainerInfo.newBuilderForTest()
+        .setReplicationConfig(repConfig)
+        .setState(HddsProtos.LifeCycleState.CLOSED)
+        .setStorageTier(StorageTier.SSD)
+        .build();
+    when(ecPlacementPolicy.chooseDatanodes(anyList(), anyList(), any(), eq(2), anyLong(), anyLong(),
+        eq(StorageType.SSD))).thenReturn(ImmutableList.of(
+            MockDatanodeDetails.randomDatanodeDetails(), MockDatanodeDetails.randomDatanodeDetails()));
+
+    Set<ContainerReplica> availableReplicas = ReplicationTestUtil
+        .createReplicas(new NodeOperationalStateAndIndex(IN_MAINTENANCE, 1),
+            new NodeOperationalStateAndIndex(IN_MAINTENANCE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
+            new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5));
+    Set<DatanodeCommand> cmds = testUnderReplicationWithMissingIndexes(
+        Lists.emptyList(), availableReplicas, 0, 2, ecPlacementPolicy);
+
+    ReplicateContainerCommand cmd = (ReplicateContainerCommand) cmds.iterator().next().command();
+    assertEquals(StorageType.SSD, cmd.getTargetVolumeStorageType());
+  }
+
+  @Test
+  public void testMaintenanceCopyFallsBackSsdToDisk() throws IOException {
+    container = TestContainerInfo.newBuilderForTest()
+        .setReplicationConfig(repConfig)
+        .setState(HddsProtos.LifeCycleState.CLOSED)
+        .setStorageTier(StorageTier.SSD)
+        .build();
+    // getTargetDatanodes retries with a decreasing count, so throw for every count to exhaust the SSD tier and
+    // force the SSD->DISK fallback.
+    when(ecPlacementPolicy.chooseDatanodes(anyList(), anyList(), any(), anyInt(), anyLong(), anyLong(),
+        eq(StorageType.SSD))).thenThrow(new SCMException("No SSD target",
+            SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE));
+    when(ecPlacementPolicy.chooseDatanodes(anyList(), anyList(), any(), eq(2), anyLong(), anyLong(),
+        eq(StorageType.DISK))).thenReturn(ImmutableList.of(
+            MockDatanodeDetails.randomDatanodeDetails(), MockDatanodeDetails.randomDatanodeDetails()));
+
+    Set<ContainerReplica> availableReplicas = ReplicationTestUtil
+        .createReplicas(new NodeOperationalStateAndIndex(IN_MAINTENANCE, 1),
+            new NodeOperationalStateAndIndex(IN_MAINTENANCE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
+            new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5));
+    Set<DatanodeCommand> cmds = testUnderReplicationWithMissingIndexes(
+        Lists.emptyList(), availableReplicas, 0, 2, ecPlacementPolicy);
+
+    ReplicateContainerCommand cmd = (ReplicateContainerCommand) cmds.iterator().next().command();
+    assertEquals(StorageType.DISK, cmd.getTargetVolumeStorageType());
+  }
+
 
   // Test used to reproduce the issue reported in HDDS-8171 and then adjusted
   // to ensure only a single command is sent for HDDS-8172.

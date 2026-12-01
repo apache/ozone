@@ -106,18 +106,14 @@ public class QuasiClosedStuckUnderReplicationHandler implements UnhealthyReplica
     for (QuasiClosedStuckReplicaCount.MisReplicatedOrigin origin : misReplicatedOrigins) {
       totalRequiredReplicas += origin.getReplicaDelta();
       List<DatanodeDetails> targets;
-      StorageType targetStorageType = preferredStorageType;
+      StorageType targetStorageType;
       try {
-        try {
-          targets = getTargets(containerInfo, replicas, origin.getReplicaDelta(), mutablePendingOps, targetStorageType);
-        } catch (SCMException e) {
-          StorageType fallback = ReplicationManagerUtil.getFallbackStorageType(preferredStorageType);
-          if (e.getResult() != SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE || fallback == null) {
-            throw e;
-          }
-          targetStorageType = fallback;
-          targets = getTargets(containerInfo, replicas, origin.getReplicaDelta(), mutablePendingOps, targetStorageType);
-        }
+        ReplicationManagerUtil.TargetSelection selection = ReplicationManagerUtil.selectTargetsWithFallback(
+            preferredStorageType,
+            storageType -> getTargets(containerInfo, replicas, origin.getReplicaDelta(), mutablePendingOps,
+                storageType));
+        targets = selection.getTargets();
+        targetStorageType = selection.getStorageType();
       } catch (SCMException e) {
         if (firstException == null) {
           firstException = e;
@@ -164,7 +160,7 @@ public class QuasiClosedStuckUnderReplicationHandler implements UnhealthyReplica
 
   private List<DatanodeDetails> getTargets(ContainerInfo containerInfo,
       Set<ContainerReplica> replicas, int additionalRequired, List<ContainerReplicaOp> pendingOps,
-      StorageType targetStorageType) throws IOException {
+      StorageType targetStorageType) throws SCMException {
     LOG.debug("Need {} target datanodes for container {}. Current replicas: {}.",
         additionalRequired, containerInfo, replicas);
 

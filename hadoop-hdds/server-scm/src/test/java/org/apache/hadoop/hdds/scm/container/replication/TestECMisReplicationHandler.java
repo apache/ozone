@@ -29,6 +29,7 @@ import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -105,6 +106,31 @@ public class TestECMisReplicationHandler extends MisReplicationHandlerTests {
     verify(placementPolicy).chooseDatanodes(any(), any(), any(), eq(1), anyLong(), anyLong(), eq(StorageType.SSD));
     verify(getReplicationManager()).sendThrottledReplicationCommand(
         any(), anyList(), any(), anyInt(), eq(StorageType.SSD));
+  }
+
+  @Test
+  public void testMisReplicationDoesNotFallBackWhenSsdUnavailable() throws IOException {
+    setContainerForTest(TestContainerInfo.newBuilderForTest()
+        .setReplicationConfig(new ECReplicationConfig(DATA, PARITY))
+        .setState(HddsProtos.LifeCycleState.CLOSED)
+        .setStorageTier(StorageTier.SSD)
+        .build());
+    Set<ContainerReplica> availableReplicas = ReplicationTestUtil
+        .createReplicas(new NodeOperationalStateAndIndex(IN_SERVICE, 1),
+            new NodeOperationalStateAndIndex(IN_SERVICE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
+            new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5));
+    PlacementPolicy placementPolicy = mockPlacementPolicy();
+    when(placementPolicy.chooseDatanodes(any(), any(), any(), eq(1), anyLong(), anyLong(), eq(StorageType.SSD)))
+        .thenThrow(new SCMException("No suitable SSD target", SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE));
+
+    // Mis-replication has no fallback: SSD is tried, DISK is never requested, and no copy command is sent.
+    assertThrows(SCMException.class, () -> testMisReplication(
+        availableReplicas, placementPolicy, Collections.emptyList(), 0, 1, 0));
+
+    verify(placementPolicy).chooseDatanodes(any(), any(), any(), eq(1), anyLong(), anyLong(), eq(StorageType.SSD));
+    verify(placementPolicy, never()).chooseDatanodes(any(), any(), any(), anyInt(), anyLong(), anyLong(),
+        eq(StorageType.DISK));
+    verify(getReplicationManager(), never()).sendThrottledReplicationCommand(any(), anyList(), any(), anyInt(), any());
   }
 
   @Test
