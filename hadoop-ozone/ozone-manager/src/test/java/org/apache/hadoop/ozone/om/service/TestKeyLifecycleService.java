@@ -220,6 +220,9 @@ class TestKeyLifecycleService extends OzoneTestBase {
   static Stream<Arguments> stateSaveConfiguration() {
     return Stream.of(
         Arguments.of(1, 1, false),
+        Arguments.of(1, 1, true),
+        Arguments.of(KeyLifecycleServiceConfig.Defaults.STATE_SAVE_INTERVAL_MS,
+            KeyLifecycleServiceConfig.Defaults.STATE_SAVE_KEYS_PROCESSED, false),
         Arguments.of(KeyLifecycleServiceConfig.Defaults.STATE_SAVE_INTERVAL_MS,
             KeyLifecycleServiceConfig.Defaults.STATE_SAVE_KEYS_PROCESSED, true)
     );
@@ -3161,7 +3164,8 @@ class TestKeyLifecycleService extends OzoneTestBase {
       GenericTestUtils.waitFor(() -> getKeyCount(bucketLayout) - initialKeyCount == KEY_COUNT,
           WAIT_CHECK_INTERVAL, 1000);
 
-      // Create a rule with days = 1 without advancing the clock
+      // Create a rule with days = 1 while the keys are about 12 hours old.
+      testClock.set(Instant.now().plusSeconds(TimeUnit.HOURS.toSeconds(12)));
       OmLCRule rule = new OmLCRule.Builder()
           .setId(String.valueOf(OBJECT_ID_COUNTER.getAndIncrement()))
           .setEnabled(true)
