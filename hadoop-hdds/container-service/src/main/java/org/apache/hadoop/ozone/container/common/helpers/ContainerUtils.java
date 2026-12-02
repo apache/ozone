@@ -298,7 +298,7 @@ public final class ContainerUtils {
   }
 
   /**
-   * Resolve and validate the chunk directory from the container data.
+   * Get the chunk directory from the containerData.
    *
    * @param containerData {@link ContainerData}
    * @return the file of chunk directory

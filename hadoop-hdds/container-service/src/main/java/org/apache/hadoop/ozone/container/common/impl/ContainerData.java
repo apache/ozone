@@ -272,11 +272,8 @@ public abstract class ContainerData {
   }
 
   /**
-   * Read-path accessor for the chunks directory. Resolves and validates it once
-   * via {@link ContainerUtils#getChunkDir(ContainerData)}, then returns the
-   * cached result on later calls to skip the per-read stat. Writes and other
-   * callers use {@code ContainerUtils.getChunkDir} directly, so a missing
-   * directory still surfaces as a storage failure on every operation.
+   * Returns the chunks directory, validated by {@link ContainerUtils#getChunkDir(ContainerData)} on the first call
+   * and cached until {@link #setChunksPath(String)}.
    *
    * @return the resolved chunks directory
    * @throws StorageContainerException if the chunks directory cannot be resolved
