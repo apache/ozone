@@ -991,8 +991,8 @@ class TestNetworkTopologyImpl {
     List<Node> allNodes = Arrays.asList(dataNodes);
     List<Node> stableNodes = new ArrayList<>();
     List<Node> changingNodes = new ArrayList<>();
-    for (int i = 0; i < dataNodes.length; i++) {
-      (i % 2 == 0 ? stableNodes : changingNodes).add(dataNodes[i]);
+    for (int i = 0; i < allNodes.size(); i++) {
+      (i % 2 == 0 ? stableNodes : changingNodes).add(allNodes.get(i));
     }
     Node reader = stableNodes.get(0);
     AtomicBoolean done = new AtomicBoolean();
