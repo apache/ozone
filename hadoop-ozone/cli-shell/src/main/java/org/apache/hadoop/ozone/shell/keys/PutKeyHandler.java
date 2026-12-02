@@ -136,14 +136,15 @@ public class PutKeyHandler extends KeyHandler {
    * @throws IllegalArgumentException if the value is not one of HOT, WARM, COLD, or "null".
    */
   private static StoragePolicy parseStoragePolicy(String value) {
-    if (Strings.isNullOrEmpty(value) || NULL_STORAGE_POLICY.equalsIgnoreCase(value)) {
+    String trimmed = value == null ? null : value.trim();
+    if (Strings.isNullOrEmpty(trimmed) || NULL_STORAGE_POLICY.equalsIgnoreCase(trimmed)) {
       return null;
     }
     try {
-      return OzoneStoragePolicy.valueOf(value.toUpperCase());
+      return OzoneStoragePolicy.valueOf(trimmed.toUpperCase());
     } catch (IllegalArgumentException e) {
       throw new IllegalArgumentException("Invalid storage policy: " + value
-          + ". Allowed String values are: HOT, WARM, COLD, or null.");
+          + ". Allowed values are: HOT, WARM, COLD, or null.");
     }
   }
 

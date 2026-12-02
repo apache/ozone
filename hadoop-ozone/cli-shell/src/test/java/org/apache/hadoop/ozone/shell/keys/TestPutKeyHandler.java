@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
@@ -61,6 +62,7 @@ public class TestPutKeyHandler {
   private OzoneBucket bucket;
   private OzoneAddress address;
   private Path dataFile;
+  private Path missingFile;
   private ByteArrayOutputStream written;
 
   @BeforeEach
@@ -76,6 +78,7 @@ public class TestPutKeyHandler {
     address = new OzoneAddress("o3://ozone1/vol/bucket/key");
     dataFile = tempDir.resolve("data.txt");
     Files.write(dataFile, CONTENT);
+    missingFile = tempDir.resolve("missing.txt");
 
     written = new ByteArrayOutputStream();
     bucket = mock(OzoneBucket.class);
@@ -119,13 +122,23 @@ public class TestPutKeyHandler {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"null", "NULL", ""})
+  @ValueSource(strings = {"null", "NULL", "", " null ", "   "})
   public void testNullStoragePolicyLeavesPolicyUnset(String argument) throws Exception {
     parseArgs("--storage-policy", argument);
 
     cmd.execute(buildClient(), address);
 
     assertThat(captureCreateKeyOptions().getStoragePolicy()).isNull();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {" cold ", " COLD", "COLD "})
+  public void testStoragePolicyIsTrimmed(String argument) throws Exception {
+    parseArgs("--storage-policy", argument);
+
+    cmd.execute(buildClient(), address);
+
+    assertThat(captureCreateKeyOptions().getStoragePolicy()).isEqualTo(OzoneStoragePolicy.COLD);
   }
 
   @Test
@@ -135,9 +148,36 @@ public class TestPutKeyHandler {
 
     assertThatThrownBy(() -> cmd.execute(client, address))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("Invalid storage policy: LUKEWARM");
+        .hasMessage("Invalid storage policy: LUKEWARM. Allowed values are: HOT, WARM, COLD, or null.");
 
     verify(bucket, never()).createKey(anyString(), any(CreateKeyOptions.class));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"--stream, --stream", "--expected-generation=5, --expected-generation"})
+  public void testUnsupportedCombinationIsRejected(String option, String optionName) throws Exception {
+    parseArgs("--storage-policy", "COLD", option);
+    OzoneClient client = buildClient();
+
+    assertThatThrownBy(() -> cmd.execute(client, address))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("--storage-policy is not supported together with " + optionName);
+
+    verifyNoInteractions(client, bucket);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"--stream, --stream", "--expected-generation=5, --expected-generation"})
+  public void testUnsupportedCombinationIsRejectedBeforeInputFileIsOpened(String option, String optionName)
+      throws Exception {
+    parseArgs(missingFile, "--storage-policy", "COLD", option);
+    OzoneClient client = buildClient();
+
+    assertThatThrownBy(() -> cmd.execute(client, address))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining(optionName);
+
+    verifyNoInteractions(client, bucket);
   }
 
   private CreateKeyOptions captureCreateKeyOptions() throws Exception {
@@ -147,11 +187,15 @@ public class TestPutKeyHandler {
   }
 
   private void parseArgs(String... extra) {
+    parseArgs(dataFile, extra);
+  }
+
+  private void parseArgs(Path file, String... extra) {
     // KeyHandler uses @Mixin KeyUri for index 0, PutKeyHandler uses
     // @Parameters index 1 for the local file path.
     String[] all = new String[extra.length + 2];
     all[0] = "o3://ozone1/vol/bucket/key";
-    all[1] = dataFile.toString();
+    all[1] = file.toString();
     System.arraycopy(extra, 0, all, 2, extra.length);
     new CommandLine(cmd).parseArgs(all);
   }
