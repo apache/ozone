@@ -59,6 +59,7 @@ import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeState;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.StorageTypeProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.CommandQueueReportProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.DatanodeVersionProto;
@@ -138,6 +139,7 @@ public class SCMNodeManager implements NodeManager, ContainerReplicaPendingOpsSu
   private final Map<String, Set<DatanodeID>> dnsToDnIdMap = new ConcurrentHashMap<>();
   private final int numPipelinesPerMetadataVolume;
   private final int datanodePipelineLimit;
+  private final int datanodeChainedPipelineLimit;
   private final ScmVersionManager versionManager;
   private final EventPublisher scmNodeEventPublisher;
   private final SCMContext scmContext;
@@ -224,6 +226,8 @@ public class SCMNodeManager implements NodeManager, ContainerReplicaPendingOpsSu
     this.datanodePipelineLimit = conf.getInt(
         ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT,
         ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT_DEFAULT);
+    this.datanodeChainedPipelineLimit = conf.getInt(ScmConfigKeys.OZONE_DATANODE_CHAINED_PIPELINE_LIMIT,
+        ScmConfigKeys.OZONE_DATANODE_CHAINED_PIPELINE_LIMIT_DEFAULT);
     this.numContainerPerVolume = conf.getInt(
         ScmConfigKeys.OZONE_SCM_PIPELINE_OWNER_CONTAINER_COUNT,
         ScmConfigKeys.OZONE_SCM_PIPELINE_OWNER_CONTAINER_COUNT_DEFAULT);
@@ -1761,9 +1765,18 @@ public class SCMNodeManager implements NodeManager, ContainerReplicaPendingOpsSu
    */
   @Override
   public int pipelineLimit(DatanodeDetails dn) {
+    return pipelineLimit(dn, datanodePipelineLimit);
+  }
+
+  @Override
+  public int pipelineLimit(DatanodeDetails dn, ReplicationType type) {
+    return pipelineLimit(dn, type == ReplicationType.CHAINED ? datanodeChainedPipelineLimit : datanodePipelineLimit);
+  }
+
+  private int pipelineLimit(DatanodeDetails dn, int configuredLimit) {
     try {
-      if (datanodePipelineLimit > 0) {
-        return datanodePipelineLimit;
+      if (configuredLimit > 0) {
+        return configuredLimit;
       } else if (nodeStateManager.getNode(dn).getHealthyVolumeCount() > 0) {
         return numPipelinesPerMetadataVolume *
             nodeStateManager.getNode(dn).getMetaDataVolumeCount();

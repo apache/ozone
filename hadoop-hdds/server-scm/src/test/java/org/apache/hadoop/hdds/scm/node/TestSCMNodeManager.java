@@ -2364,6 +2364,20 @@ public class TestSCMNodeManager {
     }
   }
 
+  @Test
+  public void testSeparatedPipelineLimitForRatisAndChained() throws IOException, AuthenticationException {
+    OzoneConfiguration conf = getConf();
+    conf.setInt(ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT, 3);
+    conf.setInt(ScmConfigKeys.OZONE_DATANODE_CHAINED_PIPELINE_LIMIT, 5);
+
+    try (SCMNodeManager nodeManager = createNodeManager(conf)) {
+      DatanodeDetails dn = registerWithCapacity(nodeManager);
+      assertEquals(3, nodeManager.pipelineLimit(dn));
+      assertEquals(3, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.RATIS));
+      assertEquals(5, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.CHAINED));
+    }
+  }
+
   private static Stream<Arguments> nodeStateTransitions() {
     return Stream.of(
         // start decommissioning or entering maintenance

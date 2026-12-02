@@ -19,6 +19,7 @@ package org.apache.hadoop.hdds.scm.pipeline;
 
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.ONE;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.THREE;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.CHAINED;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.RATIS;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.STAND_ALONE;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT;
@@ -774,6 +775,30 @@ public class TestPipelinePlacementPolicy {
 
     assertEquals(nodesRequired, chosen.size());
     assertThat(chosen).doesNotContain(target);
+  }
+
+  @Test
+  public void testPipelineLimitCountsOnlySameReplicationType() throws Exception {
+    final List<DatanodeDetails> healthy = nodeManager.getNodes(NodeStatus.inServiceHealthy());
+    final DatanodeDetails target = healthy.get(0);
+    final List<DatanodeDetails> dns = new ArrayList<>();
+    dns.add(target);
+    dns.add(healthy.get(1));
+    dns.add(healthy.get(2));
+    for (int i = 0; i < PIPELINE_LOAD_LIMIT; i++) {
+      createPipelineWithReplicationConfig(dns, RATIS, THREE);
+    }
+    createPipelineWithReplicationConfig(dns, CHAINED, THREE);
+
+    assertEquals(PIPELINE_LOAD_LIMIT, PipelinePlacementPolicy.currentPipelineCount(
+        nodeManager, stateManager, target, RATIS));
+    assertEquals(1, PipelinePlacementPolicy.currentPipelineCount(nodeManager, stateManager, target, CHAINED));
+
+    // The target has reached its RATIS pipeline limit but not its CHAINED pipeline limit.
+    final PipelinePlacementPolicy chainedPolicy = new PipelinePlacementPolicy(
+        nodeManager, stateManager, conf, CHAINED);
+    assertThat(placementPolicy.filterPipelineLimit(healthy)).doesNotContain(target);
+    assertThat(chainedPolicy.filterPipelineLimit(healthy)).contains(target);
   }
 
   private void createPipelineWithReplicationConfig(List<DatanodeDetails> dnList,

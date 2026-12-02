@@ -389,6 +389,9 @@ public final class ScmConfigKeys {
   public static final String OZONE_DATANODE_PIPELINE_LIMIT =
           "ozone.scm.datanode.pipeline.limit";
   public static final int OZONE_DATANODE_PIPELINE_LIMIT_DEFAULT = 2;
+  // Upper limit for how many CHAINED pipelines a datanode can engage in.
+  public static final String OZONE_DATANODE_CHAINED_PIPELINE_LIMIT = "ozone.scm.datanode.chained.pipeline.limit";
+  public static final int OZONE_DATANODE_CHAINED_PIPELINE_LIMIT_DEFAULT = 2;
 
   public static final String OZONE_SCM_DATANODE_DISALLOW_SAME_PEERS =
       "ozone.scm.datanode.disallow.same.peers";

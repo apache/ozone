@@ -985,6 +985,17 @@
   </description>
   </property>
   <property>
+  <name>ozone.scm.datanode.chained.pipeline.limit</name>
+  <value>2</value>
+  <tag>OZONE, SCM, PIPELINE</tag>
+  <description>Max number of CHAINED pipelines per datanode can be engaged in.
+    CHAINED pipelines are counted separately from RATIS pipelines,
+    see ozone.scm.datanode.pipeline.limit.
+    Setting the value to 0 means the pipeline limit per dn will be determined
+    by the no of metadata volumes reported per dn.
+  </description>
+  </property>
+  <property>
     <name>ozone.scm.datanode.disallow.same.peers</name>
     <value>false</value>
     <tag>OZONE, SCM, PIPELINE</tag>
