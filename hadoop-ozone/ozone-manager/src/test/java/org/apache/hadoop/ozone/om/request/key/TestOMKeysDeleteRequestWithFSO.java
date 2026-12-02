@@ -209,7 +209,9 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
 
     // An older leader does not reject the request, so until finalization the OM ignores the flag like an older OM.
     assertEquals(Status.OK, response.getStatus());
-    assertNull(getFileStatus("a/"));
+    for (String key : Arrays.asList("a/", "a/b/", "a/b/file")) {
+      assertNull(getFileStatus(key), key);
+    }
   }
 
   /**
