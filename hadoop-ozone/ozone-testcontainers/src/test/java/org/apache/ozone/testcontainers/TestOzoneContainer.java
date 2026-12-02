@@ -26,20 +26,17 @@ import org.testcontainers.DockerClientFactory;
 import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
-import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 
 /** S3 smoke test, which is skipped when Docker is unavailable. */
 class TestOzoneContainer {
 
   @Test
   void putGetThroughS3Gateway() {
-    assumeTrue(DockerClientFactory.instance().isDockerAvailable(),
-        "Docker is not available");
-    try (OzoneContainer ozone = new OzoneContainer(smokeTestImage())) {
+    assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "Docker is not available");
+    try (OzoneContainer ozone = new OzoneContainer(DockerImageName.parse("apache/ozone:2.2.1-all-in-one"))) {
       // Nothing in the image listens on this port, so it must not hold up readiness.
       ozone.addExposedPort(9999);
       ozone.start();
@@ -60,17 +57,8 @@ class TestOzoneContainer {
         s3.createBucket(b -> b.bucket(bucket));
         s3.putObject(b -> b.bucket(bucket).key(key), RequestBody.fromString(body));
 
-        ResponseBytes<GetObjectResponse> got =
-            s3.getObjectAsBytes(b -> b.bucket(bucket).key(key));
-
-        assertEquals(body, got.asUtf8String());
+        assertEquals(body, s3.getObjectAsBytes(b -> b.bucket(bucket).key(key)).asUtf8String());
       }
     }
-  }
-
-  /** CI sets {@code OZONE_IMAGE} to the ghcr.io mirror to avoid Docker Hub rate limits. */
-  private static DockerImageName smokeTestImage() {
-    String repository = System.getenv().getOrDefault("OZONE_IMAGE", "apache/ozone");
-    return DockerImageName.parse(repository + ":2.2.1-all-in-one");
   }
 }

@@ -20,8 +20,6 @@ package org.apache.ozone.testcontainers;
 import java.time.Duration;
 import org.apache.hadoop.hdds.annotation.InterfaceStability;
 import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
-import org.testcontainers.containers.wait.strategy.WaitAllStrategy;
 import org.testcontainers.utility.DockerImageName;
 
 /**
@@ -52,10 +50,7 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
   public OzoneContainer(DockerImageName image) {
     super(image);
     withExposedPorts(S3G_PORT);
-    waitingFor(new WaitAllStrategy()
-        .withStrategy(Wait.forListeningPorts(S3G_PORT))
-        .withStrategy(Wait.forSuccessfulCommand("ozone admin safemode wait -t 5"))
-        .withStartupTimeout(Duration.ofMinutes(4)));
+    waitingFor(new OzoneWaitStrategy().withStartupTimeout(Duration.ofMinutes(4)));
   }
 
   /** @return S3 Gateway endpoint reachable from the host, e.g. http://localhost:32773 */
