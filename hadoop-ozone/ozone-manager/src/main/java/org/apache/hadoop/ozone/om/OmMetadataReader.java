@@ -242,12 +242,14 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
 
   /**
    * Returns when the key expires under the bucket lifecycle configuration, for the S3 x-amz-expiration header.
-   * Nothing is returned for a key read from a snapshot, and a failed lookup only omits the expiration.
+   * Nothing is returned while the lifecycle service is disabled, since no key would be expired, nor for a key read
+   * from a snapshot. A failed lookup only omits the expiration.
    */
   @Nullable
   private LifecycleExpirationInfo getLifecycleExpiration(ResolvedBucket bucket, String keyPath, OmKeyInfo keyInfo) {
     OMMetadataManager metadataManager = keyManager.getMetadataManager();
-    if (metadataManager != ozoneManager.getMetadataManager()) {
+    if (!ozoneManager.getKeyLifecycleServiceConfig().isEnabled()
+        || metadataManager != ozoneManager.getMetadataManager()) {
       return null;
     }
     try {

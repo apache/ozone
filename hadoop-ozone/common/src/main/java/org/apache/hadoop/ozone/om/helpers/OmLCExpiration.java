@@ -25,7 +25,6 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
-import java.util.concurrent.TimeUnit;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleAction;
@@ -40,7 +39,6 @@ public final class OmLCExpiration implements OmLCAction {
   private final Integer days;
   private final String date;
   private ZonedDateTime zonedDateTime;
-  private long daysInMilli;
   private static boolean test;
 
   private OmLCExpiration() {
@@ -62,21 +60,21 @@ public final class OmLCExpiration implements OmLCAction {
     return date;
   }
 
+  /**
+   * Whether an object last modified at the given time has expired under this action, that is, the current time is
+   * after {@link #getExpiryTime(long)}.
+   *
+   * @param timestamp modification time of the object in milliseconds since epoch
+   */
   public boolean isExpired(long timestamp) {
-    ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-    if (zonedDateTime != null) {
-      return now.isAfter(zonedDateTime);
-    } else {
-      ZonedDateTime dateTime =
-          ZonedDateTime.ofInstant(Instant.ofEpochMilli(timestamp + daysInMilli), ZoneOffset.UTC);
-      return now.isAfter(dateTime);
-    }
+    Instant expiryTime = getExpiryTime(timestamp);
+    return expiryTime != null && Instant.now().isAfter(expiryTime);
   }
 
   /**
-   * Returns when an object last modified at the given time expires under this action, as AWS S3 reports it in the
-   * x-amz-expiration header: for Days, the modification time plus the days, rounded up to the next midnight UTC;
-   * for Date, the configured date.
+   * Returns when an object last modified at the given time expires under this action, as AWS S3 computes it for both
+   * the x-amz-expiration header and the actual expiration: for Days, the modification time plus the days, rounded up
+   * to the next midnight UTC; for Date, the configured date.
    *
    * @param modificationTime modification time of the object in milliseconds since epoch
    * @return the expiry time, or null if neither a positive Days nor a parsable Date is set
@@ -87,6 +85,9 @@ public final class OmLCExpiration implements OmLCAction {
       ZonedDateTime expiry = Instant.ofEpochMilli(modificationTime).atZone(ZoneOffset.UTC).plusDays(days);
       ZonedDateTime midnight = expiry.truncatedTo(ChronoUnit.DAYS);
       return (midnight.equals(expiry) ? midnight : midnight.plusDays(1)).toInstant();
+    }
+    if (zonedDateTime != null) {
+      return zonedDateTime.toInstant();
     }
     if (!StringUtils.isBlank(date)) {
       try {
@@ -128,7 +129,6 @@ public final class OmLCExpiration implements OmLCAction {
         throw new OMException("'Days' for Expiration action must be a positive integer greater than zero.",
             OMException.ResultCodes.INVALID_REQUEST);
       }
-      daysInMilli = TimeUnit.DAYS.toMillis(days);
     }
     if (hasDate) {
       validateExpirationDate(date, creationTime);

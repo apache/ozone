@@ -79,6 +79,7 @@ import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneKey;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
@@ -450,10 +451,10 @@ public class TestObjectHead {
     OzoneClient client = spy(keyEndpoint.getClient());
     ClientProtocol proxy = spy(client.getProxy());
     doReturn(proxy).when(client).getProxy();
-    Answer<OzoneKey> withExpiration = invocation -> {
-      OzoneKey key = (OzoneKey) invocation.callRealMethod();
-      key.setLifecycleExpiration(new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), "rule1"));
-      return key;
+    Answer<S3KeyReadResult<?>> withExpiration = invocation -> {
+      S3KeyReadResult<?> result = (S3KeyReadResult<?>) invocation.callRealMethod();
+      return new S3KeyReadResult<>(result.getKey(),
+          new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), "rule1"));
     };
     doAnswer(withExpiration).when(proxy).headS3Object(anyString(), anyString());
     doAnswer(withExpiration).when(proxy).headS3Object(anyString(), anyString(), anyInt());
@@ -482,9 +483,9 @@ public class TestObjectHead {
 
   private static String expirationHeader(String ruleId) {
     OzoneKey key = new OzoneKey("s3v", "b1", "key1", 0, 0, 0, null, true, "owner");
-    key.setLifecycleExpiration(new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), ruleId));
     Response.ResponseBuilder responseBuilder = Response.ok();
-    ObjectEndpoint.addExpirationIfAny(responseBuilder, key);
+    ObjectEndpoint.addExpirationIfAny(responseBuilder,
+        new S3KeyReadResult<>(key, new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), ruleId)));
     return responseBuilder.build().getHeaderString(EXPIRATION_HEADER);
   }
 

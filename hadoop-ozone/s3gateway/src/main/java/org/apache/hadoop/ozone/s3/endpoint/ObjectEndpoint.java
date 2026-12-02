@@ -92,6 +92,7 @@ import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.client.OzoneKeyDetails;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
 import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.OmConfig;
@@ -398,9 +399,10 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       String rangeHeaderVal = getHeaders().getHeaderString(RANGE_HEADER);
       final int partNumber = parsePartNumber(rangeHeaderVal, keyPath);
 
-      OzoneKeyDetails keyDetails = (partNumber != 0) ?
+      S3KeyReadResult<OzoneKeyDetails> readResult = (partNumber != 0) ?
           getClientProtocol().getS3KeyDetails(bucketName, keyPath, partNumber) :
           getClientProtocol().getS3KeyDetails(bucketName, keyPath);
+      OzoneKeyDetails keyDetails = readResult.getKey();
 
       validateFileKey(keyPath, keyDetails);
 
@@ -493,7 +495,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       }
 
       addLastModifiedDate(responseBuilder, keyDetails);
-      addExpirationIfAny(responseBuilder, keyDetails);
+      addExpirationIfAny(responseBuilder, readResult);
       addTagCountIfAny(responseBuilder, keyDetails);
       addCustomMetadataHeaders(responseBuilder, keyDetails);
       ServerSideEncryption.readHeaders(keyDetails).forEach(responseBuilder::header);
@@ -542,8 +544,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
    * rule-id="rule1"}, if an enabled lifecycle Expiration rule of the bucket applies to the key.
    * The header is omitted if the rule ID contains a control character.
    */
-  static void addExpirationIfAny(ResponseBuilder responseBuilder, OzoneKey key) {
-    LifecycleExpirationInfo expiration = key.getLifecycleExpiration();
+  static void addExpirationIfAny(ResponseBuilder responseBuilder, S3KeyReadResult<?> readResult) {
+    LifecycleExpirationInfo expiration = readResult.getLifecycleExpiration().orElse(null);
     if (expiration == null || expiration.getRuleId().chars().anyMatch(Character::isISOControl)) {
       return;
     }
@@ -671,6 +673,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     long startNanos = context.getStartNanos();
     ServerSideEncryption.rejectCustomerKey(getHeaders(), keyPath);
 
+    S3KeyReadResult<OzoneKey> readResult;
     OzoneKey key;
     RangeHeader rangeHeader = null;
     try {
@@ -683,9 +686,10 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       // A partNumber is validated against the object's parts and yields the
       // metadata of that part; an out-of-range part throws InvalidPart.
-      key = (partNumber != 0) ?
+      readResult = (partNumber != 0) ?
           getClientProtocol().headS3Object(bucketName, keyPath, partNumber) :
           getClientProtocol().headS3Object(bucketName, keyPath);
+      key = readResult.getKey();
 
       validateFileKey(keyPath, key);
       Response conditionalResponse = S3ConditionalRequest.evaluatePreconditions(
@@ -746,7 +750,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     addStoredObjectHeaders(response, key);
 
     addLastModifiedDate(response, key);
-    addExpirationIfAny(response, key);
+    addExpirationIfAny(response, readResult);
     addTagCountIfAny(response, key);
     addCustomMetadataHeaders(response, key);
     ServerSideEncryption.readHeaders(key).forEach(response::header);

@@ -125,20 +125,20 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
-  public OzoneKey headS3Object(String bucketName, String keyName)
+  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName)
       throws IOException {
-    return objectStoreStub.getS3Volume().getBucket(bucketName)
-        .headObject(keyName);
+    return new S3KeyReadResult<>(objectStoreStub.getS3Volume().getBucket(bucketName)
+        .headObject(keyName), null);
   }
 
   @Override
-  public OzoneKey headS3Object(String bucketName, String keyName,
+  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName,
                                int partNumber) throws IOException {
     OzoneBucket bucket = objectStoreStub.getS3Volume().getBucket(bucketName);
     if (bucket instanceof OzoneBucketStub) {
-      return ((OzoneBucketStub) bucket).headObject(keyName, partNumber);
+      return new S3KeyReadResult<>(((OzoneBucketStub) bucket).headObject(keyName, partNumber), null);
     }
-    return bucket.headObject(keyName);
+    return new S3KeyReadResult<>(bucket.headObject(keyName), null);
   }
 
   @Override
@@ -153,16 +153,16 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
-  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName)
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName)
       throws IOException {
-    return objectStoreStub.getS3Volume().getBucket(bucketName).getKey(keyName);
+    return new S3KeyReadResult<>(objectStoreStub.getS3Volume().getBucket(bucketName).getKey(keyName), null);
   }
 
   @Override
-  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName,
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName,
                                          int partNumber)
       throws IOException {
-    return objectStoreStub.getS3Volume().getBucket(bucketName).getKey(keyName);
+    return new S3KeyReadResult<>(objectStoreStub.getS3Volume().getBucket(bucketName).getKey(keyName), null);
   }
 
   @Override

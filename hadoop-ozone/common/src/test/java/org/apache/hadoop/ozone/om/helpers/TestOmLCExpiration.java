@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleAction;
 import org.junit.jupiter.api.Test;
@@ -191,6 +192,18 @@ class TestOmLCExpiration {
     pastDate.valid(beforeDate);
     assertTrue(pastDate.isExpired(beforeDate));
     assertTrue(pastDate.isExpired(now));
+  }
+
+  @Test
+  public void testIsExpiredWithDaysRoundsUpToMidnight() throws OMException {
+    Instant todayMidnight = Instant.now().truncatedTo(ChronoUnit.DAYS);
+    OmLCExpiration oneDay = new OmLCExpiration.Builder().setDays(1).build();
+    oneDay.valid(System.currentTimeMillis());
+
+    // Modified yesterday at 01:00 UTC: one day later is today at 01:00, rounded up to midnight tonight.
+    assertFalse(oneDay.isExpired(todayMidnight.minus(23, ChronoUnit.HOURS).toEpochMilli()));
+    // Modified two days ago at midnight UTC: expired at midnight yesterday, no rounding needed.
+    assertTrue(oneDay.isExpired(todayMidnight.minus(2, ChronoUnit.DAYS).toEpochMilli()));
   }
 
   @Test

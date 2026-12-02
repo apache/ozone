@@ -116,6 +116,7 @@ import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
 import org.apache.hadoop.ozone.client.OzoneSnapshot;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.S3HeadObjectAttributes;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
 import org.apache.hadoop.ozone.client.TenantArgs;
 import org.apache.hadoop.ozone.client.VolumeArgs;
 import org.apache.hadoop.ozone.client.io.BlockInputStreamFactory;
@@ -2025,24 +2026,24 @@ public class RpcClient implements ClientProtocol {
   }
 
   @Override
-  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName)
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName)
       throws IOException {
     KeyInfoWithVolumeContext context = getS3KeyInfoWithVolumeContext(bucketName, keyName, false);
-    return withLifecycleExpiration(getOzoneKeyDetails(context.getKeyInfo()), context);
+    return toS3KeyReadResult(getOzoneKeyDetails(context.getKeyInfo()), context);
   }
 
   @Override
-  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName,
-                                         int partNumber) throws IOException {
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName, int partNumber)
+      throws IOException {
     KeyInfoWithVolumeContext context = getS3PartKeyInfoWithVolumeContext(bucketName, keyName, partNumber, false);
-    return withLifecycleExpiration(getOzoneKeyDetails(context.getKeyInfo()), context);
+    return toS3KeyReadResult(getOzoneKeyDetails(context.getKeyInfo()), context);
   }
 
   @Override
-  public OzoneKey headS3Object(String bucketName, String keyName,
-                               int partNumber) throws IOException {
+  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName, int partNumber)
+      throws IOException {
     KeyInfoWithVolumeContext context = getS3PartKeyInfoWithVolumeContext(bucketName, keyName, partNumber, true);
-    return withLifecycleExpiration(OzoneKey.fromKeyInfo(context.getKeyInfo()), context);
+    return toS3KeyReadResult(OzoneKey.fromKeyInfo(context.getKeyInfo()), context);
   }
 
   @Override
@@ -2067,9 +2068,8 @@ public class RpcClient implements ClientProtocol {
     return new S3HeadObjectAttributes(OzoneKey.fromKeyInfo(keyInfo), partSizes, bucketLayout);
   }
 
-  private static <T extends OzoneKey> T withLifecycleExpiration(T key, KeyInfoWithVolumeContext context) {
-    context.getLifecycleExpiration().ifPresent(key::setLifecycleExpiration);
-    return key;
+  private static <K extends OzoneKey> S3KeyReadResult<K> toS3KeyReadResult(K key, KeyInfoWithVolumeContext context) {
+    return new S3KeyReadResult<>(key, context.getLifecycleExpiration().orElse(null));
   }
 
   private KeyInfoWithVolumeContext getS3PartKeyInfoWithVolumeContext(String bucketName, String keyName,
@@ -3119,10 +3119,10 @@ public class RpcClient implements ClientProtocol {
   }
 
   @Override
-  public OzoneKey headS3Object(String bucketName, String keyName)
+  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName)
       throws IOException {
     KeyInfoWithVolumeContext context = getS3KeyInfoWithVolumeContext(bucketName, keyName, true);
-    return withLifecycleExpiration(OzoneKey.fromKeyInfo(context.getKeyInfo()), context);
+    return toS3KeyReadResult(OzoneKey.fromKeyInfo(context.getKeyInfo()), context);
   }
 
   @Override

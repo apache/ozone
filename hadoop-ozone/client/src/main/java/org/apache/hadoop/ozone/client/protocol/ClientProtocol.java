@@ -42,6 +42,7 @@ import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
 import org.apache.hadoop.ozone.client.OzoneSnapshot;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.S3HeadObjectAttributes;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
 import org.apache.hadoop.ozone.client.TenantArgs;
 import org.apache.hadoop.ozone.client.VolumeArgs;
 import org.apache.hadoop.ozone.client.io.OzoneDataStreamOutput;
@@ -161,9 +162,9 @@ public interface ClientProtocol {
    * If Key exists, return returns OzoneKey.
    * If Key does not exist, throws an exception with error code KEY_NOT_FOUND
    *
-   * @return OzoneKey which gives basic information about the key.
+   * @return OzoneKey which gives basic information about the key, with its lifecycle expiration.
    */
-  OzoneKey headS3Object(String bucketName, String keyName) throws IOException;
+  S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName) throws IOException;
 
   /**
    * Look up metadata for a single part of a multipart object in S3 context.
@@ -173,10 +174,10 @@ public interface ClientProtocol {
    * @param bucketName Name of the Bucket
    * @param keyName Key name
    * @param partNumber Multipart-upload part number
-   * @return {@link OzoneKey} for the requested part
+   * @return {@link OzoneKey} for the requested part, with the lifecycle expiration of the object
    * @throws IOException
    */
-  OzoneKey headS3Object(String bucketName, String keyName, int partNumber)
+  S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName, int partNumber)
       throws IOException;
 
   /**
@@ -195,10 +196,10 @@ public interface ClientProtocol {
    * Get OzoneKey in S3 context.
    * @param bucketName Name of the Bucket
    * @param keyName Key name
-   * @return {@link OzoneKey}
+   * @return {@link OzoneKeyDetails}, with the lifecycle expiration of the key
    * @throws IOException
    */
-  OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName)
+  S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName)
       throws IOException;
 
   /**
@@ -206,11 +207,10 @@ public interface ClientProtocol {
    * @param bucketName Name of the Bucket
    * @param keyName Key name
    * @param partNumber Multipart-upload part number
-   * @return {@link OzoneKey}
+   * @return {@link OzoneKeyDetails}, with the lifecycle expiration of the key
    * @throws IOException
    */
-  OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName,
-                                  int partNumber)
+  S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName, int partNumber)
       throws IOException;
 
   OzoneVolume buildOzoneVolume(OmVolumeArgs volume);

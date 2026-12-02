@@ -258,19 +258,8 @@ public final class OmLCRule {
    * @return true is this key fits this rule and will trigger the action, otherwise false
    */
   public boolean match(OmKeyInfo omKeyInfo, String keyPath) {
-    boolean matched = false;
     // verify modification time first
-    if (getExpiration().isExpired(omKeyInfo.getModificationTime())) {
-      // verify prefix and filter
-      if (prefix != null) {
-        if (keyPath.startsWith(prefix)) {
-          matched = true;
-        }
-      } else {
-        return filter.match(omKeyInfo, keyPath);
-      }
-    }
-    return matched;
+    return getExpiration().isExpired(omKeyInfo.getModificationTime()) && matchPrefixOrFilter(omKeyInfo, keyPath);
   }
 
   public boolean match(OmDirectoryInfo dirInfo, String keyPath) {
@@ -297,9 +286,10 @@ public final class OmLCRule {
    * @param keyPath path include key name and all its parent, except bucket and volume
    */
   public boolean appliesForExpiration(OmKeyInfo omKeyInfo, String keyPath) {
-    if (!enabled || getExpiration() == null) {
-      return false;
-    }
+    return enabled && getExpiration() != null && matchPrefixOrFilter(omKeyInfo, keyPath);
+  }
+
+  private boolean matchPrefixOrFilter(OmKeyInfo omKeyInfo, String keyPath) {
     if (prefix != null) {
       return keyPath.startsWith(prefix);
     }

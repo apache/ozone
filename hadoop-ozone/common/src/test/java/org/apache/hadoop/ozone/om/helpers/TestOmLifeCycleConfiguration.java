@@ -318,6 +318,7 @@ public class TestOmLifeCycleConfiguration {
     OmLifecycleConfiguration lcc = getOmLifecycleConfiguration("volume", "bucket", Arrays.asList(
         getOmLCRuleBuilder("late", "", true, 10, null).build(),
         getOmLCRuleBuilder("logs", "logs/", true, 2, null).build(),
+        getOmLCRuleBuilder("logs-late", "logs/", true, 7, null).build(),
         getOmLCRuleBuilder("disabled", "", false, 1, null).build(),
         getOmLCRuleBuilder("tag", null, true, 5,
             getOmLCFilterBuilder(null, new Tag("k", "v"), null).build()).build(),
@@ -325,7 +326,7 @@ public class TestOmLifeCycleConfiguration {
             getOmLCAndOperatorBuilder("data/", ImmutableMap.of("k", "v")).build()).build()).build()))
         .build();
 
-    // Earliest matching enabled rule wins; the disabled rule is ignored.
+    // Earliest matching enabled rule wins, wherever it is in the list; the disabled rule is ignored.
     assertExpiration("logs", "2026-11-28T00:00:00Z", lcc, "logs/a", Collections.emptyMap(), modificationTime);
     assertExpiration("late", "2026-12-06T00:00:00Z", lcc, "other/a", Collections.emptyMap(), modificationTime);
     assertExpiration("tag", "2026-12-01T00:00:00Z", lcc, "other/a", ImmutableMap.of("k", "v"), modificationTime);
@@ -334,7 +335,10 @@ public class TestOmLifeCycleConfiguration {
 
     OmLifecycleConfiguration noMatch = getOmLifecycleConfiguration("volume", "bucket", Arrays.asList(
         getOmLCRuleBuilder("logs", "logs/", true, 2, null).build(),
-        getOmLCRuleBuilder("disabled", "", false, 1, null).build()))
+        getOmLCRuleBuilder("disabled", "", false, 1, null).build(),
+        // A rule without an Expiration action is skipped even if it matches the key.
+        getOmLCRuleBuilder("abort-mpu", "", true, 0, null)
+            .setAction(new OmLCAbortIncompleteMultipartUpload.Builder().setDaysAfterInitiation(1).build()).build()))
         .build();
     assertNull(noMatch.getExpiration(keyInfo("other/a", Collections.emptyMap(), modificationTime), "other/a"));
   }

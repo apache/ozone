@@ -67,7 +67,7 @@ import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneClientTestUtils;
-import org.apache.hadoop.ozone.client.OzoneKeyDetails;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
@@ -137,9 +137,9 @@ public class TestObjectGet {
     ClientProtocol proxy = spy(client.getProxy());
     doReturn(proxy).when(client).getProxy();
     doAnswer(invocation -> {
-      OzoneKeyDetails key = (OzoneKeyDetails) invocation.callRealMethod();
-      key.setLifecycleExpiration(new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), "rule1"));
-      return key;
+      S3KeyReadResult<?> result = (S3KeyReadResult<?>) invocation.callRealMethod();
+      return new S3KeyReadResult<>(result.getKey(),
+          new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), "rule1"));
     }).when(proxy).getS3KeyDetails(anyString(), anyString());
     ObjectEndpoint endpoint = EndpointBuilder.newObjectEndpointBuilder()
         .setClient(client)

@@ -116,12 +116,12 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
-  public OzoneKey headS3Object(String bucketName, String keyName) throws IOException {
+  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName) throws IOException {
     return delegate.headS3Object(bucketName, keyName);
   }
 
   @Override
-  public OzoneKey headS3Object(String bucketName, String keyName, int partNumber) throws IOException {
+  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName, int partNumber) throws IOException {
     return delegate.headS3Object(bucketName, keyName, partNumber);
   }
 
@@ -131,12 +131,13 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
-  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName) throws IOException {
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName) throws IOException {
     return delegate.getS3KeyDetails(bucketName, keyName);
   }
 
   @Override
-  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName, int partNumber) throws IOException {
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName, int partNumber)
+      throws IOException {
     return delegate.getS3KeyDetails(bucketName, keyName, partNumber);
   }
 

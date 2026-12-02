@@ -55,11 +55,11 @@ public class KeyInfoWithVolumeContext {
     this(volumeArgs, userPrincipal, keyInfo, bucketLayout, null);
   }
 
-  public KeyInfoWithVolumeContext(OmVolumeArgs volumeArgs,
-                                  String userPrincipal,
-                                  OmKeyInfo keyInfo,
-                                  BucketLayout bucketLayout,
-                                  LifecycleExpirationInfo lifecycleExpiration) {
+  private KeyInfoWithVolumeContext(OmVolumeArgs volumeArgs,
+                                   String userPrincipal,
+                                   OmKeyInfo keyInfo,
+                                   BucketLayout bucketLayout,
+                                   LifecycleExpirationInfo lifecycleExpiration) {
     this.volumeArgs = Optional.ofNullable(volumeArgs);
     this.userPrincipal = Optional.ofNullable(userPrincipal);
     this.keyInfo = keyInfo;
