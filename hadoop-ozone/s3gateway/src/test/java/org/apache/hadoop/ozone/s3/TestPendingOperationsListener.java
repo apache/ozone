@@ -17,6 +17,8 @@
 
 package org.apache.hadoop.ozone.s3;
 
+import static org.apache.ozone.test.MetricsAsserts.assertGauge;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -40,6 +42,7 @@ import javax.ws.rs.Path;
 import javax.ws.rs.Produces;
 import javax.ws.rs.container.ContainerRequestContext;
 import javax.ws.rs.container.ContainerRequestFilter;
+import javax.ws.rs.container.ContainerResponseFilter;
 import javax.ws.rs.container.PreMatching;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
@@ -91,7 +94,7 @@ public class TestPendingOperationsListener {
 
   @Test
   void gatewayApplicationRegistersListener() {
-    assertTrue(new GatewayApplication().getClasses().contains(PendingOperationsListener.class));
+    assertThat(new GatewayApplication().getClasses()).contains(PendingOperationsListener.class);
   }
 
   @Test
@@ -102,13 +105,13 @@ public class TestPendingOperationsListener {
         assertEquals(1, metrics.getPendingOperations());
         out.write(1);
         out.flush();
-        assertEquals(1, metrics.getPendingOperations());
+        assertGauge("PendingOperations", 1L, metrics);
       }).build();
     };
     ByteArrayOutputStream output = new ByteArrayOutputStream();
     assertEquals(200, execute(output).getStatus());
     assertEquals(1, output.size());
-    assertEquals(0, metrics.getPendingOperations());
+    assertGauge("PendingOperations", 0L, metrics);
   }
 
   @Test
@@ -137,6 +140,7 @@ public class TestPendingOperationsListener {
     endpoint.response = () -> Response.ok((StreamingOutput) out -> {
       out.write(1);
       out.flush();
+      assertEquals(1, metrics.getPendingOperations());
       throw new IOException("later read failed");
     }).build();
     ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -216,9 +220,10 @@ public class TestPendingOperationsListener {
 
   @Test
   void unmatchedRequestIsNotCounted() throws Exception {
+    config.register((ContainerResponseFilter) (request, response) ->
+        assertEquals(0, metrics.getPendingOperations()));
     application = new ApplicationHandler(config);
-    ContainerRequest request = request("missing");
-    assertEquals(404, application.apply(request).get(TIMEOUT_SECONDS, TimeUnit.SECONDS).getStatus());
+    assertEquals(404, application.apply(request("missing")).get(TIMEOUT_SECONDS, TimeUnit.SECONDS).getStatus());
     assertEquals(0, metrics.getPendingOperations());
   }
 

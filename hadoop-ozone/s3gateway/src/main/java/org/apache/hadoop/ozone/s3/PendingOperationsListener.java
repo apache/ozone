@@ -54,7 +54,7 @@ public class PendingOperationsListener implements ApplicationEventListener {
           counted.set(metrics);
         }
       } else if (event.getType() == RequestEvent.Type.FINISHED) {
-        // Jersey can release both the original response and a mapped error response.
+        // With response error processing enabled, Jersey releases both the original and the mapped response.
         S3GatewayMetrics metrics = counted.getAndSet(null);
         if (metrics != null) {
           metrics.decrPendingOperations();
