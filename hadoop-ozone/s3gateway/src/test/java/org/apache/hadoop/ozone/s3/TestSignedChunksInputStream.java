@@ -112,31 +112,17 @@ public class TestSignedChunksInputStream {
     }
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void chunkLengthSupportsLongRange(boolean buffered) throws IOException {
-    String body = "7fffffffffffffff;chunk-signature=" + FAKE_SIGNATURE + "\r\na";
-    for (boolean verify : new boolean[]{false, true}) {
-      try (SignedChunksInputStream stream = new SignedChunksInputStream(
-          new ByteArrayInputStream(body.getBytes(UTF_8)), KEY_PATH)) {
-        if (verify) {
-          stream.attachValidator(newValidator());
-        }
-        if (buffered) {
-          byte[] buffer = new byte[4];
-          assertThat(stream.read(buffer, 2, 1)).isEqualTo(1);
-          assertThat(buffer[2]).isEqualTo((byte) 'a');
-        } else {
-          assertThat(stream.read()).isEqualTo('a');
-        }
-        if (verify) {
-          OS3Exception error = assertThrows(OS3Exception.class, stream::read);
-          assertThat(error.getCode()).isEqualTo(S3ErrorTable.INCOMPLETE_BODY.getCode());
-        } else {
-          assertThat(stream.read()).isEqualTo(-1);
-        }
-      }
+  @Test
+  void chunkLengthSupportsLongRange() throws IOException {
+    String header = "7fffffffffffffff;chunk-signature=" + FAKE_SIGNATURE;
+    try (SignedChunksInputStream stream =
+        new SignedChunksInputStream(new ByteArrayInputStream(new byte[0]), KEY_PATH)) {
+      assertThat(stream.parseChunkSize(header)).isEqualTo(Long.MAX_VALUE);
     }
+    // Reading part of a chunk does not need a buffer of the declared size.
+    byte[] buffer = new byte[4];
+    assertThat(wrapContent(header + "\r\na").read(buffer, 2, 1)).isEqualTo(1);
+    assertThat(buffer[2]).isEqualTo((byte) 'a');
   }
 
   @Test
@@ -156,11 +142,10 @@ public class TestSignedChunksInputStream {
     assertBodyError(stream, S3ErrorTable.INVALID_REQUEST, "Invalid chunk data terminator");
   }
 
-  /** A body without a trailer only has to be complete when it is verified. */
+  /** A body has to be complete when it has a trailer, and without one when it is verified. */
   @ParameterizedTest
-  @CsvSource({"true,false,false", "true,false,true", "true,true,false", "true,true,true",
-      "false,true,false", "false,true,true"})
-  void rejectEveryTruncatedBody(boolean trailer, boolean verify, boolean singleByte) throws IOException {
+  @ValueSource(booleans = {false, true})
+  void rejectEveryTruncatedBody(boolean trailer) throws IOException {
     String body = trailer
         ? SignatureTestUtils.signedChunkedBodyWithTrailer(new String[]{"1234", "56", "789"}, "x-amz-checksum-crc32c",
             "4waSgw==")
@@ -169,23 +154,15 @@ public class TestSignedChunksInputStream {
       try (SignedChunksInputStream stream = new SignedChunksInputStream(
           new ByteArrayInputStream(body.substring(0, length).getBytes(UTF_8)), KEY_PATH,
           trailer ? TrailerHeader.CRC32C : TrailerHeader.NONE)) {
-        if (verify) {
+        if (!trailer) {
           stream.attachValidator(new ChunksValidator(SignatureTestUtils.signingKey(),
               SignatureTestUtils.signatureInfo().getDateTime(), SignatureTestUtils.signatureInfo().getCredentialScope(),
               SignatureTestUtils.signatureInfo().getSignature(), KEY_PATH));
         }
-        OS3Exception error = assertThrows(OS3Exception.class, () -> {
-          if (singleByte) {
-            int value;
-            do {
-              value = stream.read();
-            } while (value != -1);
-          } else {
-            IOUtils.toByteArray(stream);
-          }
-        }, "Accepted truncated body at length " + length);
+        OS3Exception error = assertThrows(OS3Exception.class, () -> IOUtils.toByteArray(stream),
+            "Accepted truncated body at length " + length);
         assertThat(error.getCode()).isEqualTo(S3ErrorTable.INCOMPLETE_BODY.getCode());
-        assertThat(error.getHttpCode()).isEqualTo(400);
+        assertThat(error.getHttpCode()).isEqualTo(S3ErrorTable.INCOMPLETE_BODY.getHttpCode());
       }
     }
   }

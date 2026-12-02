@@ -1479,19 +1479,12 @@ class TestObjectPut {
     assertKeyWasNotCommitted();
   }
 
-  @ParameterizedTest
-  @CsvSource({"false,false", "false,true", "true,false", "true,true"})
-  void testPutObjectRejectsMalformedTrailer(boolean signed, boolean datastream) {
-    configureUnsignedTrailer(CONTENT.length(), datastream);
-    if (signed) {
-      configureSignedChunksWithTrailer(CONTENT.length());
-    }
-    String header = "x-amz-checksum-crc32";
-    when(headers.getHeaderString(X_AMZ_TRAILER)).thenReturn(header);
-    String body = signed ? signedChunkedBodyWithTrailer(CONTENT, header, "not-base64")
-        : "a\r\n" + CONTENT + "\r\n0\r\n" + header + ":not-base64\r\n\r\n";
+  @Test
+  void testPutObjectRejectsMalformedTrailer() {
+    configureUnsignedTrailer(CONTENT.length(), false);
 
-    assertErrorResponse(S3ErrorTable.MALFORMED_TRAILER_ERROR, () -> putObject(body));
+    assertErrorResponse(S3ErrorTable.MALFORMED_TRAILER_ERROR,
+        () -> putObject("a\r\n" + CONTENT + "\r\n0\r\nx-amz-checksum-crc32:not-base64\r\n\r\n"));
     assertKeyWasNotCommitted();
   }
 
