@@ -68,7 +68,7 @@ public final class SCMHAMetrics implements MetricsSource {
   }
 
   @Override
-  public synchronized void getMetrics(MetricsCollector collector, boolean all) {
+  public void getMetrics(MetricsCollector collector, boolean all) {
     MetricsRecordBuilder recordBuilder = collector.addRecord(SOURCE_NAME);
     recordBuilder
         .tag(NODE_ID, currNodeId)
