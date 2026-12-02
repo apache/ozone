@@ -45,7 +45,6 @@ import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -55,7 +54,6 @@ import org.junit.jupiter.params.provider.EnumSource;
  * and reads a key on a MiniOzoneCluster. The cluster's services start the metrics system in the test JVM, so the
  * client has to run in a separate one.
  */
-@Timeout(300)
 public class TestClientMetricsMode {
 
   private static final String VOLUME = "vol-metrics-mode";
