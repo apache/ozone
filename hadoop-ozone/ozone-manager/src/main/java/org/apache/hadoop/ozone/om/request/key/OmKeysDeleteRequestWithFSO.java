@@ -24,7 +24,6 @@ import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.ListIterator;
@@ -142,6 +141,10 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       }
     }
 
+    if (dirList.isEmpty()) {
+      return Pair.of(quotaReleased, emptyKeys);
+    }
+
     // A non-recursive request deletes a directory only if the rest of the request leaves it empty. The files are
     // marked above; check each subdirectory before its parent, so that the parent sees it deleted as well.
     // An older leader does not reject the flag before finalization, so ignore it here as an older OM does.
@@ -150,21 +153,20 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
     if (!recursive) {
       dirList.sort(Comparator.comparingInt((OmKeyInfo dir) -> OzoneFSUtils.getFileCount(dir.getKeyName())).reversed());
     }
-    // Scan the table caches once for the whole request, not once for each directory.
-    final Map<Long, Integer> cachedChildren = recursive
-        ? null : OMFileRequest.countCachedChildren(omMetadataManager, getBucketLayout());
+    // All directories are in the bucket of the request. Look it up and scan the table caches once for the whole
+    // request, not once for each directory.
+    final OmKeyInfo anyDir = dirList.get(0);
+    final long volumeId = omMetadataManager.getVolumeId(anyDir.getVolumeName());
+    final long bucketId = omMetadataManager.getBucketId(anyDir.getVolumeName(), anyDir.getBucketName());
+    final Map<Long, Integer> cachedChildren = recursive ? null : OMFileRequest.countCachedChildren(omMetadataManager);
     // Mark directory keys.
     for (ListIterator<OmKeyInfo> dirs = dirList.listIterator(); dirs.hasNext();) {
       final OmKeyInfo dirInfo = dirs.next();
-      if (!recursive && OMFileRequest.hasChildren(dirInfo, omMetadataManager, cachedChildren)) {
+      if (!recursive && OMFileRequest.hasChildren(dirInfo, omMetadataManager, volumeId, bucketId, cachedChildren)) {
         dirs.remove();
         nonEmptyDirs.add(dirInfo);
         continue;
       }
-      final long volumeId = omMetadataManager.getVolumeId(
-              dirInfo.getVolumeName());
-      final long bucketId = omMetadataManager.getBucketId(
-              dirInfo.getVolumeName(), dirInfo.getBucketName());
       final long parentId = dirInfo.getParentObjectID();
       final String dirName = dirInfo.getFileName();
 

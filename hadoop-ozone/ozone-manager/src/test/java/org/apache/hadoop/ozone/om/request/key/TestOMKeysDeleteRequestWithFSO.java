@@ -164,6 +164,17 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   }
 
   @Test
+  public void testNonRecursiveDeletesFileWithoutDirectories() throws Exception {
+    addFile("a/b", "file");
+
+    OMResponse response = deleteNonRecursive("a/b/file");
+
+    assertEquals(Status.OK, response.getStatus());
+    assertNull(getFileStatus("a/b/file"));
+    assertNotNull(getFileStatus("a/b/"));
+  }
+
+  @Test
   public void testNonRecursiveKeepsDirectoryWithUnflushedChild() throws Exception {
     when(ozoneManager.getDefaultReplicationConfig()).thenReturn(RatisReplicationConfig.getInstance(ONE));
     OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
