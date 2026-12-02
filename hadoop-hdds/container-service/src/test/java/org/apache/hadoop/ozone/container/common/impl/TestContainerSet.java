@@ -72,6 +72,8 @@ import org.apache.hadoop.ozone.container.metadata.ContainerCreateInfo;
 import org.apache.hadoop.ozone.container.metadata.WitnessedContainerMetadataStore;
 import org.apache.hadoop.ozone.container.ozoneimpl.OnDemandContainerScanner;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * Class used to test ContainerSet operations.
@@ -699,17 +701,18 @@ public class TestContainerSet {
   /**
    * The repair route replaces a valid replica index in the entry with the index of the replica it adds.
    */
-  @Test
-  public void testAddByOverwriteReplacesEntryReplicaIndex() throws IOException {
+  @ParameterizedTest
+  @EnumSource(value = State.class, names = {"CLOSED", "RECOVERING"})
+  public void testAddByOverwriteReplacesEntryReplicaIndex(State incomingState) throws IOException {
     WitnessedTable witnessed = new WitnessedTable();
     ContainerSet containerSet = witnessed.containerSet;
     witnessed.setEntry(100L, State.CLOSED, 2);
-    KeyValueContainer replica = newReplica(100L, State.CLOSED, 4);
+    KeyValueContainer replica = newReplica(100L, incomingState, 4);
 
     assertTrue(containerSet.addContainerByOverwriteMissingContainer(replica));
 
     assertSame(replica, containerSet.getContainer(100L));
-    assertEquals(4, witnessed.entry(100L).getReplicaIndex());
+    assertEntry(witnessed.entry(100L), State.CLOSED, 2);
   }
 
   /**
