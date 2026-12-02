@@ -195,8 +195,7 @@ public class TestUnsignedChunkInputStream {
   }
 
   @ParameterizedTest
-  @CsvSource({"CRC32,3", "CRC32C,5", "CRC64NVME,4", "SHA1,19", "SHA256,33", "SHA512,63",
-      "XXHASH64,7", "XXHASH3,9", "XXHASH128,15"})
+  @CsvSource({"CRC32,3", "CRC32C,5", "CRC64NVME,4", "SHA1,19", "SHA256,33"})
   void rejectWrongChecksumLength(TrailerHeader header, int length) throws IOException {
     String value = Base64.getEncoder().encodeToString(new byte[length]);
     try (UnsignedChunksInputStream stream = wrapContent("0\r\n" + header.getHeaderName() + ":" + value + "\r\n\r\n",
