@@ -225,7 +225,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
    */
   private SCMMetrics metrics;
   private SCMPerformanceMetrics perfMetrics;
-  private volatile SCMHAMetrics scmHAMetrics;
+  private SCMHAMetrics scmHAMetrics;
   private final NettyMetrics nettyMetrics;
 
   /*
@@ -1545,8 +1545,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
           getClientRpcAddress()));
     }
 
-    // The leader is not known until Ratis starts and notifies SCMStateMachine of it.
-    scmHAMetricsUpdate(null);
+    scmHAMetrics = SCMHAMetrics.create(getScmId(), scmContext);
     scmHAManager.start();
 
     ms = HddsServerUtil
@@ -1748,7 +1747,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     }
 
     if (scmHAMetrics != null) {
-      SCMHAMetrics.unRegister();
+      scmHAMetrics.unRegister();
     }
 
     IOUtils.cleanupWithLogger(LOG, pipelineManager);
@@ -2347,16 +2346,6 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     }
     return getScmHAManager().getRatisServer().getDivision()
         .getGroup().getPeer(RaftPeerId.valueOf(scmId)) != null;
-  }
-
-  /**
-   * @param leaderId the current SCM leader, or null if it is not known.
-   */
-  public synchronized void scmHAMetricsUpdate(String leaderId) {
-    // unregister, in case metrics already exist
-    // so that the metric tags will get updated.
-    SCMHAMetrics.unRegister();
-    scmHAMetrics = SCMHAMetrics.create(getScmId(), leaderId);
   }
 
   @Override
