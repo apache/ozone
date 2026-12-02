@@ -131,10 +131,10 @@ public class RatisUnderReplicationHandler
       return 0;
     }
 
-    TargetSelection targetSelection;
+    ReplicationManagerUtil.TargetSelection targetSelection;
     try {
       // find targets to send replicas to
-      targetSelection = selectTargetsWithFallback(
+      targetSelection = ReplicationManagerUtil.selectTargetsWithFallback(
           ReplicationManagerUtil.getTargetStorageType(containerInfo),
           storageType -> getTargets(replicaCount, pendingOps, storageType));
     } catch (SCMException e) {
@@ -148,9 +148,9 @@ public class RatisUnderReplicationHandler
     }
 
     int commandsSent = sendReplicationCommands(
-        containerInfo, sourceDatanodes, targetSelection.targets, targetSelection.storageType);
+        containerInfo, sourceDatanodes, targetSelection.getTargets(), targetSelection.getStorageType());
 
-    if (targetSelection.targets.size() < replicaCount.additionalReplicaNeeded()) {
+    if (targetSelection.getTargets().size() < replicaCount.additionalReplicaNeeded()) {
       // The placement policy failed to find enough targets to satisfy fix
       // the under replication. There fore even though some commands were sent,
       // we throw an exception to indicate that the container is still under
@@ -158,11 +158,11 @@ public class RatisUnderReplicationHandler
       LOG.debug("Placement policy failed to find enough targets to satisfy " +
           "under replication for container {}. Targets found: {}, " +
           "additional replicas needed: {}",
-          containerInfo, targetSelection.targets.size(),
+          containerInfo, targetSelection.getTargets().size(),
           replicaCount.additionalReplicaNeeded());
       metrics.incrPartialReplicationTotal();
       throw new InsufficientDatanodesException(
-          replicaCount.additionalReplicaNeeded(), targetSelection.targets.size());
+          replicaCount.additionalReplicaNeeded(), targetSelection.getTargets().size());
     }
     return commandsSent;
   }
@@ -239,15 +239,15 @@ public class RatisUnderReplicationHandler
     StorageType preferredStorageType = ReplicationManagerUtil.getTargetStorageType(container);
     for (ContainerReplica replica : sources) {
       // find a target for each source and send replicate command
-      TargetSelection targetSelection = selectTargetsWithFallback(preferredStorageType,
-          storageType -> getTargets(container, excludedAndUsedNodes, storageType));
+      ReplicationManagerUtil.TargetSelection targetSelection = ReplicationManagerUtil.selectTargetsWithFallback(
+          preferredStorageType, storageType -> getTargets(container, excludedAndUsedNodes, storageType));
       int count = 0;
       try {
         count = sendReplicationCommands(container, ImmutableList.of(replica.getDatanodeDetails()),
-            targetSelection.targets, targetSelection.storageType);
+            targetSelection.getTargets(), targetSelection.getStorageType());
       } catch (CommandTargetOverloadedException e) {
-        LOG.info("Exception while replicating {} to target {} for container {}.", replica, targetSelection.targets,
-            container, e);
+        LOG.info("Exception while replicating {} to target {} for container {}.", replica,
+            targetSelection.getTargets(), container, e);
         if (firstException == null) {
           firstException = e;
         }
@@ -255,7 +255,7 @@ public class RatisUnderReplicationHandler
 
       if (count == 1) {
         // a command was sent to target, so it needs to be in the used nodes list because it's pending an add
-        excludedAndUsedNodes.getUsedNodes().add(targetSelection.targets.get(0));
+        excludedAndUsedNodes.getUsedNodes().add(targetSelection.getTargets().get(0));
       }
       numCommandsSent += count;
     }
@@ -472,41 +472,6 @@ public class RatisUnderReplicationHandler
       throws SCMException {
     return ReplicationManagerUtil.getTargetDatanodes(placementPolicy, 1, excludedAndUsedNodes.getUsedNodes(),
         excludedAndUsedNodes.getExcludedNodes(), currentContainerSize, container, targetStorageType);
-  }
-
-  private TargetSelection selectTargetsWithFallback(StorageType preferredStorageType, TargetSelector selector)
-      throws SCMException {
-    try {
-      return new TargetSelection(selector.select(preferredStorageType), preferredStorageType);
-    } catch (SCMException e) {
-      if (e.getResult() != SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE) {
-        throw e;
-      }
-      StorageType fallbackStorageType = ReplicationManagerUtil.getFallbackStorageType(preferredStorageType);
-      if (fallbackStorageType == null) {
-        throw e;
-      }
-      List<DatanodeDetails> targets = selector.select(fallbackStorageType);
-      if (targets.isEmpty()) {
-        throw e;
-      }
-      return new TargetSelection(targets, fallbackStorageType);
-    }
-  }
-
-  @FunctionalInterface
-  private interface TargetSelector {
-    List<DatanodeDetails> select(StorageType storageType) throws SCMException;
-  }
-
-  private static final class TargetSelection {
-    private final List<DatanodeDetails> targets;
-    private final StorageType storageType;
-
-    private TargetSelection(List<DatanodeDetails> targets, StorageType storageType) {
-      this.targets = targets;
-      this.storageType = storageType;
-    }
   }
 
   private int sendReplicationCommands(

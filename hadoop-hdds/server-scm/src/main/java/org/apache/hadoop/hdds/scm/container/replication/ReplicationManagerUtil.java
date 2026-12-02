@@ -72,6 +72,68 @@ public final class ReplicationManagerUtil {
     return storageType == StorageType.SSD ? StorageType.DISK : null;
   }
 
+  /**
+   * Selects copy targets on the container's preferred storage tier, falling back the same way across RATIS, EC and
+   * quasi-closed-stuck repair: on {@code FAILED_TO_FIND_SUITABLE_NODE}, retry once with
+   * {@link #getFallbackStorageType} (SSD to DISK; other tiers have no fallback). Rethrows the original exception when
+   * the preferred failure is not a placement shortage, when there is no fallback tier, or when the fallback also
+   * yields no targets.
+   *
+   * @param preferredStorageType the container's own tier (see {@link #getTargetStorageType})
+   * @param selector chooses targets for a given storage type (typically wraps {@link #getTargetDatanodes})
+   * @return the chosen targets and the tier they were chosen on
+   */
+  public static TargetSelection selectTargetsWithFallback(StorageType preferredStorageType, TargetSelector selector)
+      throws SCMException {
+    try {
+      return new TargetSelection(selector.select(preferredStorageType), preferredStorageType);
+    } catch (SCMException e) {
+      if (e.getResult() != SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE) {
+        throw e;
+      }
+      StorageType fallbackStorageType = getFallbackStorageType(preferredStorageType);
+      if (fallbackStorageType == null) {
+        throw e;
+      }
+      List<DatanodeDetails> targets = selector.select(fallbackStorageType);
+      if (targets.isEmpty()) {
+        throw e;
+      }
+      return new TargetSelection(targets, fallbackStorageType);
+    }
+  }
+
+  /**
+   * Chooses placement targets for a single storage type. Implementations typically delegate to
+   * {@link #getTargetDatanodes} with the handler's own used/excluded nodes.
+   */
+  @FunctionalInterface
+  public interface TargetSelector {
+    List<DatanodeDetails> select(StorageType storageType) throws SCMException;
+  }
+
+  /**
+   * Result of {@link #selectTargetsWithFallback}: the chosen targets and the storage type they were chosen on
+   * (the preferred tier, or the fallback tier when the preferred one had no capacity).
+   */
+  public static final class TargetSelection {
+    private final List<DatanodeDetails> targets;
+    private final StorageType storageType;
+
+    public TargetSelection(List<DatanodeDetails> targets, StorageType storageType) {
+      this.targets = targets;
+      this.storageType = storageType;
+    }
+
+    public List<DatanodeDetails> getTargets() {
+      return targets;
+    }
+
+    public StorageType getStorageType() {
+      return storageType;
+    }
+  }
+
   private static String formatDatanodeDetails(List<DatanodeDetails> dns) {
     if (dns == null) {
       return "[]";

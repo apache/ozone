@@ -418,8 +418,9 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
         usedNodes.addAll(selectedDatanodes);
         availableSourceNodes.addAll(selectedDatanodes);
         for (int i = 0; i < missingIndexes.size(); i++) {
+          // Reconstruction keeps no storage type yet; the reconstructed fragment's tier is tracked in HDDS-16676.
           adjustPendingOps(
-              replicaCount, selectedDatanodes.get(i), missingIndexes.get(i));
+              replicaCount, selectedDatanodes.get(i), missingIndexes.get(i), null);
         }
         commandsSent++;
       }
@@ -536,9 +537,10 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
 
     LOG.debug("Processing decommissioning indexes {} for container {}.",
         decomIndexes, container.containerID());
-    // TODO StoragePolicy replace this StorageType with container actual StorageType
-    final List<DatanodeDetails> selectedDatanodes = getTargetDatanodes(
-        container, decomIndexes.size(), usedNodes, excludedNodes, StorageType.DEFAULT);
+    final ReplicationManagerUtil.TargetSelection decomTargets = ReplicationManagerUtil.selectTargetsWithFallback(
+        ReplicationManagerUtil.getTargetStorageType(container),
+        storageType -> getTargetDatanodes(container, decomIndexes.size(), usedNodes, excludedNodes, storageType));
+    final List<DatanodeDetails> selectedDatanodes = decomTargets.getTargets();
 
     ContainerPlacementStatus placementStatusWithSelectedTargets =
         validatePlacement(container, availableSourceNodes, selectedDatanodes);
@@ -577,7 +579,7 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
       }
       try {
         createReplicateCommand(
-            container, iterator, sourceReplica, replicaCount);
+            container, iterator, sourceReplica, replicaCount, decomTargets.getStorageType());
         commandsSent++;
       } catch (CommandTargetOverloadedException e) {
         LOG.debug("Unable to send Replicate command for container {}" +
@@ -635,9 +637,10 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
     LOG.debug("Number of maintenance replicas of container {} that need " +
             "additional copies: {}.", container.containerID(),
         additionalMaintenanceCopiesNeeded);
-    // TODO StoragePolicy replace this StorageType with container actual StorageType
-    List<DatanodeDetails> targets = getTargetDatanodes(
-        container, maintIndexes.size(), usedNodes, excludedNodes, StorageType.DEFAULT);
+    final ReplicationManagerUtil.TargetSelection maintTargets = ReplicationManagerUtil.selectTargetsWithFallback(
+        ReplicationManagerUtil.getTargetStorageType(container),
+        storageType -> getTargetDatanodes(container, maintIndexes.size(), usedNodes, excludedNodes, storageType));
+    List<DatanodeDetails> targets = maintTargets.getTargets();
     usedNodes.addAll(targets);
 
     Iterator<DatanodeDetails> iterator = targets.iterator();
@@ -669,7 +672,7 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
       }
       try {
         createReplicateCommand(
-            container, iterator, sourceReplica, replicaCount);
+            container, iterator, sourceReplica, replicaCount, maintTargets.getStorageType());
         commandsSent++;
         additionalMaintenanceCopiesNeeded -= 1;
       } catch (CommandTargetOverloadedException e) {
@@ -699,21 +702,21 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
 
   private void createReplicateCommand(
       ContainerInfo container, Iterator<DatanodeDetails> iterator,
-      ContainerReplica replica, ECContainerReplicaCount replicaCount)
+      ContainerReplica replica, ECContainerReplicaCount replicaCount, StorageType targetStorageType)
       throws CommandTargetOverloadedException, NotLeaderException {
     DatanodeDetails source = replica.getDatanodeDetails();
     DatanodeDetails target = iterator.next();
     replicationManager.sendThrottledReplicationCommand(
         container, Collections.singletonList(source), target,
-        replica.getReplicaIndex());
-    adjustPendingOps(replicaCount, target, replica.getReplicaIndex());
+        replica.getReplicaIndex(), targetStorageType);
+    adjustPendingOps(replicaCount, target, replica.getReplicaIndex(), targetStorageType);
   }
 
   private void adjustPendingOps(ECContainerReplicaCount replicaCount,
-                                DatanodeDetails target, int replicaIndex) {
+                                DatanodeDetails target, int replicaIndex, StorageType targetStorageType) {
     replicaCount.addPendingOp(new ContainerReplicaOp(
         ContainerReplicaOp.PendingOpType.ADD, target, replicaIndex, null,
-        Long.MAX_VALUE, 0, null));
+        Long.MAX_VALUE, 0, targetStorageType));
   }
 
   static ByteString integers2ByteString(List<Integer> src) {
