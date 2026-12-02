@@ -199,7 +199,10 @@ import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerStateMachine;
+import org.apache.hadoop.ozone.om.service.KeyDeletingService;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
+import org.apache.hadoop.ozone.protocolPB.FaultInjectedOzoneManagerRequestHandler;
+import org.apache.hadoop.ozone.protocolPB.RequestHandler;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.ozone.security.acl.OzoneObjInfo;
@@ -713,6 +716,19 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     assertEquals(bucketName, bucket.getName());
     assertFalse(bucket.getCreationTime().isBefore(testStartTime));
     assertEquals(BucketLayout.OBJECT_STORE, bucket.getBucketLayout());
+  }
+
+  @Test
+  public void testGetBucketDetailsResolvesDefaultS3Volume() throws IOException {
+    String bucketName = UUID.randomUUID().toString();
+    store.createS3Bucket(bucketName);
+
+    // A client not using multi-tenancy may pass null volume without S3 authentication: OM resolves the default
+    // S3 volume.
+    OzoneBucket bucket = store.getClientProxy().getBucketDetails(null, bucketName);
+
+    assertEquals(store.getS3Volume().getName(), bucket.getVolumeName());
+    assertEquals(bucketName, bucket.getName());
   }
 
   @Test
@@ -1493,7 +1509,6 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
   @ParameterizedTest
   @EnumSource
   void testCreateKeyIfNotExistsSuccess(BucketLayout layout) throws IOException {
-    checkFeatureEnable(OzoneManagerVersion.ATOMIC_CREATE_IF_NOT_EXISTS);
     OzoneBucket bucket = createBucket(layout);
     String keyName = "create-if-not-exists-" + layout.name();
     byte[] content = "test-content".getBytes(UTF_8);
@@ -1511,7 +1526,6 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
   @ParameterizedTest
   @EnumSource
   void testCreateKeyIfNotExistsFailsWhenKeyExists(BucketLayout layout) throws IOException {
-    checkFeatureEnable(OzoneManagerVersion.ATOMIC_CREATE_IF_NOT_EXISTS);
     OzoneBucket bucket = createBucket(layout);
     OzoneKeyDetails keyDetails = createTestKey(bucket);
     byte[] newContent = "new-content".getBytes(UTF_8);
@@ -5061,8 +5075,6 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     assertNotNull(omKeyInfo);
     assertEquals(expectedCount, omKeyInfo.getKeyLocationVersions().size());
 
-    // Suspend KeyDeletingService to prevent it from purging entries from deleted table
-    cluster.getOzoneManager().getKeyManager().getDeletingService().suspend();
     // ensure flush double buffer for deleted Table
     cluster.getOzoneManager().awaitDoubleBufferFlush();
 
@@ -5081,27 +5093,33 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
       assertNull(repeatedOmKeyInfo);
     }
-    cluster.getOzoneManager().getKeyManager().getDeletingService().resume();
   }
 
   @Test
   public void testOverWriteKeyWithAndWithOutVersioning() throws Exception {
-    String volumeName = UUID.randomUUID().toString();
-    String bucketName = UUID.randomUUID().toString();
-    String keyName = UUID.randomUUID().toString();
+    // Suspend before the overwrite, otherwise KeyDeletingService may purge the old version from deleted table first
+    KeyDeletingService deletingService = cluster.getOzoneManager().getKeyManager().getDeletingService();
+    deletingService.suspend();
+    try {
+      String volumeName = UUID.randomUUID().toString();
+      String bucketName = UUID.randomUUID().toString();
+      String keyName = UUID.randomUUID().toString();
 
-    createRequiredForVersioningTest(volumeName, bucketName, keyName, false);
+      createRequiredForVersioningTest(volumeName, bucketName, keyName, false);
 
-    checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 1);
+      checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 1);
 
 
-    // Versioning turned on
-    volumeName = UUID.randomUUID().toString();
-    bucketName = UUID.randomUUID().toString();
-    keyName = UUID.randomUUID().toString();
+      // Versioning turned on
+      volumeName = UUID.randomUUID().toString();
+      bucketName = UUID.randomUUID().toString();
+      keyName = UUID.randomUUID().toString();
 
-    createRequiredForVersioningTest(volumeName, bucketName, keyName, true);
-    checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 2);
+      createRequiredForVersioningTest(volumeName, bucketName, keyName, true);
+      checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 2);
+    } finally {
+      deletingService.resume();
+    }
   }
 
   @Test
@@ -5456,7 +5474,8 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
     OMRequestHandlerPauseInjector injector =
         new OMRequestHandlerPauseInjector();
-    omSM.getHandler().setInjector(injector);
+    RequestHandler handler = omSM.getHandler();
+    omSM.setHandler(new FaultInjectedOzoneManagerRequestHandler(handler, injector));
     thread1.start();
     thread2.start();
     // Wait long enough for createKey's preExecute to finish executing
@@ -5473,7 +5492,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
       throw new RuntimeException(ex);
     }
 
-    omSM.getHandler().setInjector(null);
+    omSM.setHandler(handler);
     // Generate more write requests to OM
     String newBucketName = UUID.randomUUID().toString();
     volume.createBucket(newBucketName);
@@ -5662,6 +5681,34 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
     assertEquals(tags.size(), tagsRetrieved.size());
     assertThat(tagsRetrieved).containsAllEntriesOf(tags);
+  }
+
+  @Test
+  public void testGetObjectTaggingWithS3Context() throws Exception {
+    String bucketName = UUID.randomUUID().toString();
+    String keyName = UUID.randomUUID().toString();
+    Map<String, String> tags = singletonMap("tag-key", "tag-value");
+    byte[] value = string2Bytes("sample value");
+
+    store.createS3Bucket(bucketName);
+    OzoneBucket bucket = store.getS3Bucket(bucketName);
+    try (OzoneOutputStream out = bucket.createKey(keyName, value.length,
+        anyReplication(), new HashMap<>(), tags)) {
+      out.write(value);
+    }
+
+    String accessId = bucket.getOwner();
+    OzoneManager.setS3Auth(OzoneManagerProtocolProtos.S3Authentication
+        .newBuilder().setAccessId(accessId).build());
+    try {
+      Map<String, String> tagsRetrieved = ozoneManager.getObjectTagging(
+          new OmKeyArgs.Builder().setVolumeName(null).setBucketName(bucketName)
+              .setKeyName(keyName).setAssumeS3Context(true).build());
+
+      assertThat(tagsRetrieved).containsExactlyInAnyOrderEntriesOf(tags);
+    } finally {
+      OzoneManager.setS3Auth(null);
+    }
   }
 
   @ParameterizedTest
