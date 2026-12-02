@@ -969,9 +969,7 @@ class TestNetworkTopologyImpl {
     List<Node> linked = new ArrayList<>(Arrays.asList(nodeArray));
     linked.forEach(topology::add);
     Collections.shuffle(linked, new Random(0));
-    List<Node> unlinked = linked.stream()
-        .map(n -> new NodeImpl(n.getNetworkName(), n.getNetworkLocation(), n.getCost()))
-        .collect(Collectors.toList());
+    List<Node> unlinked = unlinkedCopies(linked);
 
     for (int i = 0; i < linked.size(); i++) {
       Node linkedReader = linked.get(i);
@@ -987,15 +985,20 @@ class TestNetworkTopologyImpl {
     return nodes.stream().map(Node::getNetworkFullPath).collect(Collectors.toList());
   }
 
+  /** @return copies of the nodes that are not linked into the tree, like nodes deserialized from RPC. */
+  private static List<Node> unlinkedCopies(List<Node> nodes) {
+    return nodes.stream()
+        .map(n -> new NodeImpl(n.getNetworkName(), n.getNetworkLocation(), n.getCost()))
+        .collect(Collectors.toList());
+  }
+
   @Test
   void testSortByDistanceCostOrdersUnlinkedNodesByRack() {
     initNetworkTopology(new NodeSchema[] {ROOT_SCHEMA, RACK_SCHEMA, LEAF_SCHEMA}, new Node[] {
         createDatanode("1.1.1.1", "/r1"), createDatanode("2.2.2.2", "/r1"),
         createDatanode("3.3.3.3", "/r2"), createDatanode("4.4.4.4", "/r2"),
         createDatanode("5.5.5.5", "/r3"), createDatanode("6.6.6.6", "/r3")});
-    List<Node> pipeline = Arrays.stream(dataNodes)
-        .map(n -> new NodeImpl(n.getNetworkName(), n.getNetworkLocation(), n.getCost()))
-        .collect(Collectors.toList());
+    List<Node> pipeline = unlinkedCopies(Arrays.asList(dataNodes));
     Collections.reverse(pipeline);
     InnerNode rack1 = (InnerNode) cluster.getNode("/r1");
     Node client = new NodeImpl("client", "/r1", rack1, rack1.getLevel() + 1, NODE_COST_DEFAULT);
@@ -1006,6 +1009,28 @@ class TestNetworkTopologyImpl {
       assertThat(byClient.subList(0, 2)).containsExactlyInAnyOrderElementsOf(rack1Paths);
       List<String> byDatanode = paths(cluster.sortByDistanceCost(dataNodes[0], pipeline, pipeline.size()));
       assertEquals(rack1Paths, byDatanode.subList(0, 2));
+    }
+  }
+
+  @Test
+  void testSortByDistanceCostOrdersUnlinkedNodesForReaderAtDifferentLevel() {
+    initNetworkTopology(new NodeSchema[] {ROOT_SCHEMA, DATACENTER_SCHEMA, RACK_SCHEMA, LEAF_SCHEMA}, new Node[] {
+        createDatanode("1.1.1.1", "/d1/r1"), createDatanode("2.2.2.2", "/d1/r2"),
+        createDatanode("3.3.3.3", "/d2/r1"), createDatanode("4.4.4.4", "/d2/r2")});
+    List<Node> linked = Arrays.asList(dataNodes[3], dataNodes[1], dataNodes[2], dataNodes[0]);
+    List<Node> unlinked = unlinkedCopies(linked);
+    List<Node> mixed = Arrays.asList(linked.get(0), unlinked.get(1), unlinked.get(2), linked.get(3));
+    // The client is known by its datacenter only, so it is one level above the datanodes.
+    InnerNode datacenter1 = (InnerNode) cluster.getNode("/d1");
+    Node client = new NodeImpl("client", "/d1", datacenter1, datacenter1.getLevel() + 1, NODE_COST_DEFAULT);
+    List<String> datacenter1Paths =
+        Arrays.asList(dataNodes[0].getNetworkFullPath(), dataNodes[1].getNetworkFullPath());
+
+    for (int i = 0; i < 100; i++) {
+      for (List<Node> nodes : Arrays.asList(linked, unlinked, mixed)) {
+        List<String> sorted = paths(cluster.sortByDistanceCost(client, nodes, nodes.size()));
+        assertThat(sorted.subList(0, 2)).containsExactlyInAnyOrderElementsOf(datacenter1Paths);
+      }
     }
   }
 
