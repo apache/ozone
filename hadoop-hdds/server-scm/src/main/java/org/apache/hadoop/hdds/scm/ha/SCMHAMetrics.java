@@ -50,6 +50,7 @@ public final class SCMHAMetrics implements MetricsSource {
 
   /**
    * Creates and returns SCMHAMetrics instance.
+   * @param nodeId ID of the current SCM, reported as the NodeId tag.
    * @param scmContext checked for the current SCM's leadership each time the metrics are read.
    * @return SCMHAMetrics
    */
