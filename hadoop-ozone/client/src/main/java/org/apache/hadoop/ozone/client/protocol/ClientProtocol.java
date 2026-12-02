@@ -731,8 +731,9 @@ public interface ClientProtocol {
    *
    * @param volumeName Name of the Volume, or null to let OM resolve the S3 volume of the caller
    * @param options the conditions of the rename
-   * @throws OMException with NOT_SUPPORTED_OPERATION if OM is older than OzoneManagerVersion.S3_RENAME_OBJECT or
-   *     the resolved bucket layout is not FILE_SYSTEM_OPTIMIZED
+   * @throws OMException with NOT_SUPPORTED_OPERATION if OM is older than OzoneManagerVersion.S3_RENAME_OBJECT,
+   *     the resolved bucket layout is not FILE_SYSTEM_OPTIMIZED or the bucket has versioning enabled, and with
+   *     RENAME_OPEN_FILE if the source or the destination is an hsync'ed open file
    */
   void renameObject(String volumeName, String bucketName, String fromKeyName, String toKeyName,
       RenameObjectOptions options) throws IOException;

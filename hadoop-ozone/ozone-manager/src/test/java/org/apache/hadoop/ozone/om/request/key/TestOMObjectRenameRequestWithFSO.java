@@ -227,9 +227,11 @@ public class TestOMObjectRenameRequestWithFSO extends OMKeyRequestTests {
     assertUnchangedOnFailure();
   }
 
+  /** Renamed to itself, so only the directory check can reject it. */
   @Test
   public void testSourceIsDirectory() throws Exception {
-    OMClientResponse response = rename(createRequest(fromKeyParentInfo.getKeyName(), toKeyName), 100L);
+    String directory = fromKeyParentInfo.getKeyName();
+    OMClientResponse response = rename(createRequest(directory, directory), 100L);
 
     assertEquals(OzoneManagerProtocolProtos.Status.KEY_NOT_FOUND, response.getOMResponse().getStatus());
     assertNotNull(omMetadataManager.getDirectoryTable().get(getDbPathKey(

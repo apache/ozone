@@ -25,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -78,6 +79,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateK
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
@@ -495,20 +497,30 @@ public class TestRpcClient {
     }
   }
 
-  @Test
-  void testRenameObjectNeedsOmSupport() throws Exception {
-    RpcClient client = createRpcClient();
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class, names = {"RENAME_KEY_REJECTS_NON_FSO", "S3_RENAME_OBJECT"})
+  void testRenameObjectOmVersion(OzoneManagerVersion version) throws Exception {
+    List<OMRequest> requests = new ArrayList<>();
+    RpcClient client = createConditionalRequestClient(requests, version);
     try {
-      OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
-      FieldUtils.writeField(client, "omVersion", OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO, true);
-      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
-
-      // An older OM would ignore objectRename and rename with file system semantics.
-      OMException e = assertThrows(OMException.class, () -> client.renameObject("volume", "bucket", "from", "to",
-          RenameObjectOptions.newBuilder().build()));
-
-      assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, e.getResult());
-      verifyNoInteractions(om);
+      RenameObjectOptions options = RenameObjectOptions.newBuilder().setExpectedSourceETag("etag")
+          .setExpectedSourceGeneration(3L).setExpectedDestinationGeneration(5L).build();
+      IOException error = assertThrows(IOException.class,
+          () -> client.renameObject(null, "bucket", "from", "to", options));
+      if (OzoneManagerVersion.S3_RENAME_OBJECT.isSupportedBy(version)) {
+        assertThat(error).hasMessage("request sent");
+        assertThat(requests).hasSize(1);
+        assertThat(requests.get(0).getAssumeS3Context()).isTrue();
+        RenameKeyRequest rename = requests.get(0).getRenameKeyRequest();
+        assertThat(rename.getObjectRename()).isTrue();
+        assertThat(rename.getKeyArgs().getExpectedETag()).isEqualTo("etag");
+        assertThat(rename.getUpdateID()).isEqualTo(3);
+        assertThat(rename.getExpectedToKeyGeneration()).isEqualTo(5);
+      } else {
+        // An older OM would ignore objectRename and rename with file system semantics.
+        assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, assertInstanceOf(OMException.class, error).getResult());
+        assertThat(requests).isEmpty();
+      }
     } finally {
       client.close();
     }
@@ -1251,7 +1263,8 @@ public class TestRpcClient {
               .setServiceListResponse(ServiceListResponse.newBuilder().addServiceInfo(om(version).getProtobuf()))
               .build();
         }
-        if (request.getCmdType() == Type.DeleteKey || request.getCmdType() == Type.CompleteMultiPartUpload) {
+        if (request.getCmdType() == Type.DeleteKey || request.getCmdType() == Type.CompleteMultiPartUpload
+            || request.getCmdType() == Type.RenameKey) {
           requests.add(request);
           throw new IOException("request sent");
         }
