@@ -89,8 +89,7 @@ Run Container Balancer Excluding All Containers
                             Should Contain                  ${result}             Container Balancer started successfully.
 
 Wait Finish Of Balancing
-    ${result} =             Execute                         ozone admin containerbalancer status
-                            Wait Until Keyword Succeeds      4min    10sec    ContainerBalancer is Not Running
+    Wait Until Keyword Succeeds      4min    5sec    ContainerBalancer is Not Running
 
 Verify Balancer Iteration
     [arguments]       ${output}    ${number}
@@ -136,17 +135,11 @@ ContainerBalancer is Not Running
 Create Multiple Keys
     [arguments]             ${NUM_KEYS}
     ${file} =    Set Variable    /tmp/100mb
+    @{commands} =    Create List
     FOR     ${INDEX}        IN RANGE                ${NUM_KEYS}
-            ${fileName} =           Set Variable            file-${INDEX}.txt
-            ${key} =    Set Variable    /${VOLUME}/${BUCKET}/${fileName}
-            LOG             ${fileName}
-            Create Key    ${key}    ${file}    --replication=${REPLICATION} --type=${TYPE}
+        Append To List    ${commands}    key put --replication=${REPLICATION} --type=${TYPE} /${VOLUME}/${BUCKET}/file-${INDEX}.txt ${file}
     END
-
-Datanode Usageinfo
-    [arguments]             ${uuid}
-    ${result} =             Execute               ozone admin datanode usageinfo --node-id=${uuid}
-                            Should Contain                  ${result}             Ozone Used
+    Ozone Shell Batch    @{commands}
 
 Get Uuid
     ${result} =             Execute          ozone admin datanode list | awk -v RS= '{$1=$1}1'| grep ${HOST} | sed -e 's/Datanode: //'|sed -e 's/ .*$//'
@@ -189,14 +182,13 @@ Datanode ${uuid} Usage ${assertion}
     [arguments]    ${value}
     ${used_bytes} =    Get Datanode Ozone Used Bytes Info    ${uuid}
     Run Keyword    ${assertion}    ${value}    ${used_bytes}
+    RETURN    ${used_bytes}
 
 ** Test Cases ***
 Verify exclude command CLI for Container Balancer
     Prepare For Tests
 
     ${uuid} =    Datanode In Maintenance Mode
-
-    Datanode Usageinfo          ${uuid}
 
     Create Multiple Keys          3
 
@@ -216,14 +208,11 @@ Verify exclude command CLI for Container Balancer
 Verify Container Balancer for RATIS/EC containers
 
     ${uuid} =                   Get Uuid
-    Datanode Usageinfo          ${uuid}
 
     ${datanodeOzoneUsedBytesInfo} =    Get Datanode Ozone Used Bytes Info          ${uuid}
     Should Be True    ${datanodeOzoneUsedBytesInfo} < ${SIZE}
 
     Run Container Balancer
-
-    Run Balancer Status
 
     Run Balancer Verbose Status
 
@@ -231,9 +220,7 @@ Verify Container Balancer for RATIS/EC containers
 
     Wait Finish Of Balancing
 
-    Wait Until Keyword Succeeds    90s    5sec    Datanode ${uuid} Usage Should Not Be Equal As Integers    ${datanodeOzoneUsedBytesInfo}
-
-    ${datanodeOzoneUsedBytesInfoAfterContainerBalancing} =    Get Datanode Ozone Used Bytes Info          ${uuid}
+    ${datanodeOzoneUsedBytesInfoAfterContainerBalancing} =    Wait Until Keyword Succeeds    90s    5sec    Datanode ${uuid} Usage Should Not Be Equal As Integers    ${datanodeOzoneUsedBytesInfo}
     #We need to ensure that after balancing, the amount of data recorded on each datanode falls within the following ranges:
     #{SIZE}*3 < used < {SIZE}*3.5 for RATIS containers, and {SIZE}*0.7 < used < {SIZE}*1.5 for EC containers.
     Should Be True    ${datanodeOzoneUsedBytesInfoAfterContainerBalancing} < ${SIZE} * ${UPPER_LIMIT}
