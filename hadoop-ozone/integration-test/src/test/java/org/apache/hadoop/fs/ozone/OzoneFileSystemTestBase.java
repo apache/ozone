@@ -441,8 +441,9 @@ public abstract class OzoneFileSystemTestBase {
   void reportedFilePermission(Path root) throws IOException {
     Path dir = new Path(root, "testReportedFilePermission");
     Path file = new Path(dir, "file");
+    Path subdir = new Path(dir, "subdir");
     FileSystem fs = getFs();
-    fs.mkdirs(dir);
+    fs.mkdirs(subdir);
     ContractTestUtils.touch(fs, file);
     try {
       assertEquals(FsPermission.getFileDefault(), fs.getFileStatus(file).getPermission());
@@ -453,8 +454,12 @@ public abstract class OzoneFileSystemTestBase {
       try (FileSystem ownerOnlyFs = FileSystem.newInstance(fs.getUri(), conf)) {
         assertEquals(ownerOnly, ownerOnlyFs.getFileStatus(file).getPermission());
         FileStatus[] listing = ownerOnlyFs.listStatus(dir);
-        assertEquals(1, listing.length);
-        assertEquals(ownerOnly, listing[0].getPermission());
+        assertEquals(2, listing.length);
+        for (FileStatus status : listing) {
+          FsPermission expected = status.getPath().getName().equals(subdir.getName())
+              ? FsPermission.getDirDefault() : ownerOnly;
+          assertEquals(expected, status.getPermission(), status.getPath().toString());
+        }
         assertEquals(FsPermission.getDirDefault(), ownerOnlyFs.getFileStatus(dir).getPermission());
       }
     } finally {

@@ -4750,13 +4750,13 @@
     <tag>OZONE, CLIENT</tag>
     <description>
       Permission that ofs and o3fs report for files, in octal or symbolic form. Ozone does not persist or enforce
-      this permission; access is controlled by ACLs. When ACLs are enabled, set it to 600 so that applications which
-      check whether a file is readable by others, such as YARN when deciding if a resource can be localized
-      publicly, do not treat every file as world-readable. Directories are always reported as 777. With 600,
-      FileSystem.access(path, READ) fails for users other than the owner even when ACLs allow the read, because ofs
-      and o3fs evaluate access() from the reported permission. The NodeManager also rejects a directory resource
-      that the job client marks public because the directory reports 777, such as a directory passed to -files, or
-      libjars/* for -libjars unless mapreduce.client.libjars.wildcard=false.
+      this permission; access is controlled by ACLs. Directories are always reported as 777. Applications that
+      check whether a file is readable by others depend on this value. With 600, YARN localizes files privately as
+      the job's user instead of publicly as the NodeManager user, so shared archives such as the Tez tarball are
+      also downloaded once per user. FileSystem.access(path, READ) fails for users other than the owner even when
+      ACLs allow the read, because ofs and o3fs evaluate access() from the reported permission. The NodeManager
+      rejects a directory resource that the job client marks public because the directory reports 777, such as a
+      directory passed to -files, or libjars/* for -libjars unless mapreduce.client.libjars.wildcard=false.
     </description>
   </property>
 
