@@ -4752,7 +4752,10 @@
       Permission that ofs and o3fs report for files, in octal or symbolic form. Ozone does not persist or enforce
       this permission; access is controlled by ACLs. When ACLs are enabled, set it to 600 so that applications which
       check whether a file is readable by others, such as YARN when deciding if a resource can be localized
-      publicly, do not treat every file as world-readable. Directories are always reported as 777.
+      publicly, do not treat every file as world-readable. Directories are always reported as 777. With 600,
+      MapReduce jobs that use -libjars also need mapreduce.client.libjars.wildcard=false: for the wildcard path
+      libjars/* the job client checks only the directories and marks the resource public, and the NodeManager then
+      rejects it because the jars are not readable by others.
     </description>
   </property>
 
