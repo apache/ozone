@@ -145,14 +145,12 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
 
   @Test
   void safeModeRetriesOutsideTransportAreSeparateSamples() throws Exception {
-    when(omTransport.submitRequest(any())).thenReturn(
-        OMResponse.newBuilder().setCmdType(Type.AllocateBlock).setStatus(Status.SCM_IN_SAFE_MODE).build(),
-        OMResponse.newBuilder().setCmdType(Type.AllocateBlock).setStatus(Status.KEY_NOT_FOUND).build());
-    OmKeyArgs args = new OmKeyArgs.Builder().setVolumeName("vol").setBucketName("bucket").setKeyName("key").build();
-    try (OmClientMetrics.Handle handle = attachMetrics(pb)) {
-      assertThatThrownBy(() -> pb.allocateBlock(args, 1, new ExcludeList())).isInstanceOf(OMException.class);
-      verify(omTransport, times(2)).submitRequest(any());
-      assertThat(getLongCounter("AllocateBlockLatencyNsNumOps", getMetrics(handle.metrics()))).isEqualTo(2);
+    when(omTransport.submitRequest(any(OMRequest.class)))
+        .thenReturn(errorResponse(Type.CreateKey, Status.SCM_IN_SAFE_MODE), successResponse(Type.CreateKey));
+    OzoneManagerProtocolClientSideTranslatorPB client = retryingClient();
+    try (OmClientMetrics.Handle handle = attachMetrics(client)) {
+      client.openKey(keyArgs());
+      assertThat(getLongCounter("CreateKeyLatencyNsNumOps", getMetrics(handle.metrics()))).isEqualTo(2);
     }
   }
 

@@ -74,9 +74,12 @@ abstract class AbstractOzoneContractTest extends ClusterForTests<MiniOzoneCluste
 
   @AfterAll
   void afterAll() throws IOException {
-    // Contracts cache filesystems for different buckets; release their clients before the cluster's leak check.
-    FileSystem.closeAll();
-    shutdownCluster();
+    try {
+      // Contracts cache filesystems for different buckets; release their clients before the cluster's leak check.
+      FileSystem.closeAll();
+    } finally {
+      shutdownCluster();
+    }
   }
 
   @Override

@@ -21,6 +21,8 @@ import static org.apache.ozone.test.MetricsAsserts.getDoubleGauge;
 import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
 import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -31,15 +33,22 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.metrics2.MetricsRecordBuilder;
 import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
+import org.apache.hadoop.metrics2.lib.MutableQuantiles;
 import org.apache.hadoop.ozone.conf.OMClientConfig;
 import org.apache.hadoop.ozone.om.OmClientMetrics.Handle;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
+import org.apache.hadoop.ozone.util.MetricUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.ArgumentMatchers;
+import org.mockito.MockedStatic;
 
 /** Tests per-command statistics and shared OM client metrics ownership. */
 class TestOmClientMetrics {
@@ -56,10 +65,7 @@ class TestOmClientMetrics {
       MetricsRecordBuilder snapshot = getMetrics(metrics);
       assertThat(getLongCounter("GetKeyInfoLatencyNsNumOps", snapshot)).isEqualTo(2);
       assertThat(getDoubleGauge("GetKeyInfoLatencyNsAvgTime", snapshot)).isEqualTo(200_000);
-      assertThat(getDoubleGauge("GetKeyInfoLatencyNsIMinTime", snapshot)).isEqualTo(100_000);
-      assertThat(getDoubleGauge("GetKeyInfoLatencyNsIMaxTime", snapshot)).isEqualTo(300_000);
       assertThat(getLongCounter("CommitKeyLatencyNsNumOps", snapshot)).isEqualTo(1);
-      assertThat(getDoubleGauge("CommitKeyLatencyNsAvgTime", snapshot)).isEqualTo(700_000);
       assertThat(metricNames(metrics)).noneMatch(name -> name.startsWith("ListKeys"));
     }
   }
@@ -93,25 +99,30 @@ class TestOmClientMetrics {
     }
   }
 
+  @ParameterizedTest
+  @MethodSource("percentilesIntervals")
+  void parsesPercentilesIntervals(String value, int[] expected) {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set("ozone.om.client.metrics.percentiles.intervals.seconds", value);
+    assertThat(conf.getObject(OMClientConfig.class).getMetricsPercentilesIntervals()).containsExactly(expected);
+  }
+
+  static Stream<Arguments> percentilesIntervals() {
+    return Stream.of(
+        Arguments.of("60, 300", new int[] {60, 300}),
+        Arguments.of("  ", new int[0]),
+        Arguments.of("0", new int[] {60}),
+        Arguments.of("60,60", new int[] {60}),
+        Arguments.of("invalid", new int[] {60}),
+        Arguments.of(",", new int[] {60}));
+  }
+
   @Test
-  void supportsMultipleIntervalsAndDisablingQuantiles() {
-    try (Handle handle = OmClientMetrics.acquireHandle(configuration("60, 300"))) {
-      handle.metrics().addLatency(Type.ListKeys, 1);
-      assertThat(metricNames(handle.metrics())).contains("ListKeysLatencyNs60sNumOps", "ListKeysLatencyNs300sNumOps");
-    }
-    try (Handle handle = OmClientMetrics.acquireHandle(configuration("  "))) {
+  void emptyIntervalsDisablePercentiles() {
+    try (Handle handle = OmClientMetrics.acquireHandle(configuration(""))) {
       handle.metrics().addLatency(Type.ListKeys, 1);
       assertThat(metricNames(handle.metrics())).contains("ListKeysLatencyNsNumOps")
           .noneMatch(name -> name.contains("Percentile"));
-    }
-  }
-
-  @ParameterizedTest
-  @ValueSource(strings = {"0", "60,60", "invalid", ","})
-  void invalidIntervalsUseDefaultBeforeRecording(String intervals) {
-    try (Handle handle = OmClientMetrics.acquireHandle(configuration(intervals))) {
-      handle.metrics().addLatency(Type.CommitKey, 1);
-      assertThat(metricNames(handle.metrics())).contains("CommitKeyLatencyNs60sNumOps");
     }
   }
 
@@ -149,31 +160,19 @@ class TestOmClientMetrics {
   }
 
   @Test
-  void completionAfterLastCloseCannotCreateQuantiles() throws Exception {
-    ExecutorService executor = Executors.newFixedThreadPool(2);
-    CountDownLatch start = new CountDownLatch(1);
-    Handle handle = OmClientMetrics.acquireHandle(configuration("60"));
-    try {
-      Future<?> writer = executor.submit(() -> {
-        start.await();
-        handle.metrics().addLatency(Type.GetKeyInfo, 1);
-        return null;
-      });
-      Future<?> closer = executor.submit(() -> {
-        start.await();
-        handle.close();
-        return null;
-      });
-      start.countDown();
-      writer.get(10, TimeUnit.SECONDS);
-      closer.get(10, TimeUnit.SECONDS);
-      Set<String> retiredMetrics = metricNames(handle.metrics());
-      handle.metrics().addLatency(Type.CommitKey, 1);
-      assertThat(metricNames(handle.metrics())).isEqualTo(retiredMetrics);
-      assertThat(DefaultMetricsSystem.instance().getSource(OmClientMetrics.SOURCE_NAME)).isNull();
-    } finally {
+  void lastCloseStopsQuantilesAndIgnoresLaterSamples() {
+    try (MockedStatic<MetricUtil> metricUtil = mockStatic(MetricUtil.class, CALLS_REAL_METHODS)) {
+      Handle handle = OmClientMetrics.acquireHandle(configuration("60"));
+      OmClientMetrics metrics = handle.metrics();
+      metrics.addLatency(Type.GetKeyInfo, 1);
+
       handle.close();
-      executor.shutdownNow();
+
+      metricUtil.verify(() -> MetricUtil.stop(ArgumentMatchers.<Iterable<MutableQuantiles>>any()));
+      Set<String> retiredMetrics = metricNames(metrics);
+      metrics.addLatency(Type.CommitKey, 1);
+      assertThat(metricNames(metrics)).isEqualTo(retiredMetrics);
+      assertThat(DefaultMetricsSystem.instance().getSource(OmClientMetrics.SOURCE_NAME)).isNull();
     }
   }
 

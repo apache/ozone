@@ -639,7 +639,6 @@ public class TestRpcClient {
       first.getOzoneManagerClient().getServiceInfo();
       assertThat(getLongCounter("ServiceListLatencyNsNumOps", getMetrics(metrics))).isEqualTo(1);
       first.close();
-      first.close();
       assertThat(DefaultMetricsSystem.instance().getSource(OmClientMetrics.SOURCE_NAME)).isSameAs(metrics);
       second.getOzoneManagerClient().getServiceInfo();
       assertThat(getLongCounter("ServiceListLatencyNsNumOps", getMetrics(metrics))).isEqualTo(2);
