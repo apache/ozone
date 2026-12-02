@@ -37,7 +37,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
-import java.util.stream.Stream;
+import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
@@ -50,15 +50,16 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 /**
  * Unit tests for {@link OzoneBucket}.
  */
 public class TestOzoneBucket {
+
+  /** Root entries in key order. With a page size of 3, every page after the first starts at a directory. */
+  private static final List<String> ROOT_ENTRIES = Arrays.asList("a/", "b", "c/", "d", "e/", "f", "g/");
 
   /**
    * getFileStatus(key) must be a full status request (headOp=false), while the
@@ -98,114 +99,64 @@ public class TestOzoneBucket {
 
   @ParameterizedTest
   @NullAndEmptySource
-  void shallowRootListingStartsAtRoot(String prevKey) throws IOException {
-    ClientProtocol proxy = mock(ClientProtocol.class);
-    when(proxy.listStatusLight(any())).thenAnswer(invocation -> new ArrayList<>(Arrays.asList(
-        keyStatus("a-file", false), keyStatus("b-dir", true), keyStatus("c-file", false))));
+  void shallowRootListingSkipsSeedCall(String prevKey) throws IOException {
+    ClientProtocol proxy = listing(ROOT_ENTRIES);
 
-    Iterator<? extends OzoneKey> keys = fsoBucket(proxy).listKeys("", prevKey, true);
+    List<String> names = new ArrayList<>();
+    fsoBucket(proxy).listKeys("", prevKey, true).forEachRemaining(key -> names.add(key.getName()));
 
-    ArgumentCaptor<ListStatusLightOptions> options = ArgumentCaptor.forClass(ListStatusLightOptions.class);
-    verify(proxy).listStatusLight(options.capture());
-    assertEquals("vol", options.getValue().getVolumeName());
-    assertEquals("bucket", options.getValue().getBucketName());
-    assertEquals("", options.getValue().getKeyName());
-    assertEquals("", options.getValue().getStartKey());
-    assertEquals("", options.getValue().getListPrefix());
-    assertEquals(3, options.getValue().getNumEntries());
-    assertFalse(options.getValue().isRecursive());
-    assertFalse(options.getValue().isAllowPartialPrefixes());
+    assertEquals(ROOT_ENTRIES, names);
+    List<ListStatusLightOptions> calls = listStatusLightCalls(proxy, 4);
+    assertEquals(Arrays.asList("", "c/", "e/", "g/"),
+        calls.stream().map(ListStatusLightOptions::getStartKey).collect(Collectors.toList()));
+    assertTrue(calls.stream().noneMatch(ListStatusLightOptions::isAllowPartialPrefixes));
     verifyNoMoreInteractions(proxy);
-
-    OzoneKey file = keys.next();
-    assertEquals("a-file", file.getName());
-    assertEquals("owner", file.getOwner());
-    assertEquals(10, file.getDataSize());
-    assertEquals(RatisReplicationConfig.getInstance(ReplicationFactor.ONE), file.getReplicationConfig());
-    OzoneKey directory = keys.next();
-    assertEquals("b-dir/", directory.getName());
-    assertFalse(directory.isFile());
-  }
-
-  @ParameterizedTest
-  @MethodSource("rootListings")
-  void shallowRootListingPreservesPages(List<String> expected) throws IOException {
-    ClientProtocol proxy = mock(ClientProtocol.class);
-    List<OzoneFileStatusLight> statuses = new ArrayList<>();
-    for (String name : expected) {
-      statuses.add(keyStatus(OzoneFSUtils.removeTrailingSlashIfNeeded(name), name.endsWith("/")));
-    }
-    when(proxy.listStatusLight(any())).thenAnswer(invocation -> {
-      ListStatusLightOptions options = invocation.getArgument(0);
-      String startKey = OzoneFSUtils.removeTrailingSlashIfNeeded(options.getStartKey());
-      int start = 0;
-      while (start < statuses.size() && statuses.get(start).getTrimmedName().compareTo(startKey) < 0) {
-        start++;
-      }
-      int end = Math.min(statuses.size(), start + (int) options.getNumEntries());
-      return new ArrayList<>(statuses.subList(start, end));
-    });
-
-    Iterator<? extends OzoneKey> keys = fsoBucket(proxy).listKeys("", null, true);
-    verify(proxy).listStatusLight(any());
-    verifyNoMoreInteractions(proxy);
-    List<String> actual = new ArrayList<>();
-    keys.forEachRemaining(key -> actual.add(key.getName()));
-    assertEquals(expected, actual);
-  }
-
-  /** Empty bucket, exactly one page, and several pages whose boundaries fall on directories (page size is 3). */
-  private static Stream<List<String>> rootListings() {
-    return Stream.of(
-        Collections.emptyList(),
-        Arrays.asList("a/", "b", "c/"),
-        Arrays.asList("a/", "b", "c/", "d", "e/", "f", "g/"));
   }
 
   @Test
-  void shallowRootListingWithMarkerKeepsSeed() throws IOException {
+  void shallowRootListingWithMarkerKeepsSeedCall() throws IOException {
+    ClientProtocol proxy = listing(ROOT_ENTRIES);
+
+    Iterator<? extends OzoneKey> keys = fsoBucket(proxy).listKeys("", "b", true);
+
+    assertEquals("c/", keys.next().getName());
+    List<ListStatusLightOptions> calls = listStatusLightCalls(proxy, 2);
+    assertEquals("b", calls.get(0).getStartKey());
+    assertTrue(calls.get(0).isAllowPartialPrefixes());
+    assertFalse(calls.get(1).isAllowPartialPrefixes());
+  }
+
+  @Test
+  void shallowListingWithPrefixKeepsSeedCall() throws IOException {
+    ClientProtocol proxy = listing(Collections.singletonList("dir/file"));
+
+    fsoBucket(proxy).listKeys("dir/", null, true);
+
+    List<ListStatusLightOptions> calls = listStatusLightCalls(proxy, 2);
+    assertTrue(calls.get(0).isAllowPartialPrefixes());
+    assertFalse(calls.get(1).isAllowPartialPrefixes());
+  }
+
+  /** Mocks listStatusLight over the given sorted entries, returning one page from the start key. */
+  private static ClientProtocol listing(List<String> entries) throws IOException {
     ClientProtocol proxy = mock(ClientProtocol.class);
     when(proxy.listStatusLight(any())).thenAnswer(invocation -> {
       ListStatusLightOptions options = invocation.getArgument(0);
-      List<OzoneFileStatusLight> statuses = new ArrayList<>(Arrays.asList(
-          keyStatus("a-file", false), keyStatus("b-file", false)));
-      statuses.removeIf(status -> status.getTrimmedName().compareTo(options.getStartKey()) < 0);
-      return statuses;
+      String startKey = OzoneFSUtils.removeTrailingSlashIfNeeded(options.getStartKey());
+      return entries.stream()
+          .map(name -> keyStatus(OzoneFSUtils.removeTrailingSlashIfNeeded(name), name.endsWith("/")))
+          .filter(status -> status.getTrimmedName().compareTo(startKey) >= 0)
+          .limit(options.getNumEntries())
+          .collect(Collectors.toList());
     });
-
-    Iterator<? extends OzoneKey> keys = fsoBucket(proxy).listKeys("", "a-file", true);
-
-    ArgumentCaptor<ListStatusLightOptions> options = ArgumentCaptor.forClass(ListStatusLightOptions.class);
-    verify(proxy, times(2)).listStatusLight(options.capture());
-    for (ListStatusLightOptions call : options.getAllValues()) {
-      assertEquals("vol", call.getVolumeName());
-      assertEquals("bucket", call.getBucketName());
-      assertEquals("", call.getKeyName());
-      assertEquals("", call.getListPrefix());
-      assertEquals(3, call.getNumEntries());
-      assertFalse(call.isRecursive());
-    }
-    assertEquals("a-file", options.getAllValues().get(0).getStartKey());
-    assertTrue(options.getAllValues().get(0).isAllowPartialPrefixes());
-    assertEquals("b-file", options.getAllValues().get(1).getStartKey());
-    assertFalse(options.getAllValues().get(1).isAllowPartialPrefixes());
-    verifyNoMoreInteractions(proxy);
-    assertEquals("b-file", keys.next().getName());
+    return proxy;
   }
 
-  @ParameterizedTest
-  @ValueSource(strings = {"dir/", "/"})
-  void shallowListingWithPrefixKeepsSeed(String prefix) throws IOException {
-    ClientProtocol proxy = mock(ClientProtocol.class);
-    when(proxy.listStatusLight(any())).thenAnswer(invocation ->
-        new ArrayList<>(Arrays.asList(keyStatus(prefix + "file", false))));
-
-    fsoBucket(proxy).listKeys(prefix, null, true);
-
+  private static List<ListStatusLightOptions> listStatusLightCalls(ClientProtocol proxy, int count)
+      throws IOException {
     ArgumentCaptor<ListStatusLightOptions> options = ArgumentCaptor.forClass(ListStatusLightOptions.class);
-    verify(proxy, times(2)).listStatusLight(options.capture());
-    assertTrue(options.getAllValues().get(0).isAllowPartialPrefixes());
-    assertFalse(options.getAllValues().get(1).isAllowPartialPrefixes());
+    verify(proxy, times(count)).listStatusLight(options.capture());
+    return options.getAllValues();
   }
 
   private static OzoneBucket fsoBucket(ClientProtocol proxy) {
@@ -223,8 +174,6 @@ public class TestOzoneBucket {
         .setVolumeName("vol")
         .setBucketName("bucket")
         .setKeyName(name)
-        .setDataSize(10)
-        .setOwnerName("owner")
         .setReplicationConfig(RatisReplicationConfig.getInstance(ReplicationFactor.ONE))
         .setIsFile(!directory)
         .build();

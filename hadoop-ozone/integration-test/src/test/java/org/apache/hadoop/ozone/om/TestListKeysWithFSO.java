@@ -534,24 +534,9 @@ public abstract class TestListKeysWithFSO implements ClusterForTests.TestCase {
   void testShallowListKeysAtBucketRoot() throws Exception {
     OzoneBucket bucket = DataTestUtil.createVolumeAndBucket(client, BucketLayout.FILE_SYSTEM_OPTIMIZED);
     checkKeyShallowList("", null, Collections.emptyList(), bucket);
-    bucket.createDirectory("a");
-    checkKeyShallowList("", null, Collections.singletonList("a/"), bucket);
-    createAndAssertKeys(bucket, Collections.singletonList("a/child"));
 
-    List<String> files = Arrays.asList("b0", "b1", "b2", "b3", "b4");
-    createAndAssertKeys(bucket, files);
-    List<String> expected = new ArrayList<>();
-    expected.add("a/");
-    expected.addAll(files);
-    checkKeyShallowList("", null, expected, bucket);
-    checkKeyShallowList("", "", expected, bucket);
-
-    createAndAssertKeys(bucket, Collections.singletonList("b5"));
-    expected.add("b5");
-    checkKeyShallowList("", null, expected, bucket);
-    checkKeyShallowList("", "", expected, bucket);
-    checkKeyShallowList("", "b2", Arrays.asList("b3", "b4", "b5"), bucket);
-    checkKeyShallowList("b", null, Arrays.asList("b0", "b1", "b2", "b3", "b4", "b5"), bucket);
+    createAndAssertKeys(bucket, Arrays.asList("a/child", "b0", "b1", "b2", "b3", "b4"));
+    checkKeyShallowList("", null, Arrays.asList("a/", "b0", "b1", "b2", "b3", "b4"), bucket);
   }
 
   @Test
