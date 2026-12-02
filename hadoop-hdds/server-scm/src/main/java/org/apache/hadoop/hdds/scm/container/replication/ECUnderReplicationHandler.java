@@ -719,7 +719,6 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
         Long.MAX_VALUE, 0, targetStorageType));
   }
 
-
   static ByteString integers2ByteString(List<Integer> src) {
     byte[] dst = new byte[src.size()];
 
