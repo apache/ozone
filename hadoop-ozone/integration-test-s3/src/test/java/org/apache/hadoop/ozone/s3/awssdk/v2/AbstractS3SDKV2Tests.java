@@ -5860,24 +5860,46 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     }
 
     /**
-     * Verifies that CreateBucket with bucket type Directory creates an FSO bucket.
+     * Verifies that CreateBucket with bucket type Directory creates an FSO bucket
+     * and supports object operations on nested paths.
      */
     @Test
-    public void testCreateDirectoryBucket() {
+    public void testCreateDirectoryBucket() throws Exception {
       final String bucketName = uniqueObjectName();
+      final String nestedKey = "dir1/dir2/object1";
+      final String content = "directory-bucket-content";
 
       s3Client.createBucket(b -> b.bucket(bucketName)
           .createBucketConfiguration(c -> c
               .location(l -> l.type(LocationType.AVAILABILITY_ZONE).name("usw2-az1"))
               .bucket(i -> i.type(BucketType.DIRECTORY).dataRedundancy(DataRedundancy.SINGLE_AVAILABILITY_ZONE))));
       try {
+        try (OzoneClient ozoneClient = cluster.newClient()) {
+          assertEquals(BucketLayout.FILE_SYSTEM_OPTIMIZED,
+              ozoneClient.getObjectStore().getS3Bucket(bucketName).getBucketLayout());
+        }
+
         ListDirectoryBucketsResponse response = s3Client.listDirectoryBuckets(
             ListDirectoryBucketsRequest.builder()
                 .maxDirectoryBuckets(1000)
                 .build());
-
         assertThat(response.buckets()).extracting(Bucket::name).contains(bucketName);
+
+        s3Client.putObject(b -> b.bucket(bucketName).key(nestedKey), RequestBody.fromString(content));
+        assertEquals(content,
+            s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(nestedKey)).asUtf8String());
+
+        ListObjectsV2Response listResponse = s3Client.listObjectsV2(
+            b -> b.bucket(bucketName).prefix("dir1/"));
+        assertThat(listResponse.contents()).extracting(S3Object::key).contains(nestedKey);
+
+        s3Client.deleteObject(b -> b.bucket(bucketName).key(nestedKey));
+        assertThrows(NoSuchKeyException.class,
+            () -> s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(nestedKey)));
       } finally {
+        s3Client.deleteObject(b -> b.bucket(bucketName).key(nestedKey));
+        s3Client.deleteObject(b -> b.bucket(bucketName).key("dir1/dir2/"));
+        s3Client.deleteObject(b -> b.bucket(bucketName).key("dir1/"));
         s3Client.deleteBucket(b -> b.bucket(bucketName));
       }
     }

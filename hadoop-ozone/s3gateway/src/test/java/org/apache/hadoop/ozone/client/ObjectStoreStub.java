@@ -129,20 +129,21 @@ public class ObjectStoreStub extends ObjectStore {
   }
 
   @Override
-  public void createS3Bucket(String s3BucketName) throws
-      IOException {
-    if (!volumes.containsKey(s3VolumeName)) {
-      createVolume(s3VolumeName);
-    }
-    volumes.get(s3VolumeName).createBucket(s3BucketName);
+  public void createS3Bucket(String s3BucketName) throws IOException {
+    ensureS3VolumeExists();
+    super.createS3Bucket(s3BucketName);
   }
 
   @Override
   public void createS3Bucket(String s3BucketName, BucketLayout bucketLayout) throws IOException {
+    ensureS3VolumeExists();
+    super.createS3Bucket(s3BucketName, bucketLayout);
+  }
+
+  private void ensureS3VolumeExists() {
     if (!volumes.containsKey(s3VolumeName)) {
       createVolume(s3VolumeName);
     }
-    volumes.get(s3VolumeName).createBucket(s3BucketName, BucketArgs.newBuilder().setBucketLayout(bucketLayout).build());
   }
 
   @Override

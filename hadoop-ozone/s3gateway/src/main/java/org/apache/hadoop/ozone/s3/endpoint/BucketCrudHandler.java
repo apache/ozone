@@ -17,23 +17,31 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
-import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.X_AMZ_CONTENT_SHA256_MISMATCH;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.PushbackInputStream;
-import java.util.function.Supplier;
-import javax.ws.rs.WebApplicationException;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
+import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.io.IOUtils;
+import org.apache.commons.io.input.BoundedInputStream;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.client.OzoneBucket;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
+import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
+import org.apache.hadoop.ozone.s3.util.S3ContentSha256Type;
+import org.apache.hadoop.ozone.s3.util.S3Utils;
 import org.apache.http.HttpStatus;
-import org.apache.ratis.util.MemoizedSupplier;
 
 /**
  * Handler for default bucket CRUD operations.
@@ -49,10 +57,9 @@ import org.apache.ratis.util.MemoizedSupplier;
  */
 public class BucketCrudHandler extends BucketOperationHandler {
 
-  private static final String DIRECTORY_BUCKET_TYPE = "Directory";
-
-  private static final Supplier<MessageUnmarshaller<CreateBucketConfiguration>> UNMARSHALLER =
-      MemoizedSupplier.valueOf(() -> new MessageUnmarshaller<>(CreateBucketConfiguration.class));
+  // Fits a CreateBucketConfiguration including Location, Bucket, and up to 50 bucket tags with XML escaping.
+  static final int MAX_CREATE_BUCKET_BODY_SIZE = 128 * 1024;
+  private static final byte[] EMPTY_BODY = new byte[0];
 
   /**
    * Handle only plain PUT bucket (create bucket), not subresources.
@@ -80,7 +87,15 @@ public class BucketCrudHandler extends BucketOperationHandler {
 
     try {
       if (isDirectoryBucketRequest(bucketName, body)) {
-        getClient().getObjectStore().createS3Bucket(bucketName, BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        try {
+          getClient().getObjectStore().createS3Bucket(bucketName, BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        } catch (OMException ex) {
+          if (ex.getResult() == OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION) {
+            throw newError(NOT_IMPLEMENTED, bucketName, ex)
+                .withMessage("Directory buckets require bucket layout support to be finalized.");
+          }
+          throw ex;
+        }
       } else {
         getClient().getObjectStore().createS3Bucket(bucketName);
       }
@@ -95,34 +110,61 @@ public class BucketCrudHandler extends BucketOperationHandler {
   }
 
   /**
-   * Check whether the CreateBucketConfiguration in the request body, if any, asks for a directory bucket.
+   * Read and validate the CreateBucket request body, and return whether it asks for a directory bucket.
    */
-  private static boolean isDirectoryBucketRequest(String bucketName, InputStream body)
-      throws IOException, OS3Exception {
-    if (body == null) {
+  private boolean isDirectoryBucketRequest(String bucketName, InputStream body) throws OS3Exception {
+    byte[] bytes = readRequestBody(bucketName, body);
+    validateBodyDigests(bucketName, bytes);
+    if (bytes.length == 0) {
       return false;
     }
-    // Read one byte to detect an empty body: InputStream#available() may return 0 before the body is buffered.
-    PushbackInputStream configuration = new PushbackInputStream(body);
-    int firstByte = configuration.read();
-    if (firstByte == -1) {
-      return false;
-    }
-    configuration.unread(firstByte);
+    return CreateBucketConfiguration.isDirectoryBucket(bytes, bucketName);
+  }
 
-    String bucketType;
+  private static byte[] readRequestBody(String bucketName, InputStream body) throws OS3Exception {
+    if (body == null) {
+      return EMPTY_BODY;
+    }
+    final byte[] bytes;
     try {
-      bucketType = UNMARSHALLER.get().readFrom(configuration).getBucketType();
-    } catch (WebApplicationException ex) {
-      throw newError(MALFORMED_XML, bucketName, ex);
+      bytes = IOUtils.toByteArray(BoundedInputStream.builder()
+          .setInputStream(body)
+          .setMaxCount(MAX_CREATE_BUCKET_BODY_SIZE + 1L)
+          .setPropagateClose(false)
+          .get());
+    } catch (IOException ex) {
+      throw newError(INVALID_REQUEST, bucketName, ex)
+          .withMessage(StringUtils.defaultIfEmpty(ex.getMessage(), INVALID_REQUEST.getErrorMessage()));
     }
-    if (bucketType == null) {
-      return false;
+    if (bytes.length > MAX_CREATE_BUCKET_BODY_SIZE) {
+      throw newError(PAYLOAD_TOO_LARGE, bucketName);
     }
-    if (!DIRECTORY_BUCKET_TYPE.equals(bucketType)) {
-      throw newError(MALFORMED_XML, bucketName);
+    return bytes;
+  }
+
+  private void validateBodyDigests(String bucketName, byte[] bytes) throws OS3Exception {
+    HttpHeaders headers = getHeaders();
+    if (headers == null) {
+      return;
     }
-    return true;
+    String expectedSha256 = headers.getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256);
+    if (expectedSha256 != null) {
+      S3ContentSha256Type payloadType = S3ContentSha256Type.fromHeaderValue(expectedSha256);
+      if (payloadType.isStreaming()) {
+        throw newError(INVALID_ARGUMENT, bucketName)
+            .withMessage("Streaming payload is not supported for CreateBucket.");
+      }
+      if (!payloadType.isUnsigned()) {
+        S3Utils.validateSignatureHeader(headers, bucketName, true);
+        if (!expectedSha256.equalsIgnoreCase(DigestUtils.sha256Hex(bytes))) {
+          throw newError(X_AMZ_CONTENT_SHA256_MISMATCH, bucketName);
+        }
+      }
+    }
+    String clientContentMD5 = headers.getHeaderString(S3Consts.CHECKSUM_HEADER);
+    if (clientContentMD5 != null) {
+      S3Utils.validateContentMD5(clientContentMD5, DigestUtils.md5Hex(bytes), bucketName);
+    }
   }
 
   /**
