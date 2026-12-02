@@ -445,6 +445,12 @@ public class KeyValueHandler extends Handler {
   /**
    * Handles Create Container Request. If successful, adds the container to
    * ContainerSet and sends an ICR to the SCM.
+   *
+   * A container should be created by the end-user via the ozone client only if it does NOT exist in both
+   * the ContainerSet nor the witness db. Another way to say this if a container ever existed on the DN,
+   * it should not be recreated to prevent double container open situations which can lead to data corruption.
+   *
+   * Containers can still be created if they are recovering.
    */
   ContainerCommandResponseProto handleCreateContainer(
       ContainerCommandRequestProto request, KeyValueContainer kvContainer) {

@@ -257,13 +257,12 @@ public class ContainerSet implements Iterable<Container<?>> {
    * <ul>
    *   <li>there is none: this is the first replica of the container on this datanode;</li>
    *   <li>it is DELETED: this datanode deleted its replica, and now loads one from disk at startup or gets one through
-   *   repair. An ordinary create does not get here when there is an entry, whatever its state: KeyValueHandler refuses
-   *   it;</li>
+   *   repair. An ordinary create does not get here when there is an entry, whatever its state
+   *   as the KeyValueHandler refuses it;</li>
    *   <li>it has no replica index: it was written in the older table format;</li>
-   *   <li>{@code replaceReplicaIndex} is set and the replica has another index than the entry: a repair replaces the
-   *   replica that this datanode held.</li>
    * </ul>
-   * In all other cases the entry is kept as it is.
+   * In all other cases the entry is kept as it is. This means that a fully recovered container will not be
+   * loaded after a DN restart, if an older entry with a different index exists in the witness db.
    */
   private void updateContainerIdTable(long containerId, ContainerData containerData, boolean replaceReplicaIndex)
       throws StorageContainerException {
@@ -275,8 +274,7 @@ public class ContainerSet implements Iterable<Container<?>> {
         ContainerCreateInfo containerCreateInfo = containerCreateInfoTable.get(containerIdObj);
         if (containerCreateInfo == null
             || containerCreateInfo.getState() == State.DELETED
-            || containerCreateInfo.getReplicaIndex() == INVALID_REPLICA_INDEX
-            || (replaceReplicaIndex && containerCreateInfo.getReplicaIndex() != containerData.getReplicaIndex())) {
+            || containerCreateInfo.getReplicaIndex() == INVALID_REPLICA_INDEX) {
           containerCreateInfoTable.put(containerIdObj,
               ContainerCreateInfo.valueOf(containerData.getState(), containerData.getReplicaIndex()));
         }
