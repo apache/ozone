@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +54,7 @@ import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
+import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.snapshot.diff.SnapshotDiffValueParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -896,6 +898,37 @@ public final class OMFileRequest {
         checkSubFileExists(omKeyInfo, metaMgr);
   }
 
+  /**
+   * Same as {@link #hasChildren(OmKeyInfo, OMMetadataManager)}, but takes the children in the table caches from
+   * {@link #countCachedChildren(OMMetadataManager, BucketLayout)}, so that checking many directories scans the
+   * caches only once.
+   */
+  public static boolean hasChildren(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr,
+      Map<Long, Integer> cachedChildren) throws IOException {
+    return cachedChildren.getOrDefault(omKeyInfo.getObjectID(), 0) > 0
+        || hasSubDirectoryInDB(omKeyInfo, metaMgr) || hasSubFileInDB(omKeyInfo, metaMgr);
+  }
+
+  /**
+   * Counts the entries of the directory and file table caches that are not marked deleted, by parent object ID.
+   */
+  public static Map<Long, Integer> countCachedChildren(OMMetadataManager metaMgr, BucketLayout bucketLayout) {
+    final Map<Long, Integer> counts = new HashMap<>();
+    countCachedChildren(metaMgr.getDirectoryTable(), counts);
+    countCachedChildren(metaMgr.getKeyTable(bucketLayout), counts);
+    return counts;
+  }
+
+  private static <T extends WithParentObjectId> void countCachedChildren(Table<String, T> table,
+      Map<Long, Integer> counts) {
+    for (Iterator<Map.Entry<CacheKey<String>, CacheValue<T>>> it = table.cacheIterator(); it.hasNext();) {
+      final T value = it.next().getValue().getCacheValue();
+      if (value != null) {
+        counts.merge(value.getParentObjectID(), 1, Integer::sum);
+      }
+    }
+  }
+
   private static boolean checkSubDirectoryExists(OmKeyInfo omKeyInfo,
       OMMetadataManager metaMgr) throws IOException {
     // Check all dirTable cache for any sub paths.
@@ -915,7 +948,11 @@ public final class OMFileRequest {
         return true; // found a sub path directory
       }
     }
+    return hasSubDirectoryInDB(omKeyInfo, metaMgr);
+  }
 
+  private static boolean hasSubDirectoryInDB(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr) throws IOException {
+    final Table<String, OmDirectoryInfo> dirTable = metaMgr.getDirectoryTable();
     final long volumeId = metaMgr.getVolumeId(omKeyInfo.getVolumeName());
     final long bucketId = metaMgr.getBucketId(omKeyInfo.getVolumeName(),
             omKeyInfo.getBucketName());
@@ -974,7 +1011,12 @@ public final class OMFileRequest {
         return true; // found a sub path file
       }
     }
+    return hasSubFileInDB(omKeyInfo, metaMgr);
+  }
 
+  private static boolean hasSubFileInDB(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr) throws IOException {
+    final Table<String, OmKeyInfo> fileTable =
+        metaMgr.getKeyTable(getBucketLayout(metaMgr, omKeyInfo.getVolumeName(), omKeyInfo.getBucketName()));
     final long volumeId = metaMgr.getVolumeId(omKeyInfo.getVolumeName());
     final long bucketId = metaMgr.getBucketId(omKeyInfo.getVolumeName(),
             omKeyInfo.getBucketName());
@@ -995,7 +1037,7 @@ public final class OMFileRequest {
           return false;
         }
 
-        // Same as in checkSubDirectoryExists: the child may have been deleted since the iterator was opened.
+        // Same as in hasSubDirectoryInDB: the child may have been deleted since the iterator was opened.
         if (!fileTable.isExist(dbKey)) {
           continue;
         }

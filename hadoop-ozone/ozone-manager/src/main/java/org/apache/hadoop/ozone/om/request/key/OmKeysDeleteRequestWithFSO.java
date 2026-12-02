@@ -24,6 +24,7 @@ import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.ListIterator;
@@ -39,6 +40,7 @@ import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
+import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleScanState;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
@@ -148,10 +150,13 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
     if (!recursive) {
       dirList.sort(Comparator.comparingInt((OmKeyInfo dir) -> OzoneFSUtils.getFileCount(dir.getKeyName())).reversed());
     }
+    // Scan the table caches once for the whole request, not once for each directory.
+    final Map<Long, Integer> cachedChildren = recursive
+        ? null : OMFileRequest.countCachedChildren(omMetadataManager, getBucketLayout());
     // Mark directory keys.
     for (ListIterator<OmKeyInfo> dirs = dirList.listIterator(); dirs.hasNext();) {
       final OmKeyInfo dirInfo = dirs.next();
-      if (!recursive && OMFileRequest.hasChildren(dirInfo, omMetadataManager)) {
+      if (!recursive && OMFileRequest.hasChildren(dirInfo, omMetadataManager, cachedChildren)) {
         dirs.remove();
         nonEmptyDirs.add(dirInfo);
         continue;
@@ -165,6 +170,14 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
 
       final String dbDirKey = omMetadataManager.getOzonePathKey(
           volumeId, bucketId, parentId, dirName);
+      if (!recursive) {
+        // Once deleted, a directory that is in the cache no longer counts as a child of its parent.
+        final CacheValue<OmDirectoryInfo> cached =
+            omMetadataManager.getDirectoryTable().getCacheValue(new CacheKey<>(dbDirKey));
+        if (cached != null && cached.getCacheValue() != null) {
+          cachedChildren.merge(parentId, -1, Integer::sum);
+        }
+      }
       omMetadataManager.getDirectoryTable()
           .addCacheEntry(new CacheKey<>(dbDirKey),
             CacheValue.get(trxnLogIndex));

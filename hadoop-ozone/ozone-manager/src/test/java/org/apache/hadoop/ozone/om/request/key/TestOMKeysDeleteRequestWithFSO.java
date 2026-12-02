@@ -35,7 +35,10 @@ import java.util.List;
 import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
+import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
+import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
@@ -158,6 +161,31 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     for (String key : Arrays.asList("a/", "a/b/", "a/b/file")) {
       assertNull(getFileStatus(key), key);
     }
+  }
+
+  @Test
+  public void testNonRecursiveKeepsDirectoryWithUnflushedChild() throws Exception {
+    when(ozoneManager.getDefaultReplicationConfig()).thenReturn(RatisReplicationConfig.getInstance(ONE));
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    long parentId = OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, "p", omMetadataManager);
+    // p/ has a subdirectory that is only in the DB, and a file that is only in the cache, as if not flushed yet.
+    OmDirectoryInfo subDir = OMRequestTestUtils.createOmDirectoryInfo("d", parentId + 1, parentId);
+    OMRequestTestUtils.addDirKeyToDirTable(false, subDir, volumeName, bucketName, 1L, omMetadataManager);
+    OmKeyInfo file = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, "p/file",
+            RatisReplicationConfig.getInstance(ONE))
+        .setObjectID(parentId + 2)
+        .setParentObjectID(parentId)
+        .build();
+    file.setKeyName("file");
+    String fileKey = omMetadataManager.getOzonePathKey(omMetadataManager.getVolumeId(volumeName),
+        omMetadataManager.getBucketId(volumeName, bucketName), parentId, "file");
+    omMetadataManager.getKeyTable(getBucketLayout()).addCacheEntry(new CacheKey<>(fileKey), CacheValue.get(1L, file));
+
+    OMResponse response = deleteNonRecursive("p/", "p/d/");
+
+    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    assertThat(response.getDeleteKeysResponse().getUnDeletedKeys().getKeysList()).containsExactly("p/");
+    assertNull(getFileStatus("p/d/"));
   }
 
   @Test
