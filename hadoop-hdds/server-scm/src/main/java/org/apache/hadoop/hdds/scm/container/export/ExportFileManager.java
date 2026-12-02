@@ -208,6 +208,11 @@ final class ExportFileManager {
     return new File(exportDirectory, archiveFileName).getAbsolutePath();
   }
 
+  /** @return the size of the archive in bytes, or 0 if it does not exist. */
+  long getArchiveLength(String archiveFileName) {
+    return new File(exportDirectory, archiveFileName).length();
+  }
+
   void deleteArchive(String archiveFileName) {
     final File archive = new File(exportDirectory, archiveFileName);
     if (archive.isFile() && !FileUtils.deleteQuietly(archive)) {

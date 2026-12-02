@@ -89,6 +89,7 @@ public class ContainerExportManager {
   // Both deque are only touched by the single worker thread, and by start() before any job is submitted.
   private final Deque<ExportJob.Id> finishedJobIds = new ArrayDeque<>();
   private final Deque<String> completedArchiveNames = new ArrayDeque<>();
+  private final ContainerExportMetrics metrics;
 
   public ContainerExportManager(String scmId, ContainerManager containerManager, BooleanSupplier isLeaderReady,
       OzoneConfiguration conf) {
@@ -113,6 +114,7 @@ public class ContainerExportManager {
     this.fileManager = new ExportFileManager(exportDirectory);
     this.workerPool = newWorkerPool(scmId);
     this.maxRetained = maxRetained;
+    this.metrics = ContainerExportMetrics.create();
   }
 
   private ExecutorService newWorkerPool(String scmId) {
@@ -195,6 +197,7 @@ public class ContainerExportManager {
     }
     LOG.info("Submitted container ID export job {} (scope={}, start={}, maxRows={}, batchSize={}, partSize={})",
         job, scope, start, job.getMaxRows(), job.getBatchSize(), job.getPartSize());
+    metrics.incrExportJobsSubmitted();
     return job;
   }
 
@@ -239,6 +242,10 @@ public class ContainerExportManager {
     }
     return builder.build();
   }
+  
+  ContainerExportMetrics getMetrics() {
+    return metrics;
+  }
 
   public void shutdown() {
     LOG.info("Shutting down ContainerExportManager");
@@ -252,6 +259,8 @@ public class ContainerExportManager {
       LOG.warn("Interrupted waiting for export worker shutdown; the container export directory lock is "
           + "released once it stops");
       Thread.currentThread().interrupt();
+    } finally {
+      metrics.unRegister();
     }
   }
 
@@ -263,6 +272,7 @@ public class ContainerExportManager {
     // A job accepted but drained from the executor queue by shutdownNow() never ran; fail it.
     final ExportJob notStarted = runningJob.getAndSet(null);
     if (notStarted != null) {
+      metrics.incrExportJobsFailed();
       notStarted.fail(new InterruptedException("Export cancelled: SCM shutting down"));
     }
     try {
@@ -303,8 +313,13 @@ public class ContainerExportManager {
       retain(job, failure == null && idsWritten > 0);
       final boolean cleared = runningJob.compareAndSet(job, null);
       if (failure == null) {
+        metrics.incrExportJobsSucceeded();
+        // A job without matching containers writes no archive.
+        metrics.recordLastSuccessfulExport(idsWritten,
+            idsWritten > 0 ? fileManager.getArchiveLength(job.getFileName()) : 0);
         job.complete(idsWritten);
       } else {
+        metrics.incrExportJobsFailed();
         job.fail(failure);
       }
       Preconditions.assertTrue(cleared);
