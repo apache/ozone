@@ -90,6 +90,30 @@ public final class NetUtils {
   }
 
   /**
+   *  Given two network topology location strings, return how many leading components they share,
+   *  E.g. 1 for /dc1/rack1 and /dc1/rack2, and 0 for /rack1 and /rack10.
+   */
+  public static int countCommonComponents(String location1, String location2) {
+    final String normalized1 = normalize(location1);
+    final String normalized2 = normalize(location2);
+    int count = 0;
+    int start = 1;
+    while (start < normalized1.length()) {
+      int end = normalized1.indexOf(NetConstants.PATH_SEPARATOR, start);
+      if (end < 0) {
+        end = normalized1.length();
+      }
+      if (!normalized2.regionMatches(start, normalized1, start, end - start)
+          || (end != normalized2.length() && normalized2.charAt(end) != NetConstants.PATH_SEPARATOR)) {
+        break;
+      }
+      count++;
+      start = end + 1;
+    }
+    return count;
+  }
+
+  /**
    *  Remove node from mutableExcludedNodes if it's covered by excludedScope.
    *  Please noted that mutableExcludedNodes content might be changed after the
    *  function call.
