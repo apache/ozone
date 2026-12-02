@@ -104,8 +104,8 @@ public class ReconcileContainerEventHandler implements EventHandler<ContainerID>
         return;
       }
 
-      LOG.info("Reconcile container event triggered for container {} with {} targets and {} peers",
-          containerID, targets.size(), peers.size());
+      LOG.info("Reconcile container event triggered for container {} with targets {} and peers {}",
+          containerID, targets, peers);
 
       List<DatanodeInfo> involved = peers.stream()
           .map(this::getDatanodeInfo)

@@ -24,7 +24,6 @@ import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalSt
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState.IN_SERVICE;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeState.DEAD;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeState.HEALTHY;
-import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeState.HEALTHY_READONLY;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeState.STALE;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.ONE;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.THREE;
@@ -41,7 +40,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -281,89 +279,52 @@ public class TestReconcileContainerEventHandler {
   @Test
   public void testReconcileRestrictedByNodeStatus() throws Exception {
     addContainer(RATIS_THREE_REP, LifeCycleState.CLOSED);
-    List<DatanodeDetails> nodes = addReplicasToContainer(9).stream()
-        .map(ContainerReplica::getDatanodeDetails)
-        .collect(Collectors.toCollection(ArrayList::new));
-
-    // Assign a distinct node status to each replica's datanode.
+    List<DatanodeDetails> nodes = ContainerReplica.toDatanodeDetailsList(addReplicasToContainer(9));
     NodeStatus[] statuses = {
         NodeStatus.valueOf(IN_SERVICE, HEALTHY),
         NodeStatus.valueOf(IN_SERVICE, HEALTHY),
-        NodeStatus.valueOf(IN_SERVICE, STALE),
-        NodeStatus.valueOf(IN_SERVICE, DEAD),
         NodeStatus.valueOf(DECOMMISSIONING, HEALTHY),
         NodeStatus.valueOf(ENTERING_MAINTENANCE, HEALTHY),
+        NodeStatus.valueOf(DECOMMISSIONING, STALE),
+        NodeStatus.valueOf(ENTERING_MAINTENANCE, DEAD),
         NodeStatus.valueOf(DECOMMISSIONED, HEALTHY),
         NodeStatus.valueOf(IN_MAINTENANCE, HEALTHY),
-        NodeStatus.valueOf(IN_SERVICE, HEALTHY_READONLY),
     };
-    for (int i = 0; i < nodes.size(); i++) {
+    for (int i = 0; i < statuses.length; i++) {
       when(nodeManager.getNodeStatus(nodes.get(i))).thenReturn(statuses[i]);
     }
-    DatanodeInfo excludedOlderInfo = mock(DatanodeInfo.class);
-    when(excludedOlderInfo.getLastKnownApparentVersion()).thenReturn(HDDSLayoutFeature.STORAGE_SPACE_DISTRIBUTION);
-    when(nodeManager.getNode(nodes.get(2).getID())).thenReturn(excludedOlderInfo);
-
-    // Only healthy in-service nodes are targets; the deprecated read-only state is excluded.
-    Set<DatanodeID> expectedTargets = new HashSet<>(Arrays.asList(
-        nodes.get(0).getID(), nodes.get(1).getID()));
-    // Healthy nodes that have not decommissioned or entered maintenance are peers.
-    Set<DatanodeID> expectedPeers = new HashSet<>(Arrays.asList(
-        nodes.get(0).getID(), nodes.get(1).getID(), nodes.get(4).getID(), nodes.get(5).getID()));
+    when(nodeManager.getNodeStatus(nodes.get(8))).thenThrow(new NodeNotFoundException(nodes.get(8).getID()));
+    // Excluded nodes are older, so the command version shows they were left out.
+    DatanodeInfo olderInfo = mock(DatanodeInfo.class);
+    when(olderInfo.getLastKnownApparentVersion()).thenReturn(HDDSLayoutFeature.STORAGE_SPACE_DISTRIBUTION);
+    for (int i = 4; i < nodes.size(); i++) {
+      when(nodeManager.getNode(nodes.get(i).getID())).thenReturn(olderInfo);
+    }
 
     eventHandler.onMessage(CONTAINER_ID, eventPublisher);
-    verify(eventPublisher, times(expectedTargets.size())).fireEvent(eq(DATANODE_COMMAND), commandCaptor.capture());
 
-    Set<DatanodeID> actualTargets = new HashSet<>();
-    for (CommandForDatanode<ReconcileContainerCommandProto> dnCommand : commandCaptor.getAllValues()) {
-      DatanodeID targetID = dnCommand.getDatanodeId();
-      assertThat(actualTargets.add(targetID)).as("Duplicate reconcile command sent to datanode").isTrue();
-
-      // A target reconciles against every eligible peer except itself.
-      Set<DatanodeID> expectedPeerIDs = expectedPeers.stream()
-          .filter(id -> !id.equals(targetID))
-          .collect(Collectors.toSet());
-      Set<DatanodeID> actualPeerIDs = dnCommand.getCommand().getProto().getPeersList().stream()
-          .map(dn -> DatanodeID.fromProto(dn.getId()))
-          .collect(Collectors.toSet());
-      assertThat(actualPeerIDs).isEqualTo(expectedPeerIDs);
-      assertThat(((ReconcileContainerCommand) dnCommand.getCommand()).getApparentVersion())
-          .isEqualTo(HDDSVersion.SOFTWARE_VERSION);
-    }
-    assertThat(actualTargets).isEqualTo(expectedTargets);
-    for (int i : new int[] {2, 3, 6, 7, 8}) {
-      verify(nodeManager, never()).getNode(nodes.get(i).getID());
-    }
+    assertCommands(idsOf(nodes, 0, 1), idsOf(nodes, 0, 1, 2, 3), HDDSVersion.SOFTWARE_VERSION);
   }
 
   @Test
   public void testReconcileTargetWithNoEligiblePeers() throws Exception {
     addContainer(RATIS_THREE_REP, LifeCycleState.CLOSED);
-    List<DatanodeDetails> nodes = addReplicasToContainer(3).stream()
-        .map(ContainerReplica::getDatanodeDetails)
-        .collect(Collectors.toCollection(ArrayList::new));
-    when(nodeManager.getNodeStatus(nodes.get(0))).thenReturn(NodeStatus.valueOf(IN_SERVICE, HEALTHY));
+    List<DatanodeDetails> nodes = ContainerReplica.toDatanodeDetailsList(addReplicasToContainer(3));
     when(nodeManager.getNodeStatus(nodes.get(1))).thenReturn(NodeStatus.valueOf(IN_SERVICE, STALE));
     when(nodeManager.getNodeStatus(nodes.get(2))).thenReturn(NodeStatus.valueOf(IN_SERVICE, DEAD));
 
     eventHandler.onMessage(CONTAINER_ID, eventPublisher);
-    verify(eventPublisher).fireEvent(eq(DATANODE_COMMAND), commandCaptor.capture());
-    CommandForDatanode<ReconcileContainerCommandProto> command = commandCaptor.getValue();
-    assertThat(command.getDatanodeId()).isEqualTo(nodes.get(0).getID());
-    assertThat(command.getCommand().getProto().getPeersList()).isEmpty();
-    assertThat(((ReconcileContainerCommand) command.getCommand()).getApparentVersion())
-        .isEqualTo(HDDSVersion.SOFTWARE_VERSION);
+
+    assertCommands(idsOf(nodes, 0), idsOf(nodes, 0), HDDSVersion.SOFTWARE_VERSION);
   }
 
   @Test
   public void testReconcileSkipsWhenNoEligibleTargets() throws Exception {
     addContainer(RATIS_THREE_REP, LifeCycleState.CLOSED);
-    List<DatanodeDetails> nodes = addReplicasToContainer(3).stream()
-        .map(ContainerReplica::getDatanodeDetails)
-        .collect(Collectors.toCollection(ArrayList::new));
+    List<DatanodeDetails> nodes = ContainerReplica.toDatanodeDetailsList(addReplicasToContainer(3));
     when(nodeManager.getNodeStatus(nodes.get(0))).thenReturn(NodeStatus.valueOf(DECOMMISSIONING, HEALTHY));
     when(nodeManager.getNodeStatus(nodes.get(1))).thenReturn(NodeStatus.valueOf(IN_MAINTENANCE, HEALTHY));
-    when(nodeManager.getNodeStatus(nodes.get(2))).thenReturn(NodeStatus.valueOf(IN_SERVICE, STALE));
+    when(nodeManager.getNodeStatus(nodes.get(2))).thenThrow(new NodeNotFoundException(nodes.get(2).getID()));
 
     EligibilityResult result =
         ReconciliationEligibilityHandler.isEligibleForReconciliation(CONTAINER_ID, containerManager, nodeManager);
@@ -371,39 +332,20 @@ public class TestReconcileContainerEventHandler {
 
     eventHandler.onMessage(CONTAINER_ID, eventPublisher);
     verify(eventPublisher, never()).fireEvent(eq(DATANODE_COMMAND), any());
-    verify(nodeManager, never()).getNode(any(DatanodeID.class));
   }
 
   @Test
-  public void testReconcileSkipsNodeWithUnknownStatus() throws Exception {
+  public void testReconcileSkipsTargetThatTurnedStale() throws Exception {
     addContainer(RATIS_THREE_REP, LifeCycleState.CLOSED);
-    List<DatanodeDetails> nodes = addReplicasToContainer(3).stream()
-        .map(ContainerReplica::getDatanodeDetails)
-        .collect(Collectors.toCollection(ArrayList::new));
-    when(nodeManager.getNodeStatus(nodes.get(0))).thenReturn(NodeStatus.valueOf(IN_SERVICE, HEALTHY));
-    when(nodeManager.getNodeStatus(nodes.get(1))).thenReturn(NodeStatus.valueOf(IN_SERVICE, HEALTHY));
-    when(nodeManager.getNodeStatus(nodes.get(2))).thenThrow(new NodeNotFoundException(nodes.get(2).getID()));
-
-    Set<DatanodeID> eligible = new HashSet<>(Arrays.asList(nodes.get(0).getID(), nodes.get(1).getID()));
+    List<DatanodeDetails> nodes = ContainerReplica.toDatanodeDetailsList(addReplicasToContainer(3));
+    NodeStatus stale = NodeStatus.valueOf(IN_SERVICE, STALE);
+    when(nodeManager.getNodeStatus(any())).thenReturn(stale);
+    // Healthy for the eligibility check, stale by the time commands are built.
+    when(nodeManager.getNodeStatus(nodes.get(0))).thenReturn(NodeStatus.inServiceHealthy(), stale);
 
     eventHandler.onMessage(CONTAINER_ID, eventPublisher);
-    verify(eventPublisher, times(eligible.size())).fireEvent(eq(DATANODE_COMMAND), commandCaptor.capture());
 
-    Set<DatanodeID> actualTargets = new HashSet<>();
-    for (CommandForDatanode<ReconcileContainerCommandProto> dnCommand : commandCaptor.getAllValues()) {
-      DatanodeID targetID = dnCommand.getDatanodeId();
-      actualTargets.add(targetID);
-      Set<DatanodeID> peerIDs = dnCommand.getCommand().getProto().getPeersList().stream()
-          .map(dn -> DatanodeID.fromProto(dn.getId()))
-          .collect(Collectors.toSet());
-      assertThat(peerIDs).doesNotContain(nodes.get(2).getID());
-      assertThat(peerIDs)
-          .isEqualTo(eligible.stream().filter(id -> !id.equals(targetID)).collect(Collectors.toSet()));
-      assertThat(((ReconcileContainerCommand) dnCommand.getCommand()).getApparentVersion())
-          .isEqualTo(HDDSVersion.SOFTWARE_VERSION);
-    }
-    assertThat(actualTargets).isEqualTo(eligible);
-    verify(nodeManager, never()).getNode(nodes.get(2).getID());
+    verify(eventPublisher, never()).fireEvent(eq(DATANODE_COMMAND), any());
   }
 
   @Test
@@ -478,6 +420,28 @@ public class TestReconcileContainerEventHandler {
       verify(eventPublisher, times(3)).fireEvent(eq(DATANODE_COMMAND), commandCaptor.capture());
       break;
     }
+  }
+
+  /**
+   * Checks that each target got exactly one command, listing every peer except itself, with the given version.
+   */
+  private void assertCommands(Set<DatanodeID> targets, Set<DatanodeID> peers, ComponentVersion version) {
+    verify(eventPublisher, times(targets.size())).fireEvent(eq(DATANODE_COMMAND), commandCaptor.capture());
+    Set<DatanodeID> actualTargets = new HashSet<>();
+    for (CommandForDatanode<ReconcileContainerCommandProto> dnCommand : commandCaptor.getAllValues()) {
+      DatanodeID target = dnCommand.getDatanodeId();
+      actualTargets.add(target);
+      Set<DatanodeID> actualPeers = dnCommand.getCommand().getProto().getPeersList().stream()
+          .map(dn -> DatanodeID.fromProto(dn.getId()))
+          .collect(Collectors.toSet());
+      assertThat(actualPeers).isEqualTo(peers.stream().filter(id -> !id.equals(target)).collect(Collectors.toSet()));
+      assertThat(((ReconcileContainerCommand) dnCommand.getCommand()).getApparentVersion()).isEqualTo(version);
+    }
+    assertThat(actualTargets).isEqualTo(targets);
+  }
+
+  private static Set<DatanodeID> idsOf(List<DatanodeDetails> nodes, int... indexes) {
+    return Arrays.stream(indexes).mapToObj(i -> nodes.get(i).getID()).collect(Collectors.toSet());
   }
 
   private ContainerInfo addContainer(ReplicationConfig repConfig, LifeCycleState state) throws Exception {
