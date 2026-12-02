@@ -839,6 +839,7 @@ public class NetworkTopologyImpl implements NetworkTopology {
     final String readerLocation = reader.getNetworkLocation();
     final String nodeLocation = node.getNetworkLocation();
     if (!hasLeafDepth(readerLocation) || !hasLeafDepth(nodeLocation)) {
+      LOG.debug("One of the locations {} and {} is outside of network topology", readerLocation, nodeLocation);
       return Integer.MAX_VALUE;
     }
     final int commonComponents = NetUtils.countCommonComponents(readerLocation, nodeLocation);
