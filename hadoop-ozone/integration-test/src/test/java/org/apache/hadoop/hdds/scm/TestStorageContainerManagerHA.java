@@ -176,7 +176,10 @@ public class TestStorageContainerManagerHA {
     waitForOnlyLeaderMetric(oldLeader);
 
     // WHEN leadership is transferred to another SCM
-    StorageContainerManager newLeader = inactiveSCMs.get(0);
+    StorageContainerManager newLeader = cluster.getStorageContainerManagers().stream()
+        .filter(scm -> !scm.getSCMNodeId().equals(oldLeader.getSCMNodeId()))
+        .findFirst()
+        .get();
     try (StorageContainerLocationProtocolClientSideTranslatorPB scmClient =
         cluster.getStorageContainerLocationClient()) {
       scmClient.transferLeadership(newLeader.getScmId());
