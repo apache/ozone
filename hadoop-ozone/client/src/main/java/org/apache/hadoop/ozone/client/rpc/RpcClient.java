@@ -2525,6 +2525,7 @@ public class RpcClient implements ClientProtocol {
               omPartInfo.getModificationTime(), omPartInfo.getSize(),
               omPartInfo.getETag()));
     }
+    ozoneMultipartUploadPartListParts.setLifecycleAbortInfo(omMultipartUploadListParts.getLifecycleAbortInfo());
     return ozoneMultipartUploadPartListParts;
 
   }

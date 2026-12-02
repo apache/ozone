@@ -17,11 +17,13 @@
 
 package org.apache.hadoop.ozone.client;
 
+import jakarta.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationFactor;
 import org.apache.hadoop.hdds.client.ReplicationType;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 
 /**
  * Class that represents Multipart upload List parts response.
@@ -40,6 +42,7 @@ public class OzoneMultipartUploadPartListParts {
   // returned in the MaxParts element.
   private boolean truncated;
   private List<PartInfo> partInfoList = new ArrayList<>();
+  private LifecycleAbortInfo lifecycleAbortInfo;
 
   @Deprecated
   public OzoneMultipartUploadPartListParts(ReplicationType type,
@@ -91,6 +94,19 @@ public class OzoneMultipartUploadPartListParts {
 
   public ReplicationConfig getReplicationConfig() {
     return replicationConfig;
+  }
+
+  /**
+   * Returns when the multipart upload becomes eligible for abort under the bucket lifecycle configuration, or null
+   * if no rule applies to it.
+   */
+  @Nullable
+  public LifecycleAbortInfo getLifecycleAbortInfo() {
+    return lifecycleAbortInfo;
+  }
+
+  public void setLifecycleAbortInfo(LifecycleAbortInfo lifecycleAbortInfo) {
+    this.lifecycleAbortInfo = lifecycleAbortInfo;
   }
 
   /**

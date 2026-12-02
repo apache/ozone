@@ -48,6 +48,10 @@ public final class OmLCAbortIncompleteMultipartUpload implements OmLCAction {
     return daysAfterInitiation;
   }
 
+  public long getDaysInMilli() {
+    return daysInMilli;
+  }
+
   /**
    * Checks if a multipart upload is eligible for abort based on its creation time.
    *

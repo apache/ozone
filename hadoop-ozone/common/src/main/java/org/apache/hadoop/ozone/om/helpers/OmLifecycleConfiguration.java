@@ -17,6 +17,9 @@
 
 package org.apache.hadoop.ozone.om.helpers;
 
+import jakarta.annotation.Nullable;
+import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -34,6 +37,7 @@ import org.apache.hadoop.ozone.audit.Auditable;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleConfiguration;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleRule;
+import org.apache.ratis.util.function.CheckedSupplier;
 
 /**
  * A class that encapsulates lifecycle configuration.
@@ -97,6 +101,52 @@ public final class OmLifecycleConfiguration extends WithObjectID
 
   public BucketLayout getBucketLayout() {
     return bucketLayout;
+  }
+
+  /**
+   * Returns when a multipart upload becomes eligible for abort and the rule that aborts it. Among the enabled rules
+   * with an AbortIncompleteMultipartUpload action that match the multipart upload, it is the one with the earliest
+   * abort time, and of rules with the same abort time the one listed first.
+   *
+   * @param keyName the key name of the multipart upload
+   * @param uploadCreationTime the creation time of the multipart upload in milliseconds since epoch
+   * @param openKeyInfo supplies the open key of the multipart upload, which has its tags, or null if there is none;
+   *                    it is called at most once, and only if a rule with a tag filter has to be checked
+   * @return the abort time and the rule ID, or null if no rule applies to the multipart upload
+   */
+  @Nullable
+  public LifecycleAbortInfo getAbortInfo(String keyName, long uploadCreationTime,
+      CheckedSupplier<OmKeyInfo, IOException> openKeyInfo) throws IOException {
+    OmLCRule abortRule = null;
+    long abortTime = 0;
+    OmKeyInfo openKey = null;
+    for (OmLCRule rule : rules) {
+      OmLCAbortIncompleteMultipartUpload abort = rule.getAbortIncompleteMultipartUpload();
+      if (!rule.isEnabled() || abort == null) {
+        continue;
+      }
+      String prefix = rule.getEffectivePrefix();
+      if (prefix != null && !keyName.startsWith(prefix)) {
+        continue;
+      }
+      // The time OmLCAbortIncompleteMultipartUpload#shouldAbort compares with: a day is 24 hours, without rounding.
+      long ruleAbortTime = uploadCreationTime + abort.getDaysInMilli();
+      if (abortRule != null && ruleAbortTime >= abortTime) {
+        continue;
+      }
+      if (rule.isTagEnable()) {
+        if (openKey == null) {
+          openKey = openKeyInfo.get();
+        }
+        OmLCFilter filter = rule.getFilter();
+        if (openKey == null || (filter != null && !filter.match(openKey, keyName))) {
+          continue;
+        }
+      }
+      abortRule = rule;
+      abortTime = ruleAbortTime;
+    }
+    return abortRule == null ? null : new LifecycleAbortInfo(Instant.ofEpochMilli(abortTime), abortRule.getId());
   }
 
   /**
