@@ -861,12 +861,7 @@ public class NetworkTopologyImpl implements NetworkTopology {
     if (node == null) {
       return null;
     }
-    final String location;
-    try {
-      location = NetUtils.normalize(node.getNetworkLocation());
-    } catch (IllegalArgumentException e) {
-      return null;
-    }
+    final String location = node.getNetworkLocation();
     final String[] path = location.length() <= 1 ? new String[0]
         : location.substring(1).split(NetConstants.PATH_SEPARATOR_STR);
     return path.length == maxLevel - NetConstants.ROOT_LEVEL - 1 ? path : null;
