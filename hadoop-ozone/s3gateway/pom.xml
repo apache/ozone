@@ -24,7 +24,6 @@
   <packaging>jar</packaging>
   <name>Apache Ozone S3 Gateway</name>
   <properties>
-    <activation-api.version>2.1.3</activation-api.version>
     <classpath.skip>false</classpath.skip>
     <downloadSources>true</downloadSources>
     <file.encoding>UTF-8</file.encoding>
@@ -77,10 +76,6 @@
     <dependency>
       <groupId>io.opentelemetry</groupId>
       <artifactId>opentelemetry-api</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>jakarta.activation</groupId>
-      <artifactId>jakarta.activation-api</artifactId>
     </dependency>
     <dependency>
       <groupId>jakarta.annotation</groupId>

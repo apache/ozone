@@ -345,6 +345,25 @@ public class TestObjectGet {
     assertEquals("1", headResponse.getHeaderString(MISSING_METADATA_HEADER));
   }
 
+  @Test
+  public void getKeyReturnsRfc2047EncodedTab() throws IOException, OS3Exception {
+    final String keyName = "key-with-tab-metadata";
+    MultivaluedMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+    requestHeaders.putSingle(CUSTOM_METADATA_HEADER_PREFIX + "meta1", "=?UTF-8?Q?a=09b?=");
+    when(headers.getRequestHeaders()).thenReturn(requestHeaders);
+
+    assertSucceeds(() -> put(rest, BUCKET_NAME, keyName, CONTENT));
+
+    assertEquals("a\tb", bucket.getKey(keyName).getMetadata().get("meta1"));
+    Response response = get(rest, BUCKET_NAME, keyName);
+    assertEquals("a\tb", response.getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + "meta1"));
+    assertNull(response.getHeaderString(MISSING_METADATA_HEADER));
+
+    Response headResponse = rest.head(BUCKET_NAME, keyName);
+    assertEquals("a\tb", headResponse.getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + "meta1"));
+    assertNull(headResponse.getHeaderString(MISSING_METADATA_HEADER));
+  }
+
   @ParameterizedTest
   @CsvSource({
       "'=?UTF-8?Q?a?b?=', 'a?b'",
