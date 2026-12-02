@@ -946,18 +946,19 @@ public class TestRpcClient {
     }
   }
 
-  @Test
-  void testDeleteKeysPreservesExplicitVolume() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"s3v", "tenant-volume"})
+  void testDeleteKeysPreservesExplicitVolume(String volumeName) throws Exception {
     RpcClient client = createRpcClient();
     try {
       OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
       FieldUtils.writeField(client, "ozoneManagerClient", om, true);
 
-      client.deleteKeys("s3v", "bucket", Collections.singletonList("key"), true);
+      client.deleteKeys(volumeName, "bucket", Collections.singletonList("key"), true);
 
       ArgumentCaptor<OmDeleteKeys> args = ArgumentCaptor.forClass(OmDeleteKeys.class);
       verify(om).deleteKeys(args.capture(), eq(true));
-      assertThat(args.getValue().getVolume()).isEqualTo("s3v");
+      assertThat(args.getValue().getVolume()).isEqualTo(volumeName);
       assertThat(args.getValue().isAssumeS3Context()).isFalse();
     } finally {
       client.close();

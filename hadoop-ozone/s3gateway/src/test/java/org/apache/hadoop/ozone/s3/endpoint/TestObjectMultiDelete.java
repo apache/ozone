@@ -121,9 +121,7 @@ public class TestObjectMultiDelete {
     BucketEndpoint endpoint = newEndpointFor(mock(OzoneBucket.class), auditParams);
     when(endpoint.getClient().getObjectStore().getClientProxy().getBucketDetails(isNull(), anyString()))
         .thenThrow(new OMException("Bucket not found", ResultCodes.BUCKET_NOT_FOUND));
-    HttpHeaders headers = mock(HttpHeaders.class);
-    when(headers.getHeaderString(EXPECTED_BUCKET_OWNER_HEADER)).thenReturn("owner");
-    endpoint.setHeaders(headers);
+    endpoint.setHeaders(expectedOwnerHeader("owner"));
     long failures = endpoint.getMetrics().getDeleteKeyFailure();
 
     assertErrorResponse(NO_SUCH_BUCKET, () -> endpoint.multiDelete("b1", "", threeKeyRequest()));
@@ -422,10 +420,15 @@ public class TestObjectMultiDelete {
     OzoneBucket bucket = mock(OzoneBucket.class);
     when(bucket.getOwner()).thenReturn("owner");
     when(bucket.getVolumeName()).thenReturn("tenant-volume");
+    BucketEndpoint endpoint = newEndpointFor(bucket, new HashMap<>());
+    endpoint.setHeaders(expectedOwnerHeader(expectedOwner));
+    return endpoint;
+  }
+
+  private static HttpHeaders expectedOwnerHeader(String expectedOwner) {
     HttpHeaders headers = mock(HttpHeaders.class);
     when(headers.getHeaderString(EXPECTED_BUCKET_OWNER_HEADER)).thenReturn(expectedOwner);
-    return EndpointBuilder.newBucketEndpointBuilder()
-        .setClient(newEndpointFor(bucket, new HashMap<>()).getClient()).setHeaders(headers).build();
+    return headers;
   }
 
   private OzoneBucket initTestData(OzoneClient client) throws IOException {

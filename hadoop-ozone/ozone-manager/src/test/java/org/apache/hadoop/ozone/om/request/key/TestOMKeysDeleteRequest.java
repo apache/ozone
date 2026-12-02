@@ -44,6 +44,7 @@ import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
+import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -118,7 +119,9 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
   public void testS3DeletePermissionDeniedIsAudited() throws Exception {
     createPreRequisites();
     OMRequest original = getOmRequest().toBuilder().setAssumeS3Context(true).build();
-    assertPreExecuteAclDenialIsAudited(getOmKeysDeleteRequest(original), OMAction.DELETE_KEYS);
+    AuditMessage message = assertPreExecuteAclDenialIsAudited(getOmKeysDeleteRequest(original), OMAction.DELETE_KEYS);
+    assertThat(message.getFormattedMessage())
+        .contains("\"volume\":\"" + volumeName + "\"", "\"bucket\":\"" + bucketName + "\"");
   }
 
   @Test
