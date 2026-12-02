@@ -113,10 +113,6 @@ Verify Balancer Iteration History
     Should Contain X Times          ${output}             Failed to move containers by timeout 0    1      collapse_spaces=True
     Should Contain                  ${output}             Iteration result ITERATION_COMPLETED             collapse_spaces=True
 
-Run Balancer Status
-    ${result} =      Execute                         ozone admin containerbalancer status
-                     Should Contain                  ${result}             ContainerBalancer is Running.
-
 Run Balancer Verbose Status
     ${result} =      Execute                         ozone admin containerbalancer status --verbose
                      Verify Balancer Iteration       ${result}             1
