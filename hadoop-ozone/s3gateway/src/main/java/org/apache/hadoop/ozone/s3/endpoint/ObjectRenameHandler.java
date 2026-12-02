@@ -45,7 +45,7 @@ import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
  */
 class ObjectRenameHandler extends ObjectOperationHandler {
 
-  /** Conditions that are evaluated against the current state of the source or the destination. */
+  /** Conditions that are not checked yet, so they are rejected instead of ignored. */
   private static final List<String> UNSUPPORTED_CONDITIONS = Arrays.asList(
       S3Consts.IF_MATCH_HEADER, S3Consts.IF_MODIFIED_SINCE_HEADER, S3Consts.IF_UNMODIFIED_SINCE_HEADER,
       S3Consts.RENAME_SOURCE_IF_NONE_MATCH, S3Consts.RENAME_SOURCE_IF_MODIFIED_SINCE,

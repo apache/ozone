@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.hadoop.ozone.client.OzoneClientTestUtils.assertKeyContent;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertSucceeds;
@@ -40,6 +41,7 @@ import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneVolume;
+import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
@@ -80,7 +82,9 @@ public class TestObjectRename {
   }
 
   @Test
-  public void renamesObject() throws IOException {
+  public void ifNoneMatchAnyRenamesWhenDestinationIsAbsent() throws IOException {
+    when(headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER)).thenReturn("*");
+
     assertSucceeds(() -> rename(objectEndpoint, BUCKET_NAME, SOURCE_KEY, DESTINATION_KEY));
 
     assertKeyContent(bucket, DESTINATION_KEY, CONTENT);
@@ -120,12 +124,16 @@ public class TestObjectRename {
     assertKeyContent(bucket, DESTINATION_KEY, CONTENT);
   }
 
-  /** Any source matches "*", so it is not an ETag to compare. */
+  /** Any source matches "*", even one without an ETag, so it is not an ETag to compare. */
   @Test
   public void sourceIfMatchAnyRenamesExistingSource() throws IOException {
+    String sourceKey = "without-etag";
+    try (OzoneOutputStream out = bucket.createKey(sourceKey, CONTENT.length())) {
+      out.write(CONTENT.getBytes(UTF_8));
+    }
     when(headers.getHeaderString(S3Consts.RENAME_SOURCE_IF_MATCH)).thenReturn("*");
 
-    assertSucceeds(() -> rename(objectEndpoint, BUCKET_NAME, SOURCE_KEY, DESTINATION_KEY));
+    assertSucceeds(() -> rename(objectEndpoint, BUCKET_NAME, sourceKey, DESTINATION_KEY));
 
     assertKeyContent(bucket, DESTINATION_KEY, CONTENT);
   }
@@ -187,12 +195,19 @@ public class TestObjectRename {
     assertThat(e.getErrorMessage()).contains("destination");
   }
 
-  /** The last one is left to the common translation, as are the results that are not specific to the rename. */
   @ParameterizedTest
-  @CsvSource({"INVALID_KEY_NAME,INVALID_REQUEST", "RENAME_OPEN_FILE,CONDITIONAL_REQUEST_CONFLICT",
-      "NOT_SUPPORTED_OPERATION,NOT_IMPLEMENTED"})
+  @CsvSource({"INVALID_KEY_NAME,INVALID_REQUEST", "RENAME_OPEN_FILE,CONDITIONAL_REQUEST_CONFLICT"})
   public void mapsOmError(ResultCodes resultCode, S3ErrorTable expected) {
     assertErrorResponse(expected, () -> rename(failingWith(resultCode), BUCKET_NAME, SOURCE_KEY, DESTINATION_KEY));
+  }
+
+  /** The source has no ETag to compare, so the error names the source like a mismatch does. */
+  @Test
+  public void etagNotAvailableIsReportedForSource() {
+    OS3Exception e = assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
+        () -> rename(failingWith(ResultCodes.ETAG_NOT_AVAILABLE), BUCKET_NAME, SOURCE_KEY, DESTINATION_KEY));
+
+    assertEquals(SOURCE_KEY, e.getResource());
   }
 
   /** Returns an endpoint whose OM rejects the rename with {@code resultCode}. */

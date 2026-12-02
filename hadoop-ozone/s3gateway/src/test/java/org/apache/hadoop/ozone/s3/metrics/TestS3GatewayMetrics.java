@@ -550,9 +550,10 @@ public class TestS3GatewayMetrics {
     long oriMetric = metrics.getRenameObjectFailure();
 
     assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> rename(keyEndpoint, bucketName, "nonexistent", "renamed"));
+    assertErrorResponse(S3ErrorTable.INVALID_REQUEST, () -> rename(keyEndpoint, bucketName, null, "renamed"));
 
     long curMetric = metrics.getRenameObjectFailure();
-    assertEquals(1L, curMetric - oriMetric);
+    assertEquals(2L, curMetric - oriMetric);
   }
 
   @Test
