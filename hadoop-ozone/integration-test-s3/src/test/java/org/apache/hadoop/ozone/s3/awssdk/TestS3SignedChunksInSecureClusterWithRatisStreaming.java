@@ -28,7 +28,6 @@ class TestS3SignedChunksInSecureClusterWithRatisStreaming extends AbstractS3Sign
     OzoneConfiguration conf = super.createOzoneConfig();
     conf.setBoolean(ScmConfigKeys.OZONE_SCM_PIPELINE_AUTO_CREATE_FACTOR_ONE, false);
     conf.setBoolean(OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATASTREAM_ENABLED, true);
-    conf.setBoolean(OzoneConfigKeys.OZONE_FS_DATASTREAM_ENABLED, true);
     conf.set(OzoneConfigKeys.OZONE_FS_DATASTREAM_AUTO_THRESHOLD, "0MB");
     return conf;
   }

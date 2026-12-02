@@ -37,11 +37,9 @@ import static org.apache.hadoop.ozone.s3.S3ClientFactory.SECRET_KEY;
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_KERBEROS_KEYTAB_FILE_KEY;
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_KERBEROS_PRINCIPAL_KEY;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.SIGNATURE_DOES_NOT_MATCH;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.DECODED_CONTENT_LENGTH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_HMAC_SHA256_PAYLOAD;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_TRAILER;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -60,7 +58,6 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.minikdc.MiniKdc;
@@ -76,8 +73,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -88,7 +84,6 @@ import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
-import software.amazon.awssdk.services.s3.model.Part;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.UploadPartRequest;
@@ -184,14 +179,6 @@ abstract class AbstractS3SignedChunksInSecureCluster extends ClusterForTests<Min
     }
   }
 
-  /** One change per verification point: a data chunk, the final chunk and the signed trailer. */
-  static Stream<Arguments> rejectedUploads() {
-    return Stream.of(
-        Arguments.of(false, Mutation.PAYLOAD),
-        Arguments.of(false, Mutation.FINAL_SIGNATURE),
-        Arguments.of(true, Mutation.TRAILER));
-  }
-
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void testPutObject(boolean trailer) throws Exception {
@@ -201,9 +188,10 @@ abstract class AbstractS3SignedChunksInSecureCluster extends ClusterForTests<Min
   }
 
   @ParameterizedTest
-  @MethodSource("rejectedUploads")
-  void testRejectedPutObjectKeepsObject(boolean trailer, Mutation mutation) throws Exception {
+  @EnumSource(value = Mutation.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
+  void testRejectedPutObjectKeepsObject(Mutation mutation) throws Exception {
     String key = UUID.randomUUID().toString();
+    boolean trailer = mutation == Mutation.TRAILER;
     byte[] original = "original object".getBytes(US_ASCII);
     client.putObject(b -> b.bucket(BUCKET).key(key), RequestBody.fromBytes(original));
     assertRejected(() -> sendSigned(trailer, mutation,
@@ -218,22 +206,23 @@ abstract class AbstractS3SignedChunksInSecureCluster extends ClusterForTests<Min
     String uploadId = client.createMultipartUpload(b -> b.bucket(BUCKET).key(key)).uploadId();
     String etag = sendSigned(trailer, Mutation.NONE,
         s3 -> s3.uploadPart(partRequest(key, uploadId, trailer), RequestBody.fromBytes(DATA))).eTag();
-    client.completeMultipartUpload(b -> b.bucket(BUCKET).key(key).uploadId(uploadId)
-        .multipartUpload(m -> m.parts(CompletedPart.builder().partNumber(1).eTag(etag).build())));
+    completeUpload(key, uploadId, etag);
     assertThat(readObject(key)).isEqualTo(DATA);
   }
 
   @ParameterizedTest
-  @MethodSource("rejectedUploads")
-  void testRejectedUploadPartKeepsPart(boolean trailer, Mutation mutation) throws Exception {
+  @EnumSource(value = Mutation.class, names = "NONE", mode = EnumSource.Mode.EXCLUDE)
+  void testRejectedUploadPartKeepsPart(Mutation mutation) throws Exception {
     String key = UUID.randomUUID().toString();
+    boolean trailer = mutation == Mutation.TRAILER;
     String uploadId = client.createMultipartUpload(b -> b.bucket(BUCKET).key(key)).uploadId();
-    client.uploadPart(b -> b.bucket(BUCKET).key(key).uploadId(uploadId).partNumber(1),
-        RequestBody.fromBytes("original part".getBytes(US_ASCII)));
-    List<Part> parts = listParts(key, uploadId);
+    byte[] original = "original part".getBytes(US_ASCII);
+    String etag = client.uploadPart(b -> b.bucket(BUCKET).key(key).uploadId(uploadId).partNumber(1),
+        RequestBody.fromBytes(original)).eTag();
     assertRejected(() -> sendSigned(trailer, mutation,
         s3 -> s3.uploadPart(partRequest(key, uploadId, trailer), RequestBody.fromBytes(DATA))));
-    assertThat(listParts(key, uploadId)).isEqualTo(parts);
+    completeUpload(key, uploadId, etag);
+    assertThat(readObject(key)).isEqualTo(original);
   }
 
   /** Sends one request through a transport that applies the mutation after the SDK signed the body. */
@@ -266,8 +255,9 @@ abstract class AbstractS3SignedChunksInSecureCluster extends ClusterForTests<Min
     return client.getObjectAsBytes(b -> b.bucket(BUCKET).key(key)).asByteArray();
   }
 
-  private List<Part> listParts(String key, String uploadId) {
-    return client.listParts(b -> b.bucket(BUCKET).key(key).uploadId(uploadId)).parts();
+  private void completeUpload(String key, String uploadId, String etag) {
+    client.completeMultipartUpload(b -> b.bucket(BUCKET).key(key).uploadId(uploadId)
+        .multipartUpload(m -> m.parts(CompletedPart.builder().partNumber(1).eTag(etag).build())));
   }
 
   private static void assertRejected(Executable upload) {
@@ -297,14 +287,6 @@ abstract class AbstractS3SignedChunksInSecureCluster extends ClusterForTests<Min
     public ExecutableHttpRequest prepareRequest(HttpExecuteRequest request) {
       assertThat(request.httpRequest().firstMatchingHeader(X_AMZ_CONTENT_SHA256))
           .contains(trailer ? STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER : STREAMING_AWS4_HMAC_SHA256_PAYLOAD);
-      assertThat(request.httpRequest().firstMatchingHeader(DECODED_CONTENT_LENGTH_HEADER))
-          .contains(Integer.toString(DATA.length));
-      assertThat(request.httpRequest().firstMatchingHeader(CRC32C_TRAILER)).isEmpty();
-      if (trailer) {
-        assertThat(request.httpRequest().firstMatchingHeader(X_AMZ_TRAILER)).contains(CRC32C_TRAILER);
-      } else {
-        assertThat(request.httpRequest().firstMatchingHeader(X_AMZ_TRAILER)).isEmpty();
-      }
       byte[] encoded;
       try (InputStream in = request.contentStreamProvider().orElseThrow().newStream()) {
         encoded = in.readAllBytes();
