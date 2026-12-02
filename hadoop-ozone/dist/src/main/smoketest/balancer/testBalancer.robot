@@ -158,7 +158,6 @@ All container is closed
                         Should Be Equal   ${output}   [ ]
 
 Get All Container IDs
-    [Documentation]    Fetches all container IDs from standard text output using awk
     [arguments]    ${filter}=${EMPTY}
     ${file} =    Set Variable    ${TEMPDIR}/containers.json
     Execute    ozone admin container list ${filter} > ${file}
