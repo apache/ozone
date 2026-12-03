@@ -36,11 +36,11 @@ class OzoneWaitStrategy extends AbstractWaitStrategy {
     ExecResult last;
     try {
       do {
-        last = getRateLimiter().getWhenReady(() -> waitStrategyTarget.execInContainer(
-            "ozone", "admin", "safemode", "wait", "-t", "5"));
+        last = waitStrategyTarget.execInContainer("ozone", "admin", "safemode", "wait", "-t", "5");
         if (last.getExitCode() == 0) {
           return;
         }
+        Thread.sleep(1000);
       } while (System.nanoTime() < deadline);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
