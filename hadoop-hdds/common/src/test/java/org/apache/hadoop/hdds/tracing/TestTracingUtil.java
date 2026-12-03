@@ -39,6 +39,7 @@ import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.TraceFlags;
 import io.opentelemetry.api.trace.TraceState;
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.ContextStorage;
 import io.opentelemetry.context.Scope;
@@ -305,6 +306,27 @@ public class TestTracingUtil {
     assertTrue(ex2.keys(carrier).iterator().hasNext());
     assertEquals("00-a-b-01", ex2.get(carrier, "traceparent"));
     assertEquals("00-a-b-01", ex2.get(carrier, "traceparent"));
+  }
+
+  @Test
+  public void testTextExtractorSharedInstanceIsStateless() {
+    TracingUtil.TextExtractor ex = TracingUtil.TextExtractor.INSTANCE;
+    assertEquals("00-a-b-01", ex.get("traceparent=00-a-b-01;", "traceparent"));
+    assertEquals("00-c-d-00", ex.get("traceparent=00-c-d-00;tracestate=s=1;", "traceparent"));
+    assertEquals("s=1", ex.get("traceparent=00-c-d-00;tracestate=s=1;", "tracestate"));
+    assertEquals("s1", ex.get("tracestate=s1", "tracestate"));
+    assertFalse(ex.keys("").iterator().hasNext());
+  }
+
+  @Test
+  public void testTextExtractorPreservesTraceState() {
+    String carrier = "traceparent=00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01;"
+        + "tracestate=congo=t61rcWkgMzE;";
+    Context extracted = W3CTraceContextPropagator.getInstance()
+        .extract(Context.root(), carrier, TracingUtil.TextExtractor.INSTANCE);
+    SpanContext spanContext = Span.fromContext(extracted).getSpanContext();
+    assertEquals("0af7651916cd43dd8448eb211c80319c", spanContext.getTraceId());
+    assertEquals("t61rcWkgMzE", spanContext.getTraceState().get("congo"));
   }
 
   @Test
