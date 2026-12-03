@@ -276,35 +276,59 @@ public final class TracingUtil {
   }
 
   private static void initOzoneSdk(String serviceName, TracingConfig cfg, boolean registerGlobal) {
+    if (registerGlobal && GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
+      tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+      LOG.info("Tracing: adopted application GlobalOpenTelemetry");
+      return;
+    }
     SdkTracerProvider tracerProvider = buildSdkTracerProvider(serviceName, cfg);
+    if (registerGlobal && GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
+      shutdownUnusedOzoneSdk(tracerProvider);
+      tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+      LOG.info("Tracing: adopted application GlobalOpenTelemetry");
+      return;
+    }
     try {
-      OpenTelemetrySdk sdk;
       if (registerGlobal) {
-        sdk = OpenTelemetrySdk.builder()
+        OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
             .setTracerProvider(tracerProvider)
             .setPropagators(ContextPropagators.create(W3CTraceContextPropagator.getInstance()))
             .build();
         if (!GlobalOpenTelemetry.isSet() && trySetGlobal(sdk)) {
           tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+          sdkTracerProvider = tracerProvider;
         } else if (isRealGlobal(GlobalOpenTelemetry.get())) {
+          shutdownUnusedOzoneSdk(tracerProvider);
           tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+          LOG.info("Tracing: adopted application GlobalOpenTelemetry");
         } else {
           // A global was set already, e.g. OpenTelemetry's default after an early GlobalOpenTelemetry.get(); it can't
           // be replaced, so Ozone uses its SDK without registering it.
           LOG.info("Tracing: GlobalOpenTelemetry is already set to a no-op, using Ozone's SDK without registering it");
           tracer = sdk.getTracer(GLOBAL_TRACER_NAME);
+          sdkTracerProvider = tracerProvider;
         }
       } else {
-        sdk = OpenTelemetrySdk.builder()
+        OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
             .setTracerProvider(tracerProvider)
             .build();
         tracer = sdk.getTracer(GLOBAL_TRACER_NAME);
+        sdkTracerProvider = tracerProvider;
       }
-      sdkTracerProvider = tracerProvider;
     } catch (RuntimeException e) {
-      tracerProvider.shutdown();
-      batchSpanProcessor = null;
+      shutdownUnusedOzoneSdk(tracerProvider);
       throw e;
+    }
+  }
+
+  /** Shut down an Ozone SdkTracerProvider that is not kept as {@link #sdkTracerProvider}. */
+  private static void shutdownUnusedOzoneSdk(SdkTracerProvider tracerProvider) {
+    try {
+      tracerProvider.shutdown().join(10L, TimeUnit.SECONDS);
+    } catch (Exception e) {
+      LOG.warn("Failed to shut down unused Ozone tracing SDK", e);
+    } finally {
+      batchSpanProcessor = null;
     }
   }
 
