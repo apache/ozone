@@ -359,7 +359,28 @@ public class SCMStateMachine extends BaseStateMachine {
 
     final boolean isLeader = groupMemberId.getPeerId().equals(newLeaderId);
 
-    if (!isLeader) {
+    if (isLeader) {
+      long currentTerm = scm.getScmHAManager().getRatisServer().getDivision()
+          .getInfo().getCurrentTerm();
+      String message = "current SCM " + scm.getScmId() +
+          " becomes leader of term " + currentTerm;
+      LOG.info(message);
+      addRatisEvent(message);
+
+      scm.getScmContext().updateLeaderAndTerm(true, currentTerm);
+      scm.getSequenceIdGen().invalidateBatch();
+
+      // isLeader() is now true -> start the datanode protocol server for the new
+      // leader (a leader has applied all committed entries) and refresh safe mode.
+      tryStartDNServerAndRefreshSafeMode();
+
+      DeletedBlockLog deletedBlockLog = scm.getScmBlockManager()
+          .getDeletedBlockLog();
+      Preconditions.checkArgument(
+          deletedBlockLog instanceof DeletedBlockLogImpl);
+      ((DeletedBlockLogImpl) deletedBlockLog).onBecomeLeader();
+      scm.getScmDecommissionManager().onBecomeLeader();
+    } else {
       // Follower: capture the (possibly new) leader's current committed index
       // as the fixed catch-up target, then start the datanode protocol server
       // if we are already caught up with it; otherwise applyTransaction /
@@ -375,31 +396,7 @@ public class SCMStateMachine extends BaseStateMachine {
           ", current SCM " + scm.getScmId() + " is still follower.";
       LOG.info(message);
       addRatisEvent(message);
-      return;
     }
-
-    long currentTerm = scm.getScmHAManager().getRatisServer().getDivision()
-        .getInfo().getCurrentTerm();
-    String message = "current SCM " + scm.getScmId() +
-        " becomes leader of term " + currentTerm;
-    LOG.info(message);
-    addRatisEvent(message);
-
-    scm.getScmContext().updateLeaderAndTerm(true, currentTerm);
-    scm.getSequenceIdGen().invalidateBatch();
-
-    // isLeader() is now true -> start the datanode protocol server for the new
-    // leader (a leader has applied all committed entries) and refresh safe mode.
-    tryStartDNServerAndRefreshSafeMode();
-
-    DeletedBlockLog deletedBlockLog = scm.getScmBlockManager()
-        .getDeletedBlockLog();
-    Preconditions.checkArgument(
-        deletedBlockLog instanceof DeletedBlockLogImpl);
-    ((DeletedBlockLogImpl) deletedBlockLog).onBecomeLeader();
-    scm.getScmDecommissionManager().onBecomeLeader();
-
-    scm.scmHAMetricsUpdate(newLeaderId.toString());
   }
 
   @Override
