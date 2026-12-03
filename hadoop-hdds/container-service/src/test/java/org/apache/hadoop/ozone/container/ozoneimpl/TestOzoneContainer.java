@@ -24,12 +24,10 @@ import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Res
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_MISSING;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.DISK_OUT_OF_SPACE;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.SUCCESS;
-import static org.apache.hadoop.ozone.container.ContainerTestHelper.getBlockRequest;
 import static org.apache.hadoop.ozone.container.ContainerTestHelper.getCloseContainer;
 import static org.apache.hadoop.ozone.container.ContainerTestHelper.getCreateContainerRequest;
 import static org.apache.hadoop.ozone.container.ContainerTestHelper.getDeleteContainer;
 import static org.apache.hadoop.ozone.container.ContainerTestHelper.getPutBlockRequest;
-import static org.apache.hadoop.ozone.container.ContainerTestHelper.getReadChunkRequest;
 import static org.apache.hadoop.ozone.container.ContainerTestHelper.getTestBlockID;
 import static org.apache.hadoop.ozone.container.ContainerTestHelper.getWriteChunkRequest;
 import static org.apache.hadoop.ozone.container.common.ContainerTestUtils.createDbInstancesForTestIfNeeded;
@@ -84,14 +82,12 @@ import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
-import org.apache.hadoop.ozone.common.utils.BufferUtils;
 import org.apache.hadoop.ozone.container.common.ContainerTestUtils;
 import org.apache.hadoop.ozone.container.common.SCMTestUtils;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.impl.ContainerSet;
-import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.interfaces.DBHandle;
 import org.apache.hadoop.ozone.container.common.statemachine.DatanodeStateMachine;
 import org.apache.hadoop.ozone.container.common.statemachine.DatanodeStateMachine.DatanodeStates;
@@ -360,7 +356,7 @@ public class TestOzoneContainer {
   }
 
   @ContainerTestVersionInfo.ContainerTest
-  public void testRecoveredReplicaWithNewIndexIsLoadedAfterRestart(ContainerTestVersionInfo versionInfo)
+  public void testRecoveredReplicaWithNewIndexIsNotLoadedAfterRestart(ContainerTestVersionInfo versionInfo)
       throws Exception {
     initTest(versionInfo);
     Pipeline pipeline = MockPipeline.createPipeline(Collections.singletonList(datanodeDetails));
@@ -372,17 +368,17 @@ public class TestOzoneContainer {
 
     // Reconstruction of the replica with index 4: recovering create, write a block, close.
     assertEquals(SUCCESS, dispatch(container, createRequest(pipeline, containerId, RECOVERING, 4)));
-    ContainerProtos.ContainerCommandRequestProto writeChunk = writeBlock(container, pipeline, containerId, 4);
+    writeBlock(container, pipeline, containerId, 4);
     assertEquals(SUCCESS, dispatch(container, getCloseContainer(pipeline, containerId)));
 
     container = restart(container);
 
-    assertServesBlock(container, pipeline, writeChunk, 4);
+    assertNotLoadedForWitnessedIndex(container, containerId, 2);
     container.stop();
   }
 
   @ContainerTestVersionInfo.ContainerTest
-  public void testImportedReplicaWithNewIndexIsLoadedAfterRestart(ContainerTestVersionInfo versionInfo)
+  public void testImportedReplicaWithNewIndexIsNotLoadedAfterRestart(ContainerTestVersionInfo versionInfo)
       throws Exception {
     initTest(versionInfo);
     Pipeline pipeline = MockPipeline.createPipeline(Collections.singletonList(datanodeDetails));
@@ -391,7 +387,7 @@ public class TestOzoneContainer {
     OzoneContainer container = startContainer();
     // Make a closed replica with index 4 and a block, keep it in a tar file, and delete it.
     assertEquals(SUCCESS, dispatch(container, createRequest(pipeline, containerId, OPEN, 4)));
-    ContainerProtos.ContainerCommandRequestProto writeChunk = writeBlock(container, pipeline, containerId, 4);
+    writeBlock(container, pipeline, containerId, 4);
     assertEquals(SUCCESS, dispatch(container, getCloseContainer(pipeline, containerId)));
     Path tarFile = folder.resolve("container-" + containerId + ".tar");
     try (OutputStream out = Files.newOutputStream(tarFile)) {
@@ -412,7 +408,7 @@ public class TestOzoneContainer {
 
     container = restart(container);
 
-    assertServesBlock(container, pipeline, writeChunk, 4);
+    assertNotLoadedForWitnessedIndex(container, containerId, 2);
     container.stop();
   }
 
@@ -585,25 +581,17 @@ public class TestOzoneContainer {
     return writeChunk;
   }
 
-  /** Verifies that the closed replica is loaded with the replica index and that its block can be read. */
-  private void assertServesBlock(OzoneContainer container, Pipeline pipeline,
-      ContainerProtos.ContainerCommandRequestProto writeChunk, int replicaIndex) throws IOException {
-    long containerId = writeChunk.getContainerID();
-    Container<?> loaded = container.getContainerSet().getContainer(containerId);
-    assertNotNull(loaded);
-    assertEquals(replicaIndex, loaded.getContainerData().getReplicaIndex());
-    assertEquals(CLOSED, loaded.getContainerState());
-    ContainerProtos.ContainerCommandRequestProto putBlock = getPutBlockRequest(pipeline, writeChunk.getWriteChunk());
-    ContainerProtos.ContainerCommandResponseProto getBlock =
-        container.getDispatcher().dispatch(getBlockRequest(pipeline, putBlock.getPutBlock()), null);
-    assertEquals(SUCCESS, getBlock.getResult());
-    assertEquals(writeChunk.getWriteChunk().getBlockID().getLocalID(),
-        getBlock.getGetBlock().getBlockData().getBlockID().getLocalID());
-    ContainerProtos.ContainerCommandResponseProto readChunk =
-        container.getDispatcher().dispatch(getReadChunkRequest(pipeline, writeChunk.getWriteChunk()), null);
-    assertEquals(SUCCESS, readChunk.getResult());
-    assertEquals(writeChunk.getWriteChunk().getData(),
-        BufferUtils.concatByteStrings(readChunk.getReadChunk().getDataBuffers().getBuffersList()));
+  /**
+   * Verifies that the replica on disk is not loaded because its replica index differs from the index in the witnessed
+   * container DB entry, which is kept as it is. The replica stays on disk and the container is missing.
+   */
+  private void assertNotLoadedForWitnessedIndex(OzoneContainer container, long containerId, int witnessedIndex)
+      throws IOException {
+    assertNull(container.getContainerSet().getContainer(containerId));
+    assertEquals(Collections.singleton(containerId), container.getContainerSet().getMissingContainerSet());
+    assertThat(containerDirectories(container, containerId)).hasSize(1);
+    assertEquals(witnessedIndex, container.getWitnessedContainerMetadataStore().getContainerCreateInfoTable()
+        .get(ContainerID.valueOf(containerId)).getReplicaIndex());
   }
 
   /** Returns the directories named after the container ID in the container trees of all data volumes. */
