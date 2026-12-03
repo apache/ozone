@@ -133,6 +133,13 @@ public final class S3GatewayConfigKeys {
       "ozone.s3g.storage-class.standard-ia.storage-policy";
 
   /**
+   * Whether the {@code x-amz-storage-class} header of a write may override the bucket's replication and storage
+   * policy: {@code allow}, {@code ignore} or {@code reject}.
+   */
+  public static final String OZONE_S3G_STORAGE_CLASS_CLIENT_OVERRIDE = "ozone.s3g.storage-class.client-override";
+  public static final String OZONE_S3G_STORAGE_CLASS_CLIENT_OVERRIDE_DEFAULT = "allow";
+
+  /**
    * Never constructed.
    */
   private S3GatewayConfigKeys() {

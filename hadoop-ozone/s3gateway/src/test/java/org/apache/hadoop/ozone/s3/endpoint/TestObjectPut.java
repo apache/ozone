@@ -1282,6 +1282,66 @@ class TestObjectPut {
     assertEquals(OzoneStoragePolicy.HOT, bucket.getKey(KEY_NAME).getStoragePolicy());
   }
 
+  /** Builds an endpoint with the given client override mode and a bucket with EC 6-3 replication and WARM policy. */
+  private ObjectEndpoint endpointWithClientOverride(String mode, String bucketName) throws IOException {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(S3GatewayConfigKeys.OZONE_S3G_STORAGE_CLASS_CLIENT_OVERRIDE, mode);
+    OzoneVolume s3Volume = objectEndpoint.getClient().getObjectStore().getS3Volume();
+    s3Volume.createBucket(bucketName, BucketArgs.newBuilder().setStoragePolicy(OzoneStoragePolicy.WARM).build());
+    s3Volume.getBucket(bucketName).setReplicationConfig(new ECReplicationConfig("rs-6-3-1024k"));
+    return EndpointBuilder.newObjectEndpointBuilder()
+        .setClient(objectEndpoint.getClient())
+        .setConfig(conf)
+        .setHeaders(headers)
+        .setSignatureInfo(signatureInfo())
+        .build();
+  }
+
+  /** In ignore mode PUT and Copy keep the bucket's replication and send no storage policy, whatever the header. */
+  @Test
+  void testClientOverrideIgnoreKeepsBucketSettings() throws Exception {
+    String bucketName = "ignore-bucket";
+    ObjectEndpoint endpoint = endpointWithClientOverride("ignore", bucketName);
+    OzoneBucket ecBucket = objectEndpoint.getClient().getObjectStore().getS3Bucket(bucketName);
+    when(headers.getHeaderString(STORAGE_CLASS_HEADER)).thenReturn("GLACIER");
+
+    assertSucceeds(() -> put(endpoint, bucketName, KEY_NAME, CONTENT));
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(bucketName + "/" + urlEncode(KEY_NAME));
+    assertSucceeds(() -> put(endpoint, bucketName, DEST_KEY, CONTENT));
+
+    for (String key : new String[] {KEY_NAME, DEST_KEY}) {
+      OzoneKeyDetails keyDetails = assertKeyContent(ecBucket, key, CONTENT);
+      assertEquals(new ECReplicationConfig("rs-6-3-1024k"), keyDetails.getReplicationConfig());
+      assertNull(keyDetails.getStoragePolicy());
+    }
+  }
+
+  /** In reject mode a header that differs from the bucket fails PUT and Copy; a matching header or none succeeds. */
+  @Test
+  void testClientOverrideRejectsConflictingHeader() throws Exception {
+    String bucketName = "reject-bucket";
+    ObjectEndpoint endpoint = endpointWithClientOverride("reject", bucketName);
+    OzoneBucket ecBucket = objectEndpoint.getClient().getObjectStore().getS3Bucket(bucketName);
+
+    for (String storageClass : new String[] {"GLACIER", "STANDARD"}) {
+      when(headers.getHeaderString(STORAGE_CLASS_HEADER)).thenReturn(storageClass);
+      assertErrorResponse(S3ErrorTable.INVALID_STORAGE_CLASS, () -> put(endpoint, bucketName, KEY_NAME, CONTENT));
+      assertThrows(IOException.class, () -> ecBucket.getKey(KEY_NAME));
+    }
+
+    // STANDARD_IA takes the bucket's EC layout and sets no policy, so it matches the bucket.
+    when(headers.getHeaderString(STORAGE_CLASS_HEADER)).thenReturn("STANDARD_IA");
+    assertSucceeds(() -> put(endpoint, bucketName, KEY_NAME, CONTENT));
+    assertEquals(new ECReplicationConfig("rs-6-3-1024k"), ecBucket.getKey(KEY_NAME).getReplicationConfig());
+
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(bucketName + "/" + urlEncode(KEY_NAME));
+    when(headers.getHeaderString(STORAGE_CLASS_HEADER)).thenReturn("GLACIER");
+    assertErrorResponse(S3ErrorTable.INVALID_STORAGE_CLASS, () -> put(endpoint, bucketName, DEST_KEY, CONTENT));
+    when(headers.getHeaderString(STORAGE_CLASS_HEADER)).thenReturn(null);
+    assertSucceeds(() -> put(endpoint, bucketName, DEST_KEY, CONTENT));
+    assertNull(assertKeyContent(ecBucket, DEST_KEY, CONTENT).getStoragePolicy());
+  }
+
   /** Each conditional write path carries the storage policy. */
   @ParameterizedTest
   @ValueSource(strings = {"create-if-absent", "if-none-match", "if-match"})

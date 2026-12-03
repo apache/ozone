@@ -26,6 +26,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.UNSIGNED_PAYLOAD;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -44,6 +45,7 @@ import java.util.Collections;
 import javax.ws.rs.core.HttpHeaders;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
+import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
@@ -52,6 +54,7 @@ import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.client.protocol.MultipartUploadOptions;
 import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.s3.S3GatewayConfigKeys;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.junit.jupiter.api.Test;
@@ -209,13 +212,49 @@ public class TestInitiateMultipartUpload {
     assertEquals(1, rest.getMetrics().getInitMultiPartUploadFailure() - failureBefore);
   }
 
+  /**
+   * In ignore mode the initiate's storage class is dropped, so the completed key has no storage policy of its own.
+   * In reject mode a storage class that sets a policy on a bucket without one fails the initiate, but a part upload
+   * that sends the header still succeeds, because parts take their settings from the upload.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"ignore", "reject"})
+  public void testInitiateMultipartUploadWithClientOverride(String mode) throws Exception {
+    String bucket = OzoneConsts.S3_BUCKET;
+    String key = OzoneConsts.KEY;
+    OzoneClient client = new OzoneClientStub();
+    client.getObjectStore().createS3Bucket(bucket);
+    HttpHeaders headers = mock(HttpHeaders.class);
+    when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(UNSIGNED_PAYLOAD);
+    when(headers.getHeaderString(STORAGE_CLASS_HEADER)).thenReturn("GLACIER");
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(S3GatewayConfigKeys.OZONE_S3G_STORAGE_CLASS_CLIENT_OVERRIDE, mode);
+    ObjectEndpoint rest = getObjectEndpoint(client, headers, conf);
+
+    if (mode.equals("reject")) {
+      assertErrorResponse(S3ErrorTable.INVALID_STORAGE_CLASS, () -> rest.initializeMultipartUpload(bucket, key));
+      when(headers.getHeaderString(STORAGE_CLASS_HEADER)).thenReturn(null);
+    }
+    String uploadID = initiateMultipartUpload(rest, bucket, key);
+    when(headers.getHeaderString(STORAGE_CLASS_HEADER)).thenReturn("GLACIER");
+    CompleteMultipartUploadRequest.Part part = uploadPart(rest, bucket, key, 1, uploadID, "content");
+    completeMultipartUpload(rest, bucket, key, uploadID, Collections.singletonList(part));
+
+    assertNull(client.getObjectStore().getS3Bucket(bucket).getKey(key).getStoragePolicy());
+  }
+
   @Nonnull
   private ObjectEndpoint getObjectEndpoint(OzoneClient client,
       HttpHeaders headers) {
-    ObjectEndpoint rest = EndpointBuilder.newObjectEndpointBuilder()
+    return getObjectEndpoint(client, headers, new OzoneConfiguration());
+  }
+
+  @Nonnull
+  private ObjectEndpoint getObjectEndpoint(OzoneClient client, HttpHeaders headers, OzoneConfiguration conf) {
+    return EndpointBuilder.newObjectEndpointBuilder()
         .setHeaders(headers)
         .setClient(client)
+        .setConfig(conf)
         .build();
-    return rest;
   }
 }
