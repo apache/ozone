@@ -65,9 +65,8 @@ public class VirtualHostStyleFilter implements ContainerRequestFilter {
   @Override
   public void filter(ContainerRequestContext requestContext) throws
       IOException {
-    domains = conf.getTrimmedStrings(OZONE_S3G_DOMAIN_NAME);
-    for (int i = 0; i < domains.length; i++) {
-      domains[i] = normalizeDomain(domains[i]);
+    if (domains == null) {
+      loadDomains();
     }
 
     if (domains.length == 0) {
@@ -128,6 +127,15 @@ public class VirtualHostStyleFilter implements ContainerRequestFilter {
   @VisibleForTesting
   public void setConfiguration(OzoneConfiguration config) {
     this.conf = config;
+    loadDomains();
+  }
+
+  private void loadDomains() {
+    String[] loaded = conf.getTrimmedStrings(OZONE_S3G_DOMAIN_NAME);
+    for (int i = 0; i < loaded.length; i++) {
+      loaded[i] = normalizeDomain(loaded[i]);
+    }
+    domains = loaded;
   }
 
   /**
