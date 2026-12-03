@@ -217,8 +217,8 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
 
   private static SCMException tierUnavailable(StoragePolicy storagePolicy, List<StorageTier> tiersTried,
       PlacementFailureReason reason, IOException cause) {
-    String message = "No capacity for storage policy " + storagePolicy.getName() + " on storage tiers " + tiersTried
-        + ": " + reason.getLabel() + ". " + cause.getMessage();
+    String message = "Cannot allocate a block for storage policy " + storagePolicy.getName() + " on storage tiers "
+        + tiersTried + ": " + reason.getLabel() + ". " + cause.getMessage();
     return new SCMException(message, cause, SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE);
   }
 

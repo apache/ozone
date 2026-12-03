@@ -85,7 +85,7 @@ public class TestOS3Exceptions {
 
   @Test
   public void testUnavailableStorageTierIsBadRequest() {
-    String message = "No capacity for storage policy Hot on storage tiers [SSD]: no_space";
+    String message = "Cannot allocate a block for storage policy Hot on storage tiers [SSD]: no_space";
     OMException cause = new OMException(message, OMException.ResultCodes.STORAGE_TIER_UNAVAILABLE);
     OS3Exception ex = S3ErrorTable.newError("bucket", "key", cause);
 
