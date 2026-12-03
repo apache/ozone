@@ -901,7 +901,9 @@ public class TestKeyValueHandler {
         new ContainerChecksumTreeManager(conf));
     Path chunkDir = Files.createDirectory(tempDir.resolve("chunks"));
     Path target = Files.createFile(chunkDir.resolve(getUnreferencedChunkName(layoutVersion, 1L)));
-    Path other = Files.createFile(chunkDir.resolve(getUnreferencedChunkName(layoutVersion, 2L)));
+    String otherFileName = layoutVersion == ContainerLayoutVersion.FILE_PER_BLOCK
+        ? "1.block.extra" : getUnreferencedChunkName(layoutVersion, 2L);
+    Path other = Files.createFile(chunkDir.resolve(otherFileName));
     KeyValueContainer container = createContainerWithChunksPath(layoutVersion, chunkDir);
 
     keyValueHandler.deleteUnreferenced(container, 1L);
