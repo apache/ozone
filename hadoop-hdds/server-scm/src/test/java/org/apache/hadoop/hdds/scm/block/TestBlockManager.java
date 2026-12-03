@@ -27,8 +27,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
@@ -69,6 +73,7 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.AllocatedBlock;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.container.replication.ContainerReplicaPendingOps;
 import org.apache.hadoop.hdds.scm.events.SCMEvents;
+import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.ha.SCMContext;
 import org.apache.hadoop.hdds.scm.ha.SCMHAManager;
 import org.apache.hadoop.hdds.scm.ha.SCMHAManagerStub;
@@ -277,8 +282,10 @@ public class TestBlockManager {
       assertEquals(StorageTier.DISK, block.getStorageTier());
       assertTrue(block.isFallBack());
     } else {
-      assertThrows(IOException.class, () -> blockManager.allocateBlock(DEFAULT_BLOCK_SIZE, replicationConfig,
-          OzoneConsts.OZONE, new ExcludeList(), OzoneStoragePolicy.HOT, false));
+      SCMException error = assertThrows(SCMException.class, () -> blockManager.allocateBlock(DEFAULT_BLOCK_SIZE,
+          replicationConfig, OzoneConsts.OZONE, new ExcludeList(), OzoneStoragePolicy.HOT, false));
+      assertEquals(SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE, error.getResult());
+      assertThat(error.getMessage()).contains("Hot", "[SSD]", error.getCause().getMessage());
     }
     assertTierPlacementFailures(StorageTier.SSD, 1);
     assertTierPlacementFailures(StorageTier.DISK, 0);
@@ -290,11 +297,28 @@ public class TestBlockManager {
     staleDatanodeForStorageType(StorageType.SSD, healthyNodes);
     staleDatanodeForStorageType(StorageType.DISK, nodeManager.getNodes(NodeStatus.inServiceHealthy()));
 
-    assertThrows(IOException.class, () -> blockManager.allocateBlock(DEFAULT_BLOCK_SIZE, replicationConfig,
-        OzoneConsts.OZONE, new ExcludeList(), OzoneStoragePolicy.HOT, true));
+    SCMException error = assertThrows(SCMException.class, () -> blockManager.allocateBlock(DEFAULT_BLOCK_SIZE,
+        replicationConfig, OzoneConsts.OZONE, new ExcludeList(), OzoneStoragePolicy.HOT, true));
+    assertEquals(SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE, error.getResult());
+    assertThat(error.getMessage()).contains("Hot", "[SSD, DISK]", error.getCause().getMessage());
     assertTierPlacementFailures(StorageTier.SSD, 1);
     assertTierPlacementFailures(StorageTier.DISK, 1);
     assertTierPlacementFailures(StorageTier.ARCHIVE, 0);
+  }
+
+  @Test
+  void testNonCapacityFailureDoesNotFallBack() throws Exception {
+    SCMException internalError = new SCMException("internal", SCMException.ResultCodes.INTERNAL_ERROR);
+    MockRatisPipelineProvider failingProvider = mock(MockRatisPipelineProvider.class);
+    when(failingProvider.create(any(RatisReplicationConfig.class), anyList(), anyList(), any(StorageTier.class)))
+        .thenThrow(internalError);
+    pipelineManager.setPipelineProvider(HddsProtos.ReplicationType.RATIS, failingProvider);
+
+    IOException error = assertThrows(IOException.class, () -> blockManager.allocateBlock(DEFAULT_BLOCK_SIZE,
+        replicationConfig, OzoneConsts.OZONE, new ExcludeList(), OzoneStoragePolicy.HOT, true));
+    assertSame(internalError, error.getCause());
+    assertTierPlacementFailures(StorageTier.SSD, 1);
+    assertTierPlacementFailures(StorageTier.DISK, 0);
   }
 
   private void assertTierPlacementFailures(StorageTier tier, long expected) {

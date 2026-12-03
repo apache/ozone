@@ -157,7 +157,11 @@ public final class SCMPipelineMetrics implements MetricsSource {
     tierPlacementFailures.get(requestedTier).get(PlacementFailureReason.fromException(failure)).incr();
   }
 
-  enum PlacementFailureReason {
+  /**
+   * Reason a container could not be allocated on a storage tier. Only NO_SPACE and NO_SUITABLE_NODE allow a fallback
+   * to another tier; OTHER does not.
+   */
+  public enum PlacementFailureReason {
     NO_SPACE("no_space"),
     NO_SUITABLE_NODE("no_suitable_node"),
     OTHER("other");
@@ -168,11 +172,20 @@ public final class SCMPipelineMetrics implements MetricsSource {
       this.label = label;
     }
 
-    String getLabel() {
+    /**
+     * @return the value of the reason tag in the tier placement failure metric
+     */
+    public String getLabel() {
       return label;
     }
 
-    private static PlacementFailureReason fromException(IOException failure) {
+    /**
+     * Classifies a failed allocation by its SCM result code, never by its message.
+     *
+     * @param failure the failure of the allocation, may be null
+     * @return OTHER when the failure is null, is not an {@link SCMException}, or has an unclassified result code
+     */
+    public static PlacementFailureReason fromException(IOException failure) {
       if (failure instanceof SCMException) {
         SCMException.ResultCodes code = ((SCMException) failure).getResult();
         if (code == SCMException.ResultCodes.FAILED_TO_FIND_NODES_WITH_SPACE

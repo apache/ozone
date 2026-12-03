@@ -178,6 +178,10 @@ public enum S3ErrorTable {
       "a valid custom EC storage config if using STANDARD_IA or DEEP_ARCHIVE.",
       HTTP_BAD_REQUEST),
 
+  INSUFFICIENT_STORAGE_TIER(
+      "InsufficientStorageTier", "The storage tier required by the storage class of this request has no " +
+      "capacity available, and the bucket does not allow another tier.", HTTP_BAD_REQUEST),
+
   BUCKET_OWNER_MISMATCH(
       "Access Denied", "User doesn't have permission to access this resource due to a " +
       "bucket ownership mismatch.", HTTP_FORBIDDEN),
@@ -298,6 +302,8 @@ public enum S3ErrorTable {
       return NOT_IMPLEMENTED;
     case QUOTA_EXCEEDED:
       return QUOTA_EXCEEDED;
+    case STORAGE_TIER_UNAVAILABLE:
+      return INSUFFICIENT_STORAGE_TIER;
     default:
       return INTERNAL_ERROR;
     }
@@ -307,7 +313,11 @@ public enum S3ErrorTable {
    * in case of {@link #NO_SUCH_BUCKET} error. */
   public static OS3Exception newError(String bucket, String resource, OMException cause) {
     S3ErrorTable errorCode = translateResultCode(cause);
-    return new OS3Exception(errorCode, cause, NO_SUCH_BUCKET == errorCode ? bucket : resource);
+    OS3Exception error = new OS3Exception(errorCode, cause, NO_SUCH_BUCKET == errorCode ? bucket : resource);
+    if (errorCode == INSUFFICIENT_STORAGE_TIER && cause.getMessage() != null) {
+      error.setErrorMessage(cause.getMessage());
+    }
+    return error;
   }
 
   /** Creates new {@link OS3Exception} for {@link OMException} and {@code resource}. */

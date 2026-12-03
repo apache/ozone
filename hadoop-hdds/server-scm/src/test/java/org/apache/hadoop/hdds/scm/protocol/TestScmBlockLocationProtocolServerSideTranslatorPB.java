@@ -20,6 +20,7 @@ package org.apache.hadoop.hdds.scm.protocol;
 import static org.apache.hadoop.hdds.protocol.MockDatanodeDetails.randomDatanodeDetails;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -31,6 +32,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -43,6 +45,7 @@ import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StoragePolicy;
+import org.apache.hadoop.hdds.client.StorageTier;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
@@ -76,6 +79,8 @@ import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.container.upgrade.UpgradeUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests that {@link ScmBlockLocationProtocolServerSideTranslatorPB} forwards the
@@ -210,20 +215,89 @@ class TestScmBlockLocationProtocolServerSideTranslatorPB {
     SCMBlockLocationResponse response = service.send(null, request);
     assertEquals(ScmBlockLocationProtocolProtos.Status.PIPELINE_NOT_FOUND, response.getStatus());
 
-    ScmBlockLocationProtocolPB proxy = mock(ScmBlockLocationProtocolPB.class);
-    when(proxy.send(any(), any())).thenReturn(response);
-    SCMBlockLocationFailoverProxyProvider provider = mock(SCMBlockLocationFailoverProxyProvider.class);
-    when(provider.getInterface()).thenReturn(ScmBlockLocationProtocolPB.class);
-    when(provider.getProxy()).thenReturn(new ProxyInfo<>(proxy, "scm"));
-    when(provider.getRetryPolicy()).thenReturn(RetryPolicies.TRY_ONCE_THEN_FAIL);
-    ScmBlockLocationProtocolClientSideTranslatorPB client =
-        new ScmBlockLocationProtocolClientSideTranslatorPB(provider, new OzoneConfiguration());
+    ScmBlockLocationProtocolClientSideTranslatorPB client = clientReceiving(response);
 
     SCMException error = assertThrows(SCMException.class,
         () -> client.allocateBlock(1024, 1, RatisReplicationConfig.getInstance(ReplicationFactor.THREE),
             "owner", new ExcludeList(), "", OzoneStoragePolicy.getDefaultPolicy(), false));
     assertEquals(SCMException.ResultCodes.PIPELINE_NOT_FOUND, error.getResult());
     assertEquals("waited pipeline disappeared", error.getMessage());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void unavailableStorageTierIsReportedOnlyToOmThatSendsStoragePolicy(boolean withStoragePolicy) throws Exception {
+    when(scm.checkLeader()).thenReturn(true);
+    when(scm.getVersionManager()).thenReturn(mock(ScmVersionManager.class));
+    IOException cause = new IOException("Unable to allocate a container");
+    when(impl.allocateBlock(anyLong(), anyInt(), any(ReplicationConfig.class),
+        anyString(), any(), anyString(), any(StoragePolicy.class), anyBoolean()))
+        .thenThrow(new SCMException("No capacity", cause, SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE));
+
+    AllocateScmBlockRequestProto.Builder allocation = AllocateScmBlockRequestProto.newBuilder()
+        .setSize(1024)
+        .setNumBlocks(1)
+        .setType(ReplicationType.RATIS)
+        .setFactor(ReplicationFactor.THREE)
+        .setOwner("owner");
+    if (withStoragePolicy) {
+      allocation.setStoragePolicy(OzoneStoragePolicy.HOT.toProto()).setAllowFallBack(false);
+    }
+    SCMBlockLocationResponse response = service.send(null, SCMBlockLocationRequest.newBuilder()
+        .setCmdType(ScmBlockLocationProtocolProtos.Type.AllocateScmBlock)
+        .setAllocateScmBlockRequest(allocation)
+        .build());
+
+    if (withStoragePolicy) {
+      assertEquals(ScmBlockLocationProtocolProtos.Status.STORAGE_TIER_UNAVAILABLE, response.getStatus());
+      assertEquals("No capacity", response.getMessage());
+    } else {
+      assertEquals(ScmBlockLocationProtocolProtos.Status.INTERNAL_ERROR, response.getStatus());
+      assertEquals(cause.getMessage(), response.getMessage());
+    }
+  }
+
+  @Test
+  void storageTierSurvivesScmRpcTranslators() throws Exception {
+    when(scm.checkLeader()).thenReturn(true);
+    when(scm.getVersionManager()).thenReturn(mock(ScmVersionManager.class));
+    Pipeline pipeline = buildPipeline(nodes);
+    setAllocatedBlocks(Arrays.asList(
+        blockInPipeline(1L, pipeline).toBuilder().setStorageTier(StorageTier.SSD).build(),
+        blockInPipeline(2L, pipeline)));
+
+    AllocateScmBlockRequestProto allocation = AllocateScmBlockRequestProto.newBuilder()
+        .setSize(1024)
+        .setNumBlocks(2)
+        .setType(ReplicationType.RATIS)
+        .setFactor(ReplicationFactor.THREE)
+        .setOwner("owner")
+        .build();
+    SCMBlockLocationRequest request = SCMBlockLocationRequest.newBuilder()
+        .setCmdType(ScmBlockLocationProtocolProtos.Type.AllocateScmBlock)
+        .setAllocateScmBlockRequest(allocation)
+        .build();
+    SCMBlockLocationResponse response = service.send(null, request);
+    assertEquals(ScmBlockLocationProtocolProtos.Status.OK, response.getStatus());
+
+    List<AllocatedBlock> blocks = clientReceiving(response).allocateBlock(1024, 2,
+        RatisReplicationConfig.getInstance(ReplicationFactor.THREE), "owner", new ExcludeList(), "",
+        OzoneStoragePolicy.getDefaultPolicy(), false);
+
+    assertEquals(StorageTier.SSD, blocks.get(0).getStorageTier());
+    // SCM reported no tier for the second block; it must not be decoded as the proto default, DISK.
+    assertNull(blocks.get(1).getStorageTier());
+  }
+
+  private ScmBlockLocationProtocolClientSideTranslatorPB clientReceiving(SCMBlockLocationResponse response)
+      throws Exception {
+    ScmBlockLocationProtocolPB proxy = mock(ScmBlockLocationProtocolPB.class);
+    when(proxy.send(any(), any())).thenReturn(response);
+    SCMBlockLocationFailoverProxyProvider provider = mock(SCMBlockLocationFailoverProxyProvider.class);
+    when(provider.getInterface()).thenReturn(ScmBlockLocationProtocolPB.class);
+    when(provider.getProxy()).thenReturn(new ProxyInfo<>(proxy, "scm"));
+    when(provider.getRetryPolicy()).thenReturn(RetryPolicies.TRY_ONCE_THEN_FAIL);
+    return new ScmBlockLocationProtocolClientSideTranslatorPB(provider, new OzoneConfiguration());
   }
 
   @Test

@@ -21,6 +21,8 @@ import static org.apache.hadoop.hdds.scm.exceptions.SCMException.ResultCodes.INV
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +46,7 @@ import org.apache.hadoop.hdds.scm.ha.SequenceIdType;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineManager;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineNotFoundException;
+import org.apache.hadoop.hdds.scm.pipeline.SCMPipelineMetrics.PlacementFailureReason;
 import org.apache.hadoop.hdds.scm.pipeline.WritableContainerFactory;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.metrics2.util.MBeans;
@@ -172,20 +175,32 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
     // configured, it will be of type StorageType.DISK and therefore belong
     // to a StorageTier.DISK tier, so for old clients the write process is
     // unchanged if the Datanode Volume configuration is not changed.
+    StorageTier preferredTier = storagePolicy.getCreationTier();
+    StorageTier fallbackTier = storagePolicy.getCreationFallbackTier();
     boolean isFallBack = false;
-    ContainerInfo containerInfo = null;
+    ContainerInfo containerInfo;
     try {
-      containerInfo = writableContainerFactory.getContainer(
-          size, replicationConfig, owner, excludeList, storagePolicy.getCreationTier());
+      containerInfo = writableContainerFactory.getContainer(size, replicationConfig, owner, excludeList, preferredTier);
     } catch (IOException e) {
-      if (allowFallbackStoragePolicy && storagePolicy.getCreationFallbackTier() != StorageTier.EMPTY) {
-        // TODO StoragePolicy should It should be distinguished in detail which exceptions can try to fallback
-        isFallBack = true;
-        containerInfo = writableContainerFactory.getContainer(size, replicationConfig, owner,
-            excludeList, storagePolicy.getCreationFallbackTier());
-      } else {
+      PlacementFailureReason reason = PlacementFailureReason.fromException(e);
+      if (reason == PlacementFailureReason.OTHER) {
         throw e;
       }
+      if (!allowFallbackStoragePolicy || fallbackTier == StorageTier.EMPTY) {
+        throw tierUnavailable(storagePolicy, Collections.singletonList(preferredTier), reason, e);
+      }
+      try {
+        containerInfo =
+            writableContainerFactory.getContainer(size, replicationConfig, owner, excludeList, fallbackTier);
+      } catch (IOException fallbackFailure) {
+        PlacementFailureReason fallbackReason = PlacementFailureReason.fromException(fallbackFailure);
+        if (fallbackReason == PlacementFailureReason.OTHER) {
+          throw fallbackFailure;
+        }
+        throw tierUnavailable(storagePolicy, Arrays.asList(preferredTier, fallbackTier), fallbackReason,
+            fallbackFailure);
+      }
+      isFallBack = true;
     }
 
     if (containerInfo != null) {
@@ -198,6 +213,13 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
             " allow fallback StoragePolicy: {}",
         size, replicationConfig, storagePolicy, allowFallbackStoragePolicy);
     return null;
+  }
+
+  private static SCMException tierUnavailable(StoragePolicy storagePolicy, List<StorageTier> tiersTried,
+      PlacementFailureReason reason, IOException cause) {
+    String message = "Cannot allocate a block for storage policy " + storagePolicy.getName() + " on storage tiers "
+        + tiersTried + ": " + reason.getLabel() + ". " + cause.getMessage();
+    return new SCMException(message, cause, SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE);
   }
 
   /**

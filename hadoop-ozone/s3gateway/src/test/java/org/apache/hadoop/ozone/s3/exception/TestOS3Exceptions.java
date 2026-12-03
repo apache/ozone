@@ -23,6 +23,7 @@ import static org.mockito.Mockito.when;
 
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.s3.RequestIdentifier;
 import org.apache.hadoop.ozone.web.utils.OzoneUtils;
 import org.junit.jupiter.api.Test;
@@ -80,6 +81,17 @@ public class TestOS3Exceptions {
     assertEquals(HTTP_BAD_REQUEST, S3ErrorTable.EXPIRED_TOKEN.getHttpCode());
     final OS3Exception fromTable = S3ErrorTable.newError(S3ErrorTable.EXPIRED_TOKEN, "resource");
     assertEquals(HTTP_BAD_REQUEST, fromTable.getHttpCode());
+  }
+
+  @Test
+  public void testUnavailableStorageTierIsBadRequest() {
+    String message = "Cannot allocate a block for storage policy Hot on storage tiers [SSD]: no_space";
+    OMException cause = new OMException(message, OMException.ResultCodes.STORAGE_TIER_UNAVAILABLE);
+    OS3Exception ex = S3ErrorTable.newError("bucket", "key", cause);
+
+    assertEquals(HTTP_BAD_REQUEST, ex.getHttpCode());
+    assertEquals("InsufficientStorageTier", ex.getCode());
+    assertEquals(message, ex.getErrorMessage());
   }
 
   @Test

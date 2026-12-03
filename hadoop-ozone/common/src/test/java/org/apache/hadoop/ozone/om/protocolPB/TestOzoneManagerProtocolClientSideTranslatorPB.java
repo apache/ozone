@@ -108,7 +108,7 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
   }
 
   @ParameterizedTest
-  @EnumSource(value = Status.class, names = {"INTERNAL_ERROR", "INVALID_REQUEST"})
+  @EnumSource(value = Status.class, names = {"INTERNAL_ERROR", "INVALID_REQUEST", "STORAGE_TIER_UNAVAILABLE"})
   void doesNotRetryUnrelatedErrors(Status status) throws Exception {
     when(omTransport.submitRequest(any(OMRequest.class)))
         .thenReturn(errorResponse(Type.CreateKey, status));
