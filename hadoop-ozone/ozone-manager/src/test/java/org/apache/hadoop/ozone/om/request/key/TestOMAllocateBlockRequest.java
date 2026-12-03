@@ -70,6 +70,8 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AllocateBlockRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
@@ -107,6 +109,26 @@ public class TestOMAllocateBlockRequest extends OMKeyRequestTests {
   public void testOtherScmAllocationFailureIsNotReclassified() throws Exception {
     SCMException cause = new SCMException("No suitable datanode",
         SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE);
+    SCMException error = assertInstanceOf(SCMException.class, allocateBlockWithScmFailure(cause));
+
+    assertSame(cause, error);
+  }
+
+  @Test
+  public void testUnavailableStorageTierMapsToItsOwnError() throws Exception {
+    String message = "No SSD capacity and the bucket does not allow fallback";
+    SCMException cause = new SCMException(message, SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE);
+    OMException error = assertInstanceOf(OMException.class, allocateBlockWithScmFailure(cause));
+
+    assertEquals(OMException.ResultCodes.STORAGE_TIER_UNAVAILABLE, error.getResult());
+    assertEquals(message, error.getMessage());
+  }
+
+  @Test
+  public void testUnavailableStorageTierIsNotReclassifiedBeforeFinalization() throws Exception {
+    OMVersionManager versionManager = OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager();
+    when(ozoneManager.getVersionManager()).thenReturn(versionManager);
+    SCMException cause = new SCMException("No SSD capacity", SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE);
     SCMException error = assertInstanceOf(SCMException.class, allocateBlockWithScmFailure(cause));
 
     assertSame(cause, error);

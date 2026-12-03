@@ -266,6 +266,10 @@ public abstract class OMKeyRequest extends OMClientRequest {
         if (((SCMException)ex).getResult() == SCMException.ResultCodes.PIPELINE_NOT_FOUND) {
           throw new OMException(ex.getMessage(), ex, OMException.ResultCodes.KEY_ALLOCATION_ERROR);
         }
+        if (((SCMException)ex).getResult() == SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE
+            && ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.STORAGE_POLICY_SUPPORT)) {
+          throw new OMException(ex.getMessage(), ex, OMException.ResultCodes.STORAGE_TIER_UNAVAILABLE);
+        }
       }
       throw ex;
     }
