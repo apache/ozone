@@ -63,6 +63,14 @@ public final class StringToSignProducer {
       DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
           .withZone(ZoneOffset.UTC);
 
+  private static final ThreadLocal<MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new RuntimeException(e);
+    }
+  });
+
   private StringToSignProducer() {
   }
 
@@ -137,9 +145,10 @@ public final class StringToSignProducer {
   }
 
   public static String hash(String payload) throws NoSuchAlgorithmException {
-    MessageDigest md = MessageDigest.getInstance("SHA-256");
+    MessageDigest md = SHA256.get();
+    md.reset();
     md.update(payload.getBytes(UTF_8));
-    return Hex.encode(md.digest()).toLowerCase();
+    return Hex.encode(md.digest());
   }
 
   @VisibleForTesting
