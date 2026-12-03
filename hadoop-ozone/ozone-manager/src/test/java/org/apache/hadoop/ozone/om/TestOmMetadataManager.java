@@ -116,6 +116,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OpenKey
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PartKeyInfo;
 import org.apache.hadoop.ozone.snapshot.ListSnapshotResponse;
 import org.apache.hadoop.util.Time;
+import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ozone.test.MockClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -569,6 +570,51 @@ public class TestOmMetadataManager {
     assertEquals(Collections.emptyList(), listKeyNames(volumeName, bucketName, "dir1bi", "dir1bh", 100));
   }
 
+  /**
+   * keyPrefix "/" maps to the DB prefix of the bucket, so it also matches keys that sort before "/",
+   * and pagination must not restart from the first key.
+   */
+  @Test
+  public void testListKeysWithSlashPrefixAndStartKeyBeforeSlash() throws Exception {
+    String volumeName = "volumeA";
+    String bucketName = "slashPrefix";
+    OMRequestTestUtils.addVolumeToDB(volumeName, omMetadataManager);
+    addBucketsToCache(volumeName, bucketName);
+
+    // Even index keys go to the DB and odd index keys to the cache.
+    addKeysToOM(volumeName, bucketName, ".cache/0", 0);
+    addKeysToOM(volumeName, bucketName, ".cache/1", 1);
+    addKeysToOM(volumeName, bucketName, ".cache/2", 2);
+    addKeysToOM(volumeName, bucketName, "/keep", 3);
+
+    List<String> expected = Arrays.asList(".cache/0", ".cache/1", ".cache/2", "/keep");
+
+    assertEquals(expected.subList(0, 2), listKeyNames(volumeName, bucketName, null, "/", 2));
+    assertEquals(expected.subList(2, 4), listKeyNames(volumeName, bucketName, ".cache/1", "/", 2));
+    assertEquals(Collections.emptyList(), listKeyNames(volumeName, bucketName, "/keep", "/", 2));
+  }
+
+  /**
+   * A whitespace-only key is a valid startKey, so pagination must not restart from the first key.
+   */
+  @Test
+  public void testListKeysWithWhitespaceStartKey() throws Exception {
+    String volumeName = "volumeA";
+    String bucketName = "whitespaceStartKey";
+    OMRequestTestUtils.addVolumeToDB(volumeName, omMetadataManager);
+    addBucketsToCache(volumeName, bucketName);
+
+    // Even index keys go to the DB and odd index keys to the cache.
+    addKeysToOM(volumeName, bucketName, " ", 0);
+    addKeysToOM(volumeName, bucketName, "  x", 1);
+    addKeysToOM(volumeName, bucketName, "k", 2);
+
+    List<String> expected = Arrays.asList(" ", "  x", "k");
+
+    assertEquals(expected.subList(0, 1), listKeyNames(volumeName, bucketName, null, null, 1));
+    assertEquals(expected.subList(1, 3), listKeyNames(volumeName, bucketName, " ", null, 2));
+  }
+
   private List<String> listKeyNames(String volumeName, String bucketName, String startKey, String keyPrefix,
       int maxKeys) throws IOException {
     return omMetadataManager.listKeys(volumeName, bucketName, startKey, keyPrefix, maxKeys).getKeys().stream()
@@ -928,7 +974,8 @@ public class TestOmMetadataManager {
           expiredOpenKeyCreationTime : Time.now();
       final OmKeyInfo.Builder keyInfoBuilder = OMRequestTestUtils.createOmKeyInfo(
               volumeName, bucketName, "expired" + i, RatisReplicationConfig.getInstance(ONE))
-          .setCreationTime(creationTime);
+          .setCreationTime(creationTime)
+          .setModificationTime(creationTime);
       if (bucketLayout.isFileSystemOptimized()) {
         keyInfoBuilder.setParentObjectID(i);
       }
@@ -972,6 +1019,40 @@ public class TestOmMetadataManager {
     names = getOpenKeyNames(allExpiredKeys);
     assertEquals(numExpiredOpenKeys, names.size());
     assertThat(expiredKeys).containsAll(names);
+  }
+
+  @ParameterizedTest
+  @EnumSource
+  public void testGetExpiredOpenKeysForOverwrite(BucketLayout bucketLayout) throws Exception {
+    final String bucketName = UUID.randomUUID().toString();
+    final String volumeName = UUID.randomUUID().toString();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, bucketLayout);
+    final long clientID = 1000L;
+    final Duration threshold = Duration.ofDays(7);
+    final long now = Time.now();
+    final long old = now - Duration.ofDays(8).toMillis();
+    final long volumeId = omMetadataManager.getVolumeId(volumeName);
+    final long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
+    List<String> names = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      OmKeyInfo keyInfo = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, "overwrite" + i,
+              RatisReplicationConfig.getInstance(ONE))
+          .setCreationTime(i == 2 ? now : old)
+          .setModificationTime(i == 0 ? now : old)
+          .setParentObjectID(i + 1).build();
+      if (bucketLayout.isFileSystemOptimized()) {
+        OMRequestTestUtils.addFileToKeyTable(true, false, keyInfo.getFileName(), keyInfo, clientID, 0L,
+            omMetadataManager);
+        names.add(omMetadataManager.getOpenFileName(volumeId, bucketId, keyInfo.getParentObjectID(),
+            keyInfo.getFileName(), clientID));
+      } else {
+        OMRequestTestUtils.addKeyToTable(true, false, keyInfo, clientID, 0L, omMetadataManager);
+        names.add(omMetadataManager.getOpenKey(volumeName, bucketName, keyInfo.getKeyName(), clientID));
+      }
+    }
+    List<String> expired = getOpenKeyNames(
+        omMetadataManager.getExpiredOpenKeys(threshold, 100, bucketLayout, threshold).getOpenKeyBuckets());
+    assertThat(expired).containsExactly(names.get(1));
   }
 
   @ParameterizedTest
@@ -1905,5 +1986,28 @@ public class TestOmMetadataManager {
         .map(OmKeyInfo::getKeyName)
         .collect(Collectors.toList());
     assertEquals(Collections.singletonList(newlinePrefixed), newlinePrefixMatches);
+  }
+
+  @Test
+  public void testStopShutsDownTableCacheThreads() throws Exception {
+    omMetadataManager.stop();
+    Set<Thread> otherThreads = tableCacheThreads();
+    omMetadataManager = new OmMetadataManagerImpl(ozoneConfiguration, null);
+    // A cleanup starts the thread of a partial table cache, full table caches start theirs when created.
+    omMetadataManager.getKeyTable(BucketLayout.DEFAULT).cleanupCache(Collections.singletonList(1L));
+    Set<Thread> threads = tableCacheThreads();
+    threads.removeAll(otherThreads);
+    assertThat(threads).extracting(Thread::getName)
+        .anyMatch(name -> name.contains("FullTableCache-Cleanup"))
+        .anyMatch(name -> name.contains("PartialTableCache-Cleanup"));
+
+    omMetadataManager.stop();
+    GenericTestUtils.waitFor(() -> threads.stream().noneMatch(Thread::isAlive), 100, 10_000);
+  }
+
+  private static Set<Thread> tableCacheThreads() {
+    return Thread.getAllStackTraces().keySet().stream()
+        .filter(t -> t.getName().contains("TableCache-Cleanup"))
+        .collect(Collectors.toSet());
   }
 }

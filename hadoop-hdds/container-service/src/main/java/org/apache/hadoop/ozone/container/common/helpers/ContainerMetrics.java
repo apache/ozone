@@ -25,6 +25,9 @@ import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
+import org.apache.hadoop.metrics2.MetricsCollector;
+import org.apache.hadoop.metrics2.MetricsRecordBuilder;
+import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.MetricsSystem;
 import org.apache.hadoop.metrics2.annotation.Metric;
 import org.apache.hadoop.metrics2.annotation.Metrics;
@@ -32,24 +35,20 @@ import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.MetricsRegistry;
 import org.apache.hadoop.metrics2.lib.MutableCounterLong;
 import org.apache.hadoop.metrics2.lib.MutableQuantiles;
-import org.apache.hadoop.metrics2.lib.MutableRate;
+import org.apache.hadoop.ozone.util.ConcurrentMutableRate;
 import org.apache.hadoop.ozone.util.MetricUtil;
 
 /**
+ * Storage Container DataNode metrics.
  *
- * This class is for maintaining  the various Storage Container
- * DataNode statistics and publishing them through the metrics interfaces.
- * This also registers the JMX MBean for RPC.
- * <p>
- * This class has a number of metrics variables that are publicly accessible;
- * these variables (objects) have methods to update their values;
- *  for example:
- *  <p> {@link #numOps}.inc()
- *
+ * <p>Op latency rates are held outside the {@link MetricsRegistry} as lock-free
+ * {@link ConcurrentMutableRate}s, because they are updated on every container op
+ * and {@code MutableStat.add} is synchronized. {@link #getMetrics} snapshots them
+ * next to the registry, keeping the emitted metric names unchanged.
  */
 @InterfaceAudience.Private
 @Metrics(about = "Storage Container DataNode Metrics", context = "dfs")
-public class ContainerMetrics implements Closeable {
+public class ContainerMetrics implements Closeable, MetricsSource {
   public static final String STORAGE_CONTAINER_METRICS =
       "StorageContainerMetrics";
   @Metric private MutableCounterLong numOps;
@@ -65,14 +64,14 @@ public class ContainerMetrics implements Closeable {
   private final EnumMap<ContainerProtos.Type, MutableCounterLong> numOpsArray;
   private final EnumMap<ContainerProtos.Type, MutableCounterLong> opsBytesArray;
   private final EnumMap<ContainerProtos.Type, MutableCounterLong> opsForClosedContainer;
-  private final EnumMap<ContainerProtos.Type, MutableRate> opsLatency;
+  private final EnumMap<ContainerProtos.Type, ConcurrentMutableRate> opsLatency;
   private final EnumMap<ContainerProtos.Type, MutableQuantiles[]> opsLatQuantiles;
 
   /** for local short-circuit requests. */
   private final EnumMap<ContainerProtos.Type, MutableCounterLong> numLocalOpsArray;
   private final EnumMap<ContainerProtos.Type, MutableCounterLong> opsLocalBytesArray;
-  private final EnumMap<ContainerProtos.Type, MutableRate> opsLocalLatencyNs;
-  private final EnumMap<ContainerProtos.Type, MutableRate> opsLocalInQueueLatencyNs;
+  private final EnumMap<ContainerProtos.Type, ConcurrentMutableRate> opsLocalLatencyNs;
+  private final EnumMap<ContainerProtos.Type, ConcurrentMutableRate> opsLocalInQueueLatencyNs;
 
   // TODO: https://issues.apache.org/jira/browse/HDDS-13555
   @SuppressWarnings("PMD.SingularField")
@@ -94,7 +93,7 @@ public class ContainerMetrics implements Closeable {
           "bytes" + type, "bytes used by " + type + " op", (long) 0));
       opsForClosedContainer.put(type, registry.newCounter("bytesForClosedContainer" + type,
           "bytes used by " + type + " for closed container op", (long) 0));
-      opsLatency.put(type, registry.newRate("latencyNs" + type, type + " op"));
+      opsLatency.put(type, new ConcurrentMutableRate("latencyNs" + type, type + " op", false));
 
       MutableQuantiles[] latQuantiles = new MutableQuantiles[len];
       for (int j = 0; j < len; j++) {
@@ -119,8 +118,10 @@ public class ContainerMetrics implements Closeable {
           "numLocal" + type, "number of " + type + " ops", (long) 0));
       opsLocalBytesArray.put(type, registry.newCounter(
           "localBytes" + type, "bytes used by " + type + "op", (long) 0));
-      opsLocalLatencyNs.put(type, registry.newRate("localLatencyNs" + type, type + " op"));
-      opsLocalInQueueLatencyNs.put(type, registry.newRate("localInQueueLatencyNs" + type, type + " op"));
+      opsLocalLatencyNs.put(type,
+          new ConcurrentMutableRate("localLatencyNs" + type, type + " op", false));
+      opsLocalInQueueLatencyNs.put(type,
+          new ConcurrentMutableRate("localInQueueLatencyNs" + type, type + " op", false));
     }
   }
 
@@ -142,6 +143,21 @@ public class ContainerMetrics implements Closeable {
   @Override
   public void close() {
     opsLatQuantiles.values().forEach(MetricUtil::stop);
+  }
+
+  @Override
+  public void getMetrics(MetricsCollector collector, boolean all) {
+    MetricsRecordBuilder builder = collector.addRecord(registry.info());
+    registry.snapshot(builder, all);
+    for (ConcurrentMutableRate rate : opsLatency.values()) {
+      rate.snapshot(builder, all);
+    }
+    for (ConcurrentMutableRate rate : opsLocalLatencyNs.values()) {
+      rate.snapshot(builder, all);
+    }
+    for (ConcurrentMutableRate rate : opsLocalInQueueLatencyNs.values()) {
+      rate.snapshot(builder, all);
+    }
   }
 
   public void incContainerOpsMetrics(ContainerProtos.Type type) {
