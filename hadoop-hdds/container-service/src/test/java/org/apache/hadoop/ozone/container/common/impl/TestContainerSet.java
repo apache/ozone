@@ -793,9 +793,9 @@ public class TestContainerSet {
   }
 
   /**
-   * An in-memory witnessed container table and a {@link ContainerSet} over it. Reads and writes of the table can be
-   * made to fail. The table is a mock that delegates to the in-memory table, so a test can replace the answer of a
-   * method.
+   * An in-memory witnessed container table and a {@link ContainerSet} over it. Reads and writes of the table can
+   * be made to fail. The table is a mock that delegates to the in-memory table,
+   * so a test can replace the answer of a method.
    */
   private static final class WitnessedTable {
     private final InMemoryTestTable<ContainerID, ContainerCreateInfo> backing = new InMemoryTestTable<>();
