@@ -352,12 +352,12 @@ public class TestSCMClientProtocolServer {
             .setState(GetContainerIdExportStatusResponseProto.ExecutionState.SUCCEEDED)
             .setTarPath("/data/exports/job-1.tar.gz").build());
     final StorageContainerManager mockScm = scmWithExportManager(exportManager);
-    when(mockScm.getHostname()).thenReturn("scm1.example.com");
+    when(mockScm.getSCMNodeId()).thenReturn("scm1");
     final SCMClientProtocolServer scmServer = new SCMClientProtocolServer(new OzoneConfiguration(),
         mockScm, mock(ReconfigurationHandler.class));
     try {
       final GetContainerIdExportStatusResponseProto status = scmServer.getContainerIdExportStatus("job-1");
-      assertEquals("scm1.example.com", status.getScmHostname());
+      assertEquals("scm1", status.getScmNodeId());
       assertEquals("/data/exports/job-1.tar.gz", status.getTarPath());
     } finally {
       scmServer.stop();

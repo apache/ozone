@@ -680,10 +680,22 @@ public class TestContainerExportManager {
   @Test
   public void testMetricsSourceIsRegisteredUntilShutdown() {
     final MetricsSystem metricsSystem = DefaultMetricsSystem.instance();
-    assertNotNull(metricsSystem.getSource("ContainerExportMetrics"));
+    final String sourceName = "ContainerExportMetrics-" + TEST_SCM_ID;
+    assertNotNull(metricsSystem.getSource(sourceName));
 
     exportManager.shutdown();
-    assertNull(metricsSystem.getSource("ContainerExportMetrics"));
+    assertNull(metricsSystem.getSource(sourceName));
+  }
+
+  @Test
+  public void testManagersOfDifferentScmsKeepSeparateMetricsSources() {
+    final MetricsSystem metricsSystem = DefaultMetricsSystem.instance();
+    final ContainerExportManager other = new ContainerExportManager("other-scm", containerManager, () -> true,
+        new File(tempDir, "other").getAbsolutePath(), new ExportSizing(0, 0, 0, TEST_BATCH_SIZE, TEST_PART_SIZE), 1, 1);
+
+    other.shutdown();
+    assertNull(metricsSystem.getSource("ContainerExportMetrics-other-scm"));
+    assertNotNull(metricsSystem.getSource("ContainerExportMetrics-" + TEST_SCM_ID));
   }
 
   @Test

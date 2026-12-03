@@ -114,7 +114,7 @@ public class ContainerExportManager {
     this.fileManager = new ExportFileManager(exportDirectory);
     this.workerPool = newWorkerPool(scmId);
     this.maxRetained = maxRetained;
-    this.metrics = ContainerExportMetrics.create();
+    this.metrics = ContainerExportMetrics.create(scmId);
   }
 
   private ExecutorService newWorkerPool(String scmId) {

@@ -70,8 +70,8 @@ public class ExportContainerStatus extends AbstractSubcommand implements Callabl
     out.printf("partSize=%d%n", status.getPartSize());
     out.printf("idsWritten=%d%n", status.getIdsWritten());
     out.printf("elapsedMs=%d%n", status.getElapsedMs());
-    if (status.hasScmHostname()) {
-      out.printf("scmHostname=%s%n", status.getScmHostname());
+    if (status.hasScmNodeId()) {
+      out.printf("scmNodeId=%s%n", status.getScmNodeId());
     }
     if (status.hasTarPath()) {
       out.printf("tarPath=%s%n", status.getTarPath());

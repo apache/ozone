@@ -31,7 +31,9 @@ import org.apache.hadoop.ozone.OzoneConsts;
 @Metrics(about = "SCM Container Export Metrics", context = OzoneConsts.OZONE)
 public final class ContainerExportMetrics {
 
-  private static final String SOURCE_NAME = ContainerExportMetrics.class.getSimpleName();
+  private static final String SOURCE_NAME_PREFIX = ContainerExportMetrics.class.getSimpleName();
+
+  private final String sourceName;
 
   @Metric(about = "Number of export jobs submitted")
   private MutableCounterLong numExportJobsSubmitted;
@@ -48,17 +50,19 @@ public final class ContainerExportMetrics {
   @Metric(about = "TAR bytes written by the most recent successful export job.")
   private MutableGaugeLong lastExportBytesWritten;
 
-  private ContainerExportMetrics() {
+  private ContainerExportMetrics(String sourceName) {
+    this.sourceName = sourceName;
   }
 
-  public static ContainerExportMetrics create() {
+  public static ContainerExportMetrics create(String scmId) {
+    final String sourceName = SOURCE_NAME_PREFIX + "-" + scmId;
     MetricsSystem ms = DefaultMetricsSystem.instance();
-    return ms.register(SOURCE_NAME, "SCM Container Export IDs Metrics", new ContainerExportMetrics());
+    return ms.register(sourceName, "SCM Container Export IDs Metrics", new ContainerExportMetrics(sourceName));
   }
 
   public void unRegister() {
     MetricsSystem ms = DefaultMetricsSystem.instance();
-    ms.unregisterSource(SOURCE_NAME);
+    ms.unregisterSource(sourceName);
   }
 
   public void incrExportJobsSubmitted() {

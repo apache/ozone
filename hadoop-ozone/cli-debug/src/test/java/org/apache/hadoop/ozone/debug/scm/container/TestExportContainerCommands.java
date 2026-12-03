@@ -166,7 +166,7 @@ class TestExportContainerCommands {
       when(client.getContainerIdExportStatus("job-1")).thenReturn(
           status("job-1", ExecutionState.RUNNING).setIdsWritten(5).build(),
           status("job-1", ExecutionState.SUCCEEDED).setIdsWritten(12)
-              .setTarPath("/data/exports/job-1.tar.gz").setScmHostname("scm1.example.com").build());
+              .setTarPath("/data/exports/job-1.tar.gz").setScmNodeId("scm1").build());
     }, "--scm", SCM, "--health-state", "MISSING", "--watch", "1");
 
     assertEquals(0, result.exitCode, err());
@@ -175,7 +175,7 @@ class TestExportContainerCommands {
     assertContains(out(), "state=SUCCEEDED");
     assertContains(out(), "idsWritten=12");
     assertContains(out(), "tarPath=/data/exports/job-1.tar.gz");
-    assertContains(out(), "scmHostname=scm1.example.com");
+    assertContains(out(), "scmNodeId=scm1");
   }
 
   @Test
@@ -200,14 +200,14 @@ class TestExportContainerCommands {
             .setStartContainerID(HddsProtos.ContainerID.newBuilder().setId(5))
             .setMaxRows(5000).setBatchSize(2).setPartSize(3)
             .setIdsWritten(4).setElapsedMs(1234)
-            .setScmHostname("scm1.example.com").setTarPath("/data/exports/job-1.tar.gz").build()),
+            .setScmNodeId("scm1").setTarPath("/data/exports/job-1.tar.gz").build()),
         "status", "--scm", SCM, "--job-id", "job-1");
 
     assertEquals(0, result.exitCode, err());
     final String out = out();
     for (String line : new String[] {"jobId=job-1", "state=SUCCEEDED", "lifecycleState=OPEN", "healthState=MISSING",
         "startContainerId=5", "maxRows=5000", "batchSize=2", "partSize=3", "idsWritten=4", "elapsedMs=1234",
-        "scmHostname=scm1.example.com", "tarPath=/data/exports/job-1.tar.gz"}) {
+        "scmNodeId=scm1", "tarPath=/data/exports/job-1.tar.gz"}) {
       assertContains(out, line + System.lineSeparator());
     }
   }

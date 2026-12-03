@@ -803,7 +803,7 @@ message GetContainerIdExportStatusResponseProto {
   optional string tarPath = 10;
   optional string errorMessage = 11;
   optional ContainerID startContainerID = 12;
-  optional string scmHostname = 13;
+  optional string scmNodeId = 13;
 }
 
 /**
