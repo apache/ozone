@@ -26,6 +26,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.MAX_SIZE;
 import static org.apache.hadoop.ozone.OzoneConsts.METADATA;
 import static org.apache.hadoop.ozone.OzoneConsts.ORIGIN_NODE_ID;
 import static org.apache.hadoop.ozone.OzoneConsts.ORIGIN_PIPELINE_ID;
+import static org.apache.hadoop.ozone.OzoneConsts.REPLICATION_TYPE;
 import static org.apache.hadoop.ozone.OzoneConsts.STATE;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -127,6 +128,7 @@ public abstract class ContainerData {
       Collections.unmodifiableList(Arrays.asList(
       CONTAINER_TYPE,
       CONTAINER_ID,
+      REPLICATION_TYPE,
       LAYOUTVERSION,
       STATE,
       METADATA,

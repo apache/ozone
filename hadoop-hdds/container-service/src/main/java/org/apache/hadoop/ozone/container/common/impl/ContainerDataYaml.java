@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.container.common.impl;
 
+import static org.apache.hadoop.ozone.OzoneConsts.REPLICATION_TYPE;
 import static org.apache.hadoop.ozone.OzoneConsts.REPLICA_INDEX;
 import static org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData.KEYVALUE_YAML_TAG;
 
@@ -218,11 +219,12 @@ public final class ContainerDataYaml {
 
     /**
      * Omit properties with null value.
+     * Also omit {@link ReplicationType#RATIS} so that the .container files of RATIS containers are unchanged.
      */
     @Override
     protected NodeTuple representJavaBeanProperty(
         Object bean, Property property, Object value, Tag tag) {
-      return value == null
+      return value == null || value == ReplicationType.RATIS
           ? null
           : super.representJavaBeanProperty(bean, property, value, tag);
     }
@@ -261,12 +263,14 @@ public final class ContainerDataYaml {
         String originNodeId = (String) nodes.get(OzoneConsts.ORIGIN_NODE_ID);
 
         final Object replicaIndex = nodes.get(REPLICA_INDEX);
+        final String replicationType = (String) nodes.get(REPLICATION_TYPE);
 
         //When a new field is added, it needs to be added here.
         KeyValueContainerData kvData = new KeyValueContainerData(
             (long) nodes.get(OzoneConsts.CONTAINER_ID), containerLayoutVersion,
             size, originPipelineId, originNodeId,
-            ReplicationType.RATIS, replicaIndex == null ? 0 : ((Long) replicaIndex).intValue());
+            replicationType == null ? ReplicationType.RATIS : ReplicationType.valueOf(replicationType),
+            replicaIndex == null ? 0 : ((Long) replicaIndex).intValue());
 
         kvData.setContainerDBType((String)nodes.get(
             OzoneConsts.CONTAINER_DB_TYPE));

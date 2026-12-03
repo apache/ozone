@@ -70,12 +70,17 @@ public class TestContainerDataYaml {
    */
   private File createContainerFile(long containerID, int replicaIndex)
       throws IOException {
+    return createContainerFile(containerID, replicaIndex, ReplicationType.RATIS);
+  }
+
+  private File createContainerFile(long containerID, int replicaIndex, ReplicationType replicationType)
+      throws IOException {
     String containerPath = containerID + ".container";
 
     KeyValueContainerData keyValueContainerData = new KeyValueContainerData(
         containerID, layoutVersion, MAXSIZE,
         UUID.randomUUID().toString(),
-        UUID.randomUUID().toString(), ReplicationType.RATIS, replicaIndex);
+        UUID.randomUUID().toString(), replicationType, replicaIndex);
     keyValueContainerData.setContainerDBType(CONTAINER_DB_TYPE);
     keyValueContainerData.setMetadataPath(testRoot.getAbsolutePath());
     keyValueContainerData.setChunksPath(testRoot.getAbsolutePath());
@@ -270,6 +275,29 @@ public class TestContainerDataYaml {
     KeyValueContainerData kvData = (KeyValueContainerData) ContainerDataYaml
         .readContainerFile(containerFile);
     ContainerUtils.verifyContainerFileChecksum(kvData, conf);
+  }
+
+  /**
+   * Test that a non-RATIS {@link ReplicationType} is persisted in the .container file,
+   * and that RATIS is not persisted so that the .container file is unchanged.
+   */
+  @ContainerLayoutTestInfo.ContainerTest
+  public void testReplicationTypeInContainerFile(ContainerLayoutVersion layout) throws IOException {
+    setLayoutVersion(layout);
+
+    final File ratisFile = createContainerFile(testContainerID++, 0, ReplicationType.RATIS);
+    assertThat(FileUtils.readFileToString(ratisFile, Charset.defaultCharset()))
+        .doesNotContain(OzoneConsts.REPLICATION_TYPE);
+    final ContainerData ratis = ContainerDataYaml.readContainerFile(ratisFile);
+    assertEquals(ReplicationType.RATIS, ratis.getReplicationType());
+    ContainerUtils.verifyContainerFileChecksum(ratis, conf);
+
+    final File chainedFile = createContainerFile(testContainerID++, 0, ReplicationType.CHAINED);
+    assertThat(FileUtils.readFileToString(chainedFile, Charset.defaultCharset()))
+        .contains(OzoneConsts.REPLICATION_TYPE + ": CHAINED");
+    final ContainerData chained = ContainerDataYaml.readContainerFile(chainedFile);
+    assertEquals(ReplicationType.CHAINED, chained.getReplicationType());
+    ContainerUtils.verifyContainerFileChecksum(chained, conf);
   }
 
   private KeyValueContainerData getKeyValueContainerData() throws IOException {
