@@ -24,24 +24,29 @@ import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_NAMESPACE_USAGE
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_OPEN_KEY_INCLUDE_FSO;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_OPEN_KEY_INCLUDE_NON_FSO;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_BUCKET;
+import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_COMPONENT;
+import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_CONTAINER_ID;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_CONTAINER_SIZE;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_CONTAINER_STATE;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_CREATION_DATE;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_FILE_SIZE;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_FILTER;
+import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_IP_ADDRESS;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_KEY_SIZE;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_LIMIT;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_MAX_CONTAINER_ID;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_MIN_CONTAINER_ID;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_REPLICATION_TYPE;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_START_PREFIX;
+import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_UUID;
 import static org.apache.hadoop.ozone.recon.ReconConstants.RECON_QUERY_VOLUME;
 
 import com.google.inject.Inject;
 import com.google.inject.Singleton;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.hadoop.ozone.recon.chatbot.llm.LLMClient.ToolSpec;
@@ -52,6 +57,9 @@ import org.apache.hadoop.ozone.recon.chatbot.llm.LLMClient.ToolSpec;
  */
 @Singleton
 public class LlmToolSpecFactory {
+
+  private static final String LIMIT_PARAM_DESCRIPTION =
+      "Maximum records to return. Optional. Default 1000. Accepted 1-1000; larger values are reduced to 1000.";
 
   private final List<ToolSpec> toolSpecs;
 
@@ -70,50 +78,44 @@ public class LlmToolSpecFactory {
     addClusterAndContainerToolSpecs(specs, limitOnly);
     addKeyToolSpecs(specs, limitOnly);
     addVolumeUtilizationAndNamespaceToolSpecs(specs, limitOnly);
+    addDatanodeSyncAndPendingToolSpecs(specs, limitOnly);
     return specs;
   }
 
   private void addClusterAndContainerToolSpecs(List<ToolSpec> specs, Map<String, Object> limitOnly) {
     specs.add(createSpec("api_v1_clusterState",
-        "High-level cluster snapshot: storage capacity/usage, pipeline and container counts, "
-            + "and aggregate key statistics. Use for broad health or capacity questions "
-            + "(e.g. 'how much storage is used?', 'cluster overview'). Prefer this over "
-            + "calling many sub-endpoints when the user wants an overall picture. "
-            + "Do NOT use for per-datanode detail (use api_v1_datanodes) or listing individual keys.",
+        "Cluster-wide storage, pipeline, container, and key aggregates. Use for: overall health, capacity, "
+            + "how much storage is used. Not for: per-datanode detail (api_v1_datanodes) or listing keys "
+            + "(api_v1_keys_listKeys). Returns: capacity, usage, pipeline/container/key counts. Notes: one snapshot.",
         null));
 
     specs.add(createSpec("api_v1_datanodes",
-        "Live datanode inventory: hostname, state (HEALTHY/DEAD/etc.), storage reports, "
-            + "and heartbeat metadata. Use when the user asks about datanodes, nodes, "
-            + "storage nodes, or node health/counts. Do NOT use for container replica placement "
-            + "history (use container replica tools) or pipeline leadership.",
+        "Live datanode inventory with state and storage reports. Use for: node health, datanode counts, "
+            + "DEAD nodes. Not for: decommission progress (api_v1_datanodes_decommission_info) or replica history "
+            + "(api_v1_containers_replicaHistory). Returns: hostname, state, storage metadata. Notes: all datanodes.",
         null));
 
     specs.add(createSpec("api_v1_pipelines",
-        "SCM pipeline list with leaders, datanode members, and pipeline state. Use for pipeline "
-            + "status, leader election, or 'how many pipelines' questions. Related to clusterState "
-            + "but provides per-pipeline detail.",
+        "SCM pipeline list with leaders, members, and state. Use for: pipeline status, leaders, pipeline counts. "
+            + "Not for: cluster overview only (api_v1_clusterState). Returns: pipeline records. Notes: all pipelines.",
         null));
 
     specs.add(createSpec("api_v1_containers",
-        "List of all containers with IDs, key counts, and pipeline associations (max 1000). "
-            + "Use for general container inventory. For unhealthy/missing/deleted/mismatch views "
-            + "use the specialized container tools instead.",
+        "Container inventory with ids, key counts, and pipelines (up to limit). Use for: list containers, sample "
+            + "inventory. Not for: unhealthy/missing/deleted/mismatch views (specialized container tools). "
+            + "Returns: container list. Notes: max 1000 per call.",
         limitOnly));
 
     specs.add(createSpec("api_v1_containers_missing",
-        "Containers reported missing in SCM (lost/unreachable). Use when the user mentions "
-            + "'missing', 'lost', or containers not found. Distinct from deleted containers "
-            + "(api_v1_containers_deleted) and from unhealthy under-replicated state "
-            + "(api_v1_containers_unhealthy_state with state=MISSING).",
+        "Containers SCM reports as missing (lost/unreachable). Use for: missing/lost containers. Not for: deleted "
+            + "(api_v1_containers_deleted) or state-filtered unhealthy lists (api_v1_containers_unhealthy_state). "
+            + "Returns: missing container list. Notes: distinct from EMPTY_MISSING state filter.",
         limitOnly));
 
     specs.add(createSpec("api_v1_containers_unhealthy",
-        "All unhealthy containers across every state with aggregate counts "
-            + "(missing, under/over/mis-replicated). Use when the user asks broadly about "
-            + "'unhealthy', 'bad', or 'replication problems' without naming one state. "
-            + "If they name a specific state (UNDER_REPLICATED, MISSING, etc.), prefer "
-            + "api_v1_containers_unhealthy_state with the state parameter.",
+        "Unhealthy containers across all states with aggregate counts. Use for: broad unhealthy/replication "
+            + "problems without naming one state. Not for: one specific state (api_v1_containers_unhealthy_state). "
+            + "Returns: unhealthy container samples and counts by state. Notes: use state tool for one category.",
         paramMap(RECON_QUERY_LIMIT, "integer", RECON_QUERY_MAX_CONTAINER_ID, "integer",
             RECON_QUERY_MIN_CONTAINER_ID, "integer")));
 
@@ -121,39 +123,60 @@ public class LlmToolSpecFactory {
         RECON_QUERY_CONTAINER_STATE, "string", RECON_QUERY_LIMIT, "integer",
         RECON_QUERY_MAX_CONTAINER_ID, "integer", RECON_QUERY_MIN_CONTAINER_ID, "integer");
     specs.add(createSpec("api_v1_containers_unhealthy_state",
-        "Unhealthy containers filtered to one SCM state. Required: state one of MISSING, "
-            + "UNDER_REPLICATED, OVER_REPLICATED, MIS_REPLICATED. Use for targeted questions "
-            + "like 'show under-replicated containers' or 'list missing containers'. "
-            + "Prefer api_v1_containers_unhealthy when the user wants all unhealthy types combined.",
-        unhealthyStateParams));
+        "Unhealthy containers filtered to one SCM state. Use for: under-replicated, missing, or other named "
+            + "unhealthy state. Not for: all unhealthy types combined (api_v1_containers_unhealthy). Returns: "
+            + "containers in that state. Notes: state required; invalid state fails at endpoint.",
+        unhealthyStateParams,
+        Collections.singletonList(RECON_QUERY_CONTAINER_STATE)));
 
     specs.add(createSpec("api_v1_containers_deleted",
-        "Containers deleted in SCM (removed from active service). Use when the user asks about "
-            + "'deleted' or 'removed' containers — not 'missing' containers.",
+        "Containers deleted in SCM. Use for: deleted or removed containers. Not for: missing containers "
+            + "(api_v1_containers_missing). Returns: deleted container list. Notes: SCM deletion view.",
         limitOnly));
 
     Map<String, Object> mismatchParams = paramMap(
         RECON_QUERY_LIMIT, "integer", RECON_QUERY_FILTER, "string");
     specs.add(createSpec("api_v1_containers_mismatch",
-        "OM/SCM container consistency gaps. Use when metadata differs between OM and SCM. "
-            + "Set missingIn to OM or SCM to find containers absent from that side. "
-            + "Keywords: mismatch, inconsistent, missing in OM/SCM.",
+        "OM/SCM container metadata gaps. Use for: mismatch, inconsistent containers, missing in OM or SCM. "
+            + "Not for: deleted-in-SCM-only view (api_v1_containers_mismatch_deleted). Returns: discrepancy list. "
+            + "Notes: missingIn defaults to SCM.",
         mismatchParams));
 
     specs.add(createSpec("api_v1_containers_mismatch_deleted",
-        "Containers deleted in SCM but still present in OM (stale OM records). Use for "
-            + "'deleted in SCM but in OM' or reconciliation cleanup scenarios.",
+        "Containers deleted in SCM but still in OM. Use for: stale OM records after SCM delete. Not for: general "
+            + "mismatch (api_v1_containers_mismatch). Returns: container discrepancy list. Notes: reconciliation view.",
         limitOnly));
 
     specs.add(createSpec("api_v1_containers_quasiClosed",
-        "Quasi-closed containers (transitional closure state). Use only when the user "
-            + "explicitly mentions quasi-closed containers.",
+        "Quasi-closed containers in transitional closure. Use for: quasi-closed container questions only. "
+            + "Not for: general container list (api_v1_containers). Returns: quasi-closed container list. "
+            + "Notes: optional minContainerId bound.",
         paramMap(RECON_QUERY_LIMIT, "integer", RECON_QUERY_MIN_CONTAINER_ID, "integer")));
 
+    specs.add(createSpec("api_v1_containers_keys",
+        "Lists the keys that store data in one container (container-to-key mapping). Use for: which keys live in "
+            + "container N, data affected if container N is missing. Not for: listing containers (api_v1_containers), "
+            + "keys by path (api_v1_keys_listKeys). Returns: totalCount, lastKey, keys with path/size/versions/"
+            + "blockIds. Notes: unknown container id gives totalCount 0; page may be partial.",
+        linkedParams(RECON_QUERY_CONTAINER_ID, prop("integer", describeParam(RECON_QUERY_CONTAINER_ID, "integer")),
+            RECON_QUERY_LIMIT, limitParam()),
+        Collections.singletonList(RECON_QUERY_CONTAINER_ID)));
+
+    specs.add(createSpec("api_v1_containers_replicaHistory",
+        "Replica placement history Recon has recorded for one container. Use for: which datanodes held replicas, "
+            + "replica timeline. Not for: live health checks (api_v1_containers_unhealthy*). Returns: datanodeUuid, "
+            + "datanodeHost, firstSeenTime, lastSeenTime, lastBcsId, state, dataChecksum. Notes: unknown container "
+            + "returns []; times are epoch ms.",
+        linkedParams(RECON_QUERY_CONTAINER_ID, prop("integer", describeParam(RECON_QUERY_CONTAINER_ID, "integer"))),
+        Collections.singletonList(RECON_QUERY_CONTAINER_ID)));
+
     specs.add(createSpec("api_v1_containers_unhealthy_export",
-        "List/export jobs for unhealthy container data exports. Use when the user asks about "
-            + "export jobs or downloading unhealthy container reports — not for listing "
-            + "unhealthy containers themselves.",
+        "Lists unhealthy-container export jobs; does not start an export. Use for: unhealthy export job status, "
+            + "is the export finished, queued jobs. Not for: listing unhealthy containers "
+            + "(api_v1_containers_unhealthy) or starting/downloading an export (not available). Returns: jobId, state, "
+            + "status, submittedAt, progressPercent, queuePosition, startedAt, completedAt, estimatedTotal, "
+            + "totalRecords, fileName. Notes: Standard Mode only (not Code Mode); read-only; do not relay server "
+            + "file paths.",
         null));
   }
 
@@ -162,45 +185,45 @@ public class LlmToolSpecFactory {
         RECON_QUERY_LIMIT, "integer", RECON_QUERY_START_PREFIX, "string",
         RECON_OPEN_KEY_INCLUDE_FSO, "boolean", RECON_OPEN_KEY_INCLUDE_NON_FSO, "boolean");
     specs.add(createSpec("api_v1_keys_open",
-        "Open (uncommitted/in-progress) keys — active writes not yet finalized. Use when "
-            + "the user mentions open, in-progress, uncommitted, or unfinished uploads. "
-            + "Set includeFso true for FSO buckets, includeNonFso true for OBS/legacy layouts "
-            + "(both true when bucket type is unknown). Optional startPrefix scopes to a path. "
-            + "Do NOT use for committed file listings (api_v1_keys_listKeys) or aggregate "
-            + "open-key counts only (api_v1_keys_open_summary).",
+        "Open (uncommitted) keys for active writes. Use for: open, in-progress, or unfinished uploads. "
+            + "Not for: committed file listings (api_v1_keys_listKeys) or counts only (api_v1_keys_open_summary). "
+            + "Returns: open key records. Notes: set includeFso/includeNonFso for bucket layout.",
         openKeysParams));
 
     specs.add(createSpec("api_v1_keys_open_summary",
-        "Aggregate counts/stats for open keys cluster-wide or scoped. Use when the user wants "
-            + "how many open keys exist without listing each key. Pair with clusterState for "
-            + "'total keys vs open keys' questions.",
+        "Aggregate open-key counts cluster-wide. Use for: how many open keys without listing each. "
+            + "Not for: listing open keys (api_v1_keys_open). Returns: summary counts. Notes: pairs with clusterState.",
         null));
 
     specs.add(createSpec("api_v1_keys_open_mpu_summary",
-        "Summary of open multipart upload (MPU) keys. Use when the user mentions MPU, "
-            + "multipart uploads, or incomplete multipart writes.",
+        "Summary of open multipart upload (MPU) keys. Use for: MPU or incomplete multipart uploads. "
+            + "Not for: non-MPU open keys (api_v1_keys_open_summary). Returns: MPU open-key summary. "
+            + "Notes: aggregate only; use api_v1_keys_open to list MPU keys.",
         null));
 
     specs.add(createSpec("api_v1_keys_deletePending_summary",
-        "Aggregate summary of keys marked for deletion. Use for counts/overview of pending "
-            + "deletes — not for listing individual pending-delete keys.",
+        "Aggregate summary of keys marked for deletion. Use for: pending-delete counts/overview. "
+            + "Not for: listing pending-delete keys (api_v1_keys_deletePending). Returns: summary totals. "
+            + "Notes: cluster-wide aggregate only.",
         null));
 
     Map<String, Object> deletePendingParams = paramMap(
         RECON_QUERY_LIMIT, "integer", RECON_QUERY_START_PREFIX, "string");
     specs.add(createSpec("api_v1_keys_deletePending",
-        "List keys pending deletion under an optional prefix. Use when the user asks about "
-            + "delete-pending or tombstoned keys (files). For directory-level pending deletes "
-            + "use api_v1_keys_deletePending_dirs.",
+        "List keys pending deletion under an optional prefix. Use for: delete-pending/tombstoned files. "
+            + "Not for: pending-delete directories (api_v1_keys_deletePending_dirs). Returns: key list. "
+            + "Notes: optional startPrefix scopes results.",
         deletePendingParams));
 
     specs.add(createSpec("api_v1_keys_deletePending_dirs",
-        "List directories pending deletion. Use when the user asks about pending-delete "
-            + "directories or dir-level cleanup — not individual files.",
+        "List directories pending deletion. Use for: pending-delete directory cleanup. Not for: pending-delete "
+            + "files (api_v1_keys_deletePending). Returns: directory list. Notes: max limit applies.",
         paramMap(RECON_QUERY_LIMIT, "integer")));
 
     specs.add(createSpec("api_v1_keys_deletePending_dirs_summary",
-        "Summary counts for directories pending deletion. Use for overview only.",
+        "Summary counts for directories pending deletion. Use for: directory pending-delete overview only. "
+            + "Not for: listing dirs (api_v1_keys_deletePending_dirs). Returns: summary counts. "
+            + "Notes: cluster-wide aggregate only.",
         null));
 
     Map<String, Object> listKeysParams = paramMap(
@@ -208,87 +231,231 @@ public class LlmToolSpecFactory {
         RECON_QUERY_REPLICATION_TYPE, "string", RECON_QUERY_CREATION_DATE, "string",
         RECON_QUERY_KEY_SIZE, "integer");
     specs.add(createSpec("api_v1_keys_listKeys",
-        "List committed keys/files under a bucket-scoped prefix with optional filters "
-            + "(replicationType RATIS/EC, creationDate, minimum keySize). REQUIRED: startPrefix "
-            + "at least /<volume>/<bucket> — never '/' alone. Use to enumerate or filter files "
-            + "('list files in bucket', 'large keys', 'EC keys'). Do NOT use for disk-usage totals "
-            + "(api_v1_namespace_usage), open/uncommitted keys (api_v1_keys_open), or namespace "
-            + "counts without listing keys (api_v1_namespace_summary).",
-        listKeysParams));
+        "List committed keys under a bucket-scoped prefix with optional filters. Use for: list files in bucket, "
+            + "large keys, EC/RATIS keys. Not for: disk usage (api_v1_namespace_usage), open keys (api_v1_keys_open). "
+            + "Returns: key metadata list. Notes: startPrefix required at /volume/bucket or deeper.",
+        listKeysParams,
+        Collections.singletonList(RECON_QUERY_START_PREFIX)));
 
+    specs.add(createSpec("api_v1_keys_deletePending_buckets",
+        "Buckets ranked by pending deletion bytes (replicated sizes). Use for: which bucket has most delete-pending "
+            + "data. Not for: individual pending keys (api_v1_keys_deletePending). Returns: volumeName, bucketName, "
+            + "pending byte counts. Notes: cluster-wide scan; can be slow on large clusters.",
+        limitOnly));
   }
 
   private void addVolumeUtilizationAndNamespaceToolSpecs(List<ToolSpec> specs, Map<String, Object> limitOnly) {
     specs.add(createSpec("api_v1_volumes",
-        "Ozone volume list (max 1000). Use when the user asks to list volumes or how many volumes "
-            + "exist. For buckets within a volume use api_v1_buckets with the volume parameter.",
+        "Ozone volume list (up to limit). Use for: list volumes, how many volumes exist. "
+            + "Not for: buckets in a volume (api_v1_buckets). Returns: volume list. Notes: optional limit.",
         paramMap(RECON_QUERY_LIMIT, "integer")));
 
     specs.add(createSpec("api_v1_buckets",
-        "Bucket list (max 1000), optionally filtered by volume. Use when the user asks about "
-            + "buckets in a volume or bucket inventory. Set volume when the user names a volume.",
+        "Bucket list (up to limit), optionally filtered by volume. Use for: buckets in a volume, bucket inventory. "
+            + "Not for: volume list (api_v1_volumes). Returns: bucket list. Notes: set volume when user names one.",
         paramMap(RECON_QUERY_VOLUME, "string", RECON_QUERY_LIMIT, "integer")));
 
     specs.add(createSpec("api_v1_task_status",
-        "Recon background sync task status (OM/SCM delta lag, last update timestamps). Use when "
-            + "the user asks whether Recon is up to date, task lag, or 'when did Recon last sync'.",
+        "Recon background sync task status and delta lag. Use for: is Recon up to date, last sync time, task lag. "
+            + "Not for: SCM snapshot download status (api_v1_triggerdbsync_scm_snapshot_status). Returns: task stats. "
+            + "Notes: OM/SCM delta lag timestamps.",
         null));
 
     specs.add(createSpec("api_v1_utilization_fileCount",
-        "Distribution of file counts by size tier (optionally per volume/bucket). Use for "
-            + "histogram-style 'how many small vs large files' questions. fileSize selects a single "
-            + "bin by its exact upper bound in bytes, not an arbitrary size or cumulative threshold; "
-            + "for example, upper bound 2048 represents files over 1024 and up to 2048 bytes. A "
-            + "positive non-bin value returns no results. Not for listing individual files "
-            + "(api_v1_keys_listKeys).",
+        "File-count distribution by size tier (optional volume/bucket). Use for: small vs large file histogram. "
+            + "Not for: listing files (api_v1_keys_listKeys). Returns: size-tier counts. Notes: fileSize is rounded "
+            + "up to a bin; single-bin lookup only when volume, bucket, and fileSize are all set.",
         paramMap(RECON_QUERY_VOLUME, "string", RECON_QUERY_BUCKET, "string",
             RECON_QUERY_FILE_SIZE, "integer")));
 
     specs.add(createSpec("api_v1_utilization_containerCount",
-        "Distribution of container counts by size tier. Use for container size histogram "
-            + "questions at cluster level.",
+        "Container-count distribution by size tier. Use for: container size histogram at cluster level. "
+            + "Not for: container inventory (api_v1_containers). Returns: tier counts. "
+            + "Notes: containerSize is bin bound.",
         paramMap(RECON_QUERY_CONTAINER_SIZE, "integer")));
 
     Map<String, Object> nsParams = paramMap(RECON_ENTITY_PATH, "string");
+    List<String> pathRequired = Collections.singletonList(RECON_ENTITY_PATH);
     specs.add(createSpec("api_v1_namespace_summary",
-        "Namespace metadata summary for a path (counts, quotas overview without full usage math). "
-            + "Use for 'what is under this path' summary. For disk usage totals prefer "
-            + "api_v1_namespace_usage; for listing files prefer api_v1_keys_listKeys.",
-        nsParams));
+        "Namespace metadata summary for a path. Use for: what is under this path (counts/overview). "
+            + "Not for: disk usage totals (api_v1_namespace_usage) or file listing (api_v1_keys_listKeys). "
+            + "Returns: path summary. Notes: path required.",
+        nsParams, pathRequired));
 
     specs.add(createSpec("api_v1_namespace_usage",
-        "Disk usage (du-style totals) for a path with optional sub-path breakdown. Use when "
-            + "the user asks 'how much space', 'disk usage', 'total size' — NOT for listing "
-            + "individual files (api_v1_keys_listKeys). Set path to /volume, /volume/bucket, "
-            + "or deeper. Optional files/replica/sortSubPaths flags control breakdown detail.",
+        "Disk usage (du-style) for a path with optional sub-path breakdown. Use for: how much space, total size. "
+            + "Not for: listing files (api_v1_keys_listKeys). Returns: usage totals and optional sub-paths. "
+            + "Notes: sortSubPaths defaults true (top 30).",
         paramMap(RECON_ENTITY_PATH, "string", RECON_NAMESPACE_USAGE_FILES, "boolean",
-            RECON_NAMESPACE_USAGE_REPLICA, "boolean", RECON_NAMESPACE_USAGE_SORT_SUB_PATHS, "boolean")));
+            RECON_NAMESPACE_USAGE_REPLICA, "boolean", RECON_NAMESPACE_USAGE_SORT_SUB_PATHS, "boolean"),
+        pathRequired));
 
     specs.add(createSpec("api_v1_namespace_quota",
-        "Quota usage for a namespace path (volume/bucket/key quota consumption). Use when the "
-            + "user asks about quota limits or quota usage — not general disk usage "
-            + "(api_v1_namespace_usage).",
-        nsParams));
+        "Quota usage for a namespace path. Use for: quota limits and quota consumption. "
+            + "Not for: general disk usage (api_v1_namespace_usage). Returns: quota usage. Notes: path required.",
+        nsParams, pathRequired));
 
     specs.add(createSpec("api_v1_namespace_dist",
-        "File size distribution under a namespace path. Use for size histogram / distribution "
-            + "questions at a path — not for listing keys.",
-        nsParams));
+        "File size distribution under a namespace path. Use for: size histogram at a path. "
+            + "Not for: listing keys (api_v1_keys_listKeys). Returns: distribution buckets. Notes: path required.",
+        nsParams, pathRequired));
 
   }
 
+  private void addDatanodeSyncAndPendingToolSpecs(List<ToolSpec> specs, Map<String, Object> limitOnly) {
+    specs.add(createSpec("api_v1_triggerdbsync_scm_snapshot_status",
+        "Read-only SCM DB snapshot sync status; does not start a sync. Use for: is SCM snapshot sync running, last "
+            + "outcome. Not for: starting sync (no tool). Returns: status, phase, startedAt, finishedAt, durationMs, "
+            + "cancelAllowed, lastError. Notes: 0 timestamps mean never; name contains trigger but call is read-only.",
+        null));
+
+    Map<String, Object> pendingDeletionParams = linkedParams(RECON_QUERY_COMPONENT,
+        prop("string", describeParam(RECON_QUERY_COMPONENT, "string"), "scm", "om"));
+    specs.add(createSpec("api_v1_pendingDeletion",
+        "Pending deletion backlog for SCM or OM. Use for: how much is pending deletion in OM/SCM. Not for: datanode "
+            + "backlog (component=dn rejected) or per-bucket view (api_v1_keys_deletePending_buckets). Returns: scm "
+            + "block totals or om pendingDirectorySize, pendingKeySize, totalSize. Notes: -1 means not computed.",
+        pendingDeletionParams,
+        Collections.singletonList(RECON_QUERY_COMPONENT)));
+
+    specs.add(createSpec("api_v1_datanodes_decommission_info",
+        "Datanodes in DECOMMISSIONING with SCM metrics and container lists. Use for: which nodes decommissioning, "
+            + "progress. Not for: all datanodes (api_v1_datanodes). Returns: DatanodesDecommissionInfo array. "
+            + "Notes: live SCM; excludes DECOMMISSIONED nodes.",
+        null));
+
+    specs.add(createSpec("api_v1_datanodes_decommission_info_datanode",
+        "Decommission status for one datanode (uuid preferred over ipAddress). Use for: named decommissioning node. "
+            + "Not for: full list (api_v1_datanodes_decommission_info). Returns: filtered DatanodesDecommissionInfo. "
+            + "Notes: no match returns empty; need uuid or ipAddress.",
+        linkedParams(RECON_QUERY_UUID, prop("string", describeParam(RECON_QUERY_UUID, "string")),
+            RECON_QUERY_IP_ADDRESS, prop("string", describeParam(RECON_QUERY_IP_ADDRESS, "string"))),
+        Collections.emptyList()));
+
+    specs.add(createSpec("api_v1_features_disabledFeatures",
+        "Recon features disabled in configuration. Use for: is heatmap disabled, which features are off. "
+            + "Not for: cluster health (api_v1_clusterState). Returns: feature name strings. Notes: [] means none.",
+        null));
+  }
+
+  private static Map<String, Object> linkedParams(Object... namePropPairs) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    for (int i = 0; i < namePropPairs.length; i += 2) {
+      map.put((String) namePropPairs[i], namePropPairs[i + 1]);
+    }
+    return map;
+  }
+
+  private static Map<String, Object> prop(String type, String description, String... enumValues) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    map.put("type", type);
+    map.put("description", description);
+    if (enumValues != null && enumValues.length > 0) {
+      map.put("enum", Arrays.asList(enumValues));
+    }
+    return map;
+  }
+
+  private static Map<String, Object> limitParam() {
+    return prop("integer", LIMIT_PARAM_DESCRIPTION);
+  }
+
   private static Map<String, Object> paramMap(String... nameTypePairs) {
-    Map<String, Object> params = new HashMap<>();
+    Map<String, Object> params = new LinkedHashMap<>();
     for (int i = 0; i < nameTypePairs.length; i += 2) {
-      params.put(nameTypePairs[i], nameTypePairs[i + 1]);
+      String name = nameTypePairs[i];
+      String type = nameTypePairs[i + 1];
+      params.put(name, prop(type, describeParam(name, type), enumForParam(name)));
     }
     return params;
   }
 
-  private ToolSpec createSpec(String name, String description, Map<String, Object> params) {
-    if (params == null) {
-      params = new HashMap<>();
+  private static String describeParam(String name, String type) {
+    switch (name) {
+    case RECON_QUERY_LIMIT:
+      return LIMIT_PARAM_DESCRIPTION;
+    case RECON_ENTITY_PATH:
+      return "Namespace path. Required on namespace_summary, namespace_usage, namespace_quota, and namespace_dist. "
+          + "Accepted /volume, /volume/bucket, or deeper.";
+    case RECON_QUERY_START_PREFIX:
+      return "Key path prefix. Required on api_v1_keys_listKeys (at least /volume/bucket). "
+          + "May narrow open-keys and delete-pending listings when not required. Accepted path starting with /.";
+    case RECON_QUERY_CONTAINER_STATE:
+      return "Unhealthy container SCM state. Required. No default. Accepted MISSING, EMPTY_MISSING, "
+          + "UNDER_REPLICATED, OVER_REPLICATED, MIS_REPLICATED, ALL_REPLICAS_BAD, NEGATIVE_SIZE, REPLICA_MISMATCH.";
+    case RECON_QUERY_FILTER:
+      return "Which side lacks the container in OM/SCM mismatch. Optional. Default SCM. Accepted OM or SCM.";
+    case RECON_QUERY_VOLUME:
+      return "Volume name to scope the listing. Optional. Default all volumes in scope.";
+    case RECON_QUERY_BUCKET:
+      return "Bucket name to scope the listing. Optional. Default all buckets in scope.";
+    case RECON_QUERY_REPLICATION_TYPE:
+      return "Replication type filter for listKeys. Optional. Default no filter. Accepted RATIS or EC.";
+    case RECON_QUERY_MAX_CONTAINER_ID:
+      return "Upper bound container id (exclusive). Default 0 disables. When set, returns container ids strictly "
+          + "less than this value (unhealthy listings). Accepted non-negative integer.";
+    case RECON_QUERY_MIN_CONTAINER_ID:
+      return "Lower bound container id (exclusive). Default 0 disables. When set without maxContainerId, returns "
+          + "container ids strictly greater than this value. Accepted non-negative integer.";
+    case RECON_QUERY_CONTAINER_ID:
+      return "Container id to look up. Required for container-scoped tools. Accepted positive integer container id.";
+    case RECON_OPEN_KEY_INCLUDE_FSO:
+      return "Include open keys from FSO buckets. Optional. Default false. Accepted true or false.";
+    case RECON_OPEN_KEY_INCLUDE_NON_FSO:
+      return "Include open keys from OBS/legacy buckets. Optional. Default false. Accepted true or false.";
+    case RECON_QUERY_CREATION_DATE:
+      return "Filter keys created on or after this date. Optional. Default no filter. "
+          + "Accepted format MM-dd-yyyy HH:mm:ss (matched created-on/after).";
+    case RECON_QUERY_KEY_SIZE:
+      return "Minimum key data size in bytes. Optional. Default 0 (no minimum). Accepted non-negative integer.";
+    case RECON_QUERY_FILE_SIZE:
+      return "File-count histogram bin selector in bytes. Default 0 returns all bins (optionally filtered by "
+          + "volume/bucket). Recon rounds the value up to a bin upper bound; a single-bin result is returned only "
+          + "when volume, bucket and fileSize are all set.";
+    case RECON_QUERY_CONTAINER_SIZE:
+      return "Container-count histogram bin upper bound in bytes. Optional. Default full distribution. "
+          + "Accepted positive tier upper bound.";
+    case RECON_NAMESPACE_USAGE_FILES:
+      return "Include per-file breakdown in disk usage. Optional. Default false. Accepted true or false.";
+    case RECON_NAMESPACE_USAGE_REPLICA:
+      return "Include replicated sizes in disk usage. Optional. Default false. Accepted true or false.";
+    case RECON_NAMESPACE_USAGE_SORT_SUB_PATHS:
+      return "Sort sub-paths by size (top 30). Optional. Default true. Accepted true or false.";
+    case RECON_QUERY_COMPONENT:
+      return "Backlog component: scm (SCM block deletion) or om (OM delete-pending bytes). Required. "
+          + "No default. Accepted scm or om (case-insensitive).";
+    case RECON_QUERY_UUID:
+      return "Datanode UUID. Optional. Default none. Accepted datanode UUID; preferred over ipAddress when both set.";
+    case RECON_QUERY_IP_ADDRESS:
+      return "Datanode hostname or IP. Optional. Default none. Accepted hostname or IP when uuid not given.";
+    default:
+      throw new IllegalStateException("Missing parameter description for " + name + " (" + type + ")");
     }
-    return new ToolSpec(name, description, params);
+  }
+
+  private static String[] enumForParam(String name) {
+    if (RECON_QUERY_CONTAINER_STATE.equals(name)) {
+      return new String[] {"MISSING", "EMPTY_MISSING", "UNDER_REPLICATED", "OVER_REPLICATED", "MIS_REPLICATED",
+          "ALL_REPLICAS_BAD", "NEGATIVE_SIZE", "REPLICA_MISMATCH"};
+    }
+    if (RECON_QUERY_FILTER.equals(name)) {
+      return new String[] {"OM", "SCM"};
+    }
+    if (RECON_QUERY_REPLICATION_TYPE.equals(name)) {
+      return new String[] {"RATIS", "EC"};
+    }
+    return null;
+  }
+
+  private ToolSpec createSpec(String name, String description, Map<String, Object> params) {
+    return createSpec(name, description, params, Collections.emptyList());
+  }
+
+  private ToolSpec createSpec(String name, String description, Map<String, Object> params,
+                              List<String> required) {
+    if (params == null) {
+      params = new LinkedHashMap<>();
+    }
+    return new ToolSpec(name, description, params, required);
   }
 }

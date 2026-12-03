@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.ozone.recon.ReconConstants;
 import org.apache.hadoop.ozone.recon.chatbot.ChatbotConfigKeys;
 import org.apache.hadoop.ozone.recon.chatbot.ChatbotException;
 import org.apache.hadoop.ozone.recon.chatbot.llm.GenParams;
@@ -55,6 +56,10 @@ public class ChatbotAgent {
 
   // listKeys can return millions of rows, so validateToolCall requires a bucket-scoped prefix for it.
   private static final String LIST_KEYS_TOOL = "api_v1_keys_listKeys";
+  private static final String CONTAINER_KEYS_TOOL = "api_v1_containers_keys";
+  private static final String CONTAINER_REPLICA_HISTORY_TOOL = "api_v1_containers_replicaHistory";
+  private static final String PENDING_DELETION_TOOL = "api_v1_pendingDeletion";
+  private static final String DECOMMISSION_DATANODE_TOOL = "api_v1_datanodes_decommission_info_datanode";
 
   private final LLMClient llmClient;
   private final ReconQueryExecutor reconQueryExecutor;
@@ -599,8 +604,46 @@ public class ChatbotAgent {
           "limit up to 1000 to narrow the sample.";
     }
 
+    if (CONTAINER_KEYS_TOOL.equals(toolName) || CONTAINER_REPLICA_HISTORY_TOOL.equals(toolName)) {
+      if (!hasPositiveContainerId(parameters)) {
+        return toolName + " needs containerId set to a positive container id.";
+      }
+    }
+
+    if (PENDING_DELETION_TOOL.equals(toolName)) {
+      String component = parameters == null ? null : parameters.get(ReconConstants.RECON_QUERY_COMPONENT);
+      if (component == null || component.trim().isEmpty()) {
+        return "api_v1_pendingDeletion needs component set to scm or om.";
+      }
+      String normalized = component.trim().toLowerCase();
+      if ("dn".equals(normalized)) {
+        return "api_v1_pendingDeletion needs component set to scm or om. "
+            + "Datanode-level pending deletion is not available here.";
+      }
+      if (!"scm".equals(normalized) && !"om".equals(normalized)) {
+        return "api_v1_pendingDeletion needs component set to scm or om (not '" + component + "').";
+      }
+    }
+
+    if (DECOMMISSION_DATANODE_TOOL.equals(toolName)) {
+      String uuid = parameters == null ? null : parameters.get(ReconConstants.RECON_QUERY_UUID);
+      String ipAddress = parameters == null ? null : parameters.get(ReconConstants.RECON_QUERY_IP_ADDRESS);
+      if (StringUtils.isBlank(uuid) && StringUtils.isBlank(ipAddress)) {
+        return "api_v1_datanodes_decommission_info_datanode needs at least one of uuid or ipAddress.";
+      }
+    }
+
     // All checks passed — null signals "allowed" to the caller in processQuery.
     return null;
+  }
+
+  private static boolean hasPositiveContainerId(Map<String, String> parameters) {
+    String id = parameters == null ? null : parameters.get(ReconConstants.RECON_QUERY_CONTAINER_ID);
+    try {
+      return id != null && Long.parseLong(id.trim()) > 0;
+    } catch (NumberFormatException e) {
+      return false;
+    }
   }
 
   /**
