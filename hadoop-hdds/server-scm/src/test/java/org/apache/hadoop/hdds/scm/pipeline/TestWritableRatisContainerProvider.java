@@ -157,8 +157,8 @@ class TestWritableRatisContainerProvider {
   @CsvSource({"FAILED_TO_FIND_NODES_WITH_SPACE, no_space", "FAILED_TO_FIND_HEALTHY_NODES, no_suitable_node",
       "INTERNAL_ERROR, other"})
   void countsOneTerminalFailureAndPreservesException(ResultCodes code, String reason) throws Exception {
-    when(pipelineManager.createPipeline(REPLICATION_CONFIG, StorageTier.getDefaultTier()))
-        .thenThrow(new SCMException("original failure", code));
+    SCMException original = new SCMException("original failure", code);
+    when(pipelineManager.createPipeline(REPLICATION_CONFIG, StorageTier.getDefaultTier())).thenThrow(original);
 
     IOException failure = assertThrows(IOException.class, () -> createSubject().getContainer(
         CONTAINER_SIZE, REPLICATION_CONFIG, OWNER, NO_EXCLUSION, StorageTier.getDefaultTier()));
@@ -167,6 +167,7 @@ class TestWritableRatisContainerProvider {
     assertEquals("Unable to allocate a container to the block of size: " + CONTAINER_SIZE
         + ", replicationConfig: " + REPLICATION_CONFIG + ", for storageTier: " + StorageTier.getDefaultTier()
         + ". original failure", failure.getMessage());
+    assertSame(original, failure.getCause());
     assertFailureCount(reason, 1);
     verifyPipelineCreated();
   }

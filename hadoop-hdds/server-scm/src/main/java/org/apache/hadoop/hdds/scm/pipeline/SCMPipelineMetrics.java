@@ -157,7 +157,7 @@ public final class SCMPipelineMetrics implements MetricsSource {
     tierPlacementFailures.get(requestedTier).get(PlacementFailureReason.fromException(failure)).incr();
   }
 
-  enum PlacementFailureReason {
+  public enum PlacementFailureReason {
     NO_SPACE("no_space"),
     NO_SUITABLE_NODE("no_suitable_node"),
     OTHER("other");
@@ -168,8 +168,19 @@ public final class SCMPipelineMetrics implements MetricsSource {
       this.label = label;
     }
 
-    String getLabel() {
+    public String getLabel() {
       return label;
+    }
+
+    /**
+     * Classifies a failed tier allocation attempt by its own result code, or by that of its cause when the failure
+     * is not an {@link SCMException}.
+     */
+    public static PlacementFailureReason of(IOException failure) {
+      if (!(failure instanceof SCMException) && failure.getCause() instanceof IOException) {
+        return fromException((IOException) failure.getCause());
+      }
+      return fromException(failure);
     }
 
     private static PlacementFailureReason fromException(IOException failure) {

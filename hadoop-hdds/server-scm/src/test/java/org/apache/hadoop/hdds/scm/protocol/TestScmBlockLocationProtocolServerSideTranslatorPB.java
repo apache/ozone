@@ -32,6 +32,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -78,6 +79,8 @@ import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.container.upgrade.UpgradeUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests that {@link ScmBlockLocationProtocolServerSideTranslatorPB} forwards the
@@ -219,6 +222,39 @@ class TestScmBlockLocationProtocolServerSideTranslatorPB {
             "owner", new ExcludeList(), "", OzoneStoragePolicy.getDefaultPolicy(), false));
     assertEquals(SCMException.ResultCodes.PIPELINE_NOT_FOUND, error.getResult());
     assertEquals("waited pipeline disappeared", error.getMessage());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void unavailableStorageTierIsReportedOnlyToOmThatSendsStoragePolicy(boolean withStoragePolicy) throws Exception {
+    when(scm.checkLeader()).thenReturn(true);
+    when(scm.getVersionManager()).thenReturn(mock(ScmVersionManager.class));
+    IOException cause = new IOException("Unable to allocate a container");
+    when(impl.allocateBlock(anyLong(), anyInt(), any(ReplicationConfig.class),
+        anyString(), any(), anyString(), any(StoragePolicy.class), anyBoolean()))
+        .thenThrow(new SCMException("No capacity", cause, SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE));
+
+    AllocateScmBlockRequestProto.Builder allocation = AllocateScmBlockRequestProto.newBuilder()
+        .setSize(1024)
+        .setNumBlocks(1)
+        .setType(ReplicationType.RATIS)
+        .setFactor(ReplicationFactor.THREE)
+        .setOwner("owner");
+    if (withStoragePolicy) {
+      allocation.setStoragePolicy(OzoneStoragePolicy.HOT.toProto()).setAllowFallBack(false);
+    }
+    SCMBlockLocationResponse response = service.send(null, SCMBlockLocationRequest.newBuilder()
+        .setCmdType(ScmBlockLocationProtocolProtos.Type.AllocateScmBlock)
+        .setAllocateScmBlockRequest(allocation)
+        .build());
+
+    if (withStoragePolicy) {
+      assertEquals(ScmBlockLocationProtocolProtos.Status.STORAGE_TIER_UNAVAILABLE, response.getStatus());
+      assertEquals("No capacity", response.getMessage());
+    } else {
+      assertEquals(ScmBlockLocationProtocolProtos.Status.INTERNAL_ERROR, response.getStatus());
+      assertEquals(cause.getMessage(), response.getMessage());
+    }
   }
 
   @Test

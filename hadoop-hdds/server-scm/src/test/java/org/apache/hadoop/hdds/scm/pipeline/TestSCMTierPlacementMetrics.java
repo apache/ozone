@@ -97,6 +97,17 @@ class TestSCMTierPlacementMetrics {
   }
 
   @Test
+  void classifiesWrappedFailureByItsCause() {
+    SCMException noSpace = new SCMException(ResultCodes.FAILED_TO_FIND_NODES_WITH_SPACE);
+
+    assertEquals(PlacementFailureReason.NO_SPACE, PlacementFailureReason.of(noSpace));
+    assertEquals(PlacementFailureReason.NO_SPACE, PlacementFailureReason.of(new IOException("wrapped", noSpace)));
+    assertEquals(PlacementFailureReason.OTHER, PlacementFailureReason.of(new IOException("no cause")));
+    assertEquals(PlacementFailureReason.OTHER,
+        PlacementFailureReason.of(new SCMException("missing pipeline", noSpace, ResultCodes.PIPELINE_NOT_FOUND)));
+  }
+
+  @Test
   void publishesStableReasonLabels() {
     assertEquals("no_space", PlacementFailureReason.NO_SPACE.getLabel());
     assertEquals("no_suitable_node", PlacementFailureReason.NO_SUITABLE_NODE.getLabel());

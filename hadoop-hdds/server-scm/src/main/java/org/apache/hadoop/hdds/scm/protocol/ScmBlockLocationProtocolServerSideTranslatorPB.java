@@ -228,17 +228,27 @@ public final class ScmBlockLocationProtocolServerSideTranslatorPB
       storagePolicy = OzoneStoragePolicy.getDefaultPolicy();
       allowFallback = false;
     }
-    List<AllocatedBlock> allocatedBlocks =
-        impl.allocateBlock(request.getSize(),
-            request.getNumBlocks(),
-            ReplicationConfig.fromProto(
-                request.getType(),
-                request.getFactor(),
-                request.getEcReplicationConfig()),
-            request.getOwner(),
-            ExcludeList.getFromProtoBuf(request.getExcludeList()),
-            request.getClient(),
-            storagePolicy, allowFallback);
+    List<AllocatedBlock> allocatedBlocks;
+    try {
+      allocatedBlocks =
+          impl.allocateBlock(request.getSize(),
+              request.getNumBlocks(),
+              ReplicationConfig.fromProto(
+                  request.getType(),
+                  request.getFactor(),
+                  request.getEcReplicationConfig()),
+              request.getOwner(),
+              ExcludeList.getFromProtoBuf(request.getExcludeList()),
+              request.getClient(),
+              storagePolicy, allowFallback);
+    } catch (SCMException e) {
+      // An OM that sends no storage policy does not know STORAGE_TIER_UNAVAILABLE; it gets the underlying failure.
+      if (!request.hasStoragePolicy() && e.getResult() == SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE
+          && e.getCause() instanceof IOException) {
+        throw (IOException) e.getCause();
+      }
+      throw e;
+    }
 
     AllocateScmBlockResponseProto.Builder builder =
         AllocateScmBlockResponseProto.newBuilder();
