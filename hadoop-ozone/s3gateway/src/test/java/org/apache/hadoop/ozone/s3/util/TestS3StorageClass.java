@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.s3.util;
 
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_STANDARD_STORAGE_CLASS_USE_CLIENT_DEFAULT_KEY;
+import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_STORAGE_CLASS_CLIENT_OVERRIDE;
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_STORAGE_CLASS_REDUCED_REDUNDANCY_STORAGE_POLICY;
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_STORAGE_CLASS_STANDARD_IA_STORAGE_POLICY;
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_STORAGE_CLASS_STANDARD_STORAGE_POLICY;
@@ -49,6 +50,7 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -491,6 +493,142 @@ class TestS3StorageClass {
     assertEquals(a.hashCode(), b.hashCode());
     // Unset fields stay null rather than taking a default.
     assertNull(S3StorageClassSpec.newBuilder().build().getReplicationType());
+  }
+
+  private static S3StorageClassResolver resolverWithClientOverride(String mode) {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OZONE_S3G_STORAGE_CLASS_CLIENT_OVERRIDE, mode);
+    return new S3StorageClassResolver(conf);
+  }
+
+  @Test
+  void testClientOverrideAllowByDefault() {
+    S3StorageClassResolver resolver = new S3StorageClassResolver(new OzoneConfiguration());
+
+    ResolvedStorageClass resolved = resolver.resolve(S3_STORAGE_CLASS_GLACIER, null, null, EC_6_3,
+        OzoneStoragePolicy.WARM);
+
+    assertEquals(RATIS_THREE, resolved.getReplicationConfig());
+    assertEquals(OzoneStoragePolicy.COLD, resolved.getStoragePolicy());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"Allow", "IGNORE", " reject "})
+  void testClientOverrideIsCaseInsensitive(String mode) {
+    resolverWithClientOverride(mode);
+  }
+
+  @Test
+  void testConstructionRejectsUnknownClientOverride() {
+    IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+        () -> resolverWithClientOverride("deny"));
+    assertThat(e).hasMessageContaining(OZONE_S3G_STORAGE_CLASS_CLIENT_OVERRIDE).hasMessageContaining("deny");
+  }
+
+  /** Without the header, every mode gives the same result: client, then bucket replication, and no policy. */
+  @ParameterizedTest
+  @ValueSource(strings = {"allow", "ignore", "reject"})
+  void testClientOverrideWithoutHeader(String mode) {
+    S3StorageClassResolver resolver = resolverWithClientOverride(mode);
+
+    for (String header : new String[] {null, ""}) {
+      ResolvedStorageClass bucketOnly = resolver.resolve(header, null, null, EC_6_3, OzoneStoragePolicy.WARM);
+      assertEquals(EC_6_3, bucketOnly.getReplicationConfig());
+      assertNull(bucketOnly.getStoragePolicy());
+      assertEquals(RATIS_ONE, resolver.resolve(header, null, RATIS_ONE, EC_6_3, null).getReplicationConfig());
+      assertNull(resolver.resolve(header, null, null, null, null).getReplicationConfig());
+    }
+  }
+
+  /** An unknown class or an invalid EC layout is rejected in every mode. */
+  @ParameterizedTest
+  @ValueSource(strings = {"allow", "ignore", "reject"})
+  void testClientOverrideRejectsInvalidHeaders(String mode) {
+    S3StorageClassResolver resolver = resolverWithClientOverride(mode);
+
+    OS3Exception unknown = assertThrows(OS3Exception.class,
+        () -> resolver.resolve("random", null, null, EC_6_3, OzoneStoragePolicy.WARM));
+    assertEquals(S3ErrorTable.INVALID_STORAGE_CLASS.getCode(), unknown.getCode());
+    OS3Exception badLayout = assertThrows(OS3Exception.class,
+        () -> resolver.resolve(S3_STORAGE_CLASS_STANDARD_IA, "bad-layout", null, EC_6_3, OzoneStoragePolicy.WARM));
+    assertEquals(S3ErrorTable.INVALID_STORAGE_CLASS.getCode(), badLayout.getCode());
+  }
+
+  /** In ignore mode a valid header, and the storage-config header with it, have no effect. */
+  @Test
+  void testClientOverrideIgnore() {
+    S3StorageClassResolver resolver = resolverWithClientOverride("ignore");
+
+    ResolvedStorageClass glacier = resolver.resolve(S3_STORAGE_CLASS_GLACIER, null, null, EC_6_3,
+        OzoneStoragePolicy.WARM);
+    assertEquals(EC_6_3, glacier.getReplicationConfig());
+    assertNull(glacier.getStoragePolicy());
+    ResolvedStorageClass standardIa = resolver.resolve(S3_STORAGE_CLASS_STANDARD_IA, "rs-3-2-1024k", null,
+        RATIS_THREE, OzoneStoragePolicy.WARM);
+    assertEquals(RATIS_THREE, standardIa.getReplicationConfig());
+    assertNull(standardIa.getStoragePolicy());
+    // The gateway's own replication setting still applies, as it does without the header.
+    assertEquals(RATIS_ONE, resolver.resolve(S3_STORAGE_CLASS_STANDARD, null, RATIS_ONE, EC_6_3, null)
+        .getReplicationConfig());
+  }
+
+  /** In reject mode a header that matches the result without it is accepted and keeps its storage policy. */
+  @Test
+  void testClientOverrideRejectAcceptsMatchingHeader() {
+    S3StorageClassResolver resolver = resolverWithClientOverride("reject");
+
+    ResolvedStorageClass standard = resolver.resolve(S3_STORAGE_CLASS_STANDARD, null, null, RATIS_THREE,
+        OzoneStoragePolicy.WARM);
+    assertEquals(RATIS_THREE, standard.getReplicationConfig());
+    assertNull(standard.getStoragePolicy());
+    // STANDARD_IA takes the EC bucket's layout, so it matches the bucket.
+    assertEquals(EC_6_3, resolver.resolve(S3_STORAGE_CLASS_STANDARD_IA, null, null, EC_6_3, OzoneStoragePolicy.WARM)
+        .getReplicationConfig());
+    ResolvedStorageClass glacier = resolver.resolve(S3_STORAGE_CLASS_GLACIER, null, null, RATIS_THREE,
+        OzoneStoragePolicy.COLD);
+    assertEquals(RATIS_THREE, glacier.getReplicationConfig());
+    assertEquals(OzoneStoragePolicy.COLD, glacier.getStoragePolicy());
+    // Without client or bucket replication the server default is unknown, so replication is not compared.
+    assertEquals(RATIS_ONE, resolver.resolve(S3_STORAGE_CLASS_REDUCED_REDUNDANCY, null, null, null,
+        OzoneStoragePolicy.WARM).getReplicationConfig());
+  }
+
+  /** In reject mode a header that changes the replication or the storage policy fails the write. */
+  @Test
+  void testClientOverrideRejectsConflicts() {
+    S3StorageClassResolver resolver = resolverWithClientOverride("reject");
+
+    assertConflict(() -> resolver.resolve(S3_STORAGE_CLASS_STANDARD, null, null, EC_6_3, OzoneStoragePolicy.WARM),
+        "replication");
+    assertConflict(() -> resolver.resolve(S3_STORAGE_CLASS_STANDARD_IA, "rs-3-2-1024k", null, EC_6_3,
+        OzoneStoragePolicy.WARM), "replication");
+    // The gateway's replication setting is what the write gets without the header.
+    assertConflict(() -> resolver.resolve(S3_STORAGE_CLASS_STANDARD, null, RATIS_ONE, RATIS_THREE, null),
+        "replication");
+    assertConflict(() -> resolver.resolve(S3_STORAGE_CLASS_GLACIER, null, null, RATIS_THREE, OzoneStoragePolicy.WARM),
+        "storage policy WARM");
+    assertConflict(() -> resolver.resolve(S3_STORAGE_CLASS_GLACIER, null, null, RATIS_THREE, null),
+        "no storage policy");
+  }
+
+  /** In reject mode a configured class policy must also match the bucket's. */
+  @Test
+  void testClientOverrideRejectsConfiguredPolicyConflict() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OZONE_S3G_STORAGE_CLASS_CLIENT_OVERRIDE, "reject");
+    conf.set(OZONE_S3G_STORAGE_CLASS_STANDARD_STORAGE_POLICY, "HOT");
+    S3StorageClassResolver resolver = new S3StorageClassResolver(conf);
+
+    assertEquals(OzoneStoragePolicy.HOT, resolver.resolve(S3_STORAGE_CLASS_STANDARD, null, null, RATIS_THREE,
+        OzoneStoragePolicy.HOT).getStoragePolicy());
+    assertConflict(() -> resolver.resolve(S3_STORAGE_CLASS_STANDARD, null, null, RATIS_THREE,
+        OzoneStoragePolicy.WARM), "storage policy WARM");
+  }
+
+  private static void assertConflict(Executable resolve, String bucketSetting) {
+    OS3Exception e = assertThrows(OS3Exception.class, resolve);
+    assertEquals(S3ErrorTable.INVALID_STORAGE_CLASS.getCode(), e.getCode());
+    assertThat(e.getErrorMessage()).contains("the bucket uses " + bucketSetting);
   }
 
   /** The replication-only mapping as it was before storage policy support. */

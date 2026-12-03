@@ -2137,6 +2137,24 @@
   </property>
 
   <property>
+    <name>ozone.s3g.storage-class.client-override</name>
+    <value>allow</value>
+    <tag>OZONE, S3GATEWAY</tag>
+    <description>
+      Whether the x-amz-storage-class header of PutObject, CopyObject and
+      CreateMultipartUpload may override the bucket's replication and storage
+      policy. allow: the header decides. ignore: an unknown class is still
+      rejected, but the header and the storage-config header are otherwise
+      ignored, as if the request had not sent them. reject: the write fails with
+      InvalidStorageClass if the header asks for a different replication or
+      storage policy than the write would get without it, or for a storage
+      policy on a bucket that has none. Validated when S3 Gateway starts.
+      Invalid values prevent startup. Restart S3 Gateway for changes to take
+      effect.
+    </description>
+  </property>
+
+  <property>
     <name>ozone.s3g.secret.http.enabled</name>
     <value>false</value>
     <tag>OZONE, S3GATEWAY</tag>

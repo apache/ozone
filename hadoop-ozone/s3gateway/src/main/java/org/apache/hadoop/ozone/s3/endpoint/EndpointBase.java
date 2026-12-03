@@ -86,7 +86,6 @@ import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
-import org.apache.hadoop.hdds.client.StoragePolicy;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -122,6 +121,7 @@ import org.apache.hadoop.ozone.s3.signature.ChunksValidator;
 import org.apache.hadoop.ozone.s3.signature.SignatureInfo;
 import org.apache.hadoop.ozone.s3.util.AuditUtils;
 import org.apache.hadoop.ozone.s3.util.ReadConsistencyContext;
+import org.apache.hadoop.ozone.s3.util.ResolvedStorageClass;
 import org.apache.hadoop.ozone.s3.util.S3ContentSha256Type;
 import org.apache.hadoop.ozone.s3.util.S3GActionIamMapper;
 import org.apache.hadoop.ozone.s3.util.S3StorageClassResolver;
@@ -838,54 +838,30 @@ public abstract class EndpointBase {
     throw newError(S3ErrorTable.NOT_IMPLEMENTED, resource);
   }
 
+  /**
+   * The replication implied by the request's storage class header, without applying
+   * {@code ozone.s3g.storage-class.client-override}. Part uploads use it only to choose the write path; the part's
+   * replication and storage policy come from its multipart upload.
+   */
   protected ReplicationConfig getReplicationConfig(OzoneBucket ozoneBucket) throws OS3Exception {
-    return resolveStorageClass(ozoneBucket).getReplicationConfig();
+    return getStorageClassResolver().resolveReplicationConfig(getHeaders().getHeaderString(STORAGE_CLASS_HEADER),
+        getHeaders().getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + STORAGE_CONFIG_HEADER),
+        OzoneClientUtils.getClientConfiguredReplicationConfig(getOzoneConfiguration()),
+        ozoneBucket.getReplicationConfig());
   }
 
   /**
-   * Resolves the request's {@code x-amz-storage-class} header into the replication and storage policy for a write.
-   * Without the header, replication comes from the gateway's client setting, then the bucket, and no storage policy
-   * is sent, so OM applies the bucket policy or the cluster default.
+   * Resolves the request's {@code x-amz-storage-class} header into the replication and storage policy for a write,
+   * applying {@code ozone.s3g.storage-class.client-override}. See {@link S3StorageClassResolver#resolve}.
    *
-   * @throws OS3Exception with {@code INVALID_STORAGE_CLASS} if the class is unknown or its EC layout header is invalid
+   * @throws OS3Exception with {@code INVALID_STORAGE_CLASS} if the class is unknown, its EC layout header is invalid,
+   *     or the header conflicts with the bucket in {@code reject} mode
    */
   protected ResolvedStorageClass resolveStorageClass(OzoneBucket ozoneBucket) throws OS3Exception {
-    String storageClass = getHeaders().getHeaderString(STORAGE_CLASS_HEADER);
-    String storageConfig = getHeaders().getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + STORAGE_CONFIG_HEADER);
-    ReplicationConfig clientConfiguredReplicationConfig =
-        OzoneClientUtils.getClientConfiguredReplicationConfig(getOzoneConfiguration());
-
-    S3StorageClassResolver resolver = getStorageClassResolver();
-    ReplicationConfig replicationConfig = resolver.resolveReplicationConfig(storageClass, storageConfig,
-        clientConfiguredReplicationConfig, ozoneBucket.getReplicationConfig());
-    // resolveReplicationConfig has already rejected an unknown class.
-    StoragePolicy storagePolicy = StringUtils.isEmpty(storageClass)
-        ? null : resolver.toSpec(storageClass).getStoragePolicy();
-    return new ResolvedStorageClass(replicationConfig, storagePolicy);
-  }
-
-  /** Replication and storage policy resolved from a write request's storage class header. */
-  @Immutable
-  protected static final class ResolvedStorageClass {
-    private final ReplicationConfig replicationConfig;
-    private final StoragePolicy storagePolicy;
-
-    ResolvedStorageClass(@Nullable ReplicationConfig replicationConfig, @Nullable StoragePolicy storagePolicy) {
-      this.replicationConfig = replicationConfig;
-      this.storagePolicy = storagePolicy;
-    }
-
-    /** @return the replication, or null to use the server default. */
-    @Nullable
-    public ReplicationConfig getReplicationConfig() {
-      return replicationConfig;
-    }
-
-    /** @return the storage policy to send to OM, or null to use the bucket policy or the cluster default. */
-    @Nullable
-    public StoragePolicy getStoragePolicy() {
-      return storagePolicy;
-    }
+    return getStorageClassResolver().resolve(getHeaders().getHeaderString(STORAGE_CLASS_HEADER),
+        getHeaders().getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + STORAGE_CONFIG_HEADER),
+        OzoneClientUtils.getClientConfiguredReplicationConfig(getOzoneConfiguration()),
+        ozoneBucket.getReplicationConfig(), ozoneBucket.getStoragePolicy());
   }
 
   /**
