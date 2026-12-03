@@ -17,10 +17,16 @@
 
 package org.apache.hadoop.hdds.scm.container.export;
 
+import static org.apache.hadoop.hdds.scm.container.export.ExportLimits.DEFAULT_BATCH_SIZE;
+import static org.apache.hadoop.hdds.scm.container.export.ExportLimits.DEFAULT_PART_SIZE;
+import static org.apache.hadoop.hdds.scm.container.export.ExportLimits.MAX_PARTS;
+
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,10 +40,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.LifeCycleState;
-import org.apache.hadoop.hdds.scm.container.ContainerHealthState;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerManager;
+import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
+import org.apache.hadoop.hdds.scm.ha.NonRetriableException;
 import org.apache.ratis.util.Preconditions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,7 +53,8 @@ import org.slf4j.LoggerFactory;
 /**
  * Manages asynchronous container ID export jobs on the SCM leader.
  *
- * <p>Health filters read {@link org.apache.hadoop.hdds.scm.container.ContainerInfo#getHealthState()}
+ * <p>Health filters read
+ * {@link org.apache.hadoop.hdds.scm.container.ContainerInfo#getSimplifiedHealthStateForReporting()}
  * as last written by Replication Manager; they are not recomputed during export and may be stale
  * if RM has not yet evaluated a container.
  *
@@ -53,42 +62,57 @@ import org.slf4j.LoggerFactory;
  * and the operator must re-submit on the new leader. {@link ExportFileManager} owns on-disk layout,
  * locking, part files, and completed archives; this class tracks {@link ExportJob} state and
  * schedules work.
+ *
+ * <p>Retention: only the {@code maxRetained} most recently finished jobs stay queryable through
+ * {@link #getContainerExportStatus}, and only the {@code maxRetained} newest completed archives stay on disk. Older
+ * ones are dropped when a job finishes and when the manager starts, so an unknown job id can also mean an
+ * evicted one.
  */
 public class ContainerExportManager {
 
   private static final Logger LOG = LoggerFactory.getLogger(ContainerExportManager.class);
 
-  private static final int DEFAULT_BATCH_SIZE = 100_000;
-  private static final int DEFAULT_PART_SIZE = 500_000;
   private static final long SHUTDOWN_TIMEOUT_MS = 5_000;
+  //TODO: make ozone.scm.container.export.max.terminal.jobs configurable.
+  private static final int DEFAULT_MAX_RETAINED = 10;
 
   private final Map<ExportJob.Id, ExportJob> jobMap = new ConcurrentHashMap<>();
+  private final Map<String, ExportJob> jobsByRequestId = new ConcurrentHashMap<>();
   private final AtomicReference<ExportJob> runningJob = new AtomicReference<>();
   private final ExecutorService workerPool;
   private final ContainerManager containerManager;
   private final ExportFileManager fileManager;
   private final BooleanSupplier isLeaderReady;
-  private final int partSize;
-  private final int batchSize;
+  private final ExportSizing defaultSizing;
+  private final int maxRetained;
+  private final int maxParts;
+  // Both deque are only touched by the single worker thread, and by start() before any job is submitted.
+  private final Deque<ExportJob.Id> finishedJobIds = new ArrayDeque<>();
+  private final Deque<String> completedArchiveNames = new ArrayDeque<>();
 
   public ContainerExportManager(String scmId, ContainerManager containerManager, BooleanSupplier isLeaderReady,
       OzoneConfiguration conf) {
     this(scmId, containerManager, isLeaderReady,
-        ExportFileManager.resolveExportDirectory(conf), DEFAULT_PART_SIZE, DEFAULT_BATCH_SIZE);
+        ExportFileManager.resolveExportDirectory(conf),
+        new ExportSizing(0, 0, 0, DEFAULT_BATCH_SIZE, DEFAULT_PART_SIZE), DEFAULT_MAX_RETAINED, MAX_PARTS);
   }
 
   ContainerExportManager(String scmId, ContainerManager containerManager, BooleanSupplier isLeaderReady,
-      String exportDirectory, int partSize, int batchSize) {
-    if (partSize <= 0 || batchSize <= 0) {
-      throw new IllegalArgumentException("partSize and batchSize must be positive: partSize=" + partSize
-          + ", batchSize=" + batchSize);
+      String exportDirectory, ExportSizing defaultSizing, int maxRetained, int maxParts) {
+    // With maxRetained 0, a finished job would be dropped from jobMap at once, so its status could never be read.
+    if (maxRetained < 1) {
+      throw new IllegalArgumentException("maxRetained must be at least 1 but is " + maxRetained);
     }
+    if (maxParts < 1) {
+      throw new IllegalArgumentException("maxParts must be at least 1 but is " + maxParts);
+    }
+    this.maxParts = maxParts;
+    this.defaultSizing = Objects.requireNonNull(defaultSizing, "defaultSizing == null");
     this.containerManager = Objects.requireNonNull(containerManager, "containerManager == null");
     this.isLeaderReady = Objects.requireNonNull(isLeaderReady, "isLeaderReady == null");
     this.fileManager = new ExportFileManager(exportDirectory);
-    this.partSize = partSize;
-    this.batchSize = batchSize;
     this.workerPool = newWorkerPool(scmId);
+    this.maxRetained = maxRetained;
   }
 
   private ExecutorService newWorkerPool(String scmId) {
@@ -109,46 +133,111 @@ public class ContainerExportManager {
    */
   public void start() throws IOException {
     fileManager.start();
-    LOG.info("ContainerExportManager started (dir={}, partSize={}, batchSize={})",
-        fileManager.getExportDirectory(), partSize, batchSize);
+    completedArchiveNames.clear();
+    completedArchiveNames.addAll(fileManager.listCompletedArchiveNames());
+    trimCompletedArchives();
+    LOG.info("ContainerExportManager started (dir={}, partSize={}, batchSize={}, maxRetained={})",
+        fileManager.getExportDirectory(), defaultSizing.getPartSize(), defaultSizing.getBatchSize(), maxRetained);
   }
 
   /**
    * Submit a container ID export job on the SCM leader.
    *
-   * @return the submitted job
+   * @param maxRows upper bound on exported container IDs; {@code 0} means no limit
+   * @param requestBatchSize container IDs per listing query; {@code 0} means the manager default
+   * @param requestPartSize container IDs per part file; {@code 0} means the manager default
+   * @param requestId id the client keeps across retries of one submit; if a job was already started for it, that job
+   *                  is returned and nothing new is started.
+   * @return the submitted job, or the job already started for {@code requestId}
+   * @throws IllegalArgumentException if a size is negative or above its {@link ExportLimits} maximum
    * @throws SCMException with {@link SCMException.ResultCodes#SCM_NOT_LEADER} if this SCM is not the ready leader
    * @throws IOException if another export is already running or the export worker is shut down
    */
-  public ExportJob submitJob(ContainerID start, LifeCycleState lifeCycleState, ContainerHealthState healthState)
-      throws IOException {
+  public synchronized ExportJob submitJob(ContainerID start, LifeCycleState lifeCycleState,
+      SimplifiedContainerHealthStateForReporting healthState, long maxRows, int requestBatchSize, int requestPartSize, 
+      String requestId) throws IOException {
+    final ExportSizing sizing = new ExportSizing(maxRows, requestBatchSize, requestPartSize,
+        defaultSizing.getBatchSize(), defaultSizing.getPartSize());
+
     if (!isLeaderReady.getAsBoolean()) {
       throw new SCMException("Container ID export can only be submitted on the SCM leader",
           SCMException.ResultCodes.SCM_NOT_LEADER);
     }
 
+    final String key = requestId == null || requestId.isEmpty() ? null : requestId;
+    if (key != null) {
+      final ExportJob existing = jobsByRequestId.get(key);
+      if (existing != null) {
+        LOG.info("Returning {} for the repeated submit with request id {}", existing, key);
+        return existing;
+      }
+    }
+
     final ExportScope scope = ExportScope.of(lifeCycleState, healthState);
-    final ExportJob job = new ExportJob(scope, start, batchSize, partSize);
+    final ExportJob job = new ExportJob(scope, start, sizing, key);
     if (!runningJob.compareAndSet(null, job)) {
-      throw new IOException("Another container ID export is already running");
+      // The running job may finish right after the failed compareAndSet, so the slot can already be empty here.
+      final ExportJob running = runningJob.get();
+      throw new NonRetriableException("Another container ID export is already running"
+          + (running != null ? ": " + running.getId() : ""));
     }
 
     jobMap.put(job.getId(), job);
+    if (key != null) {
+      jobsByRequestId.put(key, job);
+    }
     try {
       workerPool.submit(() -> executeExport(job));
     } catch (RejectedExecutionException e) {
-      jobMap.remove(job.getId());
+      forget(job);
       runningJob.compareAndSet(job, null);
       throw new IOException("Container ID export worker is shut down", e);
     }
-    LOG.info("Submitted container ID export job {} (scope={}, start={}, batchSize={}, partSize={})",
-        job, scope, start, batchSize, partSize);
+    LOG.info("Submitted container ID export job {} (scope={}, start={}, maxRows={}, batchSize={}, partSize={})",
+        job, scope, start, job.getMaxRows(), job.getBatchSize(), job.getPartSize());
     return job;
   }
 
-  public ExportJob.Status getExportStatus(ExportJob.Id jobId) {
-    ExportJob job = jobMap.get(jobId);
-    return job != null ? job.getStatus() : null;
+  /**
+   * Returns the status of a job as sent to clients.
+   *
+   * @return the status, or {@code null} if the job is unknown, for example because it was evicted or SCM restarted
+   */
+  public GetContainerIdExportStatusResponseProto getContainerExportStatus(String jobId) {
+    final ExportJob job = jobMap.get(ExportJob.Id.of(jobId));
+    if (job == null) {
+      return null;
+    }
+    final ExportJob.Status status = job.getStatus();
+    final GetContainerIdExportStatusResponseProto.Builder builder = GetContainerIdExportStatusResponseProto
+        .newBuilder()
+        .setJobId(jobId)
+        .setMaxRows(job.getMaxRows())
+        .setBatchSize(job.getBatchSize())
+        .setPartSize(job.getPartSize())
+        .setElapsedMs(status.getElapsedMs())
+        .setStartContainerID(job.getStartContainerId().getProtobuf());
+    if (job.getLifeCycleState() != null) {
+      builder.setLifecycleState(job.getLifeCycleState());
+    }
+    if (job.getHealthState() != null) {
+      builder.setHealthState(job.getHealthState().name());
+    }
+    if (!status.isDone()) {
+      return builder.setState(GetContainerIdExportStatusResponseProto.ExecutionState.RUNNING)
+          .setIdsWritten(job.getIdsWritten()).build();
+    }
+    final Throwable failure = status.getException();
+    if (failure != null) {
+      return builder.setState(GetContainerIdExportStatusResponseProto.ExecutionState.FAILED)
+          .setErrorMessage(failure.getMessage() != null ? failure.getMessage() : failure.toString()).build();
+    }
+    builder.setState(GetContainerIdExportStatusResponseProto.ExecutionState.SUCCEEDED)
+        .setIdsWritten(status.getIdsWritten());
+    if (status.getIdsWritten() > 0) {
+      builder.setTarPath(fileManager.getArchivePath(job.getFileName()));
+    }
+    return builder.build();
   }
 
   public void shutdown() {
@@ -174,7 +263,7 @@ public class ContainerExportManager {
     // A job accepted but drained from the executor queue by shutdownNow() never ran; fail it.
     final ExportJob notStarted = runningJob.getAndSet(null);
     if (notStarted != null) {
-      notStarted.getFuture().completeExceptionally(new InterruptedException("Export cancelled: SCM shutting down"));
+      notStarted.fail(new InterruptedException("Export cancelled: SCM shutting down"));
     }
     try {
       fileManager.unlock();
@@ -210,13 +299,43 @@ public class ContainerExportManager {
       if (failure != null) {
         fileManager.cleanupFailedJob(job);
       }
+      // Evict before publishing the result, so a client that sees this job done also sees the eviction.
+      retain(job, failure == null && idsWritten > 0);
       final boolean cleared = runningJob.compareAndSet(job, null);
       if (failure == null) {
-        job.getFuture().complete(idsWritten);
+        job.complete(idsWritten);
       } else {
-        job.getFuture().completeExceptionally(failure);
+        job.fail(failure);
       }
       Preconditions.assertTrue(cleared);
+    }
+  }
+
+  /** Records a finished job and drops the oldest job records and archives beyond {@code maxRetained}. */
+  private void retain(ExportJob job, boolean hasArchive) {
+    finishedJobIds.addLast(job.getId());
+    while (finishedJobIds.size() > maxRetained) {
+      final ExportJob evicted = jobMap.get(finishedJobIds.removeFirst());
+      if (evicted != null) {
+        forget(evicted);
+      }
+    }
+    if (hasArchive) {
+      completedArchiveNames.addLast(job.getFileName());
+      trimCompletedArchives();
+    }
+  }
+
+  private void forget(ExportJob job) {
+    jobMap.remove(job.getId());
+    if (job.getRequestId() != null) {
+      jobsByRequestId.remove(job.getRequestId(), job);
+    }
+  }
+
+  private void trimCompletedArchives() {
+    while (completedArchiveNames.size() > maxRetained) {
+      fileManager.deleteArchive(completedArchiveNames.removeFirst());
     }
   }
 
@@ -237,7 +356,7 @@ public class ContainerExportManager {
       }
 
       if (batchIndex >= batch.size()) {
-        batch = fetchContainerIds(job, cursor);
+        batch = fetchContainerIds(job, cursor, idsWritten);
         batchIndex = 0;
         if (batch.isEmpty()) {
           break;
@@ -245,6 +364,10 @@ public class ContainerExportManager {
         cursor = nextCursor(batch);
       }
 
+      if (partNumber > maxParts) {
+        throw new IOException(job + " would need more than " + maxParts + " part files, which is the limit. "
+            + "Resubmit with a higher partSize or lower maxRows.");
+      }
       final ContainerID partStartContainerId = batch.get(batchIndex);
       try (OutputStream out = fileManager.newPartOutputStream(job.getId(), job.partFileName(partNumber))) {
         job.writeMetadataHeader(out, partNumber, partStartContainerId);
@@ -255,7 +378,7 @@ public class ContainerExportManager {
         while (idsInCurrentPart < job.getPartSize()
             && (batchIndex < batch.size() || cursor != null)) {
           if (batchIndex >= batch.size()) {
-            batch = fetchContainerIds(job, cursor);
+            batch = fetchContainerIds(job, cursor, idsWritten);
             batchIndex = 0;
             if (batch.isEmpty()) {
               cursor = null;
@@ -274,6 +397,7 @@ public class ContainerExportManager {
           offset += idBytes.length;
           idsWritten++;
           idsInCurrentPart++;
+          job.setIdsWritten(idsWritten);
         }
 
         if (offset > 0) {
@@ -289,11 +413,18 @@ public class ContainerExportManager {
     return ContainerID.valueOf(batch.get(batch.size() - 1).getProtobuf().getId() + 1);
   }
 
-  private List<ContainerID> fetchContainerIds(ExportJob job, ContainerID cursor) throws IOException {
+  private List<ContainerID> fetchContainerIds(ExportJob job, ContainerID cursor, long idsWritten) throws IOException {
     if (!isLeaderReady.getAsBoolean()) {
       throw new IOException("SCM lost leadership during " + job);
     }
-    return containerManager.getContainerIDs(
-        cursor, job.getBatchSize(), job.getLifeCycleState(), job.getHealthState());
+    int count = job.getBatchSize();
+    if (job.getMaxRows() > 0) {
+      final long remaining = job.getMaxRows() - idsWritten;
+      if (remaining <= 0) {
+        return Collections.emptyList();
+      }
+      count = (int) Math.min(count, remaining);
+    }
+    return containerManager.getContainerIDs(cursor, count, job.getLifeCycleState(), job.getHealthState());
   }
 }

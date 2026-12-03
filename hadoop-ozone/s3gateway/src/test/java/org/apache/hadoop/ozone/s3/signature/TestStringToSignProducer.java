@@ -33,8 +33,13 @@ import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.stream.Stream;
 import javax.ws.rs.container.ContainerRequestContext;
 import javax.ws.rs.core.MultivaluedHashMap;
@@ -57,6 +62,32 @@ public class TestStringToSignProducer {
 
   private static final String DATETIME = StringToSignProducer.TIME_FORMATTER.
           format(LocalDateTime.now(ZoneOffset.UTC));
+
+  @Test
+  public void testHash() throws Exception {
+    final String expectedAbc =
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    final String expectedXyz =
+        "3608bca1e44ea6c4d268eb6db02260269892c0b42b86bbf1e77a6fa16c3c9282";
+
+    ExecutorService executor = Executors.newFixedThreadPool(3);
+    try {
+      List<Future<?>> futures = new ArrayList<>();
+      for (int i = 0; i < 3; i++) {
+        futures.add(executor.submit(() -> {
+          assertEquals(expectedAbc, StringToSignProducer.hash("abc"));
+          assertEquals(expectedAbc, StringToSignProducer.hash("abc"));
+          assertEquals(expectedXyz, StringToSignProducer.hash("xyz"));
+          return null;
+        }));
+      }
+      for (Future<?> future : futures) {
+        future.get();
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
 
   @Test
   public void test() throws Exception {

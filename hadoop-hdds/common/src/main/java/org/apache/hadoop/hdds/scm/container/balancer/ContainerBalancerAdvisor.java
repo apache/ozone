@@ -17,11 +17,15 @@
 
 package org.apache.hadoop.hdds.scm.container.balancer;
 
+import static org.apache.hadoop.util.StringUtils.byteDesc;
+
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -29,6 +33,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.DatanodeUsageInfoProto;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
+import org.apache.hadoop.ozone.OzoneConsts;
 
 /**
  * Orchestrates cluster analysis, estimation and recommendation for container balancer.
@@ -36,6 +41,7 @@ import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 public final class ContainerBalancerAdvisor {
 
   private static final long MIN_DELETE_PHASE_MILLIS = Duration.ofMinutes(9).toMillis();
+  private static final double PLANNING_ITERATION_BUFFER = 1.3d;
   private static final String DATANODE_OFFSET_KEY =
       "hdds.scm.replication.event.timeout.datanode.offset";
 
@@ -77,14 +83,244 @@ public final class ContainerBalancerAdvisor {
     List<ContainerBalancerProfile> profiles = selectProfiles(request);
     List<ContainerBalancerEstimation> estimations = new ArrayList<>(profiles.size());
     for (ContainerBalancerProfile profile : profiles) {
-      estimations.add(estimateForProfile(conf, request, profile, snapshot, balancerConfig, thresholdPercent));
+      estimations.add(estimateForProfile(conf, request, profile, snapshot, balancerConfig, thresholdPercent, null));
     }
     return Collections.unmodifiableList(estimations);
   }
 
+  /**
+   * Recommends balancer configuration for one or more balancer profiles.
+   *
+   * <p>If {@link AdvisorRequest#profile} is set, returns a result for that profile only.
+   * Otherwise returns SLOW, MEDIUM, and FAST. Per-profile validation failures are returned with
+   * {@link ContainerBalancerRecommendation#succeeded()} false instead of aborting other profiles.
+   */
+  public static List<ContainerBalancerRecommendation> recommend(
+      OzoneConfiguration conf, AdvisorRequest request) {
+    Objects.requireNonNull(conf, "conf");
+    Objects.requireNonNull(request, "request");
+    List<DatanodeUsageInfoProto> nodes = Objects.requireNonNull(request.nodes, "nodes");
+
+    ContainerBalancerConfiguration balancerConfig = conf.getObject(ContainerBalancerConfiguration.class);
+
+    double thresholdPercent = request.thresholdPercent != null
+        ? request.thresholdPercent
+        : balancerConfig.getThreshold();
+    validateThresholdPercent(thresholdPercent);
+    double thresholdRatio = thresholdPercent / 100.0;
+    Set<String> includeNodes = request.includeNodes != null
+        ? request.includeNodes
+        : balancerConfig.getIncludeNodes();
+    Set<String> excludeNodes = request.excludeNodes != null
+        ? request.excludeNodes
+        : balancerConfig.getExcludeNodes();
+
+    ContainerBalancerClusterSnapshot snapshot = ContainerBalancerClusterAnalyzer.analyze(
+        nodes, thresholdRatio, includeNodes, excludeNodes);
+
+    List<ContainerBalancerProfile> profiles = selectProfilesForRecommend(request);
+    if (isClusterAlreadyBalanced(snapshot)) {
+      return recommendationsForBalancedCluster(profiles, thresholdPercent);
+    }
+    validateSnapshotForEstimation(snapshot);
+    List<ContainerBalancerRecommendation> recommendations = new ArrayList<>(profiles.size());
+    for (ContainerBalancerProfile profile : profiles) {
+      recommendations.add(recommendForProfile(
+          conf, request, profile, snapshot, balancerConfig, thresholdPercent));
+    }
+    return Collections.unmodifiableList(recommendations);
+  }
+
+  private static boolean isClusterAlreadyBalanced(ContainerBalancerClusterSnapshot snapshot) {
+    return snapshot.getBytesToMove() <= 0
+        || (snapshot.getSourceCount() < 1 && snapshot.getTargetCount() < 1);
+  }
+
+  private static List<ContainerBalancerRecommendation> recommendationsForBalancedCluster(
+      List<ContainerBalancerProfile> profiles, double thresholdPercent) {
+    List<ContainerBalancerRecommendation> recommendations = new ArrayList<>(profiles.size());
+    for (ContainerBalancerProfile profile : profiles) {
+      recommendations.add(ContainerBalancerRecommendation.newBuilder()
+          .setProfile(profile)
+          .setThresholdPercent(thresholdPercent)
+          .setClusterBalanced(true)
+          .build());
+    }
+    return Collections.unmodifiableList(recommendations);
+  }
+
+  private static ContainerBalancerRecommendation recommendForProfile(
+      OzoneConfiguration conf,
+      AdvisorRequest request,
+      ContainerBalancerProfile profile,
+      ContainerBalancerClusterSnapshot snapshot,
+      ContainerBalancerConfiguration balancerConfig,
+      double thresholdPercent) {
+
+    ContainerBalancerRecommendation.Builder builder = ContainerBalancerRecommendation.newBuilder()
+        .setProfile(profile)
+        .setThresholdPercent(thresholdPercent);
+
+    try {
+      long moveReplicationTimeoutMillis = request.moveReplicationTimeoutMillis != null
+          ? request.moveReplicationTimeoutMillis
+          : balancerConfig.getMoveReplicationTimeout().toMillis();
+      long moveTimeoutMillis = request.moveTimeoutMillis != null
+          ? request.moveTimeoutMillis
+          : balancerConfig.getMoveTimeout().toMillis();
+      long balancingIntervalMillis = request.balancingIntervalMillis != null
+          ? request.balancingIntervalMillis
+          : balancerConfig.getBalancingInterval().toMillis();
+      validateMoveTimeouts(conf, moveReplicationTimeoutMillis, moveTimeoutMillis);
+      validateBalancingIntervalMillis(balancingIntervalMillis);
+
+      boolean userProvidedMaxSizeToMove = request.maxSizeToMovePerIteration != null;
+      long configCeiling = userProvidedMaxSizeToMove
+          ? request.maxSizeToMovePerIteration
+          : balancerConfig.getMaxSizeToMovePerIteration();
+      ContainerBalancerEstimation initialEstimation = estimateForProfile(
+          conf, request, profile, snapshot, balancerConfig, thresholdPercent, null);
+      if (!initialEstimation.succeeded()) {
+        throw new IllegalArgumentException(initialEstimation.getFailureMessage());
+      }
+      long recommendedMaxMove = userProvidedMaxSizeToMove
+          ? request.maxSizeToMovePerIteration
+          : computeRecommendedMaxSizeToMove(configCeiling, initialEstimation);
+      // Normalize to whole GB, the unit accepted by the start command.
+      long maxSizeToMoveGb = recommendedMaxMove / OzoneConsts.GB;
+      if (maxSizeToMoveGb <= 0) {
+        throw new IllegalArgumentException("Max Size To Move Per Iteration In GB must be positive.");
+      }
+      recommendedMaxMove = maxSizeToMoveGb * OzoneConsts.GB;
+
+      // Estimate with the recommended max-size-to-move so it matches the suggested command.
+      ContainerBalancerEstimation estimation = estimateForProfile(
+          conf, request, profile, snapshot, balancerConfig, thresholdPercent, recommendedMaxMove);
+      if (!estimation.succeeded()) {
+        throw new IllegalArgumentException(estimation.getFailureMessage());
+      }
+
+      int recommendedIterations = (int) Math.ceil(
+          estimation.getEstimatedIterations() * PLANNING_ITERATION_BUFFER);
+
+      // Normalize the remaining values to the units accepted by the start command.
+      long maxSizeEnteringTargetGb = toMaxSizeEnteringTargetInGb(
+          estimation.getMaxSizeEnteringTarget(), maxSizeToMoveGb);
+      long maxSizeLeavingSourceGb = toMaxSizeLeavingSourceInGb(
+          estimation.getMaxSizeLeavingSource(), maxSizeToMoveGb);
+      long moveTimeoutMinutes = Duration.ofMillis(moveTimeoutMillis).toMinutes();
+      long moveReplicationTimeoutMinutes = Duration.ofMillis(moveReplicationTimeoutMillis).toMinutes();
+      long balancingIntervalMinutes = Duration.ofMillis(balancingIntervalMillis).toMinutes();
+
+      Map<String, String> rationale = buildRationale(
+          request,
+          balancerConfig,
+          estimation,
+          moveTimeoutMinutes,
+          moveReplicationTimeoutMinutes,
+          balancingIntervalMinutes);
+
+      return builder
+          .setMaxDatanodesPercentage(estimation.getMaxDatanodesPercentage())
+          .setMaxSizeToMovePerIterationInGB(maxSizeToMoveGb)
+          .setMaxSizeEnteringTargetInGB(maxSizeEnteringTargetGb)
+          .setMaxSizeLeavingSourceInGB(maxSizeLeavingSourceGb)
+          .setMoveTimeoutMinutes(moveTimeoutMinutes)
+          .setMoveReplicationTimeoutMinutes(moveReplicationTimeoutMinutes)
+          .setBalancingIntervalMinutes(balancingIntervalMinutes)
+          .setRecommendedIterations(recommendedIterations)
+          .setRationale(rationale)
+          .setEstimation(estimation)
+          .build();
+    } catch (IllegalArgumentException e) {
+      return builder.setFailureMessage(e.getMessage()).build();
+    }
+  }
+
+  /**
+   * Recommended max-size-to-move for one profile:
+   * min(config ceiling, max(per-iteration estimate, profile entering, profile leaving)).
+   */
+  static long computeRecommendedMaxSizeToMove(
+      long configCeiling, ContainerBalancerEstimation estimation) {
+    long floor = maxPositive(
+        estimation.getPerIterationBytes(),
+        estimation.getMaxSizeEnteringTarget(),
+        estimation.getMaxSizeLeavingSource());
+    return minPositive(configCeiling, floor);
+  }
+
+  static long toMaxSizeEnteringTargetInGb(long maxSizeEnteringTargetBytes, long maxSizeToMoveGb) {
+    return Math.min(maxSizeEnteringTargetBytes / OzoneConsts.GB, maxSizeToMoveGb);
+  }
+
+  static long toMaxSizeLeavingSourceInGb(long maxSizeLeavingSourceBytes, long maxSizeToMoveGb) {
+    return Math.min(maxSizeLeavingSourceBytes / OzoneConsts.GB, maxSizeToMoveGb);
+  }
+
+  private static Map<String, String> buildRationale(
+      AdvisorRequest request,
+      ContainerBalancerConfiguration balancerConfig,
+      ContainerBalancerEstimation estimation,
+      long moveTimeoutMinutes,
+      long moveReplicationTimeoutMinutes,
+      long balancingIntervalMinutes) {
+    ContainerBalancerProfile profile = estimation.getProfile();
+    long maxSizeToMoveGb = estimation.getMaxSizeToMovePerIteration() / OzoneConsts.GB;
+    long maxSizeEnteringTargetGb = toMaxSizeEnteringTargetInGb(
+        estimation.getMaxSizeEnteringTarget(), maxSizeToMoveGb);
+    long maxSizeLeavingSourceGb = toMaxSizeLeavingSourceInGb(
+        estimation.getMaxSizeLeavingSource(), maxSizeToMoveGb);
+    Map<String, String> rationale = new HashMap<>();
+    rationale.put("threshold", request.thresholdPercent != null
+        ? "user override"
+        : "default from configuration");
+    int profileDatanodesPercentage = profile.getDatanodesMaxPercentage();
+    int usedDatanodesPercentage = estimation.getMaxDatanodesPercentage();
+    if (request.maxDatanodesPercentageToInvolvePerIteration != null) {
+      rationale.put("maxDatanodesPercentage", String.format(
+          "user override (%d%%)", usedDatanodesPercentage));
+    } else if (usedDatanodesPercentage == profileDatanodesPercentage) {
+      rationale.put("maxDatanodesPercentage", String.format(
+          "profile default (%d%%)", usedDatanodesPercentage));
+    } else {
+      rationale.put("maxDatanodesPercentage", String.format(
+          "profile %d%%, raised to %d%% (≥2 nodes)", profileDatanodesPercentage, usedDatanodesPercentage));
+    }
+    rationale.put("maxSizeToMovePerIteration", request.maxSizeToMovePerIteration != null
+        ? String.format("user override (%d GB)", maxSizeToMoveGb)
+        : String.format(
+            "min(%s ceiling, max(per-iteration %s, entering %s, leaving %s))",
+            byteDesc(balancerConfig.getMaxSizeToMovePerIteration()),
+            byteDesc(estimation.getPerIterationBytes()),
+            byteDesc(estimation.getMaxSizeEnteringTarget()),
+            byteDesc(estimation.getMaxSizeLeavingSource())));
+    rationale.put("maxSizeEnteringTarget", String.format(
+        request.maxSizeEnteringTarget != null ? "user override (%d GB)" : "profile default (%d GB)",
+        maxSizeEnteringTargetGb));
+    rationale.put("maxSizeLeavingSource", String.format(
+        request.maxSizeLeavingSource != null ? "user override (%d GB)" : "profile default (%d GB)",
+        maxSizeLeavingSourceGb));
+    rationale.put("moveTimeout", String.format(
+        request.moveTimeoutMillis != null ? "user override (%d min)" : "configuration default (%d min)",
+        moveTimeoutMinutes));
+    rationale.put("moveReplicationTimeout", String.format(
+        request.moveReplicationTimeoutMillis != null ? "user override (%d min)" : "configuration default (%d min)",
+        moveReplicationTimeoutMinutes));
+    rationale.put("balancingInterval", String.format(
+        request.balancingIntervalMillis != null ? "user override (%d min)" : "configuration default (%d min)",
+        balancingIntervalMinutes));
+    long planningIterations = (long) Math.ceil(
+        estimation.getEstimatedIterations() * PLANNING_ITERATION_BUFFER);
+    rationale.put("iterations", String.format(
+        "includes +30%% buffer (planning estimate: %d)", planningIterations));
+    return rationale;
+  }
+
   private static ContainerBalancerEstimation estimateForProfile(OzoneConfiguration conf, AdvisorRequest request,
       ContainerBalancerProfile profile, ContainerBalancerClusterSnapshot snapshot,
-      ContainerBalancerConfiguration balancerConfig, double thresholdPercent) {
+      ContainerBalancerConfiguration balancerConfig, double thresholdPercent,
+      Long resolvedMaxSizeToMovePerIteration) {
     
     boolean userProvidedMaxDatanodesPercentage =
         request.maxDatanodesPercentageToInvolvePerIteration != null;
@@ -100,6 +336,9 @@ public final class ContainerBalancerAdvisor {
     long maxSizeToMovePerIteration = request.maxSizeToMovePerIteration != null
         ? request.maxSizeToMovePerIteration
         : balancerConfig.getMaxSizeToMovePerIteration();
+    if (resolvedMaxSizeToMovePerIteration != null) {
+      maxSizeToMovePerIteration = resolvedMaxSizeToMovePerIteration;
+    }
     long moveTimeoutMillis = request.moveTimeoutMillis != null
         ? request.moveTimeoutMillis
         : balancerConfig.getMoveTimeout().toMillis();
@@ -167,6 +406,7 @@ public final class ContainerBalancerAdvisor {
           .build();
     } catch (IllegalArgumentException e) {
       return builder
+          .setThresholdPercent(thresholdPercent)
           .setMaxDatanodesPercentage(maxDatanodesPercentage)
           .setFailureMessage(e.getMessage())
           .build();
@@ -239,6 +479,16 @@ public final class ContainerBalancerAdvisor {
     long result = Long.MAX_VALUE;
     for (long value : values) {
       if (value > 0 && value < result) {
+        result = value;
+      }
+    }
+    return result;
+  }
+
+  private static long maxPositive(long... values) {
+    long result = 0;
+    for (long value : values) {
+      if (value > result) {
         result = value;
       }
     }
@@ -349,6 +599,16 @@ public final class ContainerBalancerAdvisor {
       return Collections.singletonList(request.profile);
     }
     return Collections.singletonList(ContainerBalancerProfile.MEDIUM);
+  }
+
+  private static List<ContainerBalancerProfile> selectProfilesForRecommend(AdvisorRequest request) {
+    if (request.profile != null) {
+      return Collections.singletonList(request.profile);
+    }
+    return Arrays.asList(
+        ContainerBalancerProfile.SLOW,
+        ContainerBalancerProfile.MEDIUM,
+        ContainerBalancerProfile.FAST);
   }
 
   /**
