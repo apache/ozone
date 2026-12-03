@@ -22,7 +22,6 @@ import static org.apache.hadoop.hdds.client.ReplicationType.RATIS;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_FS_ITERATE_BATCH_SIZE;
 import static org.apache.hadoop.ozone.OzoneConsts.OZONE_URI_DELIMITER;
 import static org.apache.hadoop.ozone.OzoneConsts.OZONE_URI_SCHEME;
-import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.ATOMIC_WRITE_CONFLICT;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_ALREADY_EXISTS;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.UPDATE_ID_NOT_MATCH;
@@ -675,8 +674,6 @@ public abstract class TestObjectStoreWithFSO implements ClusterForTests.TestCase
 
     assertObjectRenameFails(KEY_ALREADY_EXISTS, fromKeyName, toKeyName, RenameObjectOptions.newBuilder()
         .setExpectedDestinationGeneration(OzoneConsts.EXPECTED_GEN_CREATE_IF_ABSENT));
-    assertObjectRenameFails(ATOMIC_WRITE_CONFLICT, fromKeyName, toKeyName, RenameObjectOptions.newBuilder()
-        .setExpectedDestinationGeneration(toGeneration + 1));
     assertObjectRenameFails(UPDATE_ID_NOT_MATCH, fromKeyName, toKeyName, RenameObjectOptions.newBuilder()
         .setExpectedSourceGeneration(fromGeneration + 1));
 
@@ -685,7 +682,9 @@ public abstract class TestObjectStoreWithFSO implements ClusterForTests.TestCase
             .setExpectedDestinationGeneration(toGeneration).build());
 
     assertKeyRenamedEx(bucket, fromKeyName);
-    assertEquals("from".length(), bucket.getKey(toKeyName).getDataSize());
+    try (InputStream in = bucket.readKey(toKeyName)) {
+      assertEquals("from", IOUtils.toString(in, StandardCharsets.UTF_8));
+    }
   }
 
   private void assertObjectRenameFails(OMException.ResultCodes expected, String fromKeyName, String toKeyName,

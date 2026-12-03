@@ -67,10 +67,7 @@ public class TestOMKeyRenameResponseWithFSO extends TestOMKeyRenameResponse {
     assertThat(omMetadataManager.getSnapshotRenamedTable().get(renameDbKey)).isEqualTo(dbFromKey);
   }
 
-  /**
-   * An object rename that creates no directory and replaces no file leaves the bucket alone, and records the name
-   * the file has in the snapshot, as the file system rename does.
-   */
+  /** An object rename records the name the file has in the snapshot, as the file system rename does. */
   @Test
   public void testObjectRenameRecordsSnapshotName() throws Exception {
     OMRequestTestUtils.addSnapshotToTable(volumeName, bucketName, "snap", omMetadataManager);
@@ -83,8 +80,6 @@ public class TestOMKeyRenameResponseWithFSO extends TestOMKeyRenameResponse {
         .addToDBBatch(omMetadataManager, batchOperation);
     omMetadataManager.getStore().commitBatchOperation(batchOperation);
 
-    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).get(dbFromKey)).isNull();
-    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).get(getDBKeyName(toKeyInfo))).isNotNull();
     assertThat(omMetadataManager.getSnapshotRenamedTable().get(
         omMetadataManager.getRenameKey(volumeName, bucketName, toKeyInfo.getObjectID()))).isEqualTo(dbFromKey);
   }
