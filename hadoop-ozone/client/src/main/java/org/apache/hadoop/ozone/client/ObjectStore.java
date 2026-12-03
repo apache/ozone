@@ -24,7 +24,6 @@ import java.net.URI;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
-import java.util.Objects;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.crypto.key.KeyProvider;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -162,7 +161,6 @@ public class ObjectStore {
    * @throws IOException - On failure, throws an exception like Bucket exists.
    */
   public void createS3Bucket(String bucketName, BucketLayout bucketLayout) throws IOException {
-    Objects.requireNonNull(bucketLayout, "bucketLayout == null");
     createS3Bucket(getS3Volume(), bucketName, bucketLayout);
   }
 

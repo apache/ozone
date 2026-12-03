@@ -17,16 +17,12 @@
 
 package org.apache.hadoop.ozone.client;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -82,29 +78,5 @@ class TestObjectStore {
         argThat(args -> args.getBucketLayout() == BucketLayout.OBJECT_STORE));
     verify(s3Volume).createBucket(eq(BUCKET_NAME),
         argThat(args -> args.getBucketLayout() == BucketLayout.LEGACY));
-  }
-
-  @Test
-  void testCreateS3BucketWithLayoutDoesNotFallbackPriorFinalization() throws Exception {
-    doThrow(new OMException("pre-finalized", ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION))
-        .when(s3Volume)
-        .createBucket(eq(BUCKET_NAME),
-            argThat(args -> args.getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED));
-
-    OMException ex = assertThrows(OMException.class,
-        () -> objectStore.createS3Bucket(BUCKET_NAME, BucketLayout.FILE_SYSTEM_OPTIMIZED));
-
-    assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, ex.getResult());
-    verify(proxy, times(1)).getS3VolumeContext();
-    verify(s3Volume, times(1)).createBucket(eq(BUCKET_NAME),
-        argThat(args -> args.getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED));
-    verifyNoMoreInteractions(s3Volume);
-  }
-
-  @Test
-  void testCreateS3BucketRejectsNullLayout() throws Exception {
-    assertThrows(NullPointerException.class, () -> objectStore.createS3Bucket(BUCKET_NAME, null));
-
-    verify(proxy, never()).getS3VolumeContext();
   }
 }

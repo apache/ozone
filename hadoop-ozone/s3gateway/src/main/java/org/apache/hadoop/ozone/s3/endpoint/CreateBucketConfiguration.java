@@ -17,161 +17,52 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
-import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INTERNAL_ERROR;
-import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
-import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.S3_XML_NAMESPACE;
-
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import javax.xml.parsers.FactoryConfigurationError;
-import javax.xml.parsers.ParserConfigurationException;
-import javax.xml.parsers.SAXParserFactory;
-import org.apache.hadoop.ozone.s3.exception.OS3Exception;
-import org.apache.hadoop.util.XMLUtils;
-import org.xml.sax.Attributes;
-import org.xml.sax.InputSource;
-import org.xml.sax.SAXException;
-import org.xml.sax.SAXParseException;
-import org.xml.sax.XMLReader;
-import org.xml.sax.helpers.DefaultHandler;
+import java.util.List;
+import javax.xml.bind.annotation.XmlAccessType;
+import javax.xml.bind.annotation.XmlAccessorType;
+import javax.xml.bind.annotation.XmlElement;
+import javax.xml.bind.annotation.XmlRootElement;
+import org.apache.hadoop.ozone.s3.util.S3Consts;
 
 /**
- * Parser for the CreateBucketConfiguration XML request body.
- * Only {@code Bucket/Type} is interpreted; other valid S3 elements are ignored.
+ * Request body of CreateBucket. Only the bucket type is read, other elements are ignored.
  */
-final class CreateBucketConfiguration {
+@XmlAccessorType(XmlAccessType.FIELD)
+@XmlRootElement(name = "CreateBucketConfiguration", namespace = S3Consts.S3_XML_NAMESPACE)
+public class CreateBucketConfiguration {
 
-  private static final String ROOT_ELEMENT = "CreateBucketConfiguration";
-  private static final String BUCKET_ELEMENT = "Bucket";
-  private static final String TYPE_ELEMENT = "Type";
-  private static final String DIRECTORY_BUCKET_TYPE = "Directory";
+  // Lists, so that a repeated element is rejected instead of the last one silently winning.
+  @XmlElement(name = "Bucket")
+  private List<BucketInfo> buckets;
 
-  private static final Object FACTORY_LOCK = new Object();
-  private static volatile SAXParserFactory saxParserFactory;
+  /**
+   * Returns the requested bucket type, or null if the request does not specify one.
+   *
+   * @throws IllegalArgumentException if {@code Bucket} or {@code Type} is repeated
+   */
+  public String getBucketType() {
+    BucketInfo bucket = single(buckets, "Bucket");
+    return bucket == null ? null : single(bucket.types, "Type");
+  }
 
-  private CreateBucketConfiguration() {
+  private static <T> T single(List<T> elements, String name) {
+    if (elements == null || elements.isEmpty()) {
+      return null;
+    }
+    if (elements.size() > 1) {
+      throw new IllegalArgumentException("Repeated " + name + " element");
+    }
+    return elements.get(0);
   }
 
   /**
-   * Parses a non-empty CreateBucketConfiguration XML body and returns whether it requests a directory bucket.
-   *
-   * @throws OS3Exception with {@link org.apache.hadoop.ozone.s3.exception.S3ErrorTable#MALFORMED_XML} if the XML
-   *     is malformed, uses an unexpected root or namespace, contains duplicate {@code Bucket} or {@code Type}
-   *     elements, nests elements inside {@code Type}, or specifies a bucket type other than {@code Directory}
+   * JAXB entity for the Bucket element.
    */
-  static boolean isDirectoryBucket(byte[] body, String bucketName) throws OS3Exception {
-    XMLReader xmlReader = newXmlReader(bucketName);
-    Handler handler = new Handler();
-    xmlReader.setContentHandler(handler);
-    xmlReader.setErrorHandler(handler);
-    try {
-      xmlReader.parse(new InputSource(new ByteArrayInputStream(body)));
-    } catch (SAXException | IOException ex) {
-      throw newError(MALFORMED_XML, bucketName, ex);
-    }
-    return handler.isDirectoryBucket(bucketName);
-  }
+  @XmlAccessorType(XmlAccessType.FIELD)
+  @XmlRootElement(name = "Bucket")
+  public static class BucketInfo {
 
-  private static XMLReader newXmlReader(String bucketName) throws OS3Exception {
-    try {
-      SAXParserFactory factory = saxParserFactory;
-      if (factory == null) {
-        synchronized (FACTORY_LOCK) {
-          factory = saxParserFactory;
-          if (factory == null) {
-            SAXParserFactory created = XMLUtils.newSecureSAXParserFactory();
-            created.setNamespaceAware(true);
-            saxParserFactory = created;
-            factory = created;
-          }
-        }
-      }
-      return factory.newSAXParser().getXMLReader();
-    } catch (ParserConfigurationException | SAXException ex) {
-      throw newError(INTERNAL_ERROR, bucketName, ex);
-    } catch (FactoryConfigurationError ex) {
-      throw newError(INTERNAL_ERROR, bucketName, new IllegalStateException(ex));
-    }
-  }
-
-  private static final class Handler extends DefaultHandler {
-    private int depth;
-    private String rootNamespace = "";
-    private int bucketCount;
-    private boolean inBucket;
-    private int typeCount;
-    private boolean inType;
-    // Short-lived per-request handler; accumulated text is bounded by BucketCrudHandler.MAX_CREATE_BUCKET_BODY_SIZE.
-    @SuppressWarnings("PMD.AvoidStringBufferField")
-    private final StringBuilder typeValue = new StringBuilder();
-    private String bucketType;
-
-    @Override
-    public void startElement(String uri, String localName, String qName, Attributes attributes) throws SAXException {
-      String namespace = uri == null ? "" : uri;
-      if (depth == 0) {
-        if (!ROOT_ELEMENT.equals(localName)
-            || (!namespace.isEmpty() && !S3_XML_NAMESPACE.equals(namespace))) {
-          throw new SAXException("Unexpected root element: " + qName);
-        }
-        rootNamespace = namespace;
-      } else {
-        if (!rootNamespace.equals(namespace)) {
-          throw new SAXException("Unexpected namespace for element " + qName + ": " + namespace);
-        }
-        if (inType) {
-          throw new SAXException("Unexpected child element inside " + TYPE_ELEMENT + ": " + qName);
-        }
-        if (depth == 1 && BUCKET_ELEMENT.equals(localName)) {
-          bucketCount++;
-          if (bucketCount > 1) {
-            throw new SAXException("Duplicate " + BUCKET_ELEMENT + " element");
-          }
-          inBucket = true;
-        } else if (depth == 2 && inBucket && TYPE_ELEMENT.equals(localName)) {
-          typeCount++;
-          if (typeCount > 1) {
-            throw new SAXException("Duplicate " + TYPE_ELEMENT + " element");
-          }
-          inType = true;
-          typeValue.setLength(0);
-        }
-      }
-      depth++;
-    }
-
-    @Override
-    public void characters(char[] ch, int start, int length) {
-      if (inType) {
-        typeValue.append(ch, start, length);
-      }
-    }
-
-    @Override
-    public void endElement(String uri, String localName, String qName) {
-      depth--;
-      if (depth == 2 && inType) {
-        bucketType = typeValue.toString();
-        inType = false;
-      } else if (depth == 1 && inBucket) {
-        inBucket = false;
-      }
-    }
-
-    @Override
-    public void error(SAXParseException ex) throws SAXException {
-      throw ex;
-    }
-
-    private boolean isDirectoryBucket(String bucketName) throws OS3Exception {
-      if (typeCount == 0) {
-        return false;
-      }
-      if (!DIRECTORY_BUCKET_TYPE.equals(bucketType)) {
-        throw newError(MALFORMED_XML, bucketName);
-      }
-      return true;
-    }
+    @XmlElement(name = "Type")
+    private List<String> types;
   }
 }
