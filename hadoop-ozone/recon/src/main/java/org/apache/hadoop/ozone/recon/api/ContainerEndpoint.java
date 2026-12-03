@@ -362,7 +362,7 @@ public class ContainerEndpoint {
             ContainerInfo containerInfo =
                 containerManager.getContainer(ContainerID.valueOf(containerID));
             long keyCount = containerInfo.getNumberOfKeys();
-            UUID pipelineID = containerInfo.getPipelineID().getId();
+            UUID pipelineID = containerInfo.getPipelineID() != null ? containerInfo.getPipelineID().getId() : null;
 
             List<ContainerHistory> datanodes =
                 containerManager.getLatestContainerHistory(containerID,
@@ -370,7 +370,7 @@ public class ContainerEndpoint {
             missingContainers.add(new MissingContainerMetadata(containerID,
                 container.getInStateSince(), keyCount, pipelineID, datanodes));
           } catch (ContainerNotFoundException e) {
-            LOG.warn("Skipping MISSING row of container {}, which is not in Recon.", containerID);
+            LOG.debug("Skipping MISSING row of container {}, which is not in Recon.", containerID);
           } catch (IOException ioEx) {
             throw new WebApplicationException(ioEx,
                 Response.Status.INTERNAL_SERVER_ERROR);
@@ -476,7 +476,7 @@ public class ContainerEndpoint {
       ContainerInfo containerInfo =
           containerManager.getContainer(ContainerID.valueOf(containerID));
       long keyCount = containerInfo.getNumberOfKeys();
-      UUID pipelineID = containerInfo.getPipelineID().getId();
+      UUID pipelineID = containerInfo.getPipelineID() != null ? containerInfo.getPipelineID().getId() : null;
       List<ContainerHistory> datanodes =
           containerManager.getLatestContainerHistory(containerID,
               containerInfo.getReplicationConfig().getRequiredNodes());
@@ -492,7 +492,8 @@ public class ContainerEndpoint {
           pipelineID, keyCount);
     } catch (ContainerNotFoundException e) {
       // The row can outlive the container, for example after Recon replaced its SCM DB with an SCM snapshot.
-      LOG.warn("Skipping {} row of container {}, which is not in Recon.", record.getContainerState(),
+      // Debug, as the row stays until it is removed and this runs on every call.
+      LOG.debug("Skipping {} row of container {}, which is not in Recon.", record.getContainerState(),
           record.getContainerId());
       return null;
     } catch (IOException ioEx) {
