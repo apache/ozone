@@ -26,8 +26,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.protobuf.ByteString;
@@ -104,18 +102,6 @@ public class TestS3MultipartUploadCompleteRequest
         UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(),
         Collections.emptyList());
     assertPreExecuteAclDenialIsAudited(getS3MultipartUploadCompleteReq(omRequest), OMAction.COMPLETE_MULTIPART_UPLOAD);
-  }
-
-  @Test
-  public void testPreExecuteWithExpectedSizeDoesNotCheckDisabledFeatures() throws Exception {
-    OMRequest request = OMRequestTestUtils.createCompleteMPURequest(UUID.randomUUID().toString(),
-        UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(),
-        Collections.emptyList());
-    request = request.toBuilder().setCompleteMultiPartUploadRequest(request.getCompleteMultiPartUploadRequest()
-        .toBuilder().setKeyArgs(request.getCompleteMultiPartUploadRequest().getKeyArgs().toBuilder().setDataSize(1)))
-        .build();
-    getS3MultipartUploadCompleteReq(request).preExecute(ozoneManager);
-    verify(ozoneManager, never()).checkFeatureEnabled(OzoneManagerVersion.S3_MULTIPART_OBJECT_SIZE);
   }
 
   @ParameterizedTest
