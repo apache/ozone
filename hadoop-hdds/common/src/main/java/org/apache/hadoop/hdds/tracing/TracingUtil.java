@@ -219,7 +219,7 @@ public final class TracingUtil {
     // Global first: adopt an application-registered GlobalOpenTelemetry when present.
     if (GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
       tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
-      LOG.info("Tracing: adopted application GlobalOpenTelemetry");
+      LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
       return;
     }
 
@@ -261,10 +261,10 @@ public final class TracingUtil {
       try {
         if (GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
           tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
-          LOG.info("Tracing: adopted application GlobalOpenTelemetry");
+          LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
         } else {
           initOzoneSdk(pendingSdkServiceName, cfg, true);
-          LOG.info("Tracing: built Ozone's OpenTelemetry SDK for {}", pendingSdkServiceName);
+          LOG.debug("Tracing: built Ozone's OpenTelemetry SDK for {}", pendingSdkServiceName);
         }
       } catch (RuntimeException e) {
         LOG.error("Failed to initialize tracing", e);
@@ -278,14 +278,14 @@ public final class TracingUtil {
   private static void initOzoneSdk(String serviceName, TracingConfig cfg, boolean registerGlobal) {
     if (registerGlobal && GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
       tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
-      LOG.info("Tracing: adopted application GlobalOpenTelemetry");
+      LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
       return;
     }
     SdkTracerProvider tracerProvider = buildSdkTracerProvider(serviceName, cfg);
     if (registerGlobal && GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
       shutdownUnusedOzoneSdk(tracerProvider);
       tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
-      LOG.info("Tracing: adopted application GlobalOpenTelemetry");
+      LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
       return;
     }
     try {
@@ -300,11 +300,11 @@ public final class TracingUtil {
         } else if (isRealGlobal(GlobalOpenTelemetry.get())) {
           shutdownUnusedOzoneSdk(tracerProvider);
           tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
-          LOG.info("Tracing: adopted application GlobalOpenTelemetry");
+          LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
         } else {
           // A global was set already, e.g. OpenTelemetry's default after an early GlobalOpenTelemetry.get(); it can't
           // be replaced, so Ozone uses its SDK without registering it.
-          LOG.info("Tracing: GlobalOpenTelemetry is already set to a no-op, using Ozone's SDK without registering it");
+          LOG.debug("Tracing: GlobalOpenTelemetry is already set to a no-op, using Ozone's SDK without registering it");
           tracer = sdk.getTracer(GLOBAL_TRACER_NAME);
           sdkTracerProvider = tracerProvider;
         }
