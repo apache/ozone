@@ -84,6 +84,7 @@ import org.apache.hadoop.fs.TrashPolicy;
 import org.apache.hadoop.fs.TrashPolicyDefault;
 import org.apache.hadoop.fs.contract.ContractTestUtils;
 import org.apache.hadoop.fs.permission.FsPermission;
+import org.apache.hadoop.hdds.client.DefaultReplicationConfig;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationType;
@@ -433,6 +434,27 @@ abstract class AbstractOzoneFileSystemTest extends OzoneFileSystemTestBase {
           fs.getContentSummary(parentDir).getErasureCodingPolicy());
     } finally {
       fs.delete(parentDir, true);
+    }
+  }
+
+  @Test
+  void testContentSummaryErasureCodingPolicyOfBucketRoot() throws Exception {
+    ECReplicationConfig ecConfig = new ECReplicationConfig("RS-3-2-1024k");
+    OzoneBucket ecBucket = DataTestUtil.createVolumeAndBucket(client, bucketLayout,
+        new DefaultReplicationConfig(ecConfig));
+    OzoneBucket ratisBucket = DataTestUtil.createVolumeAndBucket(client, bucketLayout,
+        new DefaultReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE)));
+
+    assertEquals(ecConfig.getReplication(), getRootErasureCodingPolicy(ecBucket));
+    assertEquals("", getRootErasureCodingPolicy(ratisBucket));
+  }
+
+  // EC policy that an o3fs mount of the given bucket reports for its root.
+  private String getRootErasureCodingPolicy(OzoneBucket bucket) throws IOException {
+    URI uri = URI.create(String.format("%s://%s.%s/", OzoneConsts.OZONE_URI_SCHEME, bucket.getName(),
+        bucket.getVolumeName()));
+    try (FileSystem bucketFs = FileSystem.newInstance(uri, cluster.getConf())) {
+      return bucketFs.getContentSummary(ROOT).getErasureCodingPolicy();
     }
   }
 
@@ -1753,8 +1775,9 @@ abstract class AbstractOzoneFileSystemTest extends OzoneFileSystemTestBase {
     final long initialListStatusCount = omMetrics.getNumListStatus();
     FileStatus[] statusList = fs.listStatus(createPath("/"));
     assertEquals(1, statusList.length);
-    assertChange(initialStats, statistics, Statistic.OBJECTS_LIST.getSymbol(), 2);
-    assertEquals(initialListStatusCount + 2, omMetrics.getNumListStatus());
+    // One listing: the page is shorter than OM's limit, so OM reports it complete (HDDS-16943).
+    assertChange(initialStats, statistics, Statistic.OBJECTS_LIST.getSymbol(), 1);
+    assertEquals(initialListStatusCount + 1, omMetrics.getNumListStatus());
     assertEquals(fs.getFileStatus(path), statusList[0]);
 
     dirPath = RandomStringUtils.secure().nextAlphanumeric(5);
@@ -1765,8 +1788,10 @@ abstract class AbstractOzoneFileSystemTest extends OzoneFileSystemTestBase {
 
     statusList = fs.listStatus(createPath("/"));
     assertEquals(2, statusList.length);
-    assertChange(initialStats, statistics, Statistic.OBJECTS_LIST.getSymbol(), 4);
-    assertEquals(initialListStatusCount + 4, omMetrics.getNumListStatus());
+    // Two listings: this suite caps OM listings at 2 entries (ozone.om.server.list.max.size), so the full
+    // 2-entry page may be followed by more and the client lists once more.
+    assertChange(initialStats, statistics, Statistic.OBJECTS_LIST.getSymbol(), 3);
+    assertEquals(initialListStatusCount + 3, omMetrics.getNumListStatus());
     for (Path p : paths) {
       assertThat(Arrays.asList(statusList)).contains(fs.getFileStatus(p));
     }
@@ -1856,21 +1881,14 @@ abstract class AbstractOzoneFileSystemTest extends OzoneFileSystemTestBase {
   }
 
   @Test
-  public void testOzoneManagerLocatedFileStatus() throws IOException {
+  public void testOzoneManagerFileBlockLocations() throws IOException {
     String data = RandomStringUtils.secure().nextAlphanumeric(20);
     String filePath = RandomStringUtils.secure().nextAlphanumeric(5);
     Path path = createPath("/" + filePath);
     try (FSDataOutputStream stream = fs.create(path)) {
       stream.writeBytes(data);
     }
-    FileStatus status = fs.getFileStatus(path);
-    LocatedFileStatus locatedFileStatus = assertInstanceOf(LocatedFileStatus.class, status);
-    assertThat(locatedFileStatus.getBlockLocations().length).isGreaterThanOrEqualTo(1);
-
-    for (BlockLocation blockLocation : locatedFileStatus.getBlockLocations()) {
-      assertThat(blockLocation.getNames().length).isGreaterThanOrEqualTo(1);
-      assertThat(blockLocation.getHosts().length).isGreaterThanOrEqualTo(1);
-    }
+    fileBlockLocations(fs, path, data.length());
   }
 
   @Test
@@ -1889,8 +1907,7 @@ abstract class AbstractOzoneFileSystemTest extends OzoneFileSystemTestBase {
       stream.writeBytes(data);
     }
     FileStatus status = fs.getFileStatus(path);
-    LocatedFileStatus locatedFileStatus = assertInstanceOf(LocatedFileStatus.class, status);
-    BlockLocation[] blockLocations = locatedFileStatus.getBlockLocations();
+    BlockLocation[] blockLocations = fs.getFileBlockLocations(status, 0, status.getLen());
 
     assertEquals(0, blockLocations[0].getOffset());
     assertEquals(blockSize, blockLocations[1].getOffset());

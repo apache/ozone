@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.UnknownHostException;
@@ -221,6 +222,25 @@ public class TestHddsServerUtils {
     assertThat(HddsServerUtil.isValidInetForCsr(InetAddress.getByName("2001:db8::1"))).isTrue();
   }
 
+  /**
+   * A network interface reports every IPv6 address with a scope. Only a link-local address keeps it and stays excluded.
+   */
+  @Test
+  public void testScopeDroppedFromRoutableIPv6ForCsr() throws UnknownHostException {
+    InetAddress routable = Inet6Address.getByAddress(null, InetAddress.getByName("2001:db8::1").getAddress(), 1);
+    assertThat(HddsServerUtil.isValidInetForCsr(routable)).isFalse();
+    InetAddress dropped = HddsServerUtil.dropScopeUnlessLinkLocal(routable);
+    assertThat(dropped.getHostAddress()).isEqualTo("2001:db8:0:0:0:0:0:1");
+    assertThat(HddsServerUtil.isValidInetForCsr(dropped)).isTrue();
+
+    InetAddress linkLocal = Inet6Address.getByAddress(null, InetAddress.getByName("fe80::1").getAddress(), 1);
+    assertThat(HddsServerUtil.dropScopeUnlessLinkLocal(linkLocal)).isSameAs(linkLocal);
+    assertThat(HddsServerUtil.isValidInetForCsr(linkLocal)).isFalse();
+
+    InetAddress ipv4 = InetAddress.getByName("1.2.3.4");
+    assertThat(HddsServerUtil.dropScopeUnlessLinkLocal(ipv4)).isSameAs(ipv4);
+  }
+
   @Test
   public void testGetStaleNodeInterval() {
     final OzoneConfiguration conf = new OzoneConfiguration();
@@ -239,6 +259,22 @@ public class TestHddsServerUtils {
     conf.setInt(ScmConfigKeys.OZONE_SCM_HEARTBEAT_PROCESS_INTERVAL, 100);
     // the min limit value will be returned
     assertEquals(90000, HddsServerUtil.getStaleNodeInterval(conf));
+  }
+
+  @Test
+  public void testGetReconHeartbeatInterval() {
+    final OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(HddsConfigKeys.HDDS_HEARTBEAT_INTERVAL, "5s");
+    conf.set(OZONE_SCM_STALENODE_INTERVAL, "30s");
+
+    conf.set(HddsConfigKeys.HDDS_RECON_HEARTBEAT_INTERVAL, "8s");
+    assertEquals(8000, HddsServerUtil.getReconHeartbeatInterval(conf));
+    // At most a third of the stale node interval
+    conf.set(HddsConfigKeys.HDDS_RECON_HEARTBEAT_INTERVAL, "5m");
+    assertEquals(10000, HddsServerUtil.getReconHeartbeatInterval(conf));
+    // At least the SCM heartbeat interval
+    conf.set(HddsConfigKeys.HDDS_RECON_HEARTBEAT_INTERVAL, "1s");
+    assertEquals(5000, HddsServerUtil.getReconHeartbeatInterval(conf));
   }
 
   @Test

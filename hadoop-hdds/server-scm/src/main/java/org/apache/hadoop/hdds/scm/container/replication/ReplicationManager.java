@@ -42,7 +42,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.ComponentVersion;
 import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -460,6 +459,27 @@ public class ReplicationManager implements SCMService, ContainerReplicaPendingOp
   }
 
   /**
+   * Returns true if the given datanode's replication load (queued replication
+   * and reconstruction commands) exceeds the configured load factor threshold.
+   *
+   * @param datanode the datanode to check
+   * @return true if the node is highly loaded, false otherwise
+   */
+  public boolean isNodeHighlyLoaded(DatanodeDetails datanode) {
+    try {
+      int limit = getReplicationLimit(datanode);
+      if (limit <= 0) {
+        return true;
+      }
+      double loadFactor = (double) getQueuedReplicationCount(datanode) / limit;
+      return loadFactor >= rmConf.getEcDecommissionReconstructionLoadFactor();
+    } catch (NodeNotFoundException e) {
+      LOG.warn("Node {} not found when checking load factor", datanode, e);
+      return true;
+    }
+  }
+
+  /**
    * Sends delete container command for the given container to the given
    * datanode.
    *
@@ -554,8 +574,7 @@ public class ReplicationManager implements SCMService, ContainerReplicaPendingOp
       List<DatanodeDetails> sources, DatanodeDetails target, int replicaIndex)
       throws CommandTargetOverloadedException, NotLeaderException {
     long containerID = containerInfo.getContainerID();
-    List<Pair<Integer, DatanodeDetails>> sourceWithCmds =
-        getAvailableDatanodesForReplication(sources);
+    List<DatanodeCommandCount> sourceWithCmds = getAvailableDatanodesForReplication(sources);
     if (sourceWithCmds.isEmpty()) {
       metrics.incrReplicateContainerCmdsDeferredTotal();
       throw new CommandTargetOverloadedException("No sources with capacity " +
@@ -597,8 +616,7 @@ public class ReplicationManager implements SCMService, ContainerReplicaPendingOp
         () -> {
           // Pick the least-loaded target datanode that can accept the command.
           List<DatanodeDetails> targets = command.getTargetDatanodes();
-          List<Pair<Integer, DatanodeDetails>> targetWithCmds =
-              getAvailableDatanodesForReplication(targets);
+          List<DatanodeCommandCount> targetWithCmds = getAvailableDatanodesForReplication(targets);
           if (targetWithCmds.isEmpty()) {
             metrics.incrECReconstructionCmdsDeferredTotal();
             throw new CommandTargetOverloadedException("No target with capacity " +
@@ -641,14 +659,14 @@ public class ReplicationManager implements SCMService, ContainerReplicaPendingOp
   }
 
   private DatanodeDetails selectAndOptionallyExcludeDatanode(
-      int additionalCmdCount, List<Pair<Integer, DatanodeDetails>> datanodes) {
+      int additionalCmdCount, List<DatanodeCommandCount> datanodes) {
     if (datanodes.isEmpty()) {
       return null;
     }
     // Put the least loaded datanode first
-    datanodes.sort(Comparator.comparingInt(Pair::getLeft));
-    DatanodeDetails datanode = datanodes.get(0).getRight();
-    int currentCount = datanodes.get(0).getLeft();
+    datanodes.sort(Comparator.comparingInt(DatanodeCommandCount::commandCount));
+    DatanodeDetails datanode = datanodes.get(0).datanode();
+    int currentCount = datanodes.get(0).commandCount();
     if (currentCount + additionalCmdCount >= getReplicationLimit(datanode)) {
       addExcludedNode(datanode);
     }
@@ -665,10 +683,8 @@ public class ReplicationManager implements SCMService, ContainerReplicaPendingOp
    * @return List of datanodes with the current command count that are not over
    *         the limit.
    */
-  private List<Pair<Integer, DatanodeDetails>>
-      getAvailableDatanodesForReplication(List<DatanodeDetails> datanodes) {
-    List<Pair<Integer, DatanodeDetails>> datanodeWithCommandCount
-        = new ArrayList<>();
+  private List<DatanodeCommandCount> getAvailableDatanodesForReplication(List<DatanodeDetails> datanodes) {
+    List<DatanodeCommandCount> datanodeWithCommandCount = new ArrayList<>();
     for (DatanodeDetails dn : datanodes) {
       try {
         int totalCount = getQueuedReplicationCount(dn);
@@ -680,7 +696,7 @@ public class ReplicationManager implements SCMService, ContainerReplicaPendingOp
           addExcludedNode(dn);
           continue;
         }
-        datanodeWithCommandCount.add(Pair.of(totalCount, dn));
+        datanodeWithCommandCount.add(new DatanodeCommandCount(totalCount, dn));
       } catch (NodeNotFoundException e) {
         LOG.error("Node {} not found in NodeManager. Should not happen",
             dn, e);
@@ -968,7 +984,7 @@ public class ReplicationManager implements SCMService, ContainerReplicaPendingOp
         LOG.debug("Container {} had no actions after passing through the " +
             "check chain", containerInfo.containerID());
       }
-      containerInfo.setHealthState(checkRequest.getHealthState());
+      containerInfo.setSimplifiedHealthStateForReporting(checkRequest.getSimplifiedHealthStateForReporting());
       return handled;
     }
   }
@@ -1364,10 +1380,9 @@ public class ReplicationManager implements SCMService, ContainerReplicaPendingOp
         defaultValue = "false",
         reconfigurable = true,
         tags = { SCM },
-        description = "Reserved for HDDS-15072. When implemented, if true, SCM " +
-            "will switch from 1-1 replication to multi-source reconstruction for " +
-            "EC containers on decommissioning nodes when the node's load exceeds " +
-            "the threshold. Not read by SCM in this release."
+        description = "If true, SCM switches from 1-1 replication to " +
+            "multi-source reconstruction for EC containers on decommissioning " +
+            "nodes when the node's load exceeds the threshold."
     )
     private boolean ecDecommissionReconstructionEnabled = false;
 
@@ -1376,10 +1391,9 @@ public class ReplicationManager implements SCMService, ContainerReplicaPendingOp
         defaultValue = "0.9",
         reconfigurable = true,
         tags = { SCM },
-        description = "Reserved for HDDS-15072. When implemented, the threshold " +
-            "factor (between 0 and 1) of a node's replication limit at which " +
-            "SCM switches to reconstruction for EC decommission. Not read by " +
-            "SCM in this release. Default is 0.9."
+        description = "The threshold factor (between 0 and 1) of a node's " +
+            "effective replication limit at which SCM switches to reconstruction " +
+            "for EC decommission. Default is 0.9."
     )
     private double ecDecommissionReconstructionLoadFactor = 0.9;
 
@@ -1874,5 +1888,11 @@ public class ReplicationManager implements SCMService, ContainerReplicaPendingOp
   private interface ReconstructionSendAction {
     void run() throws CommandTargetOverloadedException, NotLeaderException;
   }
+
+  /**
+   * A datanode paired with its current queued replication command count,
+   * used to pick the least loaded datanode for a new command.
+   */
+  private record DatanodeCommandCount(int commandCount, DatanodeDetails datanode) { }
 }
 

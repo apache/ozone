@@ -32,6 +32,7 @@ import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -43,6 +44,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeyRequest;
+import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -130,6 +132,31 @@ public class TestOMKeyRenameRequestWithFSO extends TestOMKeyRenameRequest {
 
   @Override
   @Test
+  public void testValidateAndUpdateCacheWithUpdateID() throws Exception {
+    String dbFromKey = OMRequestTestUtils.addFileToKeyTable(false, false,
+        fromKeyInfo.getFileName(), fromKeyInfo, clientID, txnLogId, omMetadataManager);
+    long updateID = fromKeyInfo.getUpdateID();
+    OMRequest omRequest = createRenameKeyRequest(volumeName, bucketName, fromKeyName, toKeyName);
+
+    OMRequest mismatchRequest = doPreExecute(omRequest.toBuilder().setRenameKeyRequest(
+        omRequest.getRenameKeyRequest().toBuilder().setUpdateID(updateID + 1)).build());
+    OMClientResponse response = getOMKeyRenameRequest(mismatchRequest).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.UPDATE_ID_NOT_MATCH, response.getOMResponse().getStatus());
+    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(dbFromKey));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(dbToKey));
+
+    OMRequest matchRequest = doPreExecute(omRequest.toBuilder().setRenameKeyRequest(
+        omRequest.getRenameKeyRequest().toBuilder().setUpdateID(updateID)).build());
+    response = getOMKeyRenameRequest(matchRequest).validateAndUpdateCache(ozoneManager, 101L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(dbFromKey));
+    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(dbToKey));
+  }
+
+  @Override
+  @Test
   public void testValidateAndUpdateCacheWithToKeyInvalid() throws Exception {
     String invalidToKeyName = "invalid:";
     assertThrows(
@@ -142,6 +169,83 @@ public class TestOMKeyRenameRequestWithFSO extends TestOMKeyRenameRequest {
     OMRequest omRequest = createRenameKeyRequest(volumeName,
         bucketName, fromKeyName, emptyToKeyName);
     assertEquals(omRequest.getRenameKeyRequest().getToKeyName(), "");
+  }
+
+  @Test
+  public void testRenameToBucketRootKeepsFileName() throws Exception {
+    addKeyToTable(fromKeyInfo);
+
+    OMClientResponse response = renameToBucketRoot(fromKeyName);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).get(getBucketRootDBKey("fromKey")).getObjectID())
+        .isEqualTo(fromKeyInfo.getObjectID());
+
+    // validateAndUpdateCache only fills the table cache; flush the response to check what reaches RocksDB.
+    try (BatchOperation batchOperation = omMetadataManager.getStore().initBatchOperation()) {
+      response.checkAndUpdateDB(omMetadataManager, batchOperation);
+      omMetadataManager.getStore().commitBatchOperation(batchOperation);
+    }
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout())
+        .getSkipCache(getDbPathKey(fromKeyParentInfo.getObjectID(), "fromKey")));
+    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).getSkipCache(getBucketRootDBKey("fromKey"))
+        .getObjectID()).isEqualTo(fromKeyInfo.getObjectID());
+  }
+
+  @Test
+  public void testRenameBucketRootFileToBucketRoot() throws Exception {
+    OmKeyInfo rootFile = addFileToBucketRoot("fromKey");
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, renameToBucketRoot("fromKey").getOMResponse().getStatus());
+
+    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).get(getBucketRootDBKey("fromKey")).getObjectID())
+        .isEqualTo(rootFile.getObjectID());
+  }
+
+  @Test
+  public void testRenameToBucketRootWithExistingFile() throws Exception {
+    addKeyToTable(fromKeyInfo);
+    OmKeyInfo rootFile = addFileToBucketRoot("fromKey");
+
+    assertEquals(OzoneManagerProtocolProtos.Status.KEY_ALREADY_EXISTS,
+        renameToBucketRoot(fromKeyName).getOMResponse().getStatus());
+
+    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).get(getBucketRootDBKey("fromKey")).getObjectID())
+        .isEqualTo(rootFile.getObjectID());
+  }
+
+  @Test
+  public void testRenameToBucketRootWithExistingDirectory() throws Exception {
+    addKeyToTable(fromKeyInfo);
+    OmKeyInfo rootDir = getOmKeyInfo("fromKey")
+        .setParentObjectID(omMetadataManager.getBucketId(volumeName, bucketName))
+        .build();
+    OMRequestTestUtils.addDirKeyToDirTable(false, OMFileRequest.getDirectoryInfo(rootDir), volumeName, bucketName,
+        txnLogId, omMetadataManager);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.KEY_ALREADY_EXISTS,
+        renameToBucketRoot(fromKeyName).getOMResponse().getStatus());
+
+    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).get(getBucketRootDBKey("fromKey"))).isNull();
+  }
+
+  @Test
+  public void testRenameDirectoryToBucketRootOntoItsParent() throws Exception {
+    // The source directory has the same name as its parent, which sits at the bucket root.
+    String parentName = fromKeyParentInfo.getKeyName();
+    OmKeyInfo sameNameChild = getOmKeyInfo(new Path(parentName, parentName).toString())
+        .setParentObjectID(fromKeyParentInfo.getObjectID())
+        .build();
+    OMRequestTestUtils.addDirKeyToDirTable(false, OMFileRequest.getDirectoryInfo(sameNameChild), volumeName,
+        bucketName, txnLogId, omMetadataManager);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.KEY_ALREADY_EXISTS,
+        renameToBucketRoot(sameNameChild.getKeyName()).getOMResponse().getStatus());
+
+    assertThat(omMetadataManager.getDirectoryTable().get(getBucketRootDBKey(parentName)).getObjectID())
+        .isEqualTo(fromKeyParentInfo.getObjectID());
+    assertThat(omMetadataManager.getDirectoryTable().get(getDbPathKey(fromKeyParentInfo.getObjectID(), parentName))
+        .getObjectID()).isEqualTo(sameNameChild.getObjectID());
   }
 
   @Override
@@ -228,7 +332,7 @@ public class TestOMKeyRenameRequestWithFSO extends TestOMKeyRenameRequest {
 
   /**
    * Turns toKeyName itself into a directory, so a rename to it resolves as
-   * case-4 instead of case-7.
+   * case-4 instead of case-8.
    */
   private OmKeyInfo addToKeyAsDirectory() throws Exception {
     OmKeyInfo toKeyDirInfo = getOmKeyInfo(toKeyName)
@@ -320,6 +424,23 @@ public class TestOMKeyRenameRequestWithFSO extends TestOMKeyRenameRequest {
     return modifiedOmRequest;
   }
 
+  private OMClientResponse renameToBucketRoot(String fromKey) throws Exception {
+    OMRequest omRequest = doPreExecute(createRenameKeyRequest(volumeName, bucketName, fromKey, ""));
+    return getOMKeyRenameRequest(omRequest).validateAndUpdateCache(ozoneManager, 100L);
+  }
+
+  private OmKeyInfo addFileToBucketRoot(String fileName) throws Exception {
+    OmKeyInfo rootFile = getOmKeyInfo(fileName)
+        .setParentObjectID(omMetadataManager.getBucketId(volumeName, bucketName))
+        .build();
+    addKeyToTable(rootFile);
+    return rootFile;
+  }
+
+  private String getBucketRootDBKey(String name) throws IOException {
+    return getDbPathKey(omMetadataManager.getBucketId(volumeName, bucketName), name);
+  }
+
   @Override
   protected OmKeyInfo.Builder getOmKeyInfo(String keyName) {
     long bucketId = random.nextLong();
@@ -338,6 +459,19 @@ public class TestOMKeyRenameRequestWithFSO extends TestOMKeyRenameRequest {
   @Override
   protected OMKeyRenameRequest getOMKeyRenameRequest(OMRequest omRequest) {
     return new OMKeyRenameRequestWithFSO(omRequest, getBucketLayout());
+  }
+
+  @Override
+  protected OMKeyRenameRequest createDeniedRenameRequest() {
+    return new OMKeyRenameRequestWithFSO(
+        createRenameKeyRequest(volumeName, bucketName, fromKeyName, toKeyName),
+        getBucketLayout()) {
+      @Override
+      protected void checkACLsWithFSO(OzoneManager ozoneManager, String volumeName,
+          String bucketName, String keyName, IAccessAuthorizer.ACLType aclType) throws IOException {
+        throw new OMException("denied", OMException.ResultCodes.PERMISSION_DENIED);
+      }
+    };
   }
 
   @Override

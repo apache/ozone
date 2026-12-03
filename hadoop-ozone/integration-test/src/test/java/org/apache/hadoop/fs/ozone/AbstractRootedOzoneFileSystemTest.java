@@ -280,6 +280,19 @@ abstract class AbstractRootedOzoneFileSystemTest extends OzoneFileSystemTestBase
         userOfs.getHomeDirectory());
   }
 
+  /**
+   * Like HDFS, getFileStatus has no block locations (HDDS-17714): getFileBlockLocations fetches them, for a status
+   * and for a path.
+   */
+  @Test
+  void testGetFileBlockLocations() throws Exception {
+    Path path = new Path(bucketPath, "testGetFileBlockLocations");
+    byte[] data = ContractTestUtils.dataset(1024, 'a', 26);
+    ContractTestUtils.createFile(fs, path, true, data);
+
+    fileBlockLocations(fs, path, data.length);
+  }
+
   @Test
   void testCreateDoesNotAddParentDirKeys() throws Exception {
     Path grandparent = new Path(bucketPath,
@@ -1943,6 +1956,132 @@ abstract class AbstractRootedOzoneFileSystemTest extends OzoneFileSystemTestBase
   }
 
   @Test
+  void testListStatusDoesNotTriggerInfoBucket() throws Exception {
+    Path dir = new Path(bucketPath, "list-rpc-" + RandomStringUtils.secure().nextAlphanumeric(5));
+    ContractTestUtils.touch(fs, new Path(dir, "file"));
+
+    OMMetrics metrics = getOMMetrics();
+    long bucketInfosBefore = metrics.getNumBucketInfos();
+
+    assertEquals(1, fs.listStatus(dir).length);
+    assertTrue(fs.listStatusIterator(dir).hasNext());
+
+    assertEquals(bucketInfosBefore, metrics.getNumBucketInfos(), "listStatus must not trigger InfoBucket");
+  }
+
+  @Test
+  void testListStatusRejectsObsBucket() throws Exception {
+    OzoneBucket obsBucket = DataTestUtil.createVolumeAndBucket(client, BucketLayout.OBJECT_STORE);
+    DataTestUtil.createKey(obsBucket, "obs-key", "data".getBytes(StandardCharsets.UTF_8));
+    Path obsBucketPath = new Path(new Path(OZONE_URI_DELIMITER, obsBucket.getVolumeName()), obsBucket.getName());
+
+    OMMetrics metrics = getOMMetrics();
+    long bucketInfosBefore = metrics.getNumBucketInfos();
+
+    IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+        () -> fs.listStatus(obsBucketPath));
+    assertThat(exception.getMessage()).contains(obsBucket.getName());
+    assertThat(exception.getMessage()).contains("OBJECT_STORE");
+    assertEquals(bucketInfosBefore, metrics.getNumBucketInfos(), "listStatus must not trigger InfoBucket");
+  }
+
+  @Test
+  void testListStatusOrphanLinkBucketIsEmpty() throws Exception {
+    OzoneBucket sourceBucket = DataTestUtil.createVolumeAndBucket(client, bucketLayout);
+    OzoneVolume sourceVolume = objectStore.getVolume(sourceBucket.getVolumeName());
+    String linkBucketName = "orphan-link-" + RandomStringUtils.secure().nextNumeric(5);
+    createLinkBucket(sourceVolume.getName(), linkBucketName, sourceVolume.getName(), sourceBucket.getName());
+    sourceVolume.deleteBucket(sourceBucket.getName());
+    Path linkPath = new Path(new Path(OZONE_URI_DELIMITER, sourceVolume.getName()), linkBucketName);
+
+    assertEquals(0, fs.listStatus(linkPath).length);
+    assertFalse(fs.listStatusIterator(linkPath).hasNext());
+
+    // A bucket that does not exist still fails, unlike the orphan link.
+    Path missingBucket = new Path(new Path(OZONE_URI_DELIMITER, sourceVolume.getName()), "missing-bucket");
+    OMException exception = assertThrows(OMException.class, () -> fs.listStatus(missingBucket));
+    assertEquals(BUCKET_NOT_FOUND, exception.getResult());
+  }
+
+  @Test
+  void testOpenDoesNotTriggerInfoBucket() throws Exception {
+    Path file = new Path(bucketPath, "open-rpc-" + RandomStringUtils.secure().nextAlphanumeric(5));
+    ContractTestUtils.writeTextFile(fs, file, "data", true);
+
+    OMMetrics metrics = getOMMetrics();
+    long bucketInfosBefore = metrics.getNumBucketInfos();
+
+    try (FSDataInputStream stream = fs.open(file)) {
+      assertEquals('d', stream.read());
+    }
+
+    assertEquals(bucketInfosBefore, metrics.getNumBucketInfos(), "open must not trigger InfoBucket");
+  }
+
+  @Test
+  void testOpenRejectsObsBucket() throws Exception {
+    OzoneBucket obsBucket = DataTestUtil.createVolumeAndBucket(client, BucketLayout.OBJECT_STORE);
+    DataTestUtil.createKey(obsBucket, "obs-key", "data".getBytes(StandardCharsets.UTF_8));
+    Path obsKeyPath = new Path(new Path(new Path(OZONE_URI_DELIMITER, obsBucket.getVolumeName()),
+        obsBucket.getName()), "obs-key");
+
+    OMMetrics metrics = getOMMetrics();
+    long bucketInfosBefore = metrics.getNumBucketInfos();
+
+    IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, () -> fs.open(obsKeyPath));
+    assertThat(exception.getMessage()).contains(obsBucket.getName());
+    assertThat(exception.getMessage()).contains("OBJECT_STORE");
+    assertEquals(bucketInfosBefore, metrics.getNumBucketInfos(), "open must not trigger InfoBucket");
+  }
+
+  @Test
+  void testOpenInMissingBucketFails() throws Exception {
+    // The failure now comes from GetKeyInfo instead of InfoBucket, with the same result code.
+    Path missingFile = new Path(new Path(new Path(OZONE_URI_DELIMITER, volumeName), "missing-bucket"), "file");
+    OMException exception = assertThrows(OMException.class, () -> fs.open(missingFile));
+    assertEquals(BUCKET_NOT_FOUND, exception.getResult());
+  }
+
+  @Test
+  void testRenameDoesNotTriggerInfoBucketOnFso() throws Exception {
+    assumeTrue(bucketLayout.isFileSystemOptimized(), "Only a rename in an FSO bucket skips the bucket lookup");
+    Path dir = new Path(bucketPath, "rename-rpc-" + RandomStringUtils.secure().nextAlphanumeric(5));
+    Path src = new Path(dir, "file");
+    Path dst = new Path(dir, "renamed");
+    ContractTestUtils.touch(fs, src);
+
+    OMMetrics metrics = getOMMetrics();
+    long bucketInfosBefore = metrics.getNumBucketInfos();
+
+    assertTrue(fs.rename(src, dst));
+
+    assertEquals(bucketInfosBefore, metrics.getNumBucketInfos(), "an FSO rename must not trigger InfoBucket");
+    assertTrue(fs.exists(dst));
+    assertFalse(fs.exists(src));
+  }
+
+  @Test
+  void testRenameRejectsObsBucket() throws Exception {
+    // OM rejects the rename, and the client then rejects the bucket itself, as before.
+    OzoneBucket obsBucket = DataTestUtil.createVolumeAndBucket(client, BucketLayout.OBJECT_STORE);
+    DataTestUtil.createKey(obsBucket, "obs-key", "data".getBytes(StandardCharsets.UTF_8));
+    Path obsBucketPath = new Path(new Path(OZONE_URI_DELIMITER, obsBucket.getVolumeName()), obsBucket.getName());
+
+    IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+        () -> fs.rename(new Path(obsBucketPath, "obs-key"), new Path(obsBucketPath, "obs-key-2")));
+    assertThat(exception.getMessage()).contains(obsBucket.getName());
+    assertThat(exception.getMessage()).contains("OBJECT_STORE");
+  }
+
+  @Test
+  void testRenameInMissingBucketFails() throws Exception {
+    Path missingBucket = new Path(new Path(OZONE_URI_DELIMITER, volumeName), "missing-bucket");
+    OMException exception = assertThrows(OMException.class,
+        () -> fs.rename(new Path(missingBucket, "file"), new Path(missingBucket, "file-2")));
+    assertEquals(BUCKET_NOT_FOUND, exception.getResult());
+  }
+
+  @Test
   void testGetFileStatus() throws Exception {
     String volumeNameLocal = getRandomNonExistVolumeName();
     String bucketNameLocal = RandomStringUtils.secure().nextNumeric(5);
@@ -2039,6 +2178,20 @@ abstract class AbstractRootedOzoneFileSystemTest extends OzoneFileSystemTestBase
     } finally {
       fs.delete(parentDir, true);
     }
+  }
+
+  @Test
+  void testContentSummaryErasureCodingPolicyOfBucketRoot() throws Exception {
+    ECReplicationConfig ecConfig = new ECReplicationConfig("RS-3-2-1024k");
+    OzoneBucket ecBucket = DataTestUtil.createVolumeAndBucket(client, bucketLayout,
+        new DefaultReplicationConfig(ecConfig));
+    OzoneBucket ratisBucket = DataTestUtil.createVolumeAndBucket(client, bucketLayout,
+        new DefaultReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE)));
+    Path ecBucketPath = new Path(new Path(OZONE_URI_DELIMITER, ecBucket.getVolumeName()), ecBucket.getName());
+    Path ratisBucketPath = new Path(new Path(OZONE_URI_DELIMITER, ratisBucket.getVolumeName()), ratisBucket.getName());
+
+    assertEquals(ecConfig.getReplication(), fs.getContentSummary(ecBucketPath).getErasureCodingPolicy());
+    assertEquals("", fs.getContentSummary(ratisBucketPath).getErasureCodingPolicy());
   }
 
   @Test
