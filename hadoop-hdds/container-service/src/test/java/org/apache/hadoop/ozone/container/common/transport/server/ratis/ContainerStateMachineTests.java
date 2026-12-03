@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
@@ -52,6 +53,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.ratis.ContainerCommandRequestMessage;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher;
@@ -119,8 +121,8 @@ abstract class ContainerStateMachineTests {
     when(division.getInfo()).thenReturn(info);
     when(info.isLeader()).thenReturn(isLeader);
     when(ratisServer.getServerDivision(any())).thenReturn(division);
-    stateMachine = new ContainerStateMachine(null,
-        RaftGroupId.randomId(), dispatcher, controller, executor, ratisServer, conf, "containerOp");
+    stateMachine = new ContainerStateMachine(null, RaftGroupId.randomId(), ReplicationType.RATIS,
+        dispatcher, controller, executor, ratisServer, conf, "containerOp");
     try {
       stateMachine.initialize(raftServer, stateMachine.getGroupId(), null);
     } catch (Exception e) {
@@ -136,6 +138,33 @@ abstract class ContainerStateMachineTests {
   @AfterAll
   public void shutdown() {
     executor.forEach(ThreadPoolExecutor::shutdown);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testContainerNotOpenDoesNotMakeStateMachineUnhealthy(boolean writeData) throws Exception {
+    RaftProtos.LogEntryProto entry = mock(RaftProtos.LogEntryProto.class);
+    when(entry.getTerm()).thenReturn(1L);
+    when(entry.getIndex()).thenReturn(1L);
+    TransactionContext trx = mock(TransactionContext.class);
+    ContainerStateMachine.Context context = mock(ContainerStateMachine.Context.class);
+    when(trx.getLogEntry()).thenReturn(entry);
+    when(trx.getStateMachineContext()).thenReturn(context);
+    when(dispatcher.dispatch(any(), any())).thenReturn(ContainerProtos.ContainerCommandResponseProto.newBuilder()
+        .setCmdType(writeData ? ContainerProtos.Type.WriteChunk : ContainerProtos.Type.PutBlock)
+        .setResult(ContainerProtos.Result.CONTAINER_NOT_OPEN).build());
+
+    Message message;
+    if (writeData) {
+      setUpMockRequestProtoReturn(context, 1, 1);
+      message = stateMachine.write(entry, trx).get();
+    } else {
+      when(context.getLogProto()).thenReturn(newPutBlock(1, newBlockID(1, 1)));
+      message = stateMachine.applyTransaction(trx).get();
+    }
+    assertEquals(ContainerProtos.Result.CONTAINER_NOT_OPEN,
+        ContainerProtos.ContainerCommandResponseProto.parseFrom(message.getContent()).getResult());
+    assertTrue(stateMachine.isStateMachineHealthy());
   }
 
   @ParameterizedTest
