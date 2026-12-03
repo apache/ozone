@@ -249,7 +249,7 @@ public final class ScmBlockLocationProtocolClientSideTranslatorPB
               ContainerBlockID.getFromProtobuf(resp.getContainerBlockID()))
           .setPipeline(Pipeline.getFromProtobuf(resp.getPipeline()))
           .setIsFallBack(resp.getIsFallBack())
-          .setStorageTier(StorageTier.fromProto(resp.getStorageTier()));
+          .setStorageTier(resp.hasStorageTier() ? StorageTier.fromProto(resp.getStorageTier()) : null);
       blocks.add(builder.build());
     }
 
