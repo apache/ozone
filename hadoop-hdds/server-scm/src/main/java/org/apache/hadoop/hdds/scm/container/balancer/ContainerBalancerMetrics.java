@@ -192,36 +192,61 @@ public final class ContainerBalancerMetrics {
     return numContainerMovesCompletedInLatestIteration.value();
   }
 
+  /**
+   * The outcome bucket a container move is counted under.
+   */
+  public enum Outcome {
+    COMPLETED, TIMEOUT, FAILED, NONE;
+
+    /**
+     * Classifies a {@link MoveManager.MoveResult} into the outcome bucket it is
+     * counted under. A null result, or any result not explicitly handled,
+     * maps to {@link #NONE} so it is not counted.
+     */
+    public static Outcome of(MoveManager.MoveResult result) {
+      if (result == null) {
+        return NONE;
+      }
+      switch (result) {
+      case COMPLETED:
+        return COMPLETED;
+      case REPLICATION_FAIL_TIME_OUT:
+      case DELETION_FAIL_TIME_OUT:
+        return TIMEOUT;
+      // TODO: Add metrics for other errors that need to be tracked.
+      case FAIL_LEADER_NOT_READY:
+      case REPLICATION_FAIL_INFLIGHT_REPLICATION:
+      case REPLICATION_FAIL_NOT_EXIST_IN_SOURCE:
+      case REPLICATION_FAIL_STORAGE_TYPE_MISMATCH:
+      case REPLICATION_FAIL_EXIST_IN_TARGET:
+      case REPLICATION_FAIL_CONTAINER_NOT_CLOSED:
+      case REPLICATION_FAIL_INFLIGHT_DELETION:
+      case REPLICATION_FAIL_NODE_NOT_IN_SERVICE:
+      case DELETION_FAIL_NODE_NOT_IN_SERVICE:
+      case REPLICATION_FAIL_NODE_UNHEALTHY:
+      case DELETION_FAIL_NODE_UNHEALTHY:
+      case DELETE_FAIL_POLICY:
+      case REPLICATION_NOT_HEALTHY_BEFORE_MOVE:
+      case REPLICATION_NOT_HEALTHY_AFTER_MOVE:
+      case FAIL_CONTAINER_ALREADY_BEING_MOVED:
+      case FAIL_UNEXPECTED_ERROR:
+        return FAILED;
+      default:
+        return NONE;
+      }
+    }
+  }
+
   public void incrementCurrentIterationContainerMoveMetric(
       MoveManager.MoveResult result, long valueToAdd) {
-    if (result == null) {
-      return;
-    }
-    switch (result) {
+    switch (Outcome.of(result)) {
     case COMPLETED:
       this.numContainerMovesCompletedInLatestIteration.incr(valueToAdd);
       break;
-    case REPLICATION_FAIL_TIME_OUT:
-    case DELETION_FAIL_TIME_OUT:
+    case TIMEOUT:
       this.numContainerMovesTimeoutInLatestIteration.incr(valueToAdd);
       break;
-    // TODO: Add metrics for other errors that need to be tracked.
-    case FAIL_LEADER_NOT_READY:
-    case REPLICATION_FAIL_INFLIGHT_REPLICATION:
-    case REPLICATION_FAIL_NOT_EXIST_IN_SOURCE:
-    case REPLICATION_FAIL_STORAGE_TYPE_MISMATCH:
-    case REPLICATION_FAIL_EXIST_IN_TARGET:
-    case REPLICATION_FAIL_CONTAINER_NOT_CLOSED:
-    case REPLICATION_FAIL_INFLIGHT_DELETION:
-    case REPLICATION_FAIL_NODE_NOT_IN_SERVICE:
-    case DELETION_FAIL_NODE_NOT_IN_SERVICE:
-    case REPLICATION_FAIL_NODE_UNHEALTHY:
-    case DELETION_FAIL_NODE_UNHEALTHY:
-    case DELETE_FAIL_POLICY:
-    case REPLICATION_NOT_HEALTHY_BEFORE_MOVE:
-    case REPLICATION_NOT_HEALTHY_AFTER_MOVE:
-    case FAIL_CONTAINER_ALREADY_BEING_MOVED:
-    case FAIL_UNEXPECTED_ERROR:
+    case FAILED:
       incrementNumContainerMovesFailedInLatestIteration(valueToAdd);
       break;
     default:
