@@ -99,8 +99,23 @@ public final class TestCompositeKey {
   }
 
   @Test
+  public void testHashCodeThree() {
+    for (int i = 0; i < 5; i++) {
+      for (int j = 0; j < 5; j++) {
+        for (int k = 0; k < 5; k++) {
+          final Object first = randomString(i);
+          final Object second = randomString(j);
+          final Object third = randomString(k);
+          final Object[] components = {first, second, third};
+          assertHashCode(components, CompositeKey.combineThreeKeys(first, second, third).hashCode());
+        }
+      }
+    }
+  }
+
+  @Test
   public void testHashCodeMulti() {
-    for (int i = 3; i < 100; i++) {
+    for (int i = 4; i < 100; i++) {
       final Object[] components = randomComponents(i);
       assertHashCode(components, CompositeKey.combineMultiKeys(components).hashCode());
     }

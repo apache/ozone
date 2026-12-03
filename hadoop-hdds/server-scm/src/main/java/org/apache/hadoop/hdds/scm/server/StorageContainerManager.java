@@ -1276,7 +1276,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     if (state != StorageState.INITIALIZED) {
       try {
         if (clusterId != null && !clusterId.isEmpty()) {
-          // clusterId must be an UUID
+          // clusterId must be a UUID
           Objects.requireNonNull(UUID.fromString(clusterId), "clusterId UUID == null");
           scmStorageConfig.setClusterId(clusterId);
         }
@@ -1550,6 +1550,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     ms = HddsServerUtil
         .initializeMetrics(configuration, "StorageContainerManager");
 
+    containerExportManager.start();
     getClientProtocolServer().start();
 
     if (LOG.isInfoEnabled()) {
@@ -1580,7 +1581,6 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
 
     scmBlockManager.start();
     leaseManager.start();
-    containerExportManager.start();
 
     try {
       httpServer = new StorageContainerManagerHttpServer(configuration, this);
