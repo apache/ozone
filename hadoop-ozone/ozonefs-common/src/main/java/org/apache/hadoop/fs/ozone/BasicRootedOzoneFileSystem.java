@@ -1116,10 +1116,17 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
         OZONE_SCM_BLOCK_SIZE, OZONE_SCM_BLOCK_SIZE_DEFAULT, StorageUnit.BYTES);
   }
 
+  /**
+   * Like HDFS, the status has no block locations: OM skips the pipeline refresh (headOp).
+   * {@link #getFileBlockLocations} fetches the locations when they are asked for.
+   */
   @Override
   public FileStatus getFileStatus(Path f) throws IOException {    
     return TracingUtil.executeInNewSpan("ofs getFileStatus",
-        () -> convertFileStatus(getFileStatusAdapter(f)));
+        () -> {
+          FileStatusAdapter status = getFileStatusAdapter(f, true);
+          return new FileStatusWithoutBlockLocations(convertFileStatus(status), status.isErasureCoded());
+        });
   }
 
   public FileStatusAdapter getFileStatusAdapter(Path f) throws IOException {
@@ -1127,10 +1134,10 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
   }
 
   /**
-   * @param headOp when true, requests a metadata-only (type) check so the OM
-   *               skips the pipeline refresh (SCM round-trip) and datanode
-   *               sorting. Used by {@link #isDirectory(Path)}/{@link #isFile(Path)},
-   *               which only need the entry type.
+   * @param headOp when true, requests a metadata-only check so the OM skips the
+   *               pipeline refresh (SCM round-trip) and datanode sorting, and the
+   *               status has no block locations. Used by {@link #getFileStatus(Path)},
+   *               {@link #isDirectory(Path)} and {@link #isFile(Path)}.
    */
   public FileStatusAdapter getFileStatusAdapter(Path f, boolean headOp)
       throws IOException {
@@ -1167,9 +1174,24 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
       throws IOException {
     if (fileStatus instanceof LocatedFileStatus) {
       return BasicOzoneFileSystem.getBlockLocationsInRange((LocatedFileStatus) fileStatus, start, len);
-    } else {
-      return super.getFileBlockLocations(fileStatus, start, len);
     }
+    if (BasicOzoneFileSystem.needsBlockLocations(fileStatus, start, len)) {
+      // getFileStatus returns no block locations: fetch them by path, as HDFS does.
+      return getFileBlockLocations(fileStatus.getPath(), start, len);
+    }
+    return super.getFileBlockLocations(fileStatus, start, len);
+  }
+
+  @Override
+  public BlockLocation[] getFileBlockLocations(Path p, long start, long len) throws IOException {
+    BasicOzoneFileSystem.checkBlockLocationsRange(start, len);
+    // One GetFileStatus with block locations, instead of getFileStatus followed by another for the locations.
+    FileStatus fileStatus = TracingUtil.executeInNewSpan("ofs getFileBlockLocations",
+        () -> convertFileStatus(getFileStatusAdapter(p, false)));
+    if (fileStatus instanceof LocatedFileStatus) {
+      return BasicOzoneFileSystem.getBlockLocationsInRange((LocatedFileStatus) fileStatus, start, len);
+    }
+    return super.getFileBlockLocations(fileStatus, start, len);
   }
 
   @Override
@@ -1688,7 +1710,14 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
     ContentSummary.Builder builder = new ContentSummary.Builder().length(summary[0]).
         fileCount(summary[2]).directoryCount(summary[3]).
         spaceConsumed(summary[1]);
-    applyEcPolicy(builder, status.getErasureCodingPolicy());
+    String ecPolicy = status.getErasureCodingPolicy();
+    OFSPath ofsPath = new OFSPath(f.makeQualified(uri, workingDir), ozoneConfiguration);
+    if (ofsPath.isBucket()) {
+      // OM has no key for the bucket root, so take the EC policy from the bucket's default replication.
+      OzoneBucket bucket = adapterImpl.getBucket(ofsPath, false);
+      ecPolicy = OzoneClientUtils.getErasureCodingPolicyName(bucket.getReplicationConfig());
+    }
+    applyEcPolicy(builder, ecPolicy);
     return builder.build();
   }
 
