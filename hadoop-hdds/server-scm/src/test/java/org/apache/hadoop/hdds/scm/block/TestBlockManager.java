@@ -285,7 +285,7 @@ public class TestBlockManager {
       SCMException error = assertThrows(SCMException.class, () -> blockManager.allocateBlock(DEFAULT_BLOCK_SIZE,
           replicationConfig, OzoneConsts.OZONE, new ExcludeList(), OzoneStoragePolicy.HOT, false));
       assertEquals(SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE, error.getResult());
-      assertThat(error.getMessage()).contains("Hot", "[SSD]");
+      assertThat(error.getMessage()).contains("Hot", "[SSD]", error.getCause().getMessage());
     }
     assertTierPlacementFailures(StorageTier.SSD, 1);
     assertTierPlacementFailures(StorageTier.DISK, 0);
@@ -300,7 +300,7 @@ public class TestBlockManager {
     SCMException error = assertThrows(SCMException.class, () -> blockManager.allocateBlock(DEFAULT_BLOCK_SIZE,
         replicationConfig, OzoneConsts.OZONE, new ExcludeList(), OzoneStoragePolicy.HOT, true));
     assertEquals(SCMException.ResultCodes.STORAGE_TIER_UNAVAILABLE, error.getResult());
-    assertThat(error.getMessage()).contains("Hot", "[SSD, DISK]");
+    assertThat(error.getMessage()).contains("Hot", "[SSD, DISK]", error.getCause().getMessage());
     assertTierPlacementFailures(StorageTier.SSD, 1);
     assertTierPlacementFailures(StorageTier.DISK, 1);
     assertTierPlacementFailures(StorageTier.ARCHIVE, 0);
