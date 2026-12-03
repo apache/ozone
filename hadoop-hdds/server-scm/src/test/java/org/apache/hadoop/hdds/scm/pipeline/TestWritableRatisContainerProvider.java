@@ -160,10 +160,10 @@ class TestWritableRatisContainerProvider {
     SCMException original = new SCMException("original failure", code);
     when(pipelineManager.createPipeline(REPLICATION_CONFIG, StorageTier.getDefaultTier())).thenThrow(original);
 
-    IOException failure = assertThrows(IOException.class, () -> createSubject().getContainer(
+    SCMException failure = assertThrows(SCMException.class, () -> createSubject().getContainer(
         CONTAINER_SIZE, REPLICATION_CONFIG, OWNER, NO_EXCLUSION, StorageTier.getDefaultTier()));
 
-    assertEquals(IOException.class, failure.getClass());
+    assertEquals(code, failure.getResult());
     assertEquals("Unable to allocate a container to the block of size: " + CONTAINER_SIZE
         + ", replicationConfig: " + REPLICATION_CONFIG + ", for storageTier: " + StorageTier.getDefaultTier()
         + ". original failure", failure.getMessage());

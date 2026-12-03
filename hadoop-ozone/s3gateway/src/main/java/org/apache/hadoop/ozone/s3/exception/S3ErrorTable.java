@@ -313,7 +313,11 @@ public enum S3ErrorTable {
    * in case of {@link #NO_SUCH_BUCKET} error. */
   public static OS3Exception newError(String bucket, String resource, OMException cause) {
     S3ErrorTable errorCode = translateResultCode(cause);
-    return new OS3Exception(errorCode, cause, NO_SUCH_BUCKET == errorCode ? bucket : resource);
+    OS3Exception error = new OS3Exception(errorCode, cause, NO_SUCH_BUCKET == errorCode ? bucket : resource);
+    if (errorCode == INSUFFICIENT_STORAGE_TIER && cause.getMessage() != null) {
+      error.setErrorMessage(cause.getMessage());
+    }
+    return error;
   }
 
   /** Creates new {@link OS3Exception} for {@link OMException} and {@code resource}. */

@@ -160,7 +160,10 @@ public class WritableRatisContainerProvider
     if (missingPipeline != null) {
       throw new SCMException(message, missingPipeline, SCMException.ResultCodes.PIPELINE_NOT_FOUND);
     }
-    throw new IOException(message, allocationFailure);
+    if (allocationFailure instanceof SCMException) {
+      throw new SCMException(message, allocationFailure, ((SCMException) allocationFailure).getResult());
+    }
+    throw new IOException(message);
   }
 
   @Nullable

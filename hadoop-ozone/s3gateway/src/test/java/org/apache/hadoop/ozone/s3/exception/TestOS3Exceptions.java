@@ -85,11 +85,13 @@ public class TestOS3Exceptions {
 
   @Test
   public void testUnavailableStorageTierIsBadRequest() {
-    OMException cause = new OMException("No SSD capacity", OMException.ResultCodes.STORAGE_TIER_UNAVAILABLE);
+    String message = "No capacity for storage policy Hot on storage tiers [SSD]: no_space";
+    OMException cause = new OMException(message, OMException.ResultCodes.STORAGE_TIER_UNAVAILABLE);
     OS3Exception ex = S3ErrorTable.newError("bucket", "key", cause);
 
     assertEquals(HTTP_BAD_REQUEST, ex.getHttpCode());
     assertEquals("InsufficientStorageTier", ex.getCode());
+    assertEquals(message, ex.getErrorMessage());
   }
 
   @Test

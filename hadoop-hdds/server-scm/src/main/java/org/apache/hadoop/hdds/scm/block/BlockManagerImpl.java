@@ -182,7 +182,7 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
     try {
       containerInfo = writableContainerFactory.getContainer(size, replicationConfig, owner, excludeList, preferredTier);
     } catch (IOException e) {
-      PlacementFailureReason reason = PlacementFailureReason.of(e);
+      PlacementFailureReason reason = PlacementFailureReason.fromException(e);
       if (reason == PlacementFailureReason.OTHER) {
         throw e;
       }
@@ -193,7 +193,7 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
         containerInfo =
             writableContainerFactory.getContainer(size, replicationConfig, owner, excludeList, fallbackTier);
       } catch (IOException fallbackFailure) {
-        PlacementFailureReason fallbackReason = PlacementFailureReason.of(fallbackFailure);
+        PlacementFailureReason fallbackReason = PlacementFailureReason.fromException(fallbackFailure);
         if (fallbackReason == PlacementFailureReason.OTHER) {
           throw fallbackFailure;
         }

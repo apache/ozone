@@ -157,6 +157,10 @@ public final class SCMPipelineMetrics implements MetricsSource {
     tierPlacementFailures.get(requestedTier).get(PlacementFailureReason.fromException(failure)).incr();
   }
 
+  /**
+   * Reason a container could not be allocated on a storage tier. Only NO_SPACE and NO_SUITABLE_NODE allow a fallback
+   * to another tier; OTHER does not.
+   */
   public enum PlacementFailureReason {
     NO_SPACE("no_space"),
     NO_SUITABLE_NODE("no_suitable_node"),
@@ -168,22 +172,20 @@ public final class SCMPipelineMetrics implements MetricsSource {
       this.label = label;
     }
 
+    /**
+     * @return the value of the reason tag in the tier placement failure metric
+     */
     public String getLabel() {
       return label;
     }
 
     /**
-     * Classifies a failed tier allocation attempt by its own result code, or by that of its cause when the failure
-     * is not an {@link SCMException}.
+     * Classifies a failed allocation by its SCM result code, never by its message.
+     *
+     * @param failure the failure of the allocation, may be null
+     * @return OTHER when the failure is null, is not an {@link SCMException}, or has an unclassified result code
      */
-    public static PlacementFailureReason of(IOException failure) {
-      if (!(failure instanceof SCMException) && failure.getCause() instanceof IOException) {
-        return fromException((IOException) failure.getCause());
-      }
-      return fromException(failure);
-    }
-
-    private static PlacementFailureReason fromException(IOException failure) {
+    public static PlacementFailureReason fromException(IOException failure) {
       if (failure instanceof SCMException) {
         SCMException.ResultCodes code = ((SCMException) failure).getResult();
         if (code == SCMException.ResultCodes.FAILED_TO_FIND_NODES_WITH_SPACE
