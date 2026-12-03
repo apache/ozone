@@ -58,6 +58,12 @@ public final class S3StorageClassResolver {
   private static final ECReplicationConfig DEFAULT_EC_REPLICATION_CONFIG =
       new ECReplicationConfig(3, 2);
 
+  private final S3StorageClassSpec standardSpec;
+  private final S3StorageClassSpec reducedRedundancySpec;
+  private final S3StorageClassSpec standardIaSpec;
+  private final boolean standardUsesClientDefault;
+  private final ClientOverride clientOverride;
+
   /**
    * Whether a write's storage class header may override the bucket's replication and storage policy, set by
    * {@code ozone.s3g.storage-class.client-override}. An unknown storage class is rejected in every mode.
@@ -70,12 +76,6 @@ public final class S3StorageClassResolver {
     /** The write is rejected if the header asks for anything other than what it would get without the header. */
     REJECT
   }
-
-  private final S3StorageClassSpec standardSpec;
-  private final S3StorageClassSpec reducedRedundancySpec;
-  private final S3StorageClassSpec standardIaSpec;
-  private final boolean standardUsesClientDefault;
-  private final ClientOverride clientOverride;
 
   /**
    * Resolves gateway storage class settings once, before the gateway accepts requests.
