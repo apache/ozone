@@ -87,6 +87,7 @@ class TestXceiverClientGrpcCallerRuns {
   private volatile ContainerCommandResponseProto response;
   private volatile boolean hang;
   private volatile boolean duplicateReply;
+  private volatile boolean holdCompletion;
   private volatile Server hangingServer;
   private volatile CountDownLatch barrier;
   private final AtomicInteger streamsOpened = new AtomicInteger();
@@ -151,7 +152,7 @@ class TestXceiverClientGrpcCallerRuns {
               public void onCompleted() {
                 streamsEnded.incrementAndGet();
                 // like a datanode, a server that is still serving the request does not complete the stream
-                if (!fail && !hang && self.get() != hangingServer) {
+                if (!fail && !hang && !holdCompletion && self.get() != hangingServer) {
                   responseObserver.onCompleted();
                 }
               }
@@ -504,6 +505,33 @@ class TestXceiverClientGrpcCallerRuns {
     hang = false;
     assertEquals(ContainerProtos.Result.SUCCESS,
         client.sendCommand(readContainer(), Collections.emptyList()).getResult());
+  }
+
+  /** gRPC ends a call cancelled after its reply arrived with onError, which follows the reply's onNext. */
+  @Test
+  void cancellationAfterTheReplyReleasesThePermitOnce() throws Exception {
+    OzoneConfiguration config = new OzoneConfiguration();
+    config.setBoolean("ozone.client.grpc.pooled.streams.enabled", false);
+    client.close();
+    client = newClient(Collections.singletonList(dn), config);
+    client.setTimeout(TimeUnit.MINUTES.toMillis(10));
+    // connected, so the next request goes out before its waiter calls get
+    client.sendCommand(readContainer(), Collections.emptyList());
+    final int permits = client.getAvailablePermits();
+    // the server replies but does not end the call, so the call is still open when the waiter gives up
+    holdCompletion = true;
+    CompletableFuture<ContainerCommandResponseProto> future = client.sendCommandAsync(readContainer(), dn)
+        .getResponse();
+    GenericTestUtils.waitFor(() -> streamsEnded.get() == 2, 10, 10_000);
+    holdCompletion = false;
+    // replied to after the first request on the same connection, so the first reply is queued for its waiter by now
+    client.sendCommand(readContainer(), Collections.emptyList());
+
+    Thread.currentThread().interrupt();
+    assertThrows(InterruptedException.class, future::get);
+    // sent after the cancellation on the same connection, so the cancelled call has ended when this returns
+    client.sendCommand(readContainer(), Collections.emptyList());
+    assertEquals(permits, client.getAvailablePermits());
   }
 
   @Test

@@ -945,6 +945,8 @@ public class XceiverClientGrpc extends XceiverClientSpi {
     private final DatanodeDetails dn;
     private final CompletableFuture<ContainerCommandResponseProto> replyFuture;
     private final long requestTime;
+    // a call cancelled after its reply arrived still ends with onError, which follows the reply's onNext
+    private final AtomicBoolean released = new AtomicBoolean();
 
     ReplyObserver(ContainerCommandRequestProto request, DatanodeDetails dn,
         CompletableFuture<ContainerCommandResponseProto> replyFuture, long requestTime) {
@@ -976,6 +978,9 @@ public class XceiverClientGrpc extends XceiverClientSpi {
     }
 
     private void decreasePendingMetricsAndReleaseSemaphore() {
+      if (!released.compareAndSet(false, true)) {
+        return;
+      }
       metrics.decrPendingContainerOpsMetrics(request.getCmdType());
       long cost = Time.monotonicNow() - requestTime;
       metrics.addContainerOpsLatency(request.getCmdType(), cost);
