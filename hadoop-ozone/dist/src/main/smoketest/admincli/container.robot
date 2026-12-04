@@ -220,7 +220,7 @@ Cannot reconcile open container
 Close container
     Execute Later ozone admin    container close "${CONTAINER}"
     Execute Batch
-    Wait until keyword succeeds    1min    10sec    Container is closed    ${CONTAINER}
+    Wait until keyword succeeds    1min    5sec    Container is closed    ${CLOSED_CONTAINER}
 
 Reconcile closed container
     ${reconcile_output} =    Execute Later ozone admin    container reconcile --status "${CLOSED_CONTAINER}"
