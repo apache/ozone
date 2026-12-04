@@ -42,7 +42,9 @@ import io.opentelemetry.sdk.trace.samplers.Sampler;
 import java.lang.reflect.Proxy;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -363,7 +365,7 @@ public final class TracingUtil {
     }
 
     W3CTraceContextPropagator propagator = W3CTraceContextPropagator.getInstance();
-    Context extract = propagator.extract(Context.current(), encodedParent, new TextExtractor());
+    Context extract = propagator.extract(Context.current(), encodedParent, TextExtractor.INSTANCE);
     return tracer.spanBuilder(name)
         .setParent(extract)
         .setSpanKind(spanKind)
@@ -645,37 +647,55 @@ public final class TracingUtil {
 
   /**
    * A TextMapGetter implementation to extract tracing info from String.
+   * The carrier has the form {@code key1=value1;key2=value2;} as written by {@link #exportCurrentSpan()}.
+   * A value is everything after the first '=' of its entry, so W3C {@code tracestate} values keep their '='.
+   * Entries are not trimmed or validated here; the propagator validates the values it reads.
+   * Stateless: each lookup scans the carrier instead of building a map, so one instance is shared.
    */
   public static class TextExtractor implements io.opentelemetry.context.propagation.TextMapGetter<String> {
-    private Map<String, String> map = new HashMap<>();
+    static final TextExtractor INSTANCE = new TextExtractor();
 
     @Override
     public Iterable<String> keys(String carrier) {
-      if (map.isEmpty()) {
-        parse(carrier);
+      Set<String> keys = new LinkedHashSet<>();
+      if (carrier == null) {
+        return keys;
       }
-      return map.keySet();
+      int len = carrier.length();
+      int start = 0;
+      while (start < len) {
+        int end = carrier.indexOf(';', start);
+        if (end < 0) {
+          end = len;
+        }
+        int eq = carrier.indexOf('=', start);
+        if (eq >= 0 && eq < end) {
+          keys.add(carrier.substring(start, eq));
+        }
+        start = end + 1;
+      }
+      return keys;
     }
 
     @Override
     public String get(String carrier, String key) {
-      if (map.isEmpty()) {
-        parse(carrier);
+      if (carrier == null || key == null) {
+        return null;
       }
-      return map.get(key);
-    }
-
-    private void parse(String carrier) {
-      if (carrier == null || carrier.isEmpty()) {
-        return;
-      }
-      String[] parts = carrier.split(";");
-      for (String part : parts) {
-        String[] kv = part.split("=");
-        if (kv.length == 2) {
-          map.put(kv[0].trim(), kv[1].trim());
+      int len = carrier.length();
+      int start = 0;
+      while (start < len) {
+        int end = carrier.indexOf(';', start);
+        if (end < 0) {
+          end = len;
         }
+        int eq = start + key.length();
+        if (eq < end && carrier.charAt(eq) == '=' && carrier.startsWith(key, start)) {
+          return carrier.substring(eq + 1, end);
+        }
+        start = end + 1;
       }
+      return null;
     }
   }
 
