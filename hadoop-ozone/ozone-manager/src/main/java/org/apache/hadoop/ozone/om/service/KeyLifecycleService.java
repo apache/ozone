@@ -71,6 +71,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmLCExpiration;
 import org.apache.hadoop.ozone.om.helpers.OmLCFilter;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -144,6 +145,11 @@ public class KeyLifecycleService extends BackgroundService {
     this.stateSaveIntervalMs = lifecycleConfig.getStateSaveIntervalMs();
     this.maxKeysProcessedPerState = lifecycleConfig.getMaxKeysProcessedPerState();
     LOG.info("stateSaveIntervalMs = {}, maxKeysProcessedPerState = {}", stateSaveIntervalMs, maxKeysProcessedPerState);
+    if (lifecycleConfig.isTestEnabled()) {
+      LOG.warn("{} is enabled, lifecycle expiration validation is relaxed. This is for testing only " +
+          "and must not be enabled in production.", KeyLifecycleServiceConfig.Keys.TEST_ENABLED);
+    }
+    OmLCExpiration.setTest(lifecycleConfig.isTestEnabled());
     this.inFlight = new ConcurrentHashMap();
     this.omMetadataManager = ozoneManager.getMetadataManager();
     int limit = (int) conf.getStorageSize(

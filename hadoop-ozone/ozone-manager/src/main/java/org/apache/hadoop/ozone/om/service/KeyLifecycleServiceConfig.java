@@ -131,6 +131,16 @@ public class KeyLifecycleServiceConfig extends ReconfigurableConfig {
   )
   private boolean moveToTrashEnabled = Defaults.MOVE_TO_TRASH_ENABLED;
 
+  @Config(key = Keys.TEST_ENABLED,
+      defaultValue = "false",
+      type = ConfigType.BOOLEAN,
+      tags = {ConfigTag.OM, ConfigTag.OZONE},
+      description = "TEST ONLY, never enable in production. When enabled, lifecycle Expiration validation is relaxed "
+          + "so that rules can be tested without waiting for days: 'Days' 0 is allowed, and 'Date' is not "
+          + "required to be at midnight UTC."
+  )
+  private boolean testEnabled = Defaults.TEST_ENABLED;
+
   @PostConstruct
   public void validate() {
     checkPositive(Keys.INTERVAL, intervalMs);
@@ -187,6 +197,10 @@ public class KeyLifecycleServiceConfig extends ReconfigurableConfig {
     return moveToTrashEnabled;
   }
 
+  public boolean isTestEnabled() {
+    return testEnabled;
+  }
+
   /**
    * String keys for tests and grep.
    */
@@ -202,6 +216,7 @@ public class KeyLifecycleServiceConfig extends ReconfigurableConfig {
     public static final String STATE_SAVE_INTERVAL_MS = "ozone.lifecycle.service.state.save.interval.ms";
     public static final String STATE_SAVE_KEYS_PROCESSED = "ozone.lifecycle.service.state.save.keys.processed";
     public static final String MOVE_TO_TRASH_ENABLED = "ozone.lifecycle.service.move.to.trash.enabled";
+    public static final String TEST_ENABLED = "ozone.lifecycle.service.test.enabled";
   }
 
   /**
@@ -216,5 +231,6 @@ public class KeyLifecycleServiceConfig extends ReconfigurableConfig {
     public static final long STATE_SAVE_INTERVAL_MS = 5 * 60 * 1000;
     public static final long STATE_SAVE_KEYS_PROCESSED = 100000;
     public static final boolean MOVE_TO_TRASH_ENABLED = true;
+    public static final boolean TEST_ENABLED = false;
   }
 }

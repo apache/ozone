@@ -98,7 +98,8 @@ public final class OmLCExpiration implements OmLCAction {
           "should be specified, but not both or neither.", OMException.ResultCodes.INVALID_REQUEST);
     }
     if (hasDays) {
-      if (days <= 0) {
+      // Days 0 is allowed in test mode so that keys expire immediately.
+      if (days < 0 || (days == 0 && !test)) {
         throw new OMException("'Days' for Expiration action must be a positive integer greater than zero.",
             OMException.ResultCodes.INVALID_REQUEST);
       }
@@ -206,6 +207,9 @@ public final class OmLCExpiration implements OmLCAction {
     }
   }
 
+  /**
+   * In test mode, 'Days' 0 is allowed and 'Date' is not required to be at midnight UTC.
+   */
   @VisibleForTesting
   public static void setTest(boolean isTest) {
     test = isTest;
