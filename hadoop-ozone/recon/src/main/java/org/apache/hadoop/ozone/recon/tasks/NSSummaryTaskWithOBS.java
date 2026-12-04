@@ -252,7 +252,8 @@ public class NSSummaryTaskWithOBS extends NSSummaryTaskDbEventHandler {
             getReconOMMetadataManager().getBucketKey(volumeName, bucketName);
         OmBucketInfo omBucketInfo = lookupBucketCached(bucketDBKey);
 
-        if (omBucketInfo.getBucketLayout() != BUCKET_LAYOUT) {
+        // The Recon OM DB can be ahead of the event, so the bucket may already be deleted.
+        if (omBucketInfo == null || omBucketInfo.getBucketLayout() != BUCKET_LAYOUT) {
           continue;
         }
 

@@ -75,7 +75,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 import javax.annotation.PostConstruct;
 import javax.inject.Inject;
 import javax.ws.rs.container.ContainerRequestContext;
@@ -445,41 +444,32 @@ public abstract class EndpointBase {
       return customMetadata;
     }
 
-    Set<String> customMetadataKeys = requestHeaders.keySet().stream()
-            .filter(k -> {
-              if (k.toLowerCase().startsWith(CUSTOM_METADATA_HEADER_PREFIX) &&
-                  !excludeMetadataFields.contains(
-                        k.substring(
-                          CUSTOM_METADATA_HEADER_PREFIX.length()))) {
-                return true;
-              }
-              return false;
-            })
-            .collect(Collectors.toSet());
-
     long sizeInBytes = 0;
-    if (!customMetadataKeys.isEmpty()) {
-      for (String key : customMetadataKeys) {
-        String mapKey =
-            key.substring(CUSTOM_METADATA_HEADER_PREFIX.length());
-        if (mapKey.regionMatches(true, 0, RESERVED_USER_METADATA_KEY_PREFIX, 0,
-            RESERVED_USER_METADATA_KEY_PREFIX.length())) {
-          OS3Exception ex = newError(INVALID_ARGUMENT, key);
-          ex.setErrorMessage("User metadata keys must not start with the reserved prefix "
-              + RESERVED_USER_METADATA_KEY_PREFIX);
-          throw ex;
-        }
-        List<String> values = requestHeaders.get(key);
-        String value = StringUtils.join(values, ",");
-        sizeInBytes += mapKey.getBytes(UTF_8).length;
-        sizeInBytes += value.getBytes(UTF_8).length;
-
-        if (sizeInBytes >
-                OzoneConsts.S3_REQUEST_HEADER_METADATA_SIZE_LIMIT_KB * KB) {
-          throw newError(S3ErrorTable.METADATA_TOO_LARGE, key);
-        }
-        customMetadata.put(mapKey, value);
+    for (String key : requestHeaders.keySet()) {
+      if (!key.toLowerCase().startsWith(CUSTOM_METADATA_HEADER_PREFIX)) {
+        continue;
       }
+      String mapKey = key.substring(CUSTOM_METADATA_HEADER_PREFIX.length());
+      if (excludeMetadataFields.contains(mapKey)) {
+        continue;
+      }
+      if (mapKey.regionMatches(true, 0, RESERVED_USER_METADATA_KEY_PREFIX, 0,
+          RESERVED_USER_METADATA_KEY_PREFIX.length())) {
+        OS3Exception ex = newError(INVALID_ARGUMENT, key);
+        ex.setErrorMessage("User metadata keys must not start with the reserved prefix "
+            + RESERVED_USER_METADATA_KEY_PREFIX);
+        throw ex;
+      }
+      List<String> values = requestHeaders.get(key);
+      String value = StringUtils.join(values, ",");
+      sizeInBytes += mapKey.getBytes(UTF_8).length;
+      sizeInBytes += value.getBytes(UTF_8).length;
+
+      if (sizeInBytes >
+              OzoneConsts.S3_REQUEST_HEADER_METADATA_SIZE_LIMIT_KB * KB) {
+        throw newError(S3ErrorTable.METADATA_TOO_LARGE, key);
+      }
+      customMetadata.put(mapKey, value);
     }
 
     // Remap user values that collide with a reserved system key.

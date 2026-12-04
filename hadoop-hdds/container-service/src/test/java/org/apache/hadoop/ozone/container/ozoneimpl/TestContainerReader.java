@@ -49,6 +49,7 @@ import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
@@ -658,8 +659,7 @@ public class TestContainerReader {
     KeyValueContainerData keyValueContainerData =
         new KeyValueContainerData(id, layout,
             (long) StorageUnit.GB.toBytes(5), UUID.randomUUID().toString(),
-            datanodeId.toString());
-    keyValueContainerData.setReplicaIndex(replicaIndex);
+            datanodeId.toString(), ReplicationType.RATIS, replicaIndex);
 
     KeyValueContainer keyValueContainer =
         new KeyValueContainer(keyValueContainerData,
