@@ -742,6 +742,9 @@ public final class OzoneConfigKeys {
       "ozone.s3g.sts.http.enabled";
   public static final boolean OZONE_S3G_STS_HTTP_ENABLED_DEFAULT = false;
 
+  public static final String OZONE_STORAGE_POLICY_ENABLED = "ozone.storage.policy.enabled";
+  public static final boolean OZONE_STORAGE_POLICY_ENABLED_DEFAULT = false;
+
   public static final String OZONE_SCM_DEFAULT_STORAGE_TIER_KEY =
       "ozone.scm.default.storage.tier";
   public static final String OZONE_SCM_DEFAULT_STORAGE_TIER_DEFAULT =

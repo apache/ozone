@@ -21,6 +21,7 @@ import jakarta.annotation.Nonnull;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.List;
+import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StoragePolicy;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -61,6 +62,16 @@ public interface ScmBlockLocationProtocol extends Closeable {
       boolean allowFallbackStoragePolicy) throws IOException {
     return allocateBlock(size, numBlocks, replicationConfig, owner,
         excludeList, null, storagePolicy, allowFallbackStoragePolicy);
+  }
+
+  /**
+   * Allocates blocks without specifying a storage policy. The RPC client omits both policy fields.
+   * Direct calls to implementations of the typed API use the same defaults as SCM uses for older OMs.
+   */
+  default List<AllocatedBlock> allocateBlock(long size, int numBlocks, ReplicationConfig replicationConfig,
+      String owner, ExcludeList excludeList, String clientMachine) throws IOException {
+    return allocateBlock(size, numBlocks, replicationConfig, owner, excludeList, clientMachine,
+        OzoneStoragePolicy.getDefaultPolicy(), false);
   }
 
   /**

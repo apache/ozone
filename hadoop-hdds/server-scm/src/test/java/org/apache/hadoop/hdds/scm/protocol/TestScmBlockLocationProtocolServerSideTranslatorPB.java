@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -43,6 +44,7 @@ import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StoragePolicy;
+import org.apache.hadoop.hdds.client.StorageTier;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
@@ -76,6 +78,10 @@ import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.container.upgrade.UpgradeUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 /**
  * Tests that {@link ScmBlockLocationProtocolServerSideTranslatorPB} forwards the
@@ -212,18 +218,79 @@ class TestScmBlockLocationProtocolServerSideTranslatorPB {
 
     ScmBlockLocationProtocolPB proxy = mock(ScmBlockLocationProtocolPB.class);
     when(proxy.send(any(), any())).thenReturn(response);
-    SCMBlockLocationFailoverProxyProvider provider = mock(SCMBlockLocationFailoverProxyProvider.class);
-    when(provider.getInterface()).thenReturn(ScmBlockLocationProtocolPB.class);
-    when(provider.getProxy()).thenReturn(new ProxyInfo<>(proxy, "scm"));
-    when(provider.getRetryPolicy()).thenReturn(RetryPolicies.TRY_ONCE_THEN_FAIL);
-    ScmBlockLocationProtocolClientSideTranslatorPB client =
-        new ScmBlockLocationProtocolClientSideTranslatorPB(provider, new OzoneConfiguration());
+    ScmBlockLocationProtocolClientSideTranslatorPB client = newClient(proxy);
 
     SCMException error = assertThrows(SCMException.class,
         () -> client.allocateBlock(1024, 1, RatisReplicationConfig.getInstance(ReplicationFactor.THREE),
             "owner", new ExcludeList(), "", OzoneStoragePolicy.getDefaultPolicy(), false));
     assertEquals(SCMException.ResultCodes.PIPELINE_NOT_FOUND, error.getResult());
     assertEquals("waited pipeline disappeared", error.getMessage());
+  }
+
+  private ScmBlockLocationProtocolClientSideTranslatorPB newClient(ScmBlockLocationProtocolPB proxy) {
+    SCMBlockLocationFailoverProxyProvider provider = mock(SCMBlockLocationFailoverProxyProvider.class);
+    when(provider.getInterface()).thenReturn(ScmBlockLocationProtocolPB.class);
+    when(provider.getProxy()).thenReturn(new ProxyInfo<>(proxy, "scm"));
+    when(provider.getRetryPolicy()).thenReturn(RetryPolicies.TRY_ONCE_THEN_FAIL);
+    return new ScmBlockLocationProtocolClientSideTranslatorPB(provider, new OzoneConfiguration());
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(booleans = {false, true})
+  void testAllocationRequestPolicyFields(Boolean fallback) throws Exception {
+    ScmBlockLocationProtocolPB proxy = mock(ScmBlockLocationProtocolPB.class);
+    when(scm.checkLeader()).thenReturn(true);
+    when(scm.getVersionManager()).thenReturn(mock(ScmVersionManager.class));
+    when(proxy.send(any(), any())).thenAnswer(inv -> service.send(null, inv.getArgument(1)));
+    ScmBlockLocationProtocolClientSideTranslatorPB client = newClient(proxy);
+    ReplicationConfig replication = RatisReplicationConfig.getInstance(ReplicationFactor.THREE);
+    if (fallback == null) {
+      client.allocateBlock(1024, 1, replication, "owner", new ExcludeList(), "host");
+    } else {
+      client.allocateBlock(1024, 1, replication, "owner", new ExcludeList(), "host", OzoneStoragePolicy.HOT, fallback);
+    }
+
+    ArgumentCaptor<SCMBlockLocationRequest> captor = ArgumentCaptor.forClass(SCMBlockLocationRequest.class);
+    verify(proxy).send(any(), captor.capture());
+    AllocateScmBlockRequestProto request = captor.getValue().getAllocateScmBlockRequest();
+    assertEquals(fallback != null, request.hasStoragePolicy());
+    assertEquals(fallback != null, request.hasAllowFallBack());
+    if (fallback != null) {
+      assertEquals(OzoneStoragePolicy.HOT.toProto(), request.getStoragePolicy());
+      assertEquals(fallback.booleanValue(), request.getAllowFallBack());
+    }
+    verify(impl).allocateBlock(eq(1024L), eq(1), eq(replication), eq("owner"), any(), eq("host"),
+        eq(fallback == null ? OzoneStoragePolicy.getDefaultPolicy() : OzoneStoragePolicy.HOT),
+        eq(Boolean.TRUE.equals(fallback)));
+  }
+
+  @Test
+  void testAllocationResponseFieldPresence() throws Exception {
+    Pipeline pipeline = buildPipeline(nodes);
+    List<AllocatedBlock> blocks = Arrays.asList(
+        blockInPipeline(1, pipeline),
+        blockInPipeline(2, pipeline).toBuilder().setStorageTier(StorageTier.DISK).build(),
+        blockInPipeline(3, pipeline).toBuilder().setIsFallBack(false).build(),
+        blockInPipeline(4, pipeline).toBuilder().setStorageTier(StorageTier.SSD).setIsFallBack(true).build());
+    setAllocatedBlocks(blocks);
+    AllocateScmBlockResponseProto response = allocate(blocks.size());
+    ScmBlockLocationProtocolPB proxy = mock(ScmBlockLocationProtocolPB.class);
+    when(proxy.send(any(), any())).thenReturn(SCMBlockLocationResponse.newBuilder()
+        .setCmdType(ScmBlockLocationProtocolProtos.Type.AllocateScmBlock)
+        .setStatus(ScmBlockLocationProtocolProtos.Status.OK).setAllocateScmBlockResponse(response).build());
+    List<AllocatedBlock> decoded = newClient(proxy).allocateBlock(1024, blocks.size(),
+        RatisReplicationConfig.getInstance(ReplicationFactor.THREE), "owner", new ExcludeList(), "");
+    assertEquals(blocks.size(), decoded.size());
+    for (int i = 0; i < blocks.size(); i++) {
+      AllocatedBlock expected = blocks.get(i);
+      assertEquals(expected.getStorageTier() != null, response.getBlocks(i).hasStorageTier());
+      assertEquals(expected.hasIsFallBack(), response.getBlocks(i).hasIsFallBack());
+      AllocatedBlock copy = decoded.get(i).toBuilder().build();
+      assertEquals(expected.getStorageTier(), copy.getStorageTier());
+      assertEquals(expected.hasIsFallBack(), copy.hasIsFallBack());
+      assertEquals(expected.isFallBack(), copy.isFallBack());
+    }
   }
 
   @Test

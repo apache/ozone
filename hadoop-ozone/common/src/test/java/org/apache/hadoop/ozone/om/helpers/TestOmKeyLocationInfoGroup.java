@@ -22,12 +22,40 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import org.apache.hadoop.hdds.client.BlockID;
+import org.apache.hadoop.hdds.client.StorageTier;
+import org.apache.hadoop.ozone.ClientVersion;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLocation;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * Test OmKeyLocationInfoGroup.
  */
 public class TestOmKeyLocationInfoGroup {
+
+  @ParameterizedTest
+  @CsvSource({",", "DISK,", ",false", "SSD,false", "DISK,true"})
+  void testStorageFieldsSurviveKeyLocationRoundTrip(StorageTier tier, Boolean fallback) {
+    KeyLocation.Builder proto = KeyLocation.newBuilder()
+        .setBlockID(new BlockID(1, 2).getProtobuf()).setLength(1024).setOffset(0);
+    if (tier != null) {
+      proto.setStorageTier(tier.toProto());
+    }
+    if (fallback != null) {
+      proto.setIsFallBack(fallback);
+    }
+    KeyLocation original = proto.build();
+    OmKeyLocationInfo decoded = OmKeyLocationInfo.getFromProtobuf(original);
+    assertEquals(tier, decoded.getStorageTier());
+    assertEquals(Boolean.TRUE.equals(fallback), decoded.getIsFallBack());
+    KeyLocation restored = decoded.getProtobuf(ClientVersion.CURRENT);
+    assertEquals(original.hasStorageTier(), restored.hasStorageTier());
+    assertEquals(original.getStorageTier(), restored.getStorageTier());
+    assertEquals(original.hasIsFallBack(), restored.hasIsFallBack());
+    assertEquals(original.getIsFallBack(), restored.getIsFallBack());
+  }
 
   @Test
   public void testCreatingAndGetLatestVersionLocations() {

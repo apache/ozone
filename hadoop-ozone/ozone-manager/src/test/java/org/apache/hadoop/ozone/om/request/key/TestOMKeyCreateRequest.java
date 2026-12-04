@@ -1185,6 +1185,9 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
             keyLocations.get(0).getBlockID().getContainerBlockID()
                 .getLocalID());
         assertTrue(keyLocations.get(0).hasPipeline());
+        // The SCM fixture returns blocks without storage policy fields, as an older SCM would.
+        assertFalse(keyLocations.get(0).hasStorageTier());
+        assertFalse(keyLocations.get(0).hasIsFallBack());
 
         assertEquals(0, keyLocations.get(0).getOffset());
 
