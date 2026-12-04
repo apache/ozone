@@ -507,6 +507,8 @@ jobs:
       - name: Upload coverage to Sonar
         run: ./hadoop-ozone/dev-support/checks/sonar.sh
         if: github.repository == 'apache/ozone'
+        # failure should not prevent recording the scheduled build as successful
+        continue-on-error: true
         env:
           SONAR_TOKEN: ${{ secrets.SONARCLOUD_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
