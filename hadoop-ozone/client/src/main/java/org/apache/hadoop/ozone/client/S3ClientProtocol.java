@@ -900,7 +900,7 @@ final class S3ClientProtocol implements ClientProtocol {
 
   @Override
   public ObjectRetention getObjectRetention(String volumeName, String bucketName, String keyName) throws IOException {
-    return delegate.getObjectRetention(resolveVolumeName(volumeName), bucketName, keyName);
+    return delegate.getObjectRetention(volumeName, bucketName, keyName);
   }
 
   private String resolveVolumeName(String volumeName) throws IOException {

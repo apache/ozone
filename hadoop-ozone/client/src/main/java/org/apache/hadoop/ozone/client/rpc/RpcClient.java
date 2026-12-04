@@ -3247,8 +3247,11 @@ public class RpcClient implements ClientProtocol {
 
   @Override
   public ObjectRetention getObjectRetention(String volumeName, String bucketName, String keyName) throws IOException {
-    boolean assumeS3Context = volumeName == null
-        && OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(getOmVersion());
+    if (!OzoneManagerVersion.S3_OBJECT_LOCK.isSupportedBy(getOmVersion())) {
+      throw new IOException("OzoneManager does not support S3 Object Lock API");
+    }
+
+    boolean assumeS3Context = volumeName == null;
     if (assumeS3Context) {
       volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
     }
