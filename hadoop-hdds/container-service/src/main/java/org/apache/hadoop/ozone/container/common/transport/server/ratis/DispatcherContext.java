@@ -142,10 +142,6 @@ public final class DispatcherContext {
     return context == null ? Op.NULL : context.getOp();
   }
 
-  public static ReplicationType replicationType(DispatcherContext context) {
-    return context == null ? ReplicationType.RATIS : context.getReplicationType();
-  }
-
   private DispatcherContext(Builder b) {
     this.op = Objects.requireNonNull(b.op, "op == null");
     this.term = b.term;
@@ -186,8 +182,7 @@ public final class DispatcherContext {
     return writeVersion;
   }
 
-  /** Use {@link DispatcherContext#replicationType(DispatcherContext)} for handling null. */
-  private ReplicationType getReplicationType() {
+  public ReplicationType getReplicationType() {
     return replicationType;
   }
 

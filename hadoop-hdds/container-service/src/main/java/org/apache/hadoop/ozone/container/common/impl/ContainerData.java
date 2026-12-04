@@ -163,8 +163,16 @@ public abstract class ContainerData {
 
     this.originPipelineId = originPipelineId;
     this.originNodeId = originNodeId;
-    this.replicationType = Objects.requireNonNull(replicationType, "replicationType == null");
+
+    this.replicationType = replicationType != null ? replicationType : getDefaultReplicationType(replicaIndex);
     this.replicaIndex = replicaIndex;
+    if (replicaIndex > 0) {
+      Preconditions.assertSame(ReplicationType.EC, this.replicationType, "replicationType");
+    } else {
+      Preconditions.assertSame(0, this.replicaIndex, "replicaIndex");
+      Preconditions.assertTrue(this.replicationType != ReplicationType.EC, () -> "EC with replicaIndex 0");
+    }
+
     this.isEmpty = false;
     this.checksum = ZERO_CHECKSUM;
     this.dataChecksum = UNSET_DATA_CHECKSUM;
@@ -519,6 +527,14 @@ public abstract class ContainerData {
   /** @return the {@link ReplicationType} of the origin pipeline of this container. */
   public ReplicationType getReplicationType() {
     return replicationType;
+  }
+
+  /**
+   * When the {@link ReplicationType} is unknown (i.e. null),
+   * the type is {@link ReplicationType#EC} if replicaIndex > 0; otherwise, {@link ReplicationType#RATIS}.
+   */
+  public static ReplicationType getDefaultReplicationType(int replicaIndex) {
+    return replicaIndex > 0 ? ReplicationType.EC : ReplicationType.RATIS;
   }
 
   /**

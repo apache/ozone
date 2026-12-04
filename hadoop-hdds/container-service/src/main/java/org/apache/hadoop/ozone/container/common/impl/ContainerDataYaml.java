@@ -217,16 +217,18 @@ public final class ContainerDataYaml {
       return filtered;
     }
 
-    /**
-     * Omit properties with null value.
-     * Also omit {@link ReplicationType#RATIS} so that the .container files of RATIS containers are unchanged.
-     */
     @Override
     protected NodeTuple representJavaBeanProperty(
         Object bean, Property property, Object value, Tag tag) {
-      return value == null || value == ReplicationType.RATIS
-          ? null
-          : super.representJavaBeanProperty(bean, property, value, tag);
+      if (value == null) {
+        // Omit properties with null value.
+        return null;
+      }
+      if (value instanceof ReplicationType && value != ReplicationType.CHAINED) {
+        // For backward compatibility, only write CHAINED to YAML file.
+        return null;
+      }
+      return super.representJavaBeanProperty(bean, property, value, tag);
     }
   }
 
@@ -269,7 +271,7 @@ public final class ContainerDataYaml {
         KeyValueContainerData kvData = new KeyValueContainerData(
             (long) nodes.get(OzoneConsts.CONTAINER_ID), containerLayoutVersion,
             size, originPipelineId, originNodeId,
-            replicationType == null ? ReplicationType.RATIS : ReplicationType.valueOf(replicationType),
+            replicationType == null ? null : ReplicationType.valueOf(replicationType),
             replicaIndex == null ? 0 : ((Long) replicaIndex).intValue());
 
         kvData.setContainerDBType((String)nodes.get(

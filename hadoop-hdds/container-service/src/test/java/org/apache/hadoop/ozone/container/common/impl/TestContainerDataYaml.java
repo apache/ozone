@@ -70,7 +70,7 @@ public class TestContainerDataYaml {
    */
   private File createContainerFile(long containerID, int replicaIndex)
       throws IOException {
-    return createContainerFile(containerID, replicaIndex, ReplicationType.RATIS);
+    return createContainerFile(containerID, replicaIndex, null);
   }
 
   private File createContainerFile(long containerID, int replicaIndex, ReplicationType replicationType)
@@ -278,8 +278,8 @@ public class TestContainerDataYaml {
   }
 
   /**
-   * Test that a non-RATIS {@link ReplicationType} is persisted in the .container file,
-   * and that RATIS is not persisted so that the .container file is unchanged.
+   * Test that CHAINED is persisted in the .container file,
+   * and that RATIS and EC are not persisted so that the .container file is unchanged.
    */
   @ContainerLayoutTestInfo.ContainerTest
   public void testReplicationTypeInContainerFile(ContainerLayoutVersion layout) throws IOException {
@@ -291,6 +291,15 @@ public class TestContainerDataYaml {
     final ContainerData ratis = ContainerDataYaml.readContainerFile(ratisFile);
     assertEquals(ReplicationType.RATIS, ratis.getReplicationType());
     ContainerUtils.verifyContainerFileChecksum(ratis, conf);
+
+    // EC is implied by replicaIndex > 0
+    final File ecFile = createContainerFile(testContainerID++, 3, ReplicationType.EC);
+    assertThat(FileUtils.readFileToString(ecFile, Charset.defaultCharset()))
+        .doesNotContain(OzoneConsts.REPLICATION_TYPE);
+    final ContainerData ec = ContainerDataYaml.readContainerFile(ecFile);
+    assertEquals(ReplicationType.EC, ec.getReplicationType());
+    assertEquals(3, ec.getReplicaIndex());
+    ContainerUtils.verifyContainerFileChecksum(ec, conf);
 
     final File chainedFile = createContainerFile(testContainerID++, 0, ReplicationType.CHAINED);
     assertThat(FileUtils.readFileToString(chainedFile, Charset.defaultCharset()))

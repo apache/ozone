@@ -69,6 +69,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -706,6 +707,32 @@ public class TestKeyValueHandler {
       assertEquals(type, container.getContainerData().getReplicationType());
       // the type is persisted in the .container file
       assertEquals(type, ContainerDataYaml.readContainerFile(container.getContainerFile()).getReplicationType());
+    } finally {
+      keyValueHandler.stop();
+      handlerCtx.getVolumeSet().getVolumesList().forEach(StorageVolume::shutdown);
+    }
+  }
+
+  /** A request not sent through Ratis, e.g. EC, has no DispatcherContext. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 3})
+  public void testCreateContainerWithoutDispatcherContext(int replicaIndex) throws IOException {
+    HandlerWithVolumeSet handlerCtx = createKeyValueHandler(tempDir);
+    KeyValueHandler keyValueHandler = handlerCtx.getHandler();
+    try {
+      final ContainerCommandRequestProto.Builder request = createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID)
+          .toBuilder();
+      request.getCreateContainerBuilder().setReplicaIndex(replicaIndex);
+      assertThat(KeyValueHandler.dispatchRequest(keyValueHandler, request.build(), null, null).getResult())
+          .isEqualTo(ContainerProtos.Result.SUCCESS);
+
+      final ReplicationType expected = replicaIndex > 0 ? ReplicationType.EC : RATIS;
+      final Container<?> container = handlerCtx.getContainerSet().getContainer(DUMMY_CONTAINER_ID);
+      assertEquals(expected, container.getContainerData().getReplicationType());
+      // RATIS and EC are not persisted but are restored from the replicaIndex
+      assertThat(FileUtils.readFileToString(container.getContainerFile(), StandardCharsets.UTF_8))
+          .doesNotContain(OzoneConsts.REPLICATION_TYPE);
+      assertEquals(expected, ContainerDataYaml.readContainerFile(container.getContainerFile()).getReplicationType());
     } finally {
       keyValueHandler.stop();
       handlerCtx.getVolumeSet().getVolumesList().forEach(StorageVolume::shutdown);
