@@ -78,7 +78,7 @@ import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.ResponseBuilder;
 import javax.ws.rs.core.Response.Status;
 import javax.ws.rs.core.StreamingOutput;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
@@ -317,9 +317,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           perf.appendMetaLatencyNanos(metadataLatencyNs);
           output.onKeyOpened(derivedKey -> attachChunkValidator(chunkInputStreamInfo, keyPath, derivedKey));
           putLength = output.copyFrom(multiDigestInputStream, getIOBufferSize(expectedLength));
-          md5Hash = DatatypeConverter.printHexBinary(
-                  multiDigestInputStream.getMessageDigest(OzoneConsts.MD5_HASH).digest())
-              .toLowerCase();
+          md5Hash = Hex.encodeHexString(
+                  multiDigestInputStream.getMessageDigest(OzoneConsts.MD5_HASH).digest());
           output.getMetadata().put(OzoneConsts.ETAG, md5Hash);
 
           String clientContentMD5 = getHeaders().getHeaderString(S3Consts.CHECKSUM_HEADER);
@@ -1058,7 +1057,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
               copyLengthHolder[0] = writeGuard.copyFrom(
                   sourceDigestInputStream, getIOBufferSize(finalLength));
               writeGuard.getMetadata().putAll(sourceKeyDetails.getMetadata());
-              final String md5Hash = DatatypeConverter.printHexBinary(md5Digest.digest()).toLowerCase();
+              final String md5Hash = Hex.encodeHexString(md5Digest.digest());
               writeGuard.getMetadata().put(OzoneConsts.ETAG, md5Hash);
               writeGuard.addPreCommit(
                   () -> requirePartETag(writeGuard.getMetadata()));
@@ -1086,7 +1085,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           writeGuard.onKeyOpened(derivedKey -> attachChunkValidator(chunkInputStreamInfo, key, derivedKey));
           putLength = writeGuard.copyFrom(multiDigestInputStream, getIOBufferSize(expectedLength));
           final byte[] digest = multiDigestInputStream.getMessageDigest(OzoneConsts.MD5_HASH).digest();
-          final String md5Hash = DatatypeConverter.printHexBinary(digest).toLowerCase();
+          final String md5Hash = Hex.encodeHexString(digest);
           final String clientContentMD5 = getHeaders().getHeaderString(S3Consts.CHECKSUM_HEADER);
           if (clientContentMD5 != null) {
             final CheckedRunnable<IOException> checkContentMD5Hook = () -> {
@@ -1205,7 +1204,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         perf.appendMetaLatencyNanos(metadataLatencyNs);
         copyLength = dest.copyFrom(src, getIOBufferSize(expectedLength));
         eTag = reusedETag != null ? reusedETag
-            : DatatypeConverter.printHexBinary(src.getMessageDigest().digest()).toLowerCase();
+            : Hex.encodeHexString(src.getMessageDigest().digest());
         dest.getMetadata().put(OzoneConsts.ETAG, eTag);
         dest.markTransferComplete();
       }
