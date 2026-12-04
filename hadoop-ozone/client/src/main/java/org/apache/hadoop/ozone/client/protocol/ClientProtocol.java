@@ -55,6 +55,7 @@ import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
@@ -1755,6 +1756,16 @@ public interface ClientProtocol {
    */
   Map<String, String> getObjectTagging(String volumeName, String bucketName, String keyName)
       throws IOException;
+
+  /**
+   * Gets the retention of an existing key.
+   * @param volumeName Volume name, or null to resolve it from the S3 request context.
+   * @param bucketName Bucket name.
+   * @param keyName Key name.
+   * @return retention of the specified key.
+   * @throws IOException
+   */
+  ObjectRetention getObjectRetention(String volumeName, String bucketName, String keyName) throws IOException;
 
   /**
    * Sets the tags to an existing key.

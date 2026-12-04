@@ -45,6 +45,7 @@ import org.apache.hadoop.ozone.om.helpers.CallerIdentityInfo;
 import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
@@ -1035,6 +1036,13 @@ public class ClientProtocolStub implements ClientProtocol {
         ? objectStoreStub.getS3Volume().getBucket(bucketName)
         : getBucket(volumeName, bucketName);
     return bucket.getObjectTagging(keyName);
+  }
+
+  @Override
+  public ObjectRetention getObjectRetention(String volumeName, String bucketName, String keyName) throws IOException {
+    OzoneBucket bucket = volumeName == null ? objectStoreStub.getS3Volume().getBucket(bucketName)
+        : getBucket(volumeName, bucketName);
+    return bucket.getObjectRetention(keyName);
   }
 
   @Override
