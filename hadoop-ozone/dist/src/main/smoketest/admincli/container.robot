@@ -46,9 +46,16 @@ Container is closed
 # Verify that container info shows the same checksums as reconcile status
 Checksums Match
     [arguments]     ${reconcile_output}    ${info_output}
+    ${filter} =    Set Variable    jq -r '.[].replicas[0].dataChecksum'
+    ${expected_checksum} =    File ${reconcile_output} Filtered By ${filter}
+    Should Not Be Equal As Strings    ${expected_checksum}    0
+    Should Not Be Equal As Strings    ${expected_checksum}    null
+
     FOR    ${i}    IN    0  1  2
         ${reconcile_filter} =    Set Variable    jq -r '.[].replicas[${i}].dataChecksum'
         ${reconcile_checksum} =    File ${reconcile_output} Filtered By ${reconcile_filter}
+        Should Be Equal As Strings    ${reconcile_checksum}    ${expected_checksum}
+
         ${info_filter} =    Set Variable    jq -r '.replicas[${i}].dataChecksum'
         ${info_checksum} =    File ${info_output} Filtered By ${info_filter}
         Should Be Equal As Strings    ${reconcile_checksum}    ${info_checksum}
