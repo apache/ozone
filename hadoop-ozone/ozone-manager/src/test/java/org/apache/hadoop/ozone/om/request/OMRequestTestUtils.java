@@ -35,7 +35,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.Configuration;
@@ -1108,7 +1108,7 @@ public final class OMRequestTestUtils {
         .addAllKeyLocations(keyLocations)
         .addMetadata(KeyValue.newBuilder()
             .setKey(OzoneConsts.ETAG)
-            .setValue(DatatypeConverter.printHexBinary(
+            .setValue(Hex.encodeHexString(
                 new DigestInputStream(
                     new ByteArrayInputStream(
                         RandomStringUtils.secure().nextAlphanumeric((int) size)

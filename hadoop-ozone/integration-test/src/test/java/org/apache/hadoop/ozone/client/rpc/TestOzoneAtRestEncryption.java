@@ -62,7 +62,7 @@ import java.util.Random;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.lang3.RandomUtils;
 import org.apache.hadoop.crypto.CryptoInputStream;
 import org.apache.hadoop.crypto.key.JavaKeyStoreProvider;
@@ -860,7 +860,7 @@ class TestOzoneAtRestEncryption {
     ByteBuffer dataBuffer = ByteBuffer.wrap(data);
     multipartStreamKey.write(dataBuffer, 0, length);
     multipartStreamKey.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
+        Hex.encodeHexString(eTagProvider.digest(data))
             .toLowerCase());
     multipartStreamKey.close();
 
@@ -878,7 +878,7 @@ class TestOzoneAtRestEncryption {
         data.length, partNumber, uploadID);
     ozoneOutputStream.write(data, 0, data.length);
     ozoneOutputStream.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
+        Hex.encodeHexString(eTagProvider.digest(data))
             .toLowerCase());
     ozoneOutputStream.close();
 
