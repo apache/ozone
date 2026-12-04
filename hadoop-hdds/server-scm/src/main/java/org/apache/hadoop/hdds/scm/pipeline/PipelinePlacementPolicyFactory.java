@@ -35,17 +35,11 @@ public final class PipelinePlacementPolicyFactory {
   private PipelinePlacementPolicyFactory() {
   }
 
-  public static PlacementPolicy getPolicy(NodeManager nodeManager,
-      PipelineStateManager stateManager, ConfigurationSource conf) {
-    return getPolicy(nodeManager, stateManager, conf, ReplicationType.RATIS);
-  }
-
   /**
-   * Same as {@link #getPolicy(NodeManager, PipelineStateManager, ConfigurationSource)}
-   * except that the default {@link PipelinePlacementPolicy} only counts the pipelines with the given type
-   * for the pipeline limit.
+   * @param replicationType The default {@link PipelinePlacementPolicy} only counts the pipelines with this type
+   *                        for the pipeline limit.
    */
-  static PlacementPolicy getPolicy(NodeManager nodeManager, PipelineStateManager stateManager,
+  public static PlacementPolicy getPolicy(NodeManager nodeManager, PipelineStateManager stateManager,
       ConfigurationSource conf, ReplicationType replicationType) {
     final Class<? extends PlacementPolicy> clazz
         = conf.getClass(OZONE_SCM_PIPELINE_PLACEMENT_IMPL_KEY,

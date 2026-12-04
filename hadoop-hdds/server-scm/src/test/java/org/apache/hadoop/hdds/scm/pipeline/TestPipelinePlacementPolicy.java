@@ -135,7 +135,7 @@ public class TestPipelinePlacementPolicy {
         .setSCMDBTransactionBuffer(scmhaManager.getDBTransactionBuffer())
         .build();
     placementPolicy = new PipelinePlacementPolicy(
-        nodeManager, stateManager, conf);
+        nodeManager, stateManager, conf, RATIS);
   }
 
   @AfterEach
@@ -215,7 +215,7 @@ public class TestPipelinePlacementPolicy {
         .build();
 
     PipelinePlacementPolicy localPlacementPolicy = new PipelinePlacementPolicy(
-        localNodeManager, tempPipelineStateManager, conf);
+        localNodeManager, tempPipelineStateManager, conf, RATIS);
     int nodesRequired = HddsProtos.ReplicationFactor.THREE.getNumber();
     List<DatanodeDetails> results = localPlacementPolicy.chooseDatanodes(
         new ArrayList<>(datanodes.size()),
@@ -252,7 +252,7 @@ public class TestPipelinePlacementPolicy {
         .build();
 
     PipelinePlacementPolicy localPlacementPolicy = new PipelinePlacementPolicy(
-        localNodeManager, tempPipelineStateManager, conf);
+        localNodeManager, tempPipelineStateManager, conf, RATIS);
     int nodesRequired = HddsProtos.ReplicationFactor.THREE.getNumber();
 
     String expectedMessageSubstring = "Unable to find enough nodes that meet " +
@@ -463,7 +463,7 @@ public class TestPipelinePlacementPolicy {
     nodeManager = new MockNodeManager(cluster, getNodesWithRackAwareness(),
         false, PIPELINE_PLACEMENT_MAX_NODES_COUNT);
     placementPolicy = new PipelinePlacementPolicy(
-        nodeManager, stateManager, conf);
+        nodeManager, stateManager, conf, RATIS);
 
     List<DatanodeDetails> dns = new ArrayList<>();
     dns.add(MockDatanodeDetails
@@ -517,7 +517,7 @@ public class TestPipelinePlacementPolicy {
     nodeManager = new MockNodeManager(localCluster, new ArrayList<>(),
         false, PIPELINE_PLACEMENT_MAX_NODES_COUNT);
     placementPolicy = new PipelinePlacementPolicy(
-        nodeManager, stateManager, conf);
+        nodeManager, stateManager, conf, RATIS);
 
     List<DatanodeDetails> dns = new ArrayList<>();
     dns.add(MockDatanodeDetails
@@ -605,7 +605,7 @@ public class TestPipelinePlacementPolicy {
     nodeManager = new MockNodeManager(cluster, dns,
         false, PIPELINE_PLACEMENT_MAX_NODES_COUNT);
     placementPolicy = new PipelinePlacementPolicy(
-        nodeManager, stateManager, conf);
+        nodeManager, stateManager, conf, RATIS);
     return dns;
   }
 
@@ -746,7 +746,7 @@ public class TestPipelinePlacementPolicy {
         .build();
 
     PipelinePlacementPolicy localPolicy = new PipelinePlacementPolicy(
-        localNodeManager, localStateManager, localConf);
+        localNodeManager, localStateManager, localConf, RATIS);
 
     List<DatanodeDetails> healthy =
         localNodeManager.getNodes(NodeStatus.inServiceHealthy());

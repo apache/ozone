@@ -31,7 +31,6 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.SCMCommonPlacementPolicy;
-import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.net.NetworkTopology;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
@@ -57,7 +56,6 @@ public final class PipelinePlacementPolicy extends SCMCommonPlacementPolicy {
   private final PipelineStateManager stateManager;
   /** Only the pipelines with this type are counted for the pipeline limit. */
   private final ReplicationType replicationType;
-  private final int datanodePipelineLimit;
   private static final int REQUIRED_RACKS = 2;
 
   public static final String MULTIPLE_RACK_PIPELINE_MSG =
@@ -72,24 +70,14 @@ public final class PipelinePlacementPolicy extends SCMCommonPlacementPolicy {
    * @param nodeManager NodeManager
    * @param stateManager PipelineStateManagerImpl
    * @param conf        Configuration
+   * @param replicationType Only the pipelines with this type are counted for the pipeline limit.
    */
-  public PipelinePlacementPolicy(final NodeManager nodeManager,
-                                 final PipelineStateManager stateManager,
-                                 final ConfigurationSource conf) {
-    this(nodeManager, stateManager, conf, ReplicationType.RATIS);
-  }
-
-  PipelinePlacementPolicy(NodeManager nodeManager, PipelineStateManager stateManager, ConfigurationSource conf,
+  public PipelinePlacementPolicy(NodeManager nodeManager, PipelineStateManager stateManager, ConfigurationSource conf,
       ReplicationType replicationType) {
     super(nodeManager, conf);
     this.nodeManager = nodeManager;
     this.stateManager = stateManager;
     this.replicationType = replicationType;
-    this.datanodePipelineLimit = replicationType == ReplicationType.CHAINED
-        ? conf.getInt(ScmConfigKeys.OZONE_DATANODE_CHAINED_PIPELINE_LIMIT,
-            ScmConfigKeys.OZONE_DATANODE_CHAINED_PIPELINE_LIMIT_DEFAULT)
-        : conf.getInt(ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT,
-            ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT_DEFAULT);
   }
 
   static int currentRatisThreePipelineCount(
@@ -198,16 +186,16 @@ public final class PipelinePlacementPolicy extends SCMCommonPlacementPolicy {
     if (healthyList.size() < nodesRequired) {
       if (LOG.isDebugEnabled()) {
         LOG.debug("Unable to find enough nodes that meet the criteria that" +
-            " cannot engage in more than" + datanodePipelineLimit +
-            " pipelines. Nodes required: " + nodesRequired + " Excluded: " +
+            " cannot engage in more than the " + replicationType +
+            " pipeline limit. Nodes required: " + nodesRequired + " Excluded: " +
             excludedNodesSize + " Found:" +
             healthyList.size() + " healthy nodes count in NodeManager: " +
             initialHealthyNodesCount);
       }
       msg = String.format("Pipeline creation failed because nodes are engaged" +
               " in other pipelines and every node can only be engaged in" +
-              " max %d pipelines. Required %d. Found %d. Excluded: %d.",
-          datanodePipelineLimit, nodesRequired, healthyList.size(),
+              " limited %s pipelines. Required %d. Found %d. Excluded: %d.",
+          replicationType, nodesRequired, healthyList.size(),
           excludedNodesSize);
       throw new SCMException(msg,
           SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE);

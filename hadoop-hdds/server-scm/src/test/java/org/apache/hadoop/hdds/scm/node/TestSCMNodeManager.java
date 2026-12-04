@@ -2359,7 +2359,7 @@ public class TestSCMNodeManager {
       DatanodeDetails dn = registerWithCapacity(nodeManager);
 
       // Calls pipelineLimit() and verifies returns default value
-      int limit = nodeManager.pipelineLimit(dn);
+      int limit = nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.RATIS);
       assertEquals(ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT_DEFAULT, limit);
     }
   }
@@ -2368,12 +2368,32 @@ public class TestSCMNodeManager {
   public void testSeparatedPipelineLimitForRatisAndChained() throws IOException, AuthenticationException {
     OzoneConfiguration conf = getConf();
     conf.setInt(ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT, 3);
-    conf.setInt(ScmConfigKeys.OZONE_DATANODE_CHAINED_PIPELINE_LIMIT, 5);
+    conf.setInt("ozone.scm.datanode.chained.pipeline.minimum", 5);
 
+    // the datanode has 1 healthy volume, so the minimum applies
     try (SCMNodeManager nodeManager = createNodeManager(conf)) {
       DatanodeDetails dn = registerWithCapacity(nodeManager);
-      assertEquals(3, nodeManager.pipelineLimit(dn));
       assertEquals(3, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.RATIS));
+      assertEquals(5, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.CHAINED));
+    }
+  }
+
+  @Test
+  public void testChainedPipelineLimitPerVolume() throws IOException, AuthenticationException {
+    OzoneConfiguration conf = getConf();
+    conf.setInt(ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT, 3);
+    conf.setInt("ozone.scm.datanode.chained.pipeline.minimum", 5);
+    conf.setDouble("ozone.scm.datanode.chained.pipeline.per.volume.factor", 7.5);
+
+    // the datanode has 1 healthy volume, so the volume-based limit 7 applies
+    try (SCMNodeManager nodeManager = createNodeManager(conf)) {
+      DatanodeDetails dn = registerWithCapacity(nodeManager);
+      assertEquals(3, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.RATIS));
+      assertEquals(7, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.CHAINED));
+
+      // disable the volume-based limit at runtime, so the minimum applies
+      nodeManager.getChainedPipelineConfig().reconfigureProperty(
+          "ozone.scm.datanode.chained.pipeline.per.volume.factor", "0");
       assertEquals(5, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.CHAINED));
     }
   }

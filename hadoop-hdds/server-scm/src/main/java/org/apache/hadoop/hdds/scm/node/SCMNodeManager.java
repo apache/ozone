@@ -51,8 +51,14 @@ import javax.management.ObjectName;
 import org.apache.hadoop.hdds.ComponentVersion;
 import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.HddsUtils;
+import org.apache.hadoop.hdds.conf.Config;
+import org.apache.hadoop.hdds.conf.ConfigGroup;
+import org.apache.hadoop.hdds.conf.ConfigTag;
+import org.apache.hadoop.hdds.conf.ConfigType;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.conf.PostConstruct;
+import org.apache.hadoop.hdds.conf.ReconfigurableConfig;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.fs.SpaceUsageSource;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -139,7 +145,7 @@ public class SCMNodeManager implements NodeManager, ContainerReplicaPendingOpsSu
   private final Map<String, Set<DatanodeID>> dnsToDnIdMap = new ConcurrentHashMap<>();
   private final int numPipelinesPerMetadataVolume;
   private final int datanodePipelineLimit;
-  private final int datanodeChainedPipelineLimit;
+  private final ChainedPipelineConfig chainedPipelineConfig;
   private final ScmVersionManager versionManager;
   private final EventPublisher scmNodeEventPublisher;
   private final SCMContext scmContext;
@@ -226,8 +232,7 @@ public class SCMNodeManager implements NodeManager, ContainerReplicaPendingOpsSu
     this.datanodePipelineLimit = conf.getInt(
         ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT,
         ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT_DEFAULT);
-    this.datanodeChainedPipelineLimit = conf.getInt(ScmConfigKeys.OZONE_DATANODE_CHAINED_PIPELINE_LIMIT,
-        ScmConfigKeys.OZONE_DATANODE_CHAINED_PIPELINE_LIMIT_DEFAULT);
+    this.chainedPipelineConfig = conf.getObject(ChainedPipelineConfig.class);
     this.numContainerPerVolume = conf.getInt(
         ScmConfigKeys.OZONE_SCM_PIPELINE_OWNER_CONTAINER_COUNT,
         ScmConfigKeys.OZONE_SCM_PIPELINE_OWNER_CONTAINER_COUNT_DEFAULT);
@@ -1733,7 +1738,7 @@ public class SCMNodeManager implements NodeManager, ContainerReplicaPendingOpsSu
   public int openContainerLimit(List<DatanodeDetails> datanodes) {
     int min = Integer.MAX_VALUE;
     for (DatanodeDetails dn : datanodes) {
-      final int pipelineLimit = pipelineLimit(dn);
+      final int pipelineLimit = pipelineLimitRatis(dn);
       if (pipelineLimit <= 0) {
         return 0;
       }
@@ -1755,28 +1760,45 @@ public class SCMNodeManager implements NodeManager, ContainerReplicaPendingOpsSu
     return sum;
   }
 
+  @Override
+  public int pipelineLimit(DatanodeDetails dn, ReplicationType type) {
+    if (type == ReplicationType.RATIS) {
+      return pipelineLimitRatis(dn);
+    } else if (type == ReplicationType.CHAINED) {
+      return pipelineLimitChained(dn);
+    }
+    return 0;
+  }
+
   /**
-   * Returns the pipeline limit for the datanode.
+   * The CHAINED pipeline limit for the datanode is
+   * max(factor * healthy volumes of the datanode, minimum).
+   */
+  private int pipelineLimitChained(DatanodeDetails dn) {
+    final double factor = chainedPipelineConfig.getPipelinePerVolumeFactor();
+    int volumeBasedCount = 0;
+    if (factor > 0) {
+      volumeBasedCount = (int) (factor * getHealthyVolumeCount(dn));
+    }
+    return Math.max(volumeBasedCount, chainedPipelineConfig.getMinimumPipelines());
+  }
+
+  public ChainedPipelineConfig getChainedPipelineConfig() {
+    return chainedPipelineConfig;
+  }
+
+  /**
+   * Returns the RATIS pipeline limit for the datanode.
    * if the datanode pipeline limit is set, consider that as the max
    * pipeline limit.
    * In case, the pipeline limit is not set, the max pipeline limit
    * will be based on the no of raft log volume reported and provided
    * that it has atleast one healthy data volume.
    */
-  @Override
-  public int pipelineLimit(DatanodeDetails dn) {
-    return pipelineLimit(dn, datanodePipelineLimit);
-  }
-
-  @Override
-  public int pipelineLimit(DatanodeDetails dn, ReplicationType type) {
-    return pipelineLimit(dn, type == ReplicationType.CHAINED ? datanodeChainedPipelineLimit : datanodePipelineLimit);
-  }
-
-  private int pipelineLimit(DatanodeDetails dn, int configuredLimit) {
+  private int pipelineLimitRatis(DatanodeDetails dn) {
     try {
-      if (configuredLimit > 0) {
-        return configuredLimit;
+      if (datanodePipelineLimit > 0) {
+        return datanodePipelineLimit;
       } else if (nodeStateManager.getNode(dn).getHealthyVolumeCount() > 0) {
         return numPipelinesPerMetadataVolume *
             nodeStateManager.getNode(dn).getMetaDataVolumeCount();
@@ -2175,5 +2197,57 @@ public class SCMNodeManager implements NodeManager, ContainerReplicaPendingOpsSu
     // DN software matches SCM and DN apparent version <= SCM apparent version: DN can register and will be given a
     //  finalize command if needed.
     return false;
+  }
+
+  /**
+   * Configuration for the CHAINED pipeline limit of a datanode.
+   */
+  @ConfigGroup(prefix = ChainedPipelineConfig.PREFIX)
+  public static class ChainedPipelineConfig extends ReconfigurableConfig {
+
+    private static final String PREFIX = "ozone.scm.datanode.chained.pipeline";
+
+    @Config(key = "ozone.scm.datanode.chained.pipeline.minimum",
+        defaultValue = "2",
+        reconfigurable = true,
+        type = ConfigType.INT,
+        description = "The minimum of the max number of CHAINED pipelines per datanode can be engaged in. " +
+            "See ozone.scm.datanode.chained.pipeline.per.volume.factor.",
+        tags = {ConfigTag.SCM, ConfigTag.PIPELINE})
+    private int minimumPipelines = 2;
+
+    private static final double PIPELINE_PER_VOLUME_FACTOR_DEFAULT = 1;
+    private static final String PIPELINE_PER_VOLUME_FACTOR_DEFAULT_VALUE = "1";
+    private static final String PIPELINE_PER_VOLUME_FACTOR_KEY = PREFIX + ".per.volume.factor";
+
+    @Config(key = "ozone.scm.datanode.chained.pipeline.per.volume.factor",
+        type = ConfigType.DOUBLE,
+        defaultValue = PIPELINE_PER_VOLUME_FACTOR_DEFAULT_VALUE,
+        reconfigurable = true,
+        tags = {ConfigTag.SCM, ConfigTag.PIPELINE},
+        description = "Factor used to calculate the max number of CHAINED pipelines per datanode can be engaged in, " +
+            "based on the number of healthy volumes in the datanode. The limit is " +
+            "max(factor * healthy volumes of the datanode, ozone.scm.datanode.chained.pipeline.minimum). " +
+            "Setting it to 0 disables the volume-based limit, " +
+            "so only ozone.scm.datanode.chained.pipeline.minimum applies."
+    )
+    private double pipelinePerVolumeFactor = PIPELINE_PER_VOLUME_FACTOR_DEFAULT;
+
+    public int getMinimumPipelines() {
+      return minimumPipelines;
+    }
+
+    public double getPipelinePerVolumeFactor() {
+      return pipelinePerVolumeFactor;
+    }
+
+    @PostConstruct
+    public void validate() {
+      if (pipelinePerVolumeFactor < 0) {
+        LOG.warn("{} must be non-negative, but was {}. Defaulting to {}",
+            PIPELINE_PER_VOLUME_FACTOR_KEY, pipelinePerVolumeFactor, PIPELINE_PER_VOLUME_FACTOR_DEFAULT);
+        pipelinePerVolumeFactor = PIPELINE_PER_VOLUME_FACTOR_DEFAULT;
+      }
+    }
   }
 }

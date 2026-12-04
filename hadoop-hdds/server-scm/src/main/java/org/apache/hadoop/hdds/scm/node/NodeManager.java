@@ -510,12 +510,8 @@ public interface NodeManager extends StorageContainerNodeProtocol,
 
   int totalHealthyVolumeCount();
 
-  int pipelineLimit(DatanodeDetails dn);
-
   /** @return the limit of the pipelines with the given type for the given datanode. */
-  default int pipelineLimit(DatanodeDetails dn, ReplicationType type) {
-    return pipelineLimit(dn);
-  }
+  int pipelineLimit(DatanodeDetails dn, ReplicationType type);
 
   /**
    * Gets the peers in all the pipelines for the particular datnode.
