@@ -17,10 +17,12 @@
 
 package org.apache.hadoop.ozone.om.ha;
 
+import static org.apache.ozone.test.MetricsAsserts.assertGauge;
+import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -29,30 +31,48 @@ import org.junit.jupiter.api.Test;
  */
 public class TestOMHAMetrics {
 
-  private static final MetricsCollectorImpl METRICS_COLLECTOR =
-      new MetricsCollectorImpl();
+  private static final String LEADER_STATE = "OzoneManagerHALeaderState";
   private static final String NODE_ID =
       "om" + RandomStringUtils.secure().nextNumeric(5);
 
+  private OMHAMetrics omhaMetrics;
+
   @AfterEach
   public void cleanUp() {
-    OMHAMetrics.unRegister();
+    if (omhaMetrics != null) {
+      omhaMetrics.unRegister();
+    }
   }
 
   @Test
   public void testGetMetricsWithLeader() {
-    OMHAMetrics omhaMetrics = OMHAMetrics.create(NODE_ID, NODE_ID);
+    omhaMetrics = OMHAMetrics.create(null, NODE_ID, () -> true);
 
-    omhaMetrics.getMetrics(METRICS_COLLECTOR, true);
+    assertGauge(LEADER_STATE, 1, getMetrics(omhaMetrics));
     assertEquals(1, omhaMetrics.getOmhaInfoOzoneManagerHALeaderState());
+    assertEquals(NODE_ID, omhaMetrics.getOmhaInfoNodeId());
   }
 
   @Test
   public void testGetMetricsWithFollower() {
-    String leaderId = "om" + RandomStringUtils.secure().nextNumeric(5);
-    OMHAMetrics omhaMetrics = OMHAMetrics.create(NODE_ID, leaderId);
+    omhaMetrics = OMHAMetrics.create(null, NODE_ID, () -> false);
 
-    omhaMetrics.getMetrics(METRICS_COLLECTOR, true);
+    assertGauge(LEADER_STATE, 0, getMetrics(omhaMetrics));
     assertEquals(0, omhaMetrics.getOmhaInfoOzoneManagerHALeaderState());
+  }
+
+  @Test
+  public void testGetMetricsFollowsLeadershipChanges() {
+    AtomicBoolean isLeader = new AtomicBoolean(false);
+    omhaMetrics = OMHAMetrics.create(null, NODE_ID, isLeader::get);
+    assertGauge(LEADER_STATE, 0, getMetrics(omhaMetrics));
+
+    // This OM becomes leader: the same registered source reports it.
+    isLeader.set(true);
+    assertGauge(LEADER_STATE, 1, getMetrics(omhaMetrics));
+
+    // This OM steps down: the same registered source reports it.
+    isLeader.set(false);
+    assertGauge(LEADER_STATE, 0, getMetrics(omhaMetrics));
   }
 }

@@ -2053,6 +2053,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     metadataManager.start(configuration);
 
     startSecretManagerIfNecessary();
+    omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), this::isLeader);
     // Start Ratis services
     if (omRatisServer != null) {
       omRatisServer.start();
@@ -2193,6 +2194,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     // and the finalization included in the snapshot is not in the Raft log to be replayed.
     // Ratis must be initialized first so that upgrade actions (e.g. quota repair) can check leader status.
     versionManager.finalizeFromDBIfRequired(metadataManager.getMetaTable());
+    omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), this::isLeader);
     if (omRatisServer != null) {
       omRatisServer.start();
     }
@@ -2635,7 +2637,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       // OzoneManageDoubleBuffer in OM server protocol.
       if (omRatisServer != null) {
         omRatisServer.stop();
-        OMHAMetrics.unRegister();
       }
       isOmRpcServerRunning = false;
       if (isOmGrpcServerEnabled) {
@@ -2674,7 +2675,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       }
 
       if (omhaMetrics != null) {
-        OMHAMetrics.unRegister();
+        omhaMetrics.unRegister();
       }
       omRatisServer = null;
 
@@ -3812,17 +3813,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     }
     return OmUtils.format(serviceList, port, leaderId.toString(),
         localNodeId, localLeaderStatus);
-  }
-
-  /**
-   * Create OMHAMetrics instance.
-   */
-  public void omHAMetricsInit(String leaderId) {
-    // unregister, in case metrics already exist
-    // so that the metrics will get updated.
-    OMHAMetrics.unRegister();
-    omhaMetrics = OMHAMetrics
-        .create(getOMNodeId(), leaderId);
   }
 
   @VisibleForTesting
