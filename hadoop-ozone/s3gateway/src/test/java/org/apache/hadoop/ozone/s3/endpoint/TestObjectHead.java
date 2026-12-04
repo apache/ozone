@@ -476,11 +476,23 @@ public class TestObjectHead {
     assertThat(expirationHeader("rule\r\n1")).endsWith("rule-id=\"rule%0D%0A1\"");
   }
 
+  @Test
+  public void testExpirationHeaderOmittedForYearAfter9999() throws Exception {
+    assertThat(expirationHeader(Instant.parse("9999-12-31T00:00:00Z"), "rule1"))
+        .startsWith("expiry-date=\"Fri, 31 Dec 9999 00:00:00 GMT\"");
+    // A rule like Days=9999999 is valid, but RFC 1123 dates only have four-digit years.
+    assertNull(expirationHeader(Instant.parse("+10000-01-01T00:00:00Z"), "rule1"));
+  }
+
   private static String expirationHeader(String ruleId) throws Exception {
+    return expirationHeader(Instant.parse("2026-11-27T00:00:00Z"), ruleId);
+  }
+
+  private static String expirationHeader(Instant expiryTime, String ruleId) throws Exception {
     OzoneKey key = new OzoneKey("s3v", "b1", "key1", 0, 0, 0, null, true, "owner");
     Response.ResponseBuilder responseBuilder = Response.ok();
     ObjectEndpoint.addExpirationIfAny(responseBuilder,
-        new S3KeyReadResult<>(key, new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), ruleId)));
+        new S3KeyReadResult<>(key, new LifecycleExpirationInfo(expiryTime, ruleId)));
     return responseBuilder.build().getHeaderString(EXPIRATION_HEADER);
   }
 

@@ -63,6 +63,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import javax.ws.rs.Consumes;
 import javax.ws.rs.DELETE;
@@ -543,17 +544,26 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   /**
    * Adds the {@code x-amz-expiration} header, e.g. {@code expiry-date="Fri, 27 Nov 2026 00:00:00 GMT",
    * rule-id="rule1"}, if an enabled lifecycle Expiration rule of the bucket applies to the key.
-   * As in AWS S3, the rule ID is URL-encoded.
+   * As in AWS S3, the rule ID is URL-encoded. The header is omitted if the expiry year has more than four digits,
+   * which the RFC 1123 date cannot represent.
    */
-  static void addExpirationIfAny(ResponseBuilder responseBuilder, S3KeyReadResult<?> readResult)
-      throws UnsupportedEncodingException {
-    LifecycleExpirationInfo expiration = readResult.getLifecycleExpiration().orElse(null);
-    if (expiration == null) {
-      return;
-    }
+  static void addExpirationIfAny(ResponseBuilder responseBuilder, S3KeyReadResult<?> readResult) {
+    readResult.getLifecycleExpiration()
+        .flatMap(ObjectEndpoint::formatExpirationHeader)
+        .ifPresent(value -> responseBuilder.header(EXPIRATION_HEADER, value));
+  }
+
+  private static Optional<String> formatExpirationHeader(LifecycleExpirationInfo expiration) {
     ZonedDateTime expiryTime = expiration.getExpiryTime().atZone(ZoneId.of(OzoneConsts.OZONE_TIME_ZONE));
-    responseBuilder.header(EXPIRATION_HEADER, "expiry-date=\"" + RFC1123Util.FORMAT.format(expiryTime)
-        + "\", rule-id=\"" + S3Utils.s3urlEncode(expiration.getRuleId()) + "\"");
+    if (expiryTime.getYear() > 9999) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of("expiry-date=\"" + RFC1123Util.FORMAT.format(expiryTime)
+          + "\", rule-id=\"" + S3Utils.s3urlEncode(expiration.getRuleId()) + "\"");
+    } catch (UnsupportedEncodingException e) {
+      throw new IllegalStateException("UTF-8 encoding is not supported", e);
+    }
   }
 
   /**

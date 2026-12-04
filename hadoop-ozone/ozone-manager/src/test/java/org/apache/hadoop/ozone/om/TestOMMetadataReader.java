@@ -55,6 +55,7 @@ import java.util.List;
 import java.util.Optional;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ipc_.Server;
 import org.apache.hadoop.ozone.audit.AuditLogger;
@@ -63,6 +64,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketInfoWithS3Context;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
@@ -1184,6 +1186,21 @@ public class TestOMMetadataReader {
     assertFalse(reader.getKeyInfo(getKeyInfoArgs("obs-bucket", false), false).getLifecycleExpiration().isPresent());
     when(keyManager.getMetadataManager()).thenReturn(mock(OMMetadataManager.class));
     assertFalse(reader.getKeyInfo(getKeyInfoArgs("obs-bucket", false), true).getLifecycleExpiration().isPresent());
+  }
+
+  @Test
+  public void getKeyInfoOmitsLifecycleExpirationWhenLookupFails() throws Exception {
+    KeyManager keyManager = mock(KeyManager.class);
+    OmMetadataReader reader = newGetKeyInfoReader(keyManager, "obs-bucket", BucketLayout.OBJECT_STORE);
+    OMMetadataManager metadataManager = keyManager.getMetadataManager();
+    when(metadataManager.getBucketKey("vol", "obs-bucket")).thenReturn("/vol/obs-bucket");
+    Table<String, OmLifecycleConfiguration> table = metadataManager.getLifecycleConfigurationTable();
+    when(table.get("/vol/obs-bucket")).thenThrow(new RocksDatabaseException("lookup failed"));
+
+    // A failed lifecycle configuration lookup must not fail the read.
+    KeyInfoWithVolumeContext result = reader.getKeyInfo(getKeyInfoArgs("obs-bucket", false), true);
+    assertNotNull(result.getKeyInfo());
+    assertFalse(result.getLifecycleExpiration().isPresent());
   }
 
   @Test
