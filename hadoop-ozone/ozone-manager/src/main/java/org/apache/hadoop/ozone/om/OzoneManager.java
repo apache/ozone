@@ -2053,9 +2053,9 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     metadataManager.start(configuration);
 
     startSecretManagerIfNecessary();
-    omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), this::isLeader);
     // Start Ratis services
     if (omRatisServer != null) {
+      omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), omRatisServer);
       omRatisServer.start();
     }
 
@@ -2194,8 +2194,8 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     // and the finalization included in the snapshot is not in the Raft log to be replayed.
     // Ratis must be initialized first so that upgrade actions (e.g. quota repair) can check leader status.
     versionManager.finalizeFromDBIfRequired(metadataManager.getMetaTable());
-    omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), this::isLeader);
     if (omRatisServer != null) {
+      omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), omRatisServer);
       omRatisServer.start();
     }
 

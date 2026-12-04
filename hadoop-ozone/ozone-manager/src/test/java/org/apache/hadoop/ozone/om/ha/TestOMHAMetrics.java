@@ -20,9 +20,12 @@ package org.apache.hadoop.ozone.om.ha;
 import static org.apache.ozone.test.MetricsAsserts.assertGauge;
 import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.commons.lang3.RandomStringUtils;
+import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
+import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer.RaftServerStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -46,7 +49,7 @@ public class TestOMHAMetrics {
 
   @Test
   public void testGetMetricsWithLeader() {
-    omhaMetrics = OMHAMetrics.create(null, NODE_ID, () -> true);
+    omhaMetrics = OMHAMetrics.create(null, NODE_ID, newRatisServer(RaftServerStatus.LEADER_AND_READY));
 
     assertGauge(LEADER_STATE, 1, getMetrics(omhaMetrics));
     assertEquals(1, omhaMetrics.getOmhaInfoOzoneManagerHALeaderState());
@@ -55,7 +58,7 @@ public class TestOMHAMetrics {
 
   @Test
   public void testGetMetricsWithFollower() {
-    omhaMetrics = OMHAMetrics.create(null, NODE_ID, () -> false);
+    omhaMetrics = OMHAMetrics.create(null, NODE_ID, newRatisServer(RaftServerStatus.NOT_LEADER));
 
     assertGauge(LEADER_STATE, 0, getMetrics(omhaMetrics));
     assertEquals(0, omhaMetrics.getOmhaInfoOzoneManagerHALeaderState());
@@ -63,16 +66,24 @@ public class TestOMHAMetrics {
 
   @Test
   public void testGetMetricsFollowsLeadershipChanges() {
-    AtomicBoolean isLeader = new AtomicBoolean(false);
-    omhaMetrics = OMHAMetrics.create(null, NODE_ID, isLeader::get);
+    OzoneManagerRatisServer ratisServer = newRatisServer(RaftServerStatus.NOT_LEADER);
+    omhaMetrics = OMHAMetrics.create(null, NODE_ID, ratisServer);
     assertGauge(LEADER_STATE, 0, getMetrics(omhaMetrics));
 
-    // This OM becomes leader: the same registered source reports it.
-    isLeader.set(true);
+    // This OM becomes leader: the same registered source reports it, whether or not the leader is ready.
+    when(ratisServer.getLeaderStatus()).thenReturn(RaftServerStatus.LEADER_AND_NOT_READY);
+    assertGauge(LEADER_STATE, 1, getMetrics(omhaMetrics));
+    when(ratisServer.getLeaderStatus()).thenReturn(RaftServerStatus.LEADER_AND_READY);
     assertGauge(LEADER_STATE, 1, getMetrics(omhaMetrics));
 
     // This OM steps down: the same registered source reports it.
-    isLeader.set(false);
+    when(ratisServer.getLeaderStatus()).thenReturn(RaftServerStatus.NOT_LEADER);
     assertGauge(LEADER_STATE, 0, getMetrics(omhaMetrics));
+  }
+
+  private static OzoneManagerRatisServer newRatisServer(RaftServerStatus status) {
+    OzoneManagerRatisServer ratisServer = mock(OzoneManagerRatisServer.class);
+    when(ratisServer.getLeaderStatus()).thenReturn(status);
+    return ratisServer;
   }
 }

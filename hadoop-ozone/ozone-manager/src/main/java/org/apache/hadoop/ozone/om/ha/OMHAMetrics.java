@@ -18,7 +18,6 @@
 package org.apache.hadoop.ozone.om.ha;
 
 import com.google.common.annotations.VisibleForTesting;
-import java.util.function.BooleanSupplier;
 import org.apache.hadoop.metrics2.MetricsCollector;
 import org.apache.hadoop.metrics2.MetricsInfo;
 import org.apache.hadoop.metrics2.MetricsRecordBuilder;
@@ -27,6 +26,8 @@ import org.apache.hadoop.metrics2.annotation.Metrics;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.Interns;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
+import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer.RaftServerStatus;
 import org.apache.hadoop.ozone.util.MetricUtil;
 
 /**
@@ -42,22 +43,24 @@ public final class OMHAMetrics implements MetricsSource {
 
   private final String sourceName;
   private final String currNodeId;
-  private final BooleanSupplier isLeader;
+  private final OzoneManagerRatisServer ratisServer;
 
-  private OMHAMetrics(String sourceName, String currNodeId, BooleanSupplier isLeader) {
+  private OMHAMetrics(String sourceName, String currNodeId, OzoneManagerRatisServer ratisServer) {
     this.sourceName = sourceName;
     this.currNodeId = currNodeId;
-    this.isLeader = isLeader;
+    this.ratisServer = ratisServer;
   }
 
   /**
    * Create and return OMHAMetrics instance.
-   * @param isLeader checked for the current OM's leadership each time the metrics are read.
+   * @param omServiceId OM service ID, used only to make the source name unique in a mini cluster.
+   * @param omNodeId OM node ID, reported as the NodeId tag and also used in the source name in a mini cluster.
+   * @param ratisServer checked for the current OM's leadership each time the metrics are read.
    * @return OMHAMetrics
    */
-  public static OMHAMetrics create(String omServiceId, String omNodeId, BooleanSupplier isLeader) {
+  public static OMHAMetrics create(String omServiceId, String omNodeId, OzoneManagerRatisServer ratisServer) {
     String sourceName = MetricUtil.getMetricsSourceName(SOURCE_NAME, omServiceId, omNodeId);
-    OMHAMetrics metrics = new OMHAMetrics(sourceName, omNodeId, isLeader);
+    OMHAMetrics metrics = new OMHAMetrics(sourceName, omNodeId, ratisServer);
     return DefaultMetricsSystem.instance()
         .register(sourceName, "Metrics for OM HA", metrics);
   }
@@ -91,6 +94,8 @@ public final class OMHAMetrics implements MetricsSource {
    */
   @VisibleForTesting
   public int getOmhaInfoOzoneManagerHALeaderState() {
-    return isLeader.getAsBoolean() ? 1 : 0;
+    RaftServerStatus leaderStatus = ratisServer.getLeaderStatus();
+    return leaderStatus == RaftServerStatus.LEADER_AND_READY || leaderStatus == RaftServerStatus.LEADER_AND_NOT_READY
+        ? 1 : 0;
   }
 }
