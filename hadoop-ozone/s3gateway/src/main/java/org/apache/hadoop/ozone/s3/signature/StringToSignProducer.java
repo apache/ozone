@@ -37,11 +37,11 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import javax.ws.rs.container.ContainerRequestContext;
 import javax.ws.rs.core.MultivaluedMap;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.signature.AWSSignatureProcessor.LowerCaseKeyStringMap;
 import org.apache.hadoop.ozone.s3.util.S3Utils;
-import org.apache.kerby.util.Hex;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -148,7 +148,7 @@ public final class StringToSignProducer {
     MessageDigest md = SHA256.get();
     md.reset();
     md.update(payload.getBytes(UTF_8));
-    return Hex.encode(md.digest());
+    return Hex.encodeHexString(md.digest());
   }
 
   @VisibleForTesting
