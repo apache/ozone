@@ -1110,6 +1110,7 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
 
     String bucketPrefix = getBucketKeyPrefix(volumeName, bucketName);
     boolean objectStore = bucketInfo.getBucketLayout() == BucketLayout.OBJECT_STORE;
+    // For OBS buckets, ozone sh key list --prefix / matches only keys that start with '/'.
     String seekPrefix = StringUtils.isEmpty(keyPrefix) ? bucketPrefix
         : objectStore ? bucketPrefix + keyPrefix : getOzoneKey(volumeName, bucketName, keyPrefix);
     String startDbKey = StringUtils.isEmpty(startKey) ? null
