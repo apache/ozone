@@ -35,7 +35,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.StringUtils;
 import org.apache.hadoop.hdds.utils.db.CodecRegistry;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedColumnFamilyOptions;
@@ -157,23 +156,23 @@ public class TestRocksDbPersistentMap {
             Optional.of("key202"),
             Stream.concat(IntStream.range(0, 100).boxed(),
                     IntStream.range(200, 300).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList()),
             Stream.concat(IntStream.range(0, 100).boxed(),
                     IntStream.range(200, 202).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList())),
         Arguments.of(Optional.of("key050"),
             Optional.empty(), Stream.concat(IntStream.range(50, 100).boxed(),
                     IntStream.range(200, 300).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList()),
             Stream.concat(IntStream.range(50, 100).boxed(),
                     IntStream.range(200, 300).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList())
             ),
@@ -181,12 +180,12 @@ public class TestRocksDbPersistentMap {
             Optional.of("key210"),
             Stream.concat(IntStream.range(50, 100).boxed(),
                     IntStream.range(200, 300).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList()),
             Stream.concat(IntStream.range(50, 100).boxed(),
                     IntStream.range(200, 210).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList())
         ));
@@ -195,8 +194,8 @@ public class TestRocksDbPersistentMap {
   @ParameterizedTest
   @MethodSource("rocksDBPersistentMapIteratorCases")
   public void testRocksDBPersistentMapIterator(Optional<String> lowerBound,
-              Optional<String> upperBound, List<Pair<String, String>> keys,
-              List<Pair<String, String>> expectedKeys)
+              Optional<String> upperBound, List<KeyValue> keys,
+              List<KeyValue> expectedKeys)
       throws IOException, RocksDBException {
     ColumnFamilyHandle columnFamily = null;
     try {
@@ -213,17 +212,15 @@ public class TestRocksDbPersistentMap {
           String.class
       );
 
-      for (Pair<String, String> stringStringPair : keys) {
-        String key = stringStringPair.getKey();
-        String value = stringStringPair.getValue();
-        persistentMap.put(key, value);
+      for (KeyValue keyValue : keys) {
+        persistentMap.put(keyValue.key(), keyValue.value());
       }
       ClosableIterator<Map.Entry<String, String>> iterator =
           persistentMap.iterator(lowerBound, upperBound);
       int idx = 0;
       while (iterator.hasNext()) {
         Map.Entry<String, String> e = iterator.next();
-        assertEquals(Pair.of(e.getKey(), e.getValue()), expectedKeys.get(idx));
+        assertEquals(new KeyValue(e.getKey(), e.getValue()), expectedKeys.get(idx));
         idx += 1;
       }
 
@@ -233,5 +230,11 @@ public class TestRocksDbPersistentMap {
         columnFamily.close();
       }
     }
+  }
+
+  /**
+   * A map key paired with its value, used as a test input and expected entry of the map iterator.
+   */
+  private record KeyValue(String key, String value) {
   }
 }

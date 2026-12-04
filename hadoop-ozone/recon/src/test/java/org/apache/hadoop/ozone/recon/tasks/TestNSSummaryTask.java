@@ -37,13 +37,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.recon.ReconConstants;
 import org.apache.hadoop.ozone.recon.api.types.NSSummary;
 import org.apache.hadoop.ozone.recon.recovery.ReconOMMetadataManager;
 import org.apache.hadoop.ozone.recon.spi.ReconNamespaceSummaryManager;
+import org.apache.hadoop.ozone.recon.tasks.NSSummaryTaskDbEventHandler.ProcessResult;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -438,13 +438,13 @@ public class TestNSSummaryTask extends AbstractNSSummaryTaskTest {
       OMUpdateEventBatch batch = new OMUpdateEventBatch(Collections.singletonList(
           obsPutEvent(KEY_FOUR, KEY_FOUR_OBJECT_ID, KEY_FOUR_SIZE)), 0L);
 
-      Pair<Integer, Boolean> result = new NSSummaryTaskWithOBS(failingManager, getReconOMMetadataManager(),
+      ProcessResult result = new NSSummaryTaskWithOBS(failingManager, getReconOMMetadataManager(),
           1, 5, 20, 2000).processWithOBS(batch, 0);
-      assertFalse(result.getRight());
-      assertEquals(1, result.getLeft());
+      assertFalse(result.success());
+      assertEquals(1, result.seekPosition());
 
       assertTrue(new NSSummaryTaskWithOBS(getReconNamespaceSummaryManager(), getReconOMMetadataManager(),
-          1, 5, 20, 2000).processWithOBS(batch, result.getLeft()).getRight());
+          1, 5, 20, 2000).processWithOBS(batch, result.seekPosition()).success());
       assertEquals(2, getReconNamespaceSummaryManager()
           .getNSSummary(BUCKET_THREE_OBJECT_ID).getNumOfFiles());
     }
@@ -494,6 +494,65 @@ public class TestNSSummaryTask extends AbstractNSSummaryTaskTest {
           .getNSSummary(BUCKET_THREE_OBJECT_ID).getNumOfFiles());
       assertEquals(KEY_THREE_SIZE + KEY_FOUR_SIZE, getReconNamespaceSummaryManager()
           .getNSSummary(BUCKET_THREE_OBJECT_ID).getSizeOfFiles());
+    }
+
+    /**
+     * The Recon OM DB can be ahead of the events being processed, so the key events of a bucket that was emptied
+     * and deleted can be processed after the bucket row is gone.
+     */
+    @Test
+    public void testKeyEventOfDeletedBucketDoesNotFailBatch() throws IOException {
+      String deletedBucket = "deletedbucket";
+      OmKeyInfo keyInfo = buildOmKeyInfo(VOL, deletedBucket, KEY_SIX, KEY_SIX, KEY_SIX_OBJECT_ID, 0L, KEY_SIX_SIZE);
+      OMDBUpdateEvent keyDelete = new OMDBUpdateEvent.OMUpdateEventBuilder<String, OmKeyInfo>()
+          .setKey(getReconOMMetadataManager().getOzoneKey(VOL, deletedBucket, KEY_SIX))
+          .setValue(keyInfo)
+          .setTable(getOmMetadataManager().getKeyTable(getOBSBucketLayout()).getName())
+          .setAction(OMDBUpdateEvent.OMDBUpdateAction.DELETE)
+          .build();
+
+      OMDBUpdateEvent keyPut = obsPutEvent(KEY_FOUR, KEY_FOUR_OBJECT_ID, KEY_FOUR_SIZE);
+      ReconOmTask.TaskResult result =
+          nSSummaryTask.process(new OMUpdateEventBatch(Arrays.asList(keyDelete, keyPut), 0L), Collections.emptyMap());
+
+      assertTrue(result.isTaskSuccess());
+      assertEquals(2, getReconNamespaceSummaryManager().getNSSummary(BUCKET_THREE_OBJECT_ID).getNumOfFiles());
+    }
+
+    /**
+     * Within one OM flush the bucketTable delete reaches Recon before the keyTable delete of the bucket's last key,
+     * so the cached bucket is dropped before the key event looks it up.
+     */
+    @Test
+    public void testKeyEventOfDeletedCachedBucketDoesNotFailBatch() throws IOException {
+      String deletedBucket = "deletedcachedbucket";
+      long deletedBucketObjectId = 900L;
+      ReconOMMetadataManager reconOm = getReconOMMetadataManager();
+      String bucketKey = reconOm.getBucketKey(VOL, deletedBucket);
+      OmBucketInfo bucketInfo = OmBucketInfo.newBuilder().setVolumeName(VOL).setBucketName(deletedBucket)
+          .setObjectID(deletedBucketObjectId).setBucketLayout(getOBSBucketLayout()).build();
+      reconOm.getBucketTable().put(bucketKey, bucketInfo);
+      OmKeyInfo keyInfo =
+          buildOmKeyInfo(VOL, deletedBucket, KEY_SIX, KEY_SIX, KEY_SIX_OBJECT_ID, deletedBucketObjectId, KEY_SIX_SIZE);
+      OMDBUpdateEvent.OMUpdateEventBuilder<String, OmKeyInfo> keyEvent = new OMDBUpdateEvent
+          .OMUpdateEventBuilder<String, OmKeyInfo>()
+          .setKey(reconOm.getOzoneKey(VOL, deletedBucket, KEY_SIX))
+          .setValue(keyInfo)
+          .setTable(reconOm.getKeyTable(getOBSBucketLayout()).getName());
+      OMDBUpdateEvent keyPut = keyEvent.setAction(OMDBUpdateEvent.OMDBUpdateAction.PUT).build();
+      assertTrue(nSSummaryTask.process(new OMUpdateEventBatch(Collections.singletonList(keyPut), 0L),
+          Collections.emptyMap()).isTaskSuccess());
+
+      reconOm.getBucketTable().delete(bucketKey);
+      OMDBUpdateEvent bucketDelete = new OMDBUpdateEvent.OMUpdateEventBuilder<String, OmBucketInfo>()
+          .setKey(bucketKey)
+          .setValue(bucketInfo)
+          .setTable(reconOm.getBucketTable().getName())
+          .setAction(OMDBUpdateEvent.OMDBUpdateAction.DELETE)
+          .build();
+      OMDBUpdateEvent keyDelete = keyEvent.setAction(OMDBUpdateEvent.OMDBUpdateAction.DELETE).build();
+      assertTrue(nSSummaryTask.process(new OMUpdateEventBatch(Arrays.asList(bucketDelete, keyDelete), 0L),
+          Collections.emptyMap()).isTaskSuccess());
     }
 
     private OMDBUpdateEvent fsoDeleteEvent(String fileName, long objectId,

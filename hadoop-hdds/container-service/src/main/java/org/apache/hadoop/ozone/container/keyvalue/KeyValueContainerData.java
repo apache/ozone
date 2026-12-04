@@ -50,6 +50,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.hdds.upgrade.HDDSLayoutFeature;
@@ -110,8 +111,21 @@ public class KeyValueContainerData extends ContainerData {
    */
   public KeyValueContainerData(long id, ContainerLayoutVersion layoutVersion,
       long size, String originPipelineId, String originNodeId) {
+    this(id, layoutVersion, size, originPipelineId, originNodeId, ReplicationType.RATIS, 0);
+  }
+
+  /**
+   * Constructs KeyValueContainerData object.
+   * @param id - ContainerId
+   * @param layoutVersion container layout
+   * @param size - maximum size of the container in bytes
+   * @param replicationType - ReplicationType of the container
+   * @param replicaIndex - Replica index of the container
+   */
+  public KeyValueContainerData(long id, ContainerLayoutVersion layoutVersion, long size, String originPipelineId,
+      String originNodeId, ReplicationType replicationType, int replicaIndex) {
     super(ContainerProtos.ContainerType.KeyValueContainer, id, layoutVersion,
-        size, originPipelineId, originNodeId);
+        size, originPipelineId, originNodeId, replicationType, replicaIndex);
     this.deleteTransactionId = 0;
     finalizedBlockSet =  ConcurrentHashMap.newKeySet();
   }

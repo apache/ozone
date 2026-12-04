@@ -36,6 +36,12 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Lifecyc
  * action type in lifecycle configuration.
  */
 public final class OmLCExpiration implements OmLCAction {
+  /**
+   * TEST ONLY. Relaxes Expiration validation, see {@link #setTest(boolean)}. Validation runs in both OM and
+   * S3 Gateway, so it must be set on both.
+   */
+  public static final String TEST_ENABLED_KEY = "ozone.lifecycle.service.test.enabled";
+
   private final Integer days;
   private final String date;
   private ZonedDateTime zonedDateTime;
@@ -62,12 +68,10 @@ public final class OmLCExpiration implements OmLCAction {
   }
 
   public boolean isExpired(long timestamp) {
+    ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
     if (zonedDateTime != null) {
-      Instant instant = Instant.ofEpochMilli(timestamp);
-      ZonedDateTime objectTime = instant.atZone(ZoneOffset.UTC);
-      return objectTime.isBefore(zonedDateTime);
+      return now.isAfter(zonedDateTime);
     } else {
-      ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
       ZonedDateTime dateTime =
           ZonedDateTime.ofInstant(Instant.ofEpochMilli(timestamp + daysInMilli), ZoneOffset.UTC);
       return now.isAfter(dateTime);
@@ -100,7 +104,8 @@ public final class OmLCExpiration implements OmLCAction {
           "should be specified, but not both or neither.", OMException.ResultCodes.INVALID_REQUEST);
     }
     if (hasDays) {
-      if (days <= 0) {
+      // Days 0 is allowed in test mode so that keys expire immediately.
+      if (days < 0 || (days == 0 && !test)) {
         throw new OMException("'Days' for Expiration action must be a positive integer greater than zero.",
             OMException.ResultCodes.INVALID_REQUEST);
       }
@@ -208,6 +213,9 @@ public final class OmLCExpiration implements OmLCAction {
     }
   }
 
+  /**
+   * In test mode, 'Days' 0 is allowed and 'Date' is not required to be at midnight UTC.
+   */
   @VisibleForTesting
   public static void setTest(boolean isTest) {
     test = isTest;

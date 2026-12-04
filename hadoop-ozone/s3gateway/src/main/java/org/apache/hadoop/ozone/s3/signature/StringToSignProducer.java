@@ -34,7 +34,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 import javax.ws.rs.container.ContainerRequestContext;
 import javax.ws.rs.core.MultivaluedMap;
 import org.apache.commons.lang3.StringUtils;
@@ -62,6 +61,14 @@ public final class StringToSignProducer {
   public static final DateTimeFormatter TIME_FORMATTER =
       DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
           .withZone(ZoneOffset.UTC);
+
+  private static final ThreadLocal<MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new RuntimeException(e);
+    }
+  });
 
   private StringToSignProducer() {
   }
@@ -137,9 +144,10 @@ public final class StringToSignProducer {
   }
 
   public static String hash(String payload) throws NoSuchAlgorithmException {
-    MessageDigest md = MessageDigest.getInstance("SHA-256");
+    MessageDigest md = SHA256.get();
+    md.reset();
     md.update(payload.getBytes(UTF_8));
-    return Hex.encode(md.digest()).toLowerCase();
+    return Hex.encode(md.digest());
   }
 
   @VisibleForTesting
@@ -258,9 +266,10 @@ public final class StringToSignProducer {
       LOG.error("The SignedHeaders list must include HTTP Host header");
       throw newError(S3_AUTHINFO_CREATION_ERROR);
     }
-    for (String header : headers.keySet().stream()
-        .filter(s -> s.startsWith("x-amz-"))
-        .collect(Collectors.toSet())) {
+    for (String header : headers.keySet()) {
+      if (!header.startsWith("x-amz-")) {
+        continue;
+      }
       if (!(canonicalHeaders.contains(header + ":"))) {
         // According to AWS Signature V4 documentation using Authorization Header
         // https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html
