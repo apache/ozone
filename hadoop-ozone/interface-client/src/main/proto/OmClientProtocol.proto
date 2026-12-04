@@ -175,6 +175,7 @@ enum Type {
   StartFinalizeUpgrade = 159;
   QueryUpgradeStatus = 160;
   CompleteFinalizeUpgrade = 161;
+  SetBucketObjectLockConfig = 162;
 }
 
 enum SafeMode {
@@ -346,6 +347,7 @@ message OMRequest {
   optional StartFinalizeUpgradeRequest      startFinalizeUpgradeRequest     = 161;
   optional QueryUpgradeStatusRequest        queryUpgradeStatusRequest       = 162;
   optional CompleteFinalizeUpgradeRequest   completeFinalizeUpgradeRequest  = 163;
+  optional SetBucketObjectLockConfigRequest setBucketObjectLockConfigRequest = 164;
 }
 
 message OMResponse {
@@ -500,6 +502,7 @@ message OMResponse {
   optional QueryUpgradeStatusResponse        queryUpgradeStatusResponse    = 160;
   optional CompleteFinalizeUpgradeResponse   completeFinalizeUpgradeResponse = 161;
   optional string userPrincipal = 162;
+  optional SetBucketObjectLockConfigResponse setBucketObjectLockConfigResponse = 163;
 }
 
 enum Status {
@@ -1129,6 +1132,20 @@ message SetBucketPropertyRequest {
 
 message SetBucketPropertyResponse {
     optional bool response = 1;
+}
+
+message SetBucketObjectLockConfigRequest {
+    required string volumeName = 1;
+    required string bucketName = 2;
+    optional bool objectLockEnabled = 3 [default = true];
+    optional BucketRetention defaultRetention = 4;
+    // Populated by the OM leader before the request is submitted to Ratis.
+    optional uint64 bucketObjectId = 5;
+    optional uint64 modificationTime = 6;
+    optional string expectedBucketOwner = 7;
+}
+
+message SetBucketObjectLockConfigResponse {
 }
 
 message DeleteBucketRequest {

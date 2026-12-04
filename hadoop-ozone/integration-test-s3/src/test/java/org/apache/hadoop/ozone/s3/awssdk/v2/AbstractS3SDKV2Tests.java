@@ -96,8 +96,13 @@ import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
+import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
 import org.apache.hadoop.ozone.om.service.KeyLifecycleService;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit;
 import org.apache.hadoop.ozone.s3.MultiS3GatewayService;
 import org.apache.hadoop.ozone.s3.S3ClientFactory;
 import org.apache.hadoop.ozone.s3.S3GatewayConfigKeys;
@@ -205,7 +210,9 @@ import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.NoSuchUploadException;
 import software.amazon.awssdk.services.s3.model.ObjectAttributes;
 import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
+import software.amazon.awssdk.services.s3.model.ObjectLockEnabled;
 import software.amazon.awssdk.services.s3.model.ObjectLockLegalHoldStatus;
+import software.amazon.awssdk.services.s3.model.ObjectLockRetentionMode;
 import software.amazon.awssdk.services.s3.model.ObjectVersion;
 import software.amazon.awssdk.services.s3.model.Owner;
 import software.amazon.awssdk.services.s3.model.Part;
@@ -785,6 +792,41 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertEquals("a@b", tagSet.get(0).value());
     assertEquals("key2", tagSet.get(1).key());
     assertEquals("val2", tagSet.get(1).value());
+  }
+
+  @Test
+  public void testPutBucketObjectLockConfiguration() throws Exception {
+    String bucketName = getBucketName();
+    String volumeName;
+    try (OzoneClient ozoneClient = cluster().newClient()) {
+      OzoneVolume volume = ozoneClient.getObjectStore().getS3Volume();
+      volumeName = volume.getName();
+      volume.createBucket(bucketName, BucketArgs.newBuilder().setBucketLayout(BucketLayout.OBJECT_STORE).build());
+    }
+
+    s3Client.putObjectLockConfiguration(b -> b.bucket(bucketName).objectLockConfiguration(c -> c
+        .objectLockEnabled(ObjectLockEnabled.ENABLED)
+        .rule(r -> r.defaultRetention(d -> d.mode(ObjectLockRetentionMode.COMPLIANCE).days(30)))));
+
+    OMMetadataManager metadata = cluster().getOzoneManager().getMetadataManager();
+    String bucketKey = metadata.getBucketKey(volumeName, bucketName);
+    OmBucketInfo enabled = metadata.getBucketTable().get(bucketKey);
+    assertTrue(enabled.isObjectLockEnabled());
+    assertEquals(new BucketRetention(RetentionMode.COMPLIANCE, new RetentionDuration(RetentionTimeUnit.DAYS, 30), null),
+        enabled.getDefaultRetention());
+
+    S3Exception wrongOwner = assertThrows(S3Exception.class, () -> s3Client.putObjectLockConfiguration(b -> b
+        .bucket(bucketName).expectedBucketOwner("wrong-bucket-owner")
+        .objectLockConfiguration(c -> c.objectLockEnabled(ObjectLockEnabled.ENABLED))));
+    assertEquals(403, wrongOwner.statusCode());
+    assertEquals(enabled.getDefaultRetention(), metadata.getBucketTable().get(bucketKey).getDefaultRetention());
+
+    s3Client.putObjectLockConfiguration(b -> b.bucket(bucketName)
+        .objectLockConfiguration(c -> c.objectLockEnabled(ObjectLockEnabled.ENABLED)));
+
+    OmBucketInfo cleared = metadata.getBucketTable().get(bucketKey);
+    assertTrue(cleared.isObjectLockEnabled());
+    assertNull(cleared.getDefaultRetention());
   }
 
   @Test

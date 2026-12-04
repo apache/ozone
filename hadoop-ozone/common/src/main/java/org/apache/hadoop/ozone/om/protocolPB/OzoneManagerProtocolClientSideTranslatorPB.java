@@ -64,6 +64,7 @@ import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
 import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketDeletedBytes;
 import org.apache.hadoop.ozone.om.helpers.BucketInfoWithS3Context;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.CallerIdentityInfo;
 import org.apache.hadoop.ozone.om.helpers.DBUpdates;
 import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
@@ -235,6 +236,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Service
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetAclRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetAclResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketObjectLockConfigRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketPropertyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketPropertyResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetLifecycleConfigurationRequest;
@@ -3072,6 +3074,24 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
 
     return handleError(submitRequest(omRequest))
         .getGetLifecycleServiceStatusResponse();
+  }
+
+  @Override
+  public void setBucketObjectLockConfiguration(String volumeName, String bucketName,
+      BucketRetention defaultRetention, String expectedBucketOwner) throws IOException {
+    SetBucketObjectLockConfigRequest.Builder request = SetBucketObjectLockConfigRequest.newBuilder()
+        .setVolumeName(volumeName)
+        .setBucketName(bucketName);
+    if (defaultRetention != null) {
+      request.setDefaultRetention(defaultRetention.toProto());
+    }
+    if (expectedBucketOwner != null && !expectedBucketOwner.isEmpty()) {
+      request.setExpectedBucketOwner(expectedBucketOwner);
+    }
+    OMRequest omRequest = createOMRequest(Type.SetBucketObjectLockConfig)
+        .setSetBucketObjectLockConfigRequest(request)
+        .build();
+    handleError(submitRequest(omRequest));
   }
 
   @Override
