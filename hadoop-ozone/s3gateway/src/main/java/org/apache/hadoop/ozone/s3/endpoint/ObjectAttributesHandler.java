@@ -145,7 +145,7 @@ class ObjectAttributesHandler extends ObjectOperationHandler {
           directoryBucketLayout =
               headAttributes.getBucketLayout().isFileSystemOptimized();
         } else {
-          key = getClientProtocol().headS3Object(bucketName, keyPath).getKey();
+          key = getClientProtocol().headS3Object(bucketName, keyPath);
         }
         validateFileKey(keyPath, key);
       } catch (OMException ex) {

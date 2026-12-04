@@ -2026,21 +2026,39 @@ public class RpcClient implements ClientProtocol {
   }
 
   @Override
-  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName)
+  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName)
+      throws IOException {
+    return getS3KeyDetailsWithExpiration(bucketName, keyName).getKey();
+  }
+
+  @Override
+  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName,
+                                         int partNumber) throws IOException {
+    return getS3KeyDetailsWithExpiration(bucketName, keyName, partNumber).getKey();
+  }
+
+  @Override
+  public OzoneKey headS3Object(String bucketName, String keyName,
+                               int partNumber) throws IOException {
+    return headS3ObjectWithExpiration(bucketName, keyName, partNumber).getKey();
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName)
       throws IOException {
     KeyInfoWithVolumeContext context = getS3KeyInfoWithVolumeContext(bucketName, keyName, false);
     return toS3KeyReadResult(getOzoneKeyDetails(context.getKeyInfo()), context);
   }
 
   @Override
-  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName, int partNumber)
-      throws IOException {
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName,
+      int partNumber) throws IOException {
     KeyInfoWithVolumeContext context = getS3PartKeyInfoWithVolumeContext(bucketName, keyName, partNumber, false);
     return toS3KeyReadResult(getOzoneKeyDetails(context.getKeyInfo()), context);
   }
 
   @Override
-  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName, int partNumber)
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName, int partNumber)
       throws IOException {
     KeyInfoWithVolumeContext context = getS3PartKeyInfoWithVolumeContext(bucketName, keyName, partNumber, true);
     return toS3KeyReadResult(OzoneKey.fromKeyInfo(context.getKeyInfo()), context);
@@ -3119,8 +3137,13 @@ public class RpcClient implements ClientProtocol {
   }
 
   @Override
-  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName)
+  public OzoneKey headS3Object(String bucketName, String keyName)
       throws IOException {
+    return headS3ObjectWithExpiration(bucketName, keyName).getKey();
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName) throws IOException {
     KeyInfoWithVolumeContext context = getS3KeyInfoWithVolumeContext(bucketName, keyName, true);
     return toS3KeyReadResult(OzoneKey.fromKeyInfo(context.getKeyInfo()), context);
   }

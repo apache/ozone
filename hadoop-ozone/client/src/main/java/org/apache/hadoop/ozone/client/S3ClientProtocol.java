@@ -116,13 +116,24 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
-  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName) throws IOException {
+  public OzoneKey headS3Object(String bucketName, String keyName) throws IOException {
     return delegate.headS3Object(bucketName, keyName);
   }
 
   @Override
-  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName, int partNumber) throws IOException {
+  public OzoneKey headS3Object(String bucketName, String keyName, int partNumber) throws IOException {
     return delegate.headS3Object(bucketName, keyName, partNumber);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName) throws IOException {
+    return delegate.headS3ObjectWithExpiration(bucketName, keyName);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName, int partNumber)
+      throws IOException {
+    return delegate.headS3ObjectWithExpiration(bucketName, keyName, partNumber);
   }
 
   @Override
@@ -131,14 +142,25 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
-  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName) throws IOException {
+  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName) throws IOException {
     return delegate.getS3KeyDetails(bucketName, keyName);
   }
 
   @Override
-  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName, int partNumber)
-      throws IOException {
+  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName, int partNumber) throws IOException {
     return delegate.getS3KeyDetails(bucketName, keyName, partNumber);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName)
+      throws IOException {
+    return delegate.getS3KeyDetailsWithExpiration(bucketName, keyName);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName,
+      int partNumber) throws IOException {
+    return delegate.getS3KeyDetailsWithExpiration(bucketName, keyName, partNumber);
   }
 
   @Override

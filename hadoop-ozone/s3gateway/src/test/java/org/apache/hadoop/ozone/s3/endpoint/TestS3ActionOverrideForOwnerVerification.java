@@ -54,7 +54,6 @@ import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.client.S3HeadObjectAttributes;
-import org.apache.hadoop.ozone.client.S3KeyReadResult;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
@@ -263,7 +262,7 @@ public class TestS3ActionOverrideForOwnerVerification {
 
     when(clientProtocol.headS3Object(DEST_BUCKET, DEST_KEY)).thenAnswer(invocationOnMock -> {
       recordS3Action(s3AuthRef, actions);
-      return returnOrDeny(new S3KeyReadResult<>(key, null), denyAccess);
+      return returnOrDeny(key, denyAccess);
     });
     when(clientProtocol.headS3ObjectAttributes(DEST_BUCKET, DEST_KEY)).thenAnswer(invocationOnMock -> {
       recordS3Action(s3AuthRef, actions);

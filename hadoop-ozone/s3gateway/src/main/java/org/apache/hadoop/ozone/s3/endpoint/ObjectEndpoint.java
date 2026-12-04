@@ -53,6 +53,7 @@ import com.google.common.collect.ImmutableMap;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UnsupportedEncodingException;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -400,8 +401,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       final int partNumber = parsePartNumber(rangeHeaderVal, keyPath);
 
       S3KeyReadResult<OzoneKeyDetails> readResult = (partNumber != 0) ?
-          getClientProtocol().getS3KeyDetails(bucketName, keyPath, partNumber) :
-          getClientProtocol().getS3KeyDetails(bucketName, keyPath);
+          getClientProtocol().getS3KeyDetailsWithExpiration(bucketName, keyPath, partNumber) :
+          getClientProtocol().getS3KeyDetailsWithExpiration(bucketName, keyPath);
       OzoneKeyDetails keyDetails = readResult.getKey();
 
       validateFileKey(keyPath, keyDetails);
@@ -542,17 +543,17 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   /**
    * Adds the {@code x-amz-expiration} header, e.g. {@code expiry-date="Fri, 27 Nov 2026 00:00:00 GMT",
    * rule-id="rule1"}, if an enabled lifecycle Expiration rule of the bucket applies to the key.
-   * The header is omitted if the rule ID contains a control character.
+   * As in AWS S3, the rule ID is URL-encoded.
    */
-  static void addExpirationIfAny(ResponseBuilder responseBuilder, S3KeyReadResult<?> readResult) {
+  static void addExpirationIfAny(ResponseBuilder responseBuilder, S3KeyReadResult<?> readResult)
+      throws UnsupportedEncodingException {
     LifecycleExpirationInfo expiration = readResult.getLifecycleExpiration().orElse(null);
-    if (expiration == null || expiration.getRuleId().chars().anyMatch(Character::isISOControl)) {
+    if (expiration == null) {
       return;
     }
     ZonedDateTime expiryTime = expiration.getExpiryTime().atZone(ZoneId.of(OzoneConsts.OZONE_TIME_ZONE));
-    String ruleId = expiration.getRuleId().replace("\\", "\\\\").replace("\"", "\\\"");
-    responseBuilder.header(EXPIRATION_HEADER,
-        "expiry-date=\"" + RFC1123Util.FORMAT.format(expiryTime) + "\", rule-id=\"" + ruleId + "\"");
+    responseBuilder.header(EXPIRATION_HEADER, "expiry-date=\"" + RFC1123Util.FORMAT.format(expiryTime)
+        + "\", rule-id=\"" + S3Utils.s3urlEncode(expiration.getRuleId()) + "\"");
   }
 
   /**
@@ -687,8 +688,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       // A partNumber is validated against the object's parts and yields the
       // metadata of that part; an out-of-range part throws InvalidPart.
       readResult = (partNumber != 0) ?
-          getClientProtocol().headS3Object(bucketName, keyPath, partNumber) :
-          getClientProtocol().headS3Object(bucketName, keyPath);
+          getClientProtocol().headS3ObjectWithExpiration(bucketName, keyPath, partNumber) :
+          getClientProtocol().headS3ObjectWithExpiration(bucketName, keyPath);
       key = readResult.getKey();
 
       validateFileKey(keyPath, key);

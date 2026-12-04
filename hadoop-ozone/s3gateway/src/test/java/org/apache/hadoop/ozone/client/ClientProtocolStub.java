@@ -125,20 +125,31 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
-  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName)
+  public OzoneKey headS3Object(String bucketName, String keyName)
       throws IOException {
-    return new S3KeyReadResult<>(objectStoreStub.getS3Volume().getBucket(bucketName)
-        .headObject(keyName), null);
+    return objectStoreStub.getS3Volume().getBucket(bucketName)
+        .headObject(keyName);
   }
 
   @Override
-  public S3KeyReadResult<OzoneKey> headS3Object(String bucketName, String keyName,
+  public OzoneKey headS3Object(String bucketName, String keyName,
                                int partNumber) throws IOException {
     OzoneBucket bucket = objectStoreStub.getS3Volume().getBucket(bucketName);
     if (bucket instanceof OzoneBucketStub) {
-      return new S3KeyReadResult<>(((OzoneBucketStub) bucket).headObject(keyName, partNumber), null);
+      return ((OzoneBucketStub) bucket).headObject(keyName, partNumber);
     }
-    return new S3KeyReadResult<>(bucket.headObject(keyName), null);
+    return bucket.headObject(keyName);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName) throws IOException {
+    return new S3KeyReadResult<>(headS3Object(bucketName, keyName), null);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName, int partNumber)
+      throws IOException {
+    return new S3KeyReadResult<>(headS3Object(bucketName, keyName, partNumber), null);
   }
 
   @Override
@@ -153,16 +164,28 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
-  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName)
+  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName)
       throws IOException {
-    return new S3KeyReadResult<>(objectStoreStub.getS3Volume().getBucket(bucketName).getKey(keyName), null);
+    return objectStoreStub.getS3Volume().getBucket(bucketName).getKey(keyName);
   }
 
   @Override
-  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetails(String bucketName, String keyName,
+  public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName,
                                          int partNumber)
       throws IOException {
-    return new S3KeyReadResult<>(objectStoreStub.getS3Volume().getBucket(bucketName).getKey(keyName), null);
+    return objectStoreStub.getS3Volume().getBucket(bucketName).getKey(keyName);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName)
+      throws IOException {
+    return new S3KeyReadResult<>(getS3KeyDetails(bucketName, keyName), null);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName,
+      int partNumber) throws IOException {
+    return new S3KeyReadResult<>(getS3KeyDetails(bucketName, keyName, partNumber), null);
   }
 
   @Override

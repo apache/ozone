@@ -1022,7 +1022,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     s3Bucket.completeMultipartUpload(keyName, uploadID, partsMap);
 
     OzoneKeyDetails s3KeyDetailsWithAllParts = ozClient.getProxy()
-            .getS3KeyDetails(s3Bucket.getName(), keyName, 0).getKey();
+            .getS3KeyDetails(s3Bucket.getName(), keyName, 0);
     List<OzoneKeyLocation> ozoneKeyLocations = s3KeyDetailsWithAllParts.getOzoneKeyLocations();
     assertEquals(6, ozoneKeyLocations.size());
   }
@@ -1054,13 +1054,13 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
 
 //  OzoneKeyLocations size is 2 because part size is 5MB and ozone.scm.block.size in ozone-site.xml
 //  for integration-test is 4MB
-    OzoneKeyDetails s3KeyDetailsOneParts = ozClient.getProxy().getS3KeyDetails(bucketName, keyName, 1).getKey();
+    OzoneKeyDetails s3KeyDetailsOneParts = ozClient.getProxy().getS3KeyDetails(bucketName, keyName, 1);
     assertEquals(2, s3KeyDetailsOneParts.getOzoneKeyLocations().size());
 
-    OzoneKeyDetails s3KeyDetailsTwoParts = ozClient.getProxy().getS3KeyDetails(bucketName, keyName, 2).getKey();
+    OzoneKeyDetails s3KeyDetailsTwoParts = ozClient.getProxy().getS3KeyDetails(bucketName, keyName, 2);
     assertEquals(2, s3KeyDetailsTwoParts.getOzoneKeyLocations().size());
 
-    OzoneKeyDetails s3KeyDetailsThreeParts = ozClient.getProxy().getS3KeyDetails(bucketName, keyName, 3).getKey();
+    OzoneKeyDetails s3KeyDetailsThreeParts = ozClient.getProxy().getS3KeyDetails(bucketName, keyName, 3);
     assertEquals(2, s3KeyDetailsThreeParts.getOzoneKeyLocations().size());
   }
 
@@ -1124,7 +1124,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
 
     // Part 3 exists among the object's blocks, so reading it must succeed.
     OzoneKeyDetails part3 =
-        ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 3).getKey();
+        ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 3);
     assertEquals(part3Data.length, part3.getDataSize());
 
     // Part 2 was omitted at completion, so it does not exist and must fail.
@@ -1146,7 +1146,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
 
     // partNumber == 1 on a non-multipart key returns the whole object.
     OzoneKeyDetails part1 =
-        ozClient.getProxy().getS3KeyDetails(bucketName, keyName, 1).getKey();
+        ozClient.getProxy().getS3KeyDetails(bucketName, keyName, 1);
     assertEquals(data.length, part1.getDataSize());
 
     // partNumber > 1 on a non-multipart key is out of range.

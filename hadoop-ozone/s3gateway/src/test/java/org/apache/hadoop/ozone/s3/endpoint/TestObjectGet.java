@@ -140,7 +140,7 @@ public class TestObjectGet {
       S3KeyReadResult<?> result = (S3KeyReadResult<?>) invocation.callRealMethod();
       return new S3KeyReadResult<>(result.getKey(),
           new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), "rule1"));
-    }).when(proxy).getS3KeyDetails(anyString(), anyString());
+    }).when(proxy).getS3KeyDetailsWithExpiration(anyString(), anyString());
     ObjectEndpoint endpoint = EndpointBuilder.newObjectEndpointBuilder()
         .setClient(client)
         .setHeaders(headers)

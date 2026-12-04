@@ -456,8 +456,8 @@ public class TestObjectHead {
       return new S3KeyReadResult<>(result.getKey(),
           new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), "rule1"));
     };
-    doAnswer(withExpiration).when(proxy).headS3Object(anyString(), anyString());
-    doAnswer(withExpiration).when(proxy).headS3Object(anyString(), anyString(), anyInt());
+    doAnswer(withExpiration).when(proxy).headS3ObjectWithExpiration(anyString(), anyString());
+    doAnswer(withExpiration).when(proxy).headS3ObjectWithExpiration(anyString(), anyString(), anyInt());
     ObjectEndpoint endpoint = EndpointBuilder.newObjectEndpointBuilder()
         .setClient(client)
         .setHeaders(headers)
@@ -467,21 +467,16 @@ public class TestObjectHead {
         endpoint.head(bucketName, "key1").getHeaderString(EXPIRATION_HEADER));
   }
 
-  @ParameterizedTest
-  @CsvSource(value = {
-      "rule1|rule-id=\"rule1\"",
-      "a\"b\\c|rule-id=\"a\\\"b\\\\c\"",
-  }, delimiter = '|')
-  public void testExpirationHeaderRuleId(String ruleId, String expectedRuleId) {
-    assertThat(expirationHeader(ruleId)).endsWith(expectedRuleId);
-  }
-
   @Test
-  public void testExpirationHeaderOmittedForControlCharacter() {
-    assertNull(expirationHeader("rule\r\n1"));
+  public void testExpirationHeaderRuleIdIsUrlEncoded() throws Exception {
+    assertThat(expirationHeader("rule1")).endsWith("rule-id=\"rule1\"");
+    // As in AWS S3, a space is encoded as %20, not +.
+    assertThat(expirationHeader("expire logs/a+b")).endsWith("rule-id=\"expire%20logs%2Fa%2Bb\"");
+    assertThat(expirationHeader("a\"b\\c")).endsWith("rule-id=\"a%22b%5Cc\"");
+    assertThat(expirationHeader("rule\r\n1")).endsWith("rule-id=\"rule%0D%0A1\"");
   }
 
-  private static String expirationHeader(String ruleId) {
+  private static String expirationHeader(String ruleId) throws Exception {
     OzoneKey key = new OzoneKey("s3v", "b1", "key1", 0, 0, 0, null, true, "owner");
     Response.ResponseBuilder responseBuilder = Response.ok();
     ObjectEndpoint.addExpirationIfAny(responseBuilder,
