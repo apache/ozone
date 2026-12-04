@@ -66,8 +66,10 @@ import org.slf4j.LoggerFactory;
  * page header) and a single large read the reader then seeks away from request only what they read. Read-ahead then
  * starts at {@link #INITIAL_READ_AHEAD} and doubles with each request the reader consumes, so a long scan (such as
  * HBase reading 64 KB blocks) soon reads ahead the full half window.
- * A reader that asks for at least half the window in one read (Parquet reads a run of column chunks in 8 MB buffers)
- * already reads in large pieces, so it gets exactly what it asks for until its next seek.
+ * A reader of larger pieces (S3 Gateway copies a key in 4 MB reads) gets a read-ahead request of what is left of the
+ * window after the request it consumes.
+ * A reader that asks for at least the window in one read (Parquet reads a run of column chunks in 8 MB buffers)
+ * leaves no room for read-ahead, so it gets exactly what it asks for until its next seek.
  */
 public class RatisDataStreamBlockInputStream extends StreamBlockInputStream {
   private static final Logger LOG =
@@ -79,6 +81,8 @@ public class RatisDataStreamBlockInputStream extends StreamBlockInputStream {
   static final long INITIAL_READ_AHEAD = 128 << 10;
 
   private final long readAheadRequestSize;
+  /** The bytes the request being consumed and the read-ahead request cover together, at most. */
+  private final long windowSize;
   /** {@link #INITIAL_READ_AHEAD}, at most {@link #readAheadRequestSize}. */
   private final long initialReadAhead;
 
@@ -91,7 +95,7 @@ public class RatisDataStreamBlockInputStream extends StreamBlockInputStream {
   private DataReply dataReply;
   /** Bytes of the requests read to their end since the last seek; read-ahead starts at {@link #initialReadAhead}. */
   private long sequentialBytes;
-  /** Set when a read since the last seek asked for at least {@link #readAheadRequestSize}: no read-ahead then. */
+  /** Set when a read since the last seek asked for at least {@link #windowSize}: no read-ahead then. */
   private boolean largeReads;
   /** The size of the next read-ahead request; 0 until read-ahead starts. */
   private long readAheadSize;
@@ -102,6 +106,7 @@ public class RatisDataStreamBlockInputStream extends StreamBlockInputStream {
       OzoneClientConfig config) throws IOException {
     super(blockID, length, pipeline, token, xceiverClientFactory, null, config);
     this.readAheadRequestSize = Math.max(1L, config.getRatisStreamReadWindowSize() / 2);
+    this.windowSize = 2 * readAheadRequestSize;
     this.initialReadAhead = Math.min(INITIAL_READ_AHEAD, readAheadRequestSize);
   }
 
@@ -115,7 +120,7 @@ public class RatisDataStreamBlockInputStream extends StreamBlockInputStream {
   synchronized ReadBuffer readNext(int length, boolean preRead) throws IOException {
     releaseDataReply();
     int leaderRedirects = 0;
-    largeReads |= length >= readAheadRequestSize;
+    largeReads |= length >= windowSize;
     while (getPos() < getLength()) {
       final boolean readAhead = preRead && !largeReads && sequentialBytes >= initialReadAhead;
       if (readAhead && readAheadSize == 0) {
@@ -126,8 +131,8 @@ public class RatisDataStreamBlockInputStream extends StreamBlockInputStream {
             requestLength(getLength(), getPos(), length, readAhead, readAheadSize));
       }
       if (readAhead && next == null && current.end < getLength()) {
-        next = openRequest(current.end,
-            requestLength(getLength(), current.end, 0, true, readAheadSize));
+        next = openRequest(current.end, requestLength(getLength(), current.end, 0, true,
+            Math.min(readAheadSize, windowSize - current.length)));
       }
 
       final ReferenceCountedObject<DataStreamReply> ref = readReply(current);

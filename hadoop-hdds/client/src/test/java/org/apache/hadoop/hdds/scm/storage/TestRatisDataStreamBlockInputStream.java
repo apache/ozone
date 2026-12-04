@@ -79,6 +79,7 @@ import org.apache.ratis.thirdparty.io.netty.buffer.Unpooled;
 import org.apache.ratis.util.ReferenceCountedObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.stubbing.Answer;
 
@@ -164,8 +165,8 @@ class TestRatisDataStreamBlockInputStream {
   }
 
   /**
-   * A reader that asks for at least half the window per read (like Parquet's 8 MB buffers) gets exactly what it asks
-   * for, including a smaller last read, since read-ahead would be wasted at its next seek. After the seek, a reader of
+   * A reader that asks for at least the window per read (like Parquet's 8 MB buffers) gets exactly what it asks for,
+   * including a smaller last read, since read-ahead would be wasted at its next seek. After the seek, a reader of
    * small pieces gets read-ahead again.
    */
   @Test
@@ -175,24 +176,51 @@ class TestRatisDataStreamBlockInputStream {
     final XceiverClientFactory factory = factory(invocation -> streams.client(invocation.getArgument(0)));
 
     try (RatisDataStreamBlockInputStream in = newStream(pipeline(dn1, dn2, dn3), factory, block.length, 16)) {
-      final ByteBuffer large = ByteBuffer.allocate(8);
+      final ByteBuffer large = ByteBuffer.allocate(16);
       in.read(large);
       large.clear();
       in.read(large);
       final ByteBuffer small = ByteBuffer.allocate(4);
       in.read(small);
-      assertArrayEquals(Arrays.copyOfRange(block, 16, 20), small.array());
+      assertArrayEquals(Arrays.copyOfRange(block, 32, 36), small.array());
       assertEquals(1, streams.maxOpen);
 
-      in.seek(32);
+      in.seek(48);
       for (int i = 0; i < 3; i++) {
         small.clear();
         in.read(small);
       }
-      assertArrayEquals(Arrays.copyOfRange(block, 40, 44), small.array());
+      assertArrayEquals(Arrays.copyOfRange(block, 56, 60), small.array());
     }
 
-    assertEquals(Arrays.asList("0+8", "8+8", "16+4", "32+4", "36+4", "40+8", "48+8"), streams.ranges());
+    assertEquals(Arrays.asList("0+16", "16+16", "32+4", "48+4", "52+4", "56+8"), streams.ranges());
+  }
+
+  /**
+   * A reader that asks for less than the window per read (like the 4 MB reads of S3 Gateway with the 8 MB window) is
+   * read ahead. The read-ahead request is what is left of the window after the request being consumed.
+   */
+  @ParameterizedTest
+  @CsvSource({
+      "8,  '0+8, 8+8, 16+8, 24+8'",
+      "12, '0+12, 12+12, 24+4, 28+8, 36+8'"
+  })
+  void readsSmallerThanTheWindowAreReadAhead(int readSize, String expectedRanges) throws Exception {
+    final byte[] block = block(64);
+    final Streams streams = new Streams(block);
+    final XceiverClientFactory factory = factory(invocation -> streams.client(invocation.getArgument(0)));
+
+    try (RatisDataStreamBlockInputStream in = newStream(pipeline(dn1, dn2, dn3), factory, block.length, 16)) {
+      final ByteBuffer out = ByteBuffer.allocate(3 * readSize);
+      for (int i = 0; i < 3; i++) {
+        out.limit((i + 1) * readSize);
+        in.read(out);
+      }
+      assertArrayEquals(Arrays.copyOfRange(block, 0, 3 * readSize), out.array());
+      assertEquals(2, streams.maxOpen);
+    }
+
+    assertEquals(Arrays.asList(expectedRanges.split(", ")), streams.ranges());
   }
 
   /**
