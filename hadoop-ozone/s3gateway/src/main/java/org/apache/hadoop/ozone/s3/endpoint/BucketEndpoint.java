@@ -233,7 +233,7 @@ public class BucketEndpoint extends BucketOperationHandler {
 
     if (count < maxKeys) {
       response.setTruncated(false);
-    } else if (lastKey != null && ozoneKeyIterator.hasNext()) {
+    } else if (ozoneKeyIterator.hasNext() && lastKey != null) {
       response.setTruncated(true);
       ContinueToken nextToken = new ContinueToken(lastKey, prevDir);
       response.setNextToken(nextToken.encodeToString());
