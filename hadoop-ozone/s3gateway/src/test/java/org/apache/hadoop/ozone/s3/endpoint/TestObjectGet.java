@@ -388,7 +388,7 @@ public class TestObjectGet {
 
   @Test
   public void getRangeWithPositionedRead() throws IOException, OS3Exception {
-    PositionedStream stream = new PositionedStream();
+    PositionedStreamForTesting stream = new PositionedStreamForTesting();
 
     assertEquals("2345", getRange("bytes=2-5", stream));
     assertThat(stream.positionedReads()).containsExactly("2+4");
@@ -397,7 +397,7 @@ public class TestObjectGet {
 
   @Test
   public void getRangeLargerThanBuffer() throws IOException, OS3Exception {
-    PositionedStream stream = new PositionedStream();
+    PositionedStreamForTesting stream = new PositionedStreamForTesting();
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.set(OZONE_S3G_CLIENT_BUFFER_SIZE_KEY, "3B");
 
@@ -408,7 +408,7 @@ public class TestObjectGet {
 
   @Test
   public void getRangeWithoutPositionedRead() throws IOException, OS3Exception {
-    SeekableStream stream = new SeekableStream();
+    SeekableStreamForTesting stream = new SeekableStreamForTesting();
 
     assertEquals("2345", getRange("bytes=2-5", stream));
     assertThat(stream.seeks()).containsExactly(2L);
@@ -438,10 +438,10 @@ public class TestObjectGet {
   }
 
   /** Key stream that records seek positions. */
-  private static class SeekableStream extends ByteArrayInputStream implements Seekable {
+  private static class SeekableStreamForTesting extends ByteArrayInputStream implements Seekable {
     private final List<Long> seeks = new ArrayList<>();
 
-    SeekableStream() {
+    SeekableStreamForTesting() {
       super(CONTENT.getBytes(UTF_8));
     }
 
@@ -467,7 +467,8 @@ public class TestObjectGet {
   }
 
   /** Key stream with positioned reads, recorded as {@code offset+length}. */
-  private static final class PositionedStream extends SeekableStream implements ByteBufferPositionedReadable {
+  private static final class PositionedStreamForTesting extends SeekableStreamForTesting
+      implements ByteBufferPositionedReadable {
     private final List<String> positionedReads = new ArrayList<>();
 
     List<String> positionedReads() {

@@ -455,11 +455,11 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           try (OzoneInputStream ozoneInputStream = keyDetails.getContent()) {
             byte[] buffer = new byte[getIOBufferSize(copyLength)];
             long readLength;
-            if (buffer.length == copyLength && ozoneInputStream.hasCapability(StreamCapabilities.PREADBYTEBUFFER)) {
+            if (copyLength <= buffer.length && ozoneInputStream.hasCapability(StreamCapabilities.PREADBYTEBUFFER)) {
               // A positioned read asks the datanode for the range only, without pre-read.
-              ozoneInputStream.readFully(startOffset, buffer);
-              dest.write(buffer);
-              readLength = buffer.length;
+              ozoneInputStream.readFully(startOffset, buffer, 0, (int) copyLength);
+              dest.write(buffer, 0, (int) copyLength);
+              readLength = copyLength;
             } else {
               ozoneInputStream.seek(startOffset);
               readLength = IOUtils.copyLarge(ozoneInputStream, dest, 0, copyLength, buffer);
