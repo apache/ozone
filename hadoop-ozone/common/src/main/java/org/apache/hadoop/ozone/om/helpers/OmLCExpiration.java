@@ -36,6 +36,12 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Lifecyc
  * action type in lifecycle configuration.
  */
 public final class OmLCExpiration implements OmLCAction {
+  /**
+   * TEST ONLY. Relaxes Expiration validation, see {@link #setTest(boolean)}. Validation runs in both OM and
+   * S3 Gateway, so it must be set on both.
+   */
+  public static final String TEST_ENABLED_KEY = "ozone.lifecycle.service.test.enabled";
+
   private final Integer days;
   private final String date;
   private ZonedDateTime zonedDateTime;

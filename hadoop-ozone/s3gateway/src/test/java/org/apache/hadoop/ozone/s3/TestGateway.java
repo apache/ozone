@@ -18,11 +18,16 @@
 package org.apache.hadoop.ozone.s3;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.logging.ConsoleHandler;
 import java.util.logging.Handler;
 import java.util.logging.LogManager;
 import java.util.logging.Logger;
+import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.OmLCExpiration;
 import org.apache.ozone.test.GenericTestUtils.LogCapturer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -70,6 +75,23 @@ public class TestGateway {
       assertThat(logCapturer.getOutput()).contains(message);
     } finally {
       logCapturer.stopCapturing();
+    }
+  }
+
+  @Test
+  void appliesLifecycleTestModeFromConfiguration() {
+    long now = System.currentTimeMillis();
+    OzoneConfiguration conf = new OzoneConfiguration();
+    try {
+      conf.setBoolean(OmLCExpiration.TEST_ENABLED_KEY, true);
+      Gateway.setLifecycleTestMode(conf);
+      assertDoesNotThrow(() -> new OmLCExpiration.Builder().setDays(0).build().valid(now));
+
+      conf.setBoolean(OmLCExpiration.TEST_ENABLED_KEY, false);
+      Gateway.setLifecycleTestMode(conf);
+      assertThrows(OMException.class, () -> new OmLCExpiration.Builder().setDays(0).build().valid(now));
+    } finally {
+      OmLCExpiration.setTest(false);
     }
   }
 
