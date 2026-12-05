@@ -98,7 +98,7 @@ class BucketObjectLockHandler extends BucketOperationHandler {
     BucketRetention defaultRetention;
     try {
       defaultRetention = configuration.toBucketRetention();
-      if (defaultRetention != null) {
+      if (!defaultRetention.isEmpty()) {
         RetentionUtil.validateBucketRetention(defaultRetention, Time.now());
       }
     } catch (IllegalArgumentException e) {
@@ -126,7 +126,7 @@ class BucketObjectLockHandler extends BucketOperationHandler {
         throw new IllegalArgumentException("ObjectLockEnabled must be Enabled");
       }
       if (rule == null) {
-        return null;
+        return BucketRetention.empty();
       }
       DefaultRetention retention = rule.defaultRetention;
       if (retention == null || retention.mode == null) {

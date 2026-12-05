@@ -84,7 +84,7 @@ public class TestBucketObjectLockPut {
   @Test
   void enablesObjectLockWithoutDefaultRetention() throws Exception {
     assertSucceeds(() -> put(configuration(ENABLED)));
-    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, null);
+    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, BucketRetention.empty());
     verify(proxy, never()).getBucketDetails(any(), any());
   }
 
@@ -112,6 +112,13 @@ public class TestBucketObjectLockPut {
   }
 
   @Test
+  void rejectsDefaultRetentionWithoutDurationOrEventHold() throws Exception {
+    assertErrorResponse(INVALID_ARGUMENT,
+        () -> put(configuration(ENABLED + defaultRetention("<Mode>COMPLIANCE</Mode>"))));
+    verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
+  }
+
+  @Test
   void rejectsDefaultEventHoldLongerThanRetention() throws Exception {
     assertErrorResponse(INVALID_ARGUMENT, () -> put(configuration(ENABLED + defaultRetention(
         "<Mode>COMPLIANCE</Mode><Days>30</Days><DefaultEventHold><Days>40</Days></DefaultEventHold>"))));
@@ -125,7 +132,7 @@ public class TestBucketObjectLockPut {
     when(endpoint.getHeaders().getHeaderString(CHECKSUM_HEADER)).thenReturn(digest);
 
     assertSucceeds(() -> put(xml));
-    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, null);
+    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, BucketRetention.empty());
   }
 
   @Test
@@ -146,7 +153,7 @@ public class TestBucketObjectLockPut {
     when(endpoint.getHeaders().getHeaderString(EXPECTED_BUCKET_OWNER_HEADER)).thenReturn("alice");
 
     assertSucceeds(() -> put(configuration(ENABLED)));
-    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, null);
+    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, BucketRetention.empty());
   }
 
   @Test
@@ -169,7 +176,7 @@ public class TestBucketObjectLockPut {
   @Test
   void acceptsXmlAtBodySizeLimit() throws Exception {
     assertSucceeds(() -> put(configurationWithSize(MAX_BODY_BYTES)));
-    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, null);
+    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, BucketRetention.empty());
   }
 
   @Test

@@ -3082,7 +3082,7 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     SetBucketObjectLockConfigRequest.Builder request = SetBucketObjectLockConfigRequest.newBuilder()
         .setVolumeName(volumeName)
         .setBucketName(bucketName);
-    if (defaultRetention != null) {
+    if (defaultRetention != null && !defaultRetention.isEmpty()) {
       request.setDefaultRetention(defaultRetention.toProto());
     }
     OMRequest omRequest = createOMRequest(Type.SetBucketObjectLockConfig)

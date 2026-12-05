@@ -1356,7 +1356,10 @@ public class OzoneBucket extends WithMetadata {
   /**
    * Enables Object Lock and sets the default retention for this bucket.
    *
-   * @param defaultRetention the default retention, or null to clear the default
+   * <p>Pass {@link BucketRetention#empty()} to enable Object Lock without a default retention rule.
+   * When Object Lock is already enabled, this clears any existing default retention rule.
+   *
+   * @param defaultRetention the default retention to set. A {@code null} value is treated as an empty configuration.
    * @throws IOException if the configuration could not be set
    */
   public void setObjectLockConfiguration(BucketRetention defaultRetention) throws IOException {

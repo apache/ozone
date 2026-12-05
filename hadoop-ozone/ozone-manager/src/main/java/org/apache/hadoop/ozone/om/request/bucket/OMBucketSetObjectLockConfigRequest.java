@@ -71,9 +71,6 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
       throw new OMException("Missing bucket Object Lock configuration request", INVALID_REQUEST);
     }
     SetBucketObjectLockConfigRequest request = omRequest.getSetBucketObjectLockConfigRequest();
-    if (!request.getObjectLockEnabled()) {
-      throw new OMException("Object Lock cannot be disabled", INVALID_REQUEST);
-    }
     OmUtils.validateVolumeName(request.getVolumeName(), ozoneManager.isStrictS3());
     OmUtils.validateBucketName(request.getBucketName(), ozoneManager.isStrictS3());
 

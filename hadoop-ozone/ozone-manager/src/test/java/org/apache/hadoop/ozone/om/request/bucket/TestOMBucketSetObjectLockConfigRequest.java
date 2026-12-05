@@ -38,6 +38,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
@@ -51,6 +52,8 @@ import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
+import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
+import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolClientSideTranslatorPB;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
@@ -94,7 +97,7 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
   @Test
   void enablesObjectLockAndPersistsTheDefault() throws Exception {
     OmBucketInfo original = addBucket(BucketLayout.OBJECT_STORE);
-    OMClientResponse response = commit(request(true, RETENTION).preExecute(ozoneManager), 2);
+    OMClientResponse response = commit(request(RETENTION).preExecute(ozoneManager), 2);
     assertEquals(Status.OK, response.getOMResponse().getStatus());
     assertTrue(response.getOMResponse().hasSetBucketObjectLockConfigResponse());
     assertTrue(getBucket().isObjectLockEnabled());
@@ -111,23 +114,34 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
   }
 
   @Test
-  void replacesDefaultWithoutDisablingTheLock() throws Exception {
-    addBucket(BucketLayout.OBJECT_STORE);
-    assertEquals(Status.OK, commit(request(true, RETENTION).preExecute(ozoneManager), 2).getOMResponse().getStatus());
-    assertEquals(Status.OK, commit(request(true, null).preExecute(ozoneManager), 3).getOMResponse().getStatus());
+  void enablesObjectLockWithEmptyRetention() throws Exception {
+    OmBucketInfo original = addBucket(BucketLayout.OBJECT_STORE);
+    assertFalse(original.isObjectLockEnabled());
+
+    applyEmptyRetention(2);
+
     assertTrue(getBucket().isObjectLockEnabled());
     assertNull(getBucket().getDefaultRetention());
+  }
 
-    OMException error = assertThrows(OMException.class, () -> request(false, null).preExecute(ozoneManager));
-    assertEquals(INVALID_REQUEST, error.getResult());
+  @Test
+  void replacesDefaultWithoutDisablingTheLock() throws Exception {
+    addBucket(BucketLayout.OBJECT_STORE);
+    assertEquals(Status.OK, commit(request(RETENTION).preExecute(ozoneManager), 2).getOMResponse().getStatus());
     assertTrue(getBucket().isObjectLockEnabled());
+    assertEquals(RETENTION, getBucket().getDefaultRetention());
+
+    applyEmptyRetention(3);
+
+    assertTrue(getBucket().isObjectLockEnabled());
+    assertNull(getBucket().getDefaultRetention());
   }
 
   @ParameterizedTest
   @EnumSource(value = BucketLayout.class, names = {"FILE_SYSTEM_OPTIMIZED", "LEGACY"})
   void rejectsUnsupportedLayouts(BucketLayout layout) throws Exception {
     addBucket(layout);
-    OMException error = assertThrows(OMException.class, () -> request(true, null).preExecute(ozoneManager));
+    OMException error = assertThrows(OMException.class, () -> request(null).preExecute(ozoneManager));
     assertEquals(INVALID_REQUEST, error.getResult());
     assertFalse(getBucket().isObjectLockEnabled());
   }
@@ -137,7 +151,7 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
     addBucket(BucketLayout.OBJECT_STORE);
     BucketRetention invalid = new BucketRetention(COMPLIANCE, new RetentionDuration(DAYS, 3),
         new RetentionDuration(DAYS, 7));
-    OMException error = assertThrows(OMException.class, () -> request(true, invalid).preExecute(ozoneManager));
+    OMException error = assertThrows(OMException.class, () -> request(invalid).preExecute(ozoneManager));
     assertEquals(INVALID_REQUEST, error.getResult());
     assertFalse(getBucket().isObjectLockEnabled());
   }
@@ -149,7 +163,7 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
     when(authorizer.isNative()).thenReturn(true);
     when(ozoneManager.getAclsEnabled()).thenReturn(true);
     when(ozoneManager.getAccessAuthorizer()).thenReturn(authorizer);
-    OMBucketSetObjectLockConfigRequest request = spy(request(true, RETENTION));
+    OMBucketSetObjectLockConfigRequest request = spy(request(RETENTION));
     doReturn(UserGroupInformation.createRemoteUser("another-user")).when(request).createUGIForApi();
 
     OMException error = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
@@ -160,7 +174,7 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
   @Test
   void rejectsABucketReplacedAfterPreExecute() throws Exception {
     OmBucketInfo original = addBucket(BucketLayout.OBJECT_STORE);
-    OMRequest prepared = request(true, RETENTION).preExecute(ozoneManager);
+    OMRequest prepared = request(RETENTION).preExecute(ozoneManager);
     OmBucketInfo replacement = OmBucketInfo.newBuilder()
         .setVolumeName(VOLUME).setBucketName(BUCKET).setBucketLayout(BucketLayout.OBJECT_STORE)
         .setObjectID(original.getObjectID() + 1).build();
@@ -184,7 +198,7 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
     when(ozoneManager.isOwner(user, ownedBucket.getOwner())).thenReturn(true);
     when(ozoneManager.isBlacklisted(user)).thenReturn(true);
 
-    OMBucketSetObjectLockConfigRequest request = spy(request(true, RETENTION));
+    OMBucketSetObjectLockConfigRequest request = spy(request(RETENTION));
     doReturn(user).when(request).createUGIForApi();
     OMException error = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
     assertEquals(PERMISSION_DENIED, error.getResult());
@@ -230,7 +244,7 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
         .setSourceVolume(VOLUME)
         .setSourceBucket(BUCKET));
 
-    OMBucketSetObjectLockConfigRequest request = request(LINK_VOLUME, LINK_BUCKET, true, RETENTION);
+    OMBucketSetObjectLockConfigRequest request = request(LINK_VOLUME, LINK_BUCKET, RETENTION);
     request.setUGI(UserGroupInformation.createRemoteUser("link-caller"));
     return request;
   }
@@ -255,14 +269,13 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
         .thenCallRealMethod();
   }
 
-  private OMBucketSetObjectLockConfigRequest request(boolean enabled, BucketRetention retention) {
-    return request(VOLUME, BUCKET, enabled, retention);
+  private OMBucketSetObjectLockConfigRequest request(BucketRetention retention) {
+    return request(VOLUME, BUCKET, retention);
   }
 
-  private OMBucketSetObjectLockConfigRequest request(String volume, String bucket, boolean enabled,
-      BucketRetention retention) {
+  private OMBucketSetObjectLockConfigRequest request(String volume, String bucket, BucketRetention retention) {
     SetBucketObjectLockConfigRequest.Builder config = SetBucketObjectLockConfigRequest.newBuilder()
-        .setVolumeName(volume).setBucketName(bucket).setObjectLockEnabled(enabled);
+        .setVolumeName(volume).setBucketName(bucket);
     if (retention != null) {
       config.setDefaultRetention(retention.toProto());
     }
@@ -271,6 +284,17 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
         .setCmdType(Type.SetBucketObjectLockConfig)
         .setSetBucketObjectLockConfigRequest(config)
         .build());
+  }
+
+  private void applyEmptyRetention(long index) throws IOException {
+    OmTransport transport = mock(OmTransport.class);
+    when(transport.submitRequest(any(OMRequest.class))).thenAnswer(invocation -> {
+      OMBucketSetObjectLockConfigRequest request = new OMBucketSetObjectLockConfigRequest(invocation.getArgument(0));
+      return commit(request.preExecute(ozoneManager), index).getOMResponse();
+    });
+    OzoneManagerProtocolClientSideTranslatorPB client =
+        new OzoneManagerProtocolClientSideTranslatorPB(transport, "object-lock-test");
+    client.setBucketObjectLockConfiguration(VOLUME, BUCKET, BucketRetention.empty());
   }
 
   private OMClientResponse commit(OMRequest prepared, long index) {

@@ -1137,11 +1137,10 @@ message SetBucketPropertyResponse {
 message SetBucketObjectLockConfigRequest {
     required string volumeName = 1;
     required string bucketName = 2;
-    optional bool objectLockEnabled = 3 [default = true];
-    optional BucketRetention defaultRetention = 4;
+    optional BucketRetention defaultRetention = 3;
     // Populated by the OM leader before the request is submitted to Ratis.
-    optional uint64 bucketObjectId = 5;
-    optional uint64 modificationTime = 6;
+    optional uint64 bucketObjectId = 4;
+    optional uint64 modificationTime = 5;
 }
 
 message SetBucketObjectLockConfigResponse {
