@@ -399,6 +399,7 @@ public class TestNSSummaryTaskWithLegacy extends AbstractNSSummaryTaskTest {
      */
     @Test
     public void testProcessDirKeyUpdateKeepsAncestorTotals() throws IOException {
+      // rebuild the summaries from the DB, without the event batch processed
       getReconNamespaceSummaryManager().clearNSSummaryTable();
       nSSummaryTaskWithLegacy.reprocessWithLegacy(getReconOMMetadataManager());
 
