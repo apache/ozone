@@ -21,6 +21,7 @@ import static org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer.RaftServe
 import static org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer.RaftServerStatus.NOT_LEADER;
 import static org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils.createErrorResponse;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type.PrepareStatus;
+import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type.ServiceList;
 import static org.apache.hadoop.ozone.util.MetricUtil.captureLatencyNs;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -247,6 +248,12 @@ public class OzoneManagerProtocolServerSideTranslatorPB implements OzoneManagerP
       // Therefore, all PrepareStatus requests should be served immediately without failover regardless
       // of the OM node leadership or the read consistency. See PrepareSubCommand.
       // The implementation is not ideal, but exists for compatibility reason.
+      return handler.handleReadRequest(request);
+    }
+
+    if (request.getCmdType().equals(ServiceList)) {
+      // ServiceList is served by any OM node so that a client which received OMNotLeaderException
+      // can discover an OM leader that is missing from its configured OM nodes (e.g. a newly added OM).
       return handler.handleReadRequest(request);
     }
 

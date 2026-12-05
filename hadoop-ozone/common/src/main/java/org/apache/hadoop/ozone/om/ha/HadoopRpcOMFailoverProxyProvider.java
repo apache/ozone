@@ -19,18 +19,29 @@ package org.apache.hadoop.ozone.om.ha;
 
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 
+import com.google.protobuf.ServiceException;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.io.Text;
+import org.apache.hadoop.ipc_.ProtobufHelper;
 import org.apache.hadoop.ipc_.RPC;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.ha.ConfUtils;
+import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceInfo;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServicePort;
+import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.hadoop.security.token.Token;
+import org.apache.hadoop.security.token.TokenIdentifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -47,26 +58,11 @@ public class HadoopRpcOMFailoverProxyProvider<T> extends
 
   /**
    * Aggregated delegation-token service identifier (the comma-joined
-   * list of per-OM service strings, sorted for stability). Mutable and
-   * volatile so that {@link #onAddressRefreshed(String)} can replace
-   * it in-place after a per-node DNS refresh; readers see either the
-   * old or the new fully-formed value, never a partial state. <p>
-   * Caveat for SECURE clusters with the default
-   * {@code hadoop.security.token.service.use_ip=true}: each per-OM
-   * service is built from the resolved IP, so after an IP refresh
-   * the new aggregate string and the token's frozen old aggregate
-   * string have no common per-OM substring for the refreshed peer.
-   * {@code OzoneDelegationTokenSelector} (substring match) then fails
-   * to select the token for that peer, and the SASL handshake on the
-   * fresh dial cannot present credentials. <p>
-   * Operators that enable {@code ozone.client.failover.resolve-needed}
-   * on a secure cluster MUST set {@code hadoop.security.token.service.use_ip=false}
-   * (in core-site.xml) so the per-OM service is hostname:port -- a
-   * stable identifier that survives any IP change. This is documented
-   * on the {@code ozone.client.failover.resolve-needed} entry in
-   * {@code ozone-default.xml}. <p>
-   * For new {@code RpcClient} instances constructed after a refresh,
-   * the volatile read here returns the up-to-date aggregate.
+   * list of per-OM service strings, sorted for stability). Replaced
+   * after a DNS refresh or an OM list refresh. Ozone tokens on this
+   * provider's UGI whose service equals the previous aggregate are
+   * updated to the new aggregate, so a connection to a newly added OM
+   * can still select them.
    */
   private volatile Text delegationTokenService;
 
@@ -127,13 +123,62 @@ public class HadoopRpcOMFailoverProxyProvider<T> extends
    */
   @Override
   public OMProxyInfo<T> getProxy() {
-    return createOMProxyIfNeeded(getCurrentProxyOMNodeId());
+    return createOMProxyIfNeeded(getCurrentOMProxyInfo());
   }
 
   protected OMProxyInfo<T> createOMProxyIfNeeded(String nodeId) {
-    final OMProxyInfo<T> omProxyInfo = getOMProxyMap().get(nodeId);
+    return createOMProxyIfNeeded(getOMProxyMap().get(nodeId));
+  }
+
+  OMProxyInfo<T> createOMProxyIfNeeded(OMProxyInfo<T> omProxyInfo) {
     omProxyInfo.createProxyIfNeeded(this::createOMProxy);
     return omProxyInfo;
+  }
+
+  @Override
+  protected OMResponse submitRequestDirectly(String nodeId, OMRequest request) throws IOException {
+    final OMProxyInfo<T> omProxyInfo = getOMProxyMap().get(nodeId);
+    if (omProxyInfo == null || !OzoneManagerProtocolPB.class.isAssignableFrom(getInterface())) {
+      return null;
+    }
+    final OzoneManagerProtocolPB proxy = (OzoneManagerProtocolPB) createOMProxyIfNeeded(omProxyInfo).getProxy();
+    try {
+      return proxy.submitRequest(null, request);
+    } catch (ServiceException e) {
+      throw ProtobufHelper.getRemoteException(e);
+    }
+  }
+
+  @Override
+  protected String getOmAddress(String nodeId, ServiceInfo serviceInfo) {
+    for (ServicePort port : serviceInfo.getServicePortsList()) {
+      if (port.getType() == ServicePort.Type.RPC) {
+        return HddsUtils.getHostPortString(serviceInfo.getHostname(), port.getValue());
+      }
+    }
+    return null;
+  }
+
+  /**
+   * stop the proxies which are no longer used.
+   */
+  @Override
+  protected void onOmProxiesRefreshed(List<OMProxyInfo<T>> removed) {
+    for (OMProxyInfo<T> proxyInfo : removed) {
+      final T p = proxyInfo.getProxy();
+      if (p == null) {
+        continue;
+      }
+      try {
+        if (p instanceof Closeable) {
+          ((Closeable) p).close();
+        } else {
+          RPC.stopProxy(p);
+        }
+      } catch (IOException | RuntimeException e) {
+        LOG.warn("Failed to stop the proxy of removed OM {}", proxyInfo, e);
+      }
+    }
   }
 
   public Text getCurrentProxyDelegationToken() {
@@ -149,7 +194,26 @@ public class HadoopRpcOMFailoverProxyProvider<T> extends
    */
   @Override
   protected void onAddressRefreshed(String nodeId) {
+    final Text previous = delegationTokenService;
     this.delegationTokenService = computeDelegationTokenService();
+    updateHeldDelegationTokens(previous, delegationTokenService);
+  }
+
+  /**
+   * Rewrite Ozone tokens issued for {@code previous} so their service contains the refreshed OM set.
+   * {@link org.apache.hadoop.ozone.security.OzoneDelegationTokenSelector} selects a token only when
+   * its service contains the address being dialed.
+   */
+  private void updateHeldDelegationTokens(Text previous, Text updated) {
+    if (previous == null || updated == null || previous.equals(updated) || getUGI() == null) {
+      return;
+    }
+    for (Token<? extends TokenIdentifier> token : getUGI().getTokens()) {
+      if (OzoneTokenIdentifier.KIND_NAME.equals(token.getKind()) && previous.equals(token.getService())) {
+        token.setService(new Text(updated));
+        LOG.info("Updated delegation token service from {} to {}", previous, updated);
+      }
+    }
   }
 
   protected Text computeDelegationTokenService() {

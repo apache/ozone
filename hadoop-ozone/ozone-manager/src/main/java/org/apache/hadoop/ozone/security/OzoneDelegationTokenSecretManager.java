@@ -377,10 +377,23 @@ public class OzoneDelegationTokenSecretManager
   @Override
   public byte[] retrievePassword(OzoneTokenIdentifier identifier)
       throws InvalidToken {
-    // Tokens are a bit different in that a follower OM may be behind and
-    // thus not yet know of all tokens issued by the leader OM.  the
-    // following check does not allow ANY token auth. In optimistic, it should
-    // allow known tokens in.
+    if (identifier.getTokenType().equals(S3AUTHINFO)) {
+      // S3 signature checks read this OM's local secret state, which may be stale on a follower.
+      rejectTokenAuthIfNotLeader();
+      return validateS3AuthInfo(identifier);
+    }
+    // A follower may not yet know a token issued by the leader. A delegation token this OM
+    // already has is accepted, so a client whose first contact is a follower can authenticate
+    // and then fail over. An unknown token still carries the not-leader cause.
+    try {
+      return validateToken(identifier).getPassword();
+    } catch (InvalidToken invalidToken) {
+      rejectTokenAuthIfNotLeader();
+      throw invalidToken;
+    }
+  }
+
+  private void rejectTokenAuthIfNotLeader() throws InvalidToken {
     try {
       ozoneManager.checkLeaderStatus();
     } catch (OMNotLeaderException | OMLeaderNotReadyException e) {
@@ -388,11 +401,6 @@ public class OzoneDelegationTokenSecretManager
       wrappedStandby.initCause(e);
       throw wrappedStandby;
     }
-
-    if (identifier.getTokenType().equals(S3AUTHINFO)) {
-      return validateS3AuthInfo(identifier);
-    }
-    return validateToken(identifier).getPassword();
   }
 
   /**

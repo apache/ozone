@@ -22,13 +22,18 @@ import com.google.protobuf.ServiceException;
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeType;
 import org.apache.hadoop.hdds.utils.ConnectionFailureUtils;
 import org.apache.hadoop.io.retry.FailoverProxyProvider;
 import org.apache.hadoop.io.retry.RetryPolicy;
@@ -38,14 +43,23 @@ import org.apache.hadoop.ipc_.ProtobufRpcEngine;
 import org.apache.hadoop.ipc_.RPC;
 import org.apache.hadoop.ipc_.RemoteException;
 import org.apache.hadoop.net.NetUtils;
+import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceInfo;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.security.AccessControlException;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.token.SecretManager;
+import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
+import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.exceptions.ReadException;
 import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.StateMachineException;
@@ -67,8 +81,10 @@ public abstract class OMFailoverProxyProviderBase<T> implements
 
   private final ConfigurationSource conf;
   private final Class<T> protocolClass;
+  private final String omServiceId;
 
-  private final OMProxyInfo.OrderedMap<T> omProxies;
+  // Replaced as a whole when the OM nodes are refreshed from the OM service list.
+  private volatile OMProxyInfo.OrderedMap<T> omProxies;
 
   // These are used to identify the current and next OM node
   // Note that these fields need to be modified atomically (e.g. using synchronized)
@@ -88,6 +104,7 @@ public abstract class OMFailoverProxyProviderBase<T> implements
   private boolean performFailoverDone;
 
   private final UserGroupInformation ugi;
+  private static final ClientId CLIENT_ID = ClientId.randomId();
 
   /**
    * When true, on each connection-class failure the provider re-resolves
@@ -103,6 +120,7 @@ public abstract class OMFailoverProxyProviderBase<T> implements
                                      Class<T> protocol) throws IOException {
     this.conf = configuration;
     this.protocolClass = protocol;
+    this.omServiceId = omServiceId;
     this.performFailoverDone = true;
     this.ugi = ugi;
 
@@ -239,6 +257,16 @@ public abstract class OMFailoverProxyProviderBase<T> implements
               setNextOmProxy(suggestedNodeId);
               return getRetryAction(RetryDecision.FAILOVER_AND_RETRY,
                   failovers);
+            }
+
+            // The suggested leader is unknown to this client (e.g. a newly added OM),
+            // refresh the OM nodes from the service list of the OM which returned the exception.
+            if (suggestedNodeId != null && omProxies.indexOf(suggestedNodeId) == null) {
+              refreshOmProxies(omNodeId);
+              if (omProxies.indexOf(suggestedNodeId) != null) {
+                setNextOmProxy(suggestedNodeId);
+                return getRetryAction(RetryDecision.FAILOVER_AND_RETRY, failovers);
+              }
             }
 
             selectNextOmProxy();
@@ -433,6 +461,141 @@ public abstract class OMFailoverProxyProviderBase<T> implements
   }
 
   /**
+   * @return the {@link OMProxyInfo} of the current OM node, read atomically
+   *         with respect to {@link #refreshOmProxies(String)}.
+   */
+  protected synchronized OMProxyInfo<T> getCurrentOMProxyInfo() {
+    return omProxies.get(currentProxyIndex);
+  }
+
+  protected String getOmServiceId() {
+    return omServiceId;
+  }
+
+  /**
+   * Submit the request to the given OM node directly, bypassing the retry policy.
+   *
+   * @return the response, or null if this provider does not support it.
+   */
+  protected OMResponse submitRequestDirectly(String nodeId, OMRequest request) throws IOException {
+    return null;
+  }
+
+  /**
+   * @return the address ("host:port") this provider uses to connect to the given OM,
+   *         or null if it cannot be determined.
+   */
+  protected abstract String getOmAddress(String nodeId, ServiceInfo serviceInfo);
+
+  /**
+   * Called after {@link #refreshOmProxies(String)} replaced the OM nodes, outside the provider lock.
+   *
+   * @param removed the {@link OMProxyInfo}s of the OM nodes which are removed.
+   */
+  protected void onOmProxiesRefreshed(List<OMProxyInfo<T>> removed) {
+    // no-op by default
+  }
+
+  /**
+   * Refresh the OM nodes from the service list returned by the given OM node.
+   * OM nodes missing in the service list (e.g. decommissioned) are removed and
+   * new OM nodes (e.g. newly added) are added. Listener OM nodes are excluded.
+   * <p>
+   * The service list RPC is sent outside the provider lock.
+   *
+   * @return true if the OM nodes are refreshed.
+   */
+  @VisibleForTesting
+  public boolean refreshOmProxies(String nodeId) {
+    final OMRequest request = OMRequest.newBuilder()
+        .setCmdType(Type.ServiceList)
+        .setVersion(ClientVersion.CURRENT.serialize())
+        .setClientId(CLIENT_ID.toString())
+        .setServiceListRequest(ServiceListRequest.newBuilder().build())
+        .build();
+    final List<ServiceInfo> serviceList;
+    try {
+      final OMResponse response = submitRequestDirectly(nodeId, request);
+      if (response == null) {
+        return false;
+      }
+      if (response.getStatus() != Status.OK) {
+        LOG.warn("Failed to get the service list from OM {}: {} {}",
+            nodeId, response.getStatus(), response.getMessage());
+        return false;
+      }
+      serviceList = response.getServiceListResponse().getServiceInfoList();
+    } catch (IOException e) {
+      // e.g. an older OM follower rejects ServiceList with OMNotLeaderException
+      LOG.warn("Failed to get the service list from OM {}", nodeId, e);
+      return false;
+    }
+
+    return updateOmProxies(serviceList);
+  }
+
+  /**
+   * Replace the OM nodes with the OM nodes in the given service list.
+   * The existing {@link OMProxyInfo}s (with the configured addresses) are kept
+   * for the OM nodes still in the service list; the service list addresses are
+   * only used for the new OM nodes.
+   *
+   * @return the removed true if the OM nodes are updated, there is newly added node
+   *         or old node removed.
+   */
+  private synchronized boolean updateOmProxies(List<ServiceInfo> serviceList) {
+    final Map<String, String> addresses = new LinkedHashMap<>();
+    for (ServiceInfo info : serviceList) {
+      if (info.getNodeType() != NodeType.OM || !info.hasOmRole()
+          || RaftPeerRole.LISTENER.name().equals(info.getOmRole().getServerRole())) {
+        continue;
+      }
+      final String nodeId = info.getOmRole().getNodeId();
+      final String address = getOmAddress(nodeId, info);
+      if (address != null) {
+        addresses.put(nodeId, address);
+      }
+    }
+    if (addresses.isEmpty()) {
+      LOG.warn("No OM node found in the service list {}, keep the current OM nodes {}",
+          serviceList, omProxies.getNodeIds());
+      return false;
+    }
+
+    final List<OMProxyInfo<T>> newProxies = new ArrayList<>();
+    final List<OMProxyInfo<T>> removed = new ArrayList<>();
+    for (OMProxyInfo<T> info : omProxies.getProxies()) {
+      if (addresses.remove(info.getNodeId()) != null) {
+        newProxies.add(info);
+      } else {
+        removed.add(info);
+      }
+    }
+    if (removed.isEmpty() && addresses.isEmpty()) {
+      return false;
+    }
+    addresses.forEach((nodeId, address) -> newProxies.add(OMProxyInfo.newInstance(null, omServiceId, nodeId, address)));
+
+    final String currentNodeId = omProxies.getNodeId(currentProxyIndex);
+    final String nextNodeId = omProxies.getNodeId(nextProxyIndex);
+    final OMProxyInfo.OrderedMap<T> newOmProxies = new OMProxyInfo.OrderedMap<>(newProxies);
+    LOG.info("Refreshed OM nodes from {} to {}", omProxies, newOmProxies);
+    omProxies = newOmProxies;
+    final Integer current = newOmProxies.indexOf(currentNodeId);
+    currentProxyIndex = current != null ? current : 0;
+    final Integer next = newOmProxies.indexOf(nextNodeId);
+    nextProxyIndex = next != null ? next : currentProxyIndex;
+
+    if (!addresses.isEmpty() || !removed.isEmpty()) {
+      onAddressRefreshed(null);
+    }
+    if (!removed.isEmpty()) {
+      CompletableFuture.runAsync(() -> onOmProxiesRefreshed(removed));
+    }
+    return true;
+  }
+
+  /**
    * Unwrap the exception and return the wrapped OMLeaderNotReadyException if any.
    *
    * @param exception exception to unwrap.
@@ -494,6 +657,10 @@ public abstract class OMFailoverProxyProviderBase<T> implements
     return conf;
   }
 
+  protected UserGroupInformation getUGI() {
+    return ugi;
+  }
+
   /**
    * Asks the current proxy's {@link OMProxyInfo} to re-resolve its
    * configured hostname. If DNS now returns a different IP, the
@@ -517,13 +684,11 @@ public abstract class OMFailoverProxyProviderBase<T> implements
    */
   @VisibleForTesting
   boolean maybeRefreshCurrentOmAddress() {
-    // getCurrentProxyOMNodeId() is synchronized and omProxies is an
-    // unmodifiable map populated once at construction, so neither read
-    // needs the provider monitor; both values are always present.
-    final String nodeId = Objects.requireNonNull(getCurrentProxyOMNodeId(),
-        "Current proxy node id is null");
-    final OMProxyInfo<T> info = Objects.requireNonNull(omProxies.get(nodeId),
+    // getCurrentOMProxyInfo() is synchronized so that it is consistent with
+    // a concurrent refreshOmProxies(..) replacing omProxies.
+    final OMProxyInfo<T> info = Objects.requireNonNull(getCurrentOMProxyInfo(),
         "Current proxy info is null");
+    final String nodeId = info.getNodeId();
     // refreshAddressIfChanged handles its own locking and performs the
     // DNS lookup outside its entry monitor.
     boolean swapped = info.refreshAddressIfChanged();

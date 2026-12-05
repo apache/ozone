@@ -18,6 +18,9 @@
 package org.apache.hadoop.ozone;
 
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY_AUTHENTICATION;
+import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.IPC_CLIENT_CONNECTION_MAXIDLETIME_KEY;
+import static org.apache.hadoop.hdds.HddsConfigKeys.HDDS_DATANODE_KERBEROS_KEYTAB_FILE_KEY;
+import static org.apache.hadoop.hdds.HddsConfigKeys.HDDS_DATANODE_KERBEROS_PRINCIPAL_KEY;
 import static org.apache.hadoop.hdds.HddsConfigKeys.HDDS_GRPC_TLS_ENABLED;
 import static org.apache.hadoop.hdds.HddsConfigKeys.HDDS_SECRET_KEY_EXPIRY_DURATION;
 import static org.apache.hadoop.hdds.HddsConfigKeys.HDDS_X509_CA_ROTATION_ACK_TIMEOUT;
@@ -38,12 +41,16 @@ import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_SECURITY_SERVIC
 import static org.apache.hadoop.hdds.security.x509.exception.CertificateException.ErrorCode.ROLLBACK_ERROR;
 import static org.apache.hadoop.hdds.utils.HddsServerUtil.getScmSecurityClient;
 import static org.apache.hadoop.hdds.utils.HddsServerUtil.getValidInetsForCurrentHost;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_ADMINISTRATORS;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_ADMINISTRATORS_WILDCARD;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_SECURITY_ENABLED_KEY;
+import static org.apache.hadoop.ozone.OzoneConsts.SCM_DUMMY_SERVICE_ID;
 import static org.apache.hadoop.ozone.OzoneConsts.SCM_SUB_CA;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_KERBEROS_KEYTAB_FILE_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_KERBEROS_PRINCIPAL_KEY;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_S3_GPRC_SERVER_ENABLED;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_TRANSPORT_CLASS;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.USER_MISMATCH;
@@ -57,6 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.mock;
@@ -70,6 +78,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.KeyPair;
+import java.security.PrivilegedExceptionAction;
 import java.security.cert.CertificateExpiredException;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
@@ -78,7 +87,9 @@ import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
@@ -122,15 +133,21 @@ import org.apache.hadoop.hdds.security.x509.keys.KeyStorage;
 import org.apache.hadoop.hdds.utils.HAUtils;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.ipc_.Client;
+import org.apache.hadoop.ipc_.Server;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
+import org.apache.hadoop.ozone.client.ObjectStore;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientFactory;
 import org.apache.hadoop.ozone.common.Storage;
+import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.OMStorage;
+import org.apache.hadoop.ozone.om.OmTestUtil;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.ScmBlockLocationTestingClient;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFailoverProxyProvider;
+import org.apache.hadoop.ozone.om.ha.OMProxyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfoEx;
@@ -138,6 +155,7 @@ import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransportFactory;
 import org.apache.hadoop.ozone.om.protocolPB.OmTransportFactory;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolClientSideTranslatorPB;
+import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.security.OMCertificateClient;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
 import org.apache.hadoop.ozone.security.SecretKeyTestClient;
@@ -1125,6 +1143,167 @@ class TestSecureOzoneCluster extends KerberosTests {
     assertThat(expiryTime)
         .isGreaterThan(0)
         .isLessThan(secretKey2.getExpiryTime().toEpochMilli());
+  }
+
+  /**
+   * 1. A Kerberos client knows only the leader and gets a delegation token.
+   *    A token-only client, also configured with only that OM, authenticates while it is still the leader.
+   * 2. Transfer leadership to an OM unknown to either client.
+   * 3. The token client's existing connection reaches the old leader, now a follower. The follower returns
+   *    OMNotLeaderException after the already completed authentication, and the client refreshes the OM list
+   *    and the token service. The retried call authenticates to the new leader with the same token.
+   * 4. The Kerberos client refreshes the OM list and authenticates to the new leader.
+   * 5. The token issued before the refresh can be renewed, and a token issued after it covers every OM.
+   * 6. A new token-only client, configured with only the old leader (now a follower) and holding the token
+   *    issued after the refresh, authenticates to that follower, refreshes the OM list, and reaches the leader.
+   */
+  @Test
+  void testDelegationTokenAfterOmListRefresh() throws Exception {
+    final String omServiceId = "om-service-secure-refresh";
+    OzoneConfiguration haConf = new OzoneConfiguration(getConf());
+    // SCM, OM and datanodes run in the same JVM, so they must log in as the same principal.
+    haConf.set(HDDS_SCM_KERBEROS_PRINCIPAL_KEY, haConf.get(OZONE_OM_KERBEROS_PRINCIPAL_KEY));
+    haConf.set(HDDS_SCM_KERBEROS_KEYTAB_FILE_KEY, haConf.get(OZONE_OM_KERBEROS_KEYTAB_FILE_KEY));
+    haConf.set(HDDS_DATANODE_KERBEROS_PRINCIPAL_KEY, haConf.get(OZONE_OM_KERBEROS_PRINCIPAL_KEY));
+    haConf.set(HDDS_DATANODE_KERBEROS_KEYTAB_FILE_KEY, haConf.get(OZONE_OM_KERBEROS_KEYTAB_FILE_KEY));
+    haConf.set(OZONE_ADMINISTRATORS, OZONE_ADMINISTRATORS_WILDCARD);
+    haConf.setInt(OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY, 5);
+    // Keep the token client's authenticated RPC connection open across the leadership transfer.
+    // The default idle timeout drops it, and a new connection is rejected by the follower during SASL.
+    haConf.setInt(IPC_CLIENT_CONNECTION_MAXIDLETIME_KEY, 120000);
+
+    OzoneManager.setTestSecureOmFlag(true);
+    try (MiniOzoneHAClusterImpl cluster = MiniOzoneCluster.newHABuilder(haConf)
+        .setSCMServiceId(SCM_DUMMY_SERVICE_ID)
+        .setOMServiceId(omServiceId)
+        .setNumOfOzoneManagers(3)
+        .build()) {
+      cluster.waitForClusterToBeReady();
+      OzoneManager oldOM = cluster.getOMLeader();
+      Set<String> allOMNodeIds = new HashSet<>();
+      String newLeaderId = null;
+      for (OzoneManager ozoneManager : cluster.getOzoneManagersList()) {
+        allOMNodeIds.add(ozoneManager.getOMNodeId());
+        if (newLeaderId == null && ozoneManager != oldOM) {
+          newLeaderId = ozoneManager.getOMNodeId();
+        }
+      }
+      // Both clients know only the current leader.
+      OzoneConfiguration clientConf = new OzoneConfiguration(cluster.getConf());
+      clientConf.set(ConfUtils.addKeySuffixes(OZONE_OM_NODES_KEY, omServiceId), oldOM.getOMNodeId());
+      Text renewer = new Text(UserGroupInformation.getCurrentUser().getShortUserName());
+
+      try (OzoneClient client = OzoneClientFactory.getRpcClient(omServiceId, clientConf)) {
+        ObjectStore store = client.getObjectStore();
+        store.createVolume("vol1");
+        Token<OzoneTokenIdentifier> tokenBeforeRefresh = store.getDelegationToken(renewer);
+        Token<OzoneTokenIdentifier> secondTokenBeforeRefresh = store.getDelegationToken(renewer);
+        assertNotNull(tokenBeforeRefresh);
+        assertNotNull(secondTokenBeforeRefresh);
+        String oldOMService = tokenBeforeRefresh.getService().toString();
+        assertEquals(oldOMService, secondTokenBeforeRefresh.getService().toString());
+
+        // Authenticate while oldOM is still the leader, so this connection stays authenticated
+        // after leadership moves.
+        String tokenOwner = UserGroupInformation.getCurrentUser().getUserName();
+        UserGroupInformation tokenUser = UserGroupInformation.createRemoteUser("tokenUser");
+        tokenUser.addToken(tokenBeforeRefresh);
+        tokenUser.setAuthenticationMethod(AuthMethod.TOKEN);
+        LogCapturer auditLogs = LogCapturer.captureLogs(Server.AUDITLOG);
+        GenericTestUtils.setLogLevel(Server.class, INFO);
+        OzoneClient tokenClient = tokenUser.doAs((PrivilegedExceptionAction<OzoneClient>) () ->
+            OzoneClientFactory.getRpcClient(omServiceId, clientConf));
+        try {
+          ObjectStore tokenStore = tokenClient.getObjectStore();
+          assertNotNull(tokenStore.getVolume("vol1"));
+          assertThat(auditLogs.getOutput()).contains("Auth successful for " + tokenOwner + " (auth:TOKEN)");
+          HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> tokenProvider =
+              OmTestUtil.getFailoverProxyProvider(tokenStore);
+          assertEquals(1, tokenProvider.getOMProxyMap().getNodeIds().size());
+          assertTrue(tokenProvider.getOMProxyMap().getNodeIds().contains(oldOM.getOMNodeId()));
+
+          final String newLeader = newLeaderId;
+          store.getClientProxy().getOzoneManagerClient().transferLeadership(newLeader);
+          GenericTestUtils.waitFor(() -> {
+            try {
+              return newLeader.equals(cluster.getOMLeader().getOMNodeId())
+                  && newLeader.equals(String.valueOf(oldOM.getOmRatisServer().getLeaderId()));
+            } catch (Exception e) {
+              return false;
+            }
+          }, 100, 30000);
+
+          // The existing connection is still authenticated. The follower returns OMNotLeaderException,
+          // the client refreshes the OM list and the token service, then authenticates to the new leader.
+          assertEquals(1, tokenProvider.getOMProxyMap().getNodeIds().size());
+          tokenStore.createVolume("vol3");
+          assertEquals(allOMNodeIds, tokenProvider.getOMProxyMap().getNodeIds());
+          assertEquals(newLeader, tokenProvider.getCurrentProxyOMNodeId());
+          for (OMProxyInfo<OzoneManagerProtocolPB> info : tokenProvider.getOMProxies()) {
+            assertThat(tokenBeforeRefresh.getService().toString())
+                .contains(info.getDelegationTokenService().toString());
+          }
+
+          // The Kerberos client has not refreshed yet, createVolume will refresh the OM List
+          HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> provider =
+              OmTestUtil.getFailoverProxyProvider(store);
+          assertEquals(1, provider.getOMProxyMap().getNodeIds().size());
+          assertTrue(provider.getOMProxyMap().getNodeIds().contains(oldOM.getOMNodeId()));
+          store.createVolume("vol2");
+          assertEquals(allOMNodeIds, provider.getOMProxyMap().getNodeIds());
+          assertEquals(newLeader, provider.getCurrentProxyOMNodeId());
+
+          assertThat(store.renewDelegationToken(tokenBeforeRefresh)).isGreaterThan(0);
+          Token<OzoneTokenIdentifier> token = store.getDelegationToken(renewer);
+          assertNotNull(token);
+          for (OMProxyInfo<OzoneManagerProtocolPB> info : provider.getOMProxies()) {
+            assertThat(token.getService().toString()).contains(info.getDelegationTokenService().toString());
+          }
+
+          // A new client knows only the old leader, authenticates to the oldOM which now
+          // is a follower. The token above already contains that OM's address.
+          OzoneTokenIdentifier followerTokenId = token.decodeIdentifier();
+          GenericTestUtils.waitFor(() -> {
+            try {
+              oldOM.getDelegationTokenMgr().retrievePassword(followerTokenId);
+              return true;
+            } catch (Exception e) {
+              return false;
+            }
+          }, 100, 10000);
+          OzoneConfiguration followerConf = new OzoneConfiguration(cluster.getConf());
+          followerConf.set(ConfUtils.addKeySuffixes(OZONE_OM_NODES_KEY, omServiceId), oldOM.getOMNodeId());
+          UserGroupInformation followerTokenUser =
+              UserGroupInformation.createRemoteUser("followerTokenUser");
+          followerTokenUser.addToken(secondTokenBeforeRefresh);
+          followerTokenUser.setAuthenticationMethod(AuthMethod.TOKEN);
+
+          int tokenAuthsBefore = StringUtils.countMatches(auditLogs.getOutput(),
+              "Auth successful for " + tokenOwner + " (auth:TOKEN)");
+          followerTokenUser.doAs((PrivilegedExceptionAction<Void>) () -> {
+            try (OzoneClient followerClient =
+                     OzoneClientFactory.getRpcClient(omServiceId, followerConf)) {
+              ObjectStore followerStore = followerClient.getObjectStore();
+              HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> followerProvider =
+                  OmTestUtil.getFailoverProxyProvider(followerStore);
+              assertEquals(1, followerProvider.getOMProxyMap().getNodeIds().size());
+              assertTrue(followerProvider.getOMProxyMap().getNodeIds().contains(oldOM.getOMNodeId()));
+              followerStore.createVolume("vol4");
+              assertNotNull(followerStore.getVolume("vol1"));
+              assertEquals(allOMNodeIds, followerProvider.getOMProxyMap().getNodeIds());
+              assertEquals(newLeader, followerProvider.getCurrentProxyOMNodeId());
+            }
+            return null;
+          });
+          assertThat(StringUtils.countMatches(auditLogs.getOutput(),
+              "Auth successful for " + tokenOwner + " (auth:TOKEN)")).isGreaterThan(tokenAuthsBefore);
+        } finally {
+          tokenClient.close();
+        }
+      }
+    } finally {
+      OzoneManager.setTestSecureOmFlag(false);
+    }
   }
 
   /**

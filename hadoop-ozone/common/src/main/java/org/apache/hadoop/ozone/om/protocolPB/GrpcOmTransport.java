@@ -28,9 +28,10 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -48,6 +49,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.ha.GrpcOMFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.GrpcOMFollowerReadFailoverProxyProvider;
+import org.apache.hadoop.ozone.om.ha.OMProxyInfo;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.ClientAddressClientInterceptor;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
@@ -104,8 +106,8 @@ public class GrpcOmTransport implements OmTransport {
                           UserGroupInformation ugi, String omServiceId)
       throws IOException {
 
-    this.channels = new HashMap<>();
-    this.clients = new HashMap<>();
+    this.channels = new ConcurrentHashMap<>();
+    this.clients = new ConcurrentHashMap<>();
     this.conf = conf;
     this.host = new AtomicReference<>();
     this.globalFailoverCount = new AtomicInteger();
@@ -114,11 +116,37 @@ public class GrpcOmTransport implements OmTransport {
     maxSize = conf.getInt(OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH,
         OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH_DEFAULT);
 
-    omFailoverProxyProvider = new GrpcOMFailoverProxyProvider<>(
+    omFailoverProxyProvider = new GrpcOMFailoverProxyProvider<OzoneManagerProtocolPB>(
         conf,
         ugi,
         omServiceId,
-        OzoneManagerProtocolPB.class);
+        OzoneManagerProtocolPB.class) {
+      @Override
+      protected OMResponse submitRequestDirectly(String nodeId, OMRequest request) throws IOException {
+        try {
+          return submitRequestToHost(request, getGrpcProxyAddress(nodeId));
+        } catch (StatusRuntimeException e) {
+          throw new IOException("Failed to submit " + request.getCmdType() + " to OM " + nodeId, e);
+        }
+      }
+
+      @Override
+      protected void onOmProxiesRefreshed(List<OMProxyInfo<OzoneManagerProtocolPB>> removed) {
+        final Set<String> addresses = getOMProxies().stream()
+            .map(OMProxyInfo::getAddressString)
+            .collect(Collectors.toSet());
+        for (OMProxyInfo<OzoneManagerProtocolPB> info : removed) {
+          final String address = info.getAddressString();
+          if (!addresses.contains(address)) {
+            clients.remove(address);
+            final ManagedChannel channel = channels.remove(address);
+            if (channel != null) {
+              channel.shutdown();
+            }
+          }
+        }
+      }
+    };
 
     boolean defaultFollowerReadEnabled = conf.getBoolean(
         OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY,
@@ -151,36 +179,7 @@ public class GrpcOmTransport implements OmTransport {
     }
 
     for (String nodeId : omFailoverProxyProvider.getOMProxyMap().getNodeIds()) {
-      String hostaddr = omFailoverProxyProvider.getGrpcProxyAddress(nodeId);
-      HostAndPort hp = HostAndPort.fromString(hostaddr);
-
-      NettyChannelBuilder channelBuilder =
-          NettyChannelBuilder.forAddress(hp.getHost(), hp.getPort())
-              .usePlaintext()
-              .proxyDetector(uri -> null)
-              .maxInboundMessageSize(maxSize);
-
-      if (secConfig.isSecurityEnabled() && secConfig.isGrpcTlsEnabled()) {
-        try {
-          SslContextBuilder sslContextBuilder = GrpcSslContexts.forClient();
-          if (caCerts != null) {
-            sslContextBuilder.trustManager(caCerts);
-          } else {
-            LOG.error("x509Certificates empty");
-          }
-          channelBuilder.useTransportSecurity().
-              sslContext(sslContextBuilder.build());
-        } catch (Exception ex) {
-          LOG.error("cannot establish TLS for grpc om transport client");
-        }
-      } else {
-        channelBuilder.usePlaintext();
-      }
-
-      channels.put(hostaddr,
-          channelBuilder.intercept(new ClientAddressClientInterceptor())
-              .build());
-      clients.put(hostaddr, channels.get(hostaddr));
+      getClient(omFailoverProxyProvider.getGrpcProxyAddress(nodeId));
     }
     int maxFailovers = conf.getInt(
         OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY,
@@ -188,6 +187,43 @@ public class GrpcOmTransport implements OmTransport {
 
     retryPolicy = omFailoverProxyProvider.getRetryPolicy(maxFailovers);
     LOG.info("{}: started", CLIENT_NAME);
+  }
+
+  /**
+   * Get the client of the given OM address. The client is created if absent,
+   * e.g. for an OM node added by refreshing the OM nodes from the OM service list.
+   */
+  private Channel getClient(String hostaddr) {
+    return clients.computeIfAbsent(hostaddr, addr -> channels.computeIfAbsent(addr, this::createChannel));
+  }
+
+  private ManagedChannel createChannel(String hostaddr) {
+    HostAndPort hp = HostAndPort.fromString(hostaddr);
+
+    NettyChannelBuilder channelBuilder =
+        NettyChannelBuilder.forAddress(hp.getHost(), hp.getPort())
+            .usePlaintext()
+            .proxyDetector(uri -> null)
+            .maxInboundMessageSize(maxSize);
+
+    if (secConfig.isSecurityEnabled() && secConfig.isGrpcTlsEnabled()) {
+      try {
+        SslContextBuilder sslContextBuilder = GrpcSslContexts.forClient();
+        if (caCerts != null) {
+          sslContextBuilder.trustManager(caCerts);
+        } else {
+          LOG.error("x509Certificates empty");
+        }
+        channelBuilder.useTransportSecurity().
+            sslContext(sslContextBuilder.build());
+      } catch (Exception ex) {
+        LOG.error("cannot establish TLS for grpc om transport client");
+      }
+    } else {
+      channelBuilder.usePlaintext();
+    }
+
+    return channelBuilder.intercept(new ClientAddressClientInterceptor()).build();
   }
 
   @Override
@@ -235,7 +271,7 @@ public class GrpcOmTransport implements OmTransport {
             inetAddress.getHostAddress())
         .withValue(GrpcClientConstants.CLIENT_HOSTNAME_CTX_KEY,
             inetAddress.getHostName())
-        .run(() -> resp.set(OzoneManagerServiceGrpcBinding.submitRequest(clients.get(targetHost), payload)));
+        .run(() -> resp.set(OzoneManagerServiceGrpcBinding.submitRequest(getClient(targetHost), payload)));
     return resp.get();
   }
 
@@ -390,6 +426,11 @@ public class GrpcOmTransport implements OmTransport {
     omFailoverProxyProvider.setNextOmProxy(nodeId);
     omFailoverProxyProvider.performFailover(null);
     host.set(omFailoverProxyProvider.getGrpcProxyAddress(nodeId));
+  }
+
+  @VisibleForTesting
+  public GrpcOMFailoverProxyProvider<OzoneManagerProtocolPB> getOmFailoverProxyProvider() {
+    return omFailoverProxyProvider;
   }
 
 }
