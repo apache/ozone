@@ -1337,6 +1337,16 @@ public interface OzoneManagerProtocol
   }
 
   /**
+   * Sets the legal hold of an existing key.
+   * @param args Key args
+   * @param legalHold true to set the legal hold, false to release it
+   */
+  default void setObjectLegalHold(OmKeyArgs args, boolean legalHold) throws IOException {
+    throw new UnsupportedOperationException("OzoneManager does not require " +
+        "this to be implemented, as write requests use a new approach.");
+  }
+
+  /**
    * Gets the tags for the specified bucket.
    * @param args Bucket args
    * @return Tags associated with the bucket.

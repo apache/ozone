@@ -176,6 +176,7 @@ enum Type {
   QueryUpgradeStatus = 160;
   CompleteFinalizeUpgrade = 161;
   GetObjectRetention = 162;
+  PutObjectLegalHold = 163;
 }
 
 enum SafeMode {
@@ -348,6 +349,7 @@ message OMRequest {
   optional QueryUpgradeStatusRequest        queryUpgradeStatusRequest       = 162;
   optional CompleteFinalizeUpgradeRequest   completeFinalizeUpgradeRequest  = 163;
   optional GetObjectRetentionRequest        getObjectRetentionRequest       = 164;
+  optional PutObjectLegalHoldRequest        putObjectLegalHoldRequest       = 165;
 }
 
 message OMResponse {
@@ -503,6 +505,7 @@ message OMResponse {
   optional CompleteFinalizeUpgradeResponse   completeFinalizeUpgradeResponse = 161;
   optional string userPrincipal = 162;
   optional GetObjectRetentionResponse        getObjectRetentionResponse    = 163;
+  optional PutObjectLegalHoldResponse        putObjectLegalHoldResponse    = 164;
 }
 
 enum Status {
@@ -2671,6 +2674,14 @@ message PutObjectTaggingRequest {
 }
 
 message PutObjectTaggingResponse {
+}
+
+message PutObjectLegalHoldRequest {
+  required KeyArgs keyArgs = 1;
+  required bool legalHold = 2;
+}
+
+message PutObjectLegalHoldResponse {
 }
 
 message GetObjectTaggingRequest {

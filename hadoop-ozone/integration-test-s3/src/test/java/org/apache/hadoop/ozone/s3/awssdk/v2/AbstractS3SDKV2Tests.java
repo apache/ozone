@@ -1423,16 +1423,18 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
-  public void testPutObjectLegalHoldNotImplemented() {
+  public void testPutObjectLegalHoldBucketWithoutObjectLock() {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();
     final String content = "bar";
     s3Client.createBucket(b -> b.bucket(bucketName));
     s3Client.putObject(b -> b.bucket(bucketName).key(keyName), RequestBody.fromString(content));
 
-    assertNotImplemented(
+    final S3Exception exception = assertThrows(S3Exception.class,
         () -> s3Client.putObjectLegalHold(
             b -> b.bucket(bucketName).key(keyName).legalHold(h -> h.status(ObjectLockLegalHoldStatus.ON))));
+    assertEquals(400, exception.statusCode());
+    assertEquals(S3ErrorTable.INVALID_REQUEST.getCode(), exception.awsErrorDetails().errorCode());
 
     // the object must not be overwritten with the request body
     assertEquals(content, s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)).asUtf8String());

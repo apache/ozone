@@ -347,6 +347,7 @@ public final class OmUtils {
     case QuotaRepair:
     case PutObjectTagging:
     case DeleteObjectTagging:
+    case PutObjectLegalHold:
     case DeleteRevokedSTSTokens:
     case PutBucketTagging:
     case DeleteBucketTagging:
@@ -480,6 +481,7 @@ public final class OmUtils {
     case QuotaRepair:
     case PutObjectTagging:
     case DeleteObjectTagging:
+    case PutObjectLegalHold:
     case AssumeRole:
     case RevokeSTSToken:
     case DeleteRevokedSTSTokens:

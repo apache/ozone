@@ -980,6 +980,13 @@ public final class OzoneBucketStub extends OzoneBucket {
   }
 
   @Override
+  public void setObjectLegalHold(String keyName, boolean hold) throws IOException {
+    if (!keyDetails.containsKey(keyName)) {
+      throw new OMException(ResultCodes.KEY_NOT_FOUND);
+    }
+  }
+
+  @Override
   public Map<String, String> getBucketTagging() throws IOException {
     return Collections.unmodifiableMap(bucketTags);
   }

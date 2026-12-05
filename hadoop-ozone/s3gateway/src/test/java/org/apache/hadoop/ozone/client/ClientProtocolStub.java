@@ -1057,6 +1057,12 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
+  public void setObjectLegalHold(String volumeName, String bucketName, String keyName, boolean legalHold)
+      throws IOException {
+    getBucket(volumeName, bucketName).setObjectLegalHold(keyName, legalHold);
+  }
+
+  @Override
   public AssumeRoleResponseInfo assumeRole(String roleArn, String roleSessionName, int durationSeconds,
       String awsIamSessionPolicy, String requestId) throws IOException {
     return null;
