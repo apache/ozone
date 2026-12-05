@@ -168,7 +168,7 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
   @Test
   void rejectsObjectLockBeforeFinalization() throws Exception {
     addBucket(BucketLayout.OBJECT_STORE);
-    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK_API)).thenReturn(false);
+    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK)).thenReturn(false);
 
     OMException error = assertThrows(OMException.class, () -> request(RETENTION).preExecute(ozoneManager));
 

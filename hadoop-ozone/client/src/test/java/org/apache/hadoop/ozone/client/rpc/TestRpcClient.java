@@ -483,7 +483,7 @@ public class TestRpcClient {
       assertThat(unsupported).hasMessageContaining("does not support S3 Object Lock API");
       assertNull(transport.lastObjectLockConfigRequest);
 
-      transport.version = OzoneManagerVersion.S3_OBJECT_LOCK_API;
+      transport.version = OzoneManagerVersion.S3_OBJECT_LOCK;
       clock.fastForward(omVersionRefreshInterval());
       client.setBucketObjectLockConfiguration("volume", "bucket", BucketRetention.empty());
       assertThat(transport.lastObjectLockConfigRequest).isNotNull();

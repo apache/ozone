@@ -69,7 +69,7 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
 
   @Override
   public OMRequest preExecute(OzoneManager ozoneManager) throws IOException {
-    if (!ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK_API)) {
+    if (!ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK)) {
       throw new OMException("S3 Object Lock configuration is not supported before finalization",
           NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
     }
