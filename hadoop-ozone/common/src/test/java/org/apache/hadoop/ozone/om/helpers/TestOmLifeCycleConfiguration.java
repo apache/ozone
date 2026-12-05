@@ -28,13 +28,18 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.google.common.collect.ImmutableMap;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmLCFilter.Tag;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleConfiguration;
@@ -46,6 +51,8 @@ import org.junit.jupiter.params.provider.CsvSource;
  * Test lifecycle configuration related entities.
  */
 public class TestOmLifeCycleConfiguration {
+
+  private static final long MPU_CREATION_TIME = Instant.parse("2026-11-26T01:26:16Z").toEpochMilli();
 
   @Test
   public void testCreateValidLCConfiguration() throws OMException {
@@ -299,6 +306,50 @@ public class TestOmLifeCycleConfiguration {
     assertDoesNotThrow(() -> configurationWithFilter(new OmLCFilter.Builder().setAndOperator(and).build()).build());
   }
 
+  @Test
+  public void testGetAbortInfo() throws Exception {
+    OmLifecycleConfiguration config = configurationWithRules(
+        abortRule("disabled-1d", false, "logs/", null, 1),
+        getOmLCRuleBuilder("expire-1d", "logs/", true, 1, null).build(),
+        abortRule("other-prefix-1d", true, "tmp/", null, 1),
+        abortRule("abort-7d", true, "logs/", null, 7),
+        abortRule("abort-3d", true, "logs/a", null, 3),
+        abortRule("abort-3d-listed-later", true, "logs/", null, 3));
+
+    // No rule has a tag filter, so the open key is not read.
+    LifecycleAbortInfo abortInfo = config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> {
+      throw new AssertionError("open key read");
+    });
+
+    assertEquals(Instant.parse("2026-11-29T01:26:16Z"), abortInfo.getAbortTime());
+    assertEquals("abort-3d", abortInfo.getRuleId());
+    LifecycleAbortInfo fromProto = LifecycleAbortInfo.getFromProtobuf(abortInfo.getProtobuf());
+    assertEquals(abortInfo.getAbortTime(), fromProto.getAbortTime());
+    assertEquals(abortInfo.getRuleId(), fromProto.getRuleId());
+    assertNull(config.getAbortInfo("data/a.bin", MPU_CREATION_TIME, () -> null));
+  }
+
+  @Test
+  public void testGetAbortInfoWithTagFilter() throws Exception {
+    OmLifecycleConfiguration config = configurationWithRules(
+        abortRule("abort-dev-2d", true, null, getOmLCFilterBuilder(null, new Tag("env", "dev"), null).build(), 2),
+        abortRule("abort-team-1d", true, null, getOmLCFilterBuilder(null, new Tag("team", "x"), null).build(), 1),
+        abortRule("abort-7d", true, "logs/", null, 7));
+    AtomicInteger openKeyReads = new AtomicInteger();
+
+    // The tags match the first rule only; the open key is read once for both rules with a tag filter.
+    LifecycleAbortInfo abortInfo = config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> {
+      openKeyReads.incrementAndGet();
+      return openKey(Collections.singletonMap("env", "dev"));
+    });
+    assertEquals(Instant.parse("2026-11-28T01:26:16Z"), abortInfo.getAbortTime());
+    assertEquals("abort-dev-2d", abortInfo.getRuleId());
+    assertEquals(1, openKeyReads.get());
+
+    // A multipart upload without an open key matches no rule with a tag filter.
+    assertEquals("abort-7d", config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> null).getRuleId());
+  }
+
   private OmLifecycleConfiguration.Builder configurationWithFilter(OmLCFilter filter) {
     OmLCRule rule = new OmLCRule.Builder()
         .setId("rule")
@@ -306,5 +357,30 @@ public class TestOmLifeCycleConfiguration {
         .setAction(new OmLCExpiration.Builder().setDays(1).build())
         .build();
     return getOmLifecycleConfiguration("volume", "bucket", Collections.singletonList(rule));
+  }
+
+  private static OmLCRule abortRule(String id, boolean enabled, String prefix, OmLCFilter filter, int days) {
+    return new OmLCRule.Builder()
+        .setId(id)
+        .setEnabled(enabled)
+        .setPrefix(prefix)
+        .setFilter(filter)
+        .setAction(new OmLCAbortIncompleteMultipartUpload.Builder().setDaysAfterInitiation(days).build())
+        .build();
+  }
+
+  private static OmLifecycleConfiguration configurationWithRules(OmLCRule... rules) {
+    return getOmLifecycleConfiguration("volume", "bucket", Arrays.asList(rules))
+        .setCreationTime(System.currentTimeMillis())
+        .build();
+  }
+
+  private static OmKeyInfo openKey(Map<String, String> tags) {
+    return new OmKeyInfo.Builder()
+        .setVolumeName("volume")
+        .setBucketName("bucket")
+        .setKeyName("logs/a.bin")
+        .addAllTags(tags)
+        .build();
   }
 }

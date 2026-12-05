@@ -218,14 +218,16 @@ public class S3InitiateMultipartUploadRequestWithFSO
       omMetadataManager.getBucketTable().addCacheEntry(
           omMetadataManager.getBucketKey(volumeName, bucketName), bucketInfo, transactionLogIndex);
 
+      MultipartInfoInitiateResponse.Builder initiateResponse = MultipartInfoInitiateResponse.newBuilder()
+          .setVolumeName(requestedVolume)
+          .setBucketName(requestedBucket)
+          .setKeyName(keyName)
+          .setMultipartUploadID(keyArgs.getMultipartUploadID());
+      addLifecycleAbortInfo(initiateResponse, omMetadataManager, volumeName, bucketName, keyName, omKeyInfo);
+
       omClientResponse =
           new S3InitiateMultipartUploadResponseWithFSO(
-              omResponse.setInitiateMultiPartUploadResponse(
-                  MultipartInfoInitiateResponse.newBuilder()
-                      .setVolumeName(requestedVolume)
-                      .setBucketName(requestedBucket)
-                      .setKeyName(keyName)
-                      .setMultipartUploadID(keyArgs.getMultipartUploadID()))
+              omResponse.setInitiateMultiPartUploadResponse(initiateResponse)
                   .build(), multipartKeyInfo, omKeyInfo, multipartKey,
               missingParentInfos, getBucketLayout(), volumeId, bucketId,
               bucketInfo.copyObject());
