@@ -358,6 +358,20 @@ public interface OzoneManagerProtocol
   }
 
   /**
+   * Renames a file within a bucket with S3 RenameObject semantics: an existing destination file is replaced, missing
+   * parent directories of the destination are created, and directories cannot be renamed.
+   *
+   * @param args the args of the source key; its expectedETag and expectedDataGeneration, if set, must match the source
+   * @param toKeyName New name to be used for the Key
+   * @param expectedToKeyGeneration if not null, the generation the destination must have;
+   *     {@code OzoneConsts.EXPECTED_GEN_CREATE_IF_ABSENT} requires that the destination does not exist
+   */
+  default void renameObject(OmKeyArgs args, String toKeyName, Long expectedToKeyGeneration) throws IOException {
+    throw new UnsupportedOperationException("OzoneManager does not require " +
+        "this to be implemented, as write requests use a new approach.");
+  }
+
+  /**
    * Rename existing keys within a bucket.
    * @param omRenameKeys Includes volume, bucket, and fromKey toKey name map
    *                     and fromKey name toKey info Map.
