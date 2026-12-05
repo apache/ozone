@@ -262,6 +262,11 @@ public class NSSummaryTask implements ReconOmTask {
       LOG.error("NSSummary reprocess failed with exception.", e);
       REBUILD_STATE.set(RebuildState.FAILED);
       return buildTaskResult(false);
+    } catch (Error e) {
+      LOG.error("NSSummary reprocess failed with an error.", e);
+      // Do not leave the state RUNNING, or every later rebuild is skipped as already in progress.
+      REBUILD_STATE.set(RebuildState.FAILED);
+      throw e;
     }
   }
 
