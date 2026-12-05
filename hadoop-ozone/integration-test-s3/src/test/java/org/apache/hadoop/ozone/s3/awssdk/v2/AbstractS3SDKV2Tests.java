@@ -1779,6 +1779,37 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testCompleteMultipartUploadRetriesAfterSizeMismatch() {
+    final String bucketName = getBucketName();
+    final String keyName = getKeyName();
+    final byte[] content = {1, 2, 3};
+    s3Client.createBucket(b -> b.bucket(bucketName));
+
+    String uploadId = s3Client.createMultipartUpload(b -> b.bucket(bucketName).key(keyName)).uploadId();
+    String eTag = stripQuotes(s3Client.uploadPart(b -> b.bucket(bucketName).key(keyName).uploadId(uploadId)
+        .partNumber(1), RequestBody.fromBytes(content)).eTag());
+    CompletedPart part = CompletedPart.builder().partNumber(1).eTag(eTag).build();
+    CompleteMultipartUploadRequest request = CompleteMultipartUploadRequest.builder()
+        .bucket(bucketName).key(keyName).uploadId(uploadId)
+        .multipartUpload(CompletedMultipartUpload.builder().parts(part).build())
+        .mpuObjectSize(content.length + 1L)
+        .build();
+
+    S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.completeMultipartUpload(request));
+    assertThat(exception.statusCode()).isEqualTo(SC_BAD_REQUEST);
+    assertThat(exception.awsErrorDetails().errorCode()).isEqualTo("InvalidRequest");
+
+    List<Part> parts = s3Client.listParts(b -> b.bucket(bucketName).key(keyName).uploadId(uploadId)).parts();
+    assertThat(parts).singleElement().satisfies(listedPart -> {
+      assertThat(listedPart.partNumber()).isEqualTo(1);
+      assertThat(stripQuotes(listedPart.eTag())).isEqualTo(eTag);
+    });
+
+    s3Client.completeMultipartUpload(request.toBuilder().mpuObjectSize((long) content.length).build());
+    assertThat(s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)).asByteArray()).isEqualTo(content);
+  }
+
+  @Test
   public void testCompleteMultipartUploadWithSubsetOfParts() throws Exception {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();
