@@ -23,6 +23,7 @@ import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Con
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State.QUASI_CLOSED;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State.UNHEALTHY;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_INTERNAL_ERROR;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.RATIS;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.HDDS_DATANODE_DIR_KEY;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CONTAINER_LAYOUT_KEY;
 import static org.apache.hadoop.hdds.scm.protocolPB.ContainerCommandResponseBuilders.MAX_ECHO_PAYLOAD_SIZE;
@@ -68,6 +69,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
@@ -99,6 +101,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerC
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandResponseProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerType;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
@@ -119,6 +122,7 @@ import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerMetrics;
 import org.apache.hadoop.ozone.container.common.helpers.ReadBlockContext;
+import org.apache.hadoop.ozone.container.common.impl.ContainerDataYaml;
 import org.apache.hadoop.ozone.container.common.impl.ContainerImplTestUtils;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.impl.ContainerSet;
@@ -156,6 +160,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -463,7 +468,7 @@ public class TestKeyValueHandler {
     long containerId = DUMMY_CONTAINER_ID + layoutVersion.getVersion();
     ContainerCommandRequestProto createContainerRequest =
         createContainerRequest(DATANODE_UUID, containerId);
-    keyValueHandler.handleCreateContainer(createContainerRequest, null);
+    keyValueHandler.handleCreateContainer(createContainerRequest, null, RATIS);
 
     KeyValueContainer container =
         (KeyValueContainer) containerSet.getContainer(containerId);
@@ -509,7 +514,7 @@ public class TestKeyValueHandler {
     KeyValueContainer container = new KeyValueContainer(kvData, conf);
     ContainerCommandRequestProto createContainerRequest =
         createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID);
-    keyValueHandler.handleCreateContainer(createContainerRequest, container);
+    keyValueHandler.handleCreateContainer(createContainerRequest, container, RATIS);
 
     // Make the container state as invalid.
     kvData.setState(State.RECOVERING);
@@ -577,7 +582,7 @@ public class TestKeyValueHandler {
 
     semaphore.acquire();
     CompletableFuture.runAsync(() ->
-        kvHandler.handleCreateContainer(createContainer, null)
+        kvHandler.handleCreateContainer(createContainer, null, RATIS)
     );
 
     // commit bytes has been allocated by volumeChoosingPolicy which is called in KeyValueContainer#create
@@ -632,7 +637,7 @@ public class TestKeyValueHandler {
       final ContainerCommandRequestProto createContainer =
           createContainerRequest(datanodeId, containerID);
 
-      kvHandler.handleCreateContainer(createContainer, null);
+      kvHandler.handleCreateContainer(createContainer, null, RATIS);
       assertEquals(1, icrReceived.get());
       assertNotNull(containerSet.getContainer(containerID));
 
@@ -653,7 +658,7 @@ public class TestKeyValueHandler {
       final ContainerCommandRequestProto createContainer2 =
           createContainerRequest(datanodeId, container2ID);
 
-      kvHandler.handleCreateContainer(createContainer2, null);
+      kvHandler.handleCreateContainer(createContainer2, null, RATIS);
 
       assertEquals(3, icrReceived.get());
       Container<?> container = containerSet.getContainer(container2ID);
@@ -686,6 +691,54 @@ public class TestKeyValueHandler {
     }
   }
 
+  @ParameterizedTest
+  @EnumSource(value = ReplicationType.class, names = {"RATIS", "CHAINED"})
+  public void testCreateContainerWithReplicationType(ReplicationType type) throws IOException {
+    HandlerWithVolumeSet handlerCtx = createKeyValueHandler(tempDir);
+    KeyValueHandler keyValueHandler = handlerCtx.getHandler();
+    try {
+      final DispatcherContext context = DispatcherContext.newBuilder(DispatcherContext.Op.APPLY_TRANSACTION)
+          .setReplicationType(type)
+          .build();
+      assertThat(KeyValueHandler.dispatchRequest(keyValueHandler,
+          createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID), null, context).getResult())
+          .isEqualTo(ContainerProtos.Result.SUCCESS);
+      final Container<?> container = handlerCtx.getContainerSet().getContainer(DUMMY_CONTAINER_ID);
+      assertEquals(type, container.getContainerData().getReplicationType());
+      // the type is persisted in the .container file
+      assertEquals(type, ContainerDataYaml.readContainerFile(container.getContainerFile()).getReplicationType());
+    } finally {
+      keyValueHandler.stop();
+      handlerCtx.getVolumeSet().getVolumesList().forEach(StorageVolume::shutdown);
+    }
+  }
+
+  /** A request not sent through Ratis, e.g. EC, has no DispatcherContext. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 3})
+  public void testCreateContainerWithoutDispatcherContext(int replicaIndex) throws IOException {
+    HandlerWithVolumeSet handlerCtx = createKeyValueHandler(tempDir);
+    KeyValueHandler keyValueHandler = handlerCtx.getHandler();
+    try {
+      final ContainerCommandRequestProto.Builder request = createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID)
+          .toBuilder();
+      request.getCreateContainerBuilder().setReplicaIndex(replicaIndex);
+      assertThat(KeyValueHandler.dispatchRequest(keyValueHandler, request.build(), null, null).getResult())
+          .isEqualTo(ContainerProtos.Result.SUCCESS);
+
+      final ReplicationType expected = replicaIndex > 0 ? ReplicationType.EC : RATIS;
+      final Container<?> container = handlerCtx.getContainerSet().getContainer(DUMMY_CONTAINER_ID);
+      assertEquals(expected, container.getContainerData().getReplicationType());
+      // RATIS and EC are not persisted but are restored from the replicaIndex
+      assertThat(FileUtils.readFileToString(container.getContainerFile(), StandardCharsets.UTF_8))
+          .doesNotContain(OzoneConsts.REPLICATION_TYPE);
+      assertEquals(expected, ContainerDataYaml.readContainerFile(container.getContainerFile()).getReplicationType());
+    } finally {
+      keyValueHandler.stop();
+      handlerCtx.getVolumeSet().getVolumesList().forEach(StorageVolume::shutdown);
+    }
+  }
+
   @Test
   public void testDeleteRecoveringContainer() throws IOException {
     HandlerWithVolumeSet handlerCtx = createKeyValueHandler(tempDir);
@@ -695,7 +748,7 @@ public class TestKeyValueHandler {
       ContainerCommandRequestProto.Builder request = createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID)
           .toBuilder();
       request.getCreateContainerBuilder().setState(State.RECOVERING);
-      assertThat(keyValueHandler.handleCreateContainer(request.build(), null).getResult())
+      assertThat(keyValueHandler.handleCreateContainer(request.build(), null, RATIS).getResult())
           .isEqualTo(ContainerProtos.Result.SUCCESS);
       Container<?> container = containerSet.getContainer(DUMMY_CONTAINER_ID);
       assertThat(container).isNotNull();
@@ -721,7 +774,7 @@ public class TestKeyValueHandler {
       ContainerCommandRequestProto.Builder request = createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID)
           .toBuilder();
       request.getCreateContainerBuilder().setState(State.RECOVERING);
-      assertThat(keyValueHandler.handleCreateContainer(request.build(), null).getResult())
+      assertThat(keyValueHandler.handleCreateContainer(request.build(), null, RATIS).getResult())
           .isEqualTo(ContainerProtos.Result.SUCCESS);
       KeyValueContainer container = (KeyValueContainer) containerSet.getContainer(DUMMY_CONTAINER_ID);
       assertThat(container).isNotNull();
@@ -760,7 +813,7 @@ public class TestKeyValueHandler {
       ContainerCommandRequestProto.Builder request = createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID)
           .toBuilder();
       request.getCreateContainerBuilder().setState(State.RECOVERING);
-      assertThat(keyValueHandler.handleCreateContainer(request.build(), null).getResult())
+      assertThat(keyValueHandler.handleCreateContainer(request.build(), null, RATIS).getResult())
           .isEqualTo(ContainerProtos.Result.SUCCESS);
       KeyValueContainer container = (KeyValueContainer) containerSet.getContainer(DUMMY_CONTAINER_ID);
       assertThat(containerSet.getRecoveringContainerMap()).containsKey(DUMMY_CONTAINER_ID);
@@ -1051,7 +1104,7 @@ public class TestKeyValueHandler {
 
     final ContainerCommandRequestProto createContainer =
         createContainerRequest(datanodeId, containerID);
-    kvHandler.handleCreateContainer(createContainer, null);
+    kvHandler.handleCreateContainer(createContainer, null, RATIS);
     assertEquals(1, icrReceived.get());
     assertNotNull(containerSet.getContainer(containerID));
 
@@ -1168,7 +1221,7 @@ public class TestKeyValueHandler {
     KeyValueHandler kvHandler = handlerWithVolume.getHandler();
 
     ContainerCommandResponseProto response =
-        kvHandler.handleCreateContainer(createContainerRequest(datanodeId, containerID), null);
+        kvHandler.handleCreateContainer(createContainerRequest(datanodeId, containerID), null, RATIS);
     assertEquals(ContainerProtos.Result.SUCCESS, response.getResult());
     KeyValueContainer container =
         (KeyValueContainer) handlerWithVolume.getContainerSet().getContainer(containerID);
@@ -1178,7 +1231,7 @@ public class TestKeyValueHandler {
 
     long committedAfterFirst = hddsVolume.getCommittedBytes();
     ContainerCommandResponseProto response2 =
-        kvHandler.handleCreateContainer(createContainerRequest(datanodeId, containerID), null);
+        kvHandler.handleCreateContainer(createContainerRequest(datanodeId, containerID), null, RATIS);
     assertEquals(ContainerProtos.Result.SUCCESS, response2.getResult());
     assertEquals(committedAfterFirst, hddsVolume.getCommittedBytes());
     assertTrue(container.getContainerData().isCommittedSpace());

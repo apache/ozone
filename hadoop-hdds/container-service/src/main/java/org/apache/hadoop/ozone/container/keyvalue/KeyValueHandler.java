@@ -345,7 +345,10 @@ public class KeyValueHandler extends Handler {
 
     switch (cmdType) {
     case CreateContainer:
-      return handler.handleCreateContainer(request, kvContainer);
+      // A request not sent through Ratis, e.g. EC, has no DispatcherContext.
+      final ReplicationType type = dispatcherContext != null ? dispatcherContext.getReplicationType()
+          : ContainerData.getDefaultReplicationType(request.getCreateContainer().getReplicaIndex());
+      return handler.handleCreateContainer(request, kvContainer, type);
     case ReadContainer:
       return handler.handleReadContainer(request, kvContainer);
     case UpdateContainer:
@@ -447,9 +450,11 @@ public class KeyValueHandler extends Handler {
   /**
    * Handles Create Container Request. If successful, adds the container to
    * ContainerSet and sends an ICR to the SCM.
+   *
+   * @param replicationType the {@link ReplicationType} of the pipeline creating the container.
    */
   ContainerCommandResponseProto handleCreateContainer(
-      ContainerCommandRequestProto request, KeyValueContainer kvContainer) {
+      ContainerCommandRequestProto request, KeyValueContainer kvContainer, ReplicationType replicationType) {
     if (!request.hasCreateContainer()) {
       if (LOG.isDebugEnabled()) {
         LOG.debug("Malformed Create Container request. trace ID: {}",
@@ -488,7 +493,7 @@ public class KeyValueHandler extends Handler {
         ContainerLayoutVersion.getConfiguredVersion(conf);
     KeyValueContainerData newContainerData = new KeyValueContainerData(
         containerID, layoutVersion, maxContainerSize, request.getPipelineID(),
-        getDatanodeId(), ReplicationType.RATIS, request.getCreateContainer().getReplicaIndex());
+        getDatanodeId(), replicationType, request.getCreateContainer().getReplicaIndex());
     State state = request.getCreateContainer().getState();
     if (state != null) {
       newContainerData.setState(state);
