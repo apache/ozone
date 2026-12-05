@@ -548,7 +548,7 @@ public class KeyLifecycleService extends BackgroundService {
         OmLifecycleScanState.Builder scanStateBuilder) {
       List<OmLCRule> prefixRuleList =
           ruleList.stream().filter(r -> r.isPrefixEnable()).collect(Collectors.toList());
-      // r.isPrefixEnable() == false means empty filter
+      // Rules without a prefix can match keys anywhere in the bucket.
       List<OmLCRule> noPrefixRuleList =
           ruleList.stream().filter(r -> !r.isPrefixEnable()).collect(Collectors.toList());
 
@@ -830,8 +830,8 @@ public class KeyLifecycleService extends BackgroundService {
                 return true;
               }
               for (OmLCRule rule : ruleList) {
-                if (rule.getEffectivePrefix() != null
-                    && subDirPath.startsWith(rule.getEffectivePrefix())) {
+                String rulePrefix = rule.getEffectivePrefix();
+                if (rulePrefix == null || subDirPath.startsWith(rulePrefix)) {
                   return false;
                 }
               }
