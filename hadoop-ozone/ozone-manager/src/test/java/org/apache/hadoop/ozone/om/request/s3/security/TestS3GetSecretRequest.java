@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.framework;
@@ -38,12 +39,16 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.security.exception.OzoneSecurityException;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
@@ -60,6 +65,7 @@ import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OMMultiTenantManager;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.S3InMemoryCache;
 import org.apache.hadoop.ozone.om.S3SecretCache;
 import org.apache.hadoop.ozone.om.S3SecretFunction;
 import org.apache.hadoop.ozone.om.S3SecretLockedManager;
@@ -72,6 +78,7 @@ import org.apache.hadoop.ozone.om.helpers.OmDBAccessIdInfo;
 import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.apache.hadoop.ozone.om.multitenant.AuthorizerLockImpl;
 import org.apache.hadoop.ozone.om.multitenant.Tenant;
+import org.apache.hadoop.ozone.om.ratis.OzoneManagerDoubleBuffer;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.s3.tenant.OMTenantAssignUserAccessIdRequest;
 import org.apache.hadoop.ozone.om.request.s3.tenant.OMTenantCreateRequest;
@@ -96,6 +103,8 @@ import org.apache.hadoop.ozone.security.STSSecurityUtil;
 import org.apache.hadoop.ozone.security.STSTokenIdentifier;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.authentication.util.KerberosName;
+import org.apache.ozone.test.GenericTestUtils;
+import org.apache.ratis.server.protocol.TermIndex;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -241,6 +250,94 @@ public class TestS3GetSecretRequest {
                 .setCreateIfNotExist(true)
                 .build()
         ).build();
+  }
+
+  @Test
+  public void testRecreateSecretAfterEarlierTransactionCleanup() throws IOException {
+    when(ozoneManager.isS3Admin(ugiAlice)).thenReturn(true);
+    S3GetSecretRequest create = new S3GetSecretRequest(
+        new S3GetSecretRequest(s3GetSecretRequest(USER_ALICE)).preExecute(ozoneManager));
+    applyAndFlush(create, 1);
+
+    OMRequest revoke = new S3RevokeSecretRequest(revokeSecretRequest(USER_ALICE)).preExecute(ozoneManager);
+    OMClientResponse revoked = new S3RevokeSecretRequest(revoke).validateAndUpdateCache(ozoneManager, 2);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, revoked.getOMResponse().getStatus());
+    S3SecretCache cache = ozoneManager.getS3SecretManager().cache();
+    assertTrue(cache.get(USER_ALICE).isDeleted());
+    assertEquals(2, cache.get(USER_ALICE).getTransactionLogIndex());
+
+    ozoneManager.getS3SecretManager().clearS3Cache(java.util.Collections.singletonList(1L));
+    assertTrue(cache.get(USER_ALICE).isDeleted());
+    S3GetSecretRequest recreate = new S3GetSecretRequest(
+        new S3GetSecretRequest(s3GetSecretRequest(USER_ALICE)).preExecute(ozoneManager));
+    OMClientResponse response = recreate.validateAndUpdateCache(ozoneManager, 3);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+  }
+
+  @Test
+  public void testInvalidateUncachedSecretUntilRevokeIsFlushed() {
+    S3SecretManager manager = ozoneManager.getS3SecretManager();
+    manager.invalidateCacheEntry(USER_ALICE, 2);
+    assertTrue(manager.cache().get(USER_ALICE).isDeleted());
+    manager.clearS3Cache(java.util.Collections.singletonList(1L));
+    assertNotNull(manager.cache().get(USER_ALICE));
+    manager.clearS3Cache(java.util.Collections.singletonList(2L));
+    assertNull(manager.cache().get(USER_ALICE));
+  }
+
+  @Test
+  public void testCleanupKeepsConcurrentUpdate() throws Exception {
+    S3SecretCache cache = new S3InMemoryCache();
+    S3SecretValue oldValue = spy(S3SecretValue.of(USER_ALICE, "old", 1));
+    S3SecretValue newValue = S3SecretValue.of(USER_ALICE, "new", 2);
+    cache.put(USER_ALICE, oldValue);
+    FutureTask<Void> update = new FutureTask<>(() -> {
+      cache.put(USER_ALICE, newValue);
+      return null;
+    });
+    Thread updateThread = new Thread(update);
+    Thread cleanupThread = Thread.currentThread();
+    try {
+      doAnswer(invocation -> {
+        updateThread.start();
+        GenericTestUtils.waitFor(() -> {
+          ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(updateThread.getId());
+          return update.isDone() || info != null && info.getLockOwnerId() == cleanupThread.getId();
+        }, 10, 5000);
+        return invocation.callRealMethod();
+      }).when(oldValue).getTransactionLogIndex();
+
+      cache.clearCache(java.util.Collections.singletonList(1L));
+      update.get(5, TimeUnit.SECONDS);
+      assertEquals(newValue, cache.get(USER_ALICE));
+    } finally {
+      updateThread.interrupt();
+      updateThread.join(5000);
+    }
+  }
+
+  @Test
+  public void testRevokeCacheCleanupAfterDoubleBufferFlush() throws Exception {
+    when(ozoneManager.isS3Admin(ugiAlice)).thenReturn(true);
+    S3SecretManager manager = ozoneManager.getS3SecretManager();
+    manager.storeSecret(USER_ALICE, S3SecretValue.of(USER_ALICE, "old", 1));
+    OMRequest revoke = new S3RevokeSecretRequest(revokeSecretRequest(USER_ALICE)).preExecute(ozoneManager);
+    OMClientResponse response = new S3RevokeSecretRequest(revoke).validateAndUpdateCache(ozoneManager, 2);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    assertTrue(manager.cache().get(USER_ALICE).isDeleted());
+
+    OzoneManagerDoubleBuffer buffer = OzoneManagerDoubleBuffer.newBuilder()
+        .setOmMetadataManager(omMetadataManager)
+        .setS3SecretManager(manager)
+        .setMaxUnFlushedTransactionCount(10)
+        .build().start();
+    try {
+      buffer.add(response, TermIndex.valueOf(1, 2));
+      GenericTestUtils.waitFor(() -> manager.cache().get(USER_ALICE) == null, 10, 10000);
+      assertNull(omMetadataManager.getSecret(USER_ALICE));
+    } finally {
+      buffer.stop();
+    }
   }
 
   @Test
