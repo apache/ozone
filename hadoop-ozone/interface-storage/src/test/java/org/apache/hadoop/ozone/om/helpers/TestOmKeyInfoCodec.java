@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.apache.hadoop.fs.FileChecksum;
@@ -241,6 +242,24 @@ public class TestOmKeyInfoCodec extends Proto2CodecTestBase<OmKeyInfo> {
     assertEquals(retention, fromKeyTableCodec.getRetention());
     assertTrue(fromOpenKeyCodec.getLegalHold());
     assertTrue(fromKeyTableCodec.getLegalHold());
+  }
+
+  @Test
+  public void testLegalHoldOff() throws IOException {
+    OmKeyInfo notSet = getKeyInfo(1);
+    OmKeyInfo off = notSet.toBuilder().setLegalHold(false).build();
+
+    for (Codec<OmKeyInfo> codec : Arrays.asList(OmKeyInfo.getOpenKeyTableCodec(), OmKeyInfo.getKeyTableCodec())) {
+      byte[] offData = codec.toPersistedFormat(off);
+      assertTrue(KeyInfo.parseFrom(offData).hasLegalHold());
+      OmKeyInfo offFromCodec = codec.fromPersistedFormat(offData);
+      assertTrue(offFromCodec.hasLegalHold());
+      assertFalse(offFromCodec.getLegalHold());
+
+      byte[] notSetData = codec.toPersistedFormat(notSet);
+      assertFalse(KeyInfo.parseFrom(notSetData).hasLegalHold());
+      assertFalse(codec.fromPersistedFormat(notSetData).hasLegalHold());
+    }
   }
 
   @Test
