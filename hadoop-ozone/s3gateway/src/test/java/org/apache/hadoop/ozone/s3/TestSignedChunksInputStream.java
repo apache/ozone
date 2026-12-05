@@ -482,7 +482,9 @@ public class TestSignedChunksInputStream {
 
   @ParameterizedTest
   @CsvSource({"x-amz-checksum-crc32,CRC32", "x-amz-checksum-crc32c,CRC32C", "x-amz-checksum-crc64nvme,CRC64NVME",
-      "x-amz-checksum-sha1,SHA1", "x-amz-checksum-sha256,SHA256", "' X-AMZ-CHECKSUM-CRC32C ',CRC32C"})
+      "x-amz-checksum-sha1,SHA1", "x-amz-checksum-sha256,SHA256", "x-amz-checksum-sha512,SHA512",
+      "x-amz-checksum-xxhash64,XXHASH64", "x-amz-checksum-xxhash3,XXHASH3", "x-amz-checksum-xxhash128,XXHASH128",
+      "' X-AMZ-CHECKSUM-CRC32C ',CRC32C"})
   void parsesTrailerHeader(String header, TrailerHeader expected) {
     assertThat(TrailerHeader.fromHeader(header, KEY_PATH)).isEqualTo(expected);
   }
