@@ -20,7 +20,14 @@ package org.apache.hadoop.ozone.client.io;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -303,6 +310,55 @@ public class TestECBlockInputStreamProxy {
       // reconstruction reader
       assertEquals(badDN, streamFactory.getFailedLocations().get(0));
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testFailedFailoverSeekPreservesReadPosition(boolean explicitSeek) throws IOException {
+    byte[] data = generateData(4096).array();
+    BlockLocationInfo info = ECStreamTestUtil.createKeyInfo(repConfig, data.length,
+        ECStreamTestUtil.createIndexMap(1, 2, 3, 4, 5));
+    ECStreamTestUtil.TestBlockInputStream direct = spy(
+        new ECStreamTestUtil.TestBlockInputStream(info.getBlockID(), data.length, ByteBuffer.wrap(data)));
+    ECBlockReconstructedStripeInputStream stripeReader = mock(ECBlockReconstructedStripeInputStream.class);
+    IOException failure = new IOException("injected stripe read failure");
+    when(stripeReader.getLength()).thenReturn((long) data.length);
+    when(stripeReader.readStripe(any())).thenThrow(failure);
+    ECBlockReconstructedInputStream rejected =
+        new ECBlockReconstructedInputStream(repConfig, new ElasticByteBufferPool(), stripeReader);
+    AtomicInteger failovers = new AtomicInteger();
+    ECBlockInputStreamFactory factory = (reconstruct, failed, replication, block, xceiver, refresh, config) -> {
+      if (!reconstruct) {
+        return direct;
+      }
+      return failovers.getAndIncrement() == 0 ? rejected
+          : streamFactory.create(true, failed, replication, block, xceiver, refresh, config);
+    };
+
+    int offset = 1024;
+    byte[] bytes = new byte[100];
+    try (ECBlockInputStreamProxy stream = new ECBlockInputStreamProxy(repConfig, info, null, null,
+        factory, conf.getObject(OzoneClientConfig.class))) {
+      stream.seek(offset);
+      if (explicitSeek) {
+        direct.setShouldErrorOnSeek(true);
+        assertSame(failure, assertThrows(IOException.class, () -> stream.seek(2048)));
+      } else {
+        direct.setShouldError(true, offset,
+            new BadDataLocationException(info.getPipeline().getFirstNode(), "injected direct read failure"));
+        assertSame(failure, assertThrows(IOException.class, () -> stream.read(bytes)));
+      }
+
+      assertEquals(offset, stream.getPos());
+      assertEquals(data.length - offset, stream.getRemaining());
+      verify(stripeReader).close();
+      verify(direct, never()).close();
+      assertEquals(bytes.length, stream.read(bytes));
+      assertArrayEquals(Arrays.copyOfRange(data, offset, offset + bytes.length), bytes);
+      assertEquals(offset + bytes.length, stream.getPos());
+      assertEquals(explicitSeek ? 1 : 2, failovers.get());
+    }
+    verify(direct).close();
   }
 
   @Test
