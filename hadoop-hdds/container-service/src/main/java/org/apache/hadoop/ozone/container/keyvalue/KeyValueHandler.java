@@ -26,6 +26,7 @@ import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Res
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CLOSED_CONTAINER_IO;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_ALREADY_EXISTS;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_INTERNAL_ERROR;
+import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_NOT_OPEN;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_UNHEALTHY;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.DELETE_ON_NON_EMPTY_CONTAINER;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.DELETE_ON_OPEN_CONTAINER;
@@ -111,6 +112,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.PutSmallFi
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ReadBlockRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Type;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.WriteChunkRequestProto;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.ByteStringConversion;
 import org.apache.hadoop.hdds.scm.OzoneClientConfig;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
@@ -343,7 +345,10 @@ public class KeyValueHandler extends Handler {
 
     switch (cmdType) {
     case CreateContainer:
-      return handler.handleCreateContainer(request, kvContainer);
+      // A request not sent through Ratis, e.g. EC, has no DispatcherContext.
+      final ReplicationType type = dispatcherContext != null ? dispatcherContext.getReplicationType()
+          : ContainerData.getDefaultReplicationType(request.getCreateContainer().getReplicaIndex());
+      return handler.handleCreateContainer(request, kvContainer, type);
     case ReadContainer:
       return handler.handleReadContainer(request, kvContainer);
     case UpdateContainer:
@@ -445,9 +450,11 @@ public class KeyValueHandler extends Handler {
   /**
    * Handles Create Container Request. If successful, adds the container to
    * ContainerSet and sends an ICR to the SCM.
+   *
+   * @param replicationType the {@link ReplicationType} of the pipeline creating the container.
    */
   ContainerCommandResponseProto handleCreateContainer(
-      ContainerCommandRequestProto request, KeyValueContainer kvContainer) {
+      ContainerCommandRequestProto request, KeyValueContainer kvContainer, ReplicationType replicationType) {
     if (!request.hasCreateContainer()) {
       if (LOG.isDebugEnabled()) {
         LOG.debug("Malformed Create Container request. trace ID: {}",
@@ -486,13 +493,11 @@ public class KeyValueHandler extends Handler {
         ContainerLayoutVersion.getConfiguredVersion(conf);
     KeyValueContainerData newContainerData = new KeyValueContainerData(
         containerID, layoutVersion, maxContainerSize, request.getPipelineID(),
-        getDatanodeId());
+        getDatanodeId(), replicationType, request.getCreateContainer().getReplicaIndex());
     State state = request.getCreateContainer().getState();
     if (state != null) {
       newContainerData.setState(state);
     }
-    newContainerData.setReplicaIndex(request.getCreateContainer()
-        .getReplicaIndex());
 
     // TODO: Add support to add metadataList to ContainerData. Add metadata
     // to container during creation.
@@ -1396,6 +1401,9 @@ public class KeyValueHandler extends Handler {
       break;
     case UNHEALTHY:
       result = CONTAINER_UNHEALTHY;
+      break;
+    case DELETED:
+      result = CONTAINER_NOT_OPEN;
       break;
     case INVALID:
       result = INVALID_CONTAINER_STATE;

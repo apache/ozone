@@ -30,7 +30,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -129,8 +129,7 @@ final class ObjectEndpointStreaming {
       long metadataLatencyNs = METRICS.updatePutKeyMetadataStats(startNanos);
       writeGuard.onKeyOpened(onKeyOpened);
       writeLen = writeGuard.copyFrom(body, bufferSize);
-      md5Hash = DatatypeConverter.printHexBinary(body.getMessageDigest(OzoneConsts.MD5_HASH).digest())
-          .toLowerCase();
+      md5Hash = Hex.encodeHexString(body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
       perf.appendMetaLatencyNanos(metadataLatencyNs);
       writeGuard.getMetadata().put(OzoneConsts.ETAG, md5Hash);
 
@@ -200,7 +199,7 @@ final class ObjectEndpointStreaming {
           METRICS.updateCopyKeyMetadataStats(startNanos);
       writeLen = writeGuard.copyFrom(body, bufferSize);
       eTag = reusedETag != null ? reusedETag
-          : DatatypeConverter.printHexBinary(body.getMessageDigest().digest()).toLowerCase();
+          : Hex.encodeHexString(body.getMessageDigest().digest());
       perf.appendMetaLatencyNanos(metadataLatencyNs);
       writeGuard.getMetadata().put(OzoneConsts.ETAG, eTag);
       writeGuard.markTransferComplete();
@@ -225,8 +224,8 @@ final class ObjectEndpointStreaming {
         long metadataLatencyNs = METRICS.updatePutKeyMetadataStats(startNanos);
         writeGuard.onKeyOpened(onKeyOpened);
         long putLength = writeGuard.copyFrom(body, chunkSize);
-        eTag = DatatypeConverter.printHexBinary(
-            body.getMessageDigest(OzoneConsts.MD5_HASH).digest()).toLowerCase();
+        eTag = Hex.encodeHexString(
+            body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
         String clientContentMD5 = headers.getHeaderString(S3Consts.CHECKSUM_HEADER);
         if (clientContentMD5 != null) {
           CheckedRunnable<IOException> checkContentMD5Hook = () -> {

@@ -32,7 +32,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.DoubleConsumer;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdfs.protocol.SnapshotDiffReport.DiffReportEntry;
 import org.apache.hadoop.hdfs.protocol.SnapshotDiffReport.DiffType;
@@ -67,7 +66,7 @@ public final class MergeJoinSnapDiffWriter {
    * Call {@link SnapDiffJobStore#isReportDependencyOrdered()} on {@code store} after this
    * returns to read whether dependency ordering was applied.
    */
-  public static Pair<Long, String> writeReport(SnapshotDiffManager manager,
+  public static ReportWriteResult writeReport(SnapshotDiffManager manager,
       SnapDiffJobStore store, long bucketObjectId, boolean isFso,
       boolean dependencyOrderingEnabled, DoubleConsumer reportProgress) throws IOException {
     store.beginReportWrite();

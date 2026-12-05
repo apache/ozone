@@ -81,10 +81,11 @@ import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.ResponseBuilder;
 import javax.ws.rs.core.Response.Status;
 import javax.ws.rs.core.StreamingOutput;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
+import org.apache.hadoop.fs.StreamCapabilities;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.scm.client.HddsClientUtils;
@@ -133,6 +134,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   private static final String PATH = "path";
   // Default Content-Type for objects stored without one, matching S3.
   private static final String DEFAULT_CONTENT_TYPE = "binary/octet-stream";
+  // Content-Type of FSO directory keys, the marker clients use to recognize directories.
+  private static final String DIRECTORY_CONTENT_TYPE = "application/x-directory";
 
   private static final Logger LOG =
       LoggerFactory.getLogger(ObjectEndpoint.class);
@@ -320,9 +323,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           perf.appendMetaLatencyNanos(metadataLatencyNs);
           output.onKeyOpened(derivedKey -> attachChunkValidator(chunkInputStreamInfo, keyPath, derivedKey));
           putLength = output.copyFrom(multiDigestInputStream, getIOBufferSize(expectedLength));
-          md5Hash = DatatypeConverter.printHexBinary(
-                  multiDigestInputStream.getMessageDigest(OzoneConsts.MD5_HASH).digest())
-              .toLowerCase();
+          md5Hash = Hex.encodeHexString(
+                  multiDigestInputStream.getMessageDigest(OzoneConsts.MD5_HASH).digest());
           output.getMetadata().put(OzoneConsts.ETAG, md5Hash);
 
           String clientContentMD5 = getHeaders().getHeaderString(S3Consts.CHECKSUM_HEADER);
@@ -458,9 +460,17 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
         StreamingOutput output = dest -> {
           try (OzoneInputStream ozoneInputStream = keyDetails.getContent()) {
-            ozoneInputStream.seek(startOffset);
-            long readLength = IOUtils.copyLarge(ozoneInputStream, dest, 0,
-                copyLength, new byte[getIOBufferSize(copyLength)]);
+            byte[] buffer = new byte[getIOBufferSize(copyLength)];
+            long readLength;
+            if (copyLength <= buffer.length && ozoneInputStream.hasCapability(StreamCapabilities.PREADBYTEBUFFER)) {
+              // A positioned read asks the datanode for the range only, without pre-read.
+              ozoneInputStream.readFully(startOffset, buffer, 0, (int) copyLength);
+              dest.write(buffer, 0, (int) copyLength);
+              readLength = copyLength;
+            } else {
+              ozoneInputStream.seek(startOffset);
+              readLength = IOUtils.copyLarge(ozoneInputStream, dest, 0, copyLength, buffer);
+            }
             getMetrics().incGetKeySuccessLength(readLength);
             perf.appendSizeBytes(readLength);
           }
@@ -479,22 +489,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       responseBuilder.header(ACCEPT_RANGE_HEADER, RANGE_HEADER_SUPPORTED_UNIT);
       addEntityTagHeader(responseBuilder, keyDetails);
-
-      MultivaluedMap<String, String> queryParams =
-          getContext().getUriInfo().getQueryParameters();
-
-      // Content-Type comes from the stored object, not the request header;
-      // response-content-type still overrides it.
-      String contentType = queryParams.getFirst("response-content-type");
-      if (contentType == null) {
-        contentType = contentTypeOf(keyDetails);
-      }
-      responseBuilder.header(HttpHeaders.CONTENT_TYPE, contentType);
-
-      for (Map.Entry<String, String> entry : overrideQueryParameter.entrySet()) {
-        addStoredObjectHeader(responseBuilder, keyDetails, queryParams, entry.getKey(),
-            entry.getValue());
-      }
+      addStoredObjectHeaders(responseBuilder, keyDetails);
 
       addLastModifiedDate(responseBuilder, keyDetails);
       addExpirationIfAny(responseBuilder, readResult);
@@ -611,14 +606,29 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   private void addStoredObjectHeaders(ResponseBuilder responseBuilder, OzoneKey key) {
     MultivaluedMap<String, String> queryParams =
         getContext().getUriInfo().getQueryParameters();
+
+    // Content-Type comes from the stored object, not the request header;
+    // response-content-type still overrides it.
+    String contentType = queryParams.getFirst("response-content-type");
+    if (contentType == null) {
+      contentType = contentTypeOf(key);
+    }
+    responseBuilder.header(HttpHeaders.CONTENT_TYPE, contentType);
+
     for (Map.Entry<String, String> entry : overrideQueryParameter.entrySet()) {
       addStoredObjectHeader(responseBuilder, key, queryParams, entry.getKey(),
           entry.getValue());
     }
   }
 
-  /** Returns the object's stored Content-Type, or the default if absent. */
+  /**
+   * Returns {@code application/x-directory} for FSO directory keys, otherwise
+   * the object's stored Content-Type, or the default if absent.
+   */
   private static String contentTypeOf(OzoneKey key) {
+    if (!key.isFile()) {
+      return DIRECTORY_CONTENT_TYPE;
+    }
     String contentType = key.getMetadata().get(HttpHeaders.CONTENT_TYPE);
     return contentType != null ? contentType : DEFAULT_CONTENT_TYPE;
   }
@@ -754,8 +764,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           .header(HttpHeaders.CONTENT_LENGTH, endOffset - startOffset + 1)
           .header(CONTENT_RANGE_HEADER, contentRangeVal);
     }
-    response.header(HttpHeaders.CONTENT_TYPE, contentTypeOf(key))
-        .header(STORAGE_CLASS_HEADER, s3StorageType.toString())
+    response.header(STORAGE_CLASS_HEADER, s3StorageType.toString())
         .header(ACCEPT_RANGE_HEADER, RANGE_HEADER_SUPPORTED_UNIT);
     addEntityTagHeader(response, key);
     addStoredObjectHeaders(response, key);
@@ -1092,7 +1101,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
               copyLengthHolder[0] = writeGuard.copyFrom(
                   sourceDigestInputStream, getIOBufferSize(finalLength));
               writeGuard.getMetadata().putAll(sourceKeyDetails.getMetadata());
-              final String md5Hash = DatatypeConverter.printHexBinary(md5Digest.digest()).toLowerCase();
+              final String md5Hash = Hex.encodeHexString(md5Digest.digest());
               writeGuard.getMetadata().put(OzoneConsts.ETAG, md5Hash);
               writeGuard.addPreCommit(
                   () -> requirePartETag(writeGuard.getMetadata()));
@@ -1120,7 +1129,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           writeGuard.onKeyOpened(derivedKey -> attachChunkValidator(chunkInputStreamInfo, key, derivedKey));
           putLength = writeGuard.copyFrom(multiDigestInputStream, getIOBufferSize(expectedLength));
           final byte[] digest = multiDigestInputStream.getMessageDigest(OzoneConsts.MD5_HASH).digest();
-          final String md5Hash = DatatypeConverter.printHexBinary(digest).toLowerCase();
+          final String md5Hash = Hex.encodeHexString(digest);
           final String clientContentMD5 = getHeaders().getHeaderString(S3Consts.CHECKSUM_HEADER);
           if (clientContentMD5 != null) {
             final CheckedRunnable<IOException> checkContentMD5Hook = () -> {
@@ -1239,7 +1248,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         perf.appendMetaLatencyNanos(metadataLatencyNs);
         copyLength = dest.copyFrom(src, getIOBufferSize(expectedLength));
         eTag = reusedETag != null ? reusedETag
-            : DatatypeConverter.printHexBinary(src.getMessageDigest().digest()).toLowerCase();
+            : Hex.encodeHexString(src.getMessageDigest().digest());
         dest.getMetadata().put(OzoneConsts.ETAG, eTag);
         dest.markTransferComplete();
       }

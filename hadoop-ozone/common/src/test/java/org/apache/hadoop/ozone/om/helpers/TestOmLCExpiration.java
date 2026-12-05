@@ -177,6 +177,25 @@ class TestOmLCExpiration {
   }
 
   @Test
+  public void testValidationInTestMode() {
+    long currentTime = System.currentTimeMillis();
+    OmLCExpiration.setTest(true);
+    try {
+      // Days 0 and non-midnight UTC Date are allowed in test mode
+      assertDoesNotThrow(() -> new OmLCExpiration.Builder().setDays(0).build().valid(currentTime));
+      assertDoesNotThrow(() -> new OmLCExpiration.Builder().setDate("2099-10-10T10:00:00Z").build().valid(currentTime));
+
+      // Negative Days and past Date are still rejected
+      assertOMException(() -> new OmLCExpiration.Builder().setDays(-1).build().valid(currentTime), INVALID_REQUEST,
+          "'Days' for Expiration action must be a positive integer");
+      assertOMException(() -> new OmLCExpiration.Builder().setDate(getFutureDateString(-1)).build().valid(currentTime),
+          INVALID_REQUEST, "'Date' must be in the future");
+    } finally {
+      OmLCExpiration.setTest(false);
+    }
+  }
+
+  @Test
   public void testIsExpiredWithDate() throws OMException {
     long now = System.currentTimeMillis();
     long beforeDate = Instant.parse("2019-12-31T00:00:00Z").toEpochMilli();
