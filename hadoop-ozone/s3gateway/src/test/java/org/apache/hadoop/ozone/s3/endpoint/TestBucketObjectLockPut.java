@@ -174,6 +174,13 @@ public class TestBucketObjectLockPut {
   }
 
   @Test
+  void rejectsUnexpectedAttributesAndText() throws Exception {
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED + "<Rule unexpected='value'/>")));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED + "unexpected")));
+    verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
+  }
+
+  @Test
   void acceptsXmlAtBodySizeLimit() throws Exception {
     assertSucceeds(() -> put(configurationWithSize(MAX_BODY_BYTES)));
     verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, BucketRetention.empty());

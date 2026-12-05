@@ -30,10 +30,8 @@ import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.MultivaluedMap;
 import javax.ws.rs.ext.MessageBodyReader;
 import javax.xml.bind.JAXBContext;
-import javax.xml.bind.Unmarshaller;
 import javax.xml.bind.UnmarshallerHandler;
 import javax.xml.parsers.SAXParserFactory;
-import javax.xml.validation.Schema;
 import org.apache.hadoop.util.XMLUtils;
 import org.xml.sax.InputSource;
 import org.xml.sax.XMLReader;
@@ -48,15 +46,9 @@ public class MessageUnmarshaller<T> implements MessageBodyReader<T> {
   private final JAXBContext context;
   private final SAXParserFactory saxParserFactory;
   private final Class<T> cls;
-  private final Schema schema;
 
   public MessageUnmarshaller(Class<T> cls) {
-    this(cls, null);
-  }
-
-  MessageUnmarshaller(Class<T> cls, Schema schema) {
     this.cls = cls;
-    this.schema = schema;
 
     try {
       context = JAXBContext.newInstance(cls);
@@ -81,12 +73,8 @@ public class MessageUnmarshaller<T> implements MessageBodyReader<T> {
   ) throws WebApplicationException {
     try {
       XMLReader xmlReader = saxParserFactory.newSAXParser().getXMLReader();
-      Unmarshaller unmarshaller = context.createUnmarshaller();
-      if (schema != null) {
-        unmarshaller.setSchema(schema);
-        unmarshaller.setEventHandler(event -> false);
-      }
-      UnmarshallerHandler unmarshallerHandler = unmarshaller.getUnmarshallerHandler();
+      UnmarshallerHandler unmarshallerHandler =
+          context.createUnmarshaller().getUnmarshallerHandler();
       XmlNamespaceFilter filter =
           createNamespaceFilter();
       filter.setContentHandler(unmarshallerHandler);
