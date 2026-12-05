@@ -155,6 +155,14 @@ public class CompactionService extends BackgroundService {
     CompactDBUtil.compactTable(omMetadataManager, tableName, getBottommostLevelCompaction());
   }
 
+  /**
+   * Returns the number of point deletion entries (tombstones) for the given table in levels above the bottommost
+   * level, which is the pressure the scheduled compaction policy can actually process.
+   */
+  protected long getTombstoneCount(String tableName) throws IOException {
+    return CompactDBUtil.countTombstonesAboveBottommostLevel(omMetadataManager, tableName);
+  }
+
   private class CompactTask implements BackgroundTask {
     private final String tableName;
 
@@ -174,6 +182,18 @@ public class CompactionService extends BackgroundService {
         return BackgroundTaskResult.EmptyTaskResult.newResult();
       }
       LOG.debug("Running CompactTask");
+
+      long minTombstoneCount = config.getMinTombstoneCount();
+      if (minTombstoneCount > 0) {
+        long tombstoneCount = getTombstoneCount(tableName);
+        if (tombstoneCount < minTombstoneCount) {
+          LOG.debug("Skipping compaction for table \"{}\": tombstone count {} is below the configured threshold {}.",
+              tableName, tombstoneCount, minTombstoneCount);
+          return BackgroundTaskResult.EmptyTaskResult.newResult();
+        }
+        LOG.info("Triggering compaction for table \"{}\": tombstone count {} meets the configured threshold {}.",
+            tableName, tombstoneCount, minTombstoneCount);
+      }
 
       compactFully(tableName);
       numCompactions.incrementAndGet();
