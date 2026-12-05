@@ -67,6 +67,7 @@ import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.util.Time;
 import org.apache.ratis.protocol.exceptions.NotLeaderException;
+import org.apache.ratis.util.function.CheckedSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -224,14 +225,26 @@ public class PipelineManagerImpl implements PipelineManager {
       List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes,
       StorageTier storageTier)
       throws IOException {
+    return createAndRegisterPipeline(replicationConfig, storageTier,
+        () -> pipelineFactory.create(replicationConfig, excludedNodes, favoredNodes, storageTier));
+  }
+
+  @Override
+  public Pipeline createPipeline(ReplicationConfig replicationConfig, List<DatanodeDetails> excludedNodes,
+      List<DatanodeDetails> favoredNodes) throws IOException {
+    return createAndRegisterPipeline(replicationConfig, null,
+        () -> pipelineFactory.create(replicationConfig, excludedNodes, favoredNodes));
+  }
+
+  private Pipeline createAndRegisterPipeline(ReplicationConfig replicationConfig, StorageTier storageTier,
+      CheckedSupplier<Pipeline, IOException> create) throws IOException {
     checkIfPipelineCreationIsAllowed(replicationConfig);
 
     acquireWriteLock();
     final Pipeline pipeline;
     try {
       try {
-        pipeline = pipelineFactory.create(replicationConfig,
-            excludedNodes, favoredNodes, storageTier);
+        pipeline = create.get();
       } catch (IOException e) {
         LOG.debug("Failed to create pipeline with replicationConfig {} " +
             "storageTier {}.", replicationConfig, storageTier, e);
@@ -721,7 +734,11 @@ public class PipelineManagerImpl implements PipelineManager {
 
   @Override
   public boolean checkSpaceAndRecordAllocation(Pipeline pipeline, ContainerID containerID) {
-    StorageType storageType = getStorageType(pipeline);
+    return checkSpaceAndRecordAllocation(pipeline, containerID, getStorageType(pipeline));
+  }
+
+  @Override
+  public boolean checkSpaceAndRecordAllocation(Pipeline pipeline, ContainerID containerID, StorageType storageType) {
     final Set<DatanodeDetails> datanodeDetails = pipeline.getNodeSet();
     final List<DatanodeInfo> datanodeInfos = new ArrayList<>(datanodeDetails.size());
     for (DatanodeDetails dn : datanodeDetails) {

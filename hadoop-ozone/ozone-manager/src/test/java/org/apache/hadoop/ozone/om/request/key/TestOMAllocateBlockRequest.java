@@ -63,6 +63,7 @@ import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.ipc_.Server;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.KeyManager;
+import org.apache.hadoop.ozone.om.OmWritePlacement;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
@@ -77,6 +78,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.UserInfo;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
@@ -733,6 +736,33 @@ public class TestOMAllocateBlockRequest extends OMKeyRequestTests {
         getBucketLayout(), storagePolicy, allowFallback);
     // OMKeyRequestTests stubs OzoneManager#getBucketInfo with an empty bucket, which preExecute reads.
     when(ozoneManager.getBucketInfo(volumeName, bucketName)).thenReturn(bucket);
+  }
+
+  @Test
+  public void testOrdinaryRequestUsesSixArgumentAllocation() throws Exception {
+    when(ozoneManager.getWritePlacement(any())).thenReturn(OmWritePlacement.ORDINARY);
+    addVolumeAndBucketWithPolicy(null, true);
+    addKeyToOpenKeyTable(volumeName, bucketName);
+    IOException failure = new IOException("SCM unavailable");
+    when(scmBlockLocationProtocol.allocateBlock(anyLong(), anyInt(), any(), any(), any(), any())).thenThrow(failure);
+    OMAllocateBlockRequest request = getOmAllocateBlockRequest(createAllocateBlockRequest());
+    assertSame(failure, assertThrows(IOException.class, () -> request.preExecute(ozoneManager)));
+    verify(scmBlockLocationProtocol, never()).allocateBlock(anyLong(), anyInt(), any(), any(), any(), any(),
+        any(), anyBoolean());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testOffRejectsAllocationForRecordedPolicy(boolean policyOnBucket) throws Exception {
+    when(ozoneManager.getWritePlacement(any())).thenReturn(OmWritePlacement.ORDINARY);
+    addVolumeAndBucketWithPolicy(policyOnBucket ? OzoneStoragePolicy.WARM : null, true);
+    addKeyToOpenKeyTable(volumeName, bucketName, policyOnBucket ? null : OzoneStoragePolicy.HOT);
+    OMAllocateBlockRequest request = getOmAllocateBlockRequest(createAllocateBlockRequest());
+    assertEquals(OMException.ResultCodes.INVALID_REQUEST,
+        assertThrows(OMException.class, () -> request.preExecute(ozoneManager)).getResult());
+    verify(scmBlockLocationProtocol, never()).allocateBlock(anyLong(), anyInt(), any(), any(), any(), any());
+    verify(scmBlockLocationProtocol, never()).allocateBlock(anyLong(), anyInt(), any(), any(), any(), any(),
+        any(), anyBoolean());
   }
 
   private void verifyPolicySentToScm(StoragePolicy expectedPolicy, boolean expectedAllowFallback) throws Exception {

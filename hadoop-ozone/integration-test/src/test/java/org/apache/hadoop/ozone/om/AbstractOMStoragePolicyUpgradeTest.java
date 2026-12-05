@@ -27,6 +27,7 @@ import org.apache.hadoop.hdds.client.StoragePolicy;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.ozone.MiniOzoneCluster;
+import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -59,6 +60,7 @@ public abstract class AbstractOMStoragePolicyUpgradeTest {
   public void init() throws Exception {
     conf.setInt(OMStorage.TESTING_INIT_APPARENT_VERSION_KEY,
         OzoneManagerVersion.S3_IF_NONE_MATCH_ETAG.serialize());
+    conf.setBoolean(OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED, true);
     configure(conf);
 
     cluster = MiniOzoneCluster.newBuilder(conf)

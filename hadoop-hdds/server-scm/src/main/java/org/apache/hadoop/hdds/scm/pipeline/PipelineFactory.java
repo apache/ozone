@@ -82,7 +82,10 @@ public class PipelineFactory {
   public Pipeline create(
       ReplicationConfig replicationConfig, List<DatanodeDetails> excludedNodes,
       List<DatanodeDetails> favoredNodes) throws IOException {
-    return create(replicationConfig, excludedNodes, favoredNodes, StorageTier.getDefaultTier());
+    Pipeline pipeline = providers.get(replicationConfig.getReplicationType())
+        .create(replicationConfig, excludedNodes, favoredNodes);
+    checkPipeline(pipeline);
+    return pipeline;
   }
 
   public Pipeline create(

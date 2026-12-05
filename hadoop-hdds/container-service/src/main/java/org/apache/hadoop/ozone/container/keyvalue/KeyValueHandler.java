@@ -100,6 +100,7 @@ import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.StorageTypeUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
+import org.apache.hadoop.hdds.conf.FeatureSelector;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -200,6 +201,13 @@ public class KeyValueHandler extends Handler {
 
   private final BlockManager blockManager;
   private final ChunkManager chunkManager;
+
+  @FunctionalInterface
+  private interface OrdinaryContainerCreator {
+    void create(KeyValueContainer container) throws StorageContainerException;
+  }
+
+  private final OrdinaryContainerCreator ordinaryContainerCreator;
   private final VolumeChoosingPolicy volumeChoosingPolicy;
   private final long maxContainerSize;
   private final long maxDeleteLockWaitMs;
@@ -247,6 +255,10 @@ public class KeyValueHandler extends Handler {
     this.checksumManager = checksumManager;
     this.volumeChoosingPolicy = volumeChoosingPolicy != null ? volumeChoosingPolicy
         : VolumeChoosingPolicyFactory.getPolicy(config);
+    ordinaryContainerCreator = new FeatureSelector(config, OzoneConfigKeys.STORAGE_POLICY).select(
+        OzoneConfigKeys.STORAGE_POLICY,
+        () -> container -> container.create(volumeSet, this.volumeChoosingPolicy, clusterId),
+        () -> container -> container.create(volumeSet, this.volumeChoosingPolicy, clusterId, null));
 
     maxContainerSize = (long) config.getStorageSize(
         ScmConfigKeys.OZONE_SCM_CONTAINER_SIZE,
@@ -519,7 +531,11 @@ public class KeyValueHandler extends Handler {
     containerIdLock.lock();
     try {
       if (containerSet.getContainer(containerID) == null) {
-        newContainer.create(volumeSet, volumeChoosingPolicy, clusterId, storageType);
+        if (storageType == null && newContainerData.getReplicaIndex() == 0 && state != RECOVERING) {
+          ordinaryContainerCreator.create(newContainer);
+        } else {
+          newContainer.create(volumeSet, volumeChoosingPolicy, clusterId, storageType);
+        }
         if (RECOVERING == newContainer.getContainerState()) {
           created = containerSet.addContainerByOverwriteMissingContainer(newContainer);
         } else {

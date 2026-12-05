@@ -45,6 +45,7 @@ import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
+import org.apache.hadoop.hdds.client.StorageTier;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
@@ -628,7 +629,7 @@ public class MiniOzoneClusterImpl implements MiniOzoneCluster {
         pm.deletePipeline(p.getId());
       }
 
-      pm.createPipeline(threeWay);
+      pm.createPipeline(threeWay, StorageTier.getDefaultTier());
     }
 
     /**

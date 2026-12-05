@@ -185,11 +185,13 @@ import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
 import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
+import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfigValidator;
 import org.apache.hadoop.hdds.client.ReplicationType;
 import org.apache.hadoop.hdds.conf.ConfigurationException;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
+import org.apache.hadoop.hdds.conf.FeatureSelector;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.ReconfigurationHandler;
 import org.apache.hadoop.hdds.conf.TracingReconfigurationCallback;
@@ -438,6 +440,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   private final Text omRpcAddressTxt;
   private OzoneConfiguration configuration;
   private OmConfig config;
+  private final OmWritePlacement ratisWritePlacement;
   private KeyLifecycleServiceConfig keyLifecycleServiceConfig;
   private RPC.Server omRpcServer;
   private GrpcOzoneManagerServer omS3gGrpcServer;
@@ -818,6 +821,8 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     omClientProtocolMetrics = ProtocolMessageMetrics
         .create("OmClientProtocol", "Ozone Manager RPC endpoint",
             OzoneManagerProtocolProtos.Type.class);
+    ratisWritePlacement = new FeatureSelector(conf, OzoneConfigKeys.STORAGE_POLICY).select(
+        OzoneConfigKeys.STORAGE_POLICY, () -> OmWritePlacement.ORDINARY, () -> OmWritePlacement.STORAGE_POLICY);
     String configuredStoragePolicy = conf.get(
         OZONE_OM_DEFAULT_STORAGE_POLICY_KEY,
         OZONE_OM_DEFAULT_STORAGE_POLICY_DEFAULT);
@@ -5196,6 +5201,11 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
 
   public OzoneConfiguration getConfiguration() {
     return configuration;
+  }
+
+  /** Returns the write behavior selected at startup for the given replication configuration. */
+  public OmWritePlacement getWritePlacement(ReplicationConfig replication) {
+    return replication instanceof RatisReplicationConfig ? ratisWritePlacement : OmWritePlacement.STORAGE_POLICY;
   }
 
   public OmConfig getConfig() {

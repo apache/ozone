@@ -118,7 +118,13 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
       // also require READ on the bucket, which creating an upload does not need.
       final OmBucketInfo bucketInfo = getBucketInfo(ozoneManager.getMetadataManager(),
           resolvedArgsBuilder.getVolumeName(), resolvedArgsBuilder.getBucketName());
-      resolvedArgsBuilder.setStoragePolicy(OzoneStoragePolicy.toProto(getStoragePolicy(bucketInfo, keyArgs)));
+      ReplicationConfig replication = OzoneConfigUtil.resolveReplicationConfigPreference(keyArgs.getType(),
+          keyArgs.getFactor(), keyArgs.getEcReplicationConfig(),
+          bucketInfo == null ? null : bucketInfo.getDefaultReplicationConfig(), ozoneManager);
+      StoragePolicy policy = getStoragePolicy(ozoneManager, replication, bucketInfo, keyArgs);
+      if (policy != null) {
+        resolvedArgsBuilder.setStoragePolicy(OzoneStoragePolicy.toProto(policy));
+      }
     }
     final KeyArgs resolvedArgs = resolvedArgsBuilder.build();
     int schemaVersion = resolveMultipartSchemaVersion(ozoneManager);

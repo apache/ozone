@@ -53,6 +53,7 @@ import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OmMetadataReader;
+import org.apache.hadoop.ozone.om.OmWritePlacement;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -154,6 +155,7 @@ public class S3MultipartRequestTests {
    * on the request. Without this the version manager mock reports the feature as not finalized.
    */
   protected void finalizeStoragePolicySupport() {
+    when(ozoneManager.getWritePlacement(any())).thenReturn(OmWritePlacement.STORAGE_POLICY);
     when(ozoneManager.getVersionManager()
         .isAllowed(OzoneManagerVersion.STORAGE_POLICY_SUPPORT)).thenReturn(true);
   }

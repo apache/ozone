@@ -98,6 +98,22 @@ public class TestStorageTypeVolumeChoosingPolicy {
   }
 
   @Test
+  public void testOrdinaryAllocationCanUseNonDefaultVolume() throws Exception {
+    HddsVolume disk = createVolume("disk", StorageType.DISK);
+    HddsVolume ssd = createVolume("ssd", StorageType.SSD);
+    disk.incCommittedBytes(disk.getCurrentUsage().getCapacity());
+    List<HddsVolume> volumes = Arrays.asList(disk, ssd);
+    RoundRobinVolumeChoosingPolicy policy = new RoundRobinVolumeChoosingPolicy();
+    policy.init(StorageType.DISK);
+
+    assertThrows(DiskOutOfSpaceException.class, () -> policy.chooseVolume(volumes, 1L, null));
+    assertSame(ssd, policy.chooseVolume(volumes, 1L));
+    assertEquals(1L, ssd.getCommittedBytes());
+    ssd.incCommittedBytes(ssd.getCurrentUsage().getCapacity());
+    assertThrows(DiskOutOfSpaceException.class, () -> policy.chooseVolume(volumes, 1L));
+  }
+
+  @Test
   public void testRequestedStorageTypeOverridesDefaultStorageType() throws Exception {
     HddsVolume diskVolume = createVolume("disk", StorageType.DISK);
     HddsVolume ssdVolume = createVolume("ssd", StorageType.SSD);

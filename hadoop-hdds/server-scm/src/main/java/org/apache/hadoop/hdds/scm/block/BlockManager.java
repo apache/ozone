@@ -21,6 +21,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
+import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StoragePolicy;
 import org.apache.hadoop.hdds.scm.container.common.helpers.AllocatedBlock;
@@ -33,6 +34,12 @@ import org.apache.hadoop.ozone.common.BlockGroup;
  *  Container is transparent to these APIs.
  */
 public interface BlockManager extends Closeable {
+  /** Allocates a block for a request carrying no storage policy. */
+  default AllocatedBlock allocateBlock(long size, ReplicationConfig replicationConfig, String owner,
+      ExcludeList excludeList) throws IOException, TimeoutException {
+    return allocateBlock(size, replicationConfig, owner, excludeList, OzoneStoragePolicy.getDefaultPolicy(), false);
+  }
+
   /**
    * Allocates a new block for a given size.
    * @param size - Block Size

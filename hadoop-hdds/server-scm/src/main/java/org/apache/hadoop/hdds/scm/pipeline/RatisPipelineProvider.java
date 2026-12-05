@@ -67,6 +67,69 @@ public class RatisPipelineProvider
         OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATASTREAM_ENABLED_DEFAULT);
   }
 
+  private boolean exceedPipelineNumberLimit(RatisReplicationConfig replicationConfig) {
+    // Apply limits only for replication factor THREE
+    if (replicationConfig.getReplicationFactor() != ReplicationFactor.THREE) {
+      return false;
+    }
+
+    PipelineStateManager pipelineStateManager = getPipelineStateManager();
+    int totalActivePipelines = pipelineStateManager.getPipelines(replicationConfig).size();
+    int closedPipelines = pipelineStateManager.getPipelines(replicationConfig, PipelineState.CLOSED).size();
+    int openPipelines = totalActivePipelines - closedPipelines;
+    // Check per-datanode pipeline limit
+    if (datanodePipelineLimit > 0) {
+      int healthyNodeCount = getNodeManager()
+          .getNodeCount(NodeStatus.inServiceHealthy());
+      int allowedOpenPipelines = (datanodePipelineLimit * healthyNodeCount)
+          / replicationConfig.getRequiredNodes();
+      return openPipelines >= allowedOpenPipelines;
+    }
+    // Check global pipeline limit
+    if (pipelineNumberLimit > 0) {
+      int factorOnePipelineCount = pipelineStateManager
+          .getPipelines(RatisReplicationConfig.getInstance(ReplicationFactor.ONE)).size();
+      int allowedOpenPipelines = pipelineNumberLimit - factorOnePipelineCount;
+      return openPipelines >= allowedOpenPipelines;
+    }
+    // No limits are set
+    return false;
+  }
+
+  @Override
+  public synchronized Pipeline create(RatisReplicationConfig replicationConfig,
+      List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes)
+      throws IOException {
+    if (exceedPipelineNumberLimit(replicationConfig)) {
+      String limitInfo = (datanodePipelineLimit > 0)
+          ? String.format("per datanode: %d", datanodePipelineLimit)
+          : String.format(": %d", pipelineNumberLimit);
+
+      throw new SCMException(
+          String.format("Cannot create pipeline as it would exceed the limit %s replicationConfig: %s",
+              limitInfo, replicationConfig),
+          SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE
+      );
+    }
+
+    final List<DatanodeDetails> dns;
+    final ReplicationFactor factor =
+        replicationConfig.getReplicationFactor();
+    switch (factor) {
+    case ONE:
+      dns = pickNodesNotUsed(replicationConfig, getMinRatisVolumeSizeBytes(), getContainerSizeBytes());
+      break;
+    case THREE:
+      dns = chooseThreeFactorDatanodes(excludedNodes, favoredNodes, factor.getNumber(), isRatisStreamingEnabled);
+
+      break;
+    default:
+      throw new IllegalStateException("Unknown factor: " + factor.name());
+    }
+
+    return createPipeline(RatisReplicationConfig.getInstance(factor), dns);
+  }
+
   private boolean exceedPipelineNumberLimit(
       RatisReplicationConfig replicationConfig, StorageTier storageTier) {
     // Apply limits only for replication factor THREE

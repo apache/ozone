@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
@@ -43,6 +44,7 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos.StoragePolicyProto;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
+import org.apache.hadoop.ozone.om.OmWritePlacement;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
@@ -477,6 +479,16 @@ public class TestOMBucketCreateRequest extends BucketRequestTests {
     assertThat(result.getStoragePolicy()).isEqualTo(OzoneStoragePolicy.getDefaultPolicy().toProto());
     assertThat(result.hasAllowFallbackStoragePolicy()).isTrue();
     assertThat(result.getAllowFallbackStoragePolicy()).isTrue();
+  }
+
+  @Test
+  public void testOffLeavesOrdinaryBucketWithoutPolicyAfterFinalization() throws Exception {
+    when(ozoneManager.getWritePlacement(any())).thenReturn(OmWritePlacement.ORDINARY);
+    BucketInfo result = preExecuteBucketInfo(
+        newBucketInfoBuilder(UUID.randomUUID().toString(), UUID.randomUUID().toString())
+            .clearStoragePolicy().clearAllowFallbackStoragePolicy());
+    assertThat(result.hasStoragePolicy()).isFalse();
+    assertThat(result.hasAllowFallbackStoragePolicy()).isFalse();
   }
 
   @Test

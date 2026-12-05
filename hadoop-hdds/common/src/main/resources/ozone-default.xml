@@ -4648,6 +4648,13 @@
   </property>
 
   <property>
+    <name>ozone.storage.policy.enabled</name>
+    <value>false</value>
+    <tag>OZONE, MANAGEMENT</tag>
+    <description>Shared startup setting for the Ozone storage policy feature.</description>
+  </property>
+
+  <property>
     <name>ozone.scm.default.storage.tier</name>
     <value>DISK</value>
     <tag>OZONE, MANAGEMENT</tag>

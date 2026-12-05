@@ -20,13 +20,18 @@ package org.apache.hadoop.ozone.client.rpc;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_RATIS_PIPELINE_LIMIT;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_SCM_BLOCK_SIZE;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -76,6 +81,7 @@ import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientFactory;
 import org.apache.hadoop.ozone.client.OzoneKeyDetails;
 import org.apache.hadoop.ozone.client.OzoneKeyLocation;
+import org.apache.hadoop.ozone.client.io.KeyOutputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.client.protocol.CreateFileOptions;
 import org.apache.hadoop.ozone.client.protocol.CreateKeyOptions;
@@ -84,9 +90,12 @@ import org.apache.hadoop.ozone.container.common.impl.ContainerData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerDataYaml;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.interfaces.DBHandle;
+import org.apache.hadoop.ozone.container.common.utils.StorageVolumeUtil;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockUtils;
+import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
@@ -95,10 +104,12 @@ import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OpenKeySession;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.ozone.test.GenericTestUtils;
+import org.apache.ozone.test.LambdaTestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Verifies that a key honours its storage policy end to end: the policy is
@@ -130,7 +141,12 @@ public class TestOzoneStoragePolicy {
    */
   private void startCluster(List<List<StorageType>> storageTypeList)
       throws Exception {
+    startCluster(storageTypeList, true);
+  }
+
+  private void startCluster(List<List<StorageType>> storageTypeList, boolean policyEnabled) throws Exception {
     conf = new OzoneConfiguration();
+    conf.setBoolean(OZONE_STORAGE_POLICY_ENABLED, policyEnabled);
     conf.setInt(OZONE_SCM_RATIS_PIPELINE_LIMIT, 10);
     conf.setStorageSize(OZONE_SCM_BLOCK_SIZE, 4, StorageUnit.MB);
     cluster = MiniOzoneCluster.newBuilder(conf)
@@ -146,6 +162,66 @@ public class TestOzoneStoragePolicy {
     ozoneManager = cluster.getOzoneManager();
     containerManager = cluster.getStorageContainerManager().getContainerManager();
     pipelineManager = cluster.getStorageContainerManager().getPipelineManager();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testRatisWriteWithFeatureSwitch(boolean enabled) throws Exception {
+    startCluster(Collections.nCopies(3, Arrays.asList(StorageType.DISK, StorageType.SSD)), enabled);
+    for (HddsDatanodeService dn : cluster.getHddsDatanodes()) {
+      StorageVolumeUtil.getHddsVolumesList(dn.getDatanodeStateMachine().getContainer().getVolumeSet().getVolumesList())
+          .stream().filter(v -> v.getStorageType() == StorageType.DISK)
+          .forEach(v -> v.incCommittedBytes(v.getCurrentUsage().getCapacity()));
+    }
+    OzoneBucket bucket = createBucket(null, BucketLayout.OBJECT_STORE);
+    OzoneStoragePolicy requested = enabled ? OzoneStoragePolicy.HOT : null;
+    StorageTier tier = enabled ? StorageTier.SSD : null;
+    if (!enabled) {
+      assertEquals(OMException.ResultCodes.INVALID_REQUEST, assertThrows(OMException.class,
+          () -> bucket.createKey("empty-hot", CreateKeyOptions.builder().setSize(0)
+              .setReplicationConfig(RATIS_THREE).setStoragePolicy(OzoneStoragePolicy.HOT).build())).getResult());
+    }
+    String key = "multi-block";
+    byte[] data = multiBlockData();
+    // Preallocate one block on open. Subsequent blocks require allocateBlock requests.
+    try (OzoneOutputStream out = bucket.createKey(key, CreateKeyOptions.builder()
+        .setSize(1).setReplicationConfig(RATIS_THREE).setStoragePolicy(requested).build())) {
+      out.write(data);
+      long clientId = ((KeyOutputStream) out.getOutputStream()).getClientID();
+      OMMetadataManager metadata = ozoneManager.getMetadataManager();
+      String openName = metadata.getOpenKey(bucket.getVolumeName(), bucket.getName(), key, clientId);
+      OmKeyInfo open = metadata.getOpenKeyTable(BucketLayout.OBJECT_STORE).get(openName);
+      List<OmKeyLocationInfo> allocated = open.getLatestVersionLocations().getBlocksLatestVersionOnly();
+      assertThat(allocated).hasSizeGreaterThan(1);
+      for (OmKeyLocationInfo location : allocated) {
+        assertEquals(tier, location.getStorageTier());
+        assertEquals(enabled, location.hasIsFallBack());
+      }
+    }
+    try (InputStream in = bucket.readKey(key)) {
+      assertArrayEquals(data, in.readAllBytes());
+    }
+    OmKeyInfo keyInfo = lookupKey(bucket, key);
+    assertEquals(requested, keyInfo.getStoragePolicy());
+    List<OmKeyLocationInfo> blocks = keyInfo.getLatestVersionLocations().getBlocksLatestVersionOnly();
+    assertThat(blocks).hasSizeGreaterThan(1);
+    for (OmKeyLocationInfo block : blocks) {
+      ContainerInfo info = containerManager.getContainer(ContainerID.valueOf(block.getContainerID()));
+      assertEquals(tier, info.getStorageTier());
+      Pipeline pipeline = pipelineManager.getPipeline(info.getPipelineID());
+      assertEquals(RATIS_THREE, pipeline.getReplicationConfig());
+      if (enabled) {
+        assertEquals(tier, pipeline.getSupportedStorageTier());
+      }
+      for (HddsDatanodeService dn : cluster.getHddsDatanodes()) {
+        Container<?> replica = dn.getDatanodeStateMachine().getContainer().getContainerSet()
+            .getContainer(block.getContainerID());
+        assertTrue(pipeline.getNodeSet().contains(dn.getDatanodeDetails()));
+        assertNotNull(replica);
+        assertEquals(enabled ? StorageType.SSD : null, replica.getContainerData().getStorageType());
+        assertEquals(StorageType.SSD, replica.getContainerData().getVolume().getStorageType());
+      }
+    }
   }
 
   private static List<List<StorageType>> allTierTopology(int datanodes) {
@@ -886,6 +962,9 @@ public class TestOzoneStoragePolicy {
 
         KeyValueContainerData kvData = (KeyValueContainerData) containerData;
         try (DBHandle db = BlockUtils.getDB(kvData, conf)) {
+          // Ratis acknowledges a majority. A follower may still be applying PutBlock locally.
+          assertDoesNotThrow(() -> LambdaTestUtils.await(10000, 100,
+              () -> db.getStore().getBlockDataTable().get(kvData.getBlockKey(block.getLocalID())) != null));
           assertNull(db.getStore().getBlockDataTable().get(kvData.getBlockKey(block.getLocalID()))
               .getBlockID().getStorageType(), "Storage type must be stored on the container, not each block");
         }

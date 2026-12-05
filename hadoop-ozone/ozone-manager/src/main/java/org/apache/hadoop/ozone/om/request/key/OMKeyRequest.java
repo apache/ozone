@@ -70,6 +70,7 @@ import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.net.NetworkTopology;
 import org.apache.hadoop.hdds.scm.net.Node;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
+import org.apache.hadoop.hdds.scm.protocol.ScmBlockLocationProtocol;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenIdentifier;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
@@ -210,10 +211,9 @@ public abstract class OMKeyRequest extends OMClientRequest {
       ReplicationConfig replicationConfig, ExcludeList excludeList,
       long requestedSize, boolean shouldSortDatanodes,
       UserInfo userInfo, OzoneManager ozoneManager,
-      @Nonnull StoragePolicy storagePolicy, boolean allowFallbackStoragePolicy)
+      StoragePolicy storagePolicy, boolean allowFallbackStoragePolicy)
       throws IOException {
     Preconditions.checkArgument(requestedSize > 0, "requestedSize = %s <= 0", requestedSize);
-    Objects.requireNonNull(storagePolicy, "storagePolicy == null");
     final long scmBlockSize = ozoneManager.getScmBlockSize();
     final KeyManager keyManager = ozoneManager.getKeyManager();
 
@@ -253,9 +253,12 @@ public abstract class OMKeyRequest extends OMClientRequest {
     String remoteUser = getRemoteUser().getShortUserName();
     final List<AllocatedBlock> allocatedBlocks;
     try {
-      allocatedBlocks = ozoneManager.getScmClient().getBlockClient().allocateBlock(
-          scmBlockSize, numBlocks, replicationConfig, ozoneManager.getOMServiceId(), excludeList, scmClientMachine,
-          storagePolicy, allowFallbackStoragePolicy);
+      ScmBlockLocationProtocol scm = ozoneManager.getScmClient().getBlockClient();
+      String owner = ozoneManager.getOMServiceId();
+      allocatedBlocks = storagePolicy == null
+          ? scm.allocateBlock(scmBlockSize, numBlocks, replicationConfig, owner, excludeList, scmClientMachine)
+          : scm.allocateBlock(scmBlockSize, numBlocks, replicationConfig, owner, excludeList, scmClientMachine,
+              storagePolicy, allowFallbackStoragePolicy);
     } catch (IOException ex) {
       ozoneManager.getMetrics().incNumBlockAllocateCallFails();
       if (ex instanceof SCMException) {
@@ -293,8 +296,10 @@ public abstract class OMKeyRequest extends OMClientRequest {
           .setLength(scmBlockSize)
           .setOffset(0)
           .setPipeline(pipeline)
-          .setStorageTier(allocatedBlock.getStorageTier())
-          .setIsFallBack(allocatedBlock.isFallBack());
+          .setStorageTier(allocatedBlock.getStorageTier());
+      if (allocatedBlock.hasIsFallBack()) {
+        builder.setIsFallBack(allocatedBlock.isFallBack());
+      }
       if (ozoneManager.isGrpcBlockTokenEnabled()) {
         final Token<OzoneBlockTokenIdentifier> token = ozoneManager.getBlockTokenSecretManager().generateToken(
             remoteUser, blockID, READ_WRITE, scmBlockSize);
@@ -1013,18 +1018,12 @@ public abstract class OMKeyRequest extends OMClientRequest {
   }
 
   /**
-   * Resolves the storage policy for a key: the policy explicitly requested on the
-   * key wins, otherwise the bucket's policy, otherwise the cluster default.
+   * Returns the policy to record on the key, or null for an ordinary RATIS write.
    */
-  @Nonnull
-  protected StoragePolicy getStoragePolicy(OmBucketInfo bucketInfo, KeyArgs keyArgs) {
-    if (keyArgs.hasStoragePolicy()) {
-      return OzoneStoragePolicy.fromProto(keyArgs.getStoragePolicy());
-    }
-    if (bucketInfo != null && bucketInfo.getStoragePolicy() != null) {
-      return bucketInfo.getStoragePolicy();
-    }
-    return OzoneStoragePolicy.getDefaultPolicy();
+  protected StoragePolicy getStoragePolicy(OzoneManager om, ReplicationConfig replication, OmBucketInfo bucket,
+      KeyArgs args) throws OMException {
+    StoragePolicy requested = args.hasStoragePolicy() ? OzoneStoragePolicy.fromProto(args.getStoragePolicy()) : null;
+    return om.getWritePlacement(replication).resolve(requested, bucket == null ? null : bucket.getStoragePolicy());
   }
 
   /**

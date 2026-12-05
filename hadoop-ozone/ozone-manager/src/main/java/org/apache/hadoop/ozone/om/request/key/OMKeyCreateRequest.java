@@ -142,7 +142,7 @@ public class OMKeyCreateRequest extends OMKeyRequest {
       //  As for a client for the first time this can be executed on any OM,
       //  till leader is identified.
 
-      final StoragePolicy storagePolicy = getStoragePolicy(bucketInfo, keyArgs);
+      final StoragePolicy storagePolicy = getStoragePolicy(ozoneManager, repConfig, bucketInfo, keyArgs);
       final boolean allowFallbackStoragePolicy = getAllowFallbackStoragePolicy(bucketInfo);
 
       final List<OmKeyLocationInfo> omKeyLocationInfoList;
@@ -165,8 +165,10 @@ public class OMKeyCreateRequest extends OMKeyRequest {
       //  differently from an upgraded OM.
       newKeyArgs = keyArgs.toBuilder().setModificationTime(Time.now())
               .setType(type).setFactor(factor)
-              .setDataSize(effectiveDataSize)
-              .setStoragePolicy(OzoneStoragePolicy.toProto(storagePolicy));
+              .setDataSize(effectiveDataSize);
+      if (storagePolicy != null) {
+        newKeyArgs.setStoragePolicy(OzoneStoragePolicy.toProto(storagePolicy));
+      }
 
       newKeyArgs.addAllKeyLocations(omKeyLocationInfoList.stream()
           .map(info -> info.getProtobuf(false,

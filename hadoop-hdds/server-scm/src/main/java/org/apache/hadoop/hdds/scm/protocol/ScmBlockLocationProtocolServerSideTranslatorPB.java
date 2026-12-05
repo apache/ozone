@@ -215,30 +215,19 @@ public final class ScmBlockLocationProtocolServerSideTranslatorPB
   public AllocateScmBlockResponseProto allocateScmBlock(
       AllocateScmBlockRequestProto request, ClientVersion clientVersion)
       throws IOException {
-    OzoneStoragePolicy storagePolicy;
-    boolean allowFallback;
-    if (request.hasStoragePolicy()) {
-      storagePolicy = OzoneStoragePolicy.fromProto(request.getStoragePolicy());
-      // If the storagePolicy was specific, then the field allowFallBack must be specified.
-      Preconditions.checkArgument(request.hasAllowFallBack());
-      allowFallback = request.getAllowFallBack();
+    ReplicationConfig replication = ReplicationConfig.fromProto(
+        request.getType(), request.getFactor(), request.getEcReplicationConfig());
+    ExcludeList exclusions = ExcludeList.getFromProtoBuf(request.getExcludeList());
+    List<AllocatedBlock> allocatedBlocks;
+    if (!request.hasStoragePolicy()) {
+      allocatedBlocks = impl.allocateBlock(request.getSize(), request.getNumBlocks(), replication,
+          request.getOwner(), exclusions, request.getClient());
     } else {
-      // When the request comes from an old OM that does not support StoragePolicy,
-      // StoragePolicy will not be explicitly set. The default StoragePolicy is used here.
-      storagePolicy = OzoneStoragePolicy.getDefaultPolicy();
-      allowFallback = false;
+      Preconditions.checkArgument(request.hasAllowFallBack());
+      allocatedBlocks = impl.allocateBlock(request.getSize(), request.getNumBlocks(), replication, request.getOwner(),
+          exclusions, request.getClient(), OzoneStoragePolicy.fromProto(request.getStoragePolicy()),
+          request.getAllowFallBack());
     }
-    List<AllocatedBlock> allocatedBlocks =
-        impl.allocateBlock(request.getSize(),
-            request.getNumBlocks(),
-            ReplicationConfig.fromProto(
-                request.getType(),
-                request.getFactor(),
-                request.getEcReplicationConfig()),
-            request.getOwner(),
-            ExcludeList.getFromProtoBuf(request.getExcludeList()),
-            request.getClient(),
-            storagePolicy, allowFallback);
 
     AllocateScmBlockResponseProto.Builder builder =
         AllocateScmBlockResponseProto.newBuilder();
@@ -246,7 +235,8 @@ public final class ScmBlockLocationProtocolServerSideTranslatorPB
     if (allocatedBlocks.size() < request.getNumBlocks()) {
       throw new SCMException("Allocated " + allocatedBlocks.size() +
           " blocks. Requested " + request.getNumBlocks() + " blocks. StoragePolicy " +
-          storagePolicy, SCMException.ResultCodes.FAILED_TO_ALLOCATE_ENOUGH_BLOCKS);
+          (request.hasStoragePolicy() ? request.getStoragePolicy() : "unspecified"),
+          SCMException.ResultCodes.FAILED_TO_ALLOCATE_ENOUGH_BLOCKS);
     }
 
     // Allows skipping version computation for pipelines we have already encountered in this request.
@@ -268,8 +258,10 @@ public final class ScmBlockLocationProtocolServerSideTranslatorPB
       }
       AllocateBlockResponse.Builder blockBuilder = AllocateBlockResponse.newBuilder()
           .setContainerBlockID(block.getBlockID().getProtobuf())
-          .setPipeline(pipelineProto)
-          .setIsFallBack(block.isFallBack());
+          .setPipeline(pipelineProto);
+      if (block.hasIsFallBack()) {
+        blockBuilder.setIsFallBack(block.isFallBack());
+      }
       if (block.getStorageTier() != null) {
         blockBuilder.setStorageTier(block.getStorageTier().toProto());
       }

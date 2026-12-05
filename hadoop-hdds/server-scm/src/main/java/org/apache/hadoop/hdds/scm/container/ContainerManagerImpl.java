@@ -173,6 +173,7 @@ public class ContainerManagerImpl implements ContainerManager {
       final ReplicationConfig replicationConfig, final String owner,
       StorageTier storageTier)
       throws IOException {
+    Objects.requireNonNull(storageTier, "Cannot allocate container, StorageTier cannot be null.");
     // Acquire pipeline manager lock, to avoid any updates to pipeline
     // while allocate container happens. This is to avoid scenario like
     // mentioned in HDDS-5655.
@@ -245,11 +246,12 @@ public class ContainerManagerImpl implements ContainerManager {
     Preconditions.checkState(uniqueId > 0,
         "Cannot allocate container, negative container id" +
             " generated. %s.", uniqueId);
-    Objects.requireNonNull(storageTier,
-        "Cannot allocate container, StorageTier cannot be null.");
     final ContainerID containerID = ContainerID.valueOf(uniqueId);
 
-    if (!pipelineManager.checkSpaceAndRecordAllocation(pipeline, containerID)) {
+    boolean reserved = storageTier == null
+        ? pipelineManager.checkSpaceAndRecordAllocation(pipeline, containerID, null)
+        : pipelineManager.checkSpaceAndRecordAllocation(pipeline, containerID);
+    if (!reserved) {
       LOG.debug("Cannot allocate a new container because pipeline {} does not have enough space.", pipeline);
       return null;
     }
@@ -263,8 +265,10 @@ public class ContainerManagerImpl implements ContainerManager {
         .setStateEnterTime(Time.now())
         .setOwner(owner)
         .setContainerID(containerID.getId())
-        .setReplicationType(pipeline.getType())
-        .setStorageTier(storageTier.toProto());
+        .setReplicationType(pipeline.getType());
+    if (storageTier != null) {
+      containerInfoBuilder.setStorageTier(storageTier.toProto());
+    }
 
     if (pipeline.getReplicationConfig() instanceof ECReplicationConfig) {
       containerInfoBuilder.setEcReplicationConfig(
@@ -366,6 +370,24 @@ public class ContainerManagerImpl implements ContainerManager {
   public ContainerInfo getMatchingContainer(final long size, final String owner,
       final Pipeline pipeline, final Set<ContainerID> excludedContainerIDs,
       StorageTier storageTier) {
+    if (storageTier == null) {
+      LOG.warn("Container allocation failed on pipeline={}: storageTier is required for container matching", pipeline);
+      return null;
+    }
+    return getMatchingContainerInternal(size, owner, pipeline, excludedContainerIDs, storageTier);
+  }
+
+  @Override
+  public ContainerInfo getMatchingContainer(long size, String owner, Pipeline pipeline,
+      Set<ContainerID> exclusions) {
+    if (pipeline.getType() != ReplicationType.RATIS) {
+      return ContainerManager.super.getMatchingContainer(size, owner, pipeline, exclusions);
+    }
+    return getMatchingContainerInternal(size, owner, pipeline, exclusions, null);
+  }
+
+  private ContainerInfo getMatchingContainerInternal(long size, String owner, Pipeline pipeline,
+      Set<ContainerID> excludedContainerIDs, StorageTier storageTier) {
     NavigableSet<ContainerID> containerIDs;
     ContainerInfo containerInfo;
     try {
@@ -396,19 +418,14 @@ public class ContainerManagerImpl implements ContainerManager {
    * Returns the container ID's matching with specified owner and storage tier.
    * A stored container with a null storage tier is treated as matching any
    * tier (upgrade-compat with older containers that predate the storageTier
-   * field). The requested {@code storageTier} argument itself must not be
-   * null; callers must supply a concrete tier (defaulting to
-   * {@link org.apache.hadoop.hdds.client.StorageTier#getDefaultTier()} if
-   * the client did not request one).
+   * field). An untyped request can reuse only untyped containers.
    * @param pipeline pipeline
    * @param owner owner
-   * @param storageTier requested storageTier, must not be null
+   * @param storageTier requested tier, or null for an untyped allocation
    * @return NavigableSet<ContainerID>
    */
   private NavigableSet<ContainerID> getContainersForOwnerAndStorageTier(
       Pipeline pipeline, String owner, StorageTier storageTier) throws IOException {
-    Objects.requireNonNull(storageTier,
-        "storageTier is required for container matching");
     NavigableSet<ContainerID> containerIDs =
         pipelineManager.getContainersInPipeline(pipeline.getId());
     Iterator<ContainerID> containerIDIterator = containerIDs.iterator();

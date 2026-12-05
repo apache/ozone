@@ -20,9 +20,11 @@ package org.apache.hadoop.hdds.scm.pipeline;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.NavigableSet;
 import java.util.Set;
+import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StorageTier;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -39,7 +41,7 @@ public interface PipelineManager extends Closeable, PipelineManagerMXBean {
 
   default Pipeline createPipeline(ReplicationConfig replicationConfig)
       throws IOException {
-    return createPipeline(replicationConfig, StorageTier.getDefaultTier());
+    return createPipeline(replicationConfig, Collections.emptyList(), Collections.emptyList());
   }
 
   Pipeline createPipeline(ReplicationConfig replicationConfig,
@@ -237,6 +239,9 @@ public interface PipelineManager extends Closeable, PipelineManagerMXBean {
    * @return true if all nodes had space and allocation was recorded, false otherwise
    */
   boolean checkSpaceAndRecordAllocation(Pipeline pipeline, ContainerID containerID);
+
+  /** Reserves space on every member for the requested type, or across usable volumes when the type is absent. */
+  boolean checkSpaceAndRecordAllocation(Pipeline pipeline, ContainerID containerID, StorageType storageType);
 
   int openContainerLimit(List<DatanodeDetails> datanodes);
 

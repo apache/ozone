@@ -24,6 +24,7 @@ import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CONTAINER_SIZE_
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
+import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StorageTier;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -61,6 +62,14 @@ public class WritableContainerFactory {
         scm.getEcPipelineChoosePolicy());
 
     scm.getReconfigurationHandler().register(ecProviderConfig);
+  }
+
+  public ContainerInfo getContainer(long size, ReplicationConfig replication, String owner, ExcludeList exclusions)
+      throws IOException {
+    if (replication instanceof RatisReplicationConfig) {
+      return ratisProvider.getContainer(size, replication, owner, exclusions);
+    }
+    return getContainer(size, replication, owner, exclusions, StorageTier.getDefaultTier());
   }
 
   public ContainerInfo getContainer(final long size,

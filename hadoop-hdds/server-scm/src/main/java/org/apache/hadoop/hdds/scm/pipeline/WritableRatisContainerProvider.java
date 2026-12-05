@@ -21,6 +21,8 @@ import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StorageTier;
@@ -30,6 +32,8 @@ import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerManager;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
+import org.apache.hadoop.hdds.scm.pipeline.Pipeline.PipelineState;
+import org.apache.ratis.util.function.CheckedSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -60,6 +64,26 @@ public class WritableRatisContainerProvider
       ReplicationConfig repConfig, String owner, ExcludeList excludeList,
       @Nonnull StorageTier storageTier)
       throws IOException {
+    Objects.requireNonNull(storageTier);
+    return getContainer(size, repConfig, storageTier,
+        state -> findPipelinesByState(repConfig, excludeList, state, storageTier),
+        () -> pipelineManager.createPipeline(repConfig, storageTier),
+        pipeline -> containerManager.getMatchingContainer(size, owner, pipeline, excludeList.getContainerIds(),
+            storageTier));
+  }
+
+  @Override
+  public ContainerInfo getContainer(long size, ReplicationConfig replication, String owner,
+      ExcludeList excludeList) throws IOException {
+    return getContainer(size, replication, null,
+        state -> findPipelinesByState(replication, excludeList, state),
+        () -> pipelineManager.createPipeline(replication),
+        pipeline -> containerManager.getMatchingContainer(size, owner, pipeline, excludeList.getContainerIds()));
+  }
+
+  private ContainerInfo getContainer(long size, ReplicationConfig repConfig, @Nullable StorageTier storageTier,
+      Function<PipelineState, List<Pipeline>> findPipelines, CheckedSupplier<Pipeline, IOException> createPipeline,
+      Function<Pipeline, ContainerInfo> matchContainer) throws IOException {
     /*
       Here is the high level logic.
 
@@ -85,7 +109,7 @@ public class WritableRatisContainerProvider
         PipelineRequestInformation.Builder.getBuilder().setSize(size).build();
 
     ContainerInfo containerInfo =
-        getContainer(repConfig, owner, excludeList, req, storageTier);
+        getOpenContainer(req, findPipelines, matchContainer);
     if (containerInfo != null) {
       return containerInfo;
     }
@@ -93,7 +117,7 @@ public class WritableRatisContainerProvider
     try {
       // TODO: #CLUTIL Remove creation logic when all replication types
       //  and factors are handled by pipeline creator
-      Pipeline pipeline = pipelineManager.createPipeline(repConfig, storageTier);
+      Pipeline pipeline = createPipeline.get();
 
       // wait until pipeline is ready
       pipelineManager.waitPipelineReady(pipeline.getId(), 0);
@@ -104,9 +128,7 @@ public class WritableRatisContainerProvider
           "Datanodes may be used up. Try to see if any pipeline is in " +
               "ALLOCATED state, and then will wait for it to be OPEN",
               repConfig, storageTier, se);
-      List<Pipeline> allocatedPipelines = findPipelinesByState(repConfig,
-              excludeList,
-              Pipeline.PipelineState.ALLOCATED, storageTier);
+      List<Pipeline> allocatedPipelines = findPipelines.apply(PipelineState.ALLOCATED);
       if (!allocatedPipelines.isEmpty()) {
         // Creation may fail while an existing pipeline becomes usable. Do not retain that obsolete reason.
         allocationFailure = null;
@@ -143,7 +165,7 @@ public class WritableRatisContainerProvider
 
     // If Exception occurred or successful creation of pipeline do one
     // final try to fetch pipelines.
-    containerInfo = getContainer(repConfig, owner, excludeList, req, storageTier);
+    containerInfo = getOpenContainer(req, findPipelines, matchContainer);
     if (containerInfo != null) {
       return containerInfo;
     }
@@ -153,7 +175,9 @@ public class WritableRatisContainerProvider
     LOG.error(
         "Unable to allocate a block for the size: {}, repConfig: {}, storageTier: {}",
         size, repConfig, storageTier);
-    pipelineManager.getMetrics().incTierPlacementFailure(storageTier, allocationFailure);
+    if (storageTier != null) {
+      pipelineManager.getMetrics().incTierPlacementFailure(storageTier, allocationFailure);
+    }
     String message = "Unable to allocate a container to the block of size: " + size
         + ", replicationConfig: " + repConfig
         + ", for storageTier: " + storageTier + ". " + failureReason;
@@ -164,27 +188,43 @@ public class WritableRatisContainerProvider
   }
 
   @Nullable
-  private ContainerInfo getContainer(ReplicationConfig repConfig, String owner,
-      ExcludeList excludeList, PipelineRequestInformation req,
-      @Nonnull StorageTier storageTier) {
-    // Acquire pipeline manager lock, to avoid any updates to pipeline
-    // while allocate container happens. This is to avoid scenario like
-    // mentioned in HDDS-5655.
+  private ContainerInfo getOpenContainer(PipelineRequestInformation request,
+      Function<PipelineState, List<Pipeline>> findPipelines, Function<Pipeline, ContainerInfo> matchContainer) {
+    // Keep pipeline selection and container allocation under the same read lock (HDDS-5655).
     pipelineManager.acquireReadLock();
     try {
-      List<Pipeline> availablePipelines = findPipelinesByState(repConfig,
-          excludeList, Pipeline.PipelineState.OPEN, storageTier);
-      return selectContainer(availablePipelines, req, owner, excludeList,
-          storageTier);
+      List<Pipeline> pipelines = findPipelines.apply(PipelineState.OPEN);
+      while (!pipelines.isEmpty()) {
+        Pipeline pipeline = pipelineChoosePolicy.choosePipeline(pipelines, request);
+        ContainerInfo container = matchContainer.apply(pipeline);
+        if (container != null) {
+          return container;
+        }
+        pipelines.remove(pipeline);
+      }
+      return null;
     } finally {
       pipelineManager.releaseReadLock();
     }
   }
 
+  private List<Pipeline> findPipelinesByState(ReplicationConfig replication, ExcludeList excludeList,
+      PipelineState state) {
+    List<Pipeline> pipelines = pipelineManager.getPipelines(replication, state);
+    if (excludeList.isEmpty()) {
+      return pipelines;
+    }
+    List<Pipeline> eligible = pipelines.stream()
+        .filter(PipelineStateMap.getPredicate(excludeList.getDatanodes(), excludeList.getPipelineIds()))
+        .collect(Collectors.toList());
+    // Retry without client pipeline/node exclusions if they leave no candidates.
+    return eligible.isEmpty() ? pipelines : eligible;
+  }
+
   private List<Pipeline> findPipelinesByState(
           final ReplicationConfig repConfig,
           final ExcludeList excludeList,
-          final Pipeline.PipelineState pipelineState,
+          final PipelineState pipelineState,
           @Nonnull StorageTier storageTier) {
     List<Pipeline> pipelines = pipelineManager.getPipelines(repConfig,
             pipelineState, excludeList.getDatanodes(),
@@ -197,28 +237,4 @@ public class WritableRatisContainerProvider
     }
     return pipelines;
   }
-
-  private @Nullable ContainerInfo selectContainer(
-      List<Pipeline> availablePipelines, PipelineRequestInformation req,
-      String owner, ExcludeList excludeList,
-      @Nonnull StorageTier storageTier) {
-
-    while (!availablePipelines.isEmpty()) {
-      Pipeline pipeline = pipelineChoosePolicy.choosePipeline(
-          availablePipelines, req);
-
-      // look for OPEN containers that match the criteria.
-      final ContainerInfo containerInfo = containerManager.getMatchingContainer(
-          req.getSize(), owner, pipeline, excludeList.getContainerIds(), storageTier);
-
-      if (containerInfo != null) {
-        return containerInfo;
-      }
-
-      availablePipelines.remove(pipeline);
-    }
-
-    return null;
-  }
-
 }

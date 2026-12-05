@@ -47,6 +47,7 @@ import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.hdds.HDDSVersion;
+import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StoragePolicy;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -216,6 +217,16 @@ public class SCMBlockProtocolServer implements
   }
 
   @Override
+  public List<AllocatedBlock> allocateBlock(long size, int num, ReplicationConfig replicationConfig,
+      String owner, ExcludeList excludeList, String clientMachine) throws IOException {
+    if (replicationConfig.getReplicationType() != HddsProtos.ReplicationType.RATIS) {
+      return allocateBlock(size, num, replicationConfig, owner, excludeList, clientMachine,
+          OzoneStoragePolicy.getDefaultPolicy(), false);
+    }
+    return allocateBlocks(size, num, replicationConfig, owner, excludeList, clientMachine, null, false);
+  }
+
+  @Override
   public List<AllocatedBlock> allocateBlock(
       long size, int num,
       ReplicationConfig replicationConfig,
@@ -223,6 +234,14 @@ public class SCMBlockProtocolServer implements
       String clientMachine,
       @Nonnull StoragePolicy storagePolicy, boolean allowFallbackStoragePolicy
   ) throws IOException {
+    return allocateBlocks(size, num, replicationConfig, owner, excludeList, clientMachine,
+        Objects.requireNonNull(storagePolicy), allowFallbackStoragePolicy);
+  }
+
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  private List<AllocatedBlock> allocateBlocks(long size, int num, ReplicationConfig replicationConfig,
+      String owner, ExcludeList excludeList, String clientMachine, StoragePolicy storagePolicy,
+      boolean allowFallbackStoragePolicy) throws IOException {
     checkOmOrAdminAccess();
     long startNanos = Time.monotonicNowNanos();
     Map<String, String> auditMap = Maps.newHashMap();
@@ -231,8 +250,10 @@ public class SCMBlockProtocolServer implements
     auditMap.put("replication", replicationConfig.toString());
     auditMap.put("owner", owner);
     auditMap.put("client", clientMachine);
-    auditMap.put("storagePolicy", storagePolicy.toString());
-    auditMap.put("allowFallbackStoragePolicy", String.valueOf(allowFallbackStoragePolicy));
+    if (storagePolicy != null) {
+      auditMap.put("storagePolicy", storagePolicy.toString());
+      auditMap.put("allowFallbackStoragePolicy", String.valueOf(allowFallbackStoragePolicy));
+    }
     List<AllocatedBlock> blocks = new ArrayList<>(num);
     long fallbackBlockCount = 0;
 
@@ -242,8 +263,9 @@ public class SCMBlockProtocolServer implements
     }
     try {
       for (int i = 0; i < num; i++) {
-        AllocatedBlock block = scm.getScmBlockManager()
-            .allocateBlock(size, replicationConfig, owner, excludeList,
+        AllocatedBlock block = storagePolicy == null
+            ? scm.getScmBlockManager().allocateBlock(size, replicationConfig, owner, excludeList)
+            : scm.getScmBlockManager().allocateBlock(size, replicationConfig, owner, excludeList,
                 storagePolicy, allowFallbackStoragePolicy);
         if (block != null) {
           // Sort the datanodes if client machine is specified
