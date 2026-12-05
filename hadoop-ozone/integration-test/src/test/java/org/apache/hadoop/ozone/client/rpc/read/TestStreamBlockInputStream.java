@@ -207,7 +207,7 @@ public class TestStreamBlockInputStream extends InputStreamTests {
     OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
     clientConfig.setStreamReadBlock(true);
     if (!preRead) {
-      clientConfig.setStreamReadPreReadSize(0);
+      clientConfig.setStreamReadMaxPreReadSize(0);
     }
     OzoneConfiguration copy = new OzoneConfiguration(conf);
     copy.setFromObject(clientConfig);

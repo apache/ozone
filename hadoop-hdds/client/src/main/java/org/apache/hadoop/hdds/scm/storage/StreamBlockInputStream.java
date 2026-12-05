@@ -81,7 +81,8 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   // The block is under construction, so its length from OM may be stale; fetch it from the datanode once.
   private boolean needUpdateBlockLength;
   private final int responseDataSize;
-  private final long preReadSize;
+  private final long minPreReadSize;
+  private final long maxPreReadSize;
   private final Duration readTimeout;
   private final long readTimeoutNanos;
   private final AtomicReference<Pipeline> pipelineRef = new AtomicReference<>();
@@ -92,6 +93,12 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   private ReadBuffer readBuffer;
   private long position = 0;
   private long requestedLength = 0;
+  /**
+   * The pre-read of the next request: the minimum after open and after a seek, then doubled with each request of a
+   * sequential read up to the maximum. A datanode sends the whole range of a request, so a reader that reads a little
+   * and seeks again would otherwise make it send the maximum each time.
+   */
+  private long nextPreReadSize;
   private StreamingReader streamingReader;
 
   private final boolean verifyChecksum;
@@ -116,7 +123,9 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
     this.verifyChecksum = config.isChecksumVerify();
     this.retryPolicy = getReadRetryPolicy(config);
     this.refreshFunction = refreshFunction;
-    this.preReadSize = config.getStreamReadPreReadSize();
+    this.maxPreReadSize = config.getStreamReadMaxPreReadSize();
+    this.minPreReadSize = Math.min(config.getStreamReadMinPreReadSize(), maxPreReadSize);
+    this.nextPreReadSize = minPreReadSize;
     this.responseDataSize = config.getStreamReadResponseDataSize();
     this.readTimeout = config.getStreamReadTimeout();
     this.readTimeoutNanos = readTimeout.toNanos();
@@ -329,6 +338,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
       // Only rewind the request high-watermark when the buffered (already requested/served) data cannot be reused;
       // otherwise we would re-request data that is still buffered.
       requestedLength = pos;
+      nextPreReadSize = minPreReadSize;
     }
   }
 
@@ -475,7 +485,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   synchronized void readBlock(int length, boolean preRead) throws IOException {
     final long outstanding = requestedLength - position;  // bytes requested from the datanode but not yet consumed
     final long required = length - outstanding;           // bytes required to fulfill this call
-    final long preReadLength = preRead ? preReadSize : 0;
+    final long preReadLength = preRead ? nextPreReadSize : 0;
     if (required <= 0 && outstanding >= getPreReadRefillThreshold(preReadLength)) {
       // Safe to skip: already has the required bytes and exceeded the refill threshold
       return;
@@ -489,6 +499,9 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
           position, length, requestedLength, required, readLength, preReadLength);
       readBlockImpl(readLength);
       requestedLength += readLength;
+      if (preRead) {
+        nextPreReadSize = Math.min(2 * nextPreReadSize, maxPreReadSize);
+      }
     }
   }
 
@@ -573,8 +586,8 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
     return name;
   }
 
-  public long getPreReadSize() {
-    return preReadSize;
+  public long getMaxPreReadSize() {
+    return maxPreReadSize;
   }
 
   /** Refill the pre-read window in bulk once it drains below this, instead of after every response. */
