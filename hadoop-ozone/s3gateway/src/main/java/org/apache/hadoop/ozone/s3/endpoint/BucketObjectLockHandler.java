@@ -21,6 +21,7 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.CHECKSUM_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEADER;
 
 import java.io.ByteArrayInputStream;
@@ -36,12 +37,16 @@ import javax.xml.bind.annotation.XmlAccessorType;
 import javax.xml.bind.annotation.XmlElement;
 import javax.xml.bind.annotation.XmlRootElement;
 import javax.xml.validation.SchemaFactory;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
+import org.apache.hadoop.ozone.om.helpers.RetentionUtil;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
+import org.apache.hadoop.ozone.s3.util.S3Utils;
+import org.apache.hadoop.util.Time;
 import org.apache.ratis.util.MemoizedSupplier;
 import org.xml.sax.SAXException;
 
@@ -74,11 +79,16 @@ class BucketObjectLockHandler extends BucketOperationHandler {
     }
     context.setAction(S3GAction.PUT_BUCKET_OBJECT_LOCK_CONFIGURATION);
 
+    HttpHeaders headers = getHeaders();
     ObjectLockConfiguration configuration;
     try {
       byte[] xml = body.readNBytes(MAX_BODY_BYTES + 1);
       if (xml.length > MAX_BODY_BYTES) {
         throw newError(PAYLOAD_TOO_LARGE, bucketName);
+      }
+      String contentMD5 = headers == null ? null : headers.getHeaderString(CHECKSUM_HEADER);
+      if (contentMD5 != null) {
+        S3Utils.validateContentMD5(contentMD5, DigestUtils.md5Hex(xml), bucketName);
       }
       configuration = UNMARSHALLER.get().readFrom(new ByteArrayInputStream(xml));
     } catch (IOException | WebApplicationException e) {
@@ -88,11 +98,13 @@ class BucketObjectLockHandler extends BucketOperationHandler {
     BucketRetention defaultRetention;
     try {
       defaultRetention = configuration.toBucketRetention();
+      if (defaultRetention != null) {
+        RetentionUtil.validateBucketRetention(defaultRetention, Time.now());
+      }
     } catch (IllegalArgumentException e) {
       throw newError(INVALID_ARGUMENT, bucketName, e).withMessage(e.getMessage());
     }
 
-    HttpHeaders headers = getHeaders();
     String expectedBucketOwner = headers == null ? null : headers.getHeaderString(EXPECTED_BUCKET_OWNER_HEADER);
     getClientProtocol().setBucketObjectLockConfiguration(
         context.getVolumeName(), bucketName, defaultRetention, expectedBucketOwner);

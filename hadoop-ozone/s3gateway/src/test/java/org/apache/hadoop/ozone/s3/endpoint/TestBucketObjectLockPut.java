@@ -24,9 +24,12 @@ import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.
 import static org.apache.hadoop.ozone.s3.endpoint.BucketObjectLockHandler.MAX_BODY_BYTES;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertSucceeds;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BAD_DIGEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_DIGEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.CHECKSUM_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEADER;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
@@ -38,8 +41,10 @@ import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.Base64;
 import javax.ws.rs.HttpMethod;
 import javax.ws.rs.core.Response;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
@@ -100,6 +105,35 @@ public class TestBucketObjectLockPut {
         () -> put(configuration("<ObjectLockEnabled>Disabled</ObjectLockEnabled>")));
     assertErrorResponse(INVALID_ARGUMENT, () -> put(configuration(ENABLED +
         defaultRetention("<Mode>GOVERNANCE</Mode><Days>7</Days><Years>1</Years>"))));
+    verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any(), any());
+  }
+
+  @Test
+  void rejectsDefaultEventHoldLongerThanRetention() throws Exception {
+    assertErrorResponse(INVALID_ARGUMENT, () -> put(configuration(ENABLED + defaultRetention(
+        "<Mode>COMPLIANCE</Mode><Days>30</Days><DefaultEventHold><Days>40</Days></DefaultEventHold>"))));
+    verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any(), any());
+  }
+
+  @Test
+  void acceptsMatchingContentMD5() throws Exception {
+    String xml = configuration(ENABLED) + "\r\n";
+    String digest = Base64.getEncoder().encodeToString(DigestUtils.md5(xml.getBytes(UTF_8)));
+    when(endpoint.getHeaders().getHeaderString(CHECKSUM_HEADER)).thenReturn(digest);
+
+    assertSucceeds(() -> put(xml));
+    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, null, null);
+  }
+
+  @Test
+  void rejectsInvalidAndMismatchedContentMD5() throws Exception {
+    String xml = configuration(ENABLED);
+    when(endpoint.getHeaders().getHeaderString(CHECKSUM_HEADER)).thenReturn("invalid!");
+    assertErrorResponse(INVALID_DIGEST, () -> put(xml));
+
+    String digest = Base64.getEncoder().encodeToString(DigestUtils.md5(xml.getBytes(UTF_8)));
+    when(endpoint.getHeaders().getHeaderString(CHECKSUM_HEADER)).thenReturn(digest);
+    assertErrorResponse(BAD_DIGEST, () -> put(xml + "\r\n"));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any(), any());
   }
 
