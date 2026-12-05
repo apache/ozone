@@ -442,6 +442,8 @@ public abstract class TestListKeys implements ClusterForTests.TestCase {
 
     assertEquals(Arrays.asList("k1", "k2", "k3", "k4", "k5"),
         listAllKeysPaginated(metadataManager, volumeName, bucket1, "", 2));
+    assertEquals(Arrays.asList(),
+        listAllKeysPaginated(metadataManager, volumeName, bucket10, "", 2));
   }
 
   private void checkKeyShallowList(String keyPrefix, String startKey,
