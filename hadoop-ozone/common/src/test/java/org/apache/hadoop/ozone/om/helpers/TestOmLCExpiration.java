@@ -226,6 +226,19 @@ class TestOmLCExpiration {
   }
 
   @Test
+  public void testIsExpiredWithZeroDaysInTestMode() throws OMException {
+    OmLCExpiration.setTest(true);
+    try {
+      OmLCExpiration zeroDays = new OmLCExpiration.Builder().setDays(0).build();
+      zeroDays.valid(System.currentTimeMillis());
+      // Keys expire immediately, not at the next midnight UTC.
+      assertTrue(zeroDays.isExpired(System.currentTimeMillis() - 1000));
+    } finally {
+      OmLCExpiration.setTest(false);
+    }
+  }
+
+  @Test
   public void testProtobufConversion() throws OMException {
     // Only Days
     OmLCExpiration expDays = new OmLCExpiration.Builder()
@@ -258,6 +271,9 @@ class TestOmLCExpiration {
     long midnight = Instant.parse("2026-11-25T00:00:00Z").toEpochMilli();
     assertEquals(Instant.parse("2026-11-28T00:00:00Z"),
         new OmLCExpiration.Builder().setDays(3).build().getExpiryTime(midnight));
+    // Days 0 (test mode only): the modification time itself, without rounding.
+    assertEquals(Instant.ofEpochMilli(modificationTime),
+        new OmLCExpiration.Builder().setDays(0).build().getExpiryTime(modificationTime));
     // Date: the configured date.
     assertEquals(Instant.parse("2027-01-05T00:00:00Z"),
         new OmLCExpiration.Builder().setDate("2027-01-05T00:00:00Z").build().getExpiryTime(modificationTime));

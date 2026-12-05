@@ -80,13 +80,17 @@ public final class OmLCExpiration implements OmLCAction {
   /**
    * Returns when an object last modified at the given time expires under this action, as AWS S3 computes it for both
    * the x-amz-expiration header and the actual expiration: for Days, the modification time plus the days, rounded up
-   * to the next midnight UTC; for Date, the configured date.
+   * to the next midnight UTC; for Date, the configured date. Days 0, only allowed in test mode, expires at the
+   * modification time itself, so keys expire immediately.
    *
    * @param modificationTime modification time of the object in milliseconds since epoch
-   * @return the expiry time, or null if neither a positive Days nor a parsable Date is set
+   * @return the expiry time, or null if neither a non-negative Days nor a parsable Date is set
    */
   @Nullable
   public Instant getExpiryTime(long modificationTime) {
+    if (days != null && days == 0) {
+      return Instant.ofEpochMilli(modificationTime);
+    }
     if (days != null && days > 0) {
       ZonedDateTime expiry = Instant.ofEpochMilli(modificationTime).atZone(ZoneOffset.UTC).plusDays(days);
       ZonedDateTime midnight = expiry.truncatedTo(ChronoUnit.DAYS);

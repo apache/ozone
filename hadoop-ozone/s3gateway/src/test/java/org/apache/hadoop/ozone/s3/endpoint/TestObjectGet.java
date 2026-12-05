@@ -448,7 +448,8 @@ public class TestObjectGet {
     OzoneKeyDetails keyDetails = spy(bucket.getKey(KEY_NAME));
     doReturn(new OzoneInputStream(stream)).when(keyDetails).getContent();
     ClientProtocol proxy = mock(ClientProtocol.class);
-    when(proxy.getS3KeyDetails(BUCKET_NAME, KEY_NAME)).thenReturn(keyDetails);
+    when(proxy.getS3KeyDetailsWithExpiration(BUCKET_NAME, KEY_NAME))
+        .thenReturn(new S3KeyReadResult<>(keyDetails, null));
     when(headers.getHeaderString(RANGE_HEADER)).thenReturn(range);
 
     try (OzoneClient client = new OzoneClient(conf, proxy)) {
