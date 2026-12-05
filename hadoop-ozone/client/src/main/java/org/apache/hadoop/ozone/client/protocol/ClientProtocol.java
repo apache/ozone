@@ -1811,7 +1811,7 @@ public interface ClientProtocol {
    * Enables Object Lock and sets the bucket's optional default retention.
    */
   default void setBucketObjectLockConfiguration(String volumeName, String bucketName,
-      BucketRetention defaultRetention, String expectedBucketOwner) throws IOException {
+      BucketRetention defaultRetention) throws IOException {
     throw new UnsupportedOperationException("Bucket Object Lock is not supported");
   }
 

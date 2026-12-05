@@ -3078,15 +3078,12 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
 
   @Override
   public void setBucketObjectLockConfiguration(String volumeName, String bucketName,
-      BucketRetention defaultRetention, String expectedBucketOwner) throws IOException {
+      BucketRetention defaultRetention) throws IOException {
     SetBucketObjectLockConfigRequest.Builder request = SetBucketObjectLockConfigRequest.newBuilder()
         .setVolumeName(volumeName)
         .setBucketName(bucketName);
     if (defaultRetention != null) {
       request.setDefaultRetention(defaultRetention.toProto());
-    }
-    if (expectedBucketOwner != null && !expectedBucketOwner.isEmpty()) {
-      request.setExpectedBucketOwner(expectedBucketOwner);
     }
     OMRequest omRequest = createOMRequest(Type.SetBucketObjectLockConfig)
         .setSetBucketObjectLockConfigRequest(request)

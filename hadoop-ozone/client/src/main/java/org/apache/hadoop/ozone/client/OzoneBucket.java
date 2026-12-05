@@ -1360,7 +1360,7 @@ public class OzoneBucket extends WithMetadata {
    * @throws IOException if the configuration could not be set
    */
   public void setObjectLockConfiguration(BucketRetention defaultRetention) throws IOException {
-    proxy.setBucketObjectLockConfiguration(volumeName, name, defaultRetention, null);
+    proxy.setBucketObjectLockConfiguration(volumeName, name, defaultRetention);
   }
 
   /**

@@ -1149,7 +1149,7 @@ public final class IamSessionPolicyResolver {
     PUT_BUCKET_TAGGING("s3:PutBucketTagging", ActionKind.BUCKET, EnumSet.of(READ), EnumSet.of(READ, WRITE),
         EnumSet.noneOf(ACLType.class)),
     PUT_BUCKET_OBJECT_LOCK_CONFIGURATION("s3:PutBucketObjectLockConfiguration", ActionKind.BUCKET,
-        EnumSet.of(READ), EnumSet.of(WRITE), EnumSet.noneOf(ACLType.class)),
+        EnumSet.of(READ), EnumSet.of(READ, WRITE), EnumSet.noneOf(ACLType.class)),
     GET_BUCKET_LIFECYCLE("s3:GetLifecycleConfiguration", ActionKind.BUCKET, EnumSet.of(READ), EnumSet.of(READ),
         EnumSet.noneOf(ACLType.class)),
     PUT_BUCKET_LIFECYCLE("s3:PutLifecycleConfiguration", ActionKind.BUCKET, EnumSet.of(READ), EnumSet.of(READ, WRITE),

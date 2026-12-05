@@ -21,12 +21,18 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVA
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode.COMPLIANCE;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit.DAYS;
+import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.READ;
+import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.WRITE;
+import static org.apache.hadoop.ozone.security.acl.OzoneObj.StoreType.OZONE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -36,7 +42,10 @@ import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
-import org.apache.hadoop.ozone.om.ResolvedBucket;
+import org.apache.hadoop.ozone.om.BucketManagerImpl;
+import org.apache.hadoop.ozone.om.IOmMetadataReader;
+import org.apache.hadoop.ozone.om.OMPerformanceMetrics;
+import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
@@ -50,11 +59,17 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBuck
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
+import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
+import org.apache.hadoop.ozone.security.acl.OzoneObj.ResourceType;
+import org.apache.hadoop.ozone.security.acl.OzoneObjInfo;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.ozone.test.HddsWhiteboxTestUtils;
+import org.apache.ratis.util.ReferenceCountedObject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.slf4j.Logger;
 
 /**
  * Tests the OM bucket Object Lock configuration write.
@@ -63,13 +78,17 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
 
   private static final String VOLUME = "test-volume";
   private static final String BUCKET = "test-bucket";
+  private static final String LINK_VOLUME = "link-volume";
+  private static final String LINK_BUCKET = "link-bucket";
   private static final BucketRetention RETENTION =
       new BucketRetention(COMPLIANCE, new RetentionDuration(DAYS, 30), new RetentionDuration(DAYS, 7));
 
   @BeforeEach
-  void stubBucketResolution() throws Exception {
+  void setUpBucketResolution() throws Exception {
+    HddsWhiteboxTestUtils.setInternalState(ozoneManager, "bucketManager",
+        new BucketManagerImpl(ozoneManager, omMetadataManager));
     when(ozoneManager.resolveBucketLink(any(Pair.class), any(OMClientRequest.class)))
-        .thenAnswer(invocation -> new ResolvedBucket(VOLUME, BUCKET, getBucket()));
+        .thenCallRealMethod();
   }
 
   @Test
@@ -173,32 +192,79 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
   }
 
   @Test
-  void rejectsOwnerChangedAfterPreExecute() throws Exception {
-    OmBucketInfo bucket = addBucket(BucketLayout.OBJECT_STORE).toBuilder().setOwner("alice").build();
-    omMetadataManager.getBucketTable().addCacheEntry(new CacheKey<>(bucketKey()), CacheValue.get(2, bucket));
-    OMRequest request = request(true, RETENTION, "alice").preExecute(ozoneManager);
+  void writesConfigurationToTheLinkSource() throws Exception {
+    OMRequest prepared = createLinkAndRequest().preExecute(ozoneManager);
+    assertEquals(Status.OK, commit(prepared, 3).getOMResponse().getStatus());
+    assertTrue(getBucket().isObjectLockEnabled());
+    assertEquals(RETENTION, getBucket().getDefaultRetention());
+    String linkKey = omMetadataManager.getBucketKey(LINK_VOLUME, LINK_BUCKET);
+    assertFalse(omMetadataManager.getBucketTable().get(linkKey).isObjectLockEnabled());
+  }
 
-    OmBucketInfo changedOwner = bucket.toBuilder().setOwner("bob").build();
-    omMetadataManager.getBucketTable().addCacheEntry(new CacheKey<>(bucketKey()), CacheValue.get(3, changedOwner));
+  @Test
+  void rejectsWhenLinkReadIsDenied() throws Exception {
+    OMBucketSetObjectLockConfigRequest request = createLinkAndRequest();
+    denyBucketPermission(LINK_VOLUME, LINK_BUCKET, READ);
 
-    assertEquals(Status.PERMISSION_DENIED, commit(request, 4).getOMResponse().getStatus());
+    OMException error = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+    assertEquals(PERMISSION_DENIED, error.getResult());
     assertFalse(getBucket().isObjectLockEnabled());
-    assertEquals(Status.OK,
-        commit(request(true, RETENTION, "bob").preExecute(ozoneManager), 5).getOMResponse().getStatus());
+  }
+
+  @Test
+  void rejectsWhenLinkSourceWriteIsDenied() throws Exception {
+    OMBucketSetObjectLockConfigRequest request = createLinkAndRequest();
+    denyBucketPermission(VOLUME, BUCKET, WRITE);
+
+    OMException error = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+    assertEquals(PERMISSION_DENIED, error.getResult());
+    assertFalse(getBucket().isObjectLockEnabled());
+  }
+
+  private OMBucketSetObjectLockConfigRequest createLinkAndRequest() throws Exception {
+    addBucket(BucketLayout.OBJECT_STORE);
+    OMRequestTestUtils.addVolumeAndBucketToDB(LINK_VOLUME, omMetadataManager, OmBucketInfo.newBuilder()
+        .setVolumeName(LINK_VOLUME)
+        .setBucketName(LINK_BUCKET)
+        .setBucketLayout(BucketLayout.OBJECT_STORE)
+        .setSourceVolume(VOLUME)
+        .setSourceBucket(BUCKET));
+
+    OMBucketSetObjectLockConfigRequest request = request(LINK_VOLUME, LINK_BUCKET, true, RETENTION);
+    request.setUGI(UserGroupInformation.createRemoteUser("link-caller"));
+    return request;
+  }
+
+  private void denyBucketPermission(String volume, String bucket, ACLType permission) throws OMException {
+    IAccessAuthorizer authorizer = mock(IAccessAuthorizer.class);
+    OzoneObjInfo resource = OzoneObjInfo.Builder.newBuilder().setResType(ResourceType.BUCKET).setStoreType(OZONE)
+        .setVolumeName(volume).setBucketName(bucket).build();
+    when(authorizer.checkAccess(any(), any())).thenReturn(true);
+    when(authorizer.checkAccess(eq(resource), argThat(context -> context.getAclRights() == permission)))
+        .thenReturn(false);
+
+    when(ozoneManager.getAclsEnabled()).thenReturn(true);
+    when(ozoneManager.getAccessAuthorizer()).thenReturn(authorizer);
+    when(ozoneManager.getPerfMetrics()).thenReturn(mock(OMPerformanceMetrics.class));
+    IOmMetadataReader reader =
+        new OmMetadataReader(null, null, ozoneManager, mock(Logger.class), auditLogger, null, authorizer);
+    HddsWhiteboxTestUtils.setInternalState(ozoneManager, "omMetadataReader", reader);
+    when(ozoneManager.getOmMetadataReader())
+        .thenAnswer(invocation -> ReferenceCountedObject.wrap(reader).retainAndReleaseOnClose());
+    when(ozoneManager.checkAcls(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
+        .thenCallRealMethod();
   }
 
   private OMBucketSetObjectLockConfigRequest request(boolean enabled, BucketRetention retention) {
-    return request(enabled, retention, null);
+    return request(VOLUME, BUCKET, enabled, retention);
   }
 
-  private OMBucketSetObjectLockConfigRequest request(boolean enabled, BucketRetention retention, String expectedOwner) {
+  private OMBucketSetObjectLockConfigRequest request(String volume, String bucket, boolean enabled,
+      BucketRetention retention) {
     SetBucketObjectLockConfigRequest.Builder config = SetBucketObjectLockConfigRequest.newBuilder()
-        .setVolumeName(VOLUME).setBucketName(BUCKET).setObjectLockEnabled(enabled);
+        .setVolumeName(volume).setBucketName(bucket).setObjectLockEnabled(enabled);
     if (retention != null) {
       config.setDefaultRetention(retention.toProto());
-    }
-    if (expectedOwner != null) {
-      config.setExpectedBucketOwner(expectedOwner);
     }
     return new OMBucketSetObjectLockConfigRequest(OMRequest.newBuilder()
         .setClientId("object-lock-test")

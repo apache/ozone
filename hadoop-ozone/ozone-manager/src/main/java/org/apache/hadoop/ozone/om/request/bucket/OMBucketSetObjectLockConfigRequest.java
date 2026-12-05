@@ -126,9 +126,6 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
         throw new OMException("Bucket was replaced after Object Lock configuration was validated", BUCKET_NOT_FOUND);
       }
       validateBucketLayout(bucket);
-      if (request.hasExpectedBucketOwner() && !request.getExpectedBucketOwner().equals(bucket.getOwner())) {
-        throw new OMException("Expected bucket owner does not match", PERMISSION_DENIED);
-      }
 
       OmBucketInfo updated = bucket.toBuilder()
           .setObjectLockEnabled(true)

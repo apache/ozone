@@ -941,8 +941,8 @@ final class S3ClientProtocol implements ClientProtocol {
 
   @Override
   public void setBucketObjectLockConfiguration(String volumeName, String bucketName,
-      BucketRetention defaultRetention, String expectedBucketOwner) throws IOException {
-    delegate.setBucketObjectLockConfiguration(volumeName, bucketName, defaultRetention, expectedBucketOwner);
+      BucketRetention defaultRetention) throws IOException {
+    delegate.setBucketObjectLockConfiguration(volumeName, bucketName, defaultRetention);
   }
 
   @Override

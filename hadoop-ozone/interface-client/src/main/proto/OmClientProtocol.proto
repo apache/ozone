@@ -1142,7 +1142,6 @@ message SetBucketObjectLockConfigRequest {
     // Populated by the OM leader before the request is submitted to Ratis.
     optional uint64 bucketObjectId = 5;
     optional uint64 modificationTime = 6;
-    optional string expectedBucketOwner = 7;
 }
 
 message SetBucketObjectLockConfigResponse {

@@ -106,8 +106,10 @@ class BucketObjectLockHandler extends BucketOperationHandler {
     }
 
     String expectedBucketOwner = headers == null ? null : headers.getHeaderString(EXPECTED_BUCKET_OWNER_HEADER);
-    getClientProtocol().setBucketObjectLockConfiguration(
-        context.getVolumeName(), bucketName, defaultRetention, expectedBucketOwner);
+    if (expectedBucketOwner != null && !expectedBucketOwner.isEmpty()) {
+      S3Owner.verifyBucketOwnerCondition(headers, bucketName, context.getBucket(bucketName).getOwner());
+    }
+    getClientProtocol().setBucketObjectLockConfiguration(context.getVolumeName(), bucketName, defaultRetention);
     return Response.ok().build();
   }
 

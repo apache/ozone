@@ -2891,6 +2891,25 @@ public class TestIamSessionPolicyResolver {
   }
 
   @Test
+  public void testPutBucketObjectLockConfigurationRequiresBucketReadAndWrite() throws OMException {
+    final String json = "{\n" +
+        "  \"Statement\": [{\n" +
+        "    \"Effect\": \"Allow\",\n" +
+        "    \"Action\": \"s3:PutBucketObjectLockConfiguration\",\n" +
+        "    \"Resource\": [\"arn:aws:s3:::link-bucket\", \"arn:aws:s3:::source-bucket\"]\n" +
+        "  }]\n" +
+        "}";
+
+    final Set<String> actions = strSet("PutBucketObjectLockConfiguration");
+    final Set<OzoneGrant> expected = new LinkedHashSet<>();
+    expected.add(new OzoneGrant(objSet(bucket("link-bucket"), bucket("source-bucket")), acls(READ, WRITE), actions));
+    expected.add(new OzoneGrant(objSet(volume()), acls(READ), actions));
+
+    assertThat(resolve(json, VOLUME, NATIVE)).isEqualTo(expected);
+    assertThat(resolve(json, VOLUME, RANGER)).isEqualTo(expected);
+  }
+
+  @Test
   public void testWildcardActionGroupDeleteStar() throws OMException {
     final String json = "{\n" +
         "  \"Statement\": [{\n" +

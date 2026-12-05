@@ -3318,10 +3318,10 @@ public class RpcClient implements ClientProtocol {
 
   @Override
   public void setBucketObjectLockConfiguration(String volumeName, String bucketName,
-      BucketRetention defaultRetention, String expectedBucketOwner) throws IOException {
+      BucketRetention defaultRetention) throws IOException {
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
-    ozoneManagerClient.setBucketObjectLockConfiguration(volumeName, bucketName, defaultRetention, expectedBucketOwner);
+    ozoneManagerClient.setBucketObjectLockConfiguration(volumeName, bucketName, defaultRetention);
   }
 
   @Override
