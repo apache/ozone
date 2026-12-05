@@ -26,6 +26,7 @@ import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.api.trace.TracerProvider;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.ContextStorage;
@@ -68,6 +69,10 @@ public final class TracingUtil {
   private static volatile SdkTracerProvider sdkTracerProvider;
   private static BatchSpanProcessor batchSpanProcessor;
   private static boolean mdcContextStorageInstalled;
+  // Application-aware mode without an application GlobalOpenTelemetry: the SDK is built for the first span with a
+  // valid parent (initPendingSdk), not at start-up. Set together under the class lock; written before being cleared.
+  private static volatile TracingConfig pendingSdkConfig;
+  private static String pendingSdkServiceName;
   public static final String GLOBAL_TRACER_NAME = "ozone";
 
   private TracingUtil() {
@@ -186,6 +191,8 @@ public final class TracingUtil {
     } finally {
       sdkTracerProvider = null;
       batchSpanProcessor = null;
+      pendingSdkConfig = null;
+      pendingSdkServiceName = null;
       tracer = OpenTelemetry.noop().getTracer("noop");
       tracingEnabled = false;
       applicationAware = false;
@@ -212,7 +219,24 @@ public final class TracingUtil {
     // Global first: adopt an application-registered GlobalOpenTelemetry when present.
     if (GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
       tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
-      LOG.info("Tracing: adopted application GlobalOpenTelemetry");
+      LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
+      return;
+    }
+
+    if (!tracingEnabled) {
+      // Application-aware only: spans are created only under a valid parent, which most client processes never have.
+      // Build Ozone's SDK (exporter, export thread, global registration) when the first such span needs it.
+      // Check its configuration now, so that a bad one leaves tracing inactive as an eager build would.
+      try {
+        validateSdkConfig(cfg);
+      } catch (RuntimeException e) {
+        LOG.error("Failed to initialize tracing", e);
+        pendingSdkServiceName = null;
+        pendingSdkConfig = null;
+        return;
+      }
+      pendingSdkServiceName = serviceName;
+      pendingSdkConfig = cfg;
       return;
     }
 
@@ -221,39 +245,112 @@ public final class TracingUtil {
     initOzoneSdk(serviceName, cfg, true);
   }
 
+  /**
+   * Completes application-aware initialization left pending by {@link #initialize}: adopts an application
+   * GlobalOpenTelemetry registered since then, or builds Ozone's SDK. Called before creating a span with a parent.
+   */
+  private static void initPendingSdk() {
+    if (pendingSdkConfig == null) {
+      return;
+    }
+    synchronized (TracingUtil.class) {
+      final TracingConfig cfg = pendingSdkConfig;
+      if (cfg == null) {
+        return;
+      }
+      try {
+        if (GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
+          tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+          LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
+        } else {
+          initOzoneSdk(pendingSdkServiceName, cfg, true);
+          LOG.debug("Tracing: built Ozone's OpenTelemetry SDK for {}", pendingSdkServiceName);
+        }
+      } catch (RuntimeException e) {
+        LOG.error("Failed to initialize tracing", e);
+      } finally {
+        pendingSdkServiceName = null;
+        pendingSdkConfig = null;
+      }
+    }
+  }
+
   private static void initOzoneSdk(String serviceName, TracingConfig cfg, boolean registerGlobal) {
+    if (registerGlobal && GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
+      tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+      LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
+      return;
+    }
     SdkTracerProvider tracerProvider = buildSdkTracerProvider(serviceName, cfg);
+    if (registerGlobal && GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
+      shutdownUnusedOzoneSdk(tracerProvider);
+      tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+      LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
+      return;
+    }
     try {
-      OpenTelemetrySdk sdk;
       if (registerGlobal) {
-        sdk = OpenTelemetrySdk.builder()
+        OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
             .setTracerProvider(tracerProvider)
             .setPropagators(ContextPropagators.create(W3CTraceContextPropagator.getInstance()))
             .build();
-        if (!GlobalOpenTelemetry.isSet() || !isRealGlobal(GlobalOpenTelemetry.get())) {
-          GlobalOpenTelemetry.set(sdk);
+        if (!GlobalOpenTelemetry.isSet() && trySetGlobal(sdk)) {
+          tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+          sdkTracerProvider = tracerProvider;
+        } else if (isRealGlobal(GlobalOpenTelemetry.get())) {
+          shutdownUnusedOzoneSdk(tracerProvider);
+          tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+          LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
+        } else {
+          // A global was set already, e.g. OpenTelemetry's default after an early GlobalOpenTelemetry.get(); it can't
+          // be replaced, so Ozone uses its SDK without registering it.
+          LOG.debug("Tracing: GlobalOpenTelemetry is already set to a no-op, using Ozone's SDK without registering it");
+          tracer = sdk.getTracer(GLOBAL_TRACER_NAME);
+          sdkTracerProvider = tracerProvider;
         }
-        tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
       } else {
-        sdk = OpenTelemetrySdk.builder()
+        OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
             .setTracerProvider(tracerProvider)
             .build();
         tracer = sdk.getTracer(GLOBAL_TRACER_NAME);
+        sdkTracerProvider = tracerProvider;
       }
-      sdkTracerProvider = tracerProvider;
     } catch (RuntimeException e) {
-      tracerProvider.shutdown();
-      batchSpanProcessor = null;
+      shutdownUnusedOzoneSdk(tracerProvider);
       throw e;
+    }
+  }
+
+  /** Shut down an Ozone SdkTracerProvider that is not kept as {@link #sdkTracerProvider}. */
+  private static void shutdownUnusedOzoneSdk(SdkTracerProvider tracerProvider) {
+    try {
+      tracerProvider.shutdown().join(10L, TimeUnit.SECONDS);
+    } catch (Exception e) {
+      LOG.warn("Failed to shut down unused Ozone tracing SDK", e);
+    } finally {
+      batchSpanProcessor = null;
+    }
+  }
+
+  /** Sets the global, unless another thread has set one first. */
+  private static boolean trySetGlobal(OpenTelemetrySdk sdk) {
+    try {
+      GlobalOpenTelemetry.set(sdk);
+      return true;
+    } catch (IllegalStateException e) {
+      return false;
     }
   }
 
   /**
    * Distinguish an application-registered GlobalOpenTelemetry from the OTel built-in noop.
-   * OpenTelemetry.noop() returns a singleton, so identity comparison is sufficient.
+   * OpenTelemetry.noop() returns a singleton. GlobalOpenTelemetry.get() without a registered global installs it wrapped
+   * in another object, which delegates to the same no-op tracer provider, so that is compared too.
    */
   private static boolean isRealGlobal(OpenTelemetry global) {
-    return global != null && global != OpenTelemetry.noop();
+    return global != null && global != OpenTelemetry.noop()
+        && global.getTracerProvider() != OpenTelemetry.noop().getTracerProvider()
+        && global.getTracerProvider() != TracerProvider.noop();
   }
 
   /**
@@ -269,6 +366,14 @@ public final class TracingUtil {
       return false;
     }
     return Span.current().getSpanContext().isValid();
+  }
+
+  /**
+   * Fails like {@link #buildSdkTracerProvider} would on an invalid endpoint, without building the exporter or its
+   * export thread. (The sampler ratio needs no check: {@link TracingConfig} keeps it in range.)
+   */
+  private static void validateSdkConfig(TracingConfig tracingConfig) {
+    OtlpGrpcSpanExporter.builder().setEndpoint(tracingConfig.getTracingEndpoint());
   }
 
   /**
@@ -364,6 +469,7 @@ public final class TracingUtil {
           .startSpan();
     }
 
+    initPendingSdk();
     W3CTraceContextPropagator propagator = W3CTraceContextPropagator.getInstance();
     Context extract = propagator.extract(Context.current(), encodedParent, TextExtractor.INSTANCE);
     return tracer.spanBuilder(name)
@@ -373,11 +479,11 @@ public final class TracingUtil {
   }
 
   /**
-   * True when the current tracer can actually build spans — an Ozone-owned SDK is configured,
+   * True when the current tracer can actually build spans — an Ozone-owned SDK is configured or pending,
    * or an adopted GlobalOpenTelemetry provides a non-noop tracer.
    */
   private static boolean hasUsableTracer() {
-    if (sdkTracerProvider != null) {
+    if (sdkTracerProvider != null || pendingSdkConfig != null) {
       return true;
     }
     return GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get());
@@ -709,6 +815,7 @@ public final class TracingUtil {
     Span parentSpan = Span.fromContext(currentContext);
 
     if (parentSpan.getSpanContext().isValid()) {
+      initPendingSdk();
       return tracer.spanBuilder(spanName)
           .setParent(currentContext)
           .setSpanKind(spanKind)
@@ -757,6 +864,7 @@ public final class TracingUtil {
       return createActivatedSpan(spanName);
     }
 
+    initPendingSdk();
     Span span = tracer.spanBuilder(spanName)
         .setParent(remote)
         .setSpanKind(SpanKind.SERVER)
