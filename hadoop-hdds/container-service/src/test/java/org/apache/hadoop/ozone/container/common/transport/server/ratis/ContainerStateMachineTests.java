@@ -78,6 +78,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
@@ -141,8 +142,9 @@ abstract class ContainerStateMachineTests {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  public void testContainerNotOpenDoesNotMakeStateMachineUnhealthy(boolean writeData) throws Exception {
+  @CsvSource({"true,CONTAINER_NOT_OPEN", "false,CONTAINER_NOT_OPEN", "true,CONTAINER_MISSING", "false,CONTAINER_MISSING"})
+  public void testContainerErrorKeepsStateMachineHealthy(boolean writeData, ContainerProtos.Result result)
+      throws Exception {
     RaftProtos.LogEntryProto entry = mock(RaftProtos.LogEntryProto.class);
     when(entry.getTerm()).thenReturn(1L);
     when(entry.getIndex()).thenReturn(1L);
@@ -152,7 +154,7 @@ abstract class ContainerStateMachineTests {
     when(trx.getStateMachineContext()).thenReturn(context);
     when(dispatcher.dispatch(any(), any())).thenReturn(ContainerProtos.ContainerCommandResponseProto.newBuilder()
         .setCmdType(writeData ? ContainerProtos.Type.WriteChunk : ContainerProtos.Type.PutBlock)
-        .setResult(ContainerProtos.Result.CONTAINER_NOT_OPEN).build());
+        .setResult(result).build());
 
     Message message;
     if (writeData) {
@@ -162,8 +164,31 @@ abstract class ContainerStateMachineTests {
       when(context.getLogProto()).thenReturn(newPutBlock(1, newBlockID(1, 1)));
       message = stateMachine.applyTransaction(trx).get();
     }
-    assertEquals(ContainerProtos.Result.CONTAINER_NOT_OPEN,
+    assertEquals(result,
         ContainerProtos.ContainerCommandResponseProto.parseFrom(message.getContent()).getResult());
+    assertTrue(stateMachine.isStateMachineHealthy());
+  }
+
+  @Test
+  public void testMissingFinalizeBlockKeepsStateMachineHealthy() throws Exception {
+    RaftProtos.LogEntryProto entry = mock(RaftProtos.LogEntryProto.class);
+    when(entry.getTerm()).thenReturn(1L);
+    when(entry.getIndex()).thenReturn(1L);
+    TransactionContext trx = mock(TransactionContext.class);
+    ContainerStateMachine.Context context = mock(ContainerStateMachine.Context.class);
+    when(trx.getLogEntry()).thenReturn(entry);
+    when(trx.getStateMachineContext()).thenReturn(context);
+    ContainerProtos.ContainerCommandRequestProto request = ContainerProtos.ContainerCommandRequestProto.newBuilder()
+        .setCmdType(ContainerProtos.Type.FinalizeBlock).setContainerID(1L).setDatanodeUuid("datanode")
+        .setFinalizeBlock(ContainerProtos.FinalizeBlockRequestProto.newBuilder().setBlockID(newBlockID(1, 1)))
+        .build();
+    when(context.getLogProto()).thenReturn(request);
+    when(dispatcher.dispatch(any(), any())).thenReturn(ContainerProtos.ContainerCommandResponseProto.newBuilder()
+        .setCmdType(ContainerProtos.Type.FinalizeBlock).setResult(ContainerProtos.Result.CONTAINER_MISSING).build());
+
+    Message response = stateMachine.applyTransaction(trx).get();
+    assertEquals(ContainerProtos.Result.CONTAINER_MISSING,
+        ContainerProtos.ContainerCommandResponseProto.parseFrom(response.getContent()).getResult());
     assertTrue(stateMachine.isStateMachineHealthy());
   }
 
