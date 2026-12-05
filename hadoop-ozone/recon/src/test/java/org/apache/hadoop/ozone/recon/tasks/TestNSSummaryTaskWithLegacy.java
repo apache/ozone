@@ -22,10 +22,12 @@ import static org.apache.hadoop.ozone.recon.ReconServerConfigKeys.OZONE_RECON_NS
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -33,6 +35,7 @@ import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.recon.ReconConstants;
 import org.apache.hadoop.ozone.recon.api.types.NSSummary;
+import org.apache.hadoop.ozone.recon.tasks.NSSummaryTaskDbEventHandler.ProcessResult;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -329,9 +332,9 @@ public class TestNSSummaryTaskWithLegacy extends AbstractNSSummaryTaskTest {
 
     @Test
     public void testProcessUpdateFileSize() throws IOException {
-      // file 1 is gone, so bucket 1 is empty now
+      // file 1 is gone, so bucket 1 only has file 3 (under dir1/dir2) now
       assertNotNull(nsSummaryForBucket1);
-      assertEquals(2, nsSummaryForBucket1.getNumOfFiles());
+      assertEquals(1, nsSummaryForBucket1.getNumOfFiles());
 
       Set<Long> childDirBucket1 = nsSummaryForBucket1.getChildDir();
       // after put dir4, bucket1 now has two child dirs: dir1 and dir4
@@ -388,6 +391,44 @@ public class TestNSSummaryTaskWithLegacy extends AbstractNSSummaryTaskTest {
 
       // after renaming dir1, check its new name
       assertEquals(DIR_ONE_RENAME, nsSummaryForDir1.getDirName());
+    }
+
+    /**
+     * An update of a directory key (for example an ACL change) is an UPDATE event whose old and new
+     * values are the same directory, and must not change the totals of its ancestors.
+     */
+    @Test
+    public void testProcessDirKeyUpdateKeepsAncestorTotals() throws IOException {
+      // rebuild the summaries from the DB, without the event batch processed
+      getReconNamespaceSummaryManager().clearNSSummaryTable();
+      nSSummaryTaskWithLegacy.reprocessWithLegacy(getReconOMMetadataManager());
+
+      String dirTwoKey = DIR_ONE + OM_KEY_PREFIX + DIR_TWO + OM_KEY_PREFIX;
+      OMDBUpdateEvent updateEvent = new OMDBUpdateEvent.OMUpdateEventBuilder<String, OmKeyInfo>()
+          .setKey(OM_KEY_PREFIX + VOL + OM_KEY_PREFIX + BUCKET_ONE + OM_KEY_PREFIX + dirTwoKey)
+          .setValue(buildOmDirKeyInfo(VOL, BUCKET_ONE, dirTwoKey, DIR_TWO, DIR_TWO_OBJECT_ID))
+          .setOldValue(buildOmDirKeyInfo(VOL, BUCKET_ONE, dirTwoKey, DIR_TWO, DIR_TWO_OBJECT_ID))
+          .setAction(OMDBUpdateEvent.OMDBUpdateAction.UPDATE)
+          .setTable(getOmMetadataManager().getKeyTable(getBucketLayout()).getName())
+          .build();
+      ProcessResult result = nSSummaryTaskWithLegacy.processWithLegacy(
+          new OMUpdateEventBatch(Collections.singletonList(updateEvent), 0L), 0);
+      assertTrue(result.success());
+
+      NSSummary nsSummaryForDir2 = getReconNamespaceSummaryManager().getNSSummary(DIR_TWO_OBJECT_ID);
+      assertEquals(DIR_ONE_OBJECT_ID, nsSummaryForDir2.getParentId());
+
+      NSSummary nsSummaryForDir1 = getReconNamespaceSummaryManager().getNSSummary(DIR_ONE_OBJECT_ID);
+      dirOneAns.clear();
+      dirOneAns.add(DIR_TWO_OBJECT_ID);
+      dirOneAns.add(DIR_THREE_OBJECT_ID);
+      assertEquals(dirOneAns, nsSummaryForDir1.getChildDir());
+      assertEquals(1, nsSummaryForDir1.getNumOfFiles());
+      assertEquals(KEY_THREE_SIZE, nsSummaryForDir1.getSizeOfFiles());
+
+      NSSummary nsSummaryForBucket = getReconNamespaceSummaryManager().getNSSummary(BUCKET_ONE_OBJECT_ID);
+      assertEquals(2, nsSummaryForBucket.getNumOfFiles());
+      assertEquals(KEY_ONE_SIZE + KEY_THREE_SIZE, nsSummaryForBucket.getSizeOfFiles());
     }
   }
 
