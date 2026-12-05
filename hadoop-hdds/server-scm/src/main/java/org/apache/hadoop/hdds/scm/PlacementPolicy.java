@@ -45,6 +45,10 @@ public interface PlacementPolicy {
       List<DatanodeDetails> favoredNodes, int nodesRequired,
       long metadataSizeRequired, long dataSizeRequired,
       StorageType storageType) throws SCMException {
+    if (storageType == null) {
+      return chooseDatanodes(Collections.emptyList(), excludedNodes, favoredNodes, nodesRequired,
+          metadataSizeRequired, dataSizeRequired);
+    }
     return this.chooseDatanodes(Collections.emptyList(), excludedNodes,
         favoredNodes, nodesRequired, metadataSizeRequired,
         dataSizeRequired, storageType);

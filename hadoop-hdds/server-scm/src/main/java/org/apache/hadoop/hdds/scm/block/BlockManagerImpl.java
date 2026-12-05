@@ -28,10 +28,13 @@ import java.util.Objects;
 import javax.management.ObjectName;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.ContainerBlockID;
+import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
+import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StoragePolicy;
 import org.apache.hadoop.hdds.client.StorageTier;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
+import org.apache.hadoop.hdds.conf.FeatureSelector;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.scm.ScmConfig;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
@@ -47,6 +50,7 @@ import org.apache.hadoop.hdds.scm.pipeline.PipelineNotFoundException;
 import org.apache.hadoop.hdds.scm.pipeline.WritableContainerFactory;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.metrics2.util.MBeans;
+import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.common.BlockGroup;
 import org.apache.hadoop.ozone.common.DeletedBlock;
 import org.apache.hadoop.util.StringUtils;
@@ -65,6 +69,13 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
   private final PipelineManager pipelineManager;
   private final WritableContainerFactory writableContainerFactory;
 
+  @FunctionalInterface
+  private interface RatisAllocator {
+    AllocatedBlock allocate(long size, RatisReplicationConfig replication, String owner, ExcludeList exclusions,
+        StoragePolicy policy, boolean allowFallback) throws IOException;
+  }
+
+  private final RatisAllocator ratisAllocator;
   private final long containerSize;
 
   private DeletedBlockLog deletedBlockLog;
@@ -93,6 +104,8 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
         ScmConfigKeys.OZONE_SCM_CONTAINER_SIZE_DEFAULT,
         StorageUnit.BYTES);
     this.writableContainerFactory = scm.getWritableContainerFactory();
+    ratisAllocator = new FeatureSelector(conf, OzoneConfigKeys.STORAGE_POLICY).select(
+        OzoneConfigKeys.STORAGE_POLICY, () -> this::allocateWithoutTier, () -> this::allocateWithPolicy);
 
     mxBean = MBeans.register("BlockManager", "BlockManagerImpl", this);
     metrics = ScmBlockDeletingServiceMetrics.create(this);
@@ -133,6 +146,27 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
     this.close();
   }
 
+  @Override
+  public AllocatedBlock allocateBlock(long size, ReplicationConfig replication, String owner, ExcludeList exclusions)
+      throws IOException {
+    if (replication instanceof RatisReplicationConfig) {
+      return ratisAllocator.allocate(size, (RatisReplicationConfig) replication, owner, exclusions, null, false);
+    }
+    return allocateWithPolicy(size, replication, owner, exclusions, null, false);
+  }
+
+  private AllocatedBlock allocateWithoutTier(long size, RatisReplicationConfig replication, String owner,
+      ExcludeList exclusions, StoragePolicy policy, boolean allowFallback) throws IOException {
+    if (policy != null) {
+      throw new SCMException("Cannot allocate a RATIS block with " + policy
+          + " while ozone.storage.policy.enabled is false",
+          SCMException.ResultCodes.UNSUPPORTED_OPERATION);
+    }
+    checkAllocationAllowed(size);
+    ContainerInfo container = writableContainerFactory.getContainer(size, replication, owner, exclusions);
+    return container == null ? null : newBlock(container, null);
+  }
+
   /**
    * Allocates a block in a container and returns that info.
    *
@@ -150,28 +184,22 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
       String owner, ExcludeList excludeList,
       StoragePolicy storagePolicy, boolean allowFallbackStoragePolicy)
       throws IOException {
+    Objects.requireNonNull(storagePolicy, "storagePolicy");
+    if (replicationConfig instanceof RatisReplicationConfig) {
+      return ratisAllocator.allocate(size, (RatisReplicationConfig) replicationConfig, owner, excludeList,
+          storagePolicy, allowFallbackStoragePolicy);
+    }
+    return allocateWithPolicy(size, replicationConfig, owner, excludeList, storagePolicy, allowFallbackStoragePolicy);
+  }
+
+  private AllocatedBlock allocateWithPolicy(long size, ReplicationConfig replicationConfig, String owner,
+      ExcludeList excludeList, StoragePolicy requested, boolean allowFallbackStoragePolicy) throws IOException {
+    StoragePolicy storagePolicy = requested == null ? OzoneStoragePolicy.getDefaultPolicy() : requested;
     if (LOG.isTraceEnabled()) {
       LOG.trace("Size : {} , replicationConfig: {}", size, replicationConfig);
     }
-    if (scm.getScmContext().isInSafeMode()) {
-      throw new SCMException("SafeModePrecheck failed for allocateBlock",
-          SCMException.ResultCodes.SAFE_MODE_EXCEPTION);
-    }
-    if (size < 0 || size > containerSize) {
-      LOG.warn("Invalid block size requested : {}", size);
-      throw new SCMException("Unsupported block size: " + size,
-          INVALID_BLOCK_SIZE);
-    }
+    checkAllocationAllowed(size);
 
-    // For the old version client, it will not have a "default StoragePolicy",
-    // so its StorageTier will be null, we use the "default StorageTier" to
-    // write data for them. The value of the "default StorageTier" can be set
-    // via configuration, and the default is StorageTier.DISK.
-    //
-    // By default, if the Datanode Volume StorageType is not explicitly
-    // configured, it will be of type StorageType.DISK and therefore belong
-    // to a StorageTier.DISK tier, so for old clients the write process is
-    // unchanged if the Datanode Volume configuration is not changed.
     boolean isFallBack = false;
     ContainerInfo containerInfo = null;
     try {
@@ -200,6 +228,18 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
     return null;
   }
 
+  private void checkAllocationAllowed(long size) throws SCMException {
+    if (scm.getScmContext().isInSafeMode()) {
+      throw new SCMException("SafeModePrecheck failed for allocateBlock",
+          SCMException.ResultCodes.SAFE_MODE_EXCEPTION);
+    }
+    if (size < 0 || size > containerSize) {
+      LOG.warn("Invalid block size requested : {}", size);
+      throw new SCMException("Unsupported block size: " + size,
+          INVALID_BLOCK_SIZE);
+    }
+  }
+
   /**
    * newBlock - returns a new block assigned to a container.
    *
@@ -208,7 +248,7 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
    * @return AllocatedBlock
    */
   private AllocatedBlock newBlock(ContainerInfo containerInfo,
-      boolean isFallBack)
+      Boolean isFallBack)
       throws SCMException {
     try {
       final Pipeline pipeline = pipelineManager
@@ -217,9 +257,10 @@ public class BlockManagerImpl implements BlockManager, BlockmanagerMXBean {
       long containerID = containerInfo.getContainerID();
       AllocatedBlock.Builder abb =  new AllocatedBlock.Builder()
           .setContainerBlockID(new ContainerBlockID(containerID, localID))
-          .setPipeline(pipeline)
-          .setIsFallBack(isFallBack)
-          .setStorageTier(containerInfo.getStorageTier());
+          .setPipeline(pipeline);
+      if (isFallBack != null) {
+        abb.setIsFallBack(isFallBack).setStorageTier(containerInfo.getStorageTier());
+      }
       if (LOG.isTraceEnabled()) {
         LOG.trace("New block allocated : {} Container ID: {}", localID,
             containerID);

@@ -135,7 +135,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
     // File system client does not know the final file size in advance but use 0 as
     // the placeholder for the data size. Therefore, we should at least allocate a
     // single block and we cannot simply skip the allocate block call
-    final StoragePolicy storagePolicy = getStoragePolicy(bucketInfo, keyArgs);
+    final StoragePolicy storagePolicy = getStoragePolicy(ozoneManager, repConfig, bucketInfo, keyArgs);
     final List< OmKeyLocationInfo > omKeyLocationInfoList = allocateBlock(
         repConfig, new ExcludeList(), requestedSize, keyArgs.getSortDatanodes(), userInfo, ozoneManager,
         storagePolicy, getAllowFallbackStoragePolicy(bucketInfo));
@@ -148,7 +148,8 @@ public class OMFileCreateRequest extends OMKeyRequest {
         .setDataSize(requestedSize);
     // Before finalization the storage policy must not be persisted: an OM without storage policy support would
     // ignore the field and apply this request differently.
-    if (ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.STORAGE_POLICY_SUPPORT)) {
+    if (storagePolicy != null
+        && ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.STORAGE_POLICY_SUPPORT)) {
       newKeyArgs.setStoragePolicy(OzoneStoragePolicy.toProto(storagePolicy));
     }
 

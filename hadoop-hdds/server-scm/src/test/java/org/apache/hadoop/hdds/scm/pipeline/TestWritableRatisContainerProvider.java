@@ -61,7 +61,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -127,6 +129,33 @@ class TestWritableRatisContainerProvider {
 
     assertSame(existingContainer, container);
     verifyPipelineNotCreated();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void ordinaryAllocationHonorsPipelineExclusionsAndRetriesWhenAllExcluded(boolean allExcluded) throws IOException {
+    Pipeline chosen = MockPipeline.createPipeline(3);
+    ExcludeList exclusions = new ExcludeList();
+    List<Pipeline> pipelines = new ArrayList<>();
+    pipelines.add(chosen);
+    if (allExcluded) {
+      exclusions.addPipeline(chosen.getId());
+    } else {
+      Pipeline excluded = MockPipeline.createPipeline(3);
+      pipelines.add(excluded);
+      exclusions.addPipeline(excluded.getId());
+    }
+    when(pipelineManager.getPipelines(REPLICATION_CONFIG, OPEN)).thenReturn(pipelines);
+    ContainerInfo expected = new ContainerInfo.Builder().setContainerID(1L).setPipelineID(chosen.getId()).build();
+    when(containerManager.getMatchingContainer(CONTAINER_SIZE, OWNER, chosen, emptySet())).thenReturn(expected);
+
+    PipelineChoosePolicy chooser = Mockito.mock(PipelineChoosePolicy.class);
+    when(chooser.choosePipeline(eq(singletonList(chosen)), any())).thenReturn(chosen);
+    WritableRatisContainerProvider provider = new WritableRatisContainerProvider(pipelineManager, containerManager,
+        chooser);
+    assertSame(expected, provider.getContainer(CONTAINER_SIZE, REPLICATION_CONFIG, OWNER, exclusions));
+    verify(chooser).choosePipeline(eq(singletonList(chosen)), any());
+    verify(pipelineManager, never()).createPipeline(REPLICATION_CONFIG);
   }
 
   @Test

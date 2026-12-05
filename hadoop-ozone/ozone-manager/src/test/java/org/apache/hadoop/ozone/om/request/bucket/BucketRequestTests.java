@@ -34,6 +34,7 @@ import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
+import org.apache.hadoop.ozone.om.OmWritePlacement;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
@@ -60,6 +61,7 @@ public class BucketRequestTests {
   public void setup() throws Exception {
 
     ozoneManager = mock(OzoneManager.class);
+    when(ozoneManager.getWritePlacement(any())).thenReturn(OmWritePlacement.STORAGE_POLICY);
     OzoneConfiguration ozoneConfiguration = new OzoneConfiguration();
     omMetrics = OMMetrics.create(ozoneConfiguration);
     ozoneConfiguration.set(OMConfigKeys.OZONE_OM_DB_DIRS,

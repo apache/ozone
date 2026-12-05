@@ -92,6 +92,15 @@ public class TestSCMCommonPlacementPolicy {
   }
 
   @Test
+  void testOrdinaryAllocationCallsOriginalPlacementPolicyOverload() throws SCMException {
+    PlacementPolicy policy = mock(PlacementPolicy.class, Mockito.CALLS_REAL_METHODS);
+    List<DatanodeDetails> nodes = getAllNodes(nodeManager);
+    List<DatanodeDetails> exclusions = Collections.emptyList();
+    Mockito.doReturn(nodes).when(policy).chooseDatanodes(Collections.emptyList(), exclusions, exclusions, 3, 1L, 2L);
+    assertThat(policy.chooseDatanodes(exclusions, exclusions, 3, 1L, 2L)).isSameAs(nodes);
+  }
+
+  @Test
   public void testGetResultSet() throws SCMException {
     DummyPlacementPolicy dummyPlacementPolicy =
         new DummyPlacementPolicy(nodeManager, conf, 5);
@@ -484,6 +493,8 @@ public class TestSCMCommonPlacementPolicy {
             return null;
           }
         };
+    dummyPlacementPolicy.chooseDatanodes(null, null, 1, 1, 1);
+    assertFalse(usedNodesIdentity.get());
     dummyPlacementPolicy.chooseDatanodes(null, null, 1, 1, 1, StorageType.DEFAULT);
     assertFalse(usedNodesIdentity.get());
     dummyPlacementPolicy.chooseDatanodes(null, null, null, 1, 1, 1, StorageType.DEFAULT);

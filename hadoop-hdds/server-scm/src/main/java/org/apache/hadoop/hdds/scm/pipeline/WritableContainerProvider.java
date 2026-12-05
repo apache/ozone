@@ -39,6 +39,11 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
  */
 public interface WritableContainerProvider<T extends ReplicationConfig> {
 
+  /** Gets a container for an allocation without an explicit storage policy. */
+  default ContainerInfo getContainer(long size, T repConfig, String owner, ExcludeList excludeList) throws IOException {
+    return getContainer(size, repConfig, owner, excludeList, StorageTier.getDefaultTier());
+  }
+
   /**
    *
    * @param size The max size of block in bytes which will be written

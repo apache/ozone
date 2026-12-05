@@ -27,6 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -164,6 +166,15 @@ public class TestContainerManagerImpl {
     container = containerManager.getMatchingContainer(sizeRequired, "test",
         pipeline, Collections.emptySet(), StorageTier.getDefaultTier());
     assertNull(container);
+  }
+
+  @Test
+  public void testOrdinaryAllocationChecksSpaceAcrossVolumes() throws IOException {
+    Pipeline pipeline = pipelineManager.getPipelines().iterator().next();
+    doReturn(false).when(pipelineManager).checkSpaceAndRecordAllocation(eq(pipeline), any(ContainerID.class), isNull());
+    assertNull(containerManager.getMatchingContainer(1024, "test", pipeline, Collections.emptySet()));
+    verify(pipelineManager, atLeastOnce())
+        .checkSpaceAndRecordAllocation(eq(pipeline), any(ContainerID.class), isNull());
   }
 
   @Test

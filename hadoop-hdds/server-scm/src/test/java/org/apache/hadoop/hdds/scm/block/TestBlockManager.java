@@ -38,8 +38,11 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -62,6 +65,7 @@ import org.apache.hadoop.hdds.scm.HddsTestUtils;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.CloseContainerEventHandler;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
+import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerManager;
 import org.apache.hadoop.hdds.scm.container.ContainerManagerImpl;
 import org.apache.hadoop.hdds.scm.container.MockNodeManager;
@@ -93,6 +97,7 @@ import org.apache.hadoop.hdds.server.events.EventQueue;
 import org.apache.hadoop.metrics2.AbstractMetric;
 import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
 import org.apache.hadoop.metrics2.impl.MetricsRecordImpl;
+import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.container.common.SCMTestUtils;
 import org.apache.hadoop.ozone.lease.LeaseManager;
@@ -101,7 +106,9 @@ import org.apache.hadoop.ozone.protocol.commands.CreatePipelineCommand;
 import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -122,9 +129,14 @@ public class TestBlockManager {
   private ReplicationConfig replicationConfig;
   private List<StorageType> storageTypes;
 
+  private static final String POLICY_DISABLED = "storage-policy-disabled";
+
   @BeforeEach
-  void setUp(@TempDir File tempDir) throws Exception {
+  void setUp(@TempDir File tempDir, TestInfo testInfo) throws Exception {
     OzoneConfiguration conf = SCMTestUtils.getConf(tempDir);
+    if (!testInfo.getTags().contains(POLICY_DISABLED)) {
+      conf.setBoolean(OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED, true);
+    }
     numContainerPerOwnerInPipeline = conf.getInt(
         ScmConfigKeys.OZONE_SCM_PIPELINE_OWNER_CONTAINER_COUNT,
         ScmConfigKeys.OZONE_SCM_PIPELINE_OWNER_CONTAINER_COUNT_DEFAULT);
@@ -217,6 +229,61 @@ public class TestBlockManager {
     scm.join();
     eventQueue.close();
     scmMetadataStore.stop();
+  }
+
+  @Test
+  @Tag(POLICY_DISABLED)
+  void testOrdinaryAllocationWithOnlySsdNodes() throws Exception {
+    for (DatanodeDetails node : nodeManager.getNodes(NodeStatus.inServiceHealthy())) {
+      nodeManager.setStorageTypeForNode(node.getID(), StorageType.SSD);
+    }
+    AllocatedBlock block = scm.getBlockProtocolServer()
+        .allocateBlock(DEFAULT_BLOCK_SIZE, 1, replicationConfig, OzoneConsts.OZONE, new ExcludeList(), "").get(0);
+    assertThat(block.getStorageTier()).isNull();
+    assertThat(block.hasIsFallBack()).isFalse();
+    assertThat(block.getPipeline().getSupportedStorageTier()).isNull();
+    ContainerID id = ContainerID.valueOf(block.getBlockID().getContainerID());
+    assertThat(scm.getContainerManager().getContainer(id).getProtobuf().hasStorageTier()).isFalse();
+  }
+
+  @Test
+  @Tag(POLICY_DISABLED)
+  void testOrdinaryAllocationReusesOnlyUntypedContainers() throws Exception {
+    Pipeline pipeline = pipelineManager.createPipeline(replicationConfig, StorageTier.SSD);
+    HddsTestUtils.openAllRatisPipelines(pipelineManager);
+    ContainerInfo hot = scm.getContainerManager().getMatchingContainer(DEFAULT_BLOCK_SIZE, OzoneConsts.OZONE, pipeline,
+        Collections.emptySet(), StorageTier.SSD);
+    assertNotNull(hot);
+    int limit = pipelineManager.openContainerLimit(pipeline.getNodes());
+    Set<Long> ordinaryContainers = new HashSet<>();
+    for (int i = 0; i <= limit; i++) {
+      AllocatedBlock block = blockManager.allocateBlock(DEFAULT_BLOCK_SIZE, replicationConfig, OzoneConsts.OZONE,
+          new ExcludeList());
+      assertEquals(pipeline.getId(), block.getPipeline().getId());
+      assertNotEquals(hot.getContainerID(), block.getBlockID().getContainerID());
+      ordinaryContainers.add(block.getBlockID().getContainerID());
+    }
+    assertThat(ordinaryContainers).hasSize(limit);
+    assertEquals(StorageTier.SSD, scm.getContainerManager()
+        .getContainer(ContainerID.valueOf(hot.getContainerID())).getStorageTier());
+  }
+
+  @Test
+  @Tag(POLICY_DISABLED)
+  void testOffRejectsTypedAllocationBeforeContainerCreation() {
+    assertThat(assertThrows(IOException.class, () -> scm.getBlockProtocolServer().allocateBlock(DEFAULT_BLOCK_SIZE,
+        1, replicationConfig, OzoneConsts.OZONE, new ExcludeList(), "", OzoneStoragePolicy.HOT, false)))
+        .hasMessageContaining("ozone.storage.policy.enabled is false");
+    assertThat(scm.getContainerManager().getContainers()).isEmpty();
+  }
+
+  @Test
+  void testOrdinaryAllocationUsesDefaultPolicyWhenEnabled() throws Exception {
+    AllocatedBlock block = scm.getBlockProtocolServer()
+        .allocateBlock(DEFAULT_BLOCK_SIZE, 1, replicationConfig, OzoneConsts.OZONE, new ExcludeList(), "").get(0);
+    assertEquals(OzoneStoragePolicy.getDefaultPolicy().getCreationTier(), block.getStorageTier());
+    assertThat(block.hasIsFallBack()).isTrue();
+    assertThat(block.isFallBack()).isFalse();
   }
 
   @Test
@@ -569,6 +636,19 @@ public class TestBlockManager {
         OzoneStoragePolicy.getDefaultPolicy(), true));
     assertEquals("SafeModePrecheck failed for allocateBlock",
         t.getMessage());
+  }
+
+  @Test
+  @Tag(POLICY_DISABLED)
+  void testOrdinaryAllocationHonorsSizeAndSafeMode() {
+    ExcludeList exclusions = new ExcludeList();
+    assertThat(assertThrows(IOException.class, () ->
+        blockManager.allocateBlock(-1, replicationConfig, OzoneConsts.OZONE, exclusions)))
+        .hasMessage("Unsupported block size: -1");
+    scm.getScmContext().updateSafeModeStatus(SafeModeStatus.PRE_CHECKS_PASSED);
+    assertThat(assertThrows(IOException.class, () ->
+        blockManager.allocateBlock(DEFAULT_BLOCK_SIZE, replicationConfig, OzoneConsts.OZONE, exclusions)))
+        .hasMessage("SafeModePrecheck failed for allocateBlock");
   }
 
   @Test

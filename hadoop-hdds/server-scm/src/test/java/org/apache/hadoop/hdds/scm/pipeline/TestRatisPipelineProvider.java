@@ -397,6 +397,19 @@ public class TestRatisPipelineProvider extends AbstractNCopyPipelineProviderTest
   }
 
   @Test
+  public void testUntypedPipelineLimitCountsOtherTiers() throws Exception {
+    init(1, StorageTier.SSD);
+    RatisReplicationConfig replication = RatisReplicationConfig.getInstance(ReplicationFactor.THREE);
+    int limit = datanodeList.size() / replication.getRequiredNodes();
+    for (int i = 0; i < limit; i++) {
+      addPipeline(datanodeList.subList(3 * i, 3 * i + 3), Pipeline.PipelineState.OPEN, replication, StorageTier.SSD);
+    }
+    SCMException ex = assertThrows(SCMException.class,
+        () -> provider.create(replication, Collections.emptyList(), Collections.emptyList()));
+    assertThat(ex.getMessage()).contains("exceed the limit");
+  }
+
+  @Test
   public void testGlobalPipelineNumberLimitIsStorageTierAware() throws Exception {
     OzoneConfiguration pipelineLimitConf = new OzoneConfiguration();
     pipelineLimitConf.setInt(OZONE_SCM_RATIS_PIPELINE_LIMIT, 1);

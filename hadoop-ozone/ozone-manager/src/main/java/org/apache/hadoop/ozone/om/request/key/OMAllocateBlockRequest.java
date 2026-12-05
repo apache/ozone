@@ -28,7 +28,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StoragePolicy;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
@@ -128,7 +127,7 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
     // and put the next blocks of the same key on the ARCHIVE tier.
     // To prevent this, use the policy stored on the open key.
     // A newer client will always send the storage policy resolved by the OM.
-    final StoragePolicy storagePolicy = resolveStoragePolicy(ozoneManager, bucketInfo, resolvedKeyArgs,
+    final StoragePolicy storagePolicy = resolveStoragePolicy(ozoneManager, repConfig, bucketInfo, resolvedKeyArgs,
         allocateBlockRequest.getClientID());
 
     // To allocate atleast one block passing requested size and scmBlockSize
@@ -162,10 +161,10 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
    * Picks the storage policy for the block: the one sent by the client, else the one stored on the open key, else
    * the bucket policy, else the default policy.
    */
-  private StoragePolicy resolveStoragePolicy(OzoneManager ozoneManager, OmBucketInfo bucketInfo,
-      KeyArgs resolvedKeyArgs, long clientID) throws IOException {
+  private StoragePolicy resolveStoragePolicy(OzoneManager ozoneManager, ReplicationConfig replication,
+      OmBucketInfo bucketInfo, KeyArgs resolvedKeyArgs, long clientID) throws IOException {
     if (resolvedKeyArgs.hasStoragePolicy()) {
-      return OzoneStoragePolicy.fromProto(resolvedKeyArgs.getStoragePolicy());
+      return getStoragePolicy(ozoneManager, replication, bucketInfo, resolvedKeyArgs);
     }
     // The client did not send the policy back (older client, or the key was opened without one). Use the policy
     // stored on the open key, so the bucket policy changing in the meantime does not move the next block to
@@ -177,11 +176,8 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
     if (openKeyInfo == null) {
       throw new OMException("Open Key not found " + openKeyName, KEY_NOT_FOUND);
     }
-    if (openKeyInfo.getStoragePolicy() != null) {
-      return openKeyInfo.getStoragePolicy();
-    }
-    // The key was opened before storage policy support was finalized and has no policy.
-    return getStoragePolicy(bucketInfo, resolvedKeyArgs);
+    return ozoneManager.getWritePlacement(replication).resolve(openKeyInfo.getStoragePolicy(),
+        bucketInfo == null ? null : bucketInfo.getStoragePolicy());
   }
 
   @Override

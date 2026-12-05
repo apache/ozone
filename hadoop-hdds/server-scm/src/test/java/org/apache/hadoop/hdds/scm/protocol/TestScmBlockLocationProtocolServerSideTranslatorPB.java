@@ -120,6 +120,7 @@ class TestScmBlockLocationProtocolServerSideTranslatorPB {
     Pipeline pipeline = buildPipeline(nodes);
     AllocatedBlock block = blockInPipeline(1L, pipeline);
 
+    setAllocatedBlocks(Collections.singletonList(block));
     when(impl.allocateBlock(anyLong(), anyInt(), any(ReplicationConfig.class),
         anyString(), any(), anyString(), any(StoragePolicy.class), anyBoolean()))
         .thenReturn(Collections.singletonList(block));
@@ -182,7 +183,7 @@ class TestScmBlockLocationProtocolServerSideTranslatorPB {
 
   private void setAllocatedBlocks(List<AllocatedBlock> blocks) throws Exception {
     when(impl.allocateBlock(anyLong(), anyInt(), any(ReplicationConfig.class),
-        anyString(), any(), anyString(), any(StoragePolicy.class), anyBoolean())).thenReturn(blocks);
+        anyString(), any(), anyString())).thenReturn(blocks);
   }
 
   private void assertAllMembersHaveVersion(int expected,
@@ -199,7 +200,7 @@ class TestScmBlockLocationProtocolServerSideTranslatorPB {
     when(scm.checkLeader()).thenReturn(true);
     when(scm.getVersionManager()).thenReturn(mock(ScmVersionManager.class));
     when(impl.allocateBlock(anyLong(), anyInt(), any(ReplicationConfig.class),
-        anyString(), any(), anyString(), any(StoragePolicy.class), anyBoolean()))
+        anyString(), any(), anyString()))
         .thenThrow(new SCMException("waited pipeline disappeared", SCMException.ResultCodes.PIPELINE_NOT_FOUND));
 
     AllocateScmBlockRequestProto allocation = AllocateScmBlockRequestProto.newBuilder()
@@ -259,10 +260,11 @@ class TestScmBlockLocationProtocolServerSideTranslatorPB {
     if (fallback != null) {
       assertEquals(OzoneStoragePolicy.HOT.toProto(), request.getStoragePolicy());
       assertEquals(fallback.booleanValue(), request.getAllowFallBack());
+      verify(impl).allocateBlock(eq(1024L), eq(1), eq(replication), eq("owner"), any(), eq("host"),
+          eq(OzoneStoragePolicy.HOT), eq(fallback.booleanValue()));
+    } else {
+      verify(impl).allocateBlock(eq(1024L), eq(1), eq(replication), eq("owner"), any(), eq("host"));
     }
-    verify(impl).allocateBlock(eq(1024L), eq(1), eq(replication), eq("owner"), any(), eq("host"),
-        eq(fallback == null ? OzoneStoragePolicy.getDefaultPolicy() : OzoneStoragePolicy.HOT),
-        eq(Boolean.TRUE.equals(fallback)));
   }
 
   @Test

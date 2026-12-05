@@ -37,6 +37,11 @@ public abstract class AbstractStorageTypeChoosingPolicy
   }
 
   @Override
+  public HddsVolume chooseVolume(List<HddsVolume> volumes, long maxContainerSize) throws IOException {
+    return chooseVolumeInternal(volumes, maxContainerSize);
+  }
+
+  @Override
   @Deprecated
   public HddsVolume chooseVolume(List<HddsVolume> volumes,
       long maxContainerSize, StorageType storageType) throws IOException {

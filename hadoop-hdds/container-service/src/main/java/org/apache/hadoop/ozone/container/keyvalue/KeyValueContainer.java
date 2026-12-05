@@ -146,11 +146,31 @@ public class KeyValueContainer implements Container<KeyValueContainerData> {
     this.bCheckChunksFilePath = bCheckChunksDirFilePath;
   }
 
+  @FunctionalInterface
+  private interface VolumeReservation {
+    HddsVolume choose(List<HddsVolume> volumes, long size) throws IOException;
+  }
+
+  /** Creates a fresh container without assigning a storage policy type to its descriptor. */
+  public void create(VolumeSet volumeSet, VolumeChoosingPolicy policy, String clusterId)
+      throws StorageContainerException {
+    create(volumeSet, clusterId, null, policy::chooseVolume);
+  }
+
   @Override
   public void create(VolumeSet volumeSet, VolumeChoosingPolicy
       volumeChoosingPolicy, String clusterId, StorageType storageType)
       throws StorageContainerException {
     Objects.requireNonNull(volumeChoosingPolicy, "VolumeChoosingPolicy == null");
+    create(volumeSet, clusterId, storageType, (volumes, size) -> {
+      HddsVolume chosen = volumeChoosingPolicy.chooseVolume(volumes, size, storageType);
+      containerData.setStorageType(chosen.getStorageType());
+      return chosen;
+    });
+  }
+
+  private void create(VolumeSet volumeSet, String clusterId, StorageType storageType, VolumeReservation reservation)
+      throws StorageContainerException {
     Objects.requireNonNull(volumeSet, "volumeSet == null");
     Objects.requireNonNull(clusterId, "clusterId == null");
 
@@ -165,12 +185,11 @@ public class KeyValueContainer implements Container<KeyValueContainerData> {
         HddsVolume containerVolume;
         String hddsVolumeDir;
         try {
-          containerVolume = volumeChoosingPolicy.chooseVolume(volumes, maxSize, storageType);
+          containerVolume = reservation.choose(volumes, maxSize);
           hddsVolumeDir = containerVolume.getHddsRootDir().toString();
           // Set volume before getContainerDBFile(), because we may need the
           // volume to deduce the db file.
           containerData.setVolume(containerVolume);
-          containerData.setStorageType(containerVolume.getStorageType());
           // commit bytes have been reserved in volumeChoosingPolicy#chooseVolume
           containerData.setCommittedSpace(true);
         } catch (DiskOutOfSpaceException ex) {

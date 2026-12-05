@@ -31,12 +31,18 @@ import org.apache.hadoop.ozone.container.common.volume.HddsVolume;
 public interface VolumeChoosingPolicy {
 
   /**
-   * Set the default storage type of the policy. The policy uses it when
-   * {@link #chooseVolume} is called without a storage type.
+   * Set the default for calls to {@link #chooseVolume(List, long, StorageType)} with a null type.
    *
    * @param storageType the default storage type.
    */
-  void init(StorageType storageType);
+  default void init(StorageType storageType) {
+    // Older volume choosers do not use a default media type.
+  }
+
+  /** Choose and reserve space for an ordinary container across the supplied volumes. */
+  default HddsVolume chooseVolume(List<HddsVolume> volumes, long maxContainerSize) throws IOException {
+    return chooseVolume(volumes, maxContainerSize, null);
+  }
 
   /**
    * Choose a volume to place a container, optionally constraining the choice

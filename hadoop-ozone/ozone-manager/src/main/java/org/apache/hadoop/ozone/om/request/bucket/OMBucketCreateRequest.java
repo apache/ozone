@@ -30,6 +30,7 @@ import java.util.List;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension;
 import org.apache.hadoop.hdds.client.DefaultReplicationConfig;
 import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
+import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.ClientVersion;
@@ -43,6 +44,7 @@ import org.apache.hadoop.ozone.common.BekInfoUtils;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
+import org.apache.hadoop.ozone.om.OmWritePlacement;
 import org.apache.hadoop.ozone.om.OzoneConfigUtil;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -162,14 +164,18 @@ public class OMBucketCreateRequest extends OMClientRequest {
           OMException.ResultCodes.INVALID_REQUEST);
     }
 
+    ReplicationConfig replication = ozoneManager.getDefaultReplicationConfig();
     if (bucketInfo.hasDefaultReplicationConfig()) {
       DefaultReplicationConfig drc = OzoneConfigUtil.toDefaultReplicationConfig(
           bucketInfo.getDefaultReplicationConfig());
-      ozoneManager.validateReplicationConfig(drc.getReplicationConfig());
+      replication = drc.getReplicationConfig();
+      ozoneManager.validateReplicationConfig(replication);
     }
 
     // Before finalization the storage policy fields must not be persisted.
-    if (ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.STORAGE_POLICY_SUPPORT)) {
+    if (ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.STORAGE_POLICY_SUPPORT)
+        && (newBucketInfo.hasStoragePolicy()
+            || ozoneManager.getWritePlacement(replication) == OmWritePlacement.STORAGE_POLICY)) {
       applyStoragePolicyIfNotPresent(newBucketInfo);
     }
 

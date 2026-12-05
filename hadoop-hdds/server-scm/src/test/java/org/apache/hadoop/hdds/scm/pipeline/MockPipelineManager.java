@@ -335,7 +335,11 @@ public class MockPipelineManager implements PipelineManager {
 
   @Override
   public boolean checkSpaceAndRecordAllocation(Pipeline pipeline, ContainerID containerID) {
-    StorageType storageType = getStorageType(pipeline);
+    return checkSpaceAndRecordAllocation(pipeline, containerID, getStorageType(pipeline));
+  }
+
+  @Override
+  public boolean checkSpaceAndRecordAllocation(Pipeline pipeline, ContainerID containerID, StorageType storageType) {
     for (DatanodeDetails dn : pipeline.getNodes()) {
       if (!nodeManager.checkSpaceAndRecordAllocation(
           nodeManager.getNode(dn.getID()), containerID, storageType)) {

@@ -149,13 +149,21 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
    */
   Pipeline createPipeline(C replicationConfig, List<DatanodeDetails> dns, StorageTier storageTier)
       throws IOException {
-    DatanodeDetails suggestedLeader = leaderChoosePolicy.chooseLeader(dns);
-
     validateSupportsStorageTier(replicationConfig, dns, storageTier);
-    Pipeline pipeline = newPipelineBuilder(replicationConfig, dns)
+    return createPipeline(replicationConfig, dns, newPipelineBuilder(replicationConfig, dns)
+        .setSupportedStorageTier(storageTier));
+  }
+
+  Pipeline createPipeline(C replicationConfig, List<DatanodeDetails> dns) throws IOException {
+    return createPipeline(replicationConfig, dns, newPipelineBuilder(replicationConfig, dns));
+  }
+
+  private Pipeline createPipeline(C replicationConfig, List<DatanodeDetails> dns, Pipeline.Builder builder)
+      throws IOException {
+    DatanodeDetails suggestedLeader = leaderChoosePolicy.chooseLeader(dns);
+    Pipeline pipeline = builder
         .setId(PipelineID.randomId())
         .setSuggestedLeaderId(suggestedLeader != null ? suggestedLeader.getID() : null)
-        .setSupportedStorageTier(storageTier)
         .build();
 
     // Send command to datanodes to create pipeline
@@ -166,7 +174,7 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
 
     dns.forEach(node -> {
       LOG.info("Sending CreatePipelineCommand for pipeline:{} to datanode:{} storageTier:{}",
-          pipeline.getId(), node, storageTier);
+          pipeline.getId(), node, pipeline.getSupportedStorageTier());
       eventPublisher.fireEvent(SCMEvents.DATANODE_COMMAND,
           new CommandForDatanode<>(node, createCommand));
     });
@@ -188,7 +196,18 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
       boolean excludeNonStreamNodes, StorageTier storageTier)
       throws IOException {
     StorageTierUtil.validateNotEmpty(storageTier);
-    final StorageType storageType = storageTier.getUniformStorageType();
+    return chooseDatanodesForPipeline(excludedNodes, favoredNodes, requiredNode, excludeNonStreamNodes,
+        storageTier.getUniformStorageType());
+  }
+
+  List<DatanodeDetails> chooseThreeFactorDatanodes(List<DatanodeDetails> excludedNodes,
+      List<DatanodeDetails> favoredNodes, int requiredNode, boolean excludeNonStreamNodes) throws IOException {
+    return chooseDatanodesForPipeline(excludedNodes, favoredNodes, requiredNode, excludeNonStreamNodes, null);
+  }
+
+  private List<DatanodeDetails> chooseDatanodesForPipeline(List<DatanodeDetails> excludedNodes,
+      List<DatanodeDetails> favoredNodes, int requiredNode, boolean excludeNonStreamNodes, StorageType storageType)
+      throws IOException {
     final NodeManager nodeManager = getNodeManager();
     final PipelineStateManager stateManager = getPipelineStateManager();
     final List<DatanodeDetails> healthyNodes = nodeManager.getNodes(NodeStatus.inServiceHealthy());
@@ -215,17 +234,23 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
         additionalExcludedNodes.addAll(excludedNodes);
       }
       try {
-        return placementPolicy.chooseDatanodes(additionalExcludedNodes,
-            favoredNodes, requiredNode, minRatisVolumeSizeBytes,
-            containerSizeBytes, storageType);
+        return chooseDatanodes(additionalExcludedNodes, favoredNodes, requiredNode, storageType);
       } catch (SCMException scmException) {
         LOG.debug("Failed to allocate datanodes with strict exclusion (non-streaming nodes excluded)." +
             " Falling back.", scmException);
       }
     }
-    return placementPolicy.chooseDatanodes(excludedNodes,
-          favoredNodes, requiredNode, minRatisVolumeSizeBytes,
-          containerSizeBytes, storageType);
+    return chooseDatanodes(excludedNodes, favoredNodes, requiredNode, storageType);
+  }
+
+  private List<DatanodeDetails> chooseDatanodes(List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes,
+      int requiredNode, StorageType storageType) throws SCMException {
+    if (storageType == null) {
+      return placementPolicy.chooseDatanodes(excludedNodes, favoredNodes, requiredNode, minRatisVolumeSizeBytes,
+          containerSizeBytes);
+    }
+    return placementPolicy.chooseDatanodes(excludedNodes, favoredNodes, requiredNode, minRatisVolumeSizeBytes,
+        containerSizeBytes, storageType);
   }
 
   /**
