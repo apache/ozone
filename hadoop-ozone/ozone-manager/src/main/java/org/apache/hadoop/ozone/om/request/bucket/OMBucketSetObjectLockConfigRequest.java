@@ -43,6 +43,7 @@ import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
+import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
 import org.apache.hadoop.ozone.om.helpers.RetentionUtil;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
@@ -111,6 +112,9 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
     long index = context.getIndex();
     OMMetadataManager metadata = ozoneManager.getMetadataManager();
     OMResponse.Builder response = OmResponseUtil.getOMResponseBuilder(omRequest);
+    Map<String, String> auditMap = new LinkedHashMap<>();
+    auditMap.put(OzoneConsts.VOLUME, volume);
+    auditMap.put(OzoneConsts.BUCKET, name);
     OMClientResponse result;
     IOException failure = null;
     boolean locked = false;
@@ -135,6 +139,7 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
           CacheValue.get(index, updated));
       response.setSetBucketObjectLockConfigResponse(SetBucketObjectLockConfigResponse.getDefaultInstance());
       result = new OMBucketSetPropertyResponse(response.build(), updated);
+      addRetentionAuditFields(auditMap, updated.getDefaultRetention(), bucket.getDefaultRetention() != null);
     } catch (IOException e) {
       failure = e;
       result = new OMBucketSetPropertyResponse(createErrorOMResponse(response, e));
@@ -144,12 +149,27 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
       }
     }
     result.setOmLockDetails(getOmLockDetails());
-    Map<String, String> auditMap = new LinkedHashMap<>();
-    auditMap.put(OzoneConsts.VOLUME, volume);
-    auditMap.put(OzoneConsts.BUCKET, name);
     markForAudit(ozoneManager.getAuditLogger(), buildAuditMessage(OMAction.SET_BUCKET_OBJECT_LOCK_CONFIG,
         auditMap, failure, omRequest.getUserInfo()));
     return result;
+  }
+
+  private static void addRetentionAuditFields(Map<String, String> auditMap, BucketRetention retention,
+      boolean hadDefaultRetention) {
+    if (retention == null) {
+      auditMap.put(OzoneConsts.DEFAULT_RETENTION, hadDefaultRetention ? "cleared" : "none");
+      return;
+    }
+
+    auditMap.put("retentionMode", retention.getRetentionMode().name());
+    RetentionDuration duration = retention.getDuration();
+    if (duration != null) {
+      auditMap.put("retentionDuration", duration.getDuration() + " " + duration.getTimeUnit());
+    }
+    RetentionDuration eventHold = retention.getDefaultEventHold();
+    if (eventHold != null) {
+      auditMap.put("defaultEventHold", eventHold.getDuration() + " " + eventHold.getTimeUnit());
+    }
   }
 
   private static void validateBucketLayout(OmBucketInfo bucket) throws OMException {

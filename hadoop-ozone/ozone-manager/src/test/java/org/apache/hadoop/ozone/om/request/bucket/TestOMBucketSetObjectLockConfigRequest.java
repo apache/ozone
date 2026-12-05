@@ -21,6 +21,7 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVA
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode.COMPLIANCE;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit.DAYS;
+import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit.YEARS;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.READ;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.WRITE;
 import static org.apache.hadoop.ozone.security.acl.OzoneObj.StoreType.OZONE;
@@ -39,10 +40,12 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.util.Map;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
+import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.BucketManagerImpl;
 import org.apache.hadoop.ozone.om.IOmMetadataReader;
 import org.apache.hadoop.ozone.om.OMPerformanceMetrics;
@@ -135,6 +138,29 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
 
     assertTrue(getBucket().isObjectLockEnabled());
     assertNull(getBucket().getDefaultRetention());
+  }
+
+  @Test
+  void auditsDefaultRetentionChanges() throws Exception {
+    addBucket(BucketLayout.OBJECT_STORE);
+    assertEquals(Map.of(
+        OzoneConsts.VOLUME, VOLUME,
+        OzoneConsts.BUCKET, BUCKET,
+        OzoneConsts.DEFAULT_RETENTION, "none"), applyAndGetAuditMap(null, 2));
+
+    BucketRetention retention = new BucketRetention(COMPLIANCE, new RetentionDuration(YEARS, 1),
+        new RetentionDuration(DAYS, 7));
+    assertEquals(Map.of(
+        OzoneConsts.VOLUME, VOLUME,
+        OzoneConsts.BUCKET, BUCKET,
+        "retentionMode", "COMPLIANCE",
+        "retentionDuration", "1 YEARS",
+        "defaultEventHold", "7 DAYS"), applyAndGetAuditMap(retention, 3));
+
+    assertEquals(Map.of(
+        OzoneConsts.VOLUME, VOLUME,
+        OzoneConsts.BUCKET, BUCKET,
+        OzoneConsts.DEFAULT_RETENTION, "cleared"), applyAndGetAuditMap(null, 4));
   }
 
   @ParameterizedTest
@@ -295,6 +321,13 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
     OzoneManagerProtocolClientSideTranslatorPB client =
         new OzoneManagerProtocolClientSideTranslatorPB(transport, "object-lock-test");
     client.setBucketObjectLockConfiguration(VOLUME, BUCKET, BucketRetention.empty());
+  }
+
+  private Map<String, String> applyAndGetAuditMap(BucketRetention retention, long index) throws IOException {
+    OMRequest prepared = request(retention).preExecute(ozoneManager);
+    OMBucketSetObjectLockConfigRequest applied = new OMBucketSetObjectLockConfigRequest(prepared);
+    assertEquals(Status.OK, applied.validateAndUpdateCache(ozoneManager, index).getOMResponse().getStatus());
+    return applied.getAuditBuilder().getAuditMap();
   }
 
   private OMClientResponse commit(OMRequest prepared, long index) {
