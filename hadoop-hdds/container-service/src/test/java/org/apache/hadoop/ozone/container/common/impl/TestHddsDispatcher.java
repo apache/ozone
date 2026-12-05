@@ -1120,7 +1120,7 @@ public class TestHddsDispatcher {
    * else would; only the first such write triggers an immediate heartbeat.
    */
   @Test
-  public void testCloseActionForMissingEcContainer() throws IOException {
+  public void testCloseActionForMissingContainer() throws IOException {
     String testDirPath = testDir.getPath();
     UUID scmId = UUID.randomUUID();
     OzoneConfiguration conf = new OzoneConfiguration();
@@ -1155,6 +1155,69 @@ public class TestHddsDispatcher {
         withReplicaIndex(getWriteChunkRequest(dd.getUuidString(), otherContainer, 2L), 2),
         newContext(Op.WRITE_STATE_MACHINE_DATA, WriteChunkStage.WRITE_DATA)).getResult());
     verify(context, times(2)).addContainerActionIfAbsent(any(ContainerAction.class));
+
+    assertEquals(ContainerProtos.Result.CONTAINER_MISSING, dispatcher.dispatch(
+        getWriteChunkRequest(dd.getUuidString(), otherContainer, 3L),
+        newContext(Op.WRITE_STATE_MACHINE_DATA, WriteChunkStage.WRITE_DATA)).getResult());
+    verify(context).addContainerActionIfAbsent(close.toBuilder().setContainerID(otherContainer).build());
+    verify(context.getParent(), times(2)).triggerHeartbeat();
+  }
+
+  @Test
+  public void testMissingFinalizeBlockRequestsContainerClose() throws IOException {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(HDDS_DATANODE_DIR_KEY, testDir.getPath());
+    conf.set(OzoneConfigKeys.OZONE_METADATA_DIRS, testDir.getPath());
+    DatanodeDetails dd = randomDatanodeDetails();
+    StateContext context = ContainerTestUtils.getMockContext(dd, conf);
+    HddsDispatcher dispatcher = createDispatcher(dd, UUID.randomUUID(), conf, null, context);
+    long containerId = 9L;
+    dispatcher.getMissingContainerSet().add(containerId);
+    ContainerProtos.DatanodeBlockID blockId = ContainerProtos.DatanodeBlockID.newBuilder()
+        .setContainerID(containerId).setLocalID(1L).build();
+    ContainerCommandRequestProto request = ContainerCommandRequestProto.newBuilder()
+        .setCmdType(ContainerProtos.Type.FinalizeBlock).setContainerID(containerId)
+        .setDatanodeUuid(dd.getUuidString())
+        .setFinalizeBlock(ContainerProtos.FinalizeBlockRequestProto.newBuilder().setBlockID(blockId))
+        .build();
+
+    assertEquals(ContainerProtos.Result.CONTAINER_MISSING,
+        dispatcher.dispatch(request, newContext(Op.APPLY_TRANSACTION)).getResult());
+    ContainerAction close = ContainerAction.newBuilder().setContainerID(containerId)
+        .setAction(ContainerAction.Action.CLOSE).setReason(ContainerAction.Reason.CONTAINER_UNHEALTHY).build();
+    verify(context).addContainerActionIfAbsent(close);
+    verify(context.getParent()).triggerHeartbeat();
+  }
+
+  @Test
+  public void testMissingStreamRequestsContainerClose() throws IOException {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(HDDS_DATANODE_DIR_KEY, testDir.getPath());
+    conf.set(OzoneConfigKeys.OZONE_METADATA_DIRS, testDir.getPath());
+    DatanodeDetails dd = randomDatanodeDetails();
+    StateContext context = ContainerTestUtils.getMockContext(dd, conf);
+    HddsDispatcher dispatcher = createDispatcher(dd, UUID.randomUUID(), conf, null, context);
+    long containerId = 10L;
+    dispatcher.getMissingContainerSet().add(containerId);
+    ContainerCommandRequestProto chunk = getWriteChunkRequest(dd.getUuidString(), containerId, 1L);
+    for (ContainerProtos.Type type : new ContainerProtos.Type[] {
+        ContainerProtos.Type.StreamInit, ContainerProtos.Type.StreamInitWithPutBlock}) {
+      assertEquals(ContainerProtos.Result.CONTAINER_MISSING, dispatcher.dispatch(
+          chunk.toBuilder().setCmdType(type).build(), newContext(Op.STREAM_INIT)).getResult());
+    }
+    ContainerCommandRequestProto putBlock = getEmptyPutBlockRequest(dd.getUuidString(), containerId, 1L);
+    for (Op op : new Op[] {Op.STREAM_LINK, Op.STREAM_COMMAND}) {
+      assertEquals(ContainerProtos.Result.CONTAINER_MISSING, dispatcher.dispatch(putBlock, newContext(op)).getResult());
+    }
+    ContainerAction close = ContainerAction.newBuilder().setContainerID(containerId)
+        .setAction(ContainerAction.Action.CLOSE).setReason(ContainerAction.Reason.CONTAINER_UNHEALTHY).build();
+    verify(context, times(4)).addContainerActionIfAbsent(close);
+    verify(context.getParent()).triggerHeartbeat();
+
+    assertEquals(ContainerProtos.Result.CONTAINER_MISSING, dispatcher.dispatch(
+        withReplicaIndex(chunk, 2).toBuilder().setCmdType(ContainerProtos.Type.StreamInit).build(),
+        newContext(Op.STREAM_INIT)).getResult());
+    verify(context, times(4)).addContainerActionIfAbsent(close);
   }
 
   private static ContainerCommandRequestProto withReplicaIndex(ContainerCommandRequestProto request,

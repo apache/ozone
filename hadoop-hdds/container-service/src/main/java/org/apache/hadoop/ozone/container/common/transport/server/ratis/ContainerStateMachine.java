@@ -677,6 +677,7 @@ public class ContainerStateMachine extends BaseStateMachine {
                                    CompletableFuture<Message> raftFuture) {
     if (r.getResult() != ContainerProtos.Result.SUCCESS
         && r.getResult() != ContainerProtos.Result.CONTAINER_NOT_OPEN
+        && r.getResult() != ContainerProtos.Result.CONTAINER_MISSING
         && r.getResult() != ContainerProtos.Result.CLOSED_CONTAINER_IO
         // After concurrent flushes are allowed on the same key, chunk file inconsistencies can happen and
         // that should not crash the pipeline.
@@ -1263,6 +1264,7 @@ public class ContainerStateMachine extends BaseStateMachine {
         // unhealthy
         if (r.getResult() != ContainerProtos.Result.SUCCESS
             && r.getResult() != ContainerProtos.Result.CONTAINER_NOT_OPEN
+            && r.getResult() != ContainerProtos.Result.CONTAINER_MISSING
             && r.getResult() != ContainerProtos.Result.CLOSED_CONTAINER_IO
             && r.getResult() != ContainerProtos.Result.CHUNK_FILE_INCONSISTENCY) {
           StorageContainerException sce =
