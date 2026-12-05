@@ -38,6 +38,7 @@ import org.apache.hadoop.hdds.utils.HAUtils;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.OzoneManagerUtils;
 import org.apache.hadoop.ozone.om.codec.OMDBDefinition;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
@@ -55,6 +56,7 @@ import org.apache.hadoop.ozone.om.request.bucket.acl.OMBucketSetAclRequest;
 import org.apache.hadoop.ozone.om.request.file.OMRecoverLeaseRequest;
 import org.apache.hadoop.ozone.om.request.key.OMDirectoriesPurgeRequestWithFSO;
 import org.apache.hadoop.ozone.om.request.key.OMKeyPurgeRequest;
+import org.apache.hadoop.ozone.om.request.key.OMObjectRenameRequestWithFSO;
 import org.apache.hadoop.ozone.om.request.key.OMOpenKeysDeleteRequest;
 import org.apache.hadoop.ozone.om.request.key.acl.OMKeyAddAclRequest;
 import org.apache.hadoop.ozone.om.request.key.acl.OMKeyAddAclRequestWithFSO;
@@ -319,8 +321,18 @@ public final class OzoneManagerRatisUtils {
       break;
     case RenameKey:
       keyArgs = omRequest.getRenameKeyRequest().getKeyArgs();
+      if (omRequest.getAssumeS3Context()) {
+        // Resolve before choosing the bucket layout and write the resolved volume to Ratis.
+        keyArgs = keyArgs.toBuilder().setVolumeName(
+            ozoneManager.getS3VolumeContext().getOmVolumeArgs().getVolume()).build();
+        omRequest = omRequest.toBuilder().setRenameKeyRequest(
+            omRequest.getRenameKeyRequest().toBuilder().setKeyArgs(keyArgs)).build();
+      }
       volumeName = keyArgs.getVolumeName();
       bucketName = keyArgs.getBucketName();
+      if (omRequest.getRenameKeyRequest().getObjectRename()) {
+        return createObjectRenameRequest(omRequest, volumeName, bucketName, ozoneManager);
+      }
       break;
     case RenameKeys:
       OzoneManagerProtocolProtos.RenameKeysArgs renameKeysArgs =
@@ -402,6 +414,22 @@ public final class OzoneManagerRatisUtils {
 
     return BucketLayoutAwareOMKeyRequestFactory.createRequest(
         volumeName, bucketName, omRequest, ozoneManager.getMetadataManager());
+  }
+
+  /**
+   * S3 RenameObject is a rename key request that is dispatched by its {@code objectRename} field. The layout of the
+   * bucket only decides whether it is supported, so it is never handled as a file system rename, even if the layout
+   * of the bucket is different by the time the request is applied.
+   */
+  private static OMClientRequest createObjectRenameRequest(OMRequest omRequest, String volumeName,
+      String bucketName, OzoneManager ozoneManager) throws IOException {
+    BucketLayout bucketLayout =
+        OzoneManagerUtils.getBucketLayout(ozoneManager.getMetadataManager(), volumeName, bucketName);
+    if (!bucketLayout.isFileSystemOptimized()) {
+      throw new OMException("Bucket: " + bucketName + " has layout: " + bucketLayout + ", but object rename requires "
+          + BucketLayout.FILE_SYSTEM_OPTIMIZED + ".", OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
+    return new OMObjectRenameRequestWithFSO(omRequest, bucketLayout);
   }
 
   private static OMClientRequest getOMAclRequest(OMRequest omRequest,
