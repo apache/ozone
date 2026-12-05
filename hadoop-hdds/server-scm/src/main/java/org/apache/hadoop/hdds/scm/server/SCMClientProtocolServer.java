@@ -1828,8 +1828,8 @@ public class SCMClientProtocolServer implements
     }
     AUDIT.logReadSuccess(buildAuditMessageForSuccess(SCMAction.GET_CONTAINER_ID_EXPORT_STATUS, auditMap));
     final GetContainerIdExportStatusResponseProto.Builder status = jobStatus.toBuilder();
-    if (scm.getHostname() != null) {
-      status.setScmHostname(scm.getHostname());
+    if (scm.getSCMNodeId() != null) {
+      status.setScmNodeId(scm.getSCMNodeId());
     }
     return status.build();
   }
