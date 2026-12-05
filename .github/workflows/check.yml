@@ -146,6 +146,7 @@ env:
   OZONE_VOLUME_OWNER: 1000
   RANGER_IMAGE: ghcr.io/apache/ranger
   SPARK_SQL_IMAGE: ghcr.io/apache/spark-docker/spark
+  TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX: ghcr.io/
   DISPLAY_NAME: ${{ inputs.display-name }}
   SCRIPT: ${{ inputs.script }}
   SPLIT: ${{ inputs.split }}
