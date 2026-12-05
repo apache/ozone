@@ -36,6 +36,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.apache.hadoop.ozone.om.snapshot.defrag.SnapshotDefragService.DefragCheckResult;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
@@ -1356,6 +1357,60 @@ public class TestSnapshotDefragService {
         verify(snapshotMetrics).incNumSnapshotFullDefrag();
         verify(perfMetrics).setSnapshotDefragServiceFullLatencyMs(Mockito.anyLong());
       }
+    }
+  }
+
+  /**
+   * Regression for CDPD-129719: defrag must not load a deleted path-previous snapshot while purge
+   * has not yet rewired pathPreviousSnapshotId.
+   */
+  @Test
+  public void testCheckAndDefragUsesActivePathPreviousWhenImmediatePreviousIsDeleted() throws IOException {
+    SnapshotInfo snap1 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap1");
+    SnapshotInfo deletedSnap2 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap2");
+    deletedSnap2.setSnapshotStatus(SnapshotInfo.SnapshotStatus.SNAPSHOT_DELETED);
+    deletedSnap2.setPathPreviousSnapshotId(snap1.getSnapshotId());
+    SnapshotInfo snap3 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap3");
+    snap3.setPathPreviousSnapshotId(deletedSnap2.getSnapshotId());
+
+    SnapshotChainManager chainManager = mock(SnapshotChainManager.class);
+    try (MockedStatic<SnapshotUtils> mockedStatic = Mockito.mockStatic(SnapshotUtils.class, CALLS_REAL_METHODS)) {
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(snap3.getSnapshotId()))).thenReturn(snap3);
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(deletedSnap2.getSnapshotId()))).thenReturn(deletedSnap2);
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(snap1.getSnapshotId()))).thenReturn(snap1);
+
+      SnapshotDefragService spyDefragService = Mockito.spy(defragService);
+      doReturn(new DefragCheckResult(true, 10)).when(spyDefragService).needsDefragmentation(eq(snap3));
+      OmMetadataManagerImpl checkpointMetadataManager = mock(OmMetadataManagerImpl.class);
+      File checkpointPath = tempDir.resolve("checkpoint").toAbsolutePath().toFile();
+      DBStore checkpointDBStore = mock(DBStore.class);
+      when(checkpointMetadataManager.getStore()).thenReturn(checkpointDBStore);
+      when(checkpointDBStore.getDbLocation()).thenReturn(checkpointPath);
+      doReturn(checkpointMetadataManager).when(spyDefragService).createCheckpoint(eq(snap1),
+          eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      TablePrefixInfo prefixInfo = new TablePrefixInfo(Collections.emptyMap());
+      when(metadataManager.getTableBucketPrefix(eq(snap3.getVolumeName()), eq(snap3.getBucketName())))
+          .thenReturn(prefixInfo);
+      doNothing().when(spyDefragService).performIncrementalDefragmentation(eq(snap1), eq(snap3),
+          eq(checkpointDBStore), eq(prefixInfo), eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      when(omLock.acquireWriteLocks(eq(SNAPSHOT_DB_CONTENT_LOCK), anyCollection()))
+          .thenReturn(OMLockDetails.EMPTY_DETAILS_LOCK_ACQUIRED);
+      when(omLock.releaseWriteLocks(eq(SNAPSHOT_DB_CONTENT_LOCK), anyCollection()))
+          .thenReturn(OMLockDetails.EMPTY_DETAILS_LOCK_NOT_ACQUIRED);
+      doNothing().when(spyDefragService).ingestNonIncrementalTables(any(), any(), any(), any());
+      doNothing().when(checkpointMetadataManager).close();
+      doReturn(1).when(spyDefragService).atomicSwitchSnapshotDB(eq(snap3.getSnapshotId()), any());
+      doNothing().when(omSnapshotManager).deleteSnapshotCheckpointDirectories(eq(snap3.getSnapshotId()), eq(1));
+
+      assertTrue(spyDefragService.checkAndDefragSnapshot(chainManager, snap3.getSnapshotId()));
+      verify(spyDefragService).createCheckpoint(eq(snap1), eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      verify(spyDefragService).performIncrementalDefragmentation(eq(snap1), eq(snap3), eq(checkpointDBStore),
+          eq(prefixInfo), eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      verify(spyDefragService, Mockito.never()).performFullDefragmentation(any(), any(), any());
+      verify(omSnapshotManager, Mockito.never()).getActiveSnapshot(eq("vol1"), eq("bucket1"), eq("snap2"));
     }
   }
 
