@@ -447,6 +447,12 @@ public class KeyValueHandler extends Handler {
   /**
    * Handles Create Container Request. If successful, adds the container to
    * ContainerSet and sends an ICR to the SCM.
+   *
+   * A container should be created by the end-user via the ozone client only if it does NOT exist in both
+   * the ContainerSet nor the witness db. Another way to say this if a container ever existed on the DN,
+   * it should not be recreated to prevent double container open situations which can lead to data corruption.
+   *
+   * Containers can still be created if they are recovering.
    */
   ContainerCommandResponseProto handleCreateContainer(
       ContainerCommandRequestProto request, KeyValueContainer kvContainer) {
@@ -504,6 +510,9 @@ public class KeyValueHandler extends Handler {
     containerIdLock.lock();
     try {
       if (containerSet.getContainer(containerID) == null) {
+        if (containerState != RECOVERING) {
+          containerSet.ensureContainerNotWitnessed(containerID);
+        }
         newContainer.create(volumeSet, volumeChoosingPolicy, clusterId);
         if (RECOVERING == newContainer.getContainerState()) {
           created = containerSet.addContainerByOverwriteMissingContainer(newContainer);
@@ -2560,12 +2569,10 @@ public class KeyValueHandler extends Handler {
           ContainerLogger.logDeleted(containerLocked.getContainerData(), force);
           KeyValueContainerUtil.removeContainer(keyValueContainerData, conf);
         } catch (IOException ioe) {
-          LOG.error("Failed to move container under " + hddsVolume
-              .getDeletedContainerDir());
-          String errorMsg =
-              "Failed to move container" + containerLocked.getContainerData()
-                  .getContainerID();
-          triggerVolumeScanAndThrowException(containerLocked, errorMsg,
+          LOG.error("Failed to delete container {} on volume {}", containerId, hddsVolume, ioe);
+          // Trigger a volume scan as exception occurred.
+          StorageVolumeUtil.onFailure(hddsVolume);
+          throw new StorageContainerException("Failed to delete container " + containerId, ioe,
               CONTAINER_INTERNAL_ERROR);
         }
       }
