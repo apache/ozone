@@ -321,7 +321,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
         }
         // If container does not exist, create one for WriteChunk and
         // PutSmallFile request
-        responseProto = createContainer(msg);
+        responseProto = createContainer(msg, dispatcherContext);
         metrics.incContainerOpsMetrics(Type.CreateContainer);
         metrics.incContainerOpsLatencies(Type.CreateContainer,
                 Time.monotonicNowNanos() - startTime);
@@ -509,11 +509,12 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
    * Create a container using the input container request.
    * @param containerRequest - the container request which requires container
    *                         to be created.
+   * @param dispatcherContext - the context of the container request.
    * @return ContainerCommandResponseProto container command response.
    */
   @VisibleForTesting
   ContainerCommandResponseProto createContainer(
-      ContainerCommandRequestProto containerRequest) {
+      ContainerCommandRequestProto containerRequest, DispatcherContext dispatcherContext) {
     ContainerProtos.CreateContainerRequestProto.Builder createRequest =
         ContainerProtos.CreateContainerRequestProto.newBuilder();
     ContainerType containerType =
@@ -543,7 +544,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
     // TODO: Assuming the container type to be KeyValueContainer for now.
     // We need to get container type from the containerRequest.
     Handler handler = getHandler(containerType);
-    return handler.handle(requestBuilder.build(), null, null);
+    return handler.handle(requestBuilder.build(), null, dispatcherContext);
   }
 
   private void validateToken(
