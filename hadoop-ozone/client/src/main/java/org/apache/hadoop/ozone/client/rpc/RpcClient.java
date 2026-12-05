@@ -3319,6 +3319,9 @@ public class RpcClient implements ClientProtocol {
   @Override
   public void setBucketObjectLockConfiguration(String volumeName, String bucketName,
       BucketRetention defaultRetention) throws IOException {
+    if (!OzoneManagerVersion.S3_OBJECT_LOCK_API.isSupportedBy(getOmVersion())) {
+      throw new IOException("OzoneManager does not support S3 Object Lock API");
+    }
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     ozoneManagerClient.setBucketObjectLockConfiguration(volumeName, bucketName, defaultRetention);

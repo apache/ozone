@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.om.request.bucket;
 
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode.COMPLIANCE;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit.DAYS;
@@ -46,6 +47,7 @@ import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.BucketManagerImpl;
 import org.apache.hadoop.ozone.om.IOmMetadataReader;
 import org.apache.hadoop.ozone.om.OMPerformanceMetrics;
@@ -161,6 +163,17 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
         OzoneConsts.VOLUME, VOLUME,
         OzoneConsts.BUCKET, BUCKET,
         OzoneConsts.DEFAULT_RETENTION, "cleared"), applyAndGetAuditMap(null, 4));
+  }
+
+  @Test
+  void rejectsObjectLockBeforeFinalization() throws Exception {
+    addBucket(BucketLayout.OBJECT_STORE);
+    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK_API)).thenReturn(false);
+
+    OMException error = assertThrows(OMException.class, () -> request(RETENTION).preExecute(ozoneManager));
+
+    assertEquals(NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, error.getResult());
+    assertFalse(getBucket().isObjectLockEnabled());
   }
 
   @ParameterizedTest
