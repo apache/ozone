@@ -19,6 +19,7 @@ package org.apache.hadoop.hdds.scm.simulation;
 
 import java.util.Random;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
 import org.apache.hadoop.hdds.scm.pipeline.PipelinePlacementPolicy;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineStateManager;
@@ -35,7 +36,7 @@ public class SimPipelinePlacementPolicy extends PipelinePlacementPolicy {
 
   public SimPipelinePlacementPolicy(NodeManager nodeManager, PipelineStateManager stateManager,
       ConfigurationSource conf) {
-    super(nodeManager, stateManager, conf);
+    super(nodeManager, stateManager, conf, ReplicationType.RATIS);
     random = new Random(conf.getLong(SEED_KEY, 0));
   }
 

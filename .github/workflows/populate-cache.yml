@@ -65,7 +65,7 @@ jobs:
       - name: Fetch dependencies
         if: steps.restore-cache.outputs.cache-hit != 'true'
         run: |
-          dev-support/ci/populate-cache.sh
+          dev-support/ci/populate-cache.sh -T 1C
 
       - name: Get versions
         id: versions
@@ -164,7 +164,6 @@ jobs:
           path: |
             ~/.m2/repository/*/*/*
             !~/.m2/repository/org/apache/ozone
-            ~/.m2/wrapper
           key: ${{ steps.restore-cache.outputs.cache-key }}
   npm:
     needs:

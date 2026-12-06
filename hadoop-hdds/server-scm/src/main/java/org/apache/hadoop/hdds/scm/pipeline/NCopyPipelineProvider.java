@@ -31,6 +31,7 @@ import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.PlacementPolicy;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.ContainerReplica;
@@ -60,6 +61,7 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
 
   private static final Logger LOG = LoggerFactory.getLogger(NCopyPipelineProvider.class);
 
+  private final ReplicationType replicationType;
   private final EventPublisher eventPublisher;
   private final PlacementPolicy placementPolicy;
   private final LeaderChoosePolicy leaderChoosePolicy;
@@ -67,17 +69,19 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
   private final long containerSizeBytes;
   private final long minRatisVolumeSizeBytes;
 
-  protected NCopyPipelineProvider(NodeManager nodeManager,
+  protected NCopyPipelineProvider(ReplicationType replicationType,
+                                  NodeManager nodeManager,
                                   PipelineStateManager stateManager,
                                   ConfigurationSource conf,
                                   EventPublisher eventPublisher,
                                   SCMContext scmContext,
                                   Supplier<PipelineID> pipelineIdGenerator) {
     super(nodeManager, stateManager, pipelineIdGenerator);
+    this.replicationType = replicationType;
     this.eventPublisher = eventPublisher;
     this.scmContext = scmContext;
     this.placementPolicy = PipelinePlacementPolicyFactory
-        .getPolicy(nodeManager, stateManager, conf);
+        .getPolicy(nodeManager, stateManager, conf, replicationType);
     this.containerSizeBytes = (long) conf.getStorageSize(
         ScmConfigKeys.OZONE_SCM_CONTAINER_SIZE,
         ScmConfigKeys.OZONE_SCM_CONTAINER_SIZE_DEFAULT,
@@ -159,6 +163,7 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
   /**
    * Choose datanodes for a factor THREE pipeline,
    * excluding the datanodes which have reached their pipeline limit.
+   * Only the pipelines with the same {@link ReplicationType} are counted for the pipeline limit.
    *
    * @param excludeNonStreamNodes Should it first try to exclude the datanodes without the
    *                              {@link DatanodeDetails.Port.Name#RATIS_DATASTREAM} port,
@@ -174,8 +179,8 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
     excludedNodes = excludedNodes.isEmpty() ? null : excludedNodes;
     List<DatanodeDetails> additionalExcludedNodes = null;
     for (DatanodeDetails d : healthyNodes) {
-      final int count = PipelinePlacementPolicy.currentRatisThreePipelineCount(nodeManager, stateManager, d);
-      if (count >= nodeManager.pipelineLimit(d)) {
+      final int count = PipelinePlacementPolicy.currentPipelineCount(nodeManager, stateManager, d, replicationType);
+      if (count >= nodeManager.pipelineLimit(d, replicationType)) {
         if (excludedNodes == null) {
           excludedNodes = new ArrayList<>();
         }

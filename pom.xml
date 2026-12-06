@@ -85,7 +85,7 @@
     <failIfNoTests>false</failIfNoTests>
     <frontend-maven-plugin.version>1.15.4</frontend-maven-plugin.version>
     <gson.version>2.14.0</gson.version>
-    <guava.version>33.7.2-jre</guava.version>
+    <guava.version>33.8.0-jre</guava.version>
     <guice.version>6.0.0</guice.version>
     <hadoop.version>3.4.3</hadoop.version>
     <hadoop2.version>2.10.2</hadoop2.version>
@@ -95,7 +95,7 @@
     <httpclient.version>4.5.14</httpclient.version>
     <httpcore.version>4.4.16</httpcore.version>
     <io.grpc.version>1.82.4</io.grpc.version>
-    <jackson2-bom.version>2.21.8</jackson2-bom.version>
+    <jackson2-bom.version>2.21.9</jackson2-bom.version>
     <jacoco.version>0.8.15</jacoco.version>
     <jakarta.annotation.version>2.1.1</jakarta.annotation.version>
     <jakarta.inject.version>2.6.1</jakarta.inject.version>
@@ -3279,6 +3279,42 @@
                       <arg value="-c" />
                       <arg value="ln -sf libhadoop_osx_aarch_64.dylib libhadoop.dylib" />
                     </exec>
+                  </target>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <profile>
+      <!-- extract protolock early, so the plugin does not write and exec it at once (Text file busy with -T) -->
+      <id>protolock</id>
+      <activation>
+        <file>
+          <exists>${basedir}/src/main/resources/proto.lock</exists>
+        </file>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-antrun-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>extract-protolock</id>
+                <goals>
+                  <goal>run</goal>
+                </goals>
+                <phase>initialize</phase>
+                <configuration>
+                  <failOnError>false</failOnError>
+                  <target>
+                    <unzip dest="${project.build.directory}/protolock-bin" src="${settings.localRepository}/com/salesforce/servicelibs/proto-backwards-compatibility/${proto-backwards-compatibility.version}/proto-backwards-compatibility-${proto-backwards-compatibility.version}.jar">
+                      <patternset includes="${os.detected.classifier}/protolock*" />
+                      <mapper type="flatten" />
+                    </unzip>
+                    <chmod dir="${project.build.directory}/protolock-bin" includes="protolock*" perm="ugo+rx" />
                   </target>
                 </configuration>
               </execution>
