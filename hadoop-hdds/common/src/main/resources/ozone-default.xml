@@ -5370,7 +5370,7 @@
   <property>
     <name>ozone.om.snapshot.local.data.manager.service.interval</name>
     <value>5m</value>
-    <description>Interval for cleaning up orphan snapshot local data versions corresponding to snapshots</description>
+    <description>Interval of the snapshot local data manager background service.</description>
   </property>
 
   <property>
