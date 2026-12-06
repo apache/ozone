@@ -36,3 +36,12 @@ Execute and checkrc
 
 Execute and checkrc RC mismatch
     Run Keyword And Expect Error    *    Execute and checkrc    echo failure && exit 3    1
+
+Is Zstd Compressed
+    Execute               printf '\\050\\265\\057\\375rest' > /tmp/zstd-magic-test
+    ${result} =           Is Zstd Compressed    /tmp/zstd-magic-test
+    Should Be True        ${result}
+    Execute               echo plain > /tmp/zstd-magic-test
+    ${result} =           Is Zstd Compressed    /tmp/zstd-magic-test
+    Should Not Be True    ${result}
+    Remove File           /tmp/zstd-magic-test

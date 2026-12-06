@@ -163,8 +163,13 @@ Decompress Snapshot Local YAML
     ...                SNAPSHOT_LOCAL_DATA_ZSTD is finalized, and the runner image has no zstd CLI,
     ...                so this decompresses it with zstd-jni from the Ozone lib directory.
     ${text} =          Set Variable    /tmp/snapshot-local-data.yaml
-    Execute            echo '${ZSTD_CAT_JAVA}' > /tmp/ZstdCat.java
-    Execute            if [ "$(head -c 4 '${yaml}' | od -An -tx1 | tr -d ' \n')" = 28b52ffd ]; then java -cp "$(ls /opt/hadoop/share/ozone/lib/zstd-jni-*.jar)" /tmp/ZstdCat.java '${yaml}' > ${text}; else cp '${yaml}' ${text}; fi
+    ${compressed} =    Is Zstd Compressed    ${yaml}
+    IF    ${compressed}
+        Execute    echo '${ZSTD_CAT_JAVA}' > /tmp/ZstdCat.java
+        Execute    java -cp "$(ls /opt/hadoop/share/ozone/lib/zstd-jni-*.jar)" /tmp/ZstdCat.java '${yaml}' > ${text}
+    ELSE
+        Execute    cp '${yaml}' ${text}
+    END
     [Return]           ${text}
 
 Wait Until Snapshot Local YAML Shows Defragged

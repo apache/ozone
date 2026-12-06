@@ -21,17 +21,15 @@ Test Timeout        5 minutes
 
 *** Variables ***
 ${COMPRESSED}       false
-${YAML_FILES}       /data/metadata/db.snapshots/checkpointState/om.db-*.yaml
+${YAML_DIR}         /data/metadata/db.snapshots/checkpointState
 
 *** Keywords ***
 Snapshot local data YAML files should match compression
-    ${total} =         Execute    ls ${YAML_FILES} | wc -l
-    Should Be True     ${total} > 0
-    ${zstd_files} =    Execute    for f in ${YAML_FILES}; do head -c 4 "$f" | od -An -tx1 | tr -d ' \\n'; echo; done | grep -c 28b52ffd || true
-    IF    '${COMPRESSED}' == 'true'
-        Should Be Equal As Integers    ${zstd_files}    ${total}
-    ELSE
-        Should Be Equal As Integers    ${zstd_files}    0
+    @{files} =    List Files In Directory    ${YAML_DIR}    om.db-*.yaml    absolute
+    Should Not Be Empty    ${files}
+    FOR    ${file}    IN    @{files}
+        ${is_zstd} =    Is Zstd Compressed    ${file}
+        Should Be Equal As Strings    ${is_zstd}    ${COMPRESSED}    ${file}    ignore_case=True
     END
 
 *** Test Cases ***
