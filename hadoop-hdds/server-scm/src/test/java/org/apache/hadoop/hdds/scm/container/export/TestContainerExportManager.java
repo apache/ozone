@@ -62,6 +62,8 @@ import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForRep
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.ha.NonRetriableException;
 import org.apache.hadoop.hdds.utils.Archiver;
+import org.apache.hadoop.metrics2.MetricsSystem;
+import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ratis.util.AtomicFileOutputStream;
 import org.junit.jupiter.api.AfterEach;
@@ -589,6 +591,111 @@ public class TestContainerExportManager {
         ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "");
     assertNotEquals(first.getId(), second.getId());
     waitForDone(second.getId());
+  }
+
+  @Test
+  public void testMetricsOfSucceededJobs() throws Exception {
+    final ContainerExportMetrics metrics = exportManager.getMetrics();
+    final ExportJob first = exportOneContainer(SimplifiedContainerHealthStateForReporting.MISSING, 1);
+
+    assertEquals(1, metrics.getNumExportJobsSubmitted());
+    assertEquals(1, metrics.getNumExportJobsSucceeded());
+    assertEquals(0, metrics.getNumExportJobsFailed());
+    assertEquals(1, metrics.getLastExportRows());
+    assertTrue(archiveFile(first).length() > 0);
+    assertEquals(archiveFile(first).length(), metrics.getLastExportBytesWritten());
+
+    // A job with no matching containers succeeds without an archive, so it records 0 rows and 0 bytes.
+    when(containerManager.getContainerIDs(
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY)))
+        .thenReturn(Collections.emptyList());
+    waitForDone(submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.EMPTY).getId());
+
+    assertEquals(2, metrics.getNumExportJobsSubmitted());
+    assertEquals(2, metrics.getNumExportJobsSucceeded());
+    assertEquals(0, metrics.getLastExportRows());
+    assertEquals(0, metrics.getLastExportBytesWritten());
+  }
+
+  @Test
+  public void testMetricsOfFailedJobs() throws Exception {
+    final ContainerExportMetrics metrics = exportManager.getMetrics();
+    exportOneContainer(SimplifiedContainerHealthStateForReporting.MISSING, 1);
+    final long rowsOfLastSuccess = metrics.getLastExportRows();
+    final long bytesOfLastSuccess = metrics.getLastExportBytesWritten();
+
+    when(containerManager.getContainerIDs(
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.EMPTY)))
+        .thenThrow(new RuntimeException("container listing failed"));
+    waitForDone(submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.EMPTY).getId());
+
+    assertEquals(2, metrics.getNumExportJobsSubmitted());
+    assertEquals(1, metrics.getNumExportJobsSucceeded());
+    assertEquals(1, metrics.getNumExportJobsFailed());
+    // "Last successful export" must not be overwritten by a failure.
+    assertEquals(rowsOfLastSuccess, metrics.getLastExportRows());
+    assertEquals(bytesOfLastSuccess, metrics.getLastExportBytesWritten());
+  }
+
+  @Test
+  public void testMetricsOnlyCountJobsThatWereStarted() throws Exception {
+    final ContainerExportMetrics metrics = exportManager.getMetrics();
+    final CountDownLatch listing = new CountDownLatch(1);
+    final CountDownLatch release = new CountDownLatch(1);
+    when(containerManager.getContainerIDs(
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
+        .thenAnswer(invocation -> {
+          listing.countDown();
+          release.await();
+          return Collections.emptyList();
+        });
+    final ExportJob first = exportManager.submitJob(
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "req-1");
+    assertTrue(listing.await(30, TimeUnit.SECONDS));
+
+    // Neither a repeat of the same request nor a second export while one runs starts a job.
+    exportManager.submitJob(
+        ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING, 0, 0, 0, "req-1");
+    assertThrows(NonRetriableException.class,
+        () -> submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.EMPTY));
+    assertEquals(1, metrics.getNumExportJobsSubmitted());
+    assertEquals(0, metrics.getNumExportJobsSucceeded() + metrics.getNumExportJobsFailed());
+
+    release.countDown();
+    waitForDone(first.getId());
+    assertEquals(1, metrics.getNumExportJobsSubmitted());
+    assertEquals(1, metrics.getNumExportJobsSucceeded());
+  }
+
+  @Test
+  public void testRejectedSubmitIsNotCounted() throws Exception {
+    exportManager.shutdown();
+    exportManager = newExportManager(TEST_PART_SIZE, TEST_BATCH_SIZE, TEST_MAX_RETAINED, () -> false);
+
+    assertThrows(SCMException.class,
+        () -> submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING));
+    assertEquals(0, exportManager.getMetrics().getNumExportJobsSubmitted());
+  }
+
+  @Test
+  public void testMetricsSourceIsRegisteredUntilShutdown() {
+    final MetricsSystem metricsSystem = DefaultMetricsSystem.instance();
+    final String sourceName = "ContainerExportMetrics-" + TEST_SCM_ID;
+    assertNotNull(metricsSystem.getSource(sourceName));
+
+    exportManager.shutdown();
+    assertNull(metricsSystem.getSource(sourceName));
+  }
+
+  @Test
+  public void testManagersOfDifferentScmsKeepSeparateMetricsSources() {
+    final MetricsSystem metricsSystem = DefaultMetricsSystem.instance();
+    final ContainerExportManager other = new ContainerExportManager("other-scm", containerManager, () -> true,
+        new File(tempDir, "other").getAbsolutePath(), new ExportSizing(0, 0, 0, TEST_BATCH_SIZE, TEST_PART_SIZE), 1, 1);
+
+    other.shutdown();
+    assertNull(metricsSystem.getSource("ContainerExportMetrics-other-scm"));
+    assertNotNull(metricsSystem.getSource("ContainerExportMetrics-" + TEST_SCM_ID));
   }
 
   @Test
