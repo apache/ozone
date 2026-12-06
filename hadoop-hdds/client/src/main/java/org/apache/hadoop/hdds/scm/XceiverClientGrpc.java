@@ -796,6 +796,14 @@ public class XceiverClientGrpc extends XceiverClientSpi {
     streamSemaphore.release();
   }
 
+  /**
+   * Takes back the stream permit that an open streaming read gave up with {@link #completeStreamRead()} while it was
+   * idle, before it sends another request. Waits as long as {@link #initStreamRead} does for a permit.
+   */
+  public void resumeStreamRead(BlockID blockID) throws IOException {
+    acquireStreamPermit(blockID);
+  }
+
   private static List<DatanodeDetails> sortDatanodeByOperationalState(
       List<DatanodeDetails> datanodeList) {
     List<DatanodeDetails> sortedDatanodeList = new ArrayList<>(datanodeList);
