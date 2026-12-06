@@ -28,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
@@ -36,6 +37,8 @@ import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmLCAbortIncompleteMultipartUpload;
+import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
@@ -77,6 +80,13 @@ public class TestS3InitiateMultipartUploadRequestWithFSO
     tags.put("tag-key1", "tag-value1");
     tags.put("tag-key2", "tag-value2");
 
+    addLifecycleRuleToDB(volumeName, bucketName, new OmLCRule.Builder()
+        .setId("abort-7d")
+        .setEnabled(true)
+        .setPrefix("a/b/")
+        .setAction(new OmLCAbortIncompleteMultipartUpload.Builder().setDaysAfterInitiation(7).build())
+        .build());
+
     final long volumeId = omMetadataManager.getVolumeId(volumeName);
     final long bucketId = omMetadataManager.getBucketId(volumeName,
             bucketName);
@@ -91,6 +101,11 @@ public class TestS3InitiateMultipartUploadRequestWithFSO
 
     assertEquals(OzoneManagerProtocolProtos.Status.OK,
         omClientResponse.getOMResponse().getStatus());
+    OzoneManagerProtocolProtos.LifecycleAbortInfo abortInfo =
+        omClientResponse.getOMResponse().getInitiateMultiPartUploadResponse().getLifecycleAbort();
+    assertEquals(modifiedRequest.getInitiateMultiPartUploadRequest().getKeyArgs().getModificationTime()
+        + TimeUnit.DAYS.toMillis(7), abortInfo.getAbortTime());
+    assertEquals("abort-7d", abortInfo.getRuleId());
 
     long parentID = verifyDirectoriesInDB(dirs, volumeId, bucketId);
 

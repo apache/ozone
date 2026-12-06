@@ -20,6 +20,8 @@ package org.apache.hadoop.ozone.s3.endpoint;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.initiateMultipartUpload;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.uploadPart;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.ABORT_DATE_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.ABORT_RULE_ID_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
@@ -34,6 +36,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Collections;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
@@ -50,6 +53,7 @@ import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.junit.jupiter.api.BeforeEach;
@@ -148,6 +152,7 @@ public class TestListParts {
     OzoneMultipartUploadPartListParts parts = new OzoneMultipartUploadPartListParts(
         RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE), 4, true);
     parts.addPart(new OzoneMultipartUploadPartListParts.PartInfo(4, "part4", 0, 10, "etag4"));
+    parts.setLifecycleAbortInfo(new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16Z"), "abort-7d"));
     when(proxy.listParts(volumeName, "bucket1", "key1", "upload1", 3, 2)).thenReturn(parts);
 
     try (Response response = EndpointTestUtils.listParts(endpoint, "bucket1", "key1", "upload1", 2, 3)) {
@@ -160,6 +165,8 @@ public class TestListParts {
       assertThat(result.getTruncated()).isTrue();
       assertThat(result.getPartList()).hasSize(1);
       assertThat(result.getPartList().get(0).getETag()).isEqualTo("etag4");
+      assertThat(response.getHeaderString(ABORT_DATE_HEADER)).isEqualTo("Thu, 03 Dec 2026 01:26:16 GMT");
+      assertThat(response.getHeaderString(ABORT_RULE_ID_HEADER)).isEqualTo("abort-7d");
     }
     verify(endpoint.getClient().getObjectStore(), never()).getS3Volume();
     verify(proxy, times(bucketLookups)).getBucketDetails(null, "bucket1");

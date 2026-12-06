@@ -79,6 +79,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.Maps;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.PrivilegedExceptionAction;
@@ -140,6 +141,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketEncryptionKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -147,6 +149,7 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
+import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartPartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUpload;
@@ -1127,6 +1130,7 @@ public class KeyManagerImpl implements KeyManager {
   }
 
   @Override
+  @SuppressWarnings("methodlength")
   public OmMultipartUploadListParts listParts(String volumeName,
       String bucketName, String keyName, String uploadID,
       int partNumberMarker, int maxParts)  throws IOException {
@@ -1157,6 +1161,8 @@ public class KeyManagerImpl implements KeyManager {
         throw new OMException("No Such Multipart upload exists for this key.",
             ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR);
       } else {
+        LifecycleAbortInfo lifecycleAbortInfo =
+            getLifecycleAbortInfo(volumeName, bucketName, keyName, uploadID, bucketLayout, multipartKeyInfo);
         if (multipartKeyInfo.getSchemaVersion()
             == OmMultipartKeyInfo.SPLIT_PARTS_TABLE_SCHEMA_VERSION) {
           SortedMap<Integer, OmMultipartPartInfo> parts =
@@ -1188,6 +1194,9 @@ public class KeyManagerImpl implements KeyManager {
                   multipartKeyInfo.getReplicationConfig(),
                   nextPartNumberMarker, isTruncated);
           listParts.addPartList(omPartInfoList);
+          if (lifecycleAbortInfo != null) {
+            listParts.setLifecycleAbortInfo(lifecycleAbortInfo);
+          }
           return listParts;
         }
 
@@ -1262,6 +1271,9 @@ public class KeyManagerImpl implements KeyManager {
             new OmMultipartUploadListParts(replicationConfig,
                 nextPartNumberMarker, isTruncated);
         omMultipartUploadListParts.addPartList(omPartInfoList);
+        if (lifecycleAbortInfo != null) {
+          omMultipartUploadListParts.setLifecycleAbortInfo(lifecycleAbortInfo);
+        }
         return omMultipartUploadListParts;
       }
     } catch (OMException ex) {
@@ -1276,6 +1288,31 @@ public class KeyManagerImpl implements KeyManager {
     } finally {
       metadataManager.getLock().releaseReadLock(BUCKET_LOCK, volumeName,
           bucketName);
+    }
+  }
+
+  /**
+   * Returns when the multipart upload becomes eligible for abort under the bucket lifecycle configuration, for the
+   * S3 x-amz-abort-date and x-amz-abort-rule-id headers. A failed lookup only omits it.
+   */
+  @Nullable
+  private LifecycleAbortInfo getLifecycleAbortInfo(String volumeName, String bucketName, String keyName,
+      String uploadID, BucketLayout bucketLayout, OmMultipartKeyInfo multipartKeyInfo) {
+    try {
+      OmLifecycleConfiguration lifecycleConfiguration = metadataManager.getLifecycleConfigurationTable()
+          .get(metadataManager.getBucketKey(volumeName, bucketName));
+      if (lifecycleConfiguration == null) {
+        return null;
+      }
+      lifecycleConfiguration.valid();
+      // The tags of a multipart upload are in its open key.
+      return lifecycleConfiguration.getAbortInfo(keyName, multipartKeyInfo.getCreationTime(),
+          () -> metadataManager.getOpenKeyTable(bucketLayout).get(OMMultipartUploadUtils.getMultipartOpenKey(
+              volumeName, bucketName, keyName, uploadID, metadataManager, bucketLayout)));
+    } catch (IOException e) {
+      LOG.warn("Failed to get the lifecycle abort info of multipart upload {}/{}",
+          volumeName, bucketName, e);
+      return null;
     }
   }
 

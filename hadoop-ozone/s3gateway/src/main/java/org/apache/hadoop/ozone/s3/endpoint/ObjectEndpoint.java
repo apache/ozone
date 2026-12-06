@@ -27,6 +27,8 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_UPLOAD;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.ABORT_DATE_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.ABORT_RULE_ID_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.ACCEPT_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CONTENT_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_HEADER;
@@ -49,6 +51,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
 import com.google.common.collect.ImmutableMap;
+import jakarta.annotation.Nullable;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -98,6 +101,7 @@ import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartCommitUploadPartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
@@ -530,6 +534,23 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   }
 
   /**
+   * Adds the x-amz-abort-date and x-amz-abort-rule-id headers of a multipart upload that a bucket lifecycle rule
+   * aborts. Either both headers are added or none: an abort time after year 9999 cannot be written as an HTTP-date.
+   */
+  static void addAbortHeadersIfAny(ResponseBuilder responseBuilder, @Nullable LifecycleAbortInfo abortInfo) {
+    if (abortInfo == null) {
+      return;
+    }
+    ZonedDateTime abortTime = abortInfo.getAbortTime().atZone(ZoneId.of(OzoneConsts.OZONE_TIME_ZONE));
+    if (abortTime.getYear() > 9999) {
+      return;
+    }
+    responseBuilder
+        .header(ABORT_DATE_HEADER, RFC1123Util.FORMAT.format(abortTime))
+        .header(ABORT_RULE_ID_HEADER, abortInfo.getRuleId());
+  }
+
+  /**
    * Store the request's Content-Type (preserved by {@link HeaderPreprocessor}
    * as {@code X-Ozone-Original-Content-Type}) in the key metadata.
    */
@@ -847,8 +868,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       auditWriteSuccess(context.getAction());
       getMetrics().updateInitMultipartUploadSuccessStats(startNanos);
-      return ServerSideEncryption.withHeaders(Response.status(Status.OK).entity(
-          multipartUploadInitiateResponse).build(), sseHeaders);
+      ResponseBuilder responseBuilder = Response.status(Status.OK).entity(multipartUploadInitiateResponse);
+      addAbortHeadersIfAny(responseBuilder, multipartInfo.getLifecycleAbortInfo());
+      return ServerSideEncryption.withHeaders(responseBuilder.build(), sseHeaders);
     } catch (OMException ex) {
       auditWriteFailure(context.getAction(), ex);
       getMetrics().updateInitMultipartUploadFailureStats(startNanos);

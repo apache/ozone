@@ -19,9 +19,15 @@ package org.apache.hadoop.ozone.om.request.s3.multipart;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -29,13 +35,20 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.audit.OMAction;
+import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmLCAbortIncompleteMultipartUpload;
+import org.apache.hadoop.ozone.om.helpers.OmLCFilter;
+import org.apache.hadoop.ozone.om.helpers.OmLCRule;
+import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
@@ -85,6 +98,14 @@ public class TestS3InitiateMultipartUploadRequest
     tags.put("tag-key1", "tag-value1");
     tags.put("tag-key2", "tag-value2");
 
+    // The upload's tags come from the request, so a rule with a tag filter applies to it.
+    addLifecycleRuleToDB(volumeName, bucketName, new OmLCRule.Builder()
+        .setId("abort-tagged")
+        .setEnabled(true)
+        .setFilter(new OmLCFilter.Builder().setTag("tag-key1", "tag-value1").build())
+        .setAction(new OmLCAbortIncompleteMultipartUpload.Builder().setDaysAfterInitiation(7).build())
+        .build());
+
     OMRequest modifiedRequest = doPreExecuteInitiateMPU(volumeName,
         bucketName, keyName, customMetadata, tags);
 
@@ -96,6 +117,11 @@ public class TestS3InitiateMultipartUploadRequest
 
     assertEquals(OzoneManagerProtocolProtos.Status.OK,
         omClientResponse.getOMResponse().getStatus());
+    OzoneManagerProtocolProtos.LifecycleAbortInfo abortInfo =
+        omClientResponse.getOMResponse().getInitiateMultiPartUploadResponse().getLifecycleAbort();
+    assertEquals(modifiedRequest.getInitiateMultiPartUploadRequest().getKeyArgs().getModificationTime()
+        + TimeUnit.DAYS.toMillis(7), abortInfo.getAbortTime());
+    assertEquals("abort-tagged", abortInfo.getRuleId());
 
     String multipartKey = getMultipartKey(volumeName, bucketName, keyName,
         modifiedRequest.getInitiateMultiPartUploadRequest()
@@ -128,6 +154,31 @@ public class TestS3InitiateMultipartUploadRequest
         modifiedRequest.getInitiateMultiPartUploadRequest().getKeyArgs()
             .getModificationTime(), openMPUKeyInfo.getCreationTime());
 
+    // No rule of the bucket applies to a multipart upload without the tag.
+    OMRequest untaggedRequest = doPreExecuteInitiateMPU(volumeName, bucketName, UUID.randomUUID().toString());
+    assertFalse(getS3InitiateMultipartUploadReq(untaggedRequest).validateAndUpdateCache(ozoneManager, 101L)
+        .getOMResponse().getInitiateMultiPartUploadResponse().hasLifecycleAbort());
+  }
+
+  @Test
+  public void testValidateAndUpdateCacheWhenLifecycleLookupFails() throws Exception {
+    String volumeName = UUID.randomUUID().toString();
+    String bucketName = UUID.randomUUID().toString();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    OMRequest modifiedRequest = doPreExecuteInitiateMPU(volumeName, bucketName, UUID.randomUUID().toString());
+
+    // Not an IOException: any other exception that escapes while a transaction is applied terminates OM.
+    Table<String, OmLifecycleConfiguration> lifecycleTable = mock(Table.class);
+    when(lifecycleTable.get(anyString())).thenThrow(new IllegalStateException("injected"));
+    OMMetadataManager failingMetadataManager = spy(omMetadataManager);
+    doReturn(lifecycleTable).when(failingMetadataManager).getLifecycleConfigurationTable();
+    when(ozoneManager.getMetadataManager()).thenReturn(failingMetadataManager);
+
+    OMClientResponse omClientResponse =
+        getS3InitiateMultipartUploadReq(modifiedRequest).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, omClientResponse.getOMResponse().getStatus());
+    assertFalse(omClientResponse.getOMResponse().getInitiateMultiPartUploadResponse().hasLifecycleAbort());
   }
 
   /**

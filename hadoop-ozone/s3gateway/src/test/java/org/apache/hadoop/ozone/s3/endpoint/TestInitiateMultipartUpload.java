@@ -19,6 +19,8 @@ package org.apache.hadoop.ozone.s3.endpoint;
 
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.initiateMultipartUpload;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.ABORT_DATE_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.ABORT_RULE_ID_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.UNSIGNED_PAYLOAD;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
@@ -39,7 +41,9 @@ import static org.mockito.Mockito.when;
 
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
+import java.time.Instant;
 import javax.ws.rs.core.HttpHeaders;
+import javax.ws.rs.core.Response;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -49,6 +53,8 @@ import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
+import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.junit.jupiter.api.Test;
@@ -111,6 +117,39 @@ public class TestInitiateMultipartUpload {
     OS3Exception exception = assertErrorResponse(S3ErrorTable.INVALID_REQUEST,
         () -> rest.initializeMultipartUpload(bucket, key));
     assertSame(failure, exception.getCause());
+  }
+
+  @Test
+  public void testInitiateMultipartUploadAbortHeaders() throws Exception {
+    String bucket = OzoneConsts.S3_BUCKET;
+    String key = OzoneConsts.KEY;
+    OzoneClient client = new OzoneClientStub();
+    client.getObjectStore().createS3Bucket(bucket);
+    ObjectEndpoint rest = spy(getObjectEndpoint(client, mock(HttpHeaders.class)));
+    ClientProtocol protocol = spy(rest.getClientProtocol());
+    OzoneBucket ozoneBucket = spy(protocol.getBucketDetails(null, bucket));
+    doReturn(protocol).when(rest).getClientProtocol();
+    doReturn(ozoneBucket).when(protocol).getBucketDetails(null, bucket);
+    OmMultipartInfo multipartInfo = new OmMultipartInfo("s3v", bucket, key, "upload-id");
+    doReturn(multipartInfo).when(ozoneBucket).initiateMultipartUpload(eq(key), any(), anyMap(), anyMap());
+
+    // No lifecycle rule aborts the upload.
+    assertAbortHeaders(rest.initializeMultipartUpload(bucket, key), null, null);
+
+    // The fraction of a second is dropped.
+    multipartInfo.setLifecycleAbortInfo(new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16.789Z"), "abort-7d"));
+    assertAbortHeaders(rest.initializeMultipartUpload(bucket, key), "Thu, 03 Dec 2026 01:26:16 GMT", "abort-7d");
+
+    // An abort time after year 9999 cannot be written as an HTTP-date.
+    multipartInfo.setLifecycleAbortInfo(new LifecycleAbortInfo(Instant.parse("+10000-01-01T00:00:00Z"), "abort-7d"));
+    assertAbortHeaders(rest.initializeMultipartUpload(bucket, key), null, null);
+  }
+
+  private static void assertAbortHeaders(Response response, String abortDate, String abortRuleId) {
+    try (Response r = response) {
+      assertEquals(abortDate, r.getHeaderString(ABORT_DATE_HEADER));
+      assertEquals(abortRuleId, r.getHeaderString(ABORT_RULE_ID_HEADER));
+    }
   }
 
   @ParameterizedTest

@@ -1907,11 +1907,19 @@ message MultipartInfoInitiateRequest {
 
 }
 
+// When a multipart upload becomes eligible for abort under the bucket lifecycle configuration, as returned in the
+// S3 x-amz-abort-date and x-amz-abort-rule-id headers.
+message LifecycleAbortInfo {
+    optional uint64 abortTime = 1;
+    optional string ruleId = 2;
+}
+
 message MultipartInfoInitiateResponse {
     required string volumeName = 1;
     required string bucketName = 2;
     required string keyName = 3;
     required string multipartUploadID = 4;
+    optional LifecycleAbortInfo lifecycleAbort = 5;
 }
 
 message MultipartKeyInfo {
@@ -2023,6 +2031,7 @@ message MultipartUploadListPartsResponse {
     optional bool isTruncated = 5;
     repeated PartInfo partsList = 6;
     optional hadoop.hdds.ECReplicationConfig ecReplicationConfig = 7;
+    optional LifecycleAbortInfo lifecycleAbort = 8;
 }
 
 message ListMultipartUploadsRequest {

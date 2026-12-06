@@ -71,6 +71,7 @@ import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.ListKeysLightResult;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
 import org.apache.hadoop.ozone.om.helpers.ListOpenFilesResult;
@@ -1864,8 +1865,12 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     MultipartInfoInitiateResponse resp = handleError(submitRequest(omRequest))
         .getInitiateMultiPartUploadResponse();
 
-    return new OmMultipartInfo(resp.getVolumeName(), resp.getBucketName(), resp
+    OmMultipartInfo omMultipartInfo = new OmMultipartInfo(resp.getVolumeName(), resp.getBucketName(), resp
         .getKeyName(), resp.getMultipartUploadID());
+    if (resp.hasLifecycleAbort()) {
+      omMultipartInfo.setLifecycleAbortInfo(LifecycleAbortInfo.getFromProtobuf(resp.getLifecycleAbort()));
+    }
+    return omMultipartInfo;
   }
 
   @Override
@@ -2015,6 +2020,10 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
                 response.getEcReplicationConfig()),
             response.getNextPartNumberMarker(), response.getIsTruncated());
     omMultipartUploadListParts.addProtoPartList(response.getPartsListList());
+    if (response.hasLifecycleAbort()) {
+      omMultipartUploadListParts.setLifecycleAbortInfo(
+          LifecycleAbortInfo.getFromProtobuf(response.getLifecycleAbort()));
+    }
 
     return omMultipartUploadListParts;
 
