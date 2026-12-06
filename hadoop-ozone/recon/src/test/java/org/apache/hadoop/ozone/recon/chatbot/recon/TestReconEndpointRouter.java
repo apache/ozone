@@ -33,11 +33,14 @@ import javax.ws.rs.core.Response;
 import org.apache.hadoop.ozone.recon.api.BucketEndpoint;
 import org.apache.hadoop.ozone.recon.api.ClusterStateEndpoint;
 import org.apache.hadoop.ozone.recon.api.ContainerEndpoint;
+import org.apache.hadoop.ozone.recon.api.FeaturesEndpoint;
 import org.apache.hadoop.ozone.recon.api.NSSummaryEndpoint;
 import org.apache.hadoop.ozone.recon.api.NodeEndpoint;
 import org.apache.hadoop.ozone.recon.api.OMDBInsightEndpoint;
+import org.apache.hadoop.ozone.recon.api.PendingDeletionEndpoint;
 import org.apache.hadoop.ozone.recon.api.PipelineEndpoint;
 import org.apache.hadoop.ozone.recon.api.TaskStatusService;
+import org.apache.hadoop.ozone.recon.api.TriggerDBSyncEndpoint;
 import org.apache.hadoop.ozone.recon.api.UtilizationEndpoint;
 import org.apache.hadoop.ozone.recon.api.VolumeEndpoint;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,17 +51,21 @@ public class TestReconEndpointRouter {
 
   private ReconEndpointRouter router;
   private ClusterStateEndpoint clusterStateEndpoint;
+  private NodeEndpoint nodeEndpoint;
   private ContainerEndpoint containerEndpoint;
   private OMDBInsightEndpoint omdbInsightEndpoint;
   private BucketEndpoint bucketEndpoint;
   private UtilizationEndpoint utilizationEndpoint;
   private NSSummaryEndpoint nsSummaryEndpoint;
+  private TriggerDBSyncEndpoint triggerDBSyncEndpoint;
+  private PendingDeletionEndpoint pendingDeletionEndpoint;
+  private FeaturesEndpoint featuresEndpoint;
   private ReconApiAllowlist reconApiAllowlist;
 
   @BeforeEach
   public void setUp() {
     clusterStateEndpoint = mock(ClusterStateEndpoint.class);
-    NodeEndpoint nodeEndpoint = mock(NodeEndpoint.class);
+    nodeEndpoint = mock(NodeEndpoint.class);
     PipelineEndpoint pipelineEndpoint = mock(PipelineEndpoint.class);
     containerEndpoint = mock(ContainerEndpoint.class);
     omdbInsightEndpoint = mock(OMDBInsightEndpoint.class);
@@ -67,12 +74,16 @@ public class TestReconEndpointRouter {
     TaskStatusService taskStatusService = mock(TaskStatusService.class);
     utilizationEndpoint = mock(UtilizationEndpoint.class);
     nsSummaryEndpoint = mock(NSSummaryEndpoint.class);
+    triggerDBSyncEndpoint = mock(TriggerDBSyncEndpoint.class);
+    pendingDeletionEndpoint = mock(PendingDeletionEndpoint.class);
+    featuresEndpoint = mock(FeaturesEndpoint.class);
     reconApiAllowlist = mock(ReconApiAllowlist.class);
 
     router = new ReconEndpointRouter(
         clusterStateEndpoint, nodeEndpoint, pipelineEndpoint, containerEndpoint,
         omdbInsightEndpoint, volumeEndpoint, bucketEndpoint, taskStatusService,
-        utilizationEndpoint, nsSummaryEndpoint, reconApiAllowlist);
+        utilizationEndpoint, nsSummaryEndpoint, triggerDBSyncEndpoint,
+        pendingDeletionEndpoint, featuresEndpoint, reconApiAllowlist);
   }
 
   @Test
@@ -186,6 +197,54 @@ public class TestReconEndpointRouter {
     router.route("api_v1_namespace_usage",
         params("path", "/vol1/bucket1", "sortSubPaths", "false"));
     verify(nsSummaryEndpoint).getDiskUsage("/vol1/bucket1", false, false, false);
+  }
+
+  @Test
+  public void testRouteContainerKeysPassesContainerIdAndLimit() throws Exception {
+    router.route("api_v1_containers_keys", params("containerId", "5", "limit", "2"));
+    verify(containerEndpoint).getKeysForContainer(5L, 2, "");
+  }
+
+  @Test
+  public void testRouteContainerReplicaHistoryPassesContainerId() throws Exception {
+    router.route("api_v1_containers_replicaHistory", params("containerId", "9"));
+    verify(containerEndpoint).getReplicaHistoryForContainer(9L);
+  }
+
+  @Test
+  public void testRouteDeletePendingBucketsPassesLimit() throws Exception {
+    router.route("api_v1_keys_deletePending_buckets", params("limit", "50"));
+    verify(omdbInsightEndpoint).getBucketPendingDeletion(50);
+  }
+
+  @Test
+  public void testRouteScmSnapshotSyncStatus() throws Exception {
+    router.route("api_v1_triggerdbsync_scm_snapshot_status", Collections.emptyMap());
+    verify(triggerDBSyncEndpoint).getSCMDBSnapshotSyncStatus();
+  }
+
+  @Test
+  public void testRoutePendingDeletionPassesComponent() throws Exception {
+    router.route("api_v1_pendingDeletion", params("component", "om"));
+    verify(pendingDeletionEndpoint).getPendingDeletionByComponent("om", null);
+  }
+
+  @Test
+  public void testRouteDatanodesDecommissionInfo() throws Exception {
+    router.route("api_v1_datanodes_decommission_info", Collections.emptyMap());
+    verify(nodeEndpoint).getDatanodesDecommissionInfo();
+  }
+
+  @Test
+  public void testRouteDatanodesDecommissionInfoDatanodePassesUuid() throws Exception {
+    router.route("api_v1_datanodes_decommission_info_datanode", params("uuid", "dn-uuid-1"));
+    verify(nodeEndpoint).getDecommissionInfoForDatanode("dn-uuid-1", null);
+  }
+
+  @Test
+  public void testRouteDisabledFeatures() throws Exception {
+    router.route("api_v1_features_disabledFeatures", Collections.emptyMap());
+    verify(featuresEndpoint).getDisabledFeatures();
   }
 
   private static Map<String, String> params(String... kv) {

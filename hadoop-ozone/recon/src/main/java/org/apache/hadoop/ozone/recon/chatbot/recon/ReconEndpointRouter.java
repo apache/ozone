@@ -26,11 +26,14 @@ import org.apache.hadoop.ozone.recon.ReconConstants;
 import org.apache.hadoop.ozone.recon.api.BucketEndpoint;
 import org.apache.hadoop.ozone.recon.api.ClusterStateEndpoint;
 import org.apache.hadoop.ozone.recon.api.ContainerEndpoint;
+import org.apache.hadoop.ozone.recon.api.FeaturesEndpoint;
 import org.apache.hadoop.ozone.recon.api.NSSummaryEndpoint;
 import org.apache.hadoop.ozone.recon.api.NodeEndpoint;
 import org.apache.hadoop.ozone.recon.api.OMDBInsightEndpoint;
+import org.apache.hadoop.ozone.recon.api.PendingDeletionEndpoint;
 import org.apache.hadoop.ozone.recon.api.PipelineEndpoint;
 import org.apache.hadoop.ozone.recon.api.TaskStatusService;
+import org.apache.hadoop.ozone.recon.api.TriggerDBSyncEndpoint;
 import org.apache.hadoop.ozone.recon.api.UtilizationEndpoint;
 import org.apache.hadoop.ozone.recon.api.VolumeEndpoint;
 
@@ -56,6 +59,9 @@ public class ReconEndpointRouter {
   private final TaskStatusService taskStatusService;
   private final UtilizationEndpoint utilizationEndpoint;
   private final NSSummaryEndpoint nsSummaryEndpoint;
+  private final TriggerDBSyncEndpoint triggerDBSyncEndpoint;
+  private final PendingDeletionEndpoint pendingDeletionEndpoint;
+  private final FeaturesEndpoint featuresEndpoint;
   private final ReconApiAllowlist reconApiAllowlist;
 
   @Inject
@@ -71,6 +77,9 @@ public class ReconEndpointRouter {
       TaskStatusService taskStatusService,
       UtilizationEndpoint utilizationEndpoint,
       NSSummaryEndpoint nsSummaryEndpoint,
+      TriggerDBSyncEndpoint triggerDBSyncEndpoint,
+      PendingDeletionEndpoint pendingDeletionEndpoint,
+      FeaturesEndpoint featuresEndpoint,
       ReconApiAllowlist reconApiAllowlist) {
     this.clusterStateEndpoint = clusterStateEndpoint;
     this.nodeEndpoint = nodeEndpoint;
@@ -82,6 +91,9 @@ public class ReconEndpointRouter {
     this.taskStatusService = taskStatusService;
     this.utilizationEndpoint = utilizationEndpoint;
     this.nsSummaryEndpoint = nsSummaryEndpoint;
+    this.triggerDBSyncEndpoint = triggerDBSyncEndpoint;
+    this.pendingDeletionEndpoint = pendingDeletionEndpoint;
+    this.featuresEndpoint = featuresEndpoint;
     this.reconApiAllowlist = reconApiAllowlist;
   }
 
@@ -101,6 +113,17 @@ public class ReconEndpointRouter {
       return clusterStateEndpoint.getClusterState();
     case "api_v1_datanodes":
       return nodeEndpoint.getDatanodes();
+    case "api_v1_datanodes_decommission_info":
+      return nodeEndpoint.getDatanodesDecommissionInfo();
+    case "api_v1_datanodes_decommission_info_datanode":
+      return nodeEndpoint.getDecommissionInfoForDatanode(
+          params.get(ReconConstants.RECON_QUERY_UUID),
+          params.get(ReconConstants.RECON_QUERY_IP_ADDRESS));
+    case "api_v1_features_disabledFeatures":
+      return featuresEndpoint.getDisabledFeatures();
+    case "api_v1_pendingDeletion":
+      return pendingDeletionEndpoint.getPendingDeletionByComponent(
+          params.get(ReconConstants.RECON_QUERY_COMPONENT), null);
     case "api_v1_pipelines":
       return pipelineEndpoint.getPipelines();
     case "api_v1_containers":
@@ -120,6 +143,12 @@ public class ReconEndpointRouter {
     case "api_v1_containers_quasiClosed":
       return containerEndpoint.getQuasiClosedContainers(
           limit, parseLong(params.get(ReconConstants.RECON_QUERY_MIN_CONTAINER_ID), 0L));
+    case "api_v1_containers_keys":
+      return containerEndpoint.getKeysForContainer(
+          parseLong(params.get(ReconConstants.RECON_QUERY_CONTAINER_ID), 0L), limit, "");
+    case "api_v1_containers_replicaHistory":
+      return containerEndpoint.getReplicaHistoryForContainer(
+          parseLong(params.get(ReconConstants.RECON_QUERY_CONTAINER_ID), 0L));
     case "api_v1_containers_unhealthy_export":
       return containerEndpoint.listExportJobs();
     case "api_v1_keys_open":
@@ -130,6 +159,8 @@ public class ReconEndpointRouter {
       return omdbInsightEndpoint.getOpenMPUKeySummary();
     case "api_v1_keys_deletePending_summary":
       return omdbInsightEndpoint.getDeletedKeySummary();
+    case "api_v1_keys_deletePending_buckets":
+      return omdbInsightEndpoint.getBucketPendingDeletion(limit);
     case "api_v1_keys_deletePending":
       return omdbInsightEndpoint.getDeletedKeyInfo(limit, "", startPrefix);
     case "api_v1_keys_deletePending_dirs":
@@ -145,6 +176,8 @@ public class ReconEndpointRouter {
           params.get(ReconConstants.RECON_QUERY_VOLUME), limit, "");
     case "api_v1_task_status":
       return taskStatusService.getTaskStats();
+    case "api_v1_triggerdbsync_scm_snapshot_status":
+      return triggerDBSyncEndpoint.getSCMDBSnapshotSyncStatus();
     case "api_v1_utilization_fileCount":
       return routeFileCount(params);
     case "api_v1_utilization_containerCount":
