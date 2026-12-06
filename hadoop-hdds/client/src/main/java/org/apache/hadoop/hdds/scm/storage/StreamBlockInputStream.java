@@ -93,11 +93,6 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   private ReadBuffer readBuffer;
   private long position = 0;
   private long requestedLength = 0;
-  /**
-   * The pre-read of the next request: the minimum after open and after a seek, then doubled with each request of a
-   * sequential read up to the maximum. A datanode sends the whole range of a request, so a reader that reads a little
-   * and seeks again would otherwise make it send the maximum each time.
-   */
   private long nextPreReadSize;
   private StreamingReader streamingReader;
 
