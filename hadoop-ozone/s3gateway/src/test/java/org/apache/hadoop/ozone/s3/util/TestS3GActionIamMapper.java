@@ -56,6 +56,8 @@ public class TestS3GActionIamMapper {
     assertEquals("GetObjectAttributes", S3GActionIamMapper.toS3ActionString(S3GAction.GET_OBJECT_ATTRIBUTES));
     assertEquals("GetBucketTagging", S3GActionIamMapper.toS3ActionString(S3GAction.GET_BUCKET_TAGGING));
     assertEquals("PutBucketTagging", S3GActionIamMapper.toS3ActionString(S3GAction.PUT_BUCKET_TAGGING));
+    assertEquals("PutBucketObjectLockConfiguration",
+        S3GActionIamMapper.toS3ActionString(S3GAction.PUT_BUCKET_OBJECT_LOCK_CONFIGURATION));
     assertEquals("PutBucketTagging", S3GActionIamMapper.toS3ActionString(S3GAction.DELETE_BUCKET_TAGGING));
     assertEquals("GetLifecycleConfiguration", S3GActionIamMapper.toS3ActionString(S3GAction.GET_BUCKET_LIFECYCLE));
     assertEquals("PutLifecycleConfiguration", S3GActionIamMapper.toS3ActionString(S3GAction.PUT_BUCKET_LIFECYCLE));

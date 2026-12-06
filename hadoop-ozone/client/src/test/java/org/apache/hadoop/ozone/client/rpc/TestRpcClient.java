@@ -66,6 +66,7 @@ import org.apache.hadoop.ozone.client.MockOmTransport;
 import org.apache.hadoop.ozone.client.MockXceiverClientFactory;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfoEx;
@@ -74,6 +75,7 @@ import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerClientProtocol;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateKeyRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketObjectLockConfigResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -469,6 +471,49 @@ public class TestRpcClient {
     }
   }
 
+  @Test
+  void testGetObjectLockVersionCheckDiscoversFinalization() throws IOException {
+    VersionedOmTransport transport = new VersionedOmTransport();
+    transport.version = OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO;
+    MockClock clock = MockClock.newInstance();
+    RpcClient client = createRpcClient(transport, new OzoneConfiguration(), clock);
+    try {
+      IOException unsupported = assertThrows(IOException.class,
+          () -> client.getBucketObjectLockConfiguration("volume", "bucket"));
+      assertThat(unsupported).hasMessageContaining("does not support S3 Object Lock API");
+      assertNull(transport.lastObjectLockConfigRequest);
+
+      transport.version = OzoneManagerVersion.S3_OBJECT_LOCK;
+      clock.fastForward(omVersionRefreshInterval());
+      assertEquals(BucketRetention.empty(), client.getBucketObjectLockConfiguration("volume", "bucket"));
+      assertEquals(Type.GetBucketObjectLockConfig, transport.lastObjectLockConfigRequest.getCmdType());
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
+  void testObjectLockVersionCheckDiscoversFinalization() throws IOException {
+    VersionedOmTransport transport = new VersionedOmTransport();
+    transport.version = OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO;
+    MockClock clock = MockClock.newInstance();
+
+    RpcClient client = createRpcClient(transport, new OzoneConfiguration(), clock);
+    try {
+      IOException unsupported = assertThrows(IOException.class,
+          () -> client.setBucketObjectLockConfiguration("volume", "bucket", BucketRetention.empty()));
+      assertThat(unsupported).hasMessageContaining("does not support S3 Object Lock API");
+      assertNull(transport.lastObjectLockConfigRequest);
+
+      transport.version = OzoneManagerVersion.S3_OBJECT_LOCK;
+      clock.fastForward(omVersionRefreshInterval());
+      client.setBucketObjectLockConfiguration("volume", "bucket", BucketRetention.empty());
+      assertThat(transport.lastObjectLockConfigRequest).isNotNull();
+    } finally {
+      client.close();
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void testObjectTaggingDiscoversS3VolumeContextResolution(boolean s3AuthCheck) throws Exception {
@@ -555,6 +600,7 @@ public class TestRpcClient {
     private List<ServiceInfo> services;
     private OMRequest lastServiceInfoRequest;
     private OMRequest lastObjectTaggingRequest;
+    private OMRequest lastObjectLockConfigRequest;
 
     @Override
     public OMResponse submitRequest(OMRequest request) throws IOException {
@@ -589,6 +635,17 @@ public class TestRpcClient {
       if (request.getCmdType() == Type.GetObjectTagging) {
         lastObjectTaggingRequest = request;
         throw new IOException("Reached OM after version check");
+      }
+      if (request.getCmdType() == Type.GetBucketObjectLockConfig) {
+        lastObjectLockConfigRequest = request;
+        return OMResponse.newBuilder().setCmdType(Type.GetBucketObjectLockConfig).setStatus(Status.OK)
+            .setGetBucketObjectLockConfigResponse(
+                GetBucketObjectLockConfigResponse.newBuilder().setObjectLockEnabled(true))
+            .build();
+      }
+      if (request.getCmdType() == Type.SetBucketObjectLockConfig) {
+        lastObjectLockConfigRequest = request;
+        return OMResponse.newBuilder().setCmdType(request.getCmdType()).setStatus(Status.OK).setSuccess(true).build();
       }
       return super.submitRequest(request);
     }

@@ -51,29 +51,28 @@ public class TestBucketNotImplemented {
         .build();
   }
 
-  /** Bucket subresources that are not implemented for any HTTP method. */
+  /** Bucket subresources whose GET operations are not implemented. */
   private static Stream<String> subresources() {
     return Stream.of(QueryParams.ABAC, QueryParams.ACCELERATE, QueryParams.ANALYTICS, QueryParams.CORS,
         QueryParams.DELETE, QueryParams.ENCRYPTION, QueryParams.INTELLIGENT_TIERING, QueryParams.INVENTORY,
         QueryParams.LOCATION, QueryParams.LOGGING, QueryParams.METADATA_ANNOTATION_TABLE,
         QueryParams.METADATA_CONFIGURATION, QueryParams.METADATA_INVENTORY_TABLE, QueryParams.METADATA_JOURNAL_TABLE,
-        QueryParams.METADATA_TABLE, QueryParams.METRICS, QueryParams.NOTIFICATION, QueryParams.OBJECT_LOCK,
+        QueryParams.METADATA_TABLE, QueryParams.METRICS, QueryParams.NOTIFICATION,
         QueryParams.OWNERSHIP_CONTROLS, QueryParams.POLICY, QueryParams.POLICY_STATUS, QueryParams.PUBLIC_ACCESS_BLOCK,
         QueryParams.REPLICATION, QueryParams.REQUEST_PAYMENT, QueryParams.SESSION, QueryParams.VERSIONING,
         QueryParams.WEBSITE);
   }
 
   /**
-   * Same as {@link #subresources()}, plus uploads and versions, for which only GET (ListMultipartUploads and
-   * ListObjectVersions) is implemented.
+   * Bucket subresources whose PUT operations are not implemented.
    */
   private static Stream<String> putSubresources() {
     return Stream.concat(subresources(), Stream.of(QueryParams.UPLOADS, QueryParams.VERSIONS));
   }
 
-  /** Same as {@link #putSubresources()}, plus acl, for which only GET and PUT are implemented. */
+  /** Bucket subresources whose DELETE operations are not implemented. */
   private static Stream<String> deleteSubresources() {
-    return Stream.concat(putSubresources(), Stream.of(QueryParams.ACL));
+    return Stream.concat(putSubresources(), Stream.of(QueryParams.ACL, QueryParams.OBJECT_LOCK));
   }
 
   @ParameterizedTest

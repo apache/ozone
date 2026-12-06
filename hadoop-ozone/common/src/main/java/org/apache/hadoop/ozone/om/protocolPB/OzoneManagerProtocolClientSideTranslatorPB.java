@@ -64,6 +64,7 @@ import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
 import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketDeletedBytes;
 import org.apache.hadoop.ozone.om.helpers.BucketInfoWithS3Context;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.CallerIdentityInfo;
 import org.apache.hadoop.ozone.om.helpers.DBUpdates;
 import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
@@ -150,6 +151,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetAclR
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetAclResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketDeletedBytesRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketDeletedBytesResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketObjectLockConfigRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketObjectLockConfigResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketTaggingRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketTaggingResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetDelegationTokenResponseProto;
@@ -235,6 +238,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Service
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetAclRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetAclResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketObjectLockConfigRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketPropertyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketPropertyResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetLifecycleConfigurationRequest;
@@ -3072,6 +3076,37 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
 
     return handleError(submitRequest(omRequest))
         .getGetLifecycleServiceStatusResponse();
+  }
+
+  @Override
+  public void setBucketObjectLockConfiguration(String volumeName, String bucketName,
+      BucketRetention defaultRetention) throws IOException {
+    SetBucketObjectLockConfigRequest.Builder request = SetBucketObjectLockConfigRequest.newBuilder()
+        .setVolumeName(volumeName)
+        .setBucketName(bucketName);
+    if (defaultRetention != null && !defaultRetention.isEmpty()) {
+      request.setDefaultRetention(defaultRetention.toProto());
+    }
+    OMRequest omRequest = createOMRequest(Type.SetBucketObjectLockConfig)
+        .setSetBucketObjectLockConfigRequest(request)
+        .build();
+    handleError(submitRequest(omRequest));
+  }
+
+  @Override
+  public BucketRetention getBucketObjectLockConfiguration(String volumeName, String bucketName) throws IOException {
+    OMRequest request = createOMRequest(Type.GetBucketObjectLockConfig)
+        .setGetBucketObjectLockConfigRequest(GetBucketObjectLockConfigRequest.newBuilder()
+            .setVolumeName(volumeName)
+            .setBucketName(bucketName))
+        .build();
+    GetBucketObjectLockConfigResponse response =
+        handleError(submitRequest(request)).getGetBucketObjectLockConfigResponse();
+    if (!response.getObjectLockEnabled()) {
+      throw new OMException("Bucket has no Object Lock configuration", ResultCodes.OBJECT_LOCK_CONFIGURATION_NOT_FOUND);
+    }
+    return response.hasDefaultRetention()
+        ? BucketRetention.fromProto(response.getDefaultRetention()) : BucketRetention.empty();
   }
 
   @Override
