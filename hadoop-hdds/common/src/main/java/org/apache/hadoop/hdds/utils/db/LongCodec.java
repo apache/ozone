@@ -59,7 +59,16 @@ public final class LongCodec implements Codec<Long> {
   }
 
   public byte[] toByteArray(long value) {
-    return ByteBuffer.wrap(new byte[Long.BYTES]).putLong(value).array();
+    return new byte[] {
+        (byte) (value >> 56),
+        (byte) (value >> 48),
+        (byte) (value >> 40),
+        (byte) (value >> 32),
+        (byte) (value >> 24),
+        (byte) (value >> 16),
+        (byte) (value >> 8),
+        (byte) value
+    };
   }
 
   @Override

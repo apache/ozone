@@ -62,7 +62,12 @@ public final class IntegerCodec implements Codec<Integer> {
   }
 
   public byte[] toByteArray(int value) {
-    return ByteBuffer.wrap(new byte[Integer.BYTES]).putInt(value).array();
+    return new byte[] {
+        (byte) (value >> 24),
+        (byte) (value >> 16),
+        (byte) (value >> 8),
+        (byte) value
+    };
   }
 
   @Override
