@@ -94,19 +94,32 @@ class TestOzoneClientConfig {
   @Test
   public void testStreamReadConfigParsing() {
     OzoneConfiguration conf = new OzoneConfiguration();
-    conf.set("ozone.client.stream.read.pre-read-size", "67108864");
+    conf.set("ozone.client.stream.read.min-pre-read-size", "65536");
+    conf.set("ozone.client.stream.read.max-pre-read-size", "67108864");
     conf.set("ozone.client.stream.read.response-data-size", "2097152");
     conf.set("ozone.client.stream.read.timeout", "5s");
     conf.set("ozone.client.stream.read.max-concurrent-streams", "12");
 
     OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
 
-    assertEquals(64L << 20, clientConfig.getStreamReadPreReadSize());
+    assertEquals(64L << 10, clientConfig.getStreamReadMinPreReadSize());
+    assertEquals(64L << 20, clientConfig.getStreamReadMaxPreReadSize());
     assertEquals(2 << 20, clientConfig.getStreamReadResponseDataSize());
     assertEquals(Duration.ofSeconds(5), clientConfig.getStreamReadTimeout());
     assertEquals(12, clientConfig.getStreamReadMaxConcurrentStreams());
 
     assertEquals(-1, new OzoneConfiguration().getObject(OzoneClientConfig.class).getStreamReadMaxConcurrentStreams());
+  }
+
+  @Test
+  public void testDeprecatedStreamReadPreReadSizeSetsTheMaximum() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set("ozone.client.stream.read.pre-read-size", "67108864");
+
+    OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
+
+    assertEquals(128L << 10, clientConfig.getStreamReadMinPreReadSize());
+    assertEquals(64L << 20, clientConfig.getStreamReadMaxPreReadSize());
   }
 
   @Test

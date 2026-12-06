@@ -361,14 +361,25 @@ public class OzoneClientConfig {
       tags = ConfigTag.CLIENT)
   private int maxConcurrentWritePerKey = 1;
 
-  @Config(key = "ozone.client.stream.read.pre-read-size",
+  @Config(key = "ozone.client.stream.read.min-pre-read-size",
+      defaultValue = "131072",
+      type = ConfigType.LONG,
+      tags = {ConfigTag.CLIENT},
+      description = "Size of the pre-read window for streaming reads after open and after a seek. A small value " +
+          "keeps the datanode from sending data that a reader which soon seeks again does not use. It is limited " +
+          "to ozone.client.stream.read.max-pre-read-size.")
+  private long streamReadMinPreReadSize = 128L << 10;
+
+  @Config(key = "ozone.client.stream.read.max-pre-read-size",
       defaultValue = "33554432",
       type = ConfigType.LONG,
       tags = {ConfigTag.CLIENT},
-      description = "Size of the pre-read window for streaming reads: the number of bytes requested from the " +
-          "datanode ahead of the current read position. The window is refilled in bulk once the bytes requested " +
-          "ahead drop below half of this value. Set to 0 to disable pre-read.")
-  private long streamReadPreReadSize = 32L << 20;
+      description = "Maximum size of the pre-read window for streaming reads: the number of bytes requested from " +
+          "the datanode ahead of the current read position. The window starts at " +
+          "ozone.client.stream.read.min-pre-read-size and doubles with each request of a sequential read until it " +
+          "reaches this value. It is refilled in bulk once the bytes requested ahead drop below half of its " +
+          "current size. Set to 0 to disable pre-read.")
+  private long streamReadMaxPreReadSize = 32L << 20;
 
   @Config(key = "ozone.client.stream.read.response-data-size",
       defaultValue = "1048576",
@@ -396,7 +407,7 @@ public class OzoneClientConfig {
           + "read retry policy (ozone.client.read.max.retries) before the read fails. A positioned read and every "
           + "block a key input stream has seeked into each hold a slot, so the limit must exceed the number of "
           + "block streams one reader keeps open at once. Each open stream can buffer up to "
-          + "ozone.client.stream.read.pre-read-size bytes, so this limit also bounds client memory per pipeline. "
+          + "ozone.client.stream.read.max-pre-read-size bytes, so this limit also bounds client memory per pipeline. "
           + "Any non-positive value (the default) makes the limit follow "
           + "hdds.ratis.raft.client.async.outstanding-requests.max, preserving the capacity streaming reads "
           + "had when they were counted against the request limit. Streaming reads no longer consume permits "
@@ -476,11 +487,18 @@ public class OzoneClientConfig {
     }
     // Validate streaming read configurations.
     // Ensure pre-read size is non-negative. If it's invalid, reset to a sane default.
-    if (streamReadPreReadSize < 0) {
-      LOG.warn("Invalid ozone.client.stream.read.pre-read-size = {}. " +
+    if (streamReadMaxPreReadSize < 0) {
+      LOG.warn("Invalid ozone.client.stream.read.max-pre-read-size = {}. " +
               "Resetting to default 32MB.",
-          streamReadPreReadSize);
-      streamReadPreReadSize = 32L << 20; // 32MB
+          streamReadMaxPreReadSize);
+      streamReadMaxPreReadSize = 32L << 20; // 32MB
+    }
+
+    // The pre-read doubles from the minimum, so it must be positive.
+    if (streamReadMinPreReadSize <= 0) {
+      LOG.warn("Invalid ozone.client.stream.read.min-pre-read-size = {}. Resetting to default 128KB.",
+          streamReadMinPreReadSize);
+      streamReadMinPreReadSize = 128L << 10; // 128KB
     }
 
     // Ensure response data size is positive.
@@ -771,8 +789,12 @@ public class OzoneClientConfig {
     this.streamReadBlock = streamReadBlock;
   }
 
-  public long getStreamReadPreReadSize() {
-    return streamReadPreReadSize;
+  public long getStreamReadMinPreReadSize() {
+    return streamReadMinPreReadSize;
+  }
+
+  public long getStreamReadMaxPreReadSize() {
+    return streamReadMaxPreReadSize;
   }
 
   public int getStreamReadResponseDataSize() {
@@ -783,8 +805,12 @@ public class OzoneClientConfig {
     return streamReadTimeout;
   }
 
-  public void setStreamReadPreReadSize(long streamReadPreReadSize) {
-    this.streamReadPreReadSize = streamReadPreReadSize;
+  public void setStreamReadMinPreReadSize(long streamReadMinPreReadSize) {
+    this.streamReadMinPreReadSize = streamReadMinPreReadSize;
+  }
+
+  public void setStreamReadMaxPreReadSize(long streamReadMaxPreReadSize) {
+    this.streamReadMaxPreReadSize = streamReadMaxPreReadSize;
   }
 
   public void setStreamReadResponseDataSize(int streamReadResponseDataSize) {
