@@ -548,10 +548,14 @@ public final class OzoneBucketStub extends OzoneBucket {
     OzoneKeyDetails details = getKey(key);
     Map<String, String> metadata = new HashMap<>(details.getMetadata());
     metadata.put(metadataKey, metadataValue);
-    keyDetails.put(key, new OzoneKeyDetails(
+    keyDetails.put(key, copyOf(details, key, metadata));
+  }
+
+  private OzoneKeyDetails copyOf(OzoneKeyDetails details, String key, Map<String, String> metadata) {
+    return new OzoneKeyDetails(
         details.getVolumeName(),
         details.getBucketName(),
-        details.getName(),
+        key,
         details.getDataSize(),
         details.getCreationTime().toEpochMilli(),
         details.getModificationTime().toEpochMilli(),
@@ -563,7 +567,7 @@ public final class OzoneBucketStub extends OzoneBucket {
         details.isFile(),
         details.getOwner(),
         details.getTags(),
-        details.getGeneration()));
+        details.getGeneration());
   }
 
   private OzoneKey toHeadOzoneKey(OzoneKeyDetails details, long dataSize) {
@@ -678,6 +682,25 @@ public final class OzoneBucketStub extends OzoneBucket {
       }
     }
     deleteKey(key);
+  }
+
+  /** Mimics OM for RenameObject: replaces the destination, unless it is expected not to exist. */
+  public void renameObject(String fromKey, String toKey, String expectedFromETag, Long expectedToGeneration)
+      throws IOException {
+    OzoneKeyDetails source = keyDetails.get(fromKey);
+    if (source == null) {
+      throw new OMException("Key not found " + fromKey, ResultCodes.KEY_NOT_FOUND);
+    }
+    if (expectedFromETag != null && !source.isEtagEquals(expectedFromETag)) {
+      throw new OMException("ETag mismatch", ResultCodes.ETAG_MISMATCH);
+    }
+    if (expectedToGeneration != null && expectedToGeneration == EXPECTED_GEN_CREATE_IF_ABSENT
+        && keyDetails.containsKey(toKey)) {
+      throw new OMException("Key already exists " + toKey, ResultCodes.KEY_ALREADY_EXISTS);
+    }
+    keyDetails.remove(fromKey);
+    keyDetails.put(toKey, copyOf(source, toKey, source.getMetadata()));
+    keyContents.put(toKey, keyContents.remove(fromKey));
   }
 
   @Override

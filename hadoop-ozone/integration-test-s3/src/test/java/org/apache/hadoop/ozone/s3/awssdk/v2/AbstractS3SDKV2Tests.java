@@ -497,6 +497,42 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testRenameObject() throws Exception {
+    final String bucketName = getBucketName();
+    final String sourceKey = "dir1/" + getKeyName();
+    final String destinationKey = "dir2/dir3/" + getKeyName();
+    createFsoBucket(bucketName);
+    s3Client.putObject(b -> b.bucket(bucketName).key(sourceKey).metadata(Collections.singletonMap("k", "v")),
+        RequestBody.fromString("first"));
+    final HeadObjectResponse source = s3Client.headObject(b -> b.bucket(bucketName).key(sourceKey));
+
+    S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.renameObject(b -> b.bucket(bucketName)
+        .key(destinationKey).renameSource(sourceKey).sourceIfMatch("\"other\"")));
+    assertEquals(412, exception.statusCode());
+
+    // The parent directories of the destination do not exist.
+    s3Client.renameObject(b -> b.bucket(bucketName).key(destinationKey).renameSource(sourceKey)
+        .sourceIfMatch(source.eTag()));
+
+    assertEquals("first", s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(destinationKey)).asUtf8String());
+    final HeadObjectResponse destination = s3Client.headObject(b -> b.bucket(bucketName).key(destinationKey));
+    assertEquals(source.eTag(), destination.eTag());
+    assertEquals(source.lastModified(), destination.lastModified());
+    assertEquals(source.metadata(), destination.metadata());
+    assertThrows(NoSuchKeyException.class, () -> s3Client.headObject(b -> b.bucket(bucketName).key(sourceKey)));
+
+    // An existing destination is replaced, unless the request asks for it not to be.
+    s3Client.putObject(b -> b.bucket(bucketName).key(sourceKey), RequestBody.fromString("second"));
+    exception = assertThrows(S3Exception.class, () -> s3Client.renameObject(b -> b.bucket(bucketName)
+        .key(destinationKey).renameSource(sourceKey).destinationIfNoneMatch("*")));
+    assertEquals(412, exception.statusCode());
+
+    s3Client.renameObject(b -> b.bucket(bucketName).key(destinationKey).renameSource(sourceKey));
+
+    assertEquals("second", s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(destinationKey)).asUtf8String());
+  }
+
+  @Test
   public void testPutObjectAcl() {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();

@@ -74,6 +74,9 @@ public final class S3GActionIamMapper {
     case COMPLETE_MULTIPART_UPLOAD:
     case CREATE_DIRECTORY:
       return "PutObject";
+    case RENAME_OBJECT:
+      // The action of creating the destination. OM checks the removal of the source as DeleteObject.
+      return "PutObject";
     case LIST_PARTS:
       return "ListMultipartUploadParts";
     case GET_KEY:
