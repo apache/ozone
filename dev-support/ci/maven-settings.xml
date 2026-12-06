@@ -38,5 +38,40 @@
       <url>https://repository.jboss.org/nexus/content/groups/public</url>
       <blocked>true</blocked>
     </mirror>
+    <mirror>
+      <id>block-jvnet-releases</id>
+      <mirrorOf>jvnet-nexus-releases</mirrorOf>
+      <name>Block access to Java.net</name>
+      <url>https://maven.java.net/content/repositories/releases/</url>
+      <blocked>true</blocked>
+    </mirror>
+    <mirror>
+      <id>block-jvnet-snapshots</id>
+      <mirrorOf>jvnet-nexus-snapshots</mirrorOf>
+      <name>Block access to Java.net</name>
+      <url>https://maven.java.net/content/repositories/snapshots/</url>
+      <blocked>true</blocked>
+    </mirror>
+    <mirror>
+      <id>block-central.maven.org</id>
+      <mirrorOf>central.maven.org</mirrorOf>
+      <name>Block access to central.maven.org</name>
+      <url>https://central.maven.org/maven2</url>
+      <blocked>true</blocked>
+    </mirror>
+    <mirror>
+      <id>block-spring1</id>
+      <mirrorOf>spring-libs-milestone</mirrorOf>
+      <name>Block access to repo.spring.io</name>
+      <url>https://repo.spring.io/libs-milestone</url>
+      <blocked>true</blocked>
+    </mirror>
+    <mirror>
+      <id>block-spring2</id>
+      <mirrorOf>gradle-workaround</mirrorOf>
+      <name>Block access to repo.spring.io</name>
+      <url>https://repo.spring.io/plugins-release</url>
+      <blocked>true</blocked>
+    </mirror>
   </mirrors>
 </settings>
