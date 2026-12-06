@@ -27,13 +27,16 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.when;
 
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -47,6 +50,10 @@ import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
+import org.apache.hadoop.ozone.om.OMConfigKeys;
+import org.apache.hadoop.ozone.om.OMStorage;
+import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
@@ -58,6 +65,7 @@ import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeyCommitResponse;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
@@ -65,8 +73,10 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLoca
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Class tests OMKeyCommitRequest class.
@@ -763,6 +773,178 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
     assertNull(omKeyInfo);
   }
 
+  @ParameterizedTest
+  @CsvSource({
+      "LEGACY, false, false, KEY_NOT_FOUND", "LEGACY, true, false, KEY_NOT_FOUND", "LEGACY, true, true, OK",
+      "OBJECT_STORE, false, false, KEY_NOT_FOUND", "OBJECT_STORE, true, false, KEY_NOT_FOUND",
+      "OBJECT_STORE, true, true, OK"
+  })
+  public void testCommitKeyOpenedInEarlierBucket(BucketLayout layout, boolean existingKey, boolean sameObjectId,
+      OzoneManagerProtocolProtos.Status expected) throws Exception {
+    assumeFalse(getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED);
+    OMRequest request = new OMKeyCommitRequest(createCommitKeyRequest(), layout).preExecute(ozoneManager);
+    OMKeyCommitRequest commit = new OMKeyCommitRequest(request, layout);
+    OmBucketInfo bucket = OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, layout);
+    List<OmKeyLocationInfo> locations = request.getCommitKeyRequest().getKeyArgs().getKeyLocationsList().stream()
+        .map(OmKeyLocationInfo::getFromProtobuf).collect(Collectors.toList());
+    String openKey = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, clientID);
+    Table<String, OmKeyInfo> openTable = omMetadataManager.getOpenKeyTable(layout);
+    Table<String, OmKeyInfo> keyTable = omMetadataManager.getKeyTable(layout);
+    OmKeyInfo oldOpenKey = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig,
+        new OmKeyLocationInfoGroup(version, new ArrayList<>(), false)).setObjectID(bucket.getObjectID() - 1).build();
+    oldOpenKey.appendNewBlocks(locations, false);
+    openTable.put(openKey, oldOpenKey);
+    String ozoneKey = getOzonePathKey();
+    if (existingKey) {
+      long existingId = sameObjectId ? oldOpenKey.getObjectID() : bucket.getObjectID() + 1;
+      OmKeyInfo existing = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig,
+          new OmKeyLocationInfoGroup(version, new ArrayList<>(), false)).setObjectID(existingId).build();
+      keyTable.put(ozoneKey, existing);
+    }
+
+    OMClientResponse response = commit.validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(expected, response.getOMResponse().getStatus());
+    if (expected == KEY_NOT_FOUND) {
+      assertNotNull(openTable.get(openKey));
+      if (existingKey) {
+        assertEquals(bucket.getObjectID() + 1, keyTable.get(ozoneKey).getObjectID());
+      } else {
+        assertNull(keyTable.get(ozoneKey));
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"LEGACY, false", "LEGACY, true", "OBJECT_STORE, false", "OBJECT_STORE, true"})
+  public void testCommitOverwriteAfterExistingKeyDeleted(BucketLayout layout, boolean isHsync) throws Exception {
+    assumeFalse(getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED);
+    OMRequest request = new OMKeyCommitRequest(createCommitKeyRequest(isHsync), layout).preExecute(ozoneManager);
+    OmBucketInfo bucket = OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, layout);
+    List<OmKeyLocationInfo> locations = request.getCommitKeyRequest().getKeyArgs().getKeyLocationsList().stream()
+        .map(OmKeyLocationInfo::getFromProtobuf).collect(Collectors.toList());
+    OmKeyInfo existing = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig,
+        new OmKeyLocationInfoGroup(version, new ArrayList<>(), false)).setObjectID(bucket.getObjectID() - 1).build();
+    Table<String, OmKeyInfo> keyTable = omMetadataManager.getKeyTable(layout);
+    String ozoneKey = omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
+    keyTable.put(ozoneKey, existing);
+    OmKeyInfo openKey = existing.toBuilder().setOpenBucketObjectID(bucket.getObjectID()).build();
+    openKey.appendNewBlocks(locations, false);
+    String openKeyName = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, clientID);
+    omMetadataManager.getOpenKeyTable(layout).put(openKeyName, openKey);
+    keyTable.delete(ozoneKey);
+
+    OMClientResponse response = new OMKeyCommitRequest(request, layout).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OK, response.getOMResponse().getStatus());
+    assertNull(keyTable.get(ozoneKey).getOpenBucketObjectID());
+    if (isHsync) {
+      assertEquals(bucket.getObjectID(),
+          omMetadataManager.getOpenKeyTable(layout).get(openKeyName).getOpenBucketObjectID());
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"LEGACY", "OBJECT_STORE"})
+  public void testRejectOpenKeyWithDifferentBucketId(BucketLayout layout) throws Exception {
+    assumeFalse(getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED);
+    OMRequest request = new OMKeyCommitRequest(createCommitKeyRequest(), layout).preExecute(ozoneManager);
+    OmBucketInfo bucket = OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, layout);
+    OmKeyInfo openKey = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig,
+        new OmKeyLocationInfoGroup(version, new ArrayList<>(), false)).setObjectID(bucket.getObjectID() + 1)
+        .setOpenBucketObjectID(bucket.getObjectID() - 1).build();
+    String openKeyName = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, clientID);
+    omMetadataManager.getOpenKeyTable(layout).put(openKeyName, openKey);
+
+    OMClientResponse response = new OMKeyCommitRequest(request, layout).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(KEY_NOT_FOUND, response.getOMResponse().getStatus());
+    assertNull(omMetadataManager.getKeyTable(layout).get(getOzonePathKey()));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"LEGACY", "OBJECT_STORE"})
+  public void testCommitBeforeBucketIdUpgradeFinalized(BucketLayout layout) throws Exception {
+    assumeFalse(getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED);
+    when(ozoneManager.getVersionManager().getApparentVersion())
+        .thenReturn(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO);
+    OMRequest request = new OMKeyCommitRequest(createCommitKeyRequest(), layout).preExecute(ozoneManager);
+    OmBucketInfo bucket = OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, layout);
+    List<OmKeyLocationInfo> locations = request.getCommitKeyRequest().getKeyArgs().getKeyLocationsList().stream()
+        .map(OmKeyLocationInfo::getFromProtobuf).collect(Collectors.toList());
+    OmKeyInfo openKey = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig,
+        new OmKeyLocationInfoGroup(version, new ArrayList<>(), false)).setObjectID(bucket.getObjectID() - 1).build();
+    openKey.appendNewBlocks(locations, false);
+    String openKeyName = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, clientID);
+    omMetadataManager.getOpenKeyTable(layout).put(openKeyName, openKey);
+
+    OMClientResponse response = new OMKeyCommitRequest(request, layout).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OK, response.getOMResponse().getStatus());
+  }
+
+  @Test
+  public void testFinalizationCacheOverridesRequestVersion() throws Exception {
+    assumeFalse(getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED);
+    when(ozoneManager.getVersionManager().getApparentVersion())
+        .thenReturn(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO);
+    OMRequest request = doPreExecute(createCommitKeyRequest());
+    OmBucketInfo bucket = OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager);
+    OmKeyInfo openKey = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig,
+        new OmKeyLocationInfoGroup(version, new ArrayList<>(), false)).setObjectID(bucket.getObjectID() - 1).build();
+    String openKeyName = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, clientID);
+    omMetadataManager.getOpenKeyTable(getBucketLayout()).put(openKeyName, openKey);
+    omMetadataManager.getMetaTable().put(OzoneConsts.APPARENT_VERSION_KEY,
+        String.valueOf(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize()));
+    omMetadataManager.getMetaTable().addCacheEntry(OzoneConsts.APPARENT_VERSION_KEY,
+        String.valueOf(OzoneManagerVersion.OPEN_KEY_BUCKET_ID.serialize()), 99L);
+
+    OMClientResponse response = getOmKeyCommitRequest(request).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(KEY_NOT_FOUND, response.getOMResponse().getStatus());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testReplayCommitWhenVersionFileAheadOfDb(boolean hasDbVersion, @TempDir Path versionDir)
+      throws Exception {
+    assumeFalse(getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED);
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OMConfigKeys.OZONE_OM_DB_DIRS, versionDir.toString());
+    OMStorage storage = new OMStorage(conf);
+    storage.setClusterId("test-cluster");
+    storage.setOmId("test-om");
+    storage.setApparentVersion(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize());
+    storage.initialize();
+    OMVersionManager versionManager = new OMVersionManager(storage, ozoneManager, HashMap::new);
+    when(ozoneManager.getVersionManager()).thenReturn(versionManager);
+    if (hasDbVersion) {
+      omMetadataManager.getMetaTable().put(OzoneConsts.APPARENT_VERSION_KEY,
+          String.valueOf(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize()));
+    }
+
+    OMRequest request = doPreExecute(createCommitKeyRequest());
+    OmBucketInfo bucket = OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager);
+    omMetadataManager.getBucketTable().put(omMetadataManager.getBucketKey(volumeName, bucketName), bucket);
+    List<OmKeyLocationInfo> locations = request.getCommitKeyRequest().getKeyArgs().getKeyLocationsList().stream()
+        .map(OmKeyLocationInfo::getFromProtobuf).collect(Collectors.toList());
+    OmKeyInfo openKey = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig,
+        new OmKeyLocationInfoGroup(version, new ArrayList<>(), false)).setObjectID(bucket.getObjectID() - 1).build();
+    openKey.appendNewBlocks(locations, false);
+    String openKeyName = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, clientID);
+    omMetadataManager.getOpenKeyTable(getBucketLayout()).put(openKeyName, openKey);
+
+    OMClientResponse original = getOmKeyCommitRequest(request).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OK, original.getOMResponse().getStatus());
+    versionManager.finalizeUpgrade();
+    // Close without flushing the commit cache, then reopen the metadata DB and VERSION file.
+    omMetadataManager.stop();
+    omMetadataManager = new OmMetadataManagerImpl(ozoneManager.getConfiguration(), ozoneManager);
+    when(ozoneManager.getMetadataManager()).thenReturn(omMetadataManager);
+    OMVersionManager restartedVersionManager = new OMVersionManager(new OMStorage(conf), ozoneManager, HashMap::new);
+    restartedVersionManager.finalizeFromDBIfRequired(omMetadataManager.getMetaTable());
+    when(ozoneManager.getVersionManager()).thenReturn(restartedVersionManager);
+
+    // Simulate Ratis replay of the same request at the same log index.
+    OMClientResponse replay = getOmKeyCommitRequest(request).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(original.getOMResponse().getStatus(), replay.getOMResponse().getStatus());
+  }
+
   @Test
   public void testValidateAndUpdateCacheOnOverwrite() throws Exception {
     testValidateAndUpdateCache();
@@ -1092,17 +1274,17 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
   @Nonnull
   protected String addKeyToOpenKeyTable(List<OmKeyLocationInfo> locationList)
       throws Exception {
-    OMRequestTestUtils.addKeyToTable(true, volumeName, bucketName, keyName,
-        clientID, replicationConfig, omMetadataManager,
-        locationList, version);
-
-    return omMetadataManager.getOpenKey(volumeName, bucketName,
-              keyName, clientID);
+    OmKeyInfo.Builder keyInfo = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName,
+        replicationConfig, new OmKeyLocationInfoGroup(version, new ArrayList<>(), false));
+    return addKeyToOpenKeyTable(locationList, keyInfo);
   }
 
   @Nonnull
   protected String addKeyToOpenKeyTable(List<OmKeyLocationInfo> locationList, OmKeyInfo.Builder keyInfoBuilder)
       throws Exception {
+    OmBucketInfo bucket = omMetadataManager.getBucketTable().get(
+        omMetadataManager.getBucketKey(volumeName, bucketName));
+    keyInfoBuilder.setObjectID(bucket.getObjectID() + 1);
     OmKeyInfo keyInfo = keyInfoBuilder.build();
     keyInfo.appendNewBlocks(locationList, false);
     OMRequestTestUtils.addKeyToTable(true, false, keyInfo, clientID, 0, omMetadataManager);

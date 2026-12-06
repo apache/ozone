@@ -125,6 +125,8 @@ public final class OmKeyInfo extends WithParentObjectId
   // been modified.
   private final Long expectedDataGeneration;
 
+  private final Long openBucketObjectID;
+
   // IV of a multipart upload part in an encrypted bucket, set on the part's key.
   private final byte[] partIv;
 
@@ -146,6 +148,7 @@ public final class OmKeyInfo extends WithParentObjectId
     this.ownerName = b.ownerName;
     this.tags = b.tags.build();
     this.expectedDataGeneration = b.expectedDataGeneration;
+    this.openBucketObjectID = b.openBucketObjectID;
     this.partIv = b.partIv;
   }
 
@@ -223,6 +226,10 @@ public final class OmKeyInfo extends WithParentObjectId
 
   public Long getExpectedDataGeneration() {
     return expectedDataGeneration;
+  }
+
+  public Long getOpenBucketObjectID() {
+    return openBucketObjectID;
   }
 
   public byte[] getPartIv() {
@@ -532,6 +539,7 @@ public final class OmKeyInfo extends WithParentObjectId
     private boolean isFile;
     private final MapBuilder<String, String> tags;
     private Long expectedDataGeneration = null;
+    private Long openBucketObjectID;
     private byte[] partIv;
 
     public Builder() {
@@ -555,6 +563,7 @@ public final class OmKeyInfo extends WithParentObjectId
       this.fileChecksum = obj.fileChecksum;
       this.isFile = obj.isFile;
       this.expectedDataGeneration = obj.expectedDataGeneration;
+      this.openBucketObjectID = obj.openBucketObjectID;
       this.partIv = obj.partIv;
       this.tags = MapBuilder.of(obj.tags);
       obj.keyLocationVersions.forEach(keyLocationVersion ->
@@ -727,6 +736,11 @@ public final class OmKeyInfo extends WithParentObjectId
       return this;
     }
 
+    public Builder setOpenBucketObjectID(Long bucketObjectID) {
+      this.openBucketObjectID = bucketObjectID;
+      return this;
+    }
+
     public Builder setPartIv(byte[] iv) {
       this.partIv = iv;
       return this;
@@ -880,6 +894,9 @@ public final class OmKeyInfo extends WithParentObjectId
     if (isOpenKey && expectedDataGeneration != null) {
       kb.setExpectedDataGeneration(expectedDataGeneration);
     }
+    if (isOpenKey && openBucketObjectID != null) {
+      kb.setOpenBucketObjectID(openBucketObjectID);
+    }
     if (partIv != null) {
       kb.setPartIv(ByteString.copyFrom(partIv));
     }
@@ -935,6 +952,9 @@ public final class OmKeyInfo extends WithParentObjectId
     }
     if (keyInfo.hasExpectedDataGeneration()) {
       builder.setExpectedDataGeneration(keyInfo.getExpectedDataGeneration());
+    }
+    if (keyInfo.hasOpenBucketObjectID()) {
+      builder.setOpenBucketObjectID(keyInfo.getOpenBucketObjectID());
     }
     if (keyInfo.hasPartIv()) {
       builder.setPartIv(keyInfo.getPartIv().toByteArray());
