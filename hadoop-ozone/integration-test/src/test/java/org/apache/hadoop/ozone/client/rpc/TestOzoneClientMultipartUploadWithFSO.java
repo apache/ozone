@@ -47,7 +47,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.RandomUtils;
@@ -507,7 +507,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
         data.length, 1, uploadID);
     ozoneOutputStream.write(data, 0, data.length);
     ozoneOutputStream.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
+        Hex.encodeHexString(eTagProvider.digest(data))
             .toLowerCase());
     ozoneOutputStream.close();
 
@@ -518,7 +518,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     ozoneOutputStream = bucket.createMultipartKey(keyName,
         data.length, 2, uploadID);
     ozoneOutputStream.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
+        Hex.encodeHexString(eTagProvider.digest(data))
             .toLowerCase());
     ozoneOutputStream.write(data, 0, data.length);
 
@@ -1222,7 +1222,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
         data.length, partNumber, uploadID);
     ozoneOutputStream.write(data, 0, data.length);
     ozoneOutputStream.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
+        Hex.encodeHexString(eTagProvider.digest(data))
             .toLowerCase());
     ozoneOutputStream.close();
 
