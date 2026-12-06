@@ -1150,6 +1150,8 @@ public final class IamSessionPolicyResolver {
         EnumSet.noneOf(ACLType.class)),
     PUT_BUCKET_OBJECT_LOCK_CONFIGURATION("s3:PutBucketObjectLockConfiguration", ActionKind.BUCKET,
         EnumSet.of(READ), EnumSet.of(READ, WRITE), EnumSet.noneOf(ACLType.class)),
+    GET_BUCKET_OBJECT_LOCK_CONFIGURATION("s3:GetBucketObjectLockConfiguration", ActionKind.BUCKET,
+        EnumSet.of(READ), EnumSet.of(READ), EnumSet.noneOf(ACLType.class)),
     GET_BUCKET_LIFECYCLE("s3:GetLifecycleConfiguration", ActionKind.BUCKET, EnumSet.of(READ), EnumSet.of(READ),
         EnumSet.noneOf(ACLType.class)),
     PUT_BUCKET_LIFECYCLE("s3:PutLifecycleConfiguration", ActionKind.BUCKET, EnumSet.of(READ), EnumSet.of(READ, WRITE),

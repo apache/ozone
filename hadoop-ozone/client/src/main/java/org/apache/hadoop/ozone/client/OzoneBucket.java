@@ -1367,6 +1367,17 @@ public class OzoneBucket extends WithMetadata {
   }
 
   /**
+   * Gets the bucket's Object Lock configuration.
+   *
+   * @return the default retention, or {@link BucketRetention#empty()} if Object Lock has no default retention
+   * @throws IOException if Object Lock is disabled or the configuration could not be read
+   */
+  @JsonIgnore
+  public BucketRetention getObjectLockConfiguration() throws IOException {
+    return proxy.getBucketObjectLockConfiguration(volumeName, name);
+  }
+
+  /**
    * Gets the lifecycle configuration information.
    * @return OzoneLifecycleConfiguration or exception is thrown.
    * @throws IOException

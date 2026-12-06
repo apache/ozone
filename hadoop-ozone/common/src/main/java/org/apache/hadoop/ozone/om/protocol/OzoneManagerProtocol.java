@@ -1376,6 +1376,16 @@ public interface OzoneManagerProtocol
   }
 
   /**
+   * Gets the bucket's Object Lock configuration.
+   *
+   * @return the default retention, or {@link BucketRetention#empty()} if Object Lock has no default retention
+   * @throws IOException if Object Lock is disabled or the configuration could not be read
+   */
+  default BucketRetention getBucketObjectLockConfiguration(String volumeName, String bucketName) throws IOException {
+    throw new UnsupportedOperationException("Bucket Object Lock is not supported");
+  }
+
+  /**
    * Gets the lifecycle configuration information.
    * @param volumeName - Volume name.
    * @param bucketName - Bucket name.

@@ -176,6 +176,7 @@ enum Type {
   QueryUpgradeStatus = 160;
   CompleteFinalizeUpgrade = 161;
   SetBucketObjectLockConfig = 162;
+  GetBucketObjectLockConfig = 163;
 }
 
 enum SafeMode {
@@ -348,6 +349,7 @@ message OMRequest {
   optional QueryUpgradeStatusRequest        queryUpgradeStatusRequest       = 162;
   optional CompleteFinalizeUpgradeRequest   completeFinalizeUpgradeRequest  = 163;
   optional SetBucketObjectLockConfigRequest setBucketObjectLockConfigRequest = 164;
+  optional GetBucketObjectLockConfigRequest getBucketObjectLockConfigRequest = 165;
 }
 
 message OMResponse {
@@ -503,6 +505,7 @@ message OMResponse {
   optional CompleteFinalizeUpgradeResponse   completeFinalizeUpgradeResponse = 161;
   optional string userPrincipal = 162;
   optional SetBucketObjectLockConfigResponse setBucketObjectLockConfigResponse = 163;
+  optional GetBucketObjectLockConfigResponse getBucketObjectLockConfigResponse = 164;
 }
 
 enum Status {
@@ -644,6 +647,7 @@ enum Status {
     UPDATE_ID_NOT_MATCH = 103;
     REVOKED_TOKEN = 104;
     MALFORMED_POLICY_DOCUMENT = 105;
+    OBJECT_LOCK_CONFIGURATION_NOT_FOUND = 106;
 }
 
 /**
@@ -1144,6 +1148,16 @@ message SetBucketObjectLockConfigRequest {
 }
 
 message SetBucketObjectLockConfigResponse {
+}
+
+message GetBucketObjectLockConfigRequest {
+    required string volumeName = 1;
+    required string bucketName = 2;
+}
+
+message GetBucketObjectLockConfigResponse {
+    required bool objectLockEnabled = 1;
+    optional BucketRetention defaultRetention = 2;
 }
 
 message DeleteBucketRequest {

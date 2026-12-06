@@ -151,6 +151,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetAclR
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetAclResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketDeletedBytesRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketDeletedBytesResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketObjectLockConfigRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketObjectLockConfigResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketTaggingRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketTaggingResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetDelegationTokenResponseProto;
@@ -3089,6 +3091,22 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         .setSetBucketObjectLockConfigRequest(request)
         .build();
     handleError(submitRequest(omRequest));
+  }
+
+  @Override
+  public BucketRetention getBucketObjectLockConfiguration(String volumeName, String bucketName) throws IOException {
+    OMRequest request = createOMRequest(Type.GetBucketObjectLockConfig)
+        .setGetBucketObjectLockConfigRequest(GetBucketObjectLockConfigRequest.newBuilder()
+            .setVolumeName(volumeName)
+            .setBucketName(bucketName))
+        .build();
+    GetBucketObjectLockConfigResponse response =
+        handleError(submitRequest(request)).getGetBucketObjectLockConfigResponse();
+    if (!response.getObjectLockEnabled()) {
+      throw new OMException("Bucket has no Object Lock configuration", ResultCodes.OBJECT_LOCK_CONFIGURATION_NOT_FOUND);
+    }
+    return response.hasDefaultRetention()
+        ? BucketRetention.fromProto(response.getDefaultRetention()) : BucketRetention.empty();
   }
 
   @Override

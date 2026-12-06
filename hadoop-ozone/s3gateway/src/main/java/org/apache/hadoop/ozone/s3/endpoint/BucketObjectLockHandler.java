@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.function.Supplier;
 import javax.ws.rs.WebApplicationException;
 import javax.ws.rs.core.HttpHeaders;
+import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import javax.xml.XMLConstants;
 import javax.xml.bind.annotation.XmlAccessType;
@@ -60,7 +61,7 @@ import org.xml.sax.Attributes;
 import org.xml.sax.SAXException;
 
 /**
- * Handles PUT requests for the bucket Object Lock subresource.
+ * Handles GET and PUT requests for the bucket Object Lock subresource.
  */
 class BucketObjectLockHandler extends BucketOperationHandler {
 
@@ -73,6 +74,18 @@ class BucketObjectLockHandler extends BucketOperationHandler {
           return new ObjectLockNamespaceFilter();
         }
       });
+
+  @Override
+  Response handleGetRequest(S3RequestContext context, String bucketName) throws IOException {
+    if (!queryParams().containsKey(QueryParams.OBJECT_LOCK)) {
+      return null;
+    }
+    context.setAction(S3GAction.GET_BUCKET_OBJECT_LOCK_CONFIGURATION);
+    verifyExpectedBucketOwner(context, bucketName, getHeaders());
+    BucketRetention retention =
+        getClientProtocol().getBucketObjectLockConfiguration(context.getVolumeName(), bucketName);
+    return Response.ok(ObjectLockConfiguration.fromBucketRetention(retention), MediaType.APPLICATION_XML_TYPE).build();
+  }
 
   @Override
   Response handlePutRequest(S3RequestContext context, String bucketName, InputStream body) throws IOException {
@@ -107,12 +120,17 @@ class BucketObjectLockHandler extends BucketOperationHandler {
       throw newError(INVALID_ARGUMENT, bucketName, e).withMessage(e.getMessage());
     }
 
+    verifyExpectedBucketOwner(context, bucketName, headers);
+    getClientProtocol().setBucketObjectLockConfiguration(context.getVolumeName(), bucketName, defaultRetention);
+    return Response.ok().build();
+  }
+
+  private void verifyExpectedBucketOwner(S3RequestContext context, String bucketName, HttpHeaders headers)
+      throws IOException {
     String expectedBucketOwner = headers == null ? null : headers.getHeaderString(EXPECTED_BUCKET_OWNER_HEADER);
     if (expectedBucketOwner != null && !expectedBucketOwner.isEmpty()) {
       S3Owner.verifyBucketOwnerCondition(headers, bucketName, context.getBucket(bucketName).getOwner());
     }
-    getClientProtocol().setBucketObjectLockConfiguration(context.getVolumeName(), bucketName, defaultRetention);
-    return Response.ok().build();
   }
 
   private static final class ObjectLockNamespaceFilter extends XmlNamespaceFilter {
@@ -186,6 +204,23 @@ class BucketObjectLockHandler extends BucketOperationHandler {
     @XmlElement(name = "Rule")
     private Rule rule;
 
+    static ObjectLockConfiguration fromBucketRetention(BucketRetention retention) {
+      ObjectLockConfiguration configuration = new ObjectLockConfiguration();
+      configuration.enabled = "Enabled";
+      if (!retention.isEmpty()) {
+        DefaultRetention defaultRetention = new DefaultRetention();
+        defaultRetention.mode = retention.getRetentionMode().name();
+        defaultRetention.setDuration(retention.getDuration());
+        if (retention.getDefaultEventHold() != null) {
+          defaultRetention.eventHold = new Duration();
+          defaultRetention.eventHold.setDuration(retention.getDefaultEventHold());
+        }
+        configuration.rule = new Rule();
+        configuration.rule.defaultRetention = defaultRetention;
+      }
+      return configuration;
+    }
+
     BucketRetention toBucketRetention() {
       if (!"Enabled".equals(enabled)) {
         throw new IllegalArgumentException("ObjectLockEnabled must be Enabled");
@@ -234,6 +269,17 @@ class BucketObjectLockHandler extends BucketOperationHandler {
     private String days;
     @XmlElement(name = "Years")
     private String years;
+
+    void setDuration(RetentionDuration duration) {
+      if (duration != null) {
+        String value = Long.toString(duration.getDuration());
+        if (duration.getTimeUnit() == RetentionTimeUnit.DAYS) {
+          days = value;
+        } else {
+          years = value;
+        }
+      }
+    }
 
     RetentionDuration toDuration() {
       if (days == null && years == null) {

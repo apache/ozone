@@ -946,6 +946,11 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
+  public BucketRetention getBucketObjectLockConfiguration(String volumeName, String bucketName) throws IOException {
+    return delegate.getBucketObjectLockConfiguration(volumeName, bucketName);
+  }
+
+  @Override
   public void setLifecycleConfiguration(OmLifecycleConfiguration lifecycleConfiguration) throws IOException {
     delegate.setLifecycleConfiguration(lifecycleConfiguration);
   }
