@@ -261,6 +261,13 @@ public class OMKeyCommitRequest extends OMKeyRequest {
             KEY_NOT_FOUND);
       }
 
+      // An open key from a deleted bucket must not be committed to a new bucket with the same name.
+      // An overwrite retains the existing key's object ID, including keys committed before this check.
+      if (Long.compareUnsigned(omKeyInfo.getObjectID(), omBucketInfo.getObjectID()) < 0 &&
+          (keyToDelete == null || keyToDelete.getObjectID() != omKeyInfo.getObjectID())) {
+        throw new OMException("Open key " + keyName + " belongs to an earlier bucket", KEY_NOT_FOUND);
+      }
+
       if (omKeyInfo.getMetadata().containsKey(OzoneConsts.LEASE_RECOVERY) &&
           omKeyInfo.getMetadata().containsKey(OzoneConsts.HSYNC_CLIENT_ID)) {
         if (!isRecovery) {
