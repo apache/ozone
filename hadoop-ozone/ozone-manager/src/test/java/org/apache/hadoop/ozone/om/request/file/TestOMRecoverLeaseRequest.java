@@ -78,6 +78,7 @@ import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.token.Token;
+import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -117,6 +118,22 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
     AuditMessage message = captor.getValue();
     assertEquals(OMAction.RECOVER_LEASE.getAction(), message.getOp());
     assertSame(e, message.getThrowable());
+  }
+
+  @Test
+  public void preExecuteSetsModificationTime() throws Exception {
+    final OMRequest originalRequest = createRecoverLeaseRequest(volumeName, bucketName, keyName, false);
+    final long before = Time.now();
+    final OMRequest requestWithClientTime = originalRequest.toBuilder()
+        .setRecoverLeaseRequest(
+            originalRequest.getRecoverLeaseRequest().toBuilder()
+                .setModificationTime(1L))
+        .build();
+
+    final OMRequest preExecutedRequest = doPreExecute(requestWithClientTime);
+
+    assertThat(preExecutedRequest.getRecoverLeaseRequest().getModificationTime())
+        .isGreaterThanOrEqualTo(before);
   }
 
   /**
@@ -476,6 +493,60 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
     assertNotNull(keyInfo);
   }
 
+  @Test
+  public void testLeaseSoftLimitUsesTimeOfRequest() throws Exception {
+    populateNamespace(true, true, true, true);
+    ozoneManager.getConfiguration().set(OzoneConfigKeys.OZONE_OM_LEASE_SOFT_LIMIT, "60s");
+    final long openKeyModificationTime = getOpenKeyInfo().getModificationTime();
+    final long requestModificationTime = openKeyModificationTime + 60_000L;
+
+    final OMClientResponse omClientResponse = validateAndUpdateCache(requestModificationTime);
+    final OMResponse omResponse = omClientResponse.getOMResponse();
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, omResponse.getStatus());
+
+    final OmKeyInfo openKeyInfo = getOpenKeyInfo();
+    assertEquals(requestModificationTime, openKeyInfo.getModificationTime());
+    assertThat(openKeyInfo.getMetadata()).containsEntry(OzoneConsts.LEASE_RECOVERY, "true");
+  }
+
+  @Test
+  public void testLeaseSoftLimitRejectsTimeOfRequestInsideSoftLimit() throws Exception {
+    populateNamespace(true, true, true, true);
+    final long openKeyModificationTime = getOpenKeyInfo().getModificationTime();
+    final long requestModificationTime = openKeyModificationTime - 60_000L;
+
+    final OMClientResponse omClientResponse = validateAndUpdateCache(requestModificationTime);
+    final OMResponse omResponse = omClientResponse.getOMResponse();
+    assertEquals(OzoneManagerProtocolProtos.Status.KEY_UNDER_LEASE_SOFT_LIMIT_PERIOD, omResponse.getStatus());
+  }
+
+  @Test
+  public void testLeaseSoftLimitUsesLocalTimeIfRequestHasNone() throws Exception {
+    populateNamespace(true, true, true, true);
+    final long before = Time.now();
+    final OMRequest request = createRecoverLeaseRequest(volumeName, bucketName, keyName, false);
+
+    final OMClientResponse omClientResponse = getOmRecoverLeaseRequest(request).validateAndUpdateCache(
+        ozoneManager, 100L);
+    final OMResponse omResponse = omClientResponse.getOMResponse();
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, omResponse.getStatus());
+
+    final OmKeyInfo openKeyInfo = getOpenKeyInfo();
+    assertThat(openKeyInfo.getModificationTime()).isGreaterThanOrEqualTo(before);
+  }
+
+  @Test
+  public void testLeaseSoftLimitRejectsLocalTimeInsideSoftLimitIfRequestHasNone() throws Exception {
+    populateNamespace(true, true, true, true);
+    ozoneManager.getConfiguration().set(OzoneConfigKeys.OZONE_OM_LEASE_SOFT_LIMIT, "60s");
+    final OMRequest request = createRecoverLeaseRequest(volumeName, bucketName, keyName, false);
+
+    final OMClientResponse omClientResponse = getOmRecoverLeaseRequest(request).validateAndUpdateCache(
+        ozoneManager, 100L);
+    final OMResponse omResponse = omClientResponse.getOMResponse();
+    assertEquals(OzoneManagerProtocolProtos.Status.KEY_UNDER_LEASE_SOFT_LIMIT_PERIOD, omResponse.getStatus());
+  }
+
   private KeyArgs getNewKeyArgs(OmKeyInfo omKeyInfo, long deltaLength) throws IOException {
     OmKeyLocationInfoGroup omKeyLocationInfoGroup = omKeyInfo.getLatestVersionLocations();
     List<OmKeyLocationInfo> omKeyLocationInfoList = omKeyLocationInfoGroup.getBlocksLatestVersionOnly();
@@ -539,6 +610,12 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
     ozoneManager.getConfiguration().set(OzoneConfigKeys.OZONE_OM_LEASE_SOFT_LIMIT, "0s");
   }
 
+  private OmKeyInfo getOpenKeyInfo() throws IOException {
+    final OmKeyInfo openKeyInfo = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(getOpenFileName());
+    assertNotNull(openKeyInfo);
+    return openKeyInfo;
+  }
+
   protected OMRequest createAllocateBlockRequest(String volumeName, String bucketName, String keyName) {
     KeyArgs keyArgs = KeyArgs.newBuilder()
         .setVolumeName(volumeName).setBucketName(bucketName)
@@ -578,6 +655,17 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
     OMClientResponse omClientResponse =
         omRecoverLeaseRequest.validateAndUpdateCache(ozoneManager, 100L);
     return omClientResponse;
+  }
+
+  private OMClientResponse validateAndUpdateCache(long modificationTime) throws Exception {
+    final OMRequest preExecutedRequest = doPreExecute(createRecoverLeaseRequest(
+        volumeName, bucketName, keyName, forceRecovery));
+    final OMRequest request = preExecutedRequest.toBuilder()
+        .setRecoverLeaseRequest(preExecutedRequest.getRecoverLeaseRequest().toBuilder()
+            .setModificationTime(modificationTime))
+        .build();
+    final OMRecoverLeaseRequest omRecoverLeaseRequest = getOmRecoverLeaseRequest(request);
+    return omRecoverLeaseRequest.validateAndUpdateCache(ozoneManager, 100L);
   }
 
   @Nonnull
