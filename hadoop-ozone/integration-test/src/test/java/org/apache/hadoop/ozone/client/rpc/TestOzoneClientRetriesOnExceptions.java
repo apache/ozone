@@ -172,6 +172,51 @@ public class TestOzoneClientRetriesOnExceptions {
   }
 
   @Test
+  void testClientRetriesMissingLeaderContainer() throws Exception {
+    cluster.waitForPipelineTobeReady(org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.THREE, 60000);
+    String keyName = getKeyName();
+    byte[] data = ContainerTestHelper.getFixedLengthString(keyString, MAX_FLUSH_SIZE + 50).getBytes(UTF_8);
+    try (OzoneOutputStream key = OzoneTestHelper.createKey(keyName, ReplicationType.RATIS, ReplicationFactor.THREE,
+        data.length, objectStore, volumeName, bucketName)) {
+      KeyOutputStream stream = assertInstanceOf(KeyOutputStream.class, key.getOutputStream());
+      BlockOutputStreamEntry entry = stream.getStreamEntries().get(0);
+      long containerId = entry.getBlockID().getContainerID();
+      Pipeline pipeline = entry.getPipeline();
+      XceiverClientSpi xceiver = xceiverClientManager.acquireClient(pipeline);
+      try {
+        xceiver.sendCommand(ContainerTestHelper.getCreateContainerRequest(containerId, pipeline));
+      } finally {
+        xceiverClientManager.releaseClient(xceiver, false);
+      }
+
+      org.apache.hadoop.ozone.HddsDatanodeService leader = null;
+      for (var peer : pipeline.getNodes()) {
+        var dn = cluster.getHddsDatanode(peer);
+        var server = (org.apache.hadoop.ozone.container.common.transport.server.ratis.XceiverServerRatis)
+            dn.getDatanodeStateMachine().getContainer().getWriteChannel();
+        if (server.getServerDivision(pipeline.getId().getGroupId()).getInfo().isLeader()) {
+          leader = dn;
+          break;
+        }
+      }
+      org.junit.jupiter.api.Assertions.assertNotNull(leader);
+      leader.getDatanodeStateMachine().getContainer().getContainerSet().removeMissingContainer(containerId);
+      key.write(data);
+      key.flush();
+
+      BlockOutputStream failedStream = assertInstanceOf(BlockOutputStream.class, entry.getOutputStream());
+      var cause = HddsClientUtils.checkForException(failedStream.getIoException());
+      var error = assertInstanceOf(
+          org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException.class, cause);
+      assertEquals(org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_MISSING,
+          error.getResult());
+      assertThat(stream.getExcludeList().getContainerIds()).contains(ContainerID.valueOf(containerId));
+      assertThat(stream.getStreamEntries()).anyMatch(e -> e.getBlockID().getContainerID() != containerId);
+    }
+    validateData(keyName, data);
+  }
+
+  @Test
   void testMaxRetriesByOzoneClient() throws Exception {
     String keyName = getKeyName();
     try (OzoneOutputStream key = createKey(
