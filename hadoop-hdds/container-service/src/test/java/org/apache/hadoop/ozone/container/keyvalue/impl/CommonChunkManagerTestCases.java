@@ -41,6 +41,7 @@ import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainer;
 import org.apache.hadoop.ozone.container.keyvalue.interfaces.ChunkManager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mockito;
 
 /**
@@ -186,6 +187,29 @@ public abstract class CommonChunkManagerTestCases extends AbstractTestChunkManag
     } catch (StorageContainerException ex) {
       assertEquals(ContainerProtos.Result.UNABLE_TO_FIND_CHUNK, ex.getResult());
     }
+  }
+
+  @Test
+  public void testMissingChunksDirectoryAfterCachedRead() throws Exception {
+    ChunkManager chunkManager = createTestSubject();
+    KeyValueContainer container = getKeyValueContainer();
+    BlockID blockID = getBlockID();
+    ChunkInfo chunkInfo = getChunkInfo();
+
+    chunkManager.writeChunk(container, blockID, chunkInfo, getData(), COMBINED_STAGE);
+    chunkManager.finishWriteChunks(container, new BlockData(blockID));
+    // Caches the chunks directory for later reads.
+    chunkManager.readChunk(container, blockID, chunkInfo, null);
+    FileUtils.deleteDirectory(new File(getKeyValueContainerData().getChunksPath()));
+
+    assertMissingChunksDirectory(() -> chunkManager.readChunk(container, blockID, chunkInfo, null));
+    assertMissingChunksDirectory(
+        () -> chunkManager.writeChunk(container, blockID, chunkInfo, getData().rewind(), COMBINED_STAGE));
+  }
+
+  protected static void assertMissingChunksDirectory(Executable operation) {
+    StorageContainerException e = assertThrows(StorageContainerException.class, operation);
+    assertEquals(ContainerProtos.Result.UNABLE_TO_FIND_DATA_DIR, e.getResult());
   }
 
   @Test
