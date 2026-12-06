@@ -17,8 +17,6 @@
 
 package org.apache.hadoop.ozone.s3.util;
 
-import java.util.Objects;
-
 /** Classifies the x-amz-content-sha256 header without changing its signed value. */
 public enum S3ContentSha256Type {
   UNSIGNED_PAYLOAD,
@@ -31,7 +29,9 @@ public enum S3ContentSha256Type {
   OTHER_STREAMING;
 
   public static S3ContentSha256Type fromHeaderValue(String headerValue) {
-    Objects.requireNonNull(headerValue);
+    if (headerValue == null) {
+      return OTHER;
+    }
     switch (headerValue) {
     case S3Consts.UNSIGNED_PAYLOAD:
       return UNSIGNED_PAYLOAD;

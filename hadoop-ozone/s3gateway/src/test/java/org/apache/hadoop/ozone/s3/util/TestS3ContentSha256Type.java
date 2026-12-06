@@ -18,7 +18,6 @@
 package org.apache.hadoop.ozone.s3.util;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -85,7 +84,7 @@ class TestS3ContentSha256Type {
   }
 
   @Test
-  void rejectsNull() {
-    assertThrows(NullPointerException.class, () -> S3ContentSha256Type.fromHeaderValue(null));
+  void classifiesNullAsOther() {
+    assertThat(S3ContentSha256Type.fromHeaderValue(null)).isEqualTo(S3ContentSha256Type.OTHER);
   }
 }
