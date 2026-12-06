@@ -261,10 +261,12 @@ public class OMKeyCommitRequest extends OMKeyRequest {
             KEY_NOT_FOUND);
       }
 
-      // An open key from a deleted bucket must not be committed to a new bucket with the same name.
-      // An overwrite retains the existing key's object ID, including keys committed before this check.
-      if (Long.compareUnsigned(omKeyInfo.getObjectID(), omBucketInfo.getObjectID()) < 0 &&
-          (keyToDelete == null || keyToDelete.getObjectID() != omKeyInfo.getObjectID())) {
+      // Older open keys do not have a bucket ID. For those, an overwrite can retain an older key ID.
+      Long openBucketObjectID = omKeyInfo.getOpenBucketObjectID();
+      if (isOpenKeyBucketIdEnabled(omMetadataManager) &&
+          (openBucketObjectID != null ? openBucketObjectID != omBucketInfo.getObjectID() :
+              Long.compareUnsigned(omKeyInfo.getObjectID(), omBucketInfo.getObjectID()) < 0 &&
+                  (keyToDelete == null || keyToDelete.getObjectID() != omKeyInfo.getObjectID()))) {
         throw new OMException("Open key " + keyName + " belongs to an earlier bucket", KEY_NOT_FOUND);
       }
 
@@ -314,6 +316,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       // Set the UpdateID to current transactionLogIndex
       omKeyInfo = omKeyInfo.toBuilder()
           .setExpectedDataGeneration(null)
+          .setOpenBucketObjectID(null)
           .addAllMetadata(KeyValueUtil.getFromProtobuf(
                 commitKeyArgs.getMetadataList()))
           .setUpdateID(trxnLogIndex)

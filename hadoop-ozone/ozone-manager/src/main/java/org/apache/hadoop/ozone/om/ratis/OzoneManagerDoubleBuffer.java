@@ -83,6 +83,7 @@ public final class OzoneManagerDoubleBuffer {
   /** Is the {@link #daemon} running? */
   private final AtomicBoolean isRunning = new AtomicBoolean(false);
   private final AtomicBoolean isPaused = new AtomicBoolean(false);
+  private boolean pauseAcknowledged;
   /** Notify flush operations are completed by the {@link #daemon}. */
   private final FlushNotifier flushNotifier;
 
@@ -236,6 +237,19 @@ public final class OzoneManagerDoubleBuffer {
     }
   }
 
+  /** Pause and wait until the flush thread has finished any in-flight flush. */
+  @VisibleForTesting
+  public synchronized void pauseAndAwait() throws InterruptedException {
+    Preconditions.assertTrue(isRunning.get(), () -> "Double buffer is not running");
+    isPaused.set(true);
+    notifyAll();
+    while (isRunning.get() && isPaused.get() && !pauseAcknowledged) {
+      wait();
+    }
+    Preconditions.assertTrue(isRunning.get() && isPaused.get() && pauseAcknowledged,
+        () -> "Double buffer stopped or resumed while waiting for pause");
+  }
+
   @VisibleForTesting
   public void unpause() {
     synchronized (this) {
@@ -309,20 +323,36 @@ public final class OzoneManagerDoubleBuffer {
    */
   @VisibleForTesting
   public void flushTransactions() {
-    while (isRunning.get() && canFlush()) {
-      // Check if paused
-      synchronized (this) {
-        while (isPaused.get() && isRunning.get()) {
-          try {
-            this.wait();
-          } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
+    try {
+      while (isRunning.get() && canFlush()) {
+        // Check if paused
+        synchronized (this) {
+          while (isPaused.get() && isRunning.get()) {
+            pauseAcknowledged = true;
+            notifyAll();
+            try {
+              this.wait();
+            } catch (InterruptedException ex) {
+              Thread.currentThread().interrupt();
+              return;
+            }
+          }
+          pauseAcknowledged = false;
+          if (!isRunning.get()) {
             return;
           }
+          if (currentBuffer.isEmpty()) {
+            continue;
+          }
         }
-      }
 
-      flushCurrentBuffer();
+        flushCurrentBuffer();
+      }
+    } finally {
+      synchronized (this) {
+        pauseAcknowledged = false;
+        notifyAll();
+      }
     }
   }
 
@@ -605,7 +635,7 @@ public final class OzoneManagerDoubleBuffer {
    */
   private synchronized boolean canFlush() {
     try {
-      while (currentBuffer.isEmpty()) {
+      while (currentBuffer.isEmpty() && !isPaused.get()) {
         // canFlush() only gets called when the readyBuffer is empty.
         // Since both buffers are empty, notify once for each.
         flushNotifier.notifyFlush();

@@ -144,6 +144,15 @@ public abstract class OMKeyRequest extends OMClientRequest {
     return bucketLayout;
   }
 
+  /** Determine the version at this point in the replicated request stream. */
+  protected boolean isOpenKeyBucketIdEnabled(OMMetadataManager metadataManager) throws IOException {
+    // Finalization updates the cache in Ratis order. If no version was recorded yet,
+    // use the version stamped on the request rather than the local VERSION file.
+    String dbVersion = metadataManager.getMetaTable().get(OzoneConsts.APPARENT_VERSION_KEY);
+    long version = dbVersion != null ? Long.parseLong(dbVersion) : getOmRequest().getLayoutVersion().getVersion();
+    return version >= OzoneManagerVersion.OPEN_KEY_BUCKET_ID.serialize();
+  }
+
   protected KeyArgs resolveBucketLink(
       OzoneManager ozoneManager, KeyArgs keyArgs,
       Map<String, String> auditMap) throws IOException {
