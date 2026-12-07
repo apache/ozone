@@ -33,6 +33,9 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CHECKSUM_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEADER;
+import static org.apache.ozone.test.MetricsAsserts.assertCounter;
+import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
+import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -48,6 +51,7 @@ import javax.ws.rs.HttpMethod;
 import javax.ws.rs.core.Response;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.metrics2.MetricsRecordBuilder;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
@@ -84,9 +88,12 @@ public class TestBucketObjectLockPut {
 
   @Test
   void enablesObjectLockWithoutDefaultRetention() throws Exception {
+    MetricsRecordBuilder before = getMetrics(endpoint.getMetrics());
+
     assertSucceeds(() -> put(configuration(ENABLED)));
     verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, BucketRetention.empty());
     verify(proxy, never()).getBucketDetails(any(), any());
+    assertPutMetricsIncremented("PutBucketObjectLockConfigurationSuccess", before);
   }
 
   @Test
@@ -108,8 +115,11 @@ public class TestBucketObjectLockPut {
 
   @Test
   void rejectsMalformedXml() throws Exception {
+    MetricsRecordBuilder before = getMetrics(endpoint.getMetrics());
+
     assertErrorResponse(MALFORMED_XML, () -> put("<ObjectLockConfiguration>"));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
+    assertPutMetricsIncremented("PutBucketObjectLockConfigurationFailure", before);
   }
 
   @Test
@@ -210,6 +220,13 @@ public class TestBucketObjectLockPut {
   void rejectsXmlOverBodySizeLimit() throws Exception {
     assertErrorResponse(PAYLOAD_TOO_LARGE, () -> put(configurationWithSize(MAX_BODY_BYTES + 1)));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
+  }
+
+  private void assertPutMetricsIncremented(String counter, MetricsRecordBuilder before) {
+    MetricsRecordBuilder after = getMetrics(endpoint.getMetrics());
+    String latencySamples = counter + "LatencyNsNumOps";
+    assertCounter(counter, getLongCounter(counter, before) + 1, after);
+    assertCounter(latencySamples, getLongCounter(latencySamples, before) + 1, after);
   }
 
   private void stubLinkedBucket() throws IOException {

@@ -63,6 +63,18 @@ class BucketObjectLockHandler extends BucketOperationHandler {
     }
     context.setAction(S3GAction.PUT_BUCKET_OBJECT_LOCK_CONFIGURATION);
 
+    try {
+      putObjectLockConfiguration(context, bucketName, body);
+    } catch (IOException | RuntimeException e) {
+      getMetrics().updatePutBucketObjectLockConfigurationFailureStats(context.getStartNanos());
+      throw e;
+    }
+    getMetrics().updatePutBucketObjectLockConfigurationSuccessStats(context.getStartNanos());
+    return Response.ok().build();
+  }
+
+  private void putObjectLockConfiguration(S3RequestContext context, String bucketName, InputStream body)
+      throws IOException {
     HttpHeaders headers = getHeaders();
     ObjectLockConfiguration configuration;
     try {
@@ -95,6 +107,5 @@ class BucketObjectLockHandler extends BucketOperationHandler {
       S3Owner.verifyBucketOwnerCondition(headers, bucketName, context.getBucket(bucketName).getOwner());
     }
     getClientProtocol().setBucketObjectLockConfiguration(context.getVolumeName(), bucketName, defaultRetention);
-    return Response.ok().build();
   }
 }
