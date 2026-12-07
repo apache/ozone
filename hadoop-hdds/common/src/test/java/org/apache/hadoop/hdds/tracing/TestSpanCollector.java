@@ -48,7 +48,6 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
  */
 public final class TestSpanCollector implements SpanProcessor, AutoCloseable {
 
-  static final double TEST_TRACE_SAMPLER_RATIO = 1.0;
   private final List<ReadableSpan> spans = new CopyOnWriteArrayList<>();
 
   private TestSpanCollector() {
@@ -58,7 +57,7 @@ public final class TestSpanCollector implements SpanProcessor, AutoCloseable {
   public static TestSpanCollector install(String serviceName) {
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.setBoolean("ozone.tracing.enabled", true);
-    conf.setDouble("ozone.tracing.sampler", 0.0);
+    conf.setDouble("ozone.tracing.sampler", 1.0);
     return install(serviceName, conf);
   }
 
