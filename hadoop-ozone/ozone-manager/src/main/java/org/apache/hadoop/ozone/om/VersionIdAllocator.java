@@ -78,20 +78,17 @@ public class VersionIdAllocator {
         "no versionId was proposed for this version; every request that can "
             + "create one has to propose it in preExecute");
 
-    final long versionId =
-        generator.versionIdFor(proposedVersionId, currentVersion != null);
-
     if (currentVersion == null) {
-      return versionId;
+      return proposedVersionId;
     }
 
     final Long currentVersionId = currentVersion.getVersionId();
     if (currentVersionId == null) {
       // Written before versioning was enabled, so it carries no id and the key
       // has no other versions to order against.
-      return versionId;
+      return proposedVersionId;
     }
 
-    return Math.max(versionId, currentVersionId + 1);
+    return Math.max(proposedVersionId, currentVersionId + 1);
   }
 }

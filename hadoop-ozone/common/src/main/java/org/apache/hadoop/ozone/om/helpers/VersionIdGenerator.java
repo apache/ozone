@@ -27,7 +27,9 @@ import org.apache.hadoop.util.ReflectionUtils;
  * <p>The id is proposed on the OM that received the request, in preExecute, so
  * it travels in the replicated request and every OM applies a version that is
  * already numbered. Nothing about it depends on the transaction carrying the
- * write, or on OM being replicated by Ratis.
+ * write, or on OM being replicated by Ratis. The generator is used only to
+ * propose: applying a version never consults it, so OMs configured with
+ * different generators, as during a rolling restart, still apply identical ids.
  *
  * <p>Implementations must be public with a public no-argument constructor, and
  * are selected cluster-wide by
@@ -44,20 +46,15 @@ public interface VersionIdGenerator {
    */
   long UNSET_VERSION_ID = 0L;
 
-  /** @return the id to propose for a version being created. */
-  long generateVersionId();
-
   /**
-   * The id a version takes when applied, given what was proposed for it. A
-   * generator that numbers some versions specially decides that here, where
-   * whether the key already has a version is settled under the write's lock.
+   * Proposes the id for a version being created. Ids must be above
+   * {@link #UNSET_VERSION_ID}; they need not increase from one call to the
+   * next, since the order of a key's versions is established when the version
+   * is applied.
    *
-   * @param proposedVersionId the id the request carried
-   * @param hasCurrentVersion whether keyTable already holds a version of the key
+   * @return the id to propose for a version being created.
    */
-  default long versionIdFor(long proposedVersionId, boolean hasCurrentVersion) {
-    return proposedVersionId;
-  }
+  long generateVersionId();
 
   /**
    * Instantiates the generator configured for this cluster.
