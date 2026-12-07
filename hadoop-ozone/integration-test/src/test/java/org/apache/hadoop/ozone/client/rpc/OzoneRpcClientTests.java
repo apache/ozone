@@ -199,6 +199,7 @@ import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerStateMachine;
+import org.apache.hadoop.ozone.om.service.KeyDeletingService;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocolPB.FaultInjectedOzoneManagerRequestHandler;
 import org.apache.hadoop.ozone.protocolPB.RequestHandler;
@@ -5074,8 +5075,6 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     assertNotNull(omKeyInfo);
     assertEquals(expectedCount, omKeyInfo.getKeyLocationVersions().size());
 
-    // Suspend KeyDeletingService to prevent it from purging entries from deleted table
-    cluster.getOzoneManager().getKeyManager().getDeletingService().suspend();
     // ensure flush double buffer for deleted Table
     cluster.getOzoneManager().awaitDoubleBufferFlush();
 
@@ -5094,27 +5093,33 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
       assertNull(repeatedOmKeyInfo);
     }
-    cluster.getOzoneManager().getKeyManager().getDeletingService().resume();
   }
 
   @Test
   public void testOverWriteKeyWithAndWithOutVersioning() throws Exception {
-    String volumeName = UUID.randomUUID().toString();
-    String bucketName = UUID.randomUUID().toString();
-    String keyName = UUID.randomUUID().toString();
+    // Suspend before the overwrite, otherwise KeyDeletingService may purge the old version from deleted table first
+    KeyDeletingService deletingService = cluster.getOzoneManager().getKeyManager().getDeletingService();
+    deletingService.suspend();
+    try {
+      String volumeName = UUID.randomUUID().toString();
+      String bucketName = UUID.randomUUID().toString();
+      String keyName = UUID.randomUUID().toString();
 
-    createRequiredForVersioningTest(volumeName, bucketName, keyName, false);
+      createRequiredForVersioningTest(volumeName, bucketName, keyName, false);
 
-    checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 1);
+      checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 1);
 
 
-    // Versioning turned on
-    volumeName = UUID.randomUUID().toString();
-    bucketName = UUID.randomUUID().toString();
-    keyName = UUID.randomUUID().toString();
+      // Versioning turned on
+      volumeName = UUID.randomUUID().toString();
+      bucketName = UUID.randomUUID().toString();
+      keyName = UUID.randomUUID().toString();
 
-    createRequiredForVersioningTest(volumeName, bucketName, keyName, true);
-    checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 2);
+      createRequiredForVersioningTest(volumeName, bucketName, keyName, true);
+      checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 2);
+    } finally {
+      deletingService.resume();
+    }
   }
 
   @Test

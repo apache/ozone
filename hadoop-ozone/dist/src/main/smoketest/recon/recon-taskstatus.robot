@@ -49,6 +49,24 @@ Fetch Task Status
   ${tasks} =              Evaluate    [task for task in ${parsed_response}]
   [return]  ${tasks}
 
+OM Tasks Should Be Up To Date
+    ${tasks} =              Fetch Task Status
+    Should Not Be Empty     ${tasks}
+
+    ${om_delta_task_list} =        Evaluate       [task for task in ${tasks} if task["taskName"] == "OmDeltaRequest"]
+    ${list_length} =               Get Length     ${om_delta_task_list}
+    Should Be Equal As Integers    ${list_length}    1
+
+    ${om_delta_task} =              Get From List    ${om_delta_task_list}    0
+    ${om_delta_task_seq_num} =      Evaluate      int(${om_delta_task["lastUpdatedSeqNumber"]})
+    ${om_task_names} =              Evaluate      ["NSSummaryTask", "ContainerKeyMapperTaskFSO", "ContainerKeyMapperTaskOBS", "FileSizeCountTaskFSO", "FileSizeCountTaskOBS", "OmTableInsightTask"]
+    ${om_tasks} =                   Evaluate      [task for task in ${tasks} if task["taskName"] in ${om_task_names}]
+    Length Should Be                ${om_tasks}    6
+
+    FOR    ${task}    IN    @{om_tasks}
+        Should Be Equal As Integers       ${task["lastUpdatedSeqNumber"]}    ${om_delta_task_seq_num}
+    END
+
 *** Test Cases ***
 
 Prepopulate Data and Trigger OM DB Sync
@@ -105,20 +123,5 @@ Validate All Tasks Updated After Sync
 Validate Sequence number is updated after sync
     Sleep  2s               # Waits for 2 seconds for any previous om sync to complete
     Sync OM Data
-    ${tasks} =              Fetch Task Status
-    Should Not Be Empty     ${tasks}
-
-    ${om_delta_task_list} =        Evaluate       [task for task in ${tasks} if task["taskName"] == "OmDeltaRequest"]
-    ${list_length} =               Get Length     ${om_delta_task_list}
-    Should Be Equal As Integers    ${list_length}    1
-
-    ${om_delta_task} =              Get From List    ${om_delta_task_list}    0
-    ${om_delta_task_seq_num} =      Evaluate      int(${om_delta_task["lastUpdatedSeqNumber"]})
-    ${om_task_names} =              Evaluate      ["NSSummaryTask", "ContainerKeyMapperTask", "FileSizeCountTask", "OmTableInsightTask"]
-    ${om_tasks} =                   Evaluate      [task for task in ${tasks} if task["taskName"] in ${om_task_names}]
-
-    FOR    ${task}    IN    @{om_tasks}
-        IF    ${task["isCurrentTaskRunning"]} == 0
-          Should Be Equal As Integers       ${task["lastUpdatedSeqNumber"]}    ${om_delta_task_seq_num}
-        END
-    END
+    # sync runs in the background, tasks process the new updates after OmDeltaRequest is updated
+    Wait Until Keyword Succeeds    30sec    1sec    OM Tasks Should Be Up To Date

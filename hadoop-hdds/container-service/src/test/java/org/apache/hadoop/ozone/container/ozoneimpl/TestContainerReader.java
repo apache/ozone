@@ -658,8 +658,7 @@ public class TestContainerReader {
     KeyValueContainerData keyValueContainerData =
         new KeyValueContainerData(id, layout,
             (long) StorageUnit.GB.toBytes(5), UUID.randomUUID().toString(),
-            datanodeId.toString());
-    keyValueContainerData.setReplicaIndex(replicaIndex);
+            datanodeId.toString(), null, replicaIndex);
 
     KeyValueContainer keyValueContainer =
         new KeyValueContainer(keyValueContainerData,
