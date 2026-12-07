@@ -121,7 +121,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
 
     String keyPath = keyArgs.getKeyName();
     keyPath = validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(),
-        keyPath, getBucketLayout());
+        keyPath, getBucketLayout(), true);
 
     KeyArgs.Builder newKeyArgs =
         keyArgs.toBuilder().setModificationTime(Time.now())

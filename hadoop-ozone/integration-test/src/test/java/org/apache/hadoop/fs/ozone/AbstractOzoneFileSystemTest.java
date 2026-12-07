@@ -36,6 +36,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.OZONE_URI_DELIMITER;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.helpers.BucketLayout.FILE_SYSTEM_OPTIMIZED;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -46,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -102,6 +104,8 @@ import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneKeyDetails;
 import org.apache.hadoop.ozone.client.OzoneVolume;
+import org.apache.hadoop.ozone.client.io.OzoneInputStream;
+import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
@@ -1873,6 +1877,24 @@ abstract class AbstractOzoneFileSystemTest extends OzoneFileSystemTestBase {
     for (BlockLocation blockLocation : locatedFileStatus.getBlockLocations()) {
       assertThat(blockLocation.getNames().length).isGreaterThanOrEqualTo(1);
       assertThat(blockLocation.getHosts().length).isGreaterThanOrEqualTo(1);
+    }
+  }
+
+  @Test
+  void testWriteFileUnderDirectoryWithColon() throws Exception {
+    assumeTrue(bucketLayout.shouldNormalizePaths(enabledFileSystemPaths));
+    OzoneBucket bucket = DataTestUtil.createVolumeAndBucket(client, bucketLayout);
+    bucket.createDirectory("a:b");
+    int blockSize = (int) cluster.getConf().getStorageSize(OzoneConfigKeys.OZONE_SCM_BLOCK_SIZE,
+        OzoneConfigKeys.OZONE_SCM_BLOCK_SIZE_DEFAULT, StorageUnit.BYTES);
+    byte[] data = new byte[blockSize + 1];
+    data[blockSize] = 1;
+    try (OzoneOutputStream out = bucket.createFile("a:b/./f", 1, RatisReplicationConfig.getInstance(ONE),
+        false, false)) {
+      out.write(data);
+    }
+    try (OzoneInputStream in = bucket.readFile("a:b/f")) {
+      assertArrayEquals(data, in.readAllBytes());
     }
   }
 

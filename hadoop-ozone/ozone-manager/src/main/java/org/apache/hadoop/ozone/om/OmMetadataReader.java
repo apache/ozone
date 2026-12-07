@@ -618,7 +618,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
       return args;
     }
     String normalized = OMClientRequest.validateAndNormalizeKey(
-        ozoneManager.getEnableFileSystemPaths(), keyName, bucket.bucketLayout());
+        ozoneManager.getEnableFileSystemPaths(), keyName, bucket.bucketLayout(), true);
     if (normalized.equals(keyName)) {
       return args;
     }

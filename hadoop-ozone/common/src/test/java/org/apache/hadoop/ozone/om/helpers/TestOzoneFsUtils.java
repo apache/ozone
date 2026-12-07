@@ -107,4 +107,12 @@ public class TestOzoneFsUtils {
     // Valid path ending with "/"
     assertEquals("a/b/", OzoneFSUtils.isValidKeyPath("a/b/", true));
   }
+
+  @Test
+  void testAllowColonInParentDirectory() throws OMException {
+    assertEquals("a:b/sub/f", OzoneFSUtils.isValidKeyPath("a:b/sub/f", true, true));
+    assertThrows(OMException.class, () -> OzoneFSUtils.isValidKeyPath("a:b/sub/f", true));
+    assertThrows(OMException.class, () -> OzoneFSUtils.isValidKeyPath("a:b", true, true));
+    assertThrows(OMException.class, () -> OzoneFSUtils.isValidKeyPath("dir/f:g", true, true));
+  }
 }
