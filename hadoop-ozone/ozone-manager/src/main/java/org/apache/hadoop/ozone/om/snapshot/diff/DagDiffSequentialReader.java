@@ -33,8 +33,12 @@ import org.apache.hadoop.hdds.utils.db.IteratorType;
 import org.apache.hadoop.hdds.utils.db.LatestVersionedKWayMergeIterator;
 import org.apache.hadoop.hdds.utils.db.LatestVersionedKWayMergeIterator.MergedKeyValue;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
+import org.apache.hadoop.hdds.utils.db.SstFileSetReader;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.util.ClosableIterator;
+import org.apache.hadoop.util.Time;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The DAG-based diff multi-stage sequential read that produces the intermediate structures
@@ -54,17 +58,24 @@ import org.apache.hadoop.ozone.util.ClosableIterator;
  * during the from-side directory scan.
  *
  * <p>Sequence gating ({@code fromSnapshot.dbTxSequenceNumber}) is passed to the K-way merge
- * iterator; this reader consumes only entries the iterator emits (tombstones and rows with
- * {@code sequence > fromSnapshot.dbTxSequenceNumber}).
+ * iterator over native delta SSTs; this reader consumes only entries the iterator emits
+ * (tombstones and rows with {@code sequence > fromSnapshot.dbTxSequenceNumber}).
+ *
+ * <p>Value-pruned compaction-backup SSTs ({@link SstFileSetReader#hasExternalSstFile(Path)}) are
+ * scanned after native files via {@link SstFileSetReader#getKeyStreamWithTombstone(byte[], byte[])} (deduped
+ * across files). Old and New diff candidate Lists are hydrated from snapshot tables
+ * with batched {@code multiGetSkipCache}.
  *
  * <p>Delta SST scans honor the bucket {@code keyPrefix} via native SST iterator bounds. The
  * {@code keyPrefix} array must not be modified for the duration of each delta SST scan.
  */
 public class DagDiffSequentialReader {
 
+  private static final Logger LOG = LoggerFactory.getLogger(DagDiffSequentialReader.class);
+
   private static final double DIRECTORY_DELTA_PROGRESS_END = 0.33;
   private static final double DIRECTORY_FROM_PROGRESS_END = 0.66;
-  private static final double DIRECTORY_TO_PROGRESS_END = 1.0;
+  private static final double SCAN_END = 1.0;
 
   private final SnapDiffJobStore store;
   private final long exclusiveMinSequenceNumber;
@@ -87,21 +98,47 @@ public class DagDiffSequentialReader {
    *                      delta SST key range
    * @param deltaSstFiles delta SST paths for the to-side file/key table
    * @param fromFileTable raw {@code fromSnapshot}'s file or key table
+   * @param toFileTable   raw {@code toSnapshot}'s file or key table (for pruned delta SST hydration)
    */
   public void scanFileTables(byte[] keyPrefix, Collection<Path> deltaSstFiles,
-      Table<byte[], byte[]> fromFileTable, DoubleConsumer progress,
+      Table<byte[], byte[]> fromFileTable, Table<byte[], byte[]> toFileTable, DoubleConsumer progress,
       long estimatedDeltaKeys) throws IOException {
+    long start = Time.monotonicNow();
     if (deltaSstFiles.isEmpty()) {
       if (progress != null) {
-        progress.accept(1.0);
+        progress.accept(SCAN_END);
       }
+      LOG.info("SnapDiff job {} scan file delta stage elapsed: {}ms. Processed keys: 0", store.getJobId(),
+          Time.monotonicNow() - start);
       return;
     }
-    try (LatestVersionedKWayMergeIterator iterator =
-        LatestVersionedKWayMergeIterator.overRawSstFilesFromSequence(deltaSstFiles,
-            exclusiveMinSequenceNumber, keyPrefix, prefixUpperBoundExclusive(keyPrefix))) {
-      scanFileDeltaEntries(iterator, fromFileTable, progress, estimatedDeltaKeys);
+    List<Path> nativeSstFiles = new ArrayList<>();
+    List<Path> prunedSstFiles = new ArrayList<>();
+    partitionNativeAndPruned(deltaSstFiles, nativeSstFiles, prunedSstFiles);
+    long processedKeys = 0L;
+    SnapDiffProgressHelper.TenPercentCheckpoint checkpoint =
+        new SnapDiffProgressHelper.TenPercentCheckpoint();
+    if (!nativeSstFiles.isEmpty()) {
+      try (LatestVersionedKWayMergeIterator iterator =
+          LatestVersionedKWayMergeIterator.overRawSstFilesFromSequence(nativeSstFiles,
+              exclusiveMinSequenceNumber, keyPrefix, prefixUpperBoundExclusive(keyPrefix))) {
+        processedKeys += scanFileDeltaEntries(iterator, fromFileTable, progress, estimatedDeltaKeys, checkpoint);
+      }
     }
+    if (!prunedSstFiles.isEmpty()) {
+      SstFileSetReader sstFileReader = new SstFileSetReader(prunedSstFiles);
+      try (ClosableIterator<byte[]> iterator = sstFileReader.getKeyStreamWithTombstone(keyPrefix,
+          prefixUpperBoundExclusive(keyPrefix))) {
+        processedKeys = scanFileTablesFromPrunedSsts(iterator, fromFileTable, toFileTable,
+            progress, estimatedDeltaKeys, processedKeys, checkpoint);
+      }
+    }
+    store.flushWrites();
+    if (progress != null) {
+      progress.accept(SCAN_END);
+    }
+    LOG.info("SnapDiff job {} scan file delta stage elapsed: {}ms. Processed keys: {}", store.getJobId(),
+        Time.monotonicNow() - start, processedKeys);
   }
 
   /**
@@ -119,42 +156,82 @@ public class DagDiffSequentialReader {
       Table<byte[], byte[]> fromDirectoryTable, Table<byte[], byte[]> toDirectoryTable,
       DoubleConsumer progress, long estimatedDeltaKeys, long estimatedFromDirectoryKeys,
       long estimatedToDirectoryKeys) throws IOException {
+    long start = Time.monotonicNow();
+    long processedDeltaKeys = 0L;
     if (!deltaSstFiles.isEmpty()) {
-      try (LatestVersionedKWayMergeIterator iterator =
-          LatestVersionedKWayMergeIterator.overRawSstFilesFromSequence(deltaSstFiles,
-              exclusiveMinSequenceNumber, keyPrefix, prefixUpperBoundExclusive(keyPrefix))) {
-        scanDirectoryDeltaEntries(iterator, progress, estimatedDeltaKeys);
+      List<Path> nativeSstFiles = new ArrayList<>();
+      List<Path> prunedSstFiles = new ArrayList<>();
+      partitionNativeAndPruned(deltaSstFiles, nativeSstFiles, prunedSstFiles);
+      SnapDiffProgressHelper.TenPercentCheckpoint checkpoint =
+          new SnapDiffProgressHelper.TenPercentCheckpoint();
+      if (!nativeSstFiles.isEmpty()) {
+        try (LatestVersionedKWayMergeIterator iterator =
+            LatestVersionedKWayMergeIterator.overRawSstFilesFromSequence(nativeSstFiles,
+                exclusiveMinSequenceNumber, keyPrefix, prefixUpperBoundExclusive(keyPrefix))) {
+          processedDeltaKeys = scanDirectoryDeltaEntries(iterator, progress, estimatedDeltaKeys,
+              checkpoint);
+        }
       }
-    } else if (progress != null) {
+      if (!prunedSstFiles.isEmpty()) {
+        SstFileSetReader sstFileReader = new SstFileSetReader(prunedSstFiles);
+        try (ClosableIterator<byte[]> iterator = sstFileReader.getKeyStreamWithTombstone(keyPrefix,
+            prefixUpperBoundExclusive(keyPrefix))) {
+          processedDeltaKeys = scanDirectoryDeltaFromPrunedSsts(iterator, progress,
+              estimatedDeltaKeys, processedDeltaKeys, checkpoint);
+        }
+      }
+      store.flushWrites();
+    }
+    if (progress != null) {
       progress.accept(DIRECTORY_DELTA_PROGRESS_END);
     }
+    long scanDeltaEnd = Time.monotonicNow() - start;
+    LOG.info("SnapDiff job {} scan directory delta stage elapsed: {}ms. Processed keys: {}", store.getJobId(),
+        scanDeltaEnd, processedDeltaKeys);
     scanFromDirectoryTable(fromDirectoryTable, keyPrefix, progress, estimatedFromDirectoryKeys);
+    long scanFromDirectoryEnd = Time.monotonicNow() - scanDeltaEnd;
+    LOG.info("SnapDiff job {} scan from directory table stage elapsed: {}ms.", store.getJobId(), scanFromDirectoryEnd);
     scanToDirectoryTable(toDirectoryTable, keyPrefix, progress, estimatedToDirectoryKeys);
+    LOG.info("SnapDiff job {} scan from directory table stage elapsed: {}ms.",
+        store.getJobId(), Time.monotonicNow() - scanFromDirectoryEnd);
   }
 
   @VisibleForTesting
   void scanFileTablesFromDelta(ClosableIterator<MergedKeyValue> deltaEntries,
       Table<byte[], byte[]> fromFileTable) throws IOException {
-    scanFileDeltaEntries(deltaEntries, fromFileTable, null, 1L);
+    scanFileDeltaEntries(deltaEntries, fromFileTable, null, 1L,
+        new SnapDiffProgressHelper.TenPercentCheckpoint());
+    store.flushWrites();
   }
 
   @VisibleForTesting
   void scanDirectoryTablesFromDelta(ClosableIterator<MergedKeyValue> deltaEntries, byte[] keyPrefix,
       Table<byte[], byte[]> fromDirectoryTable, Table<byte[], byte[]> toDirectoryTable)
       throws IOException {
-    scanDirectoryDeltaEntries(deltaEntries, null, 1L);
+    scanDirectoryDeltaEntries(deltaEntries, null, 1L,
+        new SnapDiffProgressHelper.TenPercentCheckpoint());
+    store.flushWrites();
     scanFromDirectoryTable(fromDirectoryTable, keyPrefix, null, 1L);
     scanToDirectoryTable(toDirectoryTable, keyPrefix, null, 1L);
   }
 
-  private void scanFileDeltaEntries(ClosableIterator<MergedKeyValue> entries,
+  /**
+   * For tests: hydrate file delta lists from snapshot tables for pruned-style keys (ordered).
+   */
+  @VisibleForTesting
+  void scanFileTablesFromPrunedKeys(ClosableIterator<byte[]> entries, Table<byte[], byte[]> fromFileTable,
+      Table<byte[], byte[]> toFileTable) throws IOException {
+    scanFileTablesFromPrunedSsts(entries, fromFileTable, toFileTable, null, 1L, 0L,
+        new SnapDiffProgressHelper.TenPercentCheckpoint());
+    store.flushWrites();
+  }
+
+  private long scanFileDeltaEntries(ClosableIterator<MergedKeyValue> entries,
       Table<byte[], byte[]> fromFileTable, DoubleConsumer progress,
-      long estimatedDeltaKeys) throws IOException {
+      long estimatedDeltaKeys, SnapDiffProgressHelper.TenPercentCheckpoint checkpoint) throws IOException {
     int batchSize = store.getWriteBatchSize();
     List<byte[]> lookupBatch = new ArrayList<>(batchSize);
     long processedDeltaKeys = 0L;
-    SnapDiffProgressHelper.TenPercentCheckpoint checkpoint =
-        new SnapDiffProgressHelper.TenPercentCheckpoint();
     try {
       while (entries.hasNext()) {
         MergedKeyValue entry = entries.next();
@@ -170,7 +247,7 @@ public class DagDiffSequentialReader {
               new EntryValue(info.getParentId(), info.getName(), false, signature).toBytes());
         }
         if (lookupBatch.size() >= batchSize) {
-          multiGetAndPutOldList(lookupBatch, fromFileTable);
+          multiGetAndPutInFileList(lookupBatch, fromFileTable, true);
           lookupBatch.clear();
         }
       }
@@ -178,26 +255,49 @@ public class DagDiffSequentialReader {
       entries.close();
     }
     if (!lookupBatch.isEmpty()) {
-      multiGetAndPutOldList(lookupBatch, fromFileTable);
+      multiGetAndPutInFileList(lookupBatch, fromFileTable, true);
     }
-    store.flushWrites();
-    if (progress != null) {
-      progress.accept(1.0);
-    }
+    return processedDeltaKeys;
   }
 
-  private void scanDirectoryDeltaEntries(ClosableIterator<MergedKeyValue> entries,
-      DoubleConsumer progress, long estimatedDeltaKeys) throws IOException {
+  private long scanFileTablesFromPrunedSsts(ClosableIterator<byte[]> entries,
+      Table<byte[], byte[]> fromFileTable, Table<byte[], byte[]> toFileTable, DoubleConsumer progress,
+      long estimatedDeltaKeys, long processedDeltaKeys, SnapDiffProgressHelper.TenPercentCheckpoint checkpoint)
+      throws IOException {
+    int batchSize = store.getWriteBatchSize();
+    List<byte[]> lookupBatch = new ArrayList<>(batchSize);
+    try {
+      while (entries.hasNext()) {
+        lookupBatch.add(entries.next());
+        processedDeltaKeys++;
+        SnapDiffProgressHelper.reportEveryTenPercentInSlice(
+            progress, 0.0, 1.0, processedDeltaKeys, estimatedDeltaKeys, checkpoint);
+        if (lookupBatch.size() >= batchSize) {
+          multiGetAndPutInFileList(lookupBatch, toFileTable, false);
+          multiGetAndPutInFileList(lookupBatch, fromFileTable, true);
+          lookupBatch.clear();
+        }
+      }
+      if (!lookupBatch.isEmpty()) {
+        multiGetAndPutInFileList(lookupBatch, toFileTable, false);
+        multiGetAndPutInFileList(lookupBatch, fromFileTable, true);
+      }
+    } finally {
+      entries.close();
+    }
+    return processedDeltaKeys;
+  }
+
+  private long scanDirectoryDeltaEntries(ClosableIterator<MergedKeyValue> entries, DoubleConsumer progress,
+      long estimatedDeltaKeys, SnapDiffProgressHelper.TenPercentCheckpoint checkpoint) throws IOException {
     long processedDeltaKeys = 0L;
-    SnapDiffProgressHelper.TenPercentCheckpoint checkpoint =
-        new SnapDiffProgressHelper.TenPercentCheckpoint();
     try {
       while (entries.hasNext()) {
         MergedKeyValue entry = entries.next();
         processedDeltaKeys++;
         SnapDiffProgressHelper.reportEveryTenPercentInSlice(progress, 0.0, DIRECTORY_DELTA_PROGRESS_END,
             processedDeltaKeys, estimatedDeltaKeys, checkpoint);
-        store.addDirLookupKey(entry.getUserKey());
+        store.addFromDirLookupKey(entry.getUserKey());
         if (!entry.isTombstone()) {
           byte[] value = entry.getValue();
           SnapshotDiffValueParser.ParsedRequiredInfo info = parseRequired(value, true);
@@ -208,11 +308,26 @@ public class DagDiffSequentialReader {
       }
     } finally {
       entries.close();
-      store.flushWrites();
     }
-    if (progress != null) {
-      progress.accept(DIRECTORY_DELTA_PROGRESS_END);
+    return processedDeltaKeys;
+  }
+
+  private long scanDirectoryDeltaFromPrunedSsts(ClosableIterator<byte[]> entries,
+      DoubleConsumer progress, long estimatedDeltaKeys, long processedDeltaKeys,
+      SnapDiffProgressHelper.TenPercentCheckpoint checkpoint) throws IOException {
+    try {
+      while (entries.hasNext()) {
+        byte[] userKey = entries.next();
+        store.addToDirLookupKey(userKey);
+        store.addFromDirLookupKey(userKey);
+        processedDeltaKeys++;
+        SnapDiffProgressHelper.reportEveryTenPercentInSlice(progress, 0.0, DIRECTORY_DELTA_PROGRESS_END,
+            processedDeltaKeys, estimatedDeltaKeys, checkpoint);
+      }
+    } finally {
+      entries.close();
     }
+    return processedDeltaKeys;
   }
 
   private void scanFromDirectoryTable(Table<byte[], byte[]> table, byte[] keyPrefix,
@@ -231,7 +346,7 @@ public class DagDiffSequentialReader {
         long objectId = info.getObjectId();
         store.putFromEdge(info.getParentId(), objectId, nameBytes(info.getName()));
 
-        if (store.isDirLookupKey(tableKey)) {
+        if (store.isDirFromLookupKey(tableKey)) {
           byte[] signature = computeSignature(value, true);
           store.putOldList(objectId,
               new EntryValue(info.getParentId(), info.getName(), true, signature).toBytes());
@@ -243,8 +358,7 @@ public class DagDiffSequentialReader {
     } catch (RocksDatabaseException | CodecException e) {
       throw new IOException(e);
     }
-    store.clearDiffCandidates();
-    store.clearDirLookupKeys();
+    store.clearDirFromLookupKeys();
     store.flushWrites();
     if (progress != null) {
       progress.accept(DIRECTORY_FROM_PROGRESS_END);
@@ -253,33 +367,45 @@ public class DagDiffSequentialReader {
 
   private void scanToDirectoryTable(Table<byte[], byte[]> table, byte[] keyPrefix,
       DoubleConsumer progress, long estimatedDirectoryKeys) throws IOException {
+    store.flushWrites();
     long processedRows = 0L;
     SnapDiffProgressHelper.TenPercentCheckpoint checkpoint =
         new SnapDiffProgressHelper.TenPercentCheckpoint();
     try (Table.KeyValueIterator<byte[], byte[]> iterator =
         table.iterator(keyPrefix, IteratorType.VALUE_ONLY)) {
       while (iterator.hasNext()) {
-        byte[] value = iterator.next().getValue();
+        Table.KeyValue<byte[], byte[]> kv = iterator.next();
+        byte[] tableKey = kv.getKey();
+        byte[] value = kv.getValue();
         SnapshotDiffValueParser.ParsedRequiredInfo info = parseRequired(value, true);
-        store.putToEdge(info.getParentId(), info.getObjectId(), nameBytes(info.getName()));
+        long objectId = info.getObjectId();
+        store.putToEdge(info.getParentId(), objectId, nameBytes(info.getName()));
+
+        if (store.isDirToLookupKey(tableKey)) {
+          byte[] signature = computeSignature(value, true);
+          store.putNewList(objectId,
+              new EntryValue(info.getParentId(), info.getName(), true, signature).toBytes());
+        }
         processedRows++;
         SnapDiffProgressHelper.reportEveryTenPercentInSlice(progress, DIRECTORY_FROM_PROGRESS_END,
-            DIRECTORY_TO_PROGRESS_END, processedRows, estimatedDirectoryKeys, checkpoint);
+            SCAN_END, processedRows, estimatedDirectoryKeys, checkpoint);
       }
     } catch (RocksDatabaseException | CodecException e) {
       throw new IOException(e);
     }
+    store.clearDirToLookupKeys();
     store.flushWrites();
     if (progress != null) {
-      progress.accept(DIRECTORY_TO_PROGRESS_END);
+      progress.accept(SCAN_END);
     }
   }
 
-  private void multiGetAndPutOldList(List<byte[]> keys, Table<byte[], byte[]> fromFileTable)
+  private void multiGetAndPutInFileList(
+      List<byte[]> keys, Table<byte[], byte[]> fileTable, boolean oldList)
       throws IOException {
     List<byte[]> values;
     try {
-      values = fromFileTable.multiGetSkipCache(keys);
+      values = fileTable.multiGetSkipCache(keys);
     } catch (RocksDatabaseException | CodecException e) {
       throw new IOException("Failed to read table keys in batch", e);
     }
@@ -289,8 +415,14 @@ public class DagDiffSequentialReader {
       }
       SnapshotDiffValueParser.ParsedRequiredInfo info = parseRequired(value, false);
       byte[] signature = computeSignature(value, false);
-      store.putOldList(info.getObjectId(),
-          new EntryValue(info.getParentId(), info.getName(), false, signature).toBytes());
+      if (oldList) {
+        store.putOldList(info.getObjectId(),
+            new EntryValue(info.getParentId(), info.getName(), false, signature).toBytes());
+      } else {
+        store.putNewList(info.getObjectId(),
+            new EntryValue(info.getParentId(), info.getName(), false, signature).toBytes());
+      }
+
     }
   }
 
@@ -317,5 +449,25 @@ public class DagDiffSequentialReader {
     }
     return StringUtils.string2Bytes(
         getLexicographicallyHigherString(new String(keyPrefix, StandardCharsets.UTF_8)));
+  }
+
+  /**
+   * Fills {@code nativeSstFiles} and {@code prunedSstFiles} from delta paths (pruned =
+   * {@link SstFileSetReader#hasExternalSstFile(Path)}).
+   */
+  @VisibleForTesting
+  static void partitionNativeAndPruned(Collection<Path> deltaSstFiles, List<Path> nativeSstFiles,
+      List<Path> prunedSstFiles) throws IOException {
+    try {
+      for (Path sstFile : deltaSstFiles) {
+        if (SstFileSetReader.hasExternalSstFile(sstFile)) {
+          prunedSstFiles.add(sstFile);
+        } else {
+          nativeSstFiles.add(sstFile);
+        }
+      }
+    } catch (RocksDatabaseException e) {
+      throw new IOException("Failed to get pruned delta SST files.", e);
+    }
   }
 }
