@@ -55,6 +55,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketObjectLockConfigRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketObjectLockConfigResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.UserInfo;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 
@@ -69,12 +70,41 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
 
   @Override
   public OMRequest preExecute(OzoneManager ozoneManager) throws IOException {
-    if (!ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK)) {
-      throw new OMException("S3 Object Lock configuration is not supported before finalization",
-          NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
-    }
+    boolean userInfoCaptured = false;
+    try {
+      if (!ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK)) {
+        throw new OMException("S3 Object Lock configuration is not supported before finalization",
+            NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
+      }
 
-    final OMRequest omRequest = super.preExecute(ozoneManager);
+      final OMRequest omRequest = super.preExecute(ozoneManager);
+      userInfoCaptured = true;
+      return prepareObjectLockRequest(ozoneManager, omRequest);
+    } catch (IOException e) {
+      OMRequest omRequest = getOmRequest();
+      Map<String, String> auditMap = new LinkedHashMap<>();
+      if (omRequest.hasSetBucketObjectLockConfigRequest()) {
+        SetBucketObjectLockConfigRequest request = omRequest.getSetBucketObjectLockConfigRequest();
+        auditMap.put(OzoneConsts.VOLUME, request.getVolumeName());
+        auditMap.put(OzoneConsts.BUCKET, request.getBucketName());
+      }
+      UserInfo userInfo = userInfoCaptured ? omRequest.getUserInfo() : getPreExecuteFailureUserInfo();
+      markForAudit(ozoneManager.getAuditLogger(),
+          buildAuditMessage(OMAction.SET_BUCKET_OBJECT_LOCK_CONFIG, auditMap, e, userInfo));
+      throw e;
+    }
+  }
+
+  private UserInfo getPreExecuteFailureUserInfo() {
+    try {
+      return getAuthenticatedUserInfo(getOmRequest());
+    } catch (IOException e) {
+      // Preserve the original rejection if authentication failed before the request was prepared.
+      return null;
+    }
+  }
+
+  private OMRequest prepareObjectLockRequest(OzoneManager ozoneManager, OMRequest omRequest) throws IOException {
     if (!omRequest.hasSetBucketObjectLockConfigRequest()) {
       throw new OMException("Missing bucket Object Lock configuration request", INVALID_REQUEST);
     }

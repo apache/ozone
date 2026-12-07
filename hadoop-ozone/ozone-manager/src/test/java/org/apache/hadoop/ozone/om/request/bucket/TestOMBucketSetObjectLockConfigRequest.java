@@ -38,6 +38,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -48,6 +49,8 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
+import org.apache.hadoop.ozone.audit.AuditMessage;
+import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.BucketManagerImpl;
 import org.apache.hadoop.ozone.om.IOmMetadataReader;
 import org.apache.hadoop.ozone.om.OMPerformanceMetrics;
@@ -55,6 +58,7 @@ import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
+import org.apache.hadoop.ozone.om.helpers.OMAuditLogger;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
 import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
@@ -77,6 +81,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 import org.slf4j.Logger;
 
 /**
@@ -170,10 +175,12 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
     addBucket(BucketLayout.OBJECT_STORE);
     when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK)).thenReturn(false);
 
-    OMException error = assertThrows(OMException.class, () -> request(RETENTION).preExecute(ozoneManager));
+    OMBucketSetObjectLockConfigRequest request = request(RETENTION);
+    OMException error = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
 
     assertEquals(NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, error.getResult());
     assertFalse(getBucket().isObjectLockEnabled());
+    assertPreExecuteFailureAudit(request, error);
   }
 
   @ParameterizedTest
@@ -208,6 +215,7 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
     OMException error = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
     assertEquals(PERMISSION_DENIED, error.getResult());
     assertFalse(getBucket().isObjectLockEnabled());
+    assertPreExecuteFailureAudit(request, error);
   }
 
   @Test
@@ -334,6 +342,17 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
     OzoneManagerProtocolClientSideTranslatorPB client =
         new OzoneManagerProtocolClientSideTranslatorPB(transport, "object-lock-test");
     client.setBucketObjectLockConfiguration(VOLUME, BUCKET, BucketRetention.empty());
+  }
+
+  private void assertPreExecuteFailureAudit(OMBucketSetObjectLockConfigRequest request, OMException error) {
+    OMAuditLogger.log(request.getAuditBuilder());
+    ArgumentCaptor<AuditMessage> logged = ArgumentCaptor.forClass(AuditMessage.class);
+    verify(auditLogger).logWrite(logged.capture());
+
+    assertEquals(OMAction.SET_BUCKET_OBJECT_LOCK_CONFIG.name(), logged.getValue().getOp());
+    assertEquals(error, logged.getValue().getThrowable());
+    assertEquals(Map.of(OzoneConsts.VOLUME, VOLUME, OzoneConsts.BUCKET, BUCKET),
+        request.getAuditBuilder().getAuditMap());
   }
 
   private Map<String, String> applyAndGetAuditMap(BucketRetention retention, long index) throws IOException {
