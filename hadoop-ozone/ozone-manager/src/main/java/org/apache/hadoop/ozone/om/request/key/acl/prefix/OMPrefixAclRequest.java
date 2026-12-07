@@ -22,6 +22,7 @@ import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.P
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.util.Map;
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.audit.AuditLogger;
@@ -35,6 +36,7 @@ import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.OmPrefixInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
+import org.apache.hadoop.ozone.om.request.util.AclRequestUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -51,6 +53,29 @@ public abstract class OMPrefixAclRequest extends OMClientRequest {
   }
 
   @Override
+  public OMRequest preExecute(OzoneManager ozoneManager) throws IOException {
+    final OMRequest omRequest = super.preExecute(ozoneManager);
+    OzoneObj obj = getOzoneObj();
+    try {
+      obj = ozoneManager.resolveBucketLink(Pair.of(obj.getVolumeName(), obj.getBucketName()), this).update(obj);
+
+      // check Acl
+      if (ozoneManager.getAclsEnabled()) {
+        checkAcls(ozoneManager, OzoneObj.ResourceType.PREFIX,
+            OzoneObj.StoreType.OZONE, IAccessAuthorizer.ACLType.WRITE_ACL,
+            obj.getVolumeName(), obj.getBucketName(), obj.getPrefixName());
+      }
+    } catch (IOException | InvalidPathException ex) {
+      onComplete(obj, false, ex, ozoneManager.getMetrics(), Result.FAILURE, 0, ozoneManager.getAuditLogger(),
+          obj.toAuditMap());
+      throw ex instanceof IOException ? (IOException) ex
+          : new OMException(ex.getMessage(), ex, OMException.ResultCodes.INVALID_PATH);
+    }
+    // Store the bucket that was checked: a link may point to another one when the request is applied.
+    return AclRequestUtil.setObject(omRequest, obj);
+  }
+
+  @Override
   public OMClientResponse validateAndUpdateCache(OzoneManager ozoneManager, ExecutionContext context) {
     final long trxnLogIndex = context.getIndex();
 
@@ -63,7 +88,8 @@ public abstract class OMPrefixAclRequest extends OMClientRequest {
     OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     boolean lockAcquired = false;
     String prefixPath = null;
-    OzoneObj resolvedPrefixObj = null;
+    // preExecute changed the request to the real bucket if it was for a bucket link
+    final OzoneObj resolvedPrefixObj = getOzoneObj();
     OMPrefixAclOpResult operationResult = null;
     boolean opResult = false;
     Result result = null;
@@ -71,18 +97,9 @@ public abstract class OMPrefixAclRequest extends OMClientRequest {
     PrefixManagerImpl prefixManager =
         (PrefixManagerImpl) ozoneManager.getPrefixManager();
     try {
-      resolvedPrefixObj = prefixManager.getResolvedPrefixObj(getOzoneObj());
-      prefixManager.validateOzoneObj(getOzoneObj());
+      prefixManager.validateOzoneObj(resolvedPrefixObj);
       validatePrefixPath(resolvedPrefixObj.getPath());
       prefixPath = resolvedPrefixObj.getPath();
-
-      // check Acl
-      if (ozoneManager.getAclsEnabled()) {
-        checkAcls(ozoneManager, OzoneObj.ResourceType.PREFIX,
-            OzoneObj.StoreType.OZONE, IAccessAuthorizer.ACLType.WRITE_ACL,
-            resolvedPrefixObj.getVolumeName(), resolvedPrefixObj.getBucketName(),
-            resolvedPrefixObj.getPrefixName());
-      }
 
       mergeOmLockDetails(omMetadataManager.getLock()
           .acquireWriteLock(PREFIX_LOCK, prefixPath));
@@ -146,14 +163,8 @@ public abstract class OMPrefixAclRequest extends OMClientRequest {
       }
     }
 
-    OzoneObj obj = resolvedPrefixObj;
-    if (obj == null) {
-      // Fall back to the prefix under link bucket
-      obj = getOzoneObj();
-    }
-
-    Map<String, String> auditMap = obj.toAuditMap();
-    onComplete(obj, opResult, exception, ozoneManager.getMetrics(), result,
+    Map<String, String> auditMap = resolvedPrefixObj.toAuditMap();
+    onComplete(resolvedPrefixObj, opResult, exception, ozoneManager.getMetrics(), result,
         trxnLogIndex, ozoneManager.getAuditLogger(), auditMap);
 
     return omClientResponse;

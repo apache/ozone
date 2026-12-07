@@ -31,8 +31,10 @@ import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.framework;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -42,6 +44,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import org.apache.commons.lang3.tuple.Pair;
@@ -97,7 +100,10 @@ import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
 import org.apache.hadoop.ozone.security.acl.OzoneNativeAuthorizer;
+import org.apache.hadoop.ozone.security.acl.OzoneObj.ResourceType;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.apache.ozone.test.GenericTestUtils;
@@ -340,6 +346,76 @@ public class OMKeyRequestTests {
     assertThat(message.getFormattedMessage()).contains("ret=FAILURE");
     assertSame(e, message.getThrowable());
     return message;
+  }
+
+  /**
+   * Verify that a request that is for a bucket link the user may not read fails in preExecute, and is audited.
+   */
+  protected void assertUnreadableLinkIsAudited(OMClientRequest request, OMAction action) throws IOException {
+    when(ozoneManager.resolveBucketLink(any(Pair.class), any(OMClientRequest.class)))
+        .thenThrow(new OMException("denied", PERMISSION_DENIED));
+    AuditMessage message = assertPreExecuteAclDenialIsAudited(request, action);
+    assertThat(message.getFormattedMessage()).contains(volumeName, bucketName);
+  }
+
+  /**
+   * Enable ACLs, and fail the checks for the keys in the given map with the mapped exception. The checks have to be for
+   * the test bucket, also if the request is for a link to it.
+   * @return the mock that the ACL checks go through
+   */
+  protected OmMetadataReader failAclChecks(Map<String, Exception> exceptionByKey) throws IOException {
+    when(ozoneManager.getAclsEnabled()).thenReturn(true);
+    OmMetadataReader omMetadataReader = (OmMetadataReader) ozoneManager.getOmMetadataReader().get();
+    when(omMetadataReader.checkAcls(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
+        .thenAnswer(invocation -> {
+          assertEquals(volumeName, invocation.getArgument(3));
+          assertEquals(bucketName, invocation.getArgument(4));
+          Exception exception = exceptionByKey.get(invocation.<String>getArgument(5));
+          if (exception != null) {
+            throw exception;
+          }
+          return true;
+        });
+    return omMetadataReader;
+  }
+
+  /**
+   * Verify that the given ACL was checked once for the given key or prefix in the test bucket.
+   */
+  protected void verifyAclCheck(OmMetadataReader omMetadataReader, ResourceType resourceType, ACLType aclType,
+      String name) throws IOException {
+    verify(omMetadataReader).checkAcls(eq(resourceType), any(), eq(aclType), eq(volumeName), eq(bucketName), eq(name),
+        any(), any(), any(), anyBoolean(), any());
+  }
+
+  protected static void verifyNoAclChecks(OmMetadataReader omMetadataReader) throws IOException {
+    verify(omMetadataReader, never())
+        .checkAcls(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+  }
+
+  /**
+   * Run preExecute as the current user.
+   */
+  protected OMRequest preExecute(OMClientRequest request) throws IOException {
+    request.setUGI(UserGroupInformation.getCurrentUser());
+    return request.preExecute(ozoneManager);
+  }
+
+  /**
+   * Make linkVolume/linkBucket a link to the test bucket while the given request is in preExecute, and to a bucket that
+   * does not exist afterwards.
+   */
+  protected OMRequest preExecuteThenReplaceLink(OMClientRequest request, String linkVolume, String linkBucket)
+      throws IOException {
+    Pair<String, String> link = Pair.of(linkVolume, linkBucket);
+    when(ozoneManager.resolveBucketLink(eq(link), any(OMClientRequest.class))).thenReturn(new ResolvedBucket(
+        link, Pair.of(volumeName, bucketName), "owner", getBucketLayout()));
+    OMRequest preExecuted = preExecute(request);
+    ResolvedBucket replaced = new ResolvedBucket(link, Pair.of("other-volume", "other-bucket"), "owner",
+        getBucketLayout());
+    when(ozoneManager.resolveBucketLink(eq(link), any(OMClientRequest.class))).thenReturn(replaced);
+    when(ozoneManager.resolveBucketLink(eq(link))).thenReturn(replaced);
+    return preExecuted;
   }
 
   /**
