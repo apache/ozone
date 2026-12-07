@@ -218,11 +218,14 @@ Cannot reconcile open container
     Assert Later    File ${result} Should    Contain    Failed to process reconciliation status
 
 Close container
-    Execute Later ozone admin    container close "${CONTAINER}"
-    Execute Batch
-    Wait until keyword succeeds    1min    5sec    Container is closed    ${CLOSED_CONTAINER}
+    Execute Later and Expect No Output For ozone admin    container close "${CONTAINER}"
+    # The container may either be in CLOSED or CLOSING state at this point
+    ${output} =    Execute Later ozone admin    container info "${CONTAINER}"
+    Assert Later    File ${output} Should    Contain    CLOS
 
 Reconcile closed container
+    # Reconcile closed container needs CLOSED_CONTAINER to be fully closed
+    Wait until keyword succeeds    1min    5sec    Container is closed    ${CLOSED_CONTAINER}
     ${reconcile_output} =    Execute Later ozone admin    container reconcile --status "${CLOSED_CONTAINER}"
     ${info_output} =    Execute Later ozone admin    container info "${CLOSED_CONTAINER}" --json
 
