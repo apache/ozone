@@ -54,7 +54,6 @@ import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.io.IOUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
-import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
@@ -258,7 +257,7 @@ class TestContainerImporter {
     ContainerID id = ContainerID.valueOf(containerId);
     entries.put(id, ContainerCreateInfo.valueOf(DELETED, -1));
     KeyValueContainerData replicaData = new KeyValueContainerData(containerId, ContainerLayoutVersion.FILE_PER_BLOCK,
-        100, "test", "test", ReplicationType.RATIS, 4);
+        100, "test", "test", null, 4);
     replicaData.setState(CLOSED);
     HddsVolume targetVolume = mock(HddsVolume.class);
     File tarFile = containerTarFile(containerId, replicaData);

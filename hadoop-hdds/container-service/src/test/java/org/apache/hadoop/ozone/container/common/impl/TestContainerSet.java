@@ -57,7 +57,6 @@ import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State;
-import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReportsProto;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
@@ -593,7 +592,7 @@ public class TestContainerSet {
     KeyValueContainerData kvData = new KeyValueContainerData(id,
         ContainerLayoutVersion.FILE_PER_BLOCK,
         (long) StorageUnit.GB.toBytes(5), UUID.randomUUID().toString(),
-        UUID.randomUUID().toString(), ReplicationType.RATIS, replicaIndex);
+        UUID.randomUUID().toString(), null, replicaIndex);
     kvData.setVolume(volume);
     kvData.setState(state);
     return new KeyValueContainer(kvData, new OzoneConfiguration());

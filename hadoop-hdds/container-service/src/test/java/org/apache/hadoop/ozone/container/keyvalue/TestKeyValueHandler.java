@@ -168,8 +168,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -869,7 +869,7 @@ public class TestKeyValueHandler {
     KeyValueHandler kvHandler = handlerWithVolume.getHandler();
 
     assertEquals(ContainerProtos.Result.CLOSED_CONTAINER_IO, kvHandler.handleCreateContainer(
-        createContainerRequest(kvHandler.getDatanodeId(), containerID), null).getResult());
+        createContainerRequest(kvHandler.getDatanodeId(), containerID), null, RATIS).getResult());
     assertNull(handlerWithVolume.getContainerSet().getContainer(containerID));
     assertFalse(containerDirExists(handlerWithVolume, containerID));
     assertWitnessEntry(containerID, entryState, entryReplicaIndex);
@@ -886,13 +886,14 @@ public class TestKeyValueHandler {
     KeyValueHandler kvHandler = handlerWithVolume.getHandler();
     ContainerSet containerSet = handlerWithVolume.getContainerSet();
     ContainerCommandRequestProto createRequest = createContainerRequest(kvHandler.getDatanodeId(), containerID);
-    assertEquals(ContainerProtos.Result.SUCCESS, kvHandler.handleCreateContainer(createRequest, null).getResult());
+    assertEquals(ContainerProtos.Result.SUCCESS,
+        kvHandler.handleCreateContainer(createRequest, null, RATIS).getResult());
     kvHandler.deleteContainer(containerSet.getContainer(containerID), true);
 
     ContainerCommandRequestProto.Builder recoveringRequest = createRequest.toBuilder();
     recoveringRequest.getCreateContainerBuilder().setState(State.RECOVERING).setReplicaIndex(4);
     assertEquals(ContainerProtos.Result.SUCCESS,
-        kvHandler.handleCreateContainer(recoveringRequest.build(), null).getResult());
+        kvHandler.handleCreateContainer(recoveringRequest.build(), null, ReplicationType.EC).getResult());
     Container<?> container = containerSet.getContainer(containerID);
     assertNotNull(container);
     assertTrue(containerDirExists(handlerWithVolume, containerID));
@@ -915,7 +916,7 @@ public class TestKeyValueHandler {
     failWitnessGet.set(true);
 
     assertEquals(ContainerProtos.Result.IO_EXCEPTION, kvHandler.handleCreateContainer(
-        createContainerRequest(kvHandler.getDatanodeId(), containerID), null).getResult());
+        createContainerRequest(kvHandler.getDatanodeId(), containerID), null, RATIS).getResult());
     assertNull(handlerWithVolume.getContainerSet().getContainer(containerID));
     assertFalse(containerDirExists(handlerWithVolume, containerID));
   }
@@ -931,7 +932,7 @@ public class TestKeyValueHandler {
     KeyValueHandler kvHandler = handlerWithVolume.getHandler();
     ContainerSet containerSet = handlerWithVolume.getContainerSet();
     assertEquals(ContainerProtos.Result.SUCCESS, kvHandler.handleCreateContainer(
-        createContainerRequest(kvHandler.getDatanodeId(), containerID), null).getResult());
+        createContainerRequest(kvHandler.getDatanodeId(), containerID), null, RATIS).getResult());
     Container<?> container = containerSet.getContainer(containerID);
     assertNotNull(container);
 
