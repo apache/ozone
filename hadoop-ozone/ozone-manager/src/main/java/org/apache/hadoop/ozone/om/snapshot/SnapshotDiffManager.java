@@ -1174,18 +1174,18 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
         }
       }
     } catch (IOException | RocksDBException exception) {
-      updateJobStatusToFailed(jobKey, jobId, exception.getMessage());
       LOG.error("Caught checked exception during diff report generation for " +
               "volume: {} bucket: {}, fromSnapshot: {} and toSnapshot: {}",
           volumeName, bucketName, fromSnapshotName, toSnapshotName, exception);
+      updateJobStatusToFailed(jobKey, jobId, exception.getMessage());
       // TODO: [SNAPSHOT] Fail gracefully. Also check if it is even needed to
       //  throw this exception.
       throw new RuntimeException(exception);
     } catch (Exception exception) {
-      updateJobStatusToFailed(jobKey, jobId, exception.getMessage());
       LOG.error("Caught unchecked exception during diff report generation " +
               "for volume: {} bucket: {}, fromSnapshot: {} and toSnapshot: {}",
           volumeName, bucketName, fromSnapshotName, toSnapshotName, exception);
+      updateJobStatusToFailed(jobKey, jobId, exception.getMessage());
       // TODO: [SNAPSHOT] Fail gracefully. Also check if it is even needed to
       //  throw this exception.
       throw new RuntimeException(exception);
@@ -1996,16 +1996,19 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
                                               String jobId,
                                               String reason) {
     SnapshotDiffJob snapshotDiffJob = snapDiffJobTable.get(jobKey);
+    if (snapshotDiffJob == null) {
+      LOG.warn("Not marking snapshot diff job {} as FAILED: job no longer exists.", jobKey);
+      return;
+    }
     if (jobId != null && !snapshotDiffJob.getJobId().equals(jobId)) {
       LOG.warn("Not marking snapshot diff job {} as FAILED: task jobId {} was superseded by jobId {}.",
           jobKey, jobId, snapshotDiffJob.getJobId());
       return;
     }
     if (snapshotDiffJob.getStatus() != IN_PROGRESS) {
-      throw new IllegalStateException("Invalid job status for jobID: " +
-          snapshotDiffJob.getJobId() + ". Job's current status is '" +
-          snapshotDiffJob.getStatus() + "', while '" + IN_PROGRESS +
-          "' is expected.");
+      LOG.warn("Not marking snapshot diff job {} as FAILED: current status is {}.",
+          jobKey, snapshotDiffJob.getStatus());
+      return;
     }
     snapshotDiffJob.setStatus(FAILED);
     if (org.apache.commons.lang3.StringUtils.isNotEmpty(reason)) {
