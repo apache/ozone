@@ -223,6 +223,9 @@ public class TestMissingRatisReplica {
       var write = ContainerTestHelper.getWriteChunkRequest(pipeline, ContainerTestHelper.getTestBlockID(other), 32);
       assertEquals(ContainerProtos.Result.SUCCESS, ratis.sendCommand(write).getResult());
       assertTrue(cluster.getStorageContainerManager().getPipelineManager().getPipeline(pipeline.getId()).isOpen());
+      // The leader lacks the container, so it must submit the close for the followers to apply.
+      waitForRepair(cm, id);
+      assertTrue(cluster.getStorageContainerManager().getPipelineManager().getPipeline(pipeline.getId()).isOpen());
     } finally {
       clientManager.releaseClient(ratis, false);
     }

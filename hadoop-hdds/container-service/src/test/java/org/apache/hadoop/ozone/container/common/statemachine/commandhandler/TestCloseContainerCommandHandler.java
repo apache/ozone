@@ -24,6 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.argThat;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -249,6 +250,31 @@ public class TestCloseContainerCommandHandler {
 
     Exception e = assertThrows(ContainerNotFoundException.class, () -> controller.markContainerForClose(containerID));
     assertThat(e).hasMessageContaining(" " + ContainerID.valueOf(containerID) + " ");
+  }
+
+  @ContainerLayoutTestInfo.ContainerTest
+  public void closeMissingContainerSubmitsThroughPipeline(ContainerLayoutVersion layout) throws Exception {
+    initLayoutVersion(layout);
+    long containerID = 2L;
+    containerSet.getMissingContainerSet().add(containerID);
+
+    subject.handle(new CloseContainerCommand(containerID, nonExistentPipelineID), ozoneContainer, context, null);
+    waitTillFinishExecution(subject);
+    verify(writeChannel, never()).submitRequest(any(), any());
+
+    subject.handle(new CloseContainerCommand(containerID, pipelineID), ozoneContainer, context, null);
+    waitTillFinishExecution(subject);
+    verify(writeChannel).submitRequest(argThat(request -> request.getContainerID() == containerID
+        && request.getCmdType() == ContainerProtos.Type.CloseContainer), eq(pipelineID));
+    verify(containerHandler, never()).markContainerForClose(any());
+  }
+
+  @ContainerLayoutTestInfo.ContainerTest
+  public void closeNonExistentContainerDoesNotSubmit(ContainerLayoutVersion layout) throws Exception {
+    initLayoutVersion(layout);
+    subject.handle(new CloseContainerCommand(1L, pipelineID), ozoneContainer, context, null);
+    waitTillFinishExecution(subject);
+    verify(writeChannel, never()).submitRequest(any(), any());
   }
 
   private CloseContainerCommand closeWithKnownPipeline() {
