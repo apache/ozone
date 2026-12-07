@@ -39,6 +39,11 @@ import org.apache.hadoop.ozone.om.helpers.VersionIdGenerator;
  * regression an affected key's ids climb by one until proposals overtake them
  * again: the versions stay ordered and only the id's reading as a time
  * degrades.
+ *
+ * <p>The floor only sees the current version. If the newest version got its id
+ * from the floor and is then permanently deleted, the next version can be
+ * given that id again while the clock still lags. HDDS-18042 tracks keeping a
+ * per-key high-water mark across that deletion.
  */
 public class VersionIdAllocator {
 

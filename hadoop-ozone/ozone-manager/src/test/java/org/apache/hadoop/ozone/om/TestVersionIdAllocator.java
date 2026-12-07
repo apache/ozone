@@ -140,9 +140,33 @@ public class TestVersionIdAllocator {
         () -> allocator().allocate(VersionIdGenerator.UNSET_VERSION_ID, null));
   }
 
+  /**
+   * A generator that proposes the reserved unset value would have every version
+   * it creates read back as one that predates versioning.
+   */
+  @Test
+  void aGeneratorCannotProposeTheUnsetValue() {
+    VersionIdAllocator allocator = new VersionIdAllocator(() -> VersionIdGenerator.UNSET_VERSION_ID);
+    assertThrows(IllegalStateException.class, allocator::propose);
+  }
+
   @Test
   void theAllocatorTakesItsGeneratorFromConfiguration() {
-    assertInstanceOf(UniqueIdVersionIdGenerator.class,
-        new VersionIdAllocator(new OzoneConfiguration()).getGenerator());
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setClass(OMConfigKeys.OZONE_OM_VERSIONING_VERSION_ID_GENERATOR, FixedVersionIdGenerator.class,
+        VersionIdGenerator.class);
+    VersionIdAllocator allocator = new VersionIdAllocator(conf);
+    assertInstanceOf(FixedVersionIdGenerator.class, allocator.getGenerator());
+    assertEquals(FixedVersionIdGenerator.VERSION_ID, allocator.propose());
+  }
+
+  /** A non-default generator, so the test fails if the configuration is ignored. */
+  public static class FixedVersionIdGenerator implements VersionIdGenerator {
+    static final long VERSION_ID = 42L;
+
+    @Override
+    public long generateVersionId() {
+      return VERSION_ID;
+    }
   }
 }
