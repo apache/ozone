@@ -263,8 +263,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
 
       // Older open keys do not have a bucket ID. For those, an overwrite can retain an older key ID.
       Long openBucketObjectID = omKeyInfo.getOpenBucketObjectID();
-      if (isOpenKeyBucketIdEnabled(omMetadataManager) &&
-          (openBucketObjectID != null ? openBucketObjectID != omBucketInfo.getObjectID() :
+      if (isOpenKeyBucketIdEnabled() && (openBucketObjectID != null ? openBucketObjectID != omBucketInfo.getObjectID() :
               Long.compareUnsigned(omKeyInfo.getObjectID(), omBucketInfo.getObjectID()) < 0 &&
                   (keyToDelete == null || keyToDelete.getObjectID() != omKeyInfo.getObjectID()))) {
         throw new OMException("Open key " + keyName + " belongs to an earlier bucket", KEY_NOT_FOUND);

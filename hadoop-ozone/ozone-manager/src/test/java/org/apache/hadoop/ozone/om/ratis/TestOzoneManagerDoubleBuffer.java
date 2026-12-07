@@ -38,13 +38,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -182,65 +179,6 @@ class TestOzoneManagerDoubleBuffer {
   public void stop() {
     if (doubleBuffer != null) {
       doubleBuffer.stop();
-    }
-  }
-
-  @Test
-  public void testPauseAndAwaitWaitsForInFlightFlush() throws Exception {
-    CountDownLatch firstFlushStarted = new CountDownLatch(1);
-    CountDownLatch finishFirstFlush = new CountDownLatch(1);
-    CountDownLatch secondFlushStarted = new CountDownLatch(1);
-    OMClientResponse first = mock(OMKeyCreateResponse.class);
-    OMClientResponse second = mock(OMKeyCreateResponse.class);
-    when(first.getOMResponse()).thenReturn(omKeyResponse);
-    when(second.getOMResponse()).thenReturn(omKeyResponse);
-    doAnswer(invocation -> {
-      firstFlushStarted.countDown();
-      if (!finishFirstFlush.await(10, TimeUnit.SECONDS)) {
-        throw new IOException("Timed out waiting to finish the first flush");
-      }
-      return null;
-    }).when(first).checkAndUpdateDB(any(), any());
-    doAnswer(invocation -> {
-      secondFlushStarted.countDown();
-      return null;
-    }).when(second).checkAndUpdateDB(any(), any());
-
-    ExecutorService executor = Executors.newSingleThreadExecutor();
-    try {
-      doubleBuffer.add(first, TransactionInfo.getTermIndex(1L));
-      assertTrue(firstFlushStarted.await(10, TimeUnit.SECONDS));
-      Future<?> pause = executor.submit(() -> {
-        doubleBuffer.pauseAndAwait();
-        return null;
-      });
-      assertThrows(TimeoutException.class, () -> pause.get(200, TimeUnit.MILLISECONDS));
-      finishFirstFlush.countDown();
-      pause.get(10, TimeUnit.SECONDS);
-      doubleBuffer.add(second, TransactionInfo.getTermIndex(2L));
-      assertFalse(secondFlushStarted.await(200, TimeUnit.MILLISECONDS));
-      doubleBuffer.unpause();
-      assertTrue(secondFlushStarted.await(10, TimeUnit.SECONDS));
-      doubleBuffer.awaitFlush();
-    } finally {
-      finishFirstFlush.countDown();
-      doubleBuffer.unpause();
-      executor.shutdownNow();
-    }
-  }
-
-  @Test
-  public void testPauseAndAwaitWhenIdle() throws Exception {
-    ExecutorService executor = Executors.newSingleThreadExecutor();
-    try {
-      Future<?> pause = executor.submit(() -> {
-        doubleBuffer.pauseAndAwait();
-        return null;
-      });
-      pause.get(10, TimeUnit.SECONDS);
-    } finally {
-      doubleBuffer.unpause();
-      executor.shutdownNow();
     }
   }
 

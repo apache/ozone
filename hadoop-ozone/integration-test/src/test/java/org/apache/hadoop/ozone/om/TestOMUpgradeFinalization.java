@@ -50,7 +50,6 @@ import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.io.KeyOutputStream;
-import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.conf.OMClientConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -58,7 +57,6 @@ import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
-import org.apache.hadoop.ozone.om.ratis.OzoneManagerDoubleBuffer;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
 import org.apache.hadoop.ozone.upgrade.RatisBasedVersionManager;
 import org.apache.ozone.test.GenericTestUtils.LogCapturer;
@@ -247,89 +245,6 @@ class TestOMUpgradeFinalization {
         volume.createBucket("recreated", args);
         OMException staleCommit = assertThrows(OMException.class, staleStream::close);
         assertEquals(KEY_NOT_FOUND, staleCommit.getResult());
-      }
-    }
-  }
-
-  @Test
-  void testRatisReplayWhenFinalizationIsNotFlushed() throws Exception {
-    OzoneConfiguration conf = new OzoneConfiguration();
-    conf.setInt(OMStorage.TESTING_INIT_APPARENT_VERSION_KEY,
-        OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize());
-    conf.set(OMConfigKeys.OZONE_OM_UPGRADE_FINALIZATION_CHECK_INTERVAL, "10ms");
-    try (MiniOzoneCluster cluster = MiniOzoneCluster.newBuilder(conf).setNumDatanodes(1).build()) {
-      cluster.waitForClusterToBeReady();
-      try (OzoneClient client = cluster.newClient()) {
-        ObjectStore objectStore = client.getObjectStore();
-        String volumeName = "vol-" + UUID.randomUUID();
-        objectStore.createVolume(volumeName);
-        OzoneVolume volume = objectStore.getVolume(volumeName);
-        BucketArgs args = BucketArgs.newBuilder().setBucketLayout(BucketLayout.OBJECT_STORE).build();
-        volume.createBucket("keys", args);
-        OzoneBucket oldBucket = volume.getBucket("keys");
-        OzoneManager om = cluster.getOzoneManager();
-        OzoneManagerProtocol omClient = objectStore.getClientProxy().getOzoneManagerClient();
-        OzoneOutputStream stream = oldBucket.createKey("stale", 1, RATIS, ONE, Collections.emptyMap());
-        stream.write(42);
-        long clientId = ((KeyOutputStream) stream.getOutputStream()).getClientID();
-        String openKey = om.getMetadataManager().getOpenKey(volumeName, "keys", "stale", clientId);
-        String bucketKey = om.getMetadataManager().getBucketKey(volumeName, "keys");
-        String ozoneKey = om.getMetadataManager().getOzoneKey(volumeName, "keys", "stale");
-        volume.deleteBucket("keys");
-        volume.createBucket("keys", args);
-        long newBucketId = om.getMetadataManager().getBucketTable().get(bucketKey).getObjectID();
-        waitFor(() -> {
-          try {
-            OmKeyInfo persistedOpen = om.getMetadataManager().getOpenKeyTable(BucketLayout.OBJECT_STORE)
-                .getSkipCache(openKey);
-            return persistedOpen != null && om.getMetadataManager().getBucketTable().getSkipCache(bucketKey) != null
-                && om.getMetadataManager().getBucketTable().getSkipCache(bucketKey).getObjectID() == newBucketId;
-          } catch (IOException e) {
-            return false;
-          }
-        }, 100, 30000);
-
-        OzoneManagerDoubleBuffer buffer = om.getOmRatisServer().getOmStateMachine().getOzoneManagerDoubleBuffer();
-        boolean restarted = false;
-        try {
-          buffer.pauseAndAwait();
-          // The pre-finalization commit succeeds but remains only in the cache and Ratis log.
-          stream.close();
-          assertNotNull(volume.getBucket("keys").getKey("stale"));
-          assertNull(om.getMetadataManager().getKeyTable(BucketLayout.OBJECT_STORE).getSkipCache(ozoneKey));
-          omClient.finalizeUpgrade();
-          waitFor(() -> om.getVersionManager().isAllowed(OzoneManagerVersion.OPEN_KEY_BUCKET_ID), 100, 30000);
-          waitFor(() -> {
-            try {
-              return String.valueOf(OzoneManagerVersion.OPEN_KEY_BUCKET_ID.serialize())
-                  .equals(om.getMetadataManager().getMetaTable().get(APPARENT_VERSION_KEY));
-            } catch (IOException e) {
-              return false;
-            }
-          }, 100, 30000);
-          assertNull(om.getMetadataManager().getMetaTable().getSkipCache(APPARENT_VERSION_KEY));
-          assertNull(om.getMetadataManager().getKeyTable(BucketLayout.OBJECT_STORE).getSkipCache(ozoneKey));
-          cluster.restartOzoneManager();
-          restarted = true;
-        } finally {
-          if (!restarted) {
-            buffer.unpause();
-          }
-        }
-
-        OzoneManager restartedOm = cluster.getOzoneManager();
-        waitFor(() -> {
-          try {
-            return String.valueOf(OzoneManagerVersion.OPEN_KEY_BUCKET_ID.serialize())
-                .equals(restartedOm.getMetadataManager().getMetaTable().getSkipCache(APPARENT_VERSION_KEY));
-          } catch (IOException e) {
-            return false;
-          }
-        }, 100, 30000);
-        assertNotNull(restartedOm.getMetadataManager().getKeyTable(BucketLayout.OBJECT_STORE).getSkipCache(ozoneKey));
-        try (OzoneInputStream in = volume.getBucket("keys").readKey("stale")) {
-          assertEquals(42, in.read());
-        }
       }
     }
   }

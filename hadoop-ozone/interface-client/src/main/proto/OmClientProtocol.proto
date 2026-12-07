@@ -1272,7 +1272,7 @@ message KeyInfo {
     optional uint64 expectedDataGeneration = 22;
     // See KeyArgs.partIv. Only set on the open key of a multipart upload part.
     optional bytes partIv = 23;
-    // Bucket object ID at open time, persisted only in the open key table.
+    // Bucket object ID at open time. Only set on open keys; cleared on commit and not persisted in the key table.
     optional uint64 openBucketObjectID = 24;
 }
 
