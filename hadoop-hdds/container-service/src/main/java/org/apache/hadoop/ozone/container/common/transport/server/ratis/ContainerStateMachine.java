@@ -77,6 +77,7 @@ import org.apache.hadoop.ozone.HddsDatanodeService;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.common.utils.BufferUtils;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
+import org.apache.hadoop.ozone.container.common.impl.ContainerStorageTypeChecks;
 import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher;
 import org.apache.hadoop.ozone.container.common.statemachine.DatanodeConfiguration;
 import org.apache.hadoop.ozone.container.keyvalue.impl.KeyValueStreamDataChannel;
@@ -150,6 +151,7 @@ public class ContainerStateMachine extends BaseStateMachine {
   private final ContainerController containerController;
   private final XceiverServerRatis ratisServer;
   private final ReplicationType replicationType;
+  private final ContainerStorageTypeChecks storageTypeChecks;
   private final NavigableMap<Long, WriteFutures> writeChunkFutureMap;
 
   private final long writeChunkWaitMaxNs;
@@ -263,6 +265,7 @@ public class ContainerStateMachine extends BaseStateMachine {
     Preconditions.checkArgument(replicationType == ReplicationType.RATIS || replicationType == ReplicationType.CHAINED,
         "Unexpected replicationType %s", replicationType);
     this.replicationType = replicationType;
+    this.storageTypeChecks = ContainerStorageTypeChecks.select(conf);
     this.datanodeService = hddsDatanodeService;
     this.dispatcher = dispatcher;
     this.containerController = containerController;
@@ -1262,7 +1265,7 @@ public class ContainerStateMachine extends BaseStateMachine {
             && r.getResult() != ContainerProtos.Result.CONTAINER_NOT_OPEN
             && r.getResult() != ContainerProtos.Result.CLOSED_CONTAINER_IO
             && r.getResult() != ContainerProtos.Result.CHUNK_FILE_INCONSISTENCY
-            && r.getResult() != ContainerProtos.Result.INVALID_ARGUMENT) {
+            && !storageTypeChecks.isIgnorableFailure(r.getResult())) {
           StorageContainerException sce =
               new StorageContainerException(r.getMessage(), r.getResult());
           LOG.error(

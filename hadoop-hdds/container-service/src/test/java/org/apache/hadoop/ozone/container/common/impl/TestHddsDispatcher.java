@@ -430,8 +430,7 @@ public class TestHddsDispatcher {
       assertEquals(1, response.getListBlock().getBlockDataList().size());
       for (ContainerProtos.BlockData blockData :
           response.getListBlock().getBlockDataList()) {
-        assertEquals(writeChunkRequest.getWriteChunk().getBlockID().toBuilder()
-                .setStorageTypeID(HddsProtos.StorageTypeProto.DISK.getNumber()).build(),
+        assertEquals(writeChunkRequest.getWriteChunk().getBlockID(),
             blockData.getBlockID());
         assertEquals(writeChunkRequest.getWriteChunk().getChunkData()
             .getLen(), blockData.getSize());
@@ -452,6 +451,7 @@ public class TestHddsDispatcher {
     hddsDirs.append("[SSD]").append(ssdVolume).append(',').append("[DISK]").append(diskVolume);
     UUID scmId = UUID.randomUUID();
     OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED, true);
     conf.set(ScmConfigKeys.HDDS_DATANODE_DIR_KEY, hddsDirs.toString());
     DatanodeDetails dd = randomDatanodeDetails();
     HddsDispatcher dispatcher = createDispatcher(dd, scmId, conf);
@@ -512,6 +512,7 @@ public class TestHddsDispatcher {
     File diskVolume = Files.createTempDirectory(tempDir, "disk").toFile();
     hddsDirs.append("[SSD]").append(ssdVolume).append(',').append("[DISK]").append(diskVolume);
     OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED, true);
     conf.set(ScmConfigKeys.HDDS_DATANODE_DIR_KEY, hddsDirs.toString());
     HddsDispatcher dispatcher = createDispatcher(randomDatanodeDetails(), UUID.randomUUID(), conf);
     long containerID = 1L;
@@ -541,6 +542,7 @@ public class TestHddsDispatcher {
   public void testCreateContainerRejectsInvalidStorageType() throws IOException {
     File diskVolume = Files.createTempDirectory(tempDir, "disk").toFile();
     OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED, true);
     conf.set(ScmConfigKeys.HDDS_DATANODE_DIR_KEY, diskVolume.getAbsolutePath());
     DatanodeDetails dd = randomDatanodeDetails();
     HddsDispatcher dispatcher = createDispatcher(dd, UUID.randomUUID(), conf);
@@ -578,6 +580,7 @@ public class TestHddsDispatcher {
   public void testInvalidStorageTypeDoesNotMarkContainerUnhealthy() throws IOException {
     File diskVolume = Files.createTempDirectory(tempDir, "disk").toFile();
     OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED, true);
     conf.set(ScmConfigKeys.HDDS_DATANODE_DIR_KEY, diskVolume.getAbsolutePath());
     DatanodeDetails dd = randomDatanodeDetails();
     HddsDispatcher dispatcher = createDispatcher(dd, UUID.randomUUID(), conf);
@@ -616,6 +619,7 @@ public class TestHddsDispatcher {
   public void testStorageTypeMismatchDoesNotMarkContainerUnhealthy() throws IOException {
     File diskVolume = Files.createTempDirectory(tempDir, "disk").toFile();
     OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED, true);
     conf.set(ScmConfigKeys.HDDS_DATANODE_DIR_KEY, diskVolume.getAbsolutePath());
     DatanodeDetails dd = randomDatanodeDetails();
     HddsDispatcher dispatcher = createDispatcher(dd, UUID.randomUUID(), conf);
@@ -659,6 +663,7 @@ public class TestHddsDispatcher {
   public void testWriteChunkWithInvalidEmbeddedBlockHasNoSideEffects() throws IOException {
     File diskVolume = Files.createTempDirectory(tempDir, "disk").toFile();
     OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED, true);
     conf.set(ScmConfigKeys.HDDS_DATANODE_DIR_KEY, diskVolume.getAbsolutePath());
     DatanodeDetails dd = randomDatanodeDetails();
     HddsDispatcher dispatcher = createDispatcher(dd, UUID.randomUUID(), conf);
@@ -930,8 +935,7 @@ public class TestHddsDispatcher {
       assertEquals(1, response.getListBlock().getBlockDataList().size());
       for (ContainerProtos.BlockData blockData :
           response.getListBlock().getBlockDataList()) {
-        assertEquals(writeChunkRequest.getWriteChunk().getBlockID().toBuilder()
-                .setStorageTypeID(HddsProtos.StorageTypeProto.DISK.getNumber()).build(),
+        assertEquals(writeChunkRequest.getWriteChunk().getBlockID(),
             blockData.getBlockID());
         assertEquals(writeChunkRequest.getWriteChunk().getChunkData()
             .getLen(), blockData.getSize());
@@ -980,7 +984,7 @@ public class TestHddsDispatcher {
       handlers.put(containerType,
           Handler.getHandlerForContainerType(containerType, conf,
               context.getParent().getDatanodeDetails().getUuidString(),
-              containerSet, volumeSet, volumeChoosingPolicy, metrics, NO_OP_ICR_SENDER,
+              containerSet, volumeSet, VolumeChoosingPolicyFactory.getPolicy(conf), metrics, NO_OP_ICR_SENDER,
               new ContainerChecksumTreeManager(conf)));
     }
 

@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import org.apache.hadoop.fs.StorageType;
@@ -170,9 +171,10 @@ public class ContainerImporter {
     // Choose volume that can hold both container in tmp and dest directory
     LOG.debug("Choosing volume to reserve space : {}, storageType: {}",
         spaceToReserve, storageType);
-    return volumeChoosingPolicy.chooseVolume(
-        StorageVolumeUtil.getHddsVolumesList(volumeSet.getVolumesList()),
-        spaceToReserve, storageType);
+    List<HddsVolume> volumes = StorageVolumeUtil.getHddsVolumesList(volumeSet.getVolumesList());
+    return storageType == null
+        ? volumeChoosingPolicy.chooseVolume(volumes, spaceToReserve)
+        : volumeChoosingPolicy.chooseVolume(volumes, spaceToReserve, storageType);
   }
 
   public static Path getUntarDirectory(HddsVolume hddsVolume) {
