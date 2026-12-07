@@ -59,6 +59,7 @@ import org.apache.hadoop.ipc_.CallerContext;
 import org.apache.hadoop.ipc_.RemoteException;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneAcl;
+import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
 import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
@@ -114,6 +115,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Allocat
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AllocateBlockResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketInfo;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketOwnerInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CancelDelegationTokenResponseProto;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CancelPrepareRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CancelPrepareResponse;
@@ -241,6 +243,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetAclR
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketPropertyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketPropertyResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetLifecycleConfigurationRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetObjectRetentionRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetS3SecretRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetS3SecretResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetSafeModeRequest;
@@ -662,6 +665,24 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     OMResponse resp = handleError(submitRequest(omRequest));
 
     return BucketInfoWithS3Context.fromProtobuf(resp);
+  }
+
+  @Override
+  public BucketOwnerInfo getS3BucketOwner(String bucketName) throws IOException {
+    InfoBucketRequest request = InfoBucketRequest.newBuilder()
+        .setVolumeName(OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT)
+        .setBucketName(bucketName)
+        .setOwnerOnly(true)
+        .build();
+    OMRequest omRequest = createOMRequest(Type.InfoBucket)
+        .setInfoBucketRequest(request)
+        .setAssumeS3Context(true)
+        .build();
+    OMResponse response = handleError(submitRequest(omRequest));
+    if (!response.getInfoBucketResponse().hasBucketOwnerInfo()) {
+      throw new IOException("OzoneManager did not return the S3 bucket owner information");
+    }
+    return response.getInfoBucketResponse().getBucketOwnerInfo();
   }
 
   /**
@@ -3016,6 +3037,29 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     GetObjectRetentionResponse resp = handleError(submitRequest(omRequest)).getGetObjectRetentionResponse();
 
     return ObjectRetention.fromProto(resp.getRetention());
+  }
+
+  @Override
+  public void setObjectRetention(OmKeyArgs args, ObjectRetention retention, boolean bypassGovernanceRetention)
+      throws IOException {
+    KeyArgs keyArgs = KeyArgs.newBuilder()
+        .setVolumeName(args.getVolumeName())
+        .setBucketName(args.getBucketName())
+        .setKeyName(args.getKeyName())
+        .setBypassGovernanceRetention(bypassGovernanceRetention)
+        .build();
+    SetObjectRetentionRequest.Builder request = SetObjectRetentionRequest.newBuilder().setKeyArgs(keyArgs);
+    if (!Objects.requireNonNull(retention, "retention == null").isEmpty()) {
+      if (retention.getRetentionDate() < 0) {
+        throw new IOException("RetainUntilDate must not be negative");
+      }
+      request.setRetention(retention.toProto());
+    }
+    OMRequest omRequest = createOMRequest(Type.SetObjectRetention)
+        .setAssumeS3Context(args.isAssumeS3Context())
+        .setSetObjectRetentionRequest(request)
+        .build();
+    handleError(submitRequest(omRequest));
   }
 
   @Override

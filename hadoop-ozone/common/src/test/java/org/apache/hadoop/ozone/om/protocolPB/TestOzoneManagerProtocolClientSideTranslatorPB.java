@@ -554,6 +554,29 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
     assertThat(bytes.getPurgeableDirBytes()).isEqualTo(-1L);
   }
 
+  @Test
+  void setObjectRetentionSerializesTheBypassAndAnExplicitRemoval() throws IOException {
+    CapturingTransport transport = new CapturingTransport();
+    OzoneManagerProtocolClientSideTranslatorPB client =
+        new OzoneManagerProtocolClientSideTranslatorPB(transport, "client-id");
+    OmKeyArgs key = new OmKeyArgs.Builder().setVolumeName("volume").setBucketName("bucket").setKeyName("key").build();
+
+    client.setObjectRetention(key.toBuilder().setAssumeS3Context(true).build(), ObjectRetention.empty(), true);
+
+    OMRequest request = transport.getLastRequest();
+    assertThat(request.getCmdType()).isEqualTo(Type.SetObjectRetention);
+    assertThat(request.getAssumeS3Context()).isTrue();
+    assertThat(request.getSetObjectRetentionRequest().getKeyArgs().getBypassGovernanceRetention()).isTrue();
+    assertThat(request.getSetObjectRetentionRequest().hasRetention()).isFalse();
+
+    ObjectRetention retention = new ObjectRetention(RetentionMode.GOVERNANCE, 1234L, null);
+    client.setObjectRetention(key, retention, false);
+
+    request = transport.getLastRequest();
+    assertThat(request.getSetObjectRetentionRequest().getKeyArgs().getBypassGovernanceRetention()).isFalse();
+    assertThat(request.getSetObjectRetentionRequest().getRetention()).isEqualTo(retention.toProto());
+  }
+
   private static final class CapturingTransport implements OmTransport {
     private OMRequest lastRequest;
 

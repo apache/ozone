@@ -43,6 +43,7 @@ import org.apache.hadoop.ozone.om.request.key.OMKeyDeleteRequestWithFSO;
 import org.apache.hadoop.ozone.om.request.key.OMKeyRenameRequest;
 import org.apache.hadoop.ozone.om.request.key.OMKeyRenameRequestWithFSO;
 import org.apache.hadoop.ozone.om.request.key.OMKeyRequest;
+import org.apache.hadoop.ozone.om.request.key.OMKeySetRetentionRequest;
 import org.apache.hadoop.ozone.om.request.key.OMKeySetTimesRequest;
 import org.apache.hadoop.ozone.om.request.key.OMKeySetTimesRequestWithFSO;
 import org.apache.hadoop.ozone.om.request.key.OMKeysDeleteRequest;
@@ -193,6 +194,9 @@ public final class BucketLayoutAwareOMKeyRequestFactory {
     addRequestClass(Type.SetTimes,
         OMKeySetTimesRequestWithFSO.class,
         BucketLayout.FILE_SYSTEM_OPTIMIZED);
+
+    addRequestClass(Type.SetObjectRetention,
+        OMKeySetRetentionRequest.class, BucketLayout.OBJECT_STORE);
 
     // PutObjectTagging
     addRequestClass(Type.PutObjectTagging,

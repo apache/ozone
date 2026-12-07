@@ -346,6 +346,7 @@ public final class OmUtils {
     case SetSnapshotProperty:
     case QuotaRepair:
     case PutObjectTagging:
+    case SetObjectRetention:
     case DeleteObjectTagging:
     case DeleteRevokedSTSTokens:
     case PutBucketTagging:
@@ -479,6 +480,7 @@ public final class OmUtils {
     case SetSnapshotProperty:
     case QuotaRepair:
     case PutObjectTagging:
+    case SetObjectRetention:
     case DeleteObjectTagging:
     case AssumeRole:
     case RevokeSTSToken:

@@ -292,6 +292,8 @@ public enum S3ErrorTable {
       return INVALID_PART;
     case INVALID_PART_ORDER:
       return INVALID_PART_ORDER;
+    case RETENTION_DATE_BEFORE_EVENT_HOLD:
+      return INVALID_ARGUMENT;
     case INVALID_REQUEST:
     case NOT_A_FILE:
       return INVALID_REQUEST;

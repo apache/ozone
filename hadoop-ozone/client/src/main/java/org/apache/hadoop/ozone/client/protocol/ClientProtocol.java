@@ -73,6 +73,7 @@ import org.apache.hadoop.ozone.om.helpers.TenantUserInfoValue;
 import org.apache.hadoop.ozone.om.helpers.TenantUserList;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketOwnerInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRoleInfo;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
@@ -342,6 +343,9 @@ public interface ClientProtocol {
    */
   OzoneBucket getBucketDetails(String volumeName, String bucketName)
       throws IOException;
+
+  /** Looks up the owner and volume of the bucket named in the S3 request. */
+  BucketOwnerInfo getS3BucketOwner(String bucketName) throws IOException;
 
   /**
    * Returns the List of Buckets in the Volume that matches the bucketPrefix,
@@ -1766,6 +1770,13 @@ public interface ClientProtocol {
    * @throws IOException
    */
   ObjectRetention getObjectRetention(String volumeName, String bucketName, String keyName) throws IOException;
+
+  /**
+   * Set or clear the retention on an existing key.
+   * The volume name may be null to resolve it from the S3 request context.
+   */
+  void setObjectRetention(String volumeName, String bucketName, String keyName,
+      ObjectRetention retention, boolean bypassGovernanceRetention) throws IOException;
 
   /**
    * Sets the tags to an existing key.

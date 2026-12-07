@@ -1343,6 +1343,12 @@ public class OzoneBucket extends WithMetadata {
     return proxy.getObjectRetention(volumeName, name, keyName);
   }
 
+  /** Set the key's retention. Pass {@link ObjectRetention#empty()} to remove it when authorized. */
+  public void setObjectRetention(String keyName, ObjectRetention retention, boolean bypassGovernanceRetention)
+      throws IOException {
+    proxy.setObjectRetention(volumeName, name, keyName, retention, bypassGovernanceRetention);
+  }
+
   /**
    * Sets the tags to an existing key.
    * @param keyName Key name.

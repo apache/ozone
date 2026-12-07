@@ -56,6 +56,20 @@ public class OmConfig extends ReconfigurableConfig {
   private boolean fileSystemPathEnabled;
 
   @Config(
+      key = "ozone.om.object.lock.compliance.reduce.enabled",
+      defaultValue = "false",
+      type = ConfigType.BOOLEAN,
+      reconfigurable = true,
+      description = "Allow Ozone administrators to reduce or remove Compliance retention through PutObjectRetention.",
+      tags = {ConfigTag.OM, ConfigTag.SECURITY}
+  )
+  private volatile boolean complianceRetentionReductionEnabled;
+
+  public boolean isComplianceRetentionReductionEnabled() {
+    return complianceRetentionReductionEnabled;
+  }
+
+  @Config(
       key = "ozone.om.keyname.character.check.enabled",
       defaultValue = "false",
       description = "If true, then enable to check if the key name " +

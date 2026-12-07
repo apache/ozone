@@ -668,6 +668,16 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
   void checkAcls(ResourceType resType, StoreType store,
       ACLType acl, String vol, String bucket, String key)
       throws IOException {
+    checkAcls(resType, store, acl, vol, bucket, key, true);
+  }
+
+  /** Checks READ on a named link bucket, as required when following a link. */
+  void checkLinkBucketRead(String vol, String bucket) throws IOException {
+    checkAcls(ResourceType.BUCKET, StoreType.OZONE, ACLType.READ, vol, bucket, null, false);
+  }
+
+  private void checkAcls(ResourceType resType, StoreType store, ACLType acl, String vol, String bucket, String key,
+      boolean checkParentVolume) throws IOException {
     UserGroupInformation user;
     if (getS3Auth() != null) {
       final String effectiveAccessId = OzoneManager.getS3AuthEffectiveAccessId();
@@ -680,15 +690,16 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
 
     InetAddress remoteIp = ProtobufRpcEngine.Server.getRemoteIp();
     String volumeOwner = ozoneManager.getVolumeOwner(vol, acl, resType);
-    String bucketOwner = ozoneManager.getBucketOwner(vol, bucket, acl, resType);
-
-    OzoneAclUtils.checkAllAcls(this, resType, store, acl,
-        vol, bucket, key, volumeOwner, bucketOwner,
-        user != null ? user : getRemoteUser(),
-        remoteIp != null ? remoteIp :
-            ozoneManager.getOmRpcServerAddr().getAddress(),
-        remoteIp != null ? remoteIp.getHostName() :
-            ozoneManager.getOmRpcServerAddr().getHostName());
+    UserGroupInformation caller = user != null ? user : getRemoteUser();
+    InetAddress address = remoteIp != null ? remoteIp : ozoneManager.getOmRpcServerAddr().getAddress();
+    String host = remoteIp != null ? remoteIp.getHostName() : ozoneManager.getOmRpcServerAddr().getHostName();
+    if (checkParentVolume) {
+      String bucketOwner = ozoneManager.getBucketOwner(vol, bucket, acl, resType);
+      OzoneAclUtils.checkAllAcls(this, resType, store, acl, vol, bucket, key, volumeOwner, bucketOwner,
+          caller, address, host);
+    } else {
+      checkAcls(resType, store, acl, vol, bucket, key, caller, address, host, true, volumeOwner);
+    }
   }
 
   /**
@@ -769,8 +780,16 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
    */
   public boolean checkAcls(OzoneObj obj, RequestContext.Builder contextBuilder,
       boolean throwIfPermissionDenied) throws OMException {
+    return checkAcls(obj, contextBuilder, throwIfPermissionDenied, null);
+  }
 
+  /** Authorize a target resource for an explicit dependent S3 action within the same request. */
+  public boolean checkAcls(OzoneObj obj, RequestContext.Builder contextBuilder,
+      boolean throwIfPermissionDenied, String s3Action) throws OMException {
     maybeAddToContextFromThreadLocal(contextBuilder);
+    if (s3Action != null) {
+      contextBuilder.setS3Action(s3Action);
+    }
     final RequestContext context = contextBuilder.build();
 
     if (!captureLatencyNs(perfMetrics::setCheckAccessLatencyNs,

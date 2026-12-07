@@ -184,6 +184,7 @@ import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OmTransportFactory;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerClientProtocol;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolClientSideTranslatorPB;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketOwnerInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRoleInfo;
 import org.apache.hadoop.ozone.security.GDPRSymmetricKey;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
@@ -1375,6 +1376,15 @@ public class RpcClient implements ClientProtocol {
     OmBucketInfo bucketInfo =
         ozoneManagerClient.getBucketInfo(volumeName, bucketName);
     return buildOzoneBucket(bucketInfo);
+  }
+
+  @Override
+  public BucketOwnerInfo getS3BucketOwner(String bucketName) throws IOException {
+    if (!OzoneManagerVersion.S3_OBJECT_LOCK.isSupportedBy(getOmVersion())) {
+      throw new IOException("OzoneManager does not support S3 Object Lock API");
+    }
+    verifyBucketName(bucketName);
+    return ozoneManagerClient.getS3BucketOwner(bucketName);
   }
 
   private OzoneBucket buildOzoneBucket(OmBucketInfo bucketInfo) {
@@ -3265,6 +3275,28 @@ public class RpcClient implements ClientProtocol {
         .setAssumeS3Context(assumeS3Context)
         .build();
     return ozoneManagerClient.getObjectRetention(keyArgs);
+  }
+
+  @Override
+  public void setObjectRetention(String volumeName, String bucketName, String keyName,
+      ObjectRetention retention, boolean bypassGovernanceRetention) throws IOException {
+    if (!OzoneManagerVersion.S3_OBJECT_LOCK.isSupportedBy(getOmVersion())) {
+      throw new IOException("OzoneManager does not support S3 Object Lock API");
+    }
+    boolean assumeS3Context = volumeName == null;
+    if (assumeS3Context) {
+      volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
+    }
+    verifyVolumeName(volumeName);
+    verifyBucketName(bucketName);
+    Objects.requireNonNull(keyName, "keyName == null");
+    OmKeyArgs keyArgs = new OmKeyArgs.Builder()
+        .setVolumeName(volumeName)
+        .setBucketName(bucketName)
+        .setKeyName(keyName)
+        .setAssumeS3Context(assumeS3Context)
+        .build();
+    ozoneManagerClient.setObjectRetention(keyArgs, retention, bypassGovernanceRetention);
   }
 
   @Override

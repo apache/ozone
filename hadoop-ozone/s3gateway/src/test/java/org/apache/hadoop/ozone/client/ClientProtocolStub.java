@@ -64,6 +64,7 @@ import org.apache.hadoop.ozone.om.helpers.TenantUserList;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketOwnerInfo;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.ozone.snapshot.CancelSnapshotDiffResponse;
@@ -238,6 +239,16 @@ public class ClientProtocolStub implements ClientProtocol {
       return objectStoreStub.getS3Volume().getBucket(bucketName);
     }
     return objectStoreStub.getVolume(volumeName).getBucket(bucketName);
+  }
+
+  @Override
+  public BucketOwnerInfo getS3BucketOwner(String bucketName) throws IOException {
+    OzoneBucket bucket = getBucketDetails(null, bucketName);
+    BucketOwnerInfo.Builder owner = BucketOwnerInfo.newBuilder().setVolumeName(bucket.getVolumeName());
+    if (bucket.getOwner() != null) {
+      owner.setOwner(bucket.getOwner());
+    }
+    return owner.build();
   }
 
   @Override
@@ -1043,6 +1054,12 @@ public class ClientProtocolStub implements ClientProtocol {
     OzoneBucket bucket = volumeName == null ? objectStoreStub.getS3Volume().getBucket(bucketName)
         : getBucket(volumeName, bucketName);
     return bucket.getObjectRetention(keyName);
+  }
+
+  @Override
+  public void setObjectRetention(String volumeName, String bucketName, String keyName,
+      ObjectRetention retention, boolean bypassGovernanceRetention) {
+    throw new UnsupportedOperationException();
   }
 
   @Override

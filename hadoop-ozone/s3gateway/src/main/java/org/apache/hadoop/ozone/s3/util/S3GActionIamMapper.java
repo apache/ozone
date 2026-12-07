@@ -88,6 +88,8 @@ public final class S3GActionIamMapper {
       return "GetObjectTagging";
     case GET_OBJECT_RETENTION:
       return "GetObjectRetention";
+    case PUT_OBJECT_RETENTION:
+      return "PutObjectRetention";
     case PUT_OBJECT_TAGGING:
       return "PutObjectTagging";
     case DELETE_OBJECT_TAGGING:

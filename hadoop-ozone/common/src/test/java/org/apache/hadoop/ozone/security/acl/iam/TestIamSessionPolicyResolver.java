@@ -52,6 +52,7 @@ import static org.apache.hadoop.ozone.security.acl.iam.IamSessionPolicyResolver.
 import static org.apache.hadoop.ozone.security.acl.iam.IamSessionPolicyResolver.S3Action.PUT_BUCKET_LIFECYCLE;
 import static org.apache.hadoop.ozone.security.acl.iam.IamSessionPolicyResolver.S3Action.PUT_BUCKET_TAGGING;
 import static org.apache.hadoop.ozone.security.acl.iam.IamSessionPolicyResolver.S3Action.PUT_OBJECT;
+import static org.apache.hadoop.ozone.security.acl.iam.IamSessionPolicyResolver.S3Action.PUT_OBJECT_RETENTION;
 import static org.apache.hadoop.ozone.security.acl.iam.IamSessionPolicyResolver.S3Action.PUT_OBJECT_TAGGING;
 import static org.apache.hadoop.ozone.security.acl.iam.IamSessionPolicyResolver.S3ResourceType;
 import static org.apache.hadoop.ozone.security.acl.iam.IamSessionPolicyResolver.buildCaseInsensitiveS3ActionMap;
@@ -84,8 +85,9 @@ public class TestIamSessionPolicyResolver {
 
   private static final String VOLUME = "s3v";
   private static final Set<String> ALL_OBJECT_ACTIONS = strSet(
-      "AbortMultipartUpload", "DeleteObject", "DeleteObjectTagging", "GetObject", "GetObjectAttributes",
-      "GetObjectRetention", "GetObjectTagging", "ListMultipartUploadParts", "PutObject", "PutObjectTagging");
+      "AbortMultipartUpload", "BypassGovernanceRetention", "DeleteObject", "DeleteObjectTagging", "GetObject",
+      "GetObjectAttributes", "GetObjectRetention", "GetObjectTagging", "ListMultipartUploadParts",
+      "PutObject", "PutObjectRetention", "PutObjectTagging");
 
   private static final Set<String> ALL_BUCKET_ACTIONS = strSet(
       "CreateBucket", "DeleteBucket", "GetBucketAcl", "GetBucketTagging", "GetLifecycleConfiguration", "ListBucket",
@@ -821,7 +823,8 @@ public class TestIamSessionPolicyResolver {
     // Verify s3:Put* contains Put actions
     final Set<S3Action> putActions = caseInsensitiveS3ActionMap.get("s3:put*");
     assertThat(putActions).containsOnly(
-        PUT_OBJECT, PUT_OBJECT_TAGGING, PUT_BUCKET_ACL, PUT_BUCKET_TAGGING, PUT_BUCKET_LIFECYCLE);
+        PUT_OBJECT, PUT_OBJECT_TAGGING, PUT_BUCKET_ACL, PUT_BUCKET_TAGGING, PUT_BUCKET_LIFECYCLE,
+        PUT_OBJECT_RETENTION);
 
     // Verify s3:List* contains List actions
     final Set<S3Action> listActions = caseInsensitiveS3ActionMap.get("s3:list*");
@@ -945,7 +948,7 @@ public class TestIamSessionPolicyResolver {
     assertThat(result).containsOnly(
         GET_OBJECT, GET_OBJECT_ATTRIBUTES, GET_BUCKET_ACL, GET_OBJECT_TAGGING, GET_BUCKET_TAGGING,
         GET_BUCKET_LIFECYCLE, GET_OBJECT_RETENTION, PUT_OBJECT, PUT_OBJECT_TAGGING, PUT_BUCKET_ACL, PUT_BUCKET_TAGGING,
-        PUT_BUCKET_LIFECYCLE);
+        PUT_BUCKET_LIFECYCLE, PUT_OBJECT_RETENTION);
   }
 
   @Test
@@ -2830,16 +2833,19 @@ public class TestIamSessionPolicyResolver {
     expectedResolvedNative.add(
         new OzoneGrant(
             bucketSet, bucketAcl, strSet(
-                "PutBucketAcl", "PutObject", "PutObjectTagging", "PutLifecycleConfiguration", "PutBucketTagging")));
+                "PutBucketAcl", "PutObject", "PutObjectRetention", "PutObjectTagging",
+                "PutLifecycleConfiguration", "PutBucketTagging")));
     // Expected for native: CREATE, WRITE acls on prefix "" under bucket
     final Set<IOzoneObj> keyPrefixSet = objSet(prefix("my-bucket", ""));
     final Set<ACLType> keyAcls = acls(CREATE, WRITE);
-    expectedResolvedNative.add(new OzoneGrant(keyPrefixSet, keyAcls, strSet("PutObject", "PutObjectTagging")));
+    expectedResolvedNative.add(new OzoneGrant(keyPrefixSet, keyAcls,
+        strSet("PutObject", "PutObjectRetention", "PutObjectTagging")));
     // Expected for native: volume READ
     expectedResolvedNative.add(
         new OzoneGrant(
             objSet(volume()), acls(READ), strSet(
-                "PutBucketAcl", "PutObject", "PutObjectTagging", "PutLifecycleConfiguration", "PutBucketTagging")));
+                "PutBucketAcl", "PutObject", "PutObjectRetention", "PutObjectTagging",
+                "PutLifecycleConfiguration", "PutBucketTagging")));
     assertThat(resolvedFromNativeAuthorizer).isEqualTo(expectedResolvedNative);
 
     final Set<OzoneGrant> expectedResolvedRanger = new LinkedHashSet<>();
@@ -2847,15 +2853,18 @@ public class TestIamSessionPolicyResolver {
     expectedResolvedRanger.add(
         new OzoneGrant(
             bucketSet, bucketAcl, strSet(
-                "PutBucketAcl", "PutObject", "PutObjectTagging", "PutLifecycleConfiguration", "PutBucketTagging")));
+                "PutBucketAcl", "PutObject", "PutObjectRetention", "PutObjectTagging",
+                "PutLifecycleConfiguration", "PutBucketTagging")));
     // Expected for Ranger: CREATE, WRITE key acls for resource type KEY with key name "*"
     final Set<IOzoneObj> rangerKeySet = objSet(key("my-bucket", "*"));
-    expectedResolvedRanger.add(new OzoneGrant(rangerKeySet, keyAcls, strSet("PutObject", "PutObjectTagging")));
+    expectedResolvedRanger.add(new OzoneGrant(rangerKeySet, keyAcls,
+        strSet("PutObject", "PutObjectRetention", "PutObjectTagging")));
     // Expected for Ranger: volume READ
     expectedResolvedRanger.add(
         new OzoneGrant(
             objSet(volume()), acls(READ), strSet(
-                "PutBucketAcl", "PutObject", "PutObjectTagging", "PutLifecycleConfiguration", "PutBucketTagging")));
+                "PutBucketAcl", "PutObject", "PutObjectRetention", "PutObjectTagging",
+                "PutLifecycleConfiguration", "PutBucketTagging")));
     assertThat(resolvedFromRangerAuthorizer).isEqualTo(expectedResolvedRanger);
   }
 
