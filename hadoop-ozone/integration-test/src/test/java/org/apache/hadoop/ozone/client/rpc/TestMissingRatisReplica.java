@@ -54,6 +54,8 @@ import org.apache.hadoop.ozone.container.ContainerTestHelper;
 import org.apache.hadoop.ozone.container.OzoneTestHelper;
 import org.apache.hadoop.ozone.container.common.transport.server.ratis.ContainerStateMachine;
 import org.apache.hadoop.ozone.container.common.transport.server.ratis.XceiverServerRatis;
+import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData;
+import org.apache.hadoop.ozone.container.keyvalue.helpers.KeyValueContainerUtil;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ozone.test.tag.Unhealthy;
@@ -148,7 +150,7 @@ public class TestMissingRatisReplica {
     GenericTestUtils.waitFor(() -> dn.getDatanodeStateMachine().getContainer().getContainerSet()
         .getContainer(id) != null, 100, 30000);
     ((ContainerStateMachine) OzoneTestHelper.getStateMachine(dn, pipeline)).takeSnapshot();
-    dn.getDatanodeStateMachine().getContainer().getController().deleteContainer(id, true);
+    loseContainer(dn, id);
     cluster.restartHddsDatanode(follower, false);
     HddsDatanodeService restarted = cluster.getHddsDatanodes().get(follower);
     GenericTestUtils.waitFor(() -> restarted.getDatanodeStateMachine().getContainer().getContainerSet()
@@ -212,7 +214,7 @@ public class TestMissingRatisReplica {
     }
     org.junit.jupiter.api.Assertions.assertNotNull(leader);
     var ozone = leader.getDatanodeStateMachine().getContainer();
-    ozone.getContainerSet().removeMissingContainer(id);
+    loseContainer(leader, id);
     assertTrue(ozone.getContainerSet().getMissingContainerSet().contains(id));
     XceiverClientSpi ratis = clientManager.acquireClient(pipeline);
     try {
@@ -438,6 +440,18 @@ public class TestMissingRatisReplica {
       key.flush();
       return ((KeyOutputStream) key.getOutputStream()).getLocationInfoList().get(0);
     }
+  }
+
+  /**
+   * Removes a container replica from a datanode, as if its data were lost, without the DELETED state change that
+   * would report the deletion to SCM and let SCM close the container before the test writes to it.
+   */
+  private void loseContainer(HddsDatanodeService dn, long id) throws Exception {
+    var containers = dn.getDatanodeStateMachine().getContainer().getContainerSet();
+    GenericTestUtils.waitFor(() -> containers.getContainer(id) != null, 100, 30000);
+    var data = (KeyValueContainerData) containers.getContainer(id).getContainerData();
+    containers.removeMissingContainer(id);
+    KeyValueContainerUtil.removeContainer(data, cluster.getConf());
   }
 
   private void waitForRepair(ContainerManager cm, long id) throws Exception {
