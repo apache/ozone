@@ -46,6 +46,7 @@ Choose an explicit version of the all-in-one quickstart image ([HDDS-14452](http
 - Use path-style requests (`forcePathStyle(true)` in AWS SDK v2). S3 Gateway in the image is not configured for virtual-hosted-style requests and reads them as path-style, so they fail (CreateBucket returns a bare 405 Method Not Allowed) or act on the wrong bucket.
 - `OZONE-SITE.XML_*` environment variables make the container exit on startup, because the image's entrypoint cannot overwrite the bundled `/etc/hadoop/ozone-site.xml`.
 - The container runs all Ozone services, so give it 4-6 GB of memory ([HDDS-14452](https://issues.apache.org/jira/browse/HDDS-14452)).
+- The first write after `start()` can be slow, about 10-15 seconds with `2.2.1-all-in-one`, while the first Ratis pipeline elects its leader ([HDDS-17334](https://issues.apache.org/jira/browse/HDDS-17334)). Later writes are fast.
 
 ## Run
 
