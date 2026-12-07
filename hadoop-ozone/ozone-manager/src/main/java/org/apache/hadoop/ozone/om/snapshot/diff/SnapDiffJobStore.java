@@ -43,7 +43,6 @@ import java.util.NavigableSet;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.TreeSet;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.StringUtils;
 import org.apache.hadoop.hdds.utils.db.CodecRegistry;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
@@ -646,14 +645,14 @@ public final class SnapDiffJobStore implements AutoCloseable {
   /**
    * Flushes pending report rows and returns the entry count and largest report key.
    */
-  public Pair<Long, String> finishReportWrite(boolean dependencyOrdered) throws IOException {
+  public ReportWriteResult finishReportWrite(boolean dependencyOrdered) throws IOException {
     if (!reportWriteStarted) {
       throw new IllegalStateException("Snap diff report write not started for job " + jobId);
     }
     flushWrites();
     reportWriteStarted = false;
     reportDependencyOrdered = dependencyOrdered;
-    return Pair.of(reportIndex, largestReportKey);
+    return new ReportWriteResult(reportIndex, largestReportKey);
   }
 
   private byte[] objectIdKeyBuffer(long objectId) {

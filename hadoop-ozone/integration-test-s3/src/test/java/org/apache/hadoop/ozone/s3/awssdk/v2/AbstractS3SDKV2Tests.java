@@ -57,6 +57,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -104,6 +105,7 @@ import org.apache.hadoop.ozone.s3.S3GatewayConfigKeys;
 import org.apache.hadoop.ozone.s3.awssdk.S3SDKTestUtils;
 import org.apache.hadoop.ozone.s3.endpoint.S3Owner;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
+import org.apache.hadoop.ozone.s3.util.RFC1123Util;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ozone.test.ClusterForTests;
@@ -4231,6 +4233,39 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         () -> s3Client.deleteBucketLifecycle(b -> b.bucket(nonExistentBucket)));
     assertEquals(HttpURLConnection.HTTP_NOT_FOUND, noBucket.statusCode());
     assertEquals(S3ErrorTable.NO_SUCH_BUCKET.getCode(), noBucket.awsErrorDetails().errorCode());
+  }
+
+  /**
+   * HeadObject and GetObject return x-amz-expiration for a key that an enabled lifecycle Expiration rule applies to.
+   */
+  @Test
+  public void testObjectExpirationHeader() {
+    final String bucketName = getBucketName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key("logs/a"), RequestBody.fromString("a"));
+    s3Client.putObject(b -> b.bucket(bucketName).key("data/a"), RequestBody.fromString("a"));
+    LifecycleRule rule = LifecycleRule.builder()
+        .id("expire-logs")
+        .prefix("logs/")
+        .status(ExpirationStatus.ENABLED)
+        .expiration(LifecycleExpiration.builder().days(30).build())
+        .build();
+    s3Client.putBucketLifecycleConfiguration(b -> b
+        .bucket(bucketName)
+        .lifecycleConfiguration(BucketLifecycleConfiguration.builder().rules(rule).build()));
+
+    HeadObjectResponse head = s3Client.headObject(b -> b.bucket(bucketName).key("logs/a"));
+    // The modification time plus 30 days, rounded up to the next midnight UTC.
+    Instant expiryDate = head.lastModified().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.DAYS)
+        .plus(1, ChronoUnit.DAYS);
+    String expected = "expiry-date=\"" + RFC1123Util.FORMAT.format(expiryDate.atZone(ZoneId.of("GMT")))
+        + "\", rule-id=\"expire-logs\"";
+    assertEquals(expected, head.expiration());
+    assertEquals(expected, s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key("logs/a")).response().expiration());
+
+    // No rule applies to a key outside the prefix.
+    assertNull(s3Client.headObject(b -> b.bucket(bucketName).key("data/a")).expiration());
+    assertNull(s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key("data/a")).response().expiration());
   }
 
   @Test

@@ -34,7 +34,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 import javax.ws.rs.container.ContainerRequestContext;
 import javax.ws.rs.core.MultivaluedMap;
 import org.apache.commons.codec.binary.Hex;
@@ -267,9 +266,10 @@ public final class StringToSignProducer {
       LOG.error("The SignedHeaders list must include HTTP Host header");
       throw newError(S3_AUTHINFO_CREATION_ERROR);
     }
-    for (String header : headers.keySet().stream()
-        .filter(s -> s.startsWith("x-amz-"))
-        .collect(Collectors.toSet())) {
+    for (String header : headers.keySet()) {
+      if (!header.startsWith("x-amz-")) {
+        continue;
+      }
       if (!(canonicalHeaders.contains(header + ":"))) {
         // According to AWS Signature V4 documentation using Authorization Header
         // https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html

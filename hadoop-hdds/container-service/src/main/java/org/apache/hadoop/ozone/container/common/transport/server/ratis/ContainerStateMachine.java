@@ -20,6 +20,8 @@ package org.apache.hadoop.ozone.container.common.transport.server.ratis;
 import static java.nio.file.StandardOpenOption.CREATE;
 import static java.nio.file.StandardOpenOption.TRUNCATE_EXISTING;
 import static java.nio.file.StandardOpenOption.WRITE;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.CHAINED;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.RATIS;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
@@ -260,7 +262,7 @@ public class ContainerStateMachine extends BaseStateMachine {
       XceiverServerRatis ratisServer,
       ConfigurationSource conf,
       String threadNamePrefix) {
-    Preconditions.checkArgument(replicationType == ReplicationType.RATIS || replicationType == ReplicationType.CHAINED,
+    Preconditions.checkArgument(replicationType == RATIS || replicationType == CHAINED,
         "Unexpected replicationType %s", replicationType);
     this.replicationType = replicationType;
     this.datanodeService = hddsDatanodeService;
@@ -594,6 +596,12 @@ public class ContainerStateMachine extends BaseStateMachine {
     return response;
   }
 
+  private DispatcherContext.Builder newBuilder(DispatcherContext.Op op) {
+    return DispatcherContext.newBuilder(op)
+        .setReplicationType(replicationType)
+        .setContainer2BCSIDMap(container2BCSIDMap);
+  }
+
   private CompletableFuture<Message> writeStateMachineData(
       ContainerCommandRequestProto requestProto, long entryIndex, long term,
       long startTime) {
@@ -620,15 +628,12 @@ public class ContainerStateMachine extends BaseStateMachine {
     } catch (IOException ioe) {
       return completeExceptionally(ioe);
     }
-    final DispatcherContext context =
-        DispatcherContext
-            .newBuilder(DispatcherContext.Op.WRITE_STATE_MACHINE_DATA)
-            .setTerm(term)
-            .setLogIndex(entryIndex)
-            .setStage(DispatcherContext.WriteChunkStage.WRITE_DATA)
-            .setContainer2BCSIDMap(container2BCSIDMap)
-            .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto))
-            .build();
+    final DispatcherContext context = newBuilder(DispatcherContext.Op.WRITE_STATE_MACHINE_DATA)
+        .setTerm(term)
+        .setLogIndex(entryIndex)
+        .setStage(DispatcherContext.WriteChunkStage.WRITE_DATA)
+        .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto))
+        .build();
     CompletableFuture<Message> raftFuture = new CompletableFuture<>();
     // ensure the write chunk happens asynchronously in writeChunkExecutor pool thread.
     Future<ContainerCommandResponseProto> future = getChunkExecutor(
@@ -782,9 +787,8 @@ public class ContainerStateMachine extends BaseStateMachine {
   void streamPutBlock(ContainerCommandRequestProto streamInit, ContainerCommandRequestProto request)
       throws IOException {
     checkStreamPutBlock(streamInit, request);
-    final DispatcherContext context = DispatcherContext.newBuilder(DispatcherContext.Op.STREAM_LINK)
+    final DispatcherContext context = newBuilder(DispatcherContext.Op.STREAM_LINK)
         .setStage(DispatcherContext.WriteChunkStage.COMBINED)
-        .setContainer2BCSIDMap(container2BCSIDMap)
         .build();
     dispatchCommandOrThrow(request, context);
   }
@@ -806,9 +810,8 @@ public class ContainerStateMachine extends BaseStateMachine {
     if (request.getPutBlock().getSync()) {
       channel.force(false);
     }
-    final DispatcherContext context = DispatcherContext.newBuilder(DispatcherContext.Op.STREAM_COMMAND)
+    final DispatcherContext context = newBuilder(DispatcherContext.Op.STREAM_COMMAND)
         .setStage(DispatcherContext.WriteChunkStage.COMBINED)
-        .setContainer2BCSIDMap(container2BCSIDMap)
         .build();
     final ContainerCommandResponseProto response = dispatchCommandOrThrow(request, context);
     return response.toByteString().asReadOnlyByteBuffer();
@@ -820,13 +823,10 @@ public class ContainerStateMachine extends BaseStateMachine {
       try {
         ContainerCommandRequestProto requestProto =
             message2ContainerCommandRequestProto(request.getMessage());
-        DispatcherContext context =
-            DispatcherContext
-                .newBuilder(DispatcherContext.Op.STREAM_INIT)
-                .setStage(DispatcherContext.WriteChunkStage.WRITE_DATA)
-                .setContainer2BCSIDMap(container2BCSIDMap)
-                .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto))
-                .build();
+        final DispatcherContext context = newBuilder(DispatcherContext.Op.STREAM_INIT)
+            .setStage(DispatcherContext.WriteChunkStage.WRITE_DATA)
+            .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto))
+            .build();
         final DataChannel channel = getStreamDataChannel(requestProto, context);
         final ExecutorService chunkExecutor = requestProto.hasWriteChunk() ?
             getChunkExecutor(requestProto.getWriteChunk()) : null;
@@ -1210,10 +1210,6 @@ public class ContainerStateMachine extends BaseStateMachine {
       // if waitOnBothFollower is false, remove the entry from the cache
       // as soon as its applied and such entry exists in the cache.
       removeStateMachineDataIfMajorityFollowSync(index);
-      final DispatcherContext.Builder builder = DispatcherContext
-          .newBuilder(DispatcherContext.Op.APPLY_TRANSACTION)
-          .setTerm(trx.getLogEntry().getTerm())
-          .setLogIndex(index);
 
       final Context context = (Context) trx.getStateMachineContext();
       long applyTxnStartTime = Time.monotonicNowNanos();
@@ -1225,17 +1221,15 @@ public class ContainerStateMachine extends BaseStateMachine {
       Objects.requireNonNull(context, "context == null");
       final ContainerCommandRequestProto requestProto = context.getLogProto();
       final Type cmdType = requestProto.getCmdType();
-      builder.setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto));
+      final DispatcherContext.Builder builder = newBuilder(DispatcherContext.Op.APPLY_TRANSACTION)
+          .setTerm(trx.getLogEntry().getTerm())
+          .setLogIndex(index)
+          .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto));
       // Make sure that in write chunk, the user data is not set
       if (cmdType == Type.WriteChunk) {
         Preconditions
             .checkArgument(requestProto.getWriteChunk().getData().isEmpty());
         builder.setStage(DispatcherContext.WriteChunkStage.COMMIT_DATA);
-      }
-      if (cmdType == Type.WriteChunk || cmdType == Type.PutSmallFile
-          || cmdType == Type.PutBlock || cmdType == Type.CreateContainer
-          || cmdType == Type.StreamInit) {
-        builder.setContainer2BCSIDMap(container2BCSIDMap);
       }
       CompletableFuture<Message> applyTransactionFuture =
           new CompletableFuture<>();
