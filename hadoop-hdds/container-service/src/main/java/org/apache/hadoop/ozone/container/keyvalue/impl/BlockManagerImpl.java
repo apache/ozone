@@ -35,6 +35,7 @@ import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerData;
+import org.apache.hadoop.ozone.container.common.impl.ContainerStorageTypeChecks;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.interfaces.DBHandle;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainer;
@@ -59,6 +60,7 @@ public class BlockManagerImpl implements BlockManager {
   public static final String FULL_CHUNK = "full";
 
   // Default Read Buffer capacity when Checksum is not present
+  private final ContainerStorageTypeChecks storageTypeChecks;
   private final int defaultReadBufferCapacity;
   private final int readMappedBufferThreshold;
   private final int readMappedBufferMaxCount;
@@ -72,6 +74,7 @@ public class BlockManagerImpl implements BlockManager {
   public BlockManagerImpl(ConfigurationSource conf) {
     Objects.requireNonNull(conf, "conf == null");
     this.config = conf;
+    this.storageTypeChecks = ContainerStorageTypeChecks.select(conf);
     this.defaultReadBufferCapacity = config.getBufferSize(
         ScmConfigKeys.OZONE_CHUNK_READ_BUFFER_DEFAULT_SIZE_KEY,
         ScmConfigKeys.OZONE_CHUNK_READ_BUFFER_DEFAULT_SIZE_DEFAULT);
@@ -191,7 +194,7 @@ public class BlockManagerImpl implements BlockManager {
     Objects.requireNonNull(data, "data == null");
     Preconditions.checkState(data.getContainerID() >= 0, "Container Id " +
         "cannot be negative");
-    BlockUtils.verifyStorageType(container.getContainerData(), data.getBlockID());
+    storageTypeChecks.verifyBlock(container.getContainerData(), data.getBlockID());
 
     KeyValueContainerData containerData = container.getContainerData();
 

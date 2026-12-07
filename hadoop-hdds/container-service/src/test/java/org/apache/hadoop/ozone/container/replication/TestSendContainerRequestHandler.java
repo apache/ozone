@@ -42,6 +42,7 @@ import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
+import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.impl.ContainerSet;
 import org.apache.hadoop.ozone.container.common.interfaces.VolumeChoosingPolicy;
@@ -151,6 +152,10 @@ public class TestSendContainerRequestHandler {
 
   @Test
   void testRequestedStorageTypeMustHaveMatchingVolume() {
+    conf.setBoolean(OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED, true);
+    importer = spy(new ContainerImporter(conf, containerSet,
+        mock(ContainerController.class), volumeSet, VolumeChoosingPolicyFactory.getPolicy(conf)));
+    sendContainerRequestHandler = new SendContainerRequestHandler(importer, responseObserver, null);
     sendContainerRequestHandler.onNext(createRequest(1, ByteString.EMPTY, 0, 1L).toBuilder()
         .setStorageTypeID(StorageTypeUtils.getID(StorageType.SSD)).build());
 

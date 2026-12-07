@@ -111,6 +111,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
   private static final String AUDIT_PARAM_PREV_CHUNKNAME = "prevChunkName";
   private final Map<ContainerType, Handler> handlers;
   private final ConfigurationSource conf;
+  private final ContainerStorageTypeChecks storageTypeChecks;
   private final ContainerSet containerSet;
   private final StateContext context;
   private final float containerCloseThreshold;
@@ -133,6 +134,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
       StateContext context, ContainerMetrics metrics,
       TokenVerifier tokenVerifier) {
     this.conf = config;
+    this.storageTypeChecks = ContainerStorageTypeChecks.select(config);
     this.containerSet = contSet;
     this.context = context;
     this.handlers = handlers;
@@ -182,12 +184,11 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
     case DELETE_ON_OPEN_CONTAINER:
     case UNSUPPORTED_REQUEST:// Blame client for sending unsupported request.
     case MALFORMED_REQUEST:// Blame client for sending malformed request.
-    case INVALID_ARGUMENT:
     case CONTAINER_MISSING:
     case CONTAINER_ALREADY_EXISTS:
       return true;
     default:
-      return false;
+      return storageTypeChecks.isIgnorableFailure(result);
     }
   }
 
@@ -201,7 +202,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
   public ContainerCommandResponseProto dispatch(
       ContainerCommandRequestProto msg, DispatcherContext dispatcherContext) {
     try {
-      validateBlockID(msg);
+      storageTypeChecks.validateRequest(msg);
     } catch (StorageContainerException e) {
       return ContainerUtils.logAndReturnError(LOG, e, msg);
     }
@@ -572,15 +573,6 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
     );
   }
 
-  private static void validateBlockID(ContainerCommandRequestProto msg)
-      throws StorageContainerException {
-    try {
-      HddsUtils.getBlockID(msg);
-    } catch (IllegalArgumentException e) {
-      throw new StorageContainerException(e.getMessage(), e, Result.INVALID_ARGUMENT);
-    }
-  }
-
   /**
    * This will be called as a part of creating the log entry during
    * startTransaction in Ratis on the leader node. In such cases, if the
@@ -593,7 +585,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
   @Override
   public void validateContainerCommand(
       ContainerCommandRequestProto msg) throws StorageContainerException {
-    validateBlockID(msg);
+    storageTypeChecks.validateRequest(msg);
     try {
       validateToken(msg);
     } catch (IOException ioe) {

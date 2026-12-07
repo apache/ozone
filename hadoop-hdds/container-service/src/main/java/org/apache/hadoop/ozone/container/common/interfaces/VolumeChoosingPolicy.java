@@ -31,26 +31,37 @@ import org.apache.hadoop.ozone.container.common.volume.HddsVolume;
 public interface VolumeChoosingPolicy {
 
   /**
-   * Set the default storage type of the policy. The policy uses it when
-   * {@link #chooseVolume} is called without a storage type.
+   * Choose a volume to place a container,
+   * given a list of volumes and the max container size sought for storage.
    *
-   * @param storageType the default storage type.
-   */
-  void init(StorageType storageType);
-
-  /**
-   * Choose a volume to place a container, optionally constraining the choice
-   * to a specific storage type.
+   * The implementations of this interface must be thread-safe.
    *
-   * @param volumes a list of available volumes.
-   * @param maxContainerSize the maximum size of the container for which a
+   * @param volumes - a list of available volumes.
+   * @param maxContainerSize - the maximum size of the container for which a
    *                         volume is sought.
-   * @param storageType the requested storage type, or {@code null} to use the
-   *                    default storage type set by {@link #init}. If no
-   *                    default is set, the policy chooses from any volume.
    * @return the chosen volume.
    * @throws IOException when disks are unavailable or are full.
    */
-  HddsVolume chooseVolume(List<HddsVolume> volumes, long maxContainerSize,
-      @Nullable StorageType storageType) throws IOException;
+  HddsVolume chooseVolume(List<HddsVolume> volumes, long maxContainerSize)
+      throws IOException;
+
+  /**
+   * Choose a volume to place a container that may require a storage type. Policies that do not support
+   * storage types ignore it and choose as {@link #chooseVolume(List, long)} does.
+   *
+   * @param storageType the requested storage type, or {@code null} if none was requested.
+   */
+  default HddsVolume chooseVolume(List<HddsVolume> volumes, long maxContainerSize,
+      @Nullable StorageType storageType) throws IOException {
+    return chooseVolume(volumes, maxContainerSize);
+  }
+
+  /**
+   * Returns the storage type to record on a new container placed on the given volume, or {@code null} to
+   * record none, which is the default.
+   */
+  @Nullable
+  default StorageType getStorageTypeToRecord(HddsVolume volume) {
+    return null;
+  }
 }

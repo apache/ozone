@@ -243,6 +243,9 @@ public class TestKeyValueContainer {
 
     when(volumeChoosingPolicy.chooseVolume(anyList(), anyLong(),
         eq(StorageType.SSD))).thenReturn(ssdVolume);
+    // With storage policy enabled, the volume choosing policy records the chosen volume's storage type.
+    when(volumeChoosingPolicy.getStorageTypeToRecord(any(HddsVolume.class)))
+        .thenAnswer(invocation -> invocation.<HddsVolume>getArgument(0).getStorageType());
 
     keyValueContainer.create(volumeSet, volumeChoosingPolicy, scmId,
         StorageType.SSD);
@@ -269,6 +272,9 @@ public class TestKeyValueContainer {
 
     when(volumeChoosingPolicy.chooseVolume(anyList(), anyLong(),
         eq(StorageType.SSD))).thenReturn(ssdVolume);
+    // With storage policy enabled, the volume choosing policy records the chosen volume's storage type.
+    when(volumeChoosingPolicy.getStorageTypeToRecord(any(HddsVolume.class)))
+        .thenAnswer(invocation -> invocation.<HddsVolume>getArgument(0).getStorageType());
 
     keyValueContainer.create(volumeSet, volumeChoosingPolicy, scmId,
         StorageType.SSD);

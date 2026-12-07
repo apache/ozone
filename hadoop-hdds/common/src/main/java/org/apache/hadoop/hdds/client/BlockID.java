@@ -112,8 +112,10 @@ public class BlockID {
   public void appendTo(StringBuilder sb) {
     containerBlockID.appendTo(sb);
     sb.append(" bcsId: ").append(blockCommitSequenceId)
-        .append(" replicaIndex: ").append(replicaIndex)
-        .append(" storageType: ").append(storageType);
+        .append(" replicaIndex: ").append(replicaIndex);
+    if (storageType != null) {
+      sb.append(" storageType: ").append(storageType);
+    }
   }
 
   @JsonIgnore

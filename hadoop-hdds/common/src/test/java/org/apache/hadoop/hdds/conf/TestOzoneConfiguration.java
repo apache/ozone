@@ -22,6 +22,8 @@ import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CLIENT_HANDLER_
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_DATANODE_HANDLER_COUNT_KEY;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_HANDLER_COUNT_DEFAULT;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_HANDLER_COUNT_KEY;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED_DEFAULT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -86,6 +88,16 @@ public class TestOzoneConfiguration {
     out.write("</configuration>\n");
     out.flush();
     out.close();
+  }
+
+  @Test
+  void testStoragePolicyFlag() {
+    assertFalse(OZONE_STORAGE_POLICY_ENABLED_DEFAULT);
+    assertEquals("false", conf.get(OZONE_STORAGE_POLICY_ENABLED));
+    conf.setBoolean(OZONE_STORAGE_POLICY_ENABLED, true);
+    assertTrue(conf.getBoolean(OZONE_STORAGE_POLICY_ENABLED, OZONE_STORAGE_POLICY_ENABLED_DEFAULT));
+    conf.setBoolean(OZONE_STORAGE_POLICY_ENABLED, false);
+    assertFalse(conf.getBoolean(OZONE_STORAGE_POLICY_ENABLED, OZONE_STORAGE_POLICY_ENABLED_DEFAULT));
   }
 
   @Test

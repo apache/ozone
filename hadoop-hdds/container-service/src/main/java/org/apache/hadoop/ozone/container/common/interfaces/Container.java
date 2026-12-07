@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.container.common.interfaces;
 
+import jakarta.annotation.Nullable;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -41,12 +42,23 @@ import org.apache.hadoop.ozone.container.ozoneimpl.MetadataScanResult;
 public interface Container<CONTAINERDATA extends ContainerData> {
 
   /**
-   * Creates a container and optionally constrains the destination volume to a
-   * specific storage type.
+   * Creates a container.
+   *
+   * @throws StorageContainerException
    */
-  void create(VolumeSet volumeSet,
-      VolumeChoosingPolicy volumeChoosingPolicy, String scmId,
-      StorageType storageType) throws StorageContainerException;
+  void create(VolumeSet volumeSet, VolumeChoosingPolicy volumeChoosingPolicy,
+              String scmId) throws StorageContainerException;
+
+  /**
+   * Creates a container on a volume chosen for the requested storage type. Volume choosing policies that do
+   * not support storage types ignore it.
+   *
+   * @param storageType the requested storage type, or {@code null} if none was requested.
+   */
+  default void create(VolumeSet volumeSet, VolumeChoosingPolicy volumeChoosingPolicy, String scmId,
+      @Nullable StorageType storageType) throws StorageContainerException {
+    create(volumeSet, volumeChoosingPolicy, scmId);
+  }
 
   /**
    * Deletes the container.

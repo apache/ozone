@@ -207,6 +207,7 @@ class TestGrpcReplicationService {
     sourceContainer.getContainerData().setStorageType(recordedType);
     ContainerDataYaml.createContainerFile(sourceContainer.getContainerData(), sourceContainer.getContainerFile());
     OzoneConfiguration targetConf = new OzoneConfiguration(conf);
+    targetConf.setBoolean(OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED, true);
     targetConf.set(HDDS_DATANODE_DEFAULT_STORAGE_TYPE, defaultType.name());
     targetConf.setStrings(ScmConfigKeys.HDDS_DATANODE_DIR_KEY,
         "[SSD]" + tempDir.resolve("target-ssd"), "[DISK]" + tempDir.resolve("target-disk"));

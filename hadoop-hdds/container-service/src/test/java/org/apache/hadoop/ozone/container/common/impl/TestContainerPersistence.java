@@ -83,6 +83,7 @@ import org.apache.hadoop.ozone.container.common.utils.StorageVolumeUtil;
 import org.apache.hadoop.ozone.container.common.volume.HddsVolume;
 import org.apache.hadoop.ozone.container.common.volume.MutableVolumeSet;
 import org.apache.hadoop.ozone.container.common.volume.RoundRobinVolumeChoosingPolicy;
+import org.apache.hadoop.ozone.container.common.volume.StorageTypeVolumeChoosingPolicy;
 import org.apache.hadoop.ozone.container.common.volume.StorageVolume;
 import org.apache.hadoop.ozone.container.keyvalue.ContainerTestVersionInfo;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainer;
@@ -123,6 +124,7 @@ public class TestContainerPersistence {
   private MutableVolumeSet volumeSet;
   private BlockManager blockManager;
   private ChunkManager chunkManager;
+  private VolumeChoosingPolicy containerVolumeChoosingPolicy;
 
   /**
    * Set the timeout for every test.
@@ -173,6 +175,7 @@ public class TestContainerPersistence {
     blockManager = new BlockManagerImpl(conf);
     chunkManager = ChunkManagerFactory.createChunkManager(conf, blockManager,
         null);
+    containerVolumeChoosingPolicy = volumeChoosingPolicy;
 
     for (String dir : conf.getStrings(ScmConfigKeys.HDDS_DATANODE_DIR_KEY)) {
       StorageLocation location = StorageLocation.parse(dir);
@@ -200,6 +203,14 @@ public class TestContainerPersistence {
     return ContainerTestHelper.getTestContainerID();
   }
 
+  /** Creates containers and checks blocks as a datanode does with storage policy enabled. */
+  private void enableStoragePolicy() {
+    OzoneConfiguration enabled = new OzoneConfiguration(conf);
+    enabled.setBoolean(OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED, true);
+    blockManager = new BlockManagerImpl(enabled);
+    containerVolumeChoosingPolicy = new StorageTypeVolumeChoosingPolicy(volumeChoosingPolicy, null);
+  }
+
   private KeyValueContainer addContainer(ContainerSet cSet, long cID)
       throws IOException {
     return addContainer(cSet, cID, StorageType.DISK);
@@ -221,7 +232,7 @@ public class TestContainerPersistence {
       committedBytes.put(volume, volume.getCommittedBytes());
     }
 
-    container.create(volumeSet, volumeChoosingPolicy, SCM_ID, storageType);
+    container.create(volumeSet, containerVolumeChoosingPolicy, SCM_ID, storageType);
     cSet.addContainer(container);
 
     // did we commit space for the new container?
@@ -433,6 +444,8 @@ public class TestContainerPersistence {
   public void testDeleteContainerWithRenaming(
       ContainerTestVersionInfo versionInfo) throws Exception {
     initSchemaAndVersionInfo(versionInfo);
+    // Both containers request DISK so that they share the fixture's single DISK volume.
+    enableStoragePolicy();
     // Set up container 1.
     long testContainerID1 = getTestContainerID();
     Container<KeyValueContainerData> container1 =
@@ -930,6 +943,7 @@ public class TestContainerPersistence {
   public void testPutBlockWithStorageType(ContainerTestVersionInfo versionInfo)
       throws IOException {
     initSchemaAndVersionInfo(versionInfo);
+    enableStoragePolicy();
     for (StorageType storageType : StorageType.values()) {
       long testContainerID = getTestContainerID();
       Container container = addContainer(containerSet, testContainerID, storageType);
@@ -959,6 +973,7 @@ public class TestContainerPersistence {
   public void testInvalidPutBlockWithStorageType(
       ContainerTestVersionInfo versionInfo) throws IOException {
     initSchemaAndVersionInfo(versionInfo);
+    enableStoragePolicy();
     // If StorageType in the request is not null,
     // the PutBlock must put to a Container of the same StorageType.
     long testContainerID1 = getTestContainerID();

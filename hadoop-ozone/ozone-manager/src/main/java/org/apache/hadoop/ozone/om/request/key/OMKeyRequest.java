@@ -293,8 +293,10 @@ public abstract class OMKeyRequest extends OMClientRequest {
           .setLength(scmBlockSize)
           .setOffset(0)
           .setPipeline(pipeline)
-          .setStorageTier(allocatedBlock.getStorageTier())
-          .setIsFallBack(allocatedBlock.isFallBack());
+          .setStorageTier(allocatedBlock.getStorageTier());
+      if (allocatedBlock.hasIsFallBack()) {
+        builder.setIsFallBack(allocatedBlock.isFallBack());
+      }
       if (ozoneManager.isGrpcBlockTokenEnabled()) {
         final Token<OzoneBlockTokenIdentifier> token = ozoneManager.getBlockTokenSecretManager().generateToken(
             remoteUser, blockID, READ_WRITE, scmBlockSize);

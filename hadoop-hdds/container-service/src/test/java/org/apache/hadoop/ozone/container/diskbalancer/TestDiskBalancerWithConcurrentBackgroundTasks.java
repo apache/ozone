@@ -595,7 +595,7 @@ class TestDiskBalancerWithConcurrentBackgroundTasks {
 
     KeyValueContainer container = new KeyValueContainer(containerData, conf);
     VolumeChoosingPolicy policy = mock(VolumeChoosingPolicy.class);
-    when(policy.chooseVolume(any(List.class), anyLong(), any())).thenReturn(vol);
+    when(policy.chooseVolume(any(List.class), anyLong())).thenReturn(vol);
     container.create((VolumeSet) volumeSet, policy, scmId, null);
     containerSet.addContainer(container);
     vol.incrementUsedSpace(containerData.getBytesUsed());

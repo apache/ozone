@@ -25,7 +25,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
@@ -256,7 +255,8 @@ class TestContainerImporter {
     VolumeChoosingPolicy policy = mock(VolumeChoosingPolicy.class);
     HddsVolume expectedVolume = mock(HddsVolume.class);
     long spaceToReserve = 100L;
-    when(policy.chooseVolume(anyList(), anyLong(), isNull()))
+    // Without a requested storage type, the importer calls the policy as before storage policy support.
+    when(policy.chooseVolume(anyList(), anyLong()))
         .thenReturn(expectedVolume);
     ContainerImporter importer = new ContainerImporter(conf, containerSet,
         controllerMock, volumeSet, policy);

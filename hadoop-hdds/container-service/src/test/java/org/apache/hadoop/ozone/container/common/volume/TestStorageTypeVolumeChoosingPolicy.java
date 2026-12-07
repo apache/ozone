@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.container.common.volume;
 
 import static org.apache.hadoop.hdds.HddsConfigKeys.HDDS_DATANODE_DEFAULT_STORAGE_TYPE;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_STORAGE_POLICY_ENABLED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,6 +33,7 @@ import java.util.List;
 import java.util.UUID;
 import org.apache.hadoop.fs.StorageType;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.ozone.container.common.interfaces.VolumeChoosingPolicy;
 import org.apache.hadoop.ozone.container.common.utils.StorageVolumeUtil;
 import org.apache.hadoop.util.DiskChecker.DiskOutOfSpaceException;
 import org.junit.jupiter.api.AfterEach;
@@ -39,7 +41,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Tests for storage-type-aware volume selection policies.
+ * Tests for storage-type-aware volume selection, and that it applies only when storage policy is enabled.
  */
 public class TestStorageTypeVolumeChoosingPolicy {
 
@@ -62,20 +64,21 @@ public class TestStorageTypeVolumeChoosingPolicy {
     HddsVolume diskVolume = createVolume("disk", StorageType.DISK);
     HddsVolume ssdVolume = createVolume("ssd", StorageType.SSD);
 
-    RoundRobinVolumeChoosingPolicy policy = new RoundRobinVolumeChoosingPolicy();
+    VolumeChoosingPolicy policy = storageTypeAware(new RoundRobinVolumeChoosingPolicy(), null);
     HddsVolume chosen = policy.chooseVolume(
         Arrays.asList(diskVolume, ssdVolume), 1L, StorageType.SSD);
 
     assertSame(ssdVolume, chosen);
     assertEquals(1L, ssdVolume.getCommittedBytes());
     assertEquals(0L, diskVolume.getCommittedBytes());
+    assertEquals(StorageType.SSD, policy.getStorageTypeToRecord(chosen));
   }
 
   @Test
   public void testCapacityPolicyRejectsMissingStorageType() throws Exception {
     HddsVolume diskVolume = createVolume("disk", StorageType.DISK);
 
-    CapacityVolumeChoosingPolicy policy = new CapacityVolumeChoosingPolicy();
+    VolumeChoosingPolicy policy = storageTypeAware(new CapacityVolumeChoosingPolicy(), null);
 
     assertThrows(DiskOutOfSpaceException.class,
         () -> policy.chooseVolume(
@@ -87,8 +90,7 @@ public class TestStorageTypeVolumeChoosingPolicy {
     HddsVolume diskVolume = createVolume("disk", StorageType.DISK);
     HddsVolume ssdVolume = createVolume("ssd", StorageType.SSD);
 
-    RoundRobinVolumeChoosingPolicy policy = new RoundRobinVolumeChoosingPolicy();
-    policy.init(StorageType.SSD);
+    VolumeChoosingPolicy policy = storageTypeAware(new RoundRobinVolumeChoosingPolicy(), StorageType.SSD);
     HddsVolume chosen = policy.chooseVolume(
         Arrays.asList(diskVolume, ssdVolume), 1L, null);
 
@@ -102,8 +104,7 @@ public class TestStorageTypeVolumeChoosingPolicy {
     HddsVolume diskVolume = createVolume("disk", StorageType.DISK);
     HddsVolume ssdVolume = createVolume("ssd", StorageType.SSD);
 
-    CapacityVolumeChoosingPolicy policy = new CapacityVolumeChoosingPolicy();
-    policy.init(StorageType.SSD);
+    VolumeChoosingPolicy policy = storageTypeAware(new CapacityVolumeChoosingPolicy(), StorageType.SSD);
     HddsVolume chosen = policy.chooseVolume(
         Arrays.asList(diskVolume, ssdVolume), 1L, StorageType.DISK);
 
@@ -114,8 +115,7 @@ public class TestStorageTypeVolumeChoosingPolicy {
   public void testNullStorageTypeRejectsMissingDefaultStorageType() throws Exception {
     HddsVolume ssdVolume = createVolume("ssd", StorageType.SSD);
 
-    CapacityVolumeChoosingPolicy policy = new CapacityVolumeChoosingPolicy();
-    policy.init(StorageType.DISK);
+    VolumeChoosingPolicy policy = storageTypeAware(new CapacityVolumeChoosingPolicy(), StorageType.DISK);
 
     assertThatThrownBy(() -> policy.chooseVolume(
         Collections.singletonList(ssdVolume), 1L, null))
@@ -128,6 +128,7 @@ public class TestStorageTypeVolumeChoosingPolicy {
     HddsVolume diskVolume = createVolume("disk", StorageType.DISK);
     HddsVolume ssdVolume = createVolume("ssd", StorageType.SSD);
     OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(OZONE_STORAGE_POLICY_ENABLED, true);
     conf.set(HDDS_DATANODE_DEFAULT_STORAGE_TYPE, "ssd");
 
     HddsVolume chosen = VolumeChoosingPolicyFactory.getPolicy(conf)
@@ -139,10 +140,29 @@ public class TestStorageTypeVolumeChoosingPolicy {
   @Test
   public void testFactoryRejectsInvalidDefaultStorageType() {
     OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(OZONE_STORAGE_POLICY_ENABLED, true);
     conf.set(HDDS_DATANODE_DEFAULT_STORAGE_TYPE, "TAPE");
 
     assertThatThrownBy(() -> VolumeChoosingPolicyFactory.getPolicy(conf))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void testFactoryIgnoresStorageTypesWhenStoragePolicyIsDisabled() throws Exception {
+    HddsVolume ssdVolume = createVolume("ssd", StorageType.SSD);
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(HDDS_DATANODE_DEFAULT_STORAGE_TYPE, "TAPE");
+
+    VolumeChoosingPolicy policy = VolumeChoosingPolicyFactory.getPolicy(conf);
+    assertThat(policy).isInstanceOf(CapacityVolumeChoosingPolicy.class);
+
+    HddsVolume chosen = policy.chooseVolume(Collections.singletonList(ssdVolume), 1L, StorageType.DISK);
+    assertThat(chosen).isSameAs(ssdVolume);
+    assertThat(policy.getStorageTypeToRecord(chosen)).isNull();
+  }
+
+  private static VolumeChoosingPolicy storageTypeAware(VolumeChoosingPolicy policy, StorageType defaultType) {
+    return new StorageTypeVolumeChoosingPolicy(policy, defaultType);
   }
 
   private HddsVolume createVolume(String name, StorageType storageType)
