@@ -198,11 +198,12 @@ public class NSSummaryTaskWithLegacy extends NSSummaryTaskDbEventHandler {
       OmDirectoryInfo oldDirectoryInfo = null;
 
       if (oldKeyInfo != null) {
+        // The old value of an UPDATE is stored under the same key as the new value, so it has the same parent.
         oldDirectoryInfo =
             OmDirectoryInfo.newBuilder()
                 .setName(oldKeyInfo.getKeyName())
                 .setObjectID(oldKeyInfo.getObjectID())
-                .setParentObjectID(oldKeyInfo.getParentObjectID())
+                .setParentObjectID(updatedKeyParentObjectID)
                 .build();
       }
 
@@ -397,7 +398,8 @@ public class NSSummaryTaskWithLegacy extends NSSummaryTaskDbEventHandler {
     String bucketDBKey = metadataManager.getBucketKey(volumeName, bucketName);
     OmBucketInfo omBucketInfo = lookupBucketCached(bucketDBKey);
 
-    if (omBucketInfo.getBucketLayout() != LEGACY_BUCKET_LAYOUT) {
+    // The Recon OM DB can be ahead of the event, so the bucket may already be deleted.
+    if (omBucketInfo == null || omBucketInfo.getBucketLayout() != LEGACY_BUCKET_LAYOUT) {
       LOG.debug(
           "Skipping processing for bucket {} as bucket layout is not LEGACY",
           bucketName);
