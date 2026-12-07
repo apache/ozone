@@ -685,10 +685,7 @@ public class TestOzoneManagerHAWithStoppedNodes extends OzoneManagerHATests {
     assertTrue(omResponse.getSuccess());
   }
 
-  /**
-   * A new leader must not report ready while entries of earlier terms are still queued for apply,
-   * otherwise it serves reads that miss writes already acknowledged to clients.
-   */
+  /** A new leader must not serve reads while entries of earlier terms are still queued for apply. */
   @Test
   void testNewLeaderNotReadyUntilPreviousTermApplied() throws Exception {
     MiniOzoneHAClusterImpl cluster = getCluster();
