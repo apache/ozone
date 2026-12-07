@@ -75,6 +75,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import io.opentelemetry.sdk.trace.data.SpanData;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.ContainerBlockID;
@@ -84,6 +85,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.server.ServerUtils;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
 import org.apache.hadoop.hdds.utils.db.DBConfigFromFile;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.common.BlockGroup;
@@ -1611,6 +1613,85 @@ class TestKeyDeletingService extends OzoneTestBase {
         // Assert that the sum of keys across all batches equals the total number of keys initially deleted.
         assertEquals(numKeysToCreate, totalPurgedKeysAcrossBatches,
             "Total keys purged across all batches should match initial keys deleted.");
+      }
+    }
+  }
+
+  /**
+   * Verifies KeyDeletingService propagates its trace context to the PurgeKeys OMRequest.
+   */
+  @Nested
+  @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+  class PurgeRequestTraceId {
+
+    @BeforeAll
+    void setup(@TempDir File testDir) throws Exception {
+      scmBlockTestingClient = new ScmBlockLocationTestingClient(null, null, 0);
+      createConfig(testDir);
+      conf.setTimeDuration(OZONE_BLOCK_DELETING_SERVICE_INTERVAL, 1, TimeUnit.DAYS);
+      createSubject();
+    }
+
+    @AfterEach
+    void resume() {
+      keyDeletingService.resume();
+    }
+
+    @AfterAll
+    void cleanup() {
+      if (om.stop()) {
+        om.join();
+      }
+    }
+
+    @Test
+    void testPurgeRequestCarriesTraceIdWhenInternalTracingOn() throws Exception {
+      try (TestSpanCollector collector = TestSpanCollector.install("OzoneManager", tracingConf(true))) {
+        String traceId = capturePurgeRequestTraceId();
+        SpanData root = collector.onlySpan("KeyDeletingService");
+        assertEquals("traceparent=00-" + root.getTraceId() + "-" + root.getSpanId() + "-"
+            + root.getSpanContext().getTraceFlags().asHex() + ";", traceId);
+        collector.assertParent("deleteKeyBlocks", "KeyDeletingService");
+      }
+    }
+
+    @Test
+    void testPurgeRequestCarriesUnsampledTraceIdWhenInternalTracingOff() throws Exception {
+      try (TestSpanCollector collector = TestSpanCollector.install("OzoneManager", tracingConf(false))) {
+        assertThat(capturePurgeRequestTraceId()).matches("traceparent=00-\\p{XDigit}{32}-\\p{XDigit}{16}-00;");
+        assertThat(collector.named("KeyDeletingService")).isEmpty();
+        assertThat(collector.named("deleteKeyBlocks")).isEmpty();
+      }
+    }
+
+    private OzoneConfiguration tracingConf(boolean internalEnabled) {
+      OzoneConfiguration tracingConf = new OzoneConfiguration();
+      tracingConf.setBoolean("ozone.tracing.enabled", true);
+      tracingConf.setBoolean("ozone.tracing.internal.enabled", internalEnabled);
+      return tracingConf;
+    }
+
+    private String capturePurgeRequestTraceId() throws Exception {
+      keyDeletingService.suspend();
+      try (MockedStatic<OzoneManagerRatisUtils> mockedRatisUtils =
+          mockStatic(OzoneManagerRatisUtils.class, CALLS_REAL_METHODS)) {
+        ArgumentCaptor<OzoneManagerProtocolProtos.OMRequest> requestCaptor =
+            ArgumentCaptor.forClass(OzoneManagerProtocolProtos.OMRequest.class);
+        mockedRatisUtils.when(() -> OzoneManagerRatisUtils.submitRequest(
+                any(OzoneManager.class), requestCaptor.capture(), any(), anyLong()))
+            .thenAnswer(invocation -> OzoneManagerProtocolProtos.OMResponse.newBuilder()
+                .setCmdType(OzoneManagerProtocolProtos.Type.PurgeKeys)
+                .setStatus(OzoneManagerProtocolProtos.Status.OK)
+                .build());
+
+        createAndDeleteKeys(1, 1);
+        om.awaitDoubleBufferFlush();
+        keyDeletingService.resume();
+        keyDeletingService.runPeriodicalTaskNow();
+
+        OzoneManagerProtocolProtos.OMRequest purgeRequest = requestCaptor.getValue();
+        assertEquals(OzoneManagerProtocolProtos.Type.PurgeKeys, purgeRequest.getCmdType());
+        return purgeRequest.getTraceID();
       }
     }
   }
