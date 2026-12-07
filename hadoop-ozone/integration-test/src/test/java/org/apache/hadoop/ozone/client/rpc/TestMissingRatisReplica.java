@@ -38,8 +38,8 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto;
 import org.apache.hadoop.hdds.scm.XceiverClientManager;
 import org.apache.hadoop.hdds.scm.XceiverClientSpi;
-import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerActionsHandler;
+import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerManager;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
@@ -56,14 +56,14 @@ import org.apache.hadoop.ozone.container.common.transport.server.ratis.Container
 import org.apache.hadoop.ozone.container.common.transport.server.ratis.XceiverServerRatis;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.ozone.test.GenericTestUtils;
+import org.apache.ozone.test.tag.Unhealthy;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
-import org.apache.ozone.test.tag.Unhealthy;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -192,8 +192,6 @@ public class TestMissingRatisReplica {
       clientManager.releaseClient(ratis, false);
     }
   }
-
-
 
   @Order(2)
   @Test
@@ -392,9 +390,9 @@ public class TestMissingRatisReplica {
   }
 
   private ContainerProtos.Result sendCommandResult(
-      XceiverClientSpi client, ContainerProtos.ContainerCommandRequestProto request) throws IOException {
+      XceiverClientSpi xceiverClient, ContainerProtos.ContainerCommandRequestProto request) throws IOException {
     try {
-      return client.sendCommand(request).getResult();
+      return xceiverClient.sendCommand(request).getResult();
     } catch (IOException ex) {
       Throwable cause = ex;
       while (!(cause instanceof StorageContainerException) && cause.getCause() != null) {
@@ -419,18 +417,18 @@ public class TestMissingRatisReplica {
 
   private void waitForRepair(ContainerManager cm, long id) throws Exception {
     GenericTestUtils.waitFor(() -> {
-        try {
-          return cm.getContainer(ContainerID.valueOf(id)).getState() == HddsProtos.LifeCycleState.CLOSED
-              && cm.getContainerReplicas(ContainerID.valueOf(id)).stream()
-              .filter(r -> r.getState() == ContainerReplicaProto.State.CLOSED)
-              .filter(r -> cluster.getHddsDatanodes().stream()
-                  .filter(node -> node.getDatanodeDetails().equals(r.getDatanodeDetails()))
-                  .map(node -> node.getDatanodeStateMachine().getContainer().getContainerSet().getContainer(id))
-                  .anyMatch(c -> c != null && c.getContainerState() == ContainerProtos.ContainerDataProto.State.CLOSED))
-              .count() == 3;
-        } catch (IOException ex) {
-          throw new IllegalStateException(ex);
-        }
-      }, 500, 120000);
+      try {
+        return cm.getContainer(ContainerID.valueOf(id)).getState() == HddsProtos.LifeCycleState.CLOSED
+            && cm.getContainerReplicas(ContainerID.valueOf(id)).stream()
+            .filter(r -> r.getState() == ContainerReplicaProto.State.CLOSED)
+            .filter(r -> cluster.getHddsDatanodes().stream()
+                .filter(node -> node.getDatanodeDetails().equals(r.getDatanodeDetails()))
+                .map(node -> node.getDatanodeStateMachine().getContainer().getContainerSet().getContainer(id))
+                .anyMatch(c -> c != null && c.getContainerState() == ContainerProtos.ContainerDataProto.State.CLOSED))
+            .count() == 3;
+      } catch (IOException ex) {
+        throw new IllegalStateException(ex);
+      }
+    }, 500, 120000);
   }
 }

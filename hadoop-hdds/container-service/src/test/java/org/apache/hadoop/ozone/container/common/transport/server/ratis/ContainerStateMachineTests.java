@@ -142,7 +142,8 @@ abstract class ContainerStateMachineTests {
   }
 
   @ParameterizedTest
-  @CsvSource({"true,CONTAINER_NOT_OPEN", "false,CONTAINER_NOT_OPEN", "true,CONTAINER_MISSING", "false,CONTAINER_MISSING"})
+  @CsvSource({"true,CONTAINER_NOT_OPEN", "false,CONTAINER_NOT_OPEN",
+      "true,CONTAINER_MISSING", "false,CONTAINER_MISSING"})
   public void testContainerErrorKeepsStateMachineHealthy(boolean writeData, ContainerProtos.Result result)
       throws Exception {
     RaftProtos.LogEntryProto entry = mock(RaftProtos.LogEntryProto.class);
