@@ -4648,6 +4648,17 @@
   </property>
 
   <property>
+    <name>ozone.storage.policy.enabled</name>
+    <value>false</value>
+    <tag>OZONE, MANAGEMENT</tag>
+    <description>
+      Enables the storage policy feature. Each OM, SCM, datanode and S3 Gateway reads this setting once
+      at startup, so set the same value on every service and restart them to change it. When false,
+      services keep the behavior they had before storage policy support.
+    </description>
+  </property>
+
+  <property>
     <name>ozone.scm.default.storage.tier</name>
     <value>DISK</value>
     <tag>OZONE, MANAGEMENT</tag>

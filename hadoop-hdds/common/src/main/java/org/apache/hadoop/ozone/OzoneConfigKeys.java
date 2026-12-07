@@ -24,6 +24,7 @@ import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
 import org.apache.hadoop.hdds.client.ReplicationFactor;
 import org.apache.hadoop.hdds.client.ReplicationType;
 import org.apache.hadoop.hdds.client.StorageTier;
+import org.apache.hadoop.hdds.conf.FeatureDefinition;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.http.HttpConfig;
 import org.apache.ratis.util.TimeDuration;
@@ -741,6 +742,12 @@ public final class OzoneConfigKeys {
   public static final String OZONE_S3G_STS_HTTP_ENABLED_KEY =
       "ozone.s3g.sts.http.enabled";
   public static final boolean OZONE_S3G_STS_HTTP_ENABLED_DEFAULT = false;
+
+  public static final String OZONE_STORAGE_POLICY_ENABLED = "ozone.storage.policy.enabled";
+  public static final boolean OZONE_STORAGE_POLICY_ENABLED_DEFAULT = false;
+  @InterfaceAudience.Private
+  public static final FeatureDefinition STORAGE_POLICY =
+      new FeatureDefinition(OZONE_STORAGE_POLICY_ENABLED, OZONE_STORAGE_POLICY_ENABLED_DEFAULT);
 
   public static final String OZONE_SCM_DEFAULT_STORAGE_TIER_KEY =
       "ozone.scm.default.storage.tier";

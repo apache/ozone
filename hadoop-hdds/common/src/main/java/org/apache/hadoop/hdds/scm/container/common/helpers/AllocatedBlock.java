@@ -31,7 +31,7 @@ public final class AllocatedBlock {
   private final ContainerBlockID containerBlockID;
 
   private final @Nullable StorageTier storageTier;
-  private final boolean isFallBack;
+  private final @Nullable Boolean isFallBack;
 
   /**
    * Builder for AllocatedBlock.
@@ -40,7 +40,7 @@ public final class AllocatedBlock {
     private Pipeline pipeline;
     private ContainerBlockID containerBlockID;
     private @Nullable StorageTier storageTier;
-    private boolean isFallBack;
+    private @Nullable Boolean isFallBack;
 
     public Builder setPipeline(Pipeline p) {
       this.pipeline = p;
@@ -68,7 +68,7 @@ public final class AllocatedBlock {
   }
 
   private AllocatedBlock(Pipeline pipeline, ContainerBlockID containerBlockID,
-      StorageTier storageTier, boolean isFallBack) {
+      StorageTier storageTier, @Nullable Boolean isFallBack) {
     this.pipeline = pipeline;
     this.containerBlockID = containerBlockID;
     this.storageTier = storageTier;
@@ -88,11 +88,14 @@ public final class AllocatedBlock {
   }
 
   public Builder toBuilder() {
-    return new Builder()
+    Builder builder = new Builder()
         .setContainerBlockID(containerBlockID)
         .setPipeline(pipeline)
-        .setStorageTier(storageTier)
-        .setIsFallBack(isFallBack);
+        .setStorageTier(storageTier);
+    if (hasIsFallBack()) {
+      builder.setIsFallBack(isFallBack());
+    }
+    return builder;
   }
 
   @Nullable
@@ -100,7 +103,11 @@ public final class AllocatedBlock {
     return storageTier;
   }
 
+  public boolean hasIsFallBack() {
+    return isFallBack != null;
+  }
+
   public boolean isFallBack() {
-    return isFallBack;
+    return Boolean.TRUE.equals(isFallBack);
   }
 }

@@ -45,7 +45,7 @@ public class BlockLocationInfo {
   // The block is under construction. Apply to hsynced file last block.
   private boolean underConstruction;
   @Nullable private StorageTier storageTier;
-  private boolean isFallBack;
+  @Nullable private Boolean isFallBack;
 
   protected BlockLocationInfo(Builder builder) {
     this.blockID = builder.blockID;
@@ -133,8 +133,12 @@ public class BlockLocationInfo {
     return storageTier;
   }
 
+  public boolean hasIsFallBack() {
+    return isFallBack != null;
+  }
+
   public boolean getIsFallBack() {
-    return isFallBack;
+    return Boolean.TRUE.equals(isFallBack);
   }
 
   public void setIsFallBack(boolean fallBack) {
@@ -157,7 +161,7 @@ public class BlockLocationInfo {
     private int partNumber;
     private long createVersion;
     @Nullable private StorageTier storageTier;
-    private boolean isFallBack;
+    @Nullable private Boolean isFallBack;
 
     public Builder setBlockID(BlockID blockId) {
       this.blockID = blockId;

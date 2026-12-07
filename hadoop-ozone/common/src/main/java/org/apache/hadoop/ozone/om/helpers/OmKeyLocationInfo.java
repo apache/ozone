@@ -132,8 +132,10 @@ public final class OmKeyLocationInfo extends BlockLocationInfo {
         .setLength(getLength())
         .setOffset(getOffset())
         .setCreateVersion(getCreateVersion())
-        .setPartNumber(getPartNumber())
-        .setIsFallBack(getIsFallBack());
+        .setPartNumber(getPartNumber());
+    if (hasIsFallBack()) {
+      builder.setIsFallBack(getIsFallBack());
+    }
     if (getStorageTier() != null) {
       builder.setStorageTier(getStorageTier().toProto());
     }
@@ -179,8 +181,10 @@ public final class OmKeyLocationInfo extends BlockLocationInfo {
         .setCreateVersion(keyLocation.getCreateVersion())
         .setPartNumber(keyLocation.getPartNumber())
         .setStorageTier(keyLocation.hasStorageTier() ?
-            StorageTier.fromProto(keyLocation.getStorageTier()) : null)
-        .setIsFallBack(keyLocation.getIsFallBack());
+            StorageTier.fromProto(keyLocation.getStorageTier()) : null);
+    if (keyLocation.hasIsFallBack()) {
+      builder.setIsFallBack(keyLocation.getIsFallBack());
+    }
     if (keyLocation.hasPartIv()) {
       builder.setPartIv(keyLocation.getPartIv().toByteArray());
     }
