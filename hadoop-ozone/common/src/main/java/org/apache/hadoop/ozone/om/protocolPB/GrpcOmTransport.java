@@ -25,7 +25,10 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.net.HostAndPort;
 import com.google.protobuf.ServiceException;
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.InetAddress;
+import java.net.NoRouteToHostException;
+import java.net.UnknownHostException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -36,25 +39,34 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.hadoop.hdds.conf.Config;
 import org.apache.hadoop.hdds.conf.ConfigGroup;
 import org.apache.hadoop.hdds.conf.ConfigTag;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.io.retry.RetryPolicy;
+import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.ha.GrpcOMFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.GrpcOMFollowerReadFailoverProxyProvider;
+import org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.ClientAddressClientInterceptor;
+import org.apache.hadoop.ozone.om.protocolPB.grpc.ClientCallIdClientInterceptor;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OzoneManagerServiceGrpcBinding;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceInfo;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
+import org.apache.hadoop.ozone.util.UUIDUtil;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ratis.thirdparty.io.grpc.Channel;
 import org.apache.ratis.thirdparty.io.grpc.Context;
@@ -95,6 +107,13 @@ public class GrpcOmTransport implements OmTransport {
   private final GrpcOMFailoverProxyProvider<OzoneManagerProtocolPB>
       omFailoverProxyProvider;
   private final GrpcOMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider;
+
+  // Sent with every request, and resent unchanged on its retries, so that OM finds a retried write in its retry cache.
+  private final byte[] clientId = UUIDUtil.randomUUIDBytes();
+  private final AtomicInteger callIdCounter = new AtomicInteger();
+  // Whether every OM is known to use the client ID and call ID for its retry cache, from the last ServiceList.
+  // Until then, a write is resent only when OM rejected it as not the leader or not ready, or it was not sent.
+  private volatile boolean omSupportsClientRetryId;
 
   public static void setCaCerts(List<X509Certificate> x509Certificates) {
     caCerts = x509Certificates;
@@ -178,7 +197,7 @@ public class GrpcOmTransport implements OmTransport {
       }
 
       channels.put(hostaddr,
-          channelBuilder.intercept(new ClientAddressClientInterceptor())
+          channelBuilder.intercept(new ClientAddressClientInterceptor(), new ClientCallIdClientInterceptor())
               .build());
       clients.put(hostaddr, channels.get(hostaddr));
     }
@@ -196,12 +215,20 @@ public class GrpcOmTransport implements OmTransport {
     boolean tryOtherHost = true;
     int expectedFailoverCount = 0;
     ResultCodes resultCode = ResultCodes.INTERNAL_ERROR;
+    int callId = nextCallId();
     while (tryOtherHost) {
       tryOtherHost = false;
       expectedFailoverCount = globalFailoverCount.get();
+      Context attemptContext = Context.current()
+          .withValue(GrpcClientConstants.CLIENT_ID_CTX_KEY, clientId)
+          .withValue(GrpcClientConstants.CALL_ID_CTX_KEY, callId)
+          .withValue(GrpcClientConstants.RETRY_COUNT_CTX_KEY, requestFailoverCount);
+      Context previous = attemptContext.attach();
       try {
-        return followerReadFailoverProxyProvider.submitRequest(payload, this::submitRequestToHost,
+        OMResponse response = followerReadFailoverProxyProvider.submitRequest(payload, this::submitRequestToHost,
             this::submitRequestToLeader);
+        updateOmSupportsClientRetryId(response);
+        return response;
       } catch (StatusRuntimeException e) {
         LOG.error("Failed to submit request", e);
         if (e.getStatus().getCode() == Status.Code.UNAVAILABLE) {
@@ -212,14 +239,52 @@ public class GrpcOmTransport implements OmTransport {
           resultCode = ResultCodes.TIMEOUT;
         }
         Exception exp = new Exception(e);
-        tryOtherHost = shouldRetry(unwrapException(exp),
+        tryOtherHost = shouldRetry(unwrapException(exp), payload,
             expectedFailoverCount, requestFailoverCount++);
         if (!tryOtherHost) {
           throw new OMException(resultCode);
         }
+      } finally {
+        attemptContext.detach(previous);
       }
     }
     throw new OMException(resultCode);
+  }
+
+  /** @return the next call ID, which is always positive. */
+  private int nextCallId() {
+    return callIdCounter.updateAndGet(callId -> callId == Integer.MAX_VALUE ? 1 : callId + 1);
+  }
+
+  private void updateOmSupportsClientRetryId(OMResponse response) {
+    if (response == null || response.getCmdType() != Type.ServiceList || !response.hasServiceListResponse()) {
+      return;
+    }
+    boolean supported = false;
+    for (ServiceInfo serviceInfo : response.getServiceListResponse().getServiceInfoList()) {
+      if (serviceInfo.getNodeType() == HddsProtos.NodeType.OM) {
+        if (!OzoneManagerVersion.GRPC_CLIENT_RETRY_ID.isSupportedBy(serviceInfo.getOMVersion())) {
+          supported = false;
+          break;
+        }
+        supported = true;
+      }
+    }
+    omSupportsClientRetryId = supported;
+  }
+
+  /**
+   * @return true if the request that failed with {@code ex} was rejected by an OM that is not the leader or not
+   *     ready, or was not sent because no connection could be made. This is best effort: OM may reply not the leader
+   *     after the request was appended to its Ratis log, so the request may still be run.
+   */
+  // TODO: HDDS-XXXXX Do not resend a write on NotLeader when OM may have appended it before it supports retry IDs.
+  private static boolean isRejectedOrNotSent(Exception ex) {
+    return OMFailoverProxyProviderBase.getNotLeaderException(ex) != null
+        || OMFailoverProxyProviderBase.getLeaderNotReadyException(ex) != null
+        || ExceptionUtils.indexOfType(ex, ConnectException.class) >= 0
+        || ExceptionUtils.indexOfType(ex, NoRouteToHostException.class) >= 0
+        || ExceptionUtils.indexOfType(ex, UnknownHostException.class) >= 0;
   }
 
   private OMResponse submitRequestToLeader(OMRequest payload) throws IOException {
@@ -257,11 +322,18 @@ public class GrpcOmTransport implements OmTransport {
     return ex;
   }
 
-  private boolean shouldRetry(Exception ex, int expectedFailoverCount, int requestFailoverCount) {
+  private boolean shouldRetry(Exception ex, OMRequest payload, int expectedFailoverCount, int requestFailoverCount) {
+    // An OM that does not use the client ID and call ID for its retry cache would run a resent write again.
+    boolean safeToResend = omSupportsClientRetryId || OmUtils.isReadOnly(payload);
+    if (!safeToResend && !isRejectedOrNotSent(ex)) {
+      LOG.error("Not resending {} request, as OM may have run it and not every OM supports {}: {}",
+          payload.getCmdType(), OzoneManagerVersion.GRPC_CLIENT_RETRY_ID, ex.toString());
+      return false;
+    }
     boolean retry = false;
     RetryPolicy.RetryAction action = null;
     try {
-      action = retryPolicy.shouldRetry(ex, 0, requestFailoverCount, true);
+      action = retryPolicy.shouldRetry(ex, 0, requestFailoverCount, safeToResend);
       LOG.debug("grpc failover retry action {}", action.action);
       if (action.action == RetryPolicy.RetryAction.RetryDecision.FAIL) {
         LOG.error("Retry request failed. Action : {}, {}",
