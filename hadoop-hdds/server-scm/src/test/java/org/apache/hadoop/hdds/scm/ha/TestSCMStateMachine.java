@@ -179,13 +179,15 @@ public class TestSCMStateMachine {
   }
 
   @Test
-  void testNotifyServerShutdownExitsCleanlyWhenScmIsDecommissioned() {
+  void testNotifyServerShutdownExitsCleanlyWhenScmIsDecommissioned() throws Exception {
     ExitUtils.disableSystemExit();
     ExitUtils.clear();
     try {
       currentPeers = Collections.singletonList(RaftPeer.newBuilder().setId(leaderId).build());
       stateMachine.notifyServerShutdown(RaftProtos.RoleInfoProto.getDefaultInstance(), true);
 
+      // close() runs asynchronously and records the exit only after scm.stop()
+      GenericTestUtils.waitFor(ExitUtils::isTerminated, 10, 5000);
       verify(mockScm, timeout(5000)).stop();
       verify(mockScm, never()).shutDown(anyString());
       assertThat(ExitUtils.getFirstExitException().getStatus()).isZero();
