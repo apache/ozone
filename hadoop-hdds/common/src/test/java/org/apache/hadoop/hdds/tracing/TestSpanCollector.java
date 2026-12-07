@@ -35,6 +35,7 @@ import io.opentelemetry.sdk.trace.ReadableSpan;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.SpanProcessor;
 import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.samplers.Sampler;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -46,6 +47,8 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
  * {@link SpanProcessor} that collects ended spans in memory, so tests can assert on them.
  */
 public final class TestSpanCollector implements SpanProcessor, AutoCloseable {
+
+  static final double TEST_TRACE_SAMPLER_RATIO = 1.0;
   private final List<ReadableSpan> spans = new CopyOnWriteArrayList<>();
 
   private TestSpanCollector() {
@@ -55,6 +58,7 @@ public final class TestSpanCollector implements SpanProcessor, AutoCloseable {
   public static TestSpanCollector install(String serviceName) {
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.setBoolean("ozone.tracing.enabled", true);
+    conf.setDouble("ozone.tracing.sampler", 0.0);
     return install(serviceName, conf);
   }
 
@@ -63,8 +67,10 @@ public final class TestSpanCollector implements SpanProcessor, AutoCloseable {
     TracingUtil.shutdownTracing();
     GlobalOpenTelemetry.resetForTest();
     TestSpanCollector collector = new TestSpanCollector();
+    // Same sampler as TracingUtil#buildSdkTracerProvider (no span sampling): ignores the parent's sampled flag.
+    Sampler sampler = Sampler.traceIdRatioBased(conf.getObject(TracingConfig.class).getTraceSamplerRatio());
     GlobalOpenTelemetry.set(OpenTelemetrySdk.builder()
-        .setTracerProvider(SdkTracerProvider.builder().addSpanProcessor(collector).build())
+        .setTracerProvider(SdkTracerProvider.builder().addSpanProcessor(collector).setSampler(sampler).build())
         .build());
     TracingUtil.initTracing(serviceName, conf);
     return collector;
