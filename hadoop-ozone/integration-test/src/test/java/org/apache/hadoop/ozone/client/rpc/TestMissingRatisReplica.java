@@ -342,7 +342,8 @@ public class TestMissingRatisReplica {
     client = null;
     clientManager = null;
     setUp();
-    byte[] data = "streaming-data".getBytes(UTF_8);
+    // Larger than the minimum packet size, so the stream sends data before close.
+    byte[] data = new byte[2 * 1024 * 1024];
     var stream = OzoneTestHelper.createStreamKey("missing-stream", ReplicationType.RATIS, data.length,
         client.getObjectStore(), "testdeleted", "testdeleted");
     var output = (org.apache.hadoop.ozone.client.io.KeyDataStreamOutput) stream.getByteBufStreamOutput();
@@ -365,12 +366,18 @@ public class TestMissingRatisReplica {
         GenericTestUtils.LogCapturer.captureLogs(ContainerActionsHandler.class)) {
       var containers = node.getDatanodeStateMachine().getContainer().getContainerSet();
       GenericTestUtils.waitFor(() -> containers.getContainer(id) != null, 100, 30000);
-      containers.removeMissingContainer(id);
-      assertTrue(containers.getMissingContainerSet().contains(id));
       var cm = cluster.getStorageContainerManager().getContainerManager();
       assertEquals(HddsProtos.LifeCycleState.OPEN, cm.getContainer(ContainerID.valueOf(id)).getState());
       try (stream) {
         stream.write(java.nio.ByteBuffer.wrap(data));
+        // Lose the container after the stream is initialized, so the PutBlock on close goes through Ratis.
+        String chunks = containers.getContainer(id).getContainerData().getChunksPath();
+        GenericTestUtils.waitFor(() -> {
+          String[] files = new java.io.File(chunks).list();
+          return files != null && files.length > 0;
+        }, 100, 30000);
+        containers.removeMissingContainer(id);
+        assertTrue(containers.getMissingContainerSet().contains(id));
       } catch (IOException expected) {
         // A stream can report failure while its container is being closed.
       }
@@ -384,6 +391,24 @@ public class TestMissingRatisReplica {
           throw new IllegalStateException(e);
         }
       }, 200, 30000);
+      // The streaming failure must not close the pipeline: another container on it stays writable.
+      assertTrue(cluster.getStorageContainerManager().getPipelineManager().getPipeline(pipeline.getId()).isOpen());
+      long other = cm.getMatchingContainer(1024, "stream-other", pipeline).getContainerID();
+      assertNotEquals(id, other);
+      XceiverClientSpi xceiverClient = clientManager.acquireClient(pipeline);
+      try {
+        var write = ContainerTestHelper.getWriteChunkRequest(pipeline, ContainerTestHelper.getTestBlockID(other), 32);
+        assertEquals(ContainerProtos.Result.SUCCESS, xceiverClient.sendCommand(write).getResult());
+        assertEquals(ContainerProtos.Result.SUCCESS,
+            xceiverClient.sendCommand(ContainerTestHelper.getPutBlockRequest(write)).getResult());
+      } finally {
+        clientManager.releaseClient(xceiverClient, false);
+      }
+      for (DatanodeDetails peer : pipeline.getNodes()) {
+        var sm = (ContainerStateMachine) OzoneTestHelper.getStateMachine(cluster.getHddsDatanode(peer), pipeline);
+        assertTrue(sm.isStateMachineHealthy());
+      }
+      assertTrue(cluster.getStorageContainerManager().getPipelineManager().getPipeline(pipeline.getId()).isOpen());
     } finally {
       scmActionLogger.setLevel(previousLevel);
     }
