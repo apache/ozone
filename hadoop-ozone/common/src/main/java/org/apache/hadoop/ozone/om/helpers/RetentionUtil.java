@@ -37,18 +37,29 @@ public final class RetentionUtil {
    * Validate bucket retention submitted by a write request at the given time in epoch milliseconds.
    */
   public static void validateBucketRetention(BucketRetention retention, long currentTime) {
+    validateBucketRetention(retention);
+    RetentionDuration duration = retention.getDuration();
+    if (duration != null) {
+      calculateRetainUntilDate(duration, currentTime);
+    }
+  }
+
+  /**
+   * Validate the bucket retention rules that do not depend on the request time.
+   */
+  public static void validateBucketRetention(BucketRetention retention) {
     RetentionDuration duration = retention.getDuration();
     RetentionDuration eventHold = retention.getDefaultEventHold();
     if (duration == null && eventHold == null) {
       throw new IllegalArgumentException("Default retention requires a duration or event hold");
     }
     if (duration != null) {
-      calculateRetainUntilDate(duration, currentTime);
+      validateRule(duration);
     }
     if (eventHold != null) {
       validateEventHoldRule(eventHold);
       if (duration != null && exceedsDefaultDuration(eventHold, duration)) {
-        throw new IllegalArgumentException("Event hold duration must not exceed default retention duration");
+        throw new EventHoldExceedsRetentionException();
       }
     }
   }
@@ -140,6 +151,17 @@ public final class RetentionUtil {
       }
     } catch (ArithmeticException | DateTimeException ex) {
       throw new IllegalArgumentException("Retention expiration time is out of range", ex);
+    }
+  }
+
+  /**
+   * The bucket's default event hold is longer than its fixed retention.
+   */
+  public static final class EventHoldExceedsRetentionException extends IllegalArgumentException {
+    private static final long serialVersionUID = 1L;
+
+    private EventHoldExceedsRetentionException() {
+      super("Event hold duration must not exceed default retention duration");
     }
   }
 

@@ -28,6 +28,7 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BAD_DIGEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_OWNER_MISMATCH;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_DIGEST;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CHECKSUM_HEADER;
@@ -97,30 +98,49 @@ public class TestBucketObjectLockPut {
   }
 
   @Test
+  void forwardsDurationForOmDateValidation() throws Exception {
+    String rule = "<Mode>COMPLIANCE</Mode><Days>" + Long.MAX_VALUE + "</Days>";
+
+    assertSucceeds(() -> put(configuration(ENABLED + defaultRetention(rule))));
+    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET,
+        new BucketRetention(COMPLIANCE, new RetentionDuration(DAYS, Long.MAX_VALUE), null));
+  }
+
+  @Test
   void rejectsMalformedXml() throws Exception {
     assertErrorResponse(MALFORMED_XML, () -> put("<ObjectLockConfiguration>"));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
   }
 
   @Test
-  void rejectsDisablingAndAmbiguousDurations() throws Exception {
-    assertErrorResponse(INVALID_ARGUMENT,
-        () -> put(configuration("<ObjectLockEnabled>Disabled</ObjectLockEnabled>")));
-    assertErrorResponse(INVALID_ARGUMENT, () -> put(configuration(ENABLED +
+  void rejectsMalformedRetentionFields() throws Exception {
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration("")));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration("<ObjectLockEnabled>Disabled</ObjectLockEnabled>")));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED + "<Rule/>")));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED + defaultRetention("<Days>7</Days>"))));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED +
+        defaultRetention("<Mode>COMPLIANCE</Mode><DefaultEventHold/>"))));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED +
+        defaultRetention("<Mode>UNKNOWN</Mode><Days>7</Days>"))));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED +
         defaultRetention("<Mode>GOVERNANCE</Mode><Days>7</Days><Years>1</Years>"))));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED +
+        defaultRetention("<Mode>COMPLIANCE</Mode><Days>abc</Days>"))));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
   }
 
   @Test
-  void rejectsDefaultRetentionWithoutDurationOrEventHold() throws Exception {
+  void rejectsMissingOrNonPositiveRetentionDuration() throws Exception {
     assertErrorResponse(INVALID_ARGUMENT,
         () -> put(configuration(ENABLED + defaultRetention("<Mode>COMPLIANCE</Mode>"))));
+    assertErrorResponse(INVALID_ARGUMENT,
+        () -> put(configuration(ENABLED + defaultRetention("<Mode>COMPLIANCE</Mode><Days>0</Days>"))));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
   }
 
   @Test
   void rejectsDefaultEventHoldLongerThanRetention() throws Exception {
-    assertErrorResponse(INVALID_ARGUMENT, () -> put(configuration(ENABLED + defaultRetention(
+    assertErrorResponse(INVALID_REQUEST, () -> put(configuration(ENABLED + defaultRetention(
         "<Mode>COMPLIANCE</Mode><Days>30</Days><DefaultEventHold><Days>40</Days></DefaultEventHold>"))));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
   }

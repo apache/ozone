@@ -203,6 +203,18 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
   }
 
   @Test
+  void rejectsDurationWithAnOutOfRangeExpiration() throws Exception {
+    addBucket(BucketLayout.OBJECT_STORE);
+    BucketRetention invalid = new BucketRetention(COMPLIANCE, new RetentionDuration(DAYS, Long.MAX_VALUE), null);
+
+    OMException error = assertThrows(OMException.class, () -> request(invalid).preExecute(ozoneManager));
+
+    assertEquals(INVALID_REQUEST, error.getResult());
+    assertEquals("Retention expiration time is out of range", error.getMessage());
+    assertFalse(getBucket().isObjectLockEnabled());
+  }
+
+  @Test
   void rejectsNativeCallerOtherThanAnOwnerOrAdmin() throws Exception {
     addBucket(BucketLayout.OBJECT_STORE);
     IAccessAuthorizer authorizer = mock(IAccessAuthorizer.class);

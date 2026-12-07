@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.s3.endpoint;
 
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
@@ -50,11 +51,11 @@ import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
 import org.apache.hadoop.ozone.om.helpers.RetentionUtil;
+import org.apache.hadoop.ozone.om.helpers.RetentionUtil.EventHoldExceedsRetentionException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import org.apache.hadoop.ozone.s3.util.S3Utils;
-import org.apache.hadoop.util.Time;
 import org.apache.ratis.util.MemoizedSupplier;
 import org.xml.sax.Attributes;
 import org.xml.sax.SAXException;
@@ -100,11 +101,17 @@ class BucketObjectLockHandler extends BucketOperationHandler {
     BucketRetention defaultRetention;
     try {
       defaultRetention = configuration.toBucketRetention();
-      if (!defaultRetention.isEmpty()) {
-        RetentionUtil.validateBucketRetention(defaultRetention, Time.now());
-      }
     } catch (IllegalArgumentException e) {
-      throw newError(INVALID_ARGUMENT, bucketName, e).withMessage(e.getMessage());
+      throw newError(MALFORMED_XML, bucketName, e).withMessage(e.getMessage());
+    }
+    if (!defaultRetention.isEmpty()) {
+      try {
+        RetentionUtil.validateBucketRetention(defaultRetention);
+      } catch (EventHoldExceedsRetentionException e) {
+        throw newError(INVALID_REQUEST, bucketName, e).withMessage(e.getMessage());
+      } catch (IllegalArgumentException e) {
+        throw newError(INVALID_ARGUMENT, bucketName, e).withMessage(e.getMessage());
+      }
     }
 
     String expectedBucketOwner = headers == null ? null : headers.getHeaderString(EXPECTED_BUCKET_OWNER_HEADER);
