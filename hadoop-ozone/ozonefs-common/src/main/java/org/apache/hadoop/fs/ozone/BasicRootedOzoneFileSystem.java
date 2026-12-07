@@ -1431,8 +1431,8 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
             .map(this::convertFileStatus);
     List<FileStatus> statusList = page.getStatuses();
 
-    if (!statusList.isEmpty() && !startPath.isEmpty()) {
-      // Excluding the 1st file status element from list.
+    if (!statusList.isEmpty() && !startPath.isEmpty() && pathToKey(statusList.get(0).getPath()).equals(startPath)) {
+      // Exclude the start path if the page includes it.
       statusList.remove(0);
     }
     return page;

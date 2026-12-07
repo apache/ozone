@@ -944,6 +944,30 @@ public class TestKeyValueHandler {
     Assertions.assertEquals(1, icrCount.get());
   }
 
+  @ParameterizedTest
+  @EnumSource(value = ContainerLayoutVersion.class, names = {"FILE_PER_CHUNK", "FILE_PER_BLOCK"})
+  public void testDeleteUnreferencedPreservesOtherBlocks(ContainerLayoutVersion layoutVersion) throws Exception {
+    KeyValueHandler keyValueHandler = new KeyValueHandler(conf,
+        DATANODE_UUID, newContainerSet(), mock(MutableVolumeSet.class),
+        mock(ContainerMetrics.class), c -> { },
+        new ContainerChecksumTreeManager(conf));
+    Path chunkDir = Files.createDirectory(tempDir.resolve("chunks"));
+    Path target = Files.createFile(chunkDir.resolve(getUnreferencedChunkName(layoutVersion, 1L)));
+    String otherFileName = layoutVersion == ContainerLayoutVersion.FILE_PER_BLOCK
+        ? "1.block.extra" : getUnreferencedChunkName(layoutVersion, 2L);
+    Path other = Files.createFile(chunkDir.resolve(otherFileName));
+    KeyValueContainer container = createContainerWithChunksPath(layoutVersion, chunkDir);
+
+    keyValueHandler.deleteUnreferenced(container, 1L);
+
+    assertFalse(Files.exists(target));
+    assertTrue(Files.exists(other));
+
+    keyValueHandler.deleteUnreferenced(container, 1L);
+
+    assertTrue(Files.exists(other));
+  }
+
   @ContainerLayoutTestInfo.ContainerTest
   public void testDeleteUnreferencedFailsWhenChunkDirCannotBeListed(
       ContainerLayoutVersion layoutVersion) throws Exception {
