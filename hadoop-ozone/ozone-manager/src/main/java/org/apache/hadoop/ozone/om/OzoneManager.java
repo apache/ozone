@@ -2633,6 +2633,12 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       if (isOmGrpcServerEnabled) {
         omS3gGrpcServer.stop();
       }
+      if (omhaMetrics != null) {
+        // omhaMetrics uses the Ratis server to check leadership status. Stop the metrics before the server so there is
+        // no window to publish incorrect metrics.
+        omhaMetrics.unRegister();
+        omhaMetrics = null;
+      }
       // When ratis is not enabled, we need to call stop() to stop
       // OzoneManageDoubleBuffer in OM server protocol.
       if (omRatisServer != null) {
@@ -2674,9 +2680,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
         certClient.close();
       }
 
-      if (omhaMetrics != null) {
-        omhaMetrics.unRegister();
-      }
       omRatisServer = null;
 
       if (volumeUtilizationMetrics != null) {
