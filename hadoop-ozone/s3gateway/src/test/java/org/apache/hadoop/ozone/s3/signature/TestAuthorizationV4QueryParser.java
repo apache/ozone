@@ -325,7 +325,7 @@ public class TestAuthorizationV4QueryParser {
     assertEquals("AWS4-HMAC-SHA256\n"
         + DATETIME + "\n"
         + CREDENTIAL_DATE + "/us-east-1/s3/aws4_request\n"
-        + Hex.encodeHexString(md.digest()).toLowerCase(),
+        + Hex.encodeHexString(md.digest()),
         stringToSign);
   }
 

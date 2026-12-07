@@ -290,7 +290,7 @@ public class TestAuthorizationFilter {
       String expectedStrToSign = "AWS4-HMAC-SHA256\n"
           + DATETIME + "\n"
           + CURDATE + "/us-east-1/s3/aws4_request\n"
-          + Hex.encodeHexString(md.digest()).toLowerCase();
+          + Hex.encodeHexString(md.digest());
 
       assertEquals(path,
           authorizationFilter.getSignatureInfo().getUnfilteredURI(),

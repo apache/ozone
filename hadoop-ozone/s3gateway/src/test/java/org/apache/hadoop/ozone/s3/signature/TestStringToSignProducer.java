@@ -145,7 +145,7 @@ public class TestStringToSignProducer {
     assertEquals("AWS4-HMAC-SHA256\n"
             + DATETIME + "\n"
             + credentialDate + "/us-east-1/s3/aws4_request\n"
-            + Hex.encodeHexString(md.digest()).toLowerCase(),
+            + Hex.encodeHexString(md.digest()),
         signatureBase, "String to sign is invalid");
   }
 
@@ -246,7 +246,7 @@ public class TestStringToSignProducer {
     assertEquals("AWS4-HMAC-SHA256\n"
             + DATETIME + "\n"
             + credentialScope + "\n"
-            + Hex.encodeHexString(md.digest()).toLowerCase(),
+            + Hex.encodeHexString(md.digest()),
         StringToSignProducer.createSignatureBase(signatureInfo, context),
         "String to sign is invalid");
   }
