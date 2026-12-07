@@ -65,10 +65,6 @@ public class OmConfig extends ReconfigurableConfig {
   )
   private volatile boolean complianceRetentionReductionEnabled;
 
-  public boolean isComplianceRetentionReductionEnabled() {
-    return complianceRetentionReductionEnabled;
-  }
-
   @Config(
       key = "ozone.om.keyname.character.check.enabled",
       defaultValue = "false",
@@ -261,6 +257,10 @@ public class OmConfig extends ReconfigurableConfig {
 
   public void setFileSystemPathEnabled(boolean newValue) {
     fileSystemPathEnabled = newValue;
+  }
+
+  public boolean isComplianceRetentionReductionEnabled() {
+    return complianceRetentionReductionEnabled;
   }
 
   public boolean isListAllVolumesAllowed() {
