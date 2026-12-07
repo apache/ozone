@@ -501,7 +501,7 @@ public class TestHddsDispatcher {
       // Return DISK_OUT_OF_SPACE response when writing chunk
       // with container creation.
       doReturn(builder.build()).when(mockDispatcher)
-          .createContainer(writeChunkRequest);
+          .createContainer(writeChunkRequest, null);
 
       LogCapturer logCapturer = LogCapturer.captureLogs(HddsDispatcher.class);
       // send write chunk request without sending create container

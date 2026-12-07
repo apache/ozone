@@ -78,7 +78,9 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -345,7 +347,10 @@ public class KeyValueHandler extends Handler {
 
     switch (cmdType) {
     case CreateContainer:
-      return handler.handleCreateContainer(request, kvContainer);
+      // A request not sent through Ratis, e.g. EC, has no DispatcherContext.
+      final ReplicationType type = dispatcherContext != null ? dispatcherContext.getReplicationType()
+          : ContainerData.getDefaultReplicationType(request.getCreateContainer().getReplicaIndex());
+      return handler.handleCreateContainer(request, kvContainer, type);
     case ReadContainer:
       return handler.handleReadContainer(request, kvContainer);
     case UpdateContainer:
@@ -453,9 +458,11 @@ public class KeyValueHandler extends Handler {
    * it should not be recreated to prevent double container open situations which can lead to data corruption.
    *
    * Containers can still be created if they are recovering.
+   *
+   * @param replicationType the {@link ReplicationType} of the pipeline creating the container.
    */
   ContainerCommandResponseProto handleCreateContainer(
-      ContainerCommandRequestProto request, KeyValueContainer kvContainer) {
+      ContainerCommandRequestProto request, KeyValueContainer kvContainer, ReplicationType replicationType) {
     if (!request.hasCreateContainer()) {
       if (LOG.isDebugEnabled()) {
         LOG.debug("Malformed Create Container request. trace ID: {}",
@@ -494,7 +501,7 @@ public class KeyValueHandler extends Handler {
         ContainerLayoutVersion.getConfiguredVersion(conf);
     KeyValueContainerData newContainerData = new KeyValueContainerData(
         containerID, layoutVersion, maxContainerSize, request.getPipelineID(),
-        getDatanodeId(), ReplicationType.RATIS, request.getCreateContainer().getReplicaIndex());
+        getDatanodeId(), replicationType, request.getCreateContainer().getReplicaIndex());
     State state = request.getCreateContainer().getState();
     if (state != null) {
       newContainerData.setState(state);
@@ -2269,7 +2276,18 @@ public class KeyValueHandler extends Handler {
     // matching one, it means the client did not write any chunk into the block.
     // Since the putBlock request may fail, we don't know if the chunk exists,
     // thus we need to check it when receiving the request to delete such blocks
-    String[] chunkNames = getFilesWithPrefix(prefix, chunkDir);
+    String[] chunkNames;
+    // FILE_PER_BLOCK has one known file name. Keep listing for legacy layouts and unreadable directories.
+    if (layoutVersion == FILE_PER_BLOCK && chunkDir.isDirectory() && chunkDir.canRead()) {
+      try {
+        Files.readAttributes(chunkDir.toPath().resolve(prefix), BasicFileAttributes.class);
+        chunkNames = new String[]{prefix};
+      } catch (NoSuchFileException e) {
+        chunkNames = new String[0];
+      }
+    } else {
+      chunkNames = getFilesWithPrefix(prefix, chunkDir);
+    }
     if (chunkNames == null) {
       throw new IOException("Failed to list chunks under " + chunkDir
           + " for unreferenced block " + localID + " in container "
