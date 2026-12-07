@@ -2923,7 +2923,7 @@
               </execution>
             </executions>
           </plugin>
-          <!-- inherited=false on executions, not the plugin, else child modules lose root antrun executions -->
+          <!-- inherited=false per execution: on the plugin, children lose create-testdirs and extract-protolock -->
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-antrun-plugin</artifactId>
@@ -3248,7 +3248,7 @@
               </execution>
             </executions>
           </plugin>
-          <!-- inherited=false on executions, not the plugin, else child modules lose root antrun executions -->
+          <!-- inherited=false per execution: on the plugin, children lose create-testdirs and extract-protolock -->
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-antrun-plugin</artifactId>
