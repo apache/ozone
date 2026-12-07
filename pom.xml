@@ -2996,6 +2996,7 @@
                   <rules>
                     <requireOS>
                       <name>Linux</name>
+                      <arch>amd64</arch>
                     </requireOS>
                   </rules>
                 </configuration>
