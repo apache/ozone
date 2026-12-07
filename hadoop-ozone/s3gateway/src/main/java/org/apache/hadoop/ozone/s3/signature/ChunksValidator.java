@@ -25,7 +25,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 import javax.crypto.spec.SecretKeySpec;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.DecoderException;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.security.HmacSha256;
 
@@ -117,8 +118,8 @@ public class ChunksValidator {
   private void validateSignature(String signature, String stringToSign) {
     byte[] decodedSignature;
     try {
-      decodedSignature = DatatypeConverter.parseHexBinary(signature);
-    } catch (IllegalArgumentException ex) {
+      decodedSignature = Hex.decodeHex(signature);
+    } catch (DecoderException ex) {
       throw newError(SIGNATURE_DOES_NOT_MATCH, resource);
     }
     byte[] expected = hmacSha256(stringToSign);

@@ -25,7 +25,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.TablePrefixInfo;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OmSnapshot;
@@ -64,12 +63,15 @@ public class CompositeDeltaDiffComputer extends FileLinkDeltaFileComputer {
   private final RDBDifferComputer differComputer;
   private final FullDiffComputer fullDiffComputer;
   private final boolean nonNativeDiff;
+  private final boolean fullDiff;
+  private boolean fullDiffFallback;
 
   public CompositeDeltaDiffComputer(OmSnapshotManager snapshotManager,
       OMMetadataManager activeMetadataManager, Path deltaDirPath,
       Consumer<SnapshotDiffResponse.SubStatus> activityReporter, boolean fullDiff,
       boolean nonNativeDiff) throws IOException {
     super(snapshotManager, activeMetadataManager, deltaDirPath, activityReporter);
+    this.fullDiff = fullDiff;
     differComputer = fullDiff ? null : new RDBDifferComputer(snapshotManager, activeMetadataManager,
         deltaDirPath.resolve("rdbDiffer"), activityReporter);
     fullDiffComputer = new FullDiffComputer(snapshotManager, activeMetadataManager,
@@ -78,9 +80,9 @@ public class CompositeDeltaDiffComputer extends FileLinkDeltaFileComputer {
   }
 
   @Override
-  Optional<Map<Path, Pair<Path, SstFileInfo>>> computeDeltaFiles(SnapshotInfo fromSnapshotInfo,
+  Optional<Map<Path, DeltaFile>> computeDeltaFiles(SnapshotInfo fromSnapshotInfo,
       SnapshotInfo toSnapshotInfo, Set<String> tablesToLookup, TablePrefixInfo tablePrefixInfo) throws IOException {
-    Map<Path, Pair<Path, SstFileInfo>> deltaFiles = null;
+    Map<Path, DeltaFile> deltaFiles = null;
     try {
       if (differComputer != null) {
         updateActivity(SnapshotDiffResponse.SubStatus.SST_FILE_DELTA_DAG_WALK);
@@ -95,6 +97,7 @@ public class CompositeDeltaDiffComputer extends FileLinkDeltaFileComputer {
     }
     if (deltaFiles == null) {
       updateActivity(SnapshotDiffResponse.SubStatus.SST_FILE_DELTA_FULL_DIFF);
+      fullDiffFallback = true;
       deltaFiles = fullDiffComputer.computeDeltaFiles(fromSnapshotInfo, toSnapshotInfo, tablesToLookup,
               tablePrefixInfo).orElse(null);
       if (deltaFiles == null) {
@@ -113,11 +116,19 @@ public class CompositeDeltaDiffComputer extends FileLinkDeltaFileComputer {
             .getAbsoluteFile().toPath();
         for (SstFileInfo sstFileInfo : fromSnapshotFiles) {
           Path source = sstFileInfo.getFilePath(fromSnapshotPath);
-          deltaFiles.put(source, Pair.of(createLink(source), sstFileInfo));
+          deltaFiles.put(source, new DeltaFile(createLink(source), sstFileInfo));
         }
       }
     }
     return Optional.of(deltaFiles);
+  }
+
+  public boolean isFullDiff() {
+    return fullDiff || fullDiffFallback;
+  }
+
+  public void resetFullDiffFallback() {
+    fullDiffFallback = false;
   }
 
   @Override
