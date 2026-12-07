@@ -252,13 +252,11 @@ public class TestOmKeyInfoCodec extends Proto2CodecTestBase<OmKeyInfo> {
     for (Codec<OmKeyInfo> codec : Arrays.asList(OmKeyInfo.getOpenKeyTableCodec(), OmKeyInfo.getKeyTableCodec())) {
       byte[] offData = codec.toPersistedFormat(off);
       assertTrue(KeyInfo.parseFrom(offData).hasLegalHold());
-      OmKeyInfo offFromCodec = codec.fromPersistedFormat(offData);
-      assertTrue(offFromCodec.hasLegalHold());
-      assertFalse(offFromCodec.getLegalHold());
+      assertEquals(Boolean.FALSE, codec.fromPersistedFormat(offData).getLegalHold());
 
       byte[] notSetData = codec.toPersistedFormat(notSet);
       assertFalse(KeyInfo.parseFrom(notSetData).hasLegalHold());
-      assertFalse(codec.fromPersistedFormat(notSetData).hasLegalHold());
+      assertNull(codec.fromPersistedFormat(notSetData).getLegalHold());
     }
   }
 

@@ -126,9 +126,8 @@ public final class OmKeyInfo extends WithParentObjectId
   private final Long expectedDataGeneration;
 
   private final ObjectRetention retention;
-  private final boolean legalHold;
-  // Whether a legal hold was set, ON or OFF, so that OFF can be told apart from never set.
-  private final boolean legalHoldSet;
+  // ON (true), OFF (false), or null if a legal hold was never set.
+  private final Boolean legalHold;
 
   // IV of a multipart upload part in an encrypted bucket, set on the part's key.
   private final byte[] partIv;
@@ -153,7 +152,6 @@ public final class OmKeyInfo extends WithParentObjectId
     this.expectedDataGeneration = b.expectedDataGeneration;
     this.retention = b.retention;
     this.legalHold = b.legalHold;
-    this.legalHoldSet = b.legalHoldSet;
     this.partIv = b.partIv;
   }
 
@@ -161,16 +159,12 @@ public final class OmKeyInfo extends WithParentObjectId
     return retention;
   }
 
-  public boolean getLegalHold() {
-    return legalHold;
-  }
-
   /**
-   * Returns whether a legal hold was set on this key, either ON or OFF.
-   * {@link #getLegalHold()} returns {@code false} for both OFF and never set.
+   * Returns the legal hold of this key: {@code true} for ON, {@code false} for OFF,
+   * or {@code null} if a legal hold was never set.
    */
-  public boolean hasLegalHold() {
-    return legalHoldSet;
+  public Boolean getLegalHold() {
+    return legalHold;
   }
 
   /**
@@ -557,8 +551,7 @@ public final class OmKeyInfo extends WithParentObjectId
     private final MapBuilder<String, String> tags;
     private Long expectedDataGeneration = null;
     private ObjectRetention retention;
-    private boolean legalHold;
-    private boolean legalHoldSet;
+    private Boolean legalHold;
     private byte[] partIv;
 
     public Builder() {
@@ -591,7 +584,6 @@ public final class OmKeyInfo extends WithParentObjectId
                   keyLocationVersion.isMultipartKey())));
       this.retention = obj.retention;
       this.legalHold = obj.legalHold;
-      this.legalHoldSet = obj.legalHoldSet;
     }
 
     private Builder(OmDirectoryInfo dirInfo) {
@@ -613,20 +605,12 @@ public final class OmKeyInfo extends WithParentObjectId
       return this;
     }
 
-    /** Sets the legal hold to ON or OFF. Both are stored, unlike a legal hold that was never set. */
-    public Builder setLegalHold(boolean legalHold) {
-      this.legalHold = legalHold;
-      this.legalHoldSet = true;
-      return this;
-    }
-
     /**
-     * Removes the legal hold, so that the key has none, as if it was never set.
-     * Unlike {@code setLegalHold(false)}, which sets it to OFF.
+     * Sets the legal hold to ON ({@code true}) or OFF ({@code false}); both are stored.
+     * {@code null} removes it, as if it was never set.
      */
-    public Builder clearLegalHold() {
-      this.legalHold = false;
-      this.legalHoldSet = false;
+    public Builder setLegalHold(Boolean legalHold) {
+      this.legalHold = legalHold;
       return this;
     }
 
@@ -941,7 +925,7 @@ public final class OmKeyInfo extends WithParentObjectId
     if (retention != null) {
       kb.setRetention(retention.toProto());
     }
-    if (legalHoldSet) {
+    if (legalHold != null) {
       kb.setLegalHold(legalHold);
     }
     return kb.build();
@@ -1081,8 +1065,7 @@ public final class OmKeyInfo extends WithParentObjectId
       return false;
     }
     OmKeyInfo that = (OmKeyInfo) o;
-    return legalHold == that.legalHold && legalHoldSet == that.legalHoldSet
-        && Objects.equals(retention, that.retention)
+    return Objects.equals(legalHold, that.legalHold) && Objects.equals(retention, that.retention)
         && isKeyInfoSame(that, true, true, true, true, true);
   }
 
