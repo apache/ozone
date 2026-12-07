@@ -293,7 +293,7 @@ public class TestSCMRatisServerImpl {
    * Returns a server whose Ratis server records each request in {@code submitted} and replies with {@code exception},
    * or with success if it is null.
    */
-  private static SCMRatisServerImpl newScmRatisServer(ArgumentCaptor<RaftClientRequest> submitted,
+  private SCMRatisServerImpl newScmRatisServer(ArgumentCaptor<RaftClientRequest> submitted,
       RaftException exception) throws Exception {
     try (
         MockedConstruction<SecurityConfig> mockedSecurityConfigConstruction = mockConstruction(SecurityConfig.class);
@@ -301,6 +301,7 @@ public class TestSCMRatisServerImpl {
         MockedStatic<RatisUtil> staticMockedRatisUtil = mockStatic(RatisUtil.class);
     ) {
       ConfigurationSource conf = mock(ConfigurationSource.class);
+      when(conf.get(ScmConfigKeys.OZONE_SCM_HA_RATIS_STORAGE_DIR)).thenReturn(tempDir.toString());
       StorageContainerManager scm = mock(StorageContainerManager.class);
       when(scm.getClusterId()).thenReturn("CID-" + UUID.randomUUID());
 
