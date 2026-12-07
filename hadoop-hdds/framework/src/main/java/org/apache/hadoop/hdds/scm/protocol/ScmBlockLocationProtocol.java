@@ -21,6 +21,7 @@ import jakarta.annotation.Nonnull;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.List;
+import org.apache.hadoop.hdds.client.OzoneStoragePolicy;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StoragePolicy;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -38,6 +39,42 @@ import org.apache.hadoop.ozone.common.DeleteBlockGroupResult;
  * to read/write a block.
  */
 public interface ScmBlockLocationProtocol extends Closeable {
+
+  /**
+   * Asks SCM where a block should be allocated, without a storage policy.
+   *
+   * @see #allocateBlock(long, int, ReplicationConfig, String, ExcludeList, String)
+   */
+  default List<AllocatedBlock> allocateBlock(long size, int numBlocks,
+      ReplicationConfig replicationConfig, String owner,
+      ExcludeList excludeList) throws IOException {
+    return allocateBlock(size, numBlocks, replicationConfig, owner,
+        excludeList, (String) null);
+  }
+
+  /**
+   * Asks SCM where a block should be allocated, without a storage policy. SCM responds with the set of
+   * datanodes that should be used creating this block, sorted based on the client address.
+   * The RPC client sends neither the storage policy nor the fallback field. Other implementations use the
+   * default storage policy without fallback, which is how SCM handles a request from an older OM.
+   *
+   * @param size              - size of the block.
+   * @param numBlocks         - number of blocks.
+   * @param replicationConfig - replicationConfiguration
+   * @param owner             - service owner of the new block
+   * @param excludeList       List of datanodes/containers to exclude during
+   *                          block allocation.
+   * @param clientMachine client address, depends, can be hostname or
+   *                      ipaddress.
+   * @return allocated block accessing info (key, pipeline).
+   * @throws IOException
+   */
+  default List<AllocatedBlock> allocateBlock(long size, int numBlocks,
+      ReplicationConfig replicationConfig, String owner,
+      ExcludeList excludeList, String clientMachine) throws IOException {
+    return allocateBlock(size, numBlocks, replicationConfig, owner,
+        excludeList, clientMachine, OzoneStoragePolicy.getDefaultPolicy(), false);
+  }
 
   /**
    * Asks SCM where a block should be allocated. SCM responds with the

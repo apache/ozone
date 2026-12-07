@@ -163,6 +163,12 @@ public final class ScmBlockLocationProtocolClientSideTranslatorPB
     return resp;
   }
 
+  @Override
+  public List<AllocatedBlock> allocateBlock(long size, int num, ReplicationConfig replicationConfig,
+      String owner, ExcludeList excludeList, String clientMachine) throws IOException {
+    return allocateBlock(newAllocationRequest(size, num, replicationConfig, owner, excludeList, clientMachine));
+  }
+
   /**
    * Asks SCM where a block should be allocated. SCM responds with the
    * set of datanodes that should be used creating this block.
@@ -184,6 +190,13 @@ public final class ScmBlockLocationProtocolClientSideTranslatorPB
       String clientMachine, @Nonnull StoragePolicy storagePolicy,
       boolean allowFallbackStoragePolicy) throws IOException {
     Objects.requireNonNull(storagePolicy, "storagePolicy cannot be null");
+    return allocateBlock(newAllocationRequest(size, num, replicationConfig, owner, excludeList, clientMachine)
+        .setStoragePolicy(OzoneStoragePolicy.toProto(storagePolicy))
+        .setAllowFallBack(allowFallbackStoragePolicy));
+  }
+
+  private static AllocateScmBlockRequestProto.Builder newAllocationRequest(long size, int num,
+      ReplicationConfig replicationConfig, String owner, ExcludeList excludeList, String clientMachine) {
     Preconditions.checkArgument(size > 0, "block size must be greater than 0");
 
     final AllocateScmBlockRequestProto.Builder requestBuilder =
@@ -192,9 +205,7 @@ public final class ScmBlockLocationProtocolClientSideTranslatorPB
             .setNumBlocks(num)
             .setType(replicationConfig.getReplicationType())
             .setOwner(owner)
-            .setExcludeList(excludeList.getProtoBuf())
-            .setStoragePolicy(OzoneStoragePolicy.toProto(storagePolicy))
-            .setAllowFallBack(allowFallbackStoragePolicy);
+            .setExcludeList(excludeList.getProtoBuf());
 
     if (StringUtils.isNotEmpty(clientMachine)) {
       requestBuilder.setClient(clientMachine);
@@ -223,7 +234,10 @@ public final class ScmBlockLocationProtocolClientSideTranslatorPB
               .getReplicationType());
     }
 
-    AllocateScmBlockRequestProto request = requestBuilder.build();
+    return requestBuilder;
+  }
+
+  private List<AllocatedBlock> allocateBlock(AllocateScmBlockRequestProto.Builder request) throws IOException {
 
     SCMBlockLocationRequest wrapper = createSCMBlockRequest(
         Type.AllocateScmBlock)
@@ -247,9 +261,13 @@ public final class ScmBlockLocationProtocolClientSideTranslatorPB
       AllocatedBlock.Builder builder = new AllocatedBlock.Builder()
           .setContainerBlockID(
               ContainerBlockID.getFromProtobuf(resp.getContainerBlockID()))
-          .setPipeline(Pipeline.getFromProtobuf(resp.getPipeline()))
-          .setIsFallBack(resp.getIsFallBack())
-          .setStorageTier(StorageTier.fromProto(resp.getStorageTier()));
+          .setPipeline(Pipeline.getFromProtobuf(resp.getPipeline()));
+      if (resp.hasStorageTier()) {
+        builder.setStorageTier(StorageTier.fromProto(resp.getStorageTier()));
+      }
+      if (resp.hasIsFallBack()) {
+        builder.setIsFallBack(resp.getIsFallBack());
+      }
       blocks.add(builder.build());
     }
 
