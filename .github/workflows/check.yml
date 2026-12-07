@@ -352,7 +352,7 @@ jobs:
           name: ozone-src
           path: |
             hadoop-ozone/dist/target/ozone-*-src.tar.gz
-          retention-days: 2
+          retention-days: 5
 
       - name: Store Maven repo for tests
         if: ${{ inputs.script == 'build' && !cancelled() }}
