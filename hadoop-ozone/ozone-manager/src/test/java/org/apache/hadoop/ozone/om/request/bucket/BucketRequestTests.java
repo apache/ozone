@@ -37,6 +37,7 @@ import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
 import org.junit.jupiter.api.AfterEach;
@@ -85,6 +86,10 @@ public class BucketRequestTests {
     when(ozoneManager.resolveBucketLink(any(Pair.class)))
         .thenAnswer(invocation -> new ResolvedBucket(
             invocation.getArgument(0), invocation.getArgument(0),
+            "", BucketLayout.DEFAULT));
+    when(ozoneManager.resolveBucketLink(any(Pair.class), any(OMClientRequest.class)))
+        .thenAnswer(invocation -> new ResolvedBucket(
+            invocation.<Pair<String, String>>getArgument(0), invocation.<Pair<String, String>>getArgument(0),
             "", BucketLayout.DEFAULT));
   }
 
