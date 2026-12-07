@@ -79,12 +79,7 @@ class BucketObjectLockHandler extends BucketOperationHandler {
       throw newError(MALFORMED_XML, bucketName, e);
     }
 
-    BucketRetention defaultRetention;
-    try {
-      defaultRetention = configuration.toBucketRetention();
-    } catch (IllegalArgumentException e) {
-      throw newError(MALFORMED_XML, bucketName, e).withMessage(e.getMessage());
-    }
+    BucketRetention defaultRetention = configuration.toBucketRetention(bucketName);
     if (!defaultRetention.isEmpty()) {
       try {
         RetentionUtil.validateBucketRetention(defaultRetention);

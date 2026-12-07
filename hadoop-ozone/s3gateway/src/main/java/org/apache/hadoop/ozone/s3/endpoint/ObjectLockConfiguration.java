@@ -17,6 +17,9 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
+
 import javax.xml.bind.annotation.XmlAccessType;
 import javax.xml.bind.annotation.XmlAccessorType;
 import javax.xml.bind.annotation.XmlElement;
@@ -37,29 +40,29 @@ final class ObjectLockConfiguration {
   @XmlElement(name = "Rule")
   private Rule rule;
 
-  BucketRetention toBucketRetention() {
+  BucketRetention toBucketRetention(String bucketName) {
     if (!"Enabled".equals(enabled)) {
-      throw new IllegalArgumentException("ObjectLockEnabled must be Enabled");
+      throw newError(MALFORMED_XML, bucketName).withMessage("ObjectLockEnabled must be Enabled");
     }
     if (rule == null) {
       return BucketRetention.empty();
     }
     DefaultRetention retention = rule.defaultRetention;
     if (retention == null || retention.mode == null) {
-      throw new IllegalArgumentException("Rule requires DefaultRetention with a Mode");
+      throw newError(MALFORMED_XML, bucketName).withMessage("Rule requires DefaultRetention with a Mode");
     }
 
-    RetentionDuration fixed = retention.toDuration();
-    RetentionDuration eventHold = retention.eventHold == null ? null : retention.eventHold.toDuration();
+    RetentionDuration fixed = retention.toDuration(bucketName);
+    RetentionDuration eventHold = retention.eventHold == null ? null : retention.eventHold.toDuration(bucketName);
     if (retention.eventHold != null && eventHold == null) {
-      throw new IllegalArgumentException("DefaultEventHold requires Days or Years");
+      throw newError(MALFORMED_XML, bucketName).withMessage("DefaultEventHold requires Days or Years");
     }
 
     RetentionMode mode;
     try {
       mode = RetentionMode.valueOf(retention.mode);
     } catch (IllegalArgumentException e) {
-      throw new IllegalArgumentException("Mode must be GOVERNANCE or COMPLIANCE", e);
+      throw newError(MALFORMED_XML, bucketName, e).withMessage("Mode must be GOVERNANCE or COMPLIANCE");
     }
     return new BucketRetention(mode, fixed, eventHold);
   }
@@ -85,12 +88,12 @@ final class ObjectLockConfiguration {
     @XmlElement(name = "Years")
     private String years;
 
-    RetentionDuration toDuration() {
+    RetentionDuration toDuration(String bucketName) {
       if (days == null && years == null) {
         return null;
       }
       if (days != null && years != null) {
-        throw new IllegalArgumentException("Specify either Days or Years");
+        throw newError(MALFORMED_XML, bucketName).withMessage("Specify either Days or Years");
       }
 
       RetentionTimeUnit unit = days == null ? RetentionTimeUnit.YEARS : RetentionTimeUnit.DAYS;
@@ -98,7 +101,7 @@ final class ObjectLockConfiguration {
       try {
         return new RetentionDuration(unit, Long.parseLong(value.trim()));
       } catch (NumberFormatException e) {
-        throw new IllegalArgumentException("Days or Years must be an integer", e);
+        throw newError(MALFORMED_XML, bucketName, e).withMessage("Days or Years must be an integer");
       }
     }
   }
