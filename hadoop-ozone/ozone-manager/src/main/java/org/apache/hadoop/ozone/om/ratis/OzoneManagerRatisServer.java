@@ -939,7 +939,9 @@ public final class OzoneManagerRatisServer {
       return RaftServerStatus.NOT_LEADER;
     } else if (!division.getInfo().isLeader()) {
       return RaftServerStatus.NOT_LEADER;
-    } else if (division.getInfo().isLeaderReady()) {
+    } else if (division.getInfo().isLeaderReady()
+        // Ratis is ready once earlier entries are queued for apply; OM also has to apply and flush them.
+        && omStateMachine.getLastAppliedTermIndex().getTerm() == division.getInfo().getCurrentTerm()) {
       return RaftServerStatus.LEADER_AND_READY;
     } else {
       return RaftServerStatus.LEADER_AND_NOT_READY;
