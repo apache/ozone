@@ -88,7 +88,10 @@ public class NSSummaryTaskDbEventHandler {
   /** Keep the cached {@link OmBucketInfo} in line with a bucketTable event. A
    *  bucket deleted and recreated under the same name in one OM flush reaches
    *  Recon as a single UPDATE that carries the new objectID, so a PUT or UPDATE
-   *  refreshes a cached entry and a DELETE drops it. */
+   *  refreshes a cached entry and a DELETE drops it. A PUT or UPDATE only
+   *  refreshes a bucket that is already cached ({@code replace} adds nothing),
+   *  so bucket events never add an entry and the cache does not grow with bucket
+   *  churn. */
   protected void updateBucketCache(OMDBUpdateEvent<String, ?> event) {
     Object value = event.getValue();
     if (event.getAction() != OMDBUpdateEvent.OMDBUpdateAction.DELETE && value instanceof OmBucketInfo) {
