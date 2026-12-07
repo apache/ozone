@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -678,6 +679,19 @@ public final class OzoneBucketStub extends OzoneBucket {
       }
     }
     deleteKey(key);
+  }
+
+  public void deleteKey(String key, String expectedETag, Instant expectedModificationTime) throws IOException {
+    if (expectedModificationTime != null) {
+      OzoneKeyDetails existing = keyDetails.get(key);
+      if (existing == null) {
+        throw new OMException("Key not found", ResultCodes.KEY_NOT_FOUND);
+      }
+      if (existing.getModificationTime().getEpochSecond() != expectedModificationTime.getEpochSecond()) {
+        throw new OMException("Modification time mismatch", ResultCodes.MODIFICATION_TIME_MISMATCH);
+      }
+    }
+    deleteKey(key, expectedETag);
   }
 
   @Override

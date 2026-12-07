@@ -45,6 +45,7 @@ import java.net.URI;
 import java.security.InvalidKeyException;
 import java.security.PrivilegedExceptionAction;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1876,6 +1877,17 @@ public class RpcClient implements ClientProtocol {
   public void deleteKey(
       String volumeName, String bucketName, String keyName, boolean recursive,
       String expectedETag) throws IOException {
+    deleteKey(volumeName, bucketName, keyName, recursive, expectedETag, null);
+  }
+
+  @Override
+  public void deleteKey(String volumeName, String bucketName, String keyName, boolean recursive, String expectedETag,
+      Instant expectedModificationTime) throws IOException {
+    if (expectedModificationTime != null
+        && !OzoneManagerVersion.CONDITIONAL_DELETE_BY_MODIFICATION_TIME.isSupportedBy(getOmVersion())) {
+      throw new OMException("OzoneManager does not support conditional key deletion by modification time.",
+          OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
     if (expectedETag != null && !OzoneManagerVersion.CONDITIONAL_DELETE.isSupportedBy(getOmVersion())) {
       throw new IOException("OzoneManager does not support conditional key deletion.");
     }
@@ -1895,6 +1907,9 @@ public class RpcClient implements ClientProtocol {
         .setAssumeS3Context(assumeS3Context);
     if (expectedETag != null) {
       keyArgs.setExpectedETag(expectedETag);
+    }
+    if (expectedModificationTime != null) {
+      keyArgs.setExpectedModificationTime(expectedModificationTime.toEpochMilli());
     }
     ozoneManagerClient.deleteKey(keyArgs.build());
   }

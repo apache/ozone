@@ -73,6 +73,7 @@ public final class OmKeyArgs extends WithMetadata implements Auditable {
   private final boolean requireFileSystemOptimized;
   private final String expectedETag;
   private final String excludedETag;
+  private final Long expectedModificationTime;
   private final boolean derivedKeyPiggyBacking;
 
   private OmKeyArgs(Builder b) {
@@ -101,6 +102,7 @@ public final class OmKeyArgs extends WithMetadata implements Auditable {
     this.requireFileSystemOptimized = b.requireFileSystemOptimized;
     this.expectedETag = b.expectedETag;
     this.excludedETag = b.excludedETag;
+    this.expectedModificationTime = b.expectedModificationTime;
     this.derivedKeyPiggyBacking = b.derivedKeyPiggyBacking;
   }
 
@@ -220,6 +222,13 @@ public final class OmKeyArgs extends WithMetadata implements Auditable {
     return excludedETag;
   }
 
+  /**
+   * Expected modification time of the existing key in milliseconds since the epoch, or null for no condition.
+   */
+  public Long getExpectedModificationTime() {
+    return expectedModificationTime;
+  }
+
   public boolean isDerivedKeyPiggyBacking() {
     return derivedKeyPiggyBacking;
   }
@@ -306,6 +315,7 @@ public final class OmKeyArgs extends WithMetadata implements Auditable {
     private boolean requireFileSystemOptimized;
     private String expectedETag;
     private String excludedETag;
+    private Long expectedModificationTime;
     private boolean derivedKeyPiggyBacking;
 
     public Builder() {
@@ -355,6 +365,7 @@ public final class OmKeyArgs extends WithMetadata implements Auditable {
       this.expectedDataGeneration = obj.expectedDataGeneration;
       this.expectedETag = obj.expectedETag;
       this.excludedETag = obj.excludedETag;
+      this.expectedModificationTime = obj.expectedModificationTime;
       this.derivedKeyPiggyBacking = obj.derivedKeyPiggyBacking;
       this.tags = MapBuilder.of(obj.tags);
       this.acls = AclListBuilder.of(obj.acls);
@@ -521,6 +532,11 @@ public final class OmKeyArgs extends WithMetadata implements Auditable {
 
     public Builder setExcludedETag(String eTag) {
       this.excludedETag = eTag;
+      return this;
+    }
+
+    public Builder setExpectedModificationTime(Long modificationTime) {
+      this.expectedModificationTime = modificationTime;
       return this;
     }
 

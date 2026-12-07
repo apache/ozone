@@ -43,6 +43,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1246,6 +1247,31 @@ public class TestRpcClient {
           assertThat(error).hasMessage("OzoneManager does not support conditional key deletion.");
           assertThat(requests).isEmpty();
         }
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class,
+      names = {"S3_DERIVED_KEY", "RENAME_KEY_REJECTS_NON_FSO", "CONDITIONAL_DELETE_BY_MODIFICATION_TIME"})
+  public void testConditionalDeleteByModificationTimeOmVersion(OzoneManagerVersion version) throws IOException {
+    List<OMRequest> requests = new ArrayList<>();
+    RpcClient client = createConditionalRequestClient(requests, version);
+    try {
+      IOException error = assertThrows(IOException.class,
+          () -> client.deleteKey("vol", "bucket", "key", false, "etag", Instant.ofEpochMilli(1_700_000_000_500L)));
+      if (OzoneManagerVersion.CONDITIONAL_DELETE_BY_MODIFICATION_TIME.isSupportedBy(version)) {
+        assertThat(error).hasMessage("request sent");
+        assertThat(requests).hasSize(1);
+        KeyArgs args = requests.get(0).getDeleteKeyRequest().getKeyArgs();
+        assertEquals("etag", args.getExpectedETag());
+        assertEquals(1_700_000_000_500L, args.getExpectedModificationTime());
+      } else {
+        assertThat(error).isInstanceOfSatisfying(OMException.class,
+            e -> assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, e.getResult()));
+        assertThat(requests).isEmpty();
       }
     } finally {
       client.close();
