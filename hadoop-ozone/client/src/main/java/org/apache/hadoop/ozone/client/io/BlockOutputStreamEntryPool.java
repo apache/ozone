@@ -19,7 +19,6 @@ package org.apache.hadoop.ozone.client.io;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
-import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.ZoneOffset;
@@ -29,6 +28,7 @@ import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Supplier;
 import org.apache.hadoop.hdds.client.ContainerBlockID;
@@ -87,7 +87,7 @@ public class BlockOutputStreamEntryPool implements KeyMetadataAware {
   private final BufferPool bufferPool;
   private OmMultipartCommitUploadPartInfo commitUploadPartInfo;
   private long modificationTime;
-  private LifecycleExpirationInfo lifecycleExpiration;
+  private Optional<LifecycleExpirationInfo> lifecycleExpiration = Optional.empty();
   private final long openID;
   private final ExcludeList excludeList;
   private final ContainerClientMetrics clientMetrics;
@@ -420,11 +420,10 @@ public class BlockOutputStreamEntryPool implements KeyMetadataAware {
   }
 
   /**
-   * @return when the committed key expires under the bucket lifecycle configuration, or null if no enabled
-   *     Expiration rule applies to the key, it is not known, or the key is a multipart upload part
+   * @return when the committed key expires under the bucket lifecycle configuration, empty if no enabled Expiration
+   *     rule applies to the key, it is not known, or the key is a multipart upload part
    */
-  @Nullable
-  public LifecycleExpirationInfo getLifecycleExpiration() {
+  public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
     return lifecycleExpiration;
   }
 

@@ -20,7 +20,6 @@ package org.apache.hadoop.ozone.client.io;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import jakarta.annotation.Nonnull;
-import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Collection;
@@ -28,6 +27,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import org.apache.hadoop.fs.FSExceptionMessages;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -467,8 +467,7 @@ public class KeyDataStreamOutput extends AbstractDataStreamOutput
     return blockDataStreamOutputEntryPool.getModificationTime();
   }
 
-  @Nullable
-  public LifecycleExpirationInfo getLifecycleExpiration() {
+  public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
     return blockDataStreamOutputEntryPool.getLifecycleExpiration();
   }
 

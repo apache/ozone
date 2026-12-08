@@ -17,7 +17,6 @@
 
 package org.apache.hadoop.ozone.client.io;
 
-import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -151,13 +150,12 @@ public class OzoneOutputStream extends ByteArrayStreamOutput
   }
 
   /**
-   * @return when the committed key expires under the bucket lifecycle configuration, or null if no enabled
-   *     Expiration rule applies to the key or it is not known
+   * @return when the committed key expires under the bucket lifecycle configuration, empty if no enabled Expiration
+   *     rule applies to the key or it is not known
    */
-  @Nullable
-  public LifecycleExpirationInfo getLifecycleExpiration() {
+  public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
     final KeyOutputStream keyOutputStream = getKeyOutputStream();
-    return keyOutputStream != null ? keyOutputStream.getLifecycleExpiration() : null;
+    return keyOutputStream != null ? keyOutputStream.getLifecycleExpiration() : Optional.empty();
   }
 
   public OutputStream getOutputStream() {

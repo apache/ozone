@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.security.DigestInputStream;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Consumer;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
@@ -63,7 +64,7 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static Triple<String, Long, LifecycleExpirationInfo> put(
+  public static Triple<String, Long, Optional<LifecycleExpirationInfo>> put(
       OzoneBucket bucket, String keyPath,
       long length, ReplicationConfig replicationConfig,
       int chunkSize, Map<String, String> keyMetadata,
@@ -104,7 +105,7 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static Triple<String, Long, LifecycleExpirationInfo> putKeyWithStream(
+  public static Triple<String, Long, Optional<LifecycleExpirationInfo>> putKeyWithStream(
       OzoneBucket bucket,
       String keyPath,
       long length,

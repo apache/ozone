@@ -247,18 +247,34 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
    */
   @Nullable
   private LifecycleExpirationInfo getLifecycleExpiration(ResolvedBucket bucket, String keyPath, OmKeyInfo keyInfo) {
-    OMMetadataManager metadataManager = keyManager.getMetadataManager();
-    if (!ozoneManager.getKeyLifecycleServiceConfig().isEnabled()
-        || metadataManager != ozoneManager.getMetadataManager()) {
+    if (keyManager.getMetadataManager() != ozoneManager.getMetadataManager()) {
       return null;
     }
+    return getLifecycleExpiration(ozoneManager, bucket.realVolume(), bucket.realBucket(), keyInfo, keyPath, log);
+  }
+
+  /**
+   * Returns when the key expires under the lifecycle configuration of its bucket, for the S3 x-amz-expiration header.
+   * Nothing is returned while the lifecycle service is disabled, since no key would be expired. A failed lookup only
+   * omits the expiration.
+   *
+   * @param volumeName volume of the key, with bucket links already resolved
+   * @param bucketName bucket of the key, with bucket links already resolved
+   * @param keyPath path include key name and all its parent, except bucket and volume
+   */
+  @Nullable
+  public static LifecycleExpirationInfo getLifecycleExpiration(OzoneManager ozoneManager, String volumeName,
+      String bucketName, OmKeyInfo keyInfo, String keyPath, Logger log) {
+    if (!ozoneManager.getKeyLifecycleServiceConfig().isEnabled()) {
+      return null;
+    }
+    OMMetadataManager metadataManager = ozoneManager.getMetadataManager();
     try {
       OmLifecycleConfiguration lifecycleConfiguration = metadataManager.getLifecycleConfigurationTable()
-          .get(metadataManager.getBucketKey(bucket.realVolume(), bucket.realBucket()));
+          .get(metadataManager.getBucketKey(volumeName, bucketName));
       return lifecycleConfiguration == null ? null : lifecycleConfiguration.getExpiration(keyInfo, keyPath);
     } catch (IOException ex) {
-      log.debug("Failed to get lifecycle configuration of bucket {}/{}", bucket.realVolume(), bucket.realBucket(),
-          ex);
+      log.debug("Failed to get lifecycle configuration of bucket {}/{}", volumeName, bucketName, ex);
       return null;
     }
   }

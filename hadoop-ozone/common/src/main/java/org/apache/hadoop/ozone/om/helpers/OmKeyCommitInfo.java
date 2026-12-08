@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.om.helpers;
 
 import jakarta.annotation.Nullable;
+import java.util.Optional;
 
 /**
  * This class holds information about the response from commit key request.
@@ -26,11 +27,11 @@ public class OmKeyCommitInfo {
 
   private final long modificationTime;
 
-  private final LifecycleExpirationInfo lifecycleExpiration;
+  private final Optional<LifecycleExpirationInfo> lifecycleExpiration;
 
   public OmKeyCommitInfo(long modificationTime, @Nullable LifecycleExpirationInfo lifecycleExpiration) {
     this.modificationTime = modificationTime;
-    this.lifecycleExpiration = lifecycleExpiration;
+    this.lifecycleExpiration = Optional.ofNullable(lifecycleExpiration);
   }
 
   /** @return the modification time of the committed key in epoch milliseconds */
@@ -39,11 +40,10 @@ public class OmKeyCommitInfo {
   }
 
   /**
-   * @return when the committed key expires under the bucket lifecycle configuration, or null if no enabled
-   *     Expiration rule applies to the key or it is not known
+   * @return when the committed key expires under the bucket lifecycle configuration, empty if no enabled Expiration
+   *     rule applies to the key or it is not known
    */
-  @Nullable
-  public LifecycleExpirationInfo getLifecycleExpiration() {
+  public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
     return lifecycleExpiration;
   }
 }

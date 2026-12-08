@@ -50,7 +50,6 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
 import com.google.common.collect.ImmutableMap;
-import jakarta.annotation.Nullable;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -301,10 +300,10 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       long putLength;
       final String md5Hash;
-      final LifecycleExpirationInfo lifecycleExpiration;
+      final Optional<LifecycleExpirationInfo> lifecycleExpiration;
       if (isDatastreamEnabled() && !enableEC && length > getDatastreamMinLength()) {
         perf.appendStreamMode();
-        Triple<String, Long, LifecycleExpirationInfo> keyWriteResult = ObjectEndpointStreaming
+        Triple<String, Long, Optional<LifecycleExpirationInfo>> keyWriteResult = ObjectEndpointStreaming
             .put(bucket, keyPath, length, replicationConfig, getChunkSize(),
                 customMetadata, tags, multiDigestInputStream, getHeaders(),
                 signatureInfo.isSignPayload(), perf, writeConditions,
@@ -497,7 +496,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       addStoredObjectHeaders(responseBuilder, keyDetails);
 
       addLastModifiedDate(responseBuilder, keyDetails);
-      addExpirationIfAny(responseBuilder, readResult);
+      addExpirationIfAny(responseBuilder, readResult.getLifecycleExpiration());
       addTagCountIfAny(responseBuilder, keyDetails);
       addCustomMetadataHeaders(responseBuilder, keyDetails);
       ServerSideEncryption.readHeaders(keyDetails).forEach(responseBuilder::header);
@@ -547,13 +546,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
    * As in AWS S3, the rule ID is URL-encoded. The header is omitted if the expiry year has more than four digits,
    * which the RFC 1123 date cannot represent.
    */
-  static void addExpirationIfAny(ResponseBuilder responseBuilder, S3KeyReadResult<?> readResult) {
-    addExpirationIfAny(responseBuilder, readResult.getLifecycleExpiration().orElse(null));
-  }
-
-  /** Same as {@link #addExpirationIfAny(ResponseBuilder, S3KeyReadResult)}, for the expiration OM returns on commit. */
-  static void addExpirationIfAny(ResponseBuilder responseBuilder, @Nullable LifecycleExpirationInfo expiration) {
-    Optional.ofNullable(expiration)
+  static void addExpirationIfAny(ResponseBuilder responseBuilder, Optional<LifecycleExpirationInfo> expiration) {
+    expiration
         .flatMap(ObjectEndpoint::formatExpirationHeader)
         .ifPresent(value -> responseBuilder.header(EXPIRATION_HEADER, value));
   }
@@ -780,7 +774,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     addStoredObjectHeaders(response, key);
 
     addLastModifiedDate(response, key);
-    addExpirationIfAny(response, readResult);
+    addExpirationIfAny(response, readResult.getLifecycleExpiration());
     addTagCountIfAny(response, key);
     addCustomMetadataHeaders(response, key);
     ServerSideEncryption.readHeaders(key).forEach(response::header);

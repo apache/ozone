@@ -41,6 +41,7 @@ import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
+import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
@@ -50,7 +51,6 @@ import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
-import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
@@ -457,22 +457,13 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       OmKeyInfo omKeyInfo, boolean isHSyncOrRecovery) {
     CommitKeyResponse.Builder response = CommitKeyResponse.newBuilder()
         .setModificationTime(commitKeyArgs.getModificationTime());
-    if (isHSyncOrRecovery || !ozoneManager.getKeyLifecycleServiceConfig().isEnabled()) {
+    if (isHSyncOrRecovery) {
       return response.build();
     }
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
-    String volumeName = commitKeyArgs.getVolumeName();
-    String bucketName = commitKeyArgs.getBucketName();
-    try {
-      OmLifecycleConfiguration lifecycleConfiguration = omMetadataManager.getLifecycleConfigurationTable()
-          .get(omMetadataManager.getBucketKey(volumeName, bucketName));
-      LifecycleExpirationInfo expiration = lifecycleConfiguration == null ? null
-          : lifecycleConfiguration.getExpiration(omKeyInfo, commitKeyArgs.getKeyName());
-      if (expiration != null) {
-        response.setLifecycleExpiration(expiration.getProtobuf());
-      }
-    } catch (IOException ex) {
-      LOG.debug("Failed to get lifecycle configuration of bucket {}/{}", volumeName, bucketName, ex);
+    LifecycleExpirationInfo expiration = OmMetadataReader.getLifecycleExpiration(ozoneManager,
+        commitKeyArgs.getVolumeName(), commitKeyArgs.getBucketName(), omKeyInfo, commitKeyArgs.getKeyName(), LOG);
+    if (expiration != null) {
+      response.setLifecycleExpiration(expiration.getProtobuf());
     }
     return response.build();
   }

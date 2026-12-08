@@ -36,6 +36,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -195,8 +196,8 @@ public final class OzoneBucketStub extends OzoneBucket {
           }
 
           @Override
-          public LifecycleExpirationInfo getLifecycleExpiration() {
-            return lifecycleExpiration;
+          public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
+            return Optional.ofNullable(lifecycleExpiration);
           }
         };
 
@@ -368,8 +369,8 @@ public final class OzoneBucketStub extends OzoneBucket {
           }
 
           @Override
-          public LifecycleExpirationInfo getLifecycleExpiration() {
-            return lifecycleExpiration;
+          public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
+            return Optional.ofNullable(lifecycleExpiration);
           }
         };
 
@@ -1180,8 +1181,8 @@ public final class OzoneBucketStub extends OzoneBucket {
     }
 
     @Override
-    public LifecycleExpirationInfo getLifecycleExpiration() {
-      return null;
+    public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
+      return Optional.empty();
     }
 
     @Override
@@ -1241,8 +1242,8 @@ public final class OzoneBucketStub extends OzoneBucket {
     }
 
     @Override
-    public LifecycleExpirationInfo getLifecycleExpiration() {
-      return null;
+    public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
+      return Optional.empty();
     }
 
     @Override
