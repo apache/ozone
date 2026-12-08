@@ -42,7 +42,9 @@ import io.opentelemetry.sdk.trace.samplers.Sampler;
 import java.lang.reflect.Proxy;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -312,6 +314,10 @@ public final class TracingUtil {
     return tracingEnabled;
   }
 
+  public static boolean isCurrentSpanSampled() {
+    return Span.current().getSpanContext().isSampled();
+  }
+
   /**
    * Export the active tracing span as a string.
    * When tracing is disabled, not initialized, or no valid span is in scope,
@@ -363,7 +369,7 @@ public final class TracingUtil {
     }
 
     W3CTraceContextPropagator propagator = W3CTraceContextPropagator.getInstance();
-    Context extract = propagator.extract(Context.current(), encodedParent, new TextExtractor());
+    Context extract = propagator.extract(Context.current(), encodedParent, TextExtractor.INSTANCE);
     return tracer.spanBuilder(name)
         .setParent(extract)
         .setSpanKind(spanKind)
@@ -522,7 +528,7 @@ public final class TracingUtil {
     try (Scope ignored = span.makeCurrent()) {
       return supplier.get();
     } catch (Exception ex) {
-      recordException(span, ex);
+      recordError(span, ex);
       throw ex;
     } finally {
       span.end();
@@ -537,7 +543,7 @@ public final class TracingUtil {
     try (Scope ignored = span.makeCurrent()) {
       runnable.run();
     } catch (Exception ex) {
-      recordException(span, ex);
+      recordError(span, ex);
       throw ex;
     } finally {
       span.end();
@@ -586,20 +592,20 @@ public final class TracingUtil {
     return buildSpan(spanName, spanKind);
   }
 
-  public static void recordExceptionInCurrentSpan(Throwable t) {
-    recordException(Span.current(), t);
+  public static void recordErrorInCurrentSpan(Throwable t) {
+    recordError(Span.current(), t);
   }
 
-  public static void recordException(Span span, Throwable t) {
-    if (t == null || !span.isRecording()) {
+  public static void recordError(Span span, Throwable t) {
+    if (!span.isRecording()) {
+      return;
+    }
+    if (t == null) {
+      span.setStatus(StatusCode.ERROR);
       return;
     }
     span.recordException(t);
-    if (t.getMessage() == null) {
-      span.setStatus(StatusCode.ERROR);
-    } else {
-      span.setStatus(StatusCode.ERROR, t.getMessage());
-    }
+    span.setStatus(StatusCode.ERROR, t.getMessage());
   }
 
   public static void addAttributesToCurrentSpan(String key, String value) {
@@ -621,6 +627,18 @@ public final class TracingUtil {
     if (span.isRecording()) {
       span.setAttribute(key, value);
     }
+  }
+
+  public static void addAttributesToCurrentSpan(Map<String, String> attributes) {
+    Span span = Span.current();
+    if (attributes == null || !span.isRecording()) {
+      return;
+    }
+    attributes.forEach((key, value) -> {
+      if (value != null) {
+        span.setAttribute(key, value);
+      }
+    });
   }
 
   public static void addEventToCurrentSpan(String name, String key, String value) {
@@ -645,37 +663,55 @@ public final class TracingUtil {
 
   /**
    * A TextMapGetter implementation to extract tracing info from String.
+   * The carrier has the form {@code key1=value1;key2=value2;} as written by {@link #exportCurrentSpan()}.
+   * A value is everything after the first '=' of its entry, so W3C {@code tracestate} values keep their '='.
+   * Entries are not trimmed or validated here; the propagator validates the values it reads.
+   * Stateless: each lookup scans the carrier instead of building a map, so one instance is shared.
    */
   public static class TextExtractor implements io.opentelemetry.context.propagation.TextMapGetter<String> {
-    private Map<String, String> map = new HashMap<>();
+    static final TextExtractor INSTANCE = new TextExtractor();
 
     @Override
     public Iterable<String> keys(String carrier) {
-      if (map.isEmpty()) {
-        parse(carrier);
+      Set<String> keys = new LinkedHashSet<>();
+      if (carrier == null) {
+        return keys;
       }
-      return map.keySet();
+      int len = carrier.length();
+      int start = 0;
+      while (start < len) {
+        int end = carrier.indexOf(';', start);
+        if (end < 0) {
+          end = len;
+        }
+        int eq = carrier.indexOf('=', start);
+        if (eq >= 0 && eq < end) {
+          keys.add(carrier.substring(start, eq));
+        }
+        start = end + 1;
+      }
+      return keys;
     }
 
     @Override
     public String get(String carrier, String key) {
-      if (map.isEmpty()) {
-        parse(carrier);
+      if (carrier == null || key == null) {
+        return null;
       }
-      return map.get(key);
-    }
-
-    private void parse(String carrier) {
-      if (carrier == null || carrier.isEmpty()) {
-        return;
-      }
-      String[] parts = carrier.split(";");
-      for (String part : parts) {
-        String[] kv = part.split("=");
-        if (kv.length == 2) {
-          map.put(kv[0].trim(), kv[1].trim());
+      int len = carrier.length();
+      int start = 0;
+      while (start < len) {
+        int end = carrier.indexOf(';', start);
+        if (end < 0) {
+          end = len;
         }
+        int eq = start + key.length();
+        if (eq < end && carrier.charAt(eq) == '=' && carrier.startsWith(key, start)) {
+          return carrier.substring(eq + 1, end);
+        }
+        start = end + 1;
       }
+      return null;
     }
   }
 

@@ -151,6 +151,14 @@ public class NSSummaryTask implements ReconOmTask {
     return "NSSummaryTask";
   }
 
+  @Override
+  public void init() {
+    // A rebuild runs on a staged instance and can cover bucket deletes and
+    // recreates whose events this instance never sees.
+    nsSummaryTaskWithLegacy.clearBucketCache();
+    nsSummaryTaskWithOBS.clearBucketCache();
+  }
+
   /**
    * Get the current rebuild state of NSSummary tree.
    *
@@ -262,6 +270,11 @@ public class NSSummaryTask implements ReconOmTask {
       LOG.error("NSSummary reprocess failed with exception.", e);
       REBUILD_STATE.set(RebuildState.FAILED);
       return buildTaskResult(false);
+    } catch (Error e) {
+      // Do not leave the state RUNNING, or every later rebuild is skipped as already in progress.
+      REBUILD_STATE.set(RebuildState.FAILED);
+      LOG.error("NSSummary reprocess failed with an error.", e);
+      throw e;
     }
   }
 
