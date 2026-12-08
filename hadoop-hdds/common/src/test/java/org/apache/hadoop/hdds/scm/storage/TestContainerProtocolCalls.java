@@ -105,6 +105,19 @@ public class TestContainerProtocolCalls {
   }
 
   @Test
+  void testReadBlockRequestIsRecordedOnCurrentSpan() throws IOException {
+    try (TestSpanCollector collector = TestSpanCollector.install("client")) {
+      TracingUtil.executeInNewSpan("read", () -> ContainerProtocolCalls.buildReadBlockCommandProto(
+          new BlockID(1, 2), 30, 10, 10, true, null, pipelineWithVersion(VERSION)));
+
+      collector.assertAttribute("read", "hdds.container.id", 1L);
+      collector.assertAttribute("read", "hdds.block.local_id", 2L);
+      collector.assertAttribute("read", "hdds.read.offset", 30L);
+      collector.assertAttribute("read", "hdds.read.length", 10L);
+    }
+  }
+
+  @Test
   void putBlockRequestCarriesPipelineWriteVersion() throws IOException {
     Pipeline pipeline = pipelineWithVersion(VERSION);
     BlockData blockData = BlockData.newBuilder()

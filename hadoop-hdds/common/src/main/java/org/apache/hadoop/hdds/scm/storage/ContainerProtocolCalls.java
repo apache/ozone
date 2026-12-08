@@ -979,9 +979,11 @@ public final class ContainerProtocolCalls  {
       builder.setEncodedToken(token.encodeToUrlString());
     }
 
-    return builder.setDatanodeUuid(datanode.getUuidString())
+    final ContainerCommandRequestProto request = builder.setDatanodeUuid(datanode.getUuidString())
         .setTraceID(TracingUtil.exportCurrentSpan())
         .setReadBlock(readBlockRequest)
         .build();
+    XceiverClientSpi.addRequestAttributesToCurrentSpan(request);
+    return request;
   }
 }

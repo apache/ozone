@@ -210,8 +210,8 @@ public abstract class XceiverClientSpi implements Closeable {
         + HddsUtils.processForDebug(request), e);
   }
 
-  /** Adds the container, block and chunk of {@code request} to the current span, to tell the calls apart. */
-  protected static void addRequestAttributesToCurrentSpan(ContainerCommandRequestProto request) {
+  /** Adds the container, block and chunk or range of {@code request} to the current span, to tell the calls apart. */
+  public static void addRequestAttributesToCurrentSpan(ContainerCommandRequestProto request) {
     TracingUtil.addAttributesToCurrentSpan("hdds.container.id", request.getContainerID());
     final BlockID blockID = HddsUtils.getBlockID(request);
     if (blockID != null) {
@@ -222,6 +222,10 @@ public abstract class XceiverClientSpi implements Closeable {
     if (chunk != null) {
       TracingUtil.addAttributesToCurrentSpan("hdds.chunk.offset", chunk.getOffset());
       TracingUtil.addAttributesToCurrentSpan("hdds.chunk.length", chunk.getLen());
+    }
+    if (request.hasReadBlock()) {
+      TracingUtil.addAttributesToCurrentSpan("hdds.read.offset", request.getReadBlock().getOffset());
+      TracingUtil.addAttributesToCurrentSpan("hdds.read.length", request.getReadBlock().getLength());
     }
   }
 

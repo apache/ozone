@@ -579,6 +579,36 @@ public class TestStreamBlockInputStream {
     }
   }
 
+  @Test
+  public void testSequentialReadBlockSpanRecordsBlockAndRange() throws Exception {
+    byte[] data = {1, 2, 3, 4};
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+    try (TestSpanCollector collector = TestSpanCollector.install("client");
+         StreamBlockInputStream stream = newStreamForBlock(newBlockInfo(new BlockID(1L, 34L), data.length),
+             mockStandalonePipeline(), client)) {
+      stream.read(ByteBuffer.allocate(data.length));
+
+      collector.assertAttribute("StreamBlockInputStream.readBlockImpl", "hdds.container.id", 1L);
+      collector.assertAttribute("StreamBlockInputStream.readBlockImpl", "hdds.block.local_id", 34L);
+      collector.assertAttribute("StreamBlockInputStream.readBlockImpl", "hdds.read.offset", 0L);
+    }
+  }
+
+  @Test
+  public void testPositionedReadSpanRecordsBlockAndRange() throws Exception {
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(new byte[100], mock(ClientCallStreamObserver.class));
+    try (TestSpanCollector collector = TestSpanCollector.install("client");
+         StreamBlockInputStream stream = newStreamForBlock(newBlockInfo(new BlockID(1L, 35L), 100),
+             mockStandalonePipeline(), client)) {
+      stream.readFully(10, ByteBuffer.allocate(2));
+
+      collector.assertAttribute("StreamBlockInputStream.readPositioned", "hdds.container.id", 1L);
+      collector.assertAttribute("StreamBlockInputStream.readPositioned", "hdds.block.local_id", 35L);
+      collector.assertAttribute("StreamBlockInputStream.readPositioned", "hdds.read.offset", 10L);
+      collector.assertAttribute("StreamBlockInputStream.readPositioned", "hdds.read.length", 2L);
+    }
+  }
+
   private static void assertRequestCarriesTraceOf(XceiverClientGrpc client, TestSpanCollector collector,
       String spanName) throws IOException {
     ArgumentCaptor<ContainerCommandRequestProto> request = ArgumentCaptor.forClass(ContainerCommandRequestProto.class);
