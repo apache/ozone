@@ -160,7 +160,7 @@ public class TestSCMInstallSnapshotWithHA {
     // A freshly started SCM is missing log entries that the leader has already purged, so
     // Ratis makes it download and install a snapshot from the leader in the background. That installation closes and
     // replaces the follower's DB and resets its applied TermIndex while this test is using them, which causes a
-    // race condition (HDDS-5631). The active follower has received every log entry through normal replication, so
+    // race condition (see HDDS-5631). The active follower has received every log entry through normal replication, so
     // no such background installation happens, and therefore no specific race with the startup-triggered
     // snapshot installation.
     StorageContainerManager followerSCM = getActiveFollower(cluster, leaderSCM);
