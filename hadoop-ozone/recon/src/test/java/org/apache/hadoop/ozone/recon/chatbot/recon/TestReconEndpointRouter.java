@@ -130,6 +130,12 @@ public class TestReconEndpointRouter {
   }
 
   @Test
+  public void testRouteContainersMismatchDefaultsMissingInToScm() throws Exception {
+    router.route("api_v1_containers_mismatch", Collections.emptyMap());
+    verify(containerEndpoint).getContainerMisMatchInsights(1000, 0L, "SCM");
+  }
+
+  @Test
   public void testRouteQuasiClosedPassesMinContainerId() throws Exception {
     router.route("api_v1_containers_quasiClosed", params("minContainerId", "42"));
     verify(containerEndpoint).getQuasiClosedContainers(1000, 42L);
@@ -172,7 +178,14 @@ public class TestReconEndpointRouter {
   public void testRouteNamespaceUsagePassesPathAndFlags() throws Exception {
     router.route("api_v1_namespace_usage",
         params("path", "/vol1/bucket1", "files", "true", "replica", "true"));
-    verify(nsSummaryEndpoint).getDiskUsage("/vol1/bucket1", true, true, false);
+    verify(nsSummaryEndpoint).getDiskUsage("/vol1/bucket1", true, true, true);
+  }
+
+  @Test
+  public void testRouteNamespaceUsageHonoursSortSubPathsFalse() throws Exception {
+    router.route("api_v1_namespace_usage",
+        params("path", "/vol1/bucket1", "sortSubPaths", "false"));
+    verify(nsSummaryEndpoint).getDiskUsage("/vol1/bucket1", false, false, false);
   }
 
   private static Map<String, String> params(String... kv) {

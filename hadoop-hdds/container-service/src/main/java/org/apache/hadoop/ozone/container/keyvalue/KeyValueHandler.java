@@ -26,6 +26,7 @@ import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Res
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CLOSED_CONTAINER_IO;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_ALREADY_EXISTS;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_INTERNAL_ERROR;
+import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_NOT_OPEN;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_UNHEALTHY;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.DELETE_ON_NON_EMPTY_CONTAINER;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.DELETE_ON_OPEN_CONTAINER;
@@ -77,7 +78,9 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -111,6 +114,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.PutSmallFi
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ReadBlockRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Type;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.WriteChunkRequestProto;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.ByteStringConversion;
 import org.apache.hadoop.hdds.scm.OzoneClientConfig;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
@@ -343,7 +347,10 @@ public class KeyValueHandler extends Handler {
 
     switch (cmdType) {
     case CreateContainer:
-      return handler.handleCreateContainer(request, kvContainer);
+      // A request not sent through Ratis, e.g. EC, has no DispatcherContext.
+      final ReplicationType type = dispatcherContext != null ? dispatcherContext.getReplicationType()
+          : ContainerData.getDefaultReplicationType(request.getCreateContainer().getReplicaIndex());
+      return handler.handleCreateContainer(request, kvContainer, type);
     case ReadContainer:
       return handler.handleReadContainer(request, kvContainer);
     case UpdateContainer:
@@ -445,9 +452,17 @@ public class KeyValueHandler extends Handler {
   /**
    * Handles Create Container Request. If successful, adds the container to
    * ContainerSet and sends an ICR to the SCM.
+   *
+   * A container should be created by the end-user via the ozone client only if it does NOT exist in both
+   * the ContainerSet nor the witness db. Another way to say this if a container ever existed on the DN,
+   * it should not be recreated to prevent double container open situations which can lead to data corruption.
+   *
+   * Containers can still be created if they are recovering.
+   *
+   * @param replicationType the {@link ReplicationType} of the pipeline creating the container.
    */
   ContainerCommandResponseProto handleCreateContainer(
-      ContainerCommandRequestProto request, KeyValueContainer kvContainer) {
+      ContainerCommandRequestProto request, KeyValueContainer kvContainer, ReplicationType replicationType) {
     if (!request.hasCreateContainer()) {
       if (LOG.isDebugEnabled()) {
         LOG.debug("Malformed Create Container request. trace ID: {}",
@@ -486,13 +501,11 @@ public class KeyValueHandler extends Handler {
         ContainerLayoutVersion.getConfiguredVersion(conf);
     KeyValueContainerData newContainerData = new KeyValueContainerData(
         containerID, layoutVersion, maxContainerSize, request.getPipelineID(),
-        getDatanodeId());
+        getDatanodeId(), replicationType, request.getCreateContainer().getReplicaIndex());
     State state = request.getCreateContainer().getState();
     if (state != null) {
       newContainerData.setState(state);
     }
-    newContainerData.setReplicaIndex(request.getCreateContainer()
-        .getReplicaIndex());
 
     // TODO: Add support to add metadataList to ContainerData. Add metadata
     // to container during creation.
@@ -504,6 +517,9 @@ public class KeyValueHandler extends Handler {
     containerIdLock.lock();
     try {
       if (containerSet.getContainer(containerID) == null) {
+        if (containerState != RECOVERING) {
+          containerSet.ensureContainerNotWitnessed(containerID);
+        }
         newContainer.create(volumeSet, volumeChoosingPolicy, clusterId);
         if (RECOVERING == newContainer.getContainerState()) {
           created = containerSet.addContainerByOverwriteMissingContainer(newContainer);
@@ -1397,6 +1413,9 @@ public class KeyValueHandler extends Handler {
     case UNHEALTHY:
       result = CONTAINER_UNHEALTHY;
       break;
+    case DELETED:
+      result = CONTAINER_NOT_OPEN;
+      break;
     case INVALID:
       result = INVALID_CONTAINER_STATE;
       break;
@@ -2257,7 +2276,18 @@ public class KeyValueHandler extends Handler {
     // matching one, it means the client did not write any chunk into the block.
     // Since the putBlock request may fail, we don't know if the chunk exists,
     // thus we need to check it when receiving the request to delete such blocks
-    String[] chunkNames = getFilesWithPrefix(prefix, chunkDir);
+    String[] chunkNames;
+    // FILE_PER_BLOCK has one known file name. Keep listing for legacy layouts and unreadable directories.
+    if (layoutVersion == FILE_PER_BLOCK && chunkDir.isDirectory() && chunkDir.canRead()) {
+      try {
+        Files.readAttributes(chunkDir.toPath().resolve(prefix), BasicFileAttributes.class);
+        chunkNames = new String[]{prefix};
+      } catch (NoSuchFileException e) {
+        chunkNames = new String[0];
+      }
+    } else {
+      chunkNames = getFilesWithPrefix(prefix, chunkDir);
+    }
     if (chunkNames == null) {
       throw new IOException("Failed to list chunks under " + chunkDir
           + " for unreferenced block " + localID + " in container "
@@ -2557,12 +2587,10 @@ public class KeyValueHandler extends Handler {
           ContainerLogger.logDeleted(containerLocked.getContainerData(), force);
           KeyValueContainerUtil.removeContainer(keyValueContainerData, conf);
         } catch (IOException ioe) {
-          LOG.error("Failed to move container under " + hddsVolume
-              .getDeletedContainerDir());
-          String errorMsg =
-              "Failed to move container" + containerLocked.getContainerData()
-                  .getContainerID();
-          triggerVolumeScanAndThrowException(containerLocked, errorMsg,
+          LOG.error("Failed to delete container {} on volume {}", containerId, hddsVolume, ioe);
+          // Trigger a volume scan as exception occurred.
+          StorageVolumeUtil.onFailure(hddsVolume);
+          throw new StorageContainerException("Failed to delete container " + containerId, ioe,
               CONTAINER_INTERNAL_ERROR);
         }
       }

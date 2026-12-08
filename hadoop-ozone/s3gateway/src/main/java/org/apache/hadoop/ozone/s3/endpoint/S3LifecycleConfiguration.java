@@ -578,7 +578,7 @@ public class S3LifecycleConfiguration {
     if (date != null && !date.isEmpty()) {
       expiration.setDate(date);
     }
-    if (ozoneExpiration.getDays() != null && ozoneExpiration.getDays() > 0) {
+    if (ozoneExpiration.getDays() != null) {
       expiration.setDays(ozoneExpiration.getDays());
     }
 
