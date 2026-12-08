@@ -139,8 +139,8 @@ public final class XceiverClientRatis extends XceiverClientSpi {
         .get(ScmConfigKeys.HDDS_CONTAINER_RATIS_RPC_TYPE_KEY,
             ScmConfigKeys.HDDS_CONTAINER_RATIS_RPC_TYPE_DEFAULT);
     final RetryPolicy retryPolicy = RatisHelper.createRetryPolicy(ozoneConf);
-    final GrpcTlsConfig tlsConfig = RatisHelper.createTlsClientConfig(new
-        SecurityConfig(ozoneConf), trustManager);
+    final GrpcTlsConfig tlsConfig = RatisHelper.createTlsClientConfig(
+        TracingUtil.executeInNewSpan("SecurityConfig.init", () -> new SecurityConfig(ozoneConf)), trustManager);
     return new XceiverClientRatis(pipeline,
         SupportedRpcType.valueOfIgnoreCase(rpcType),
         retryPolicy, tlsConfig, ozoneConf, errorInjector);

@@ -27,6 +27,7 @@ import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.scm.client.ClientTrustManager;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.storage.DomainSocketFactory;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneSecurityUtil;
@@ -106,7 +107,7 @@ public class XceiverClientCreator implements XceiverClientFactory {
       throw new IOException("not implemented " + pipeline.getType());
     }
     try {
-      client.connect();
+      TracingUtil.executeInNewSpan(client.getClass().getSimpleName() + ".connect", client::connect);
     } catch (Exception e) {
       throw new IOException(e);
     }

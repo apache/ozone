@@ -71,6 +71,25 @@ class TestXceiverClientRatisTracing {
     }
   }
 
+  @Test
+  void testConnectIsTraced() throws Exception {
+    try (TestSpanCollector collector = TestSpanCollector.install("client");
+         XceiverClientCreator creator = new XceiverClientCreator(new OzoneConfiguration())) {
+      creator.releaseClient(creator.acquireClient(MockPipeline.createRatisPipeline()), false);
+
+      collector.assertNotError("XceiverClientRatis.connect");
+    }
+  }
+
+  @Test
+  void testSecurityConfigInitIsTraced() throws Exception {
+    try (TestSpanCollector collector = TestSpanCollector.install("client")) {
+      XceiverClientRatis.newXceiverClientRatis(MockPipeline.createRatisPipeline(), new OzoneConfiguration());
+
+      collector.assertNotError("SecurityConfig.init");
+    }
+  }
+
   @SuppressWarnings("unchecked")
   private static XceiverClientRatis clientReturning(CompletableFuture<RaftClientReply> reply) throws Exception {
     AsyncApi async = mock(AsyncApi.class);
