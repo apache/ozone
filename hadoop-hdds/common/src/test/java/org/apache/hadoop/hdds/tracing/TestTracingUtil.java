@@ -53,6 +53,7 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.apache.hadoop.hdds.conf.InMemoryConfigurationForTesting;
@@ -307,6 +308,58 @@ public class TestTracingUtil {
       TracingUtil.executeInNewSpan("request", () -> { });
 
       assertThrows(AssertionError.class, () -> collector.assertNoSpan("request"));
+    }
+  }
+
+  @Test
+  public void testExecuteInNewAsyncSpanEndsWhenFutureCompletes() {
+    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+      CompletableFuture<String> future = new CompletableFuture<>();
+      CompletableFuture<String> returned = TracingUtil.executeInNewAsyncSpan("async", SpanKind.CLIENT, () -> future);
+
+      assertTrue(collector.named("async").isEmpty(), "the span must stay open until the future completes");
+      future.complete("done");
+
+      assertEquals("done", returned.join());
+      collector.assertKind("async", SpanKind.CLIENT);
+      collector.assertNotError("async");
+    }
+  }
+
+  @Test
+  public void testExecuteInNewAsyncSpanRecordsFutureFailure() {
+    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+      CompletableFuture<String> future = new CompletableFuture<>();
+      TracingUtil.executeInNewAsyncSpan("async", SpanKind.CLIENT, () -> future);
+
+      future.completeExceptionally(new IOException("call failed"));
+
+      collector.assertError("async", "call failed");
+      collector.assertExceptionRecorded("async", IOException.class);
+    }
+  }
+
+  @Test
+  public void testExecuteInNewAsyncSpanRecordsSupplierFailure() {
+    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+      assertThrows(IOException.class, () -> TracingUtil.executeInNewAsyncSpan("async", SpanKind.CLIENT, () -> {
+        throw new IOException("start failed");
+      }));
+
+      collector.assertError("async", "start failed");
+      collector.assertExceptionRecorded("async", IOException.class);
+    }
+  }
+
+  @Test
+  public void testExecuteInNewAsyncSpanActivatesSpanWhileStartingTheCall() {
+    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+      TracingUtil.executeInNewAsyncSpan("async", SpanKind.CLIENT, () -> {
+        TracingUtil.executeInNewSpan("start", () -> { });
+        return CompletableFuture.completedFuture(null);
+      });
+
+      collector.assertParent("start", "async");
     }
   }
 

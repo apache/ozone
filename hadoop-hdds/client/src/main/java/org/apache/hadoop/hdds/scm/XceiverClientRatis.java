@@ -258,7 +258,7 @@ public final class XceiverClientRatis extends XceiverClientSpi {
         return CompletableFuture.completedFuture(response);
       }
     }
-    return TracingUtil.executeInNewSpan(
+    return TracingUtil.executeInNewAsyncSpan(
         "XceiverClientRatis." + request.getCmdType().name(), SpanKind.CLIENT,
         () -> {
           final ContainerCommandRequestMessage message

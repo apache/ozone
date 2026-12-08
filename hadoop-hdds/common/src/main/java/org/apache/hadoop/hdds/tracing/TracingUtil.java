@@ -45,6 +45,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -516,6 +517,28 @@ public final class TracingUtil {
       SpanKind spanKind, CheckedSupplier<R, E> supplier) throws E {
     Span span = buildSpan(spanName, spanKind);
     return executeInSpan(span, supplier);
+  }
+
+  /**
+   * Execute {@code supplier}, which starts an asynchronous call, inside an activated new span.
+   * Unlike {@link #executeInNewSpan(String, SpanKind, CheckedSupplier)}, the span ends when the returned future
+   * completes, so it covers the whole call and not only starting it.
+   */
+  public static <R, E extends Exception> CompletableFuture<R> executeInNewAsyncSpan(String spanName,
+      SpanKind spanKind, CheckedSupplier<CompletableFuture<R>, E> supplier) throws E {
+    Span span = buildSpan(spanName, spanKind);
+    try (Scope ignored = span.makeCurrent()) {
+      return supplier.get().whenComplete((result, ex) -> {
+        if (ex != null) {
+          recordError(span, ex);
+        }
+        span.end();
+      });
+    } catch (Exception ex) {
+      recordError(span, ex);
+      span.end();
+      throw ex;
+    }
   }
 
   /**
