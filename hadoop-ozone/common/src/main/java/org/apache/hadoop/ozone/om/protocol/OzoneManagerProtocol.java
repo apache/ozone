@@ -40,6 +40,7 @@ import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.ListOpenFilesResult;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
@@ -1308,6 +1309,14 @@ public interface OzoneManagerProtocol
    */
   @Override
   Map<String, String> getObjectTagging(OmKeyArgs args) throws IOException;
+
+  /**
+   * Gets the retention of the specified key.
+   * @param args Key args
+   * @return Retention of the key.
+   */
+  @Override
+  ObjectRetention getObjectRetention(OmKeyArgs args) throws IOException;
 
   /**
    * Sets the tags to an existing key.

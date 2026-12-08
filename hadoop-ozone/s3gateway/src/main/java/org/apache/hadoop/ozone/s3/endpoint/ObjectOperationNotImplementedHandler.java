@@ -29,7 +29,8 @@ import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
  * Rejects operations on object subresources that no other handler recognizes.
  * <p>
  * Subresources that have a handler ({@link ObjectAclHandler}, {@link ObjectAttributesHandler},
- * {@link ObjectGetTorrentHandler}, {@link ObjectTaggingHandler}) reject their own unsupported HTTP methods.
+ * {@link ObjectGetTorrentHandler}, {@link ObjectRetentionHandler}, {@link ObjectTaggingHandler}) reject their own
+ * unsupported HTTP methods.
  * <p>
  * Must be added to the chain before {@link ObjectEndpoint}. Otherwise, the requests fall through to another operation
  * of the same HTTP method: a GET returns the object body, a PUT overwrites the object with the request body and a
@@ -41,7 +42,7 @@ class ObjectOperationNotImplementedHandler extends ObjectOperationHandler {
 
   private static final Set<String> SUBRESOURCES = ImmutableSet.of(
       QueryParams.ANNOTATION, QueryParams.ENCRYPTION, QueryParams.LEGAL_HOLD, QueryParams.RENAME_OBJECT,
-      QueryParams.RETENTION, QueryParams.UPLOADS);
+      QueryParams.UPLOADS);
 
   @Override
   Response handleGetRequest(ObjectRequestContext context, String keyName) {

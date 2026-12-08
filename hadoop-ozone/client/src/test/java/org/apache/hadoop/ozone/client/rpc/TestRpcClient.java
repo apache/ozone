@@ -32,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -890,6 +891,35 @@ public class TestRpcClient {
         // An older OM would ignore assumeS3Context and look up the key in the default S3 volume.
         assertThrows(NullPointerException.class, () -> client.getObjectTagging(null, "bucket", "key"));
         assertThrows(NullPointerException.class, () -> client.deleteObjectTagging(null, "bucket", "key"));
+        verifyNoInteractions(om);
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class, names = {"RENAME_KEY_REJECTS_NON_FSO", "S3_OBJECT_LOCK"})
+  void testGetObjectRetentionOmVersion(OzoneManagerVersion version) throws Exception {
+    RpcClient client = createRpcClient();
+    try {
+      OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+      FieldUtils.writeField(client, "omVersion", version, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+
+      if (OzoneManagerVersion.S3_OBJECT_LOCK.isSupportedBy(version)) {
+        client.getObjectRetention(null, "bucket", "key");
+        client.getObjectRetention("volume", "bucket", "key");
+
+        ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
+        verify(om, times(2)).getObjectRetention(args.capture());
+        assertThat(args.getAllValues().get(0).getVolumeName()).isEqualTo("s3v");
+        assertThat(args.getAllValues().get(0).isAssumeS3Context()).isTrue();
+        assertThat(args.getAllValues().get(1).getVolumeName()).isEqualTo("volume");
+        assertThat(args.getAllValues().get(1).isAssumeS3Context()).isFalse();
+      } else {
+        IOException e = assertThrows(IOException.class, () -> client.getObjectRetention(null, "bucket", "key"));
+        assertThat(e).hasMessage("OzoneManager does not support S3 Object Lock API");
         verifyNoInteractions(om);
       }
     } finally {

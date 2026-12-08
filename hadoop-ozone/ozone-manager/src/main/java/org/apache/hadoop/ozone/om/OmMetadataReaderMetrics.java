@@ -51,6 +51,10 @@ public interface OmMetadataReaderMetrics {
 
   void incNumGetObjectTaggingFails();
 
+  void incNumGetObjectRetention();
+
+  void incNumGetObjectRetentionFails();
+
   void incNumGetBucketTagging();
 
   void incNumGetBucketTaggingFails();

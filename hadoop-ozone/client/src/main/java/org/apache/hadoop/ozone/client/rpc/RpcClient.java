@@ -147,6 +147,7 @@ import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
@@ -3242,6 +3243,28 @@ public class RpcClient implements ClientProtocol {
         .setAssumeS3Context(assumeS3Context)
         .build();
     return ozoneManagerClient.getObjectTagging(keyArgs);
+  }
+
+  @Override
+  public ObjectRetention getObjectRetention(String volumeName, String bucketName, String keyName) throws IOException {
+    if (!OzoneManagerVersion.S3_OBJECT_LOCK.isSupportedBy(getOmVersion())) {
+      throw new IOException("OzoneManager does not support S3 Object Lock API");
+    }
+
+    boolean assumeS3Context = volumeName == null;
+    if (assumeS3Context) {
+      volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
+    }
+    verifyVolumeName(volumeName);
+    verifyBucketName(bucketName);
+    Objects.requireNonNull(keyName, "keyName == null");
+    OmKeyArgs keyArgs = new OmKeyArgs.Builder()
+        .setVolumeName(volumeName)
+        .setBucketName(bucketName)
+        .setKeyName(keyName)
+        .setAssumeS3Context(assumeS3Context)
+        .build();
+    return ozoneManagerClient.getObjectRetention(keyArgs);
   }
 
   @Override
