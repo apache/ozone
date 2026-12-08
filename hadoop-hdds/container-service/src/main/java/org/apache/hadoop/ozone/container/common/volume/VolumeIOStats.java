@@ -17,18 +17,22 @@
 
 package org.apache.hadoop.ozone.container.common.volume;
 
+import org.apache.hadoop.metrics2.MetricsCollector;
+import org.apache.hadoop.metrics2.MetricsRecordBuilder;
+import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.MetricsSystem;
 import org.apache.hadoop.metrics2.annotation.Metric;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.MetricsRegistry;
 import org.apache.hadoop.metrics2.lib.MutableCounterLong;
 import org.apache.hadoop.metrics2.lib.MutableQuantiles;
-import org.apache.hadoop.metrics2.lib.MutableRate;
+import org.apache.hadoop.ozone.util.ConcurrentMutableRate;
+import org.apache.hadoop.ozone.util.MetricUtil;
 
 /**
  * This class is used to track Volume IO stats for each HDDS Volume.
  */
-public class VolumeIOStats {
+public class VolumeIOStats implements MetricsSource {
   private String metricsSourceName = VolumeIOStats.class.getSimpleName();
   private String storageDirectory;
   private final MetricsRegistry registry = new MetricsRegistry("VolumeIOStats");
@@ -40,13 +44,11 @@ public class VolumeIOStats {
   private MutableCounterLong writeBytes;
   @Metric
   private MutableCounterLong writeOpCount;
-  @Metric
-  private MutableRate readTime;
-  @Metric
+  private final ConcurrentMutableRate readTime =
+      new ConcurrentMutableRate("ReadTime", "Read time", false);
   private MutableQuantiles[] readLatencyQuantiles;
-  @Metric
-  private MutableRate writeTime;
-  @Metric
+  private final ConcurrentMutableRate writeTime =
+      new ConcurrentMutableRate("WriteTime", "Write time", false);
   private MutableQuantiles[] writeLatencyQuantiles;
 
   @Deprecated
@@ -86,6 +88,16 @@ public class VolumeIOStats {
   public void unregister() {
     MetricsSystem ms = DefaultMetricsSystem.instance();
     ms.unregisterSource(metricsSourceName);
+    MetricUtil.stop(readLatencyQuantiles);
+    MetricUtil.stop(writeLatencyQuantiles);
+  }
+
+  @Override
+  public void getMetrics(MetricsCollector collector, boolean all) {
+    MetricsRecordBuilder builder = collector.addRecord(registry.info());
+    registry.snapshot(builder, all);
+    readTime.snapshot(builder, all);
+    writeTime.snapshot(builder, all);
   }
 
   public String getMetricsSourceName() {
@@ -128,8 +140,10 @@ public class VolumeIOStats {
    */
   public void incReadTime(long time) {
     readTime.add(time);
-    for (MutableQuantiles q : readLatencyQuantiles) {
-      q.add(time);
+    if (readLatencyQuantiles != null) {
+      for (MutableQuantiles q : readLatencyQuantiles) {
+        q.add(time);
+      }
     }
   }
 
@@ -152,8 +166,10 @@ public class VolumeIOStats {
    */
   public void incWriteTime(long time) {
     writeTime.add(time);
-    for (MutableQuantiles q : writeLatencyQuantiles) {
-      q.add(time);
+    if (writeLatencyQuantiles != null) {
+      for (MutableQuantiles q : writeLatencyQuantiles) {
+        q.add(time);
+      }
     }
   }
 
