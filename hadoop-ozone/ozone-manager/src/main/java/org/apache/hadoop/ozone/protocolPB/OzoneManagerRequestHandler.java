@@ -129,6 +129,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetKeyI
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetLifecycleConfigurationRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetLifecycleConfigurationResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetLifecycleServiceStatusResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectLegalHoldRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectLegalHoldResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectRetentionRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectRetentionResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectTaggingRequest;
@@ -449,6 +451,11 @@ public class OzoneManagerRequestHandler implements RequestHandler {
         GetObjectRetentionResponse getObjectRetentionResponse =
             getObjectRetention(request.getGetObjectRetentionRequest(), request.getAssumeS3Context());
         responseBuilder.setGetObjectRetentionResponse(getObjectRetentionResponse);
+        break;
+      case GetObjectLegalHold:
+        GetObjectLegalHoldResponse getObjectLegalHoldResponse =
+            getObjectLegalHold(request.getGetObjectLegalHoldRequest(), request.getAssumeS3Context());
+        responseBuilder.setGetObjectLegalHoldResponse(getObjectLegalHoldResponse);
         break;
       case GetLifecycleConfiguration:
         GetLifecycleConfigurationResponse getLifecycleConfigurationResponse =
@@ -1849,6 +1856,19 @@ public class OzoneManagerRequestHandler implements RequestHandler {
         .build();
 
     return GetObjectRetentionResponse.newBuilder().setRetention(impl.getObjectRetention(omKeyArgs).toProto()).build();
+  }
+
+  private GetObjectLegalHoldResponse getObjectLegalHold(GetObjectLegalHoldRequest request, boolean assumeS3Context)
+      throws IOException {
+    KeyArgs keyArgs = request.getKeyArgs();
+    OmKeyArgs omKeyArgs = new OmKeyArgs.Builder()
+        .setVolumeName(keyArgs.getVolumeName())
+        .setBucketName(keyArgs.getBucketName())
+        .setKeyName(keyArgs.getKeyName())
+        .setAssumeS3Context(assumeS3Context)
+        .build();
+
+    return GetObjectLegalHoldResponse.newBuilder().setLegalHold(impl.getObjectLegalHold(omKeyArgs)).build();
   }
 
   private GetBucketTaggingResponse getBucketTagging(GetBucketTaggingRequest request)

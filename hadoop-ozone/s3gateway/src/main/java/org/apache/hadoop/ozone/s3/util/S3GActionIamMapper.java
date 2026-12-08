@@ -94,6 +94,8 @@ public final class S3GActionIamMapper {
       return "DeleteObjectTagging";
     case PUT_OBJECT_LEGAL_HOLD:
       return "PutObjectLegalHold";
+    case GET_OBJECT_LEGAL_HOLD:
+      return "GetObjectLegalHold";
     case GET_OBJECT_ACL:
       return "GetObjectAcl";
     case PUT_OBJECT_ACL:

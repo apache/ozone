@@ -591,6 +591,34 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
   }
 
   @Override
+  public boolean getObjectLegalHold(OmKeyArgs args) throws IOException {
+    ResolvedBucket bucket = captureLatencyNs(perfMetrics.getLookupResolveBucketLatencyNs(),
+        () -> ozoneManager.resolveBucketLink(args));
+
+    boolean auditSuccess = true;
+    Map<String, String> auditMap = bucket.audit(args.toAuditMap());
+
+    OmKeyArgs resolvedArgs = normalizeKeyArgs(bucket.update(args), bucket);
+
+    try {
+      if (isAclEnabled) {
+        checkAcls(ResourceType.KEY, StoreType.OZONE, ACLType.READ, bucket, resolvedArgs.getKeyName());
+      }
+      metrics.incNumGetObjectLegalHold();
+      return keyManager.getObjectLegalHold(resolvedArgs, bucket);
+    } catch (Exception ex) {
+      metrics.incNumGetObjectLegalHoldFails();
+      auditSuccess = false;
+      audit.logReadFailure(buildAuditMessageForFailure(OMAction.GET_OBJECT_LEGAL_HOLD, auditMap, ex));
+      throw ex;
+    } finally {
+      if (auditSuccess) {
+        audit.logReadSuccess(buildAuditMessageForSuccess(OMAction.GET_OBJECT_LEGAL_HOLD, auditMap));
+      }
+    }
+  }
+
+  @Override
   public Map<String, String> getBucketTagging(OmBucketArgs args) throws IOException {
     long start = Time.monotonicNowNanos();
 

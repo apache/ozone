@@ -161,6 +161,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetKeyI
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetLifecycleConfigurationRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetLifecycleConfigurationResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetLifecycleServiceStatusResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectLegalHoldRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectLegalHoldResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectRetentionRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectRetentionResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectTaggingRequest;
@@ -3017,6 +3019,26 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     GetObjectRetentionResponse resp = handleError(submitRequest(omRequest)).getGetObjectRetentionResponse();
 
     return ObjectRetention.fromProto(resp.getRetention());
+  }
+
+  @Override
+  public boolean getObjectLegalHold(OmKeyArgs args) throws IOException {
+    KeyArgs keyArgs = KeyArgs.newBuilder()
+        .setVolumeName(Strings.nullToEmpty(args.getVolumeName()))
+        .setBucketName(args.getBucketName())
+        .setKeyName(args.getKeyName())
+        .build();
+
+    GetObjectLegalHoldRequest req = GetObjectLegalHoldRequest.newBuilder().setKeyArgs(keyArgs).build();
+
+    OMRequest omRequest = createOMRequest(Type.GetObjectLegalHold)
+        .setAssumeS3Context(args.isAssumeS3Context())
+        .setGetObjectLegalHoldRequest(req)
+        .build();
+
+    GetObjectLegalHoldResponse resp = handleError(submitRequest(omRequest)).getGetObjectLegalHoldResponse();
+
+    return resp.getLegalHold();
   }
 
   @Override

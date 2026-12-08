@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.function.Supplier;
 import javax.ws.rs.HttpMethod;
+import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.IOUtils;
@@ -41,7 +42,8 @@ import org.apache.ratis.util.MemoizedSupplier;
 /**
  * Handle requests for object legal hold.
  * <p>
- * Only {@code PutObjectLegalHold} is implemented; other HTTP methods of {@code ?legal-hold} are rejected.
+ * Only {@code GetObjectLegalHold} and {@code PutObjectLegalHold} are implemented; other HTTP methods of
+ * {@code ?legal-hold} are rejected.
  */
 class ObjectLegalHoldHandler extends ObjectOperationHandler {
 
@@ -49,6 +51,21 @@ class ObjectLegalHoldHandler extends ObjectOperationHandler {
 
   private static final Supplier<LegalHoldUnmarshaller> UNMARSHALLER =
       MemoizedSupplier.valueOf(LegalHoldUnmarshaller::new);
+
+  @Override
+  Response handleGetRequest(ObjectRequestContext context, String keyName) throws IOException, OS3Exception {
+    if (context.ignore(getAction())) {
+      return null;
+    }
+    try {
+      boolean legalHold = getClientProtocol().getObjectLegalHold(null, context.getBucketName(), keyName);
+      getMetrics().updateGetObjectLegalHoldSuccessStats(context.getStartNanos());
+      return Response.ok(S3LegalHold.fromLegalHold(legalHold), MediaType.APPLICATION_XML_TYPE).build();
+    } catch (Exception e) {
+      getMetrics().updateGetObjectLegalHoldFailureStats(context.getStartNanos());
+      throw e;
+    }
+  }
 
   @Override
   Response handlePutRequest(ObjectRequestContext context, String keyName, InputStream body) throws IOException {
@@ -104,7 +121,13 @@ class ObjectLegalHoldHandler extends ObjectOperationHandler {
     if (queryParams().get(S3Consts.QueryParams.LEGAL_HOLD) == null) {
       return null;
     }
-    return HttpMethod.PUT.equals(getContext().getMethod()) ? S3GAction.PUT_OBJECT_LEGAL_HOLD
-        : S3GAction.NOT_IMPLEMENTED;
+    switch (getContext().getMethod()) {
+    case HttpMethod.GET:
+      return S3GAction.GET_OBJECT_LEGAL_HOLD;
+    case HttpMethod.PUT:
+      return S3GAction.PUT_OBJECT_LEGAL_HOLD;
+    default:
+      return S3GAction.NOT_IMPLEMENTED;
+    }
   }
 }

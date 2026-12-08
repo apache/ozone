@@ -92,6 +92,7 @@ public final class OMAuditLogger {
     CMD_AUDIT_ACTION_MAP.put(Type.FinalizeUpgrade, OMAction.UPGRADE_FINALIZE);
     CMD_AUDIT_ACTION_MAP.put(Type.GetObjectTagging, OMAction.GET_OBJECT_TAGGING);
     CMD_AUDIT_ACTION_MAP.put(Type.GetObjectRetention, OMAction.GET_OBJECT_RETENTION);
+    CMD_AUDIT_ACTION_MAP.put(Type.GetObjectLegalHold, OMAction.GET_OBJECT_LEGAL_HOLD);
     CMD_AUDIT_ACTION_MAP.put(Type.PutObjectTagging, OMAction.PUT_OBJECT_TAGGING);
     CMD_AUDIT_ACTION_MAP.put(Type.DeleteObjectTagging, OMAction.DELETE_OBJECT_TAGGING);
     CMD_AUDIT_ACTION_MAP.put(Type.PutObjectLegalHold, OMAction.PUT_OBJECT_LEGAL_HOLD);

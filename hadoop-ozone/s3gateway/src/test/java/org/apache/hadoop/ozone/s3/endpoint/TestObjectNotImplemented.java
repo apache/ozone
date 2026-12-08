@@ -76,10 +76,13 @@ public class TestObjectNotImplemented {
         QueryParams.UPLOADS);
   }
 
-  /** Same as {@link #subresources()}, except GetObjectAttributes and GetObjectRetention, which are implemented. */
+  /**
+   * Same as {@link #subresources()}, except GetObjectAttributes, GetObjectLegalHold and GetObjectRetention, which are
+   * implemented.
+   */
   private static Stream<String> getSubresources() {
     return subresources().filter(subresource -> !QueryParams.ATTRIBUTES.equals(subresource)
-        && !QueryParams.RETENTION.equals(subresource));
+        && !QueryParams.LEGAL_HOLD.equals(subresource) && !QueryParams.RETENTION.equals(subresource));
   }
 
   /** Same as {@link #subresources()}, except PutObjectLegalHold, which is implemented. */

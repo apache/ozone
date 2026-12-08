@@ -33,6 +33,16 @@ public class S3LegalHold {
   @XmlElement(name = "Status")
   private String status;
 
+  public static S3LegalHold fromLegalHold(boolean legalHold) {
+    S3LegalHold result = new S3LegalHold();
+    result.status = legalHold ? "ON" : "OFF";
+    return result;
+  }
+
+  public String getStatus() {
+    return status;
+  }
+
   /**
    * @return true if the status is ON, false if it is OFF
    * @throws IllegalArgumentException if the status is missing or has any other value

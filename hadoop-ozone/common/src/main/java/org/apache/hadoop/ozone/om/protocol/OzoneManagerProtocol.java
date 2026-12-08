@@ -1319,6 +1319,14 @@ public interface OzoneManagerProtocol
   ObjectRetention getObjectRetention(OmKeyArgs args) throws IOException;
 
   /**
+   * Gets the legal hold of the specified key.
+   * @param args Key args
+   * @return true if the legal hold is ON, false if it is OFF.
+   */
+  @Override
+  boolean getObjectLegalHold(OmKeyArgs args) throws IOException;
+
+  /**
    * Sets the tags to an existing key.
    * @param args Key args
    */

@@ -177,6 +177,7 @@ enum Type {
   CompleteFinalizeUpgrade = 161;
   GetObjectRetention = 162;
   PutObjectLegalHold = 163;
+  GetObjectLegalHold = 164;
 }
 
 enum SafeMode {
@@ -350,6 +351,7 @@ message OMRequest {
   optional CompleteFinalizeUpgradeRequest   completeFinalizeUpgradeRequest  = 163;
   optional GetObjectRetentionRequest        getObjectRetentionRequest       = 164;
   optional PutObjectLegalHoldRequest        putObjectLegalHoldRequest       = 165;
+  optional GetObjectLegalHoldRequest        getObjectLegalHoldRequest       = 166;
 }
 
 message OMResponse {
@@ -506,6 +508,7 @@ message OMResponse {
   optional string userPrincipal = 162;
   optional GetObjectRetentionResponse        getObjectRetentionResponse    = 163;
   optional PutObjectLegalHoldResponse        putObjectLegalHoldResponse    = 164;
+  optional GetObjectLegalHoldResponse        getObjectLegalHoldResponse    = 165;
 }
 
 enum Status {
@@ -648,6 +651,7 @@ enum Status {
     REVOKED_TOKEN = 104;
     MALFORMED_POLICY_DOCUMENT = 105;
     KEY_RETENTION_NOT_FOUND = 106;
+    KEY_LEGAL_HOLD_NOT_FOUND = 107;
 }
 
 /**
@@ -2698,6 +2702,14 @@ message GetObjectRetentionRequest {
 
 message GetObjectRetentionResponse {
   optional KeyRetention retention = 1;
+}
+
+message GetObjectLegalHoldRequest {
+  required KeyArgs keyArgs = 1;
+}
+
+message GetObjectLegalHoldResponse {
+  required bool legalHold = 1;
 }
 
 message DeleteObjectTaggingRequest {
