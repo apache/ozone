@@ -36,6 +36,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.ozone.recon.api.BucketEndpoint;
 import org.apache.hadoop.ozone.recon.api.ClusterStateEndpoint;
 import org.apache.hadoop.ozone.recon.api.ContainerEndpoint;
@@ -264,7 +265,7 @@ public class TestReconToolCatalogConsistency {
   public void testGuideSectionsHaveNoInternalBlankLines() throws IOException {
     for (Map.Entry<String, String> entry : parseToolSections(loadSemanticsGuide()).entrySet()) {
       for (String line : entry.getValue().split("\n")) {
-        assertFalse(line.trim().isEmpty(), entry.getKey() + " contains a blank line inside the section");
+        assertFalse(StringUtils.isBlank(line), entry.getKey() + " contains a blank line inside the section");
       }
     }
   }
