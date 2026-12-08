@@ -198,11 +198,12 @@ public class NSSummaryTaskWithLegacy extends NSSummaryTaskDbEventHandler {
       OmDirectoryInfo oldDirectoryInfo = null;
 
       if (oldKeyInfo != null) {
+        // The old value of an UPDATE is stored under the same key as the new value, so it has the same parent.
         oldDirectoryInfo =
             OmDirectoryInfo.newBuilder()
                 .setName(oldKeyInfo.getKeyName())
                 .setObjectID(oldKeyInfo.getObjectID())
-                .setParentObjectID(oldKeyInfo.getParentObjectID())
+                .setParentObjectID(updatedKeyParentObjectID)
                 .build();
       }
 
