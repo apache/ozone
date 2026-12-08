@@ -225,7 +225,7 @@
     <weld-servlet.version>3.1.9.Final</weld-servlet.version>
     <woodstox.version>5.4.0</woodstox.version>
     <zookeeper.version>3.8.6</zookeeper.version>
-    <zstd-jni.version>1.5.7-23</zstd-jni.version>
+    <zstd-jni.version>1.5.7-29</zstd-jni.version>
   </properties>
 
   <dependencyManagement>
@@ -2923,11 +2923,11 @@
               </execution>
             </executions>
           </plugin>
+          <!-- inherited=false per execution: on the plugin, children lose create-testdirs and extract-protolock -->
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-antrun-plugin</artifactId>
             <version>${maven-antrun-plugin.version}</version>
-            <inherited>false</inherited>
             <executions>
               <execution>
                 <id>extract-linux-x86_64-library</id>
@@ -2935,6 +2935,7 @@
                   <goal>run</goal>
                 </goals>
                 <phase>generate-resources</phase>
+                <inherited>false</inherited>
                 <configuration>
                   <target>
                     <exec dir="${project.build.directory}/native-lib" executable="bash" failonerror="true">
@@ -2950,6 +2951,7 @@
                   <goal>run</goal>
                 </goals>
                 <phase>generate-resources</phase>
+                <inherited>false</inherited>
                 <configuration>
                   <target>
                     <exec dir="${project.build.directory}/native-lib" executable="bash" failonerror="true">
@@ -3246,11 +3248,11 @@
               </execution>
             </executions>
           </plugin>
+          <!-- inherited=false per execution: on the plugin, children lose create-testdirs and extract-protolock -->
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-antrun-plugin</artifactId>
             <version>${maven-antrun-plugin.version}</version>
-            <inherited>false</inherited>
             <executions>
               <execution>
                 <id>extract-linux-x86_64-library</id>
@@ -3258,6 +3260,7 @@
                   <goal>run</goal>
                 </goals>
                 <phase>generate-resources</phase>
+                <inherited>false</inherited>
                 <configuration>
                   <target>
                     <exec dir="${project.build.directory}/native-lib" executable="bash" failonerror="true">
@@ -3273,12 +3276,49 @@
                   <goal>run</goal>
                 </goals>
                 <phase>generate-resources</phase>
+                <inherited>false</inherited>
                 <configuration>
                   <target>
                     <exec dir="${project.build.directory}/native-lib" executable="bash" failonerror="true">
                       <arg value="-c" />
                       <arg value="ln -sf libhadoop_osx_aarch_64.dylib libhadoop.dylib" />
                     </exec>
+                  </target>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <profile>
+      <!-- extract protolock early, so the plugin does not write and exec it at once (Text file busy with -T) -->
+      <id>protolock</id>
+      <activation>
+        <file>
+          <exists>${basedir}/src/main/resources/proto.lock</exists>
+        </file>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-antrun-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>extract-protolock</id>
+                <goals>
+                  <goal>run</goal>
+                </goals>
+                <phase>initialize</phase>
+                <configuration>
+                  <failOnError>false</failOnError>
+                  <target>
+                    <unzip dest="${project.build.directory}/protolock-bin" src="${settings.localRepository}/com/salesforce/servicelibs/proto-backwards-compatibility/${proto-backwards-compatibility.version}/proto-backwards-compatibility-${proto-backwards-compatibility.version}.jar">
+                      <patternset includes="${os.detected.classifier}/protolock*" />
+                      <mapper type="flatten" />
+                    </unzip>
+                    <chmod dir="${project.build.directory}/protolock-bin" includes="protolock*" perm="ugo+rx" />
                   </target>
                 </configuration>
               </execution>

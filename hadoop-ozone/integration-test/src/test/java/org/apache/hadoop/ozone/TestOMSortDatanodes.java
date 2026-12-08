@@ -130,8 +130,14 @@ public class TestOMSortDatanodes {
     keyManager = omTestManagers.getKeyManager();
 
     // A key whose only block is in a pipeline of all datanodes, so listStatus sorts all of them for the client.
+    // The pipeline nodes are deserialized from protobuf, as OM gets them from SCM: they are not linked into OM's
+    // cluster map.
     OMRequestTestUtils.addVolumeAndBucketToDB(VOLUME, BUCKET, om.getMetadataManager(), BucketLayout.LEGACY);
-    Pipeline pipeline = MockPipeline.createPipeline(new ArrayList<>(nodeManager.getAllNodes()));
+    List<DatanodeDetails> rpcNodes = new ArrayList<>();
+    for (DatanodeDetails dn : nodeManager.getAllNodes()) {
+      rpcNodes.add(DatanodeDetails.getFromProtoBuf(dn.getProtoBufMessage()));
+    }
+    Pipeline pipeline = MockPipeline.createPipeline(rpcNodes);
     OmKeyLocationInfo location = new OmKeyLocationInfo.Builder()
         .setBlockID(new BlockID(CONTAINER_ID, 1))
         .setPipeline(pipeline)

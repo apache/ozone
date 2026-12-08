@@ -37,7 +37,7 @@ export type Container = {
   replicaDeltaCount: number;
   reason: string;
   keys: number;
-  pipelineID: string;
+  pipelineID: string | null;
   replicas: ContainerReplica[];
 }
 

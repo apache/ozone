@@ -386,7 +386,7 @@ public class SimpleMockNodeManager implements NodeManager {
   }
 
   @Override
-  public int pipelineLimit(DatanodeDetails dn) {
+  public int pipelineLimit(DatanodeDetails dn, HddsProtos.ReplicationType type) {
     return 1;
   }
 

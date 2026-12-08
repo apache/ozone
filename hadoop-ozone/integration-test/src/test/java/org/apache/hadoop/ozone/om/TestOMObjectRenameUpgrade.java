@@ -85,7 +85,7 @@ class TestOMObjectRenameUpgrade {
   void setup() throws Exception {
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.setInt(OMStorage.TESTING_INIT_APPARENT_VERSION_KEY,
-        OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize());
+        OzoneManagerVersion.MULTIPART_PART_RENUMBERING.serialize());
     conf.set(OMConfigKeys.OZONE_OM_UPGRADE_FINALIZATION_CHECK_INTERVAL, "10ms");
     // The client asks for the OM version again soon after the finalization.
     conf.set(OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_REFRESH_INTERVAL, "10ms");

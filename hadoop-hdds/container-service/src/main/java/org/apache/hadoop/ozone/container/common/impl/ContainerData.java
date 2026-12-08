@@ -26,16 +26,17 @@ import static org.apache.hadoop.ozone.OzoneConsts.MAX_SIZE;
 import static org.apache.hadoop.ozone.OzoneConsts.METADATA;
 import static org.apache.hadoop.ozone.OzoneConsts.ORIGIN_NODE_ID;
 import static org.apache.hadoop.ozone.OzoneConsts.ORIGIN_PIPELINE_ID;
+import static org.apache.hadoop.ozone.OzoneConsts.REPLICATION_TYPE;
 import static org.apache.hadoop.ozone.OzoneConsts.STATE;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.collect.Lists;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerType;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
 import org.apache.hadoop.ozone.container.common.volume.HddsVolume;
@@ -103,7 +105,13 @@ public abstract class ContainerData {
 
   private boolean isEmpty;
 
-  private int replicaIndex;
+  /** ReplicationType of the container. */
+  private final ReplicationType replicationType;
+  /**
+   * Non-zero only for EC, e.g. RS-6-3-1024k: data replicas have index 1-6 and parity replicas have index 7-9.
+   * Other types (e.g. RATIS, CHAINED) always have replicaIndex 0.
+   */
+  private final int replicaIndex;
 
   /** Timestamp of last data scan (milliseconds since Unix Epoch).
    * {@code null} if not yet scanned (or timestamp not recorded,
@@ -117,9 +125,10 @@ public abstract class ContainerData {
 
   // Common Fields need to be stored in .container file.
   protected static final List<String> YAML_FIELDS =
-      Collections.unmodifiableList(Lists.newArrayList(
+      Collections.unmodifiableList(Arrays.asList(
       CONTAINER_TYPE,
       CONTAINER_ID,
+      REPLICATION_TYPE,
       LAYOUTVERSION,
       STATE,
       METADATA,
@@ -137,11 +146,13 @@ public abstract class ContainerData {
    * @param size - Container maximum size in bytes
    * @param originPipelineId - Pipeline Id where this container is/was created
    * @param originNodeId - Node Id where this container is/was created
+   * @param replicationType - ReplicationType of the container
+   * @param replicaIndex - Replica index of this container
    */
-  protected ContainerData(ContainerType type, long containerId,
-                          ContainerLayoutVersion layoutVersion, long size,
-                          String originPipelineId,
-                          String originNodeId) {
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  protected ContainerData(ContainerType type, long containerId, ContainerLayoutVersion layoutVersion,
+      long size, String originPipelineId, String originNodeId,
+      ReplicationType replicationType, int replicaIndex) {
     this.containerType = Objects.requireNonNull(type, "type == null");
     this.containerID = containerId;
     this.layOutVersion = layoutVersion.getVersion();
@@ -152,6 +163,16 @@ public abstract class ContainerData {
 
     this.originPipelineId = originPipelineId;
     this.originNodeId = originNodeId;
+
+    this.replicationType = replicationType != null ? replicationType : getDefaultReplicationType(replicaIndex);
+    this.replicaIndex = replicaIndex;
+    if (replicaIndex > 0) {
+      Preconditions.assertSame(ReplicationType.EC, this.replicationType, "replicationType");
+    } else {
+      Preconditions.assertSame(0, this.replicaIndex, "replicaIndex");
+      Preconditions.assertTrue(this.replicationType != ReplicationType.EC, () -> "EC with replicaIndex 0");
+    }
+
     this.isEmpty = false;
     this.checksum = ZERO_CHECKSUM;
     this.dataChecksum = UNSET_DATA_CHECKSUM;
@@ -160,8 +181,8 @@ public abstract class ContainerData {
   protected ContainerData(ContainerData source) {
     this(source.getContainerType(), source.getContainerID(),
         source.getLayoutVersion(), source.getMaxSize(),
-        source.getOriginPipelineId(), source.getOriginNodeId());
-    replicaIndex = source.getReplicaIndex();
+        source.getOriginPipelineId(), source.getOriginNodeId(),
+        source.getReplicationType(), source.getReplicaIndex());
   }
 
   /**
@@ -205,10 +226,6 @@ public abstract class ContainerData {
 
   public int getReplicaIndex() {
     return replicaIndex;
-  }
-
-  public void setReplicaIndex(int replicaIndex) {
-    this.replicaIndex = replicaIndex;
   }
 
   /**
@@ -505,6 +522,19 @@ public abstract class ContainerData {
    */
   public String getOriginPipelineId() {
     return originPipelineId;
+  }
+
+  /** @return the {@link ReplicationType} of the origin pipeline of this container. */
+  public ReplicationType getReplicationType() {
+    return replicationType;
+  }
+
+  /**
+   * When the {@link ReplicationType} is unknown (i.e. null),
+   * the type is {@link ReplicationType#EC} if replicaIndex > 0; otherwise, {@link ReplicationType#RATIS}.
+   */
+  public static ReplicationType getDefaultReplicationType(int replicaIndex) {
+    return replicaIndex > 0 ? ReplicationType.EC : ReplicationType.RATIS;
   }
 
   /**
