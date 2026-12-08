@@ -22,6 +22,7 @@ import static org.apache.hadoop.hdds.protocol.DatanodeDetails.Port.Name.RATIS_DA
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Objects;
 import org.apache.hadoop.hdds.client.ChainedReplicationConfig;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -52,11 +53,11 @@ public class ChainedPipelineProvider extends NCopyPipelineProvider<ChainedReplic
                                  SCMContext scmContext,
                                  ScmVersionManager versionManager) {
     super(ReplicationType.CHAINED, nodeManager, stateManager, conf, eventPublisher, scmContext);
-    this.versionManager = versionManager;
+    this.versionManager = Objects.requireNonNull(versionManager, "versionManager == null");
   }
 
   private void checkFinalized() throws SCMException {
-    if (versionManager == null || !versionManager.isAllowed(STREAM_PUTBLOCK_WITHOUT_RAFT)) {
+    if (!versionManager.isAllowed(STREAM_PUTBLOCK_WITHOUT_RAFT)) {
       throw new SCMException("Cannot create " + ReplicationType.CHAINED + " pipelines since "
           + STREAM_PUTBLOCK_WITHOUT_RAFT + " is not yet finalized.",
           SCMException.ResultCodes.UNSUPPORTED_OPERATION);
