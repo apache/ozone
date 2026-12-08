@@ -1984,6 +1984,11 @@ message MultipartCommitUploadPartResponse {
 message MultipartUploadCompleteRequest {
     required KeyArgs keyArgs = 1;
     repeated Part partsList = 2;
+    // Set by OM in preExecute to whether MULTIPART_PART_RENUMBERING is
+    // finalized: true renumbers the parts 1..N, false keeps the upload part
+    // numbers. Carried in the request so every OM applying it numbers the
+    // parts the same way. Any client-supplied value is ignored.
+    optional bool renumberParts = 3;
 }
 
 message MultipartUploadCompleteResponse {

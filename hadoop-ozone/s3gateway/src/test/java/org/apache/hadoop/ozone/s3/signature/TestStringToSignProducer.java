@@ -45,10 +45,10 @@ import javax.ws.rs.container.ContainerRequestContext;
 import javax.ws.rs.core.MultivaluedHashMap;
 import javax.ws.rs.core.MultivaluedMap;
 import javax.ws.rs.core.UriInfo;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.signature.AWSSignatureProcessor.LowerCaseKeyStringMap;
-import org.apache.kerby.util.Hex;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -145,7 +145,7 @@ public class TestStringToSignProducer {
     assertEquals("AWS4-HMAC-SHA256\n"
             + DATETIME + "\n"
             + credentialDate + "/us-east-1/s3/aws4_request\n"
-            + Hex.encode(md.digest()).toLowerCase(),
+            + Hex.encodeHexString(md.digest()),
         signatureBase, "String to sign is invalid");
   }
 
@@ -246,7 +246,7 @@ public class TestStringToSignProducer {
     assertEquals("AWS4-HMAC-SHA256\n"
             + DATETIME + "\n"
             + credentialScope + "\n"
-            + Hex.encode(md.digest()).toLowerCase(),
+            + Hex.encodeHexString(md.digest()),
         StringToSignProducer.createSignatureBase(signatureInfo, context),
         "String to sign is invalid");
   }

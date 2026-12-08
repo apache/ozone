@@ -105,7 +105,11 @@ public enum OzoneManagerVersion implements ComponentVersion {
           + "so file system clients no longer need the client-side InfoBucket "
           + "layout check for rename"),
 
-  CONDITIONAL_DELETE_BY_MODIFICATION_TIME(107,
+  MULTIPART_PART_RENUMBERING(107,
+      "OzoneManager version that numbers the parts of a completed multipart upload 1..N, "
+          + "regardless of the part numbers used to upload them"),
+
+  CONDITIONAL_DELETE_BY_MODIFICATION_TIME(108,
       "OzoneManager version that supports conditional key deletion by modification time"),
   UNKNOWN_VERSION(-1, "Used when a version cannot be deserialized to any version recognized by this" +
       " component, which may indicate it came from a component in a newer version");
