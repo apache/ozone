@@ -297,7 +297,7 @@ public enum S3ErrorTable {
       return INVALID_REQUEST;
     case KEY_NOT_FOUND:
       return NO_SUCH_KEY;
-    case OBJECT_LOCK_CONFIG_NOT_FOUND:
+    case KEY_RETENTION_NOT_FOUND:
       return NO_SUCH_OBJECT_LOCK_CONFIGURATION;
     case NOT_SUPPORTED_OPERATION:
       return NOT_IMPLEMENTED;

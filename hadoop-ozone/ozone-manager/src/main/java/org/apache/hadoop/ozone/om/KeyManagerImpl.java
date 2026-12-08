@@ -68,7 +68,7 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVA
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_PART;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
-import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.OBJECT_LOCK_CONFIG_NOT_FOUND;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_RETENTION_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.SCM_GET_PIPELINE_EXCEPTION;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.VOLUME_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
@@ -1046,7 +1046,7 @@ public class KeyManagerImpl implements KeyManager {
     ObjectRetention retention = value.getRetention();
     if (retention == null) {
       throw new OMException("The specified object does not have an ObjectLock configuration",
-          OBJECT_LOCK_CONFIG_NOT_FOUND);
+          KEY_RETENTION_NOT_FOUND);
     }
     EventHold eventHold = retention.getEventHold();
     if (eventHold == null || !eventHold.getEnabled()) {
