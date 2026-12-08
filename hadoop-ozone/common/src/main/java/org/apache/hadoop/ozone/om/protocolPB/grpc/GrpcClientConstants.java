@@ -36,6 +36,24 @@ public final class GrpcClientConstants {
   public static final Metadata.Key<String> CLIENT_IP_ADDRESS_METADATA_KEY =
       Metadata.Key.of("CLIENT_IP_ADDRESS", Metadata.ASCII_STRING_MARSHALLER);
 
+  /** Length of the client ID, the bytes of a UUID, as Hadoop RPC sends it. */
+  public static final int CLIENT_ID_LENGTH = 16;
+
+  public static final Context.Key<byte[]> CLIENT_ID_CTX_KEY = Context.key("ozone-client-id");
+
+  public static final Metadata.Key<byte[]> CLIENT_ID_METADATA_KEY =
+      Metadata.Key.of("ozone-client-id" + Metadata.BINARY_HEADER_SUFFIX, Metadata.BINARY_BYTE_MARSHALLER);
+
+  public static final Context.Key<Integer> CALL_ID_CTX_KEY = Context.key("ozone-call-id");
+
+  public static final Metadata.Key<String> CALL_ID_METADATA_KEY =
+      Metadata.Key.of("ozone-call-id", Metadata.ASCII_STRING_MARSHALLER);
+
+  public static final Context.Key<Integer> RETRY_COUNT_CTX_KEY = Context.key("ozone-retry-count");
+
+  public static final Metadata.Key<String> RETRY_COUNT_METADATA_KEY =
+      Metadata.Key.of("ozone-retry-count", Metadata.ASCII_STRING_MARSHALLER);
+
   private GrpcClientConstants() {
   }
 }

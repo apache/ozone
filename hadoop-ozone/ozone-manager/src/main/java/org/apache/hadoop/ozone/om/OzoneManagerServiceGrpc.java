@@ -21,10 +21,10 @@ import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
 import java.util.EnumSet;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hadoop.ipc_.ProtobufHelper;
 import org.apache.hadoop.ipc_.RPC;
 import org.apache.hadoop.ipc_.Server;
+import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OzoneManagerServiceGrpcBinding;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
@@ -94,17 +94,21 @@ public class OzoneManagerServiceGrpc implements BindableService {
           .asRuntimeException());
       return;
     }
-    AtomicInteger callCount = new AtomicInteger(0);
-
-    org.apache.hadoop.ipc_.Server.getCurCall().set(new Server.Call(1,
-        callCount.incrementAndGet(),
-        null,
-        null,
-        RPC.RpcKind.RPC_PROTOCOL_BUFFER,
-        getClientId()));
+    // The Ratis retry cache is keyed by the client ID and call ID of this
+    // thread's Server.Call, so a retried write that carries the same pair
+    // gets the cached reply. A client that does not send them gets a random
+    // client ID, which makes each request unique to the retry cache.
+    byte[] clientId = GrpcClientConstants.CLIENT_ID_CTX_KEY.get();
+    Integer callId = GrpcClientConstants.CALL_ID_CTX_KEY.get();
+    Integer retryCount = GrpcClientConstants.RETRY_COUNT_CTX_KEY.get();
+    Server.Call call = clientId != null && callId != null
+        ? new Server.Call(callId, retryCount != null ? retryCount : 0, null, null, RPC.RpcKind.RPC_PROTOCOL_BUFFER,
+            clientId)
+        : new Server.Call(1, 1, null, null, RPC.RpcKind.RPC_PROTOCOL_BUFFER, getClientId());
+    Server.getCurCall().set(call);
     // TODO: currently require setting the Server class for each request
     // with thread context (Server.Call()) that includes retries
-    // and importantly random ClientId.  This is currently necessary for
+    // and importantly the ClientId.  This is currently necessary for
     // Om Ratis Server to create createWriteRaftClientRequest.
     // Look to remove Server class requirement for issuing ratis transactions
     // for OMRequests.  Test through successful ratis-enabled OMRequest
@@ -119,6 +123,9 @@ public class OzoneManagerServiceGrpc implements BindableService {
           e instanceof ServiceException ? ProtobufHelper.getRemoteException((ServiceException) e) : e;
       responseObserver.onError(OMGrpcError.toStatusRuntimeException(omException));
       return;
+    } finally {
+      // gRPC executor threads are reused, so do not leave this call for the next request.
+      Server.getCurCall().remove();
     }
     responseObserver.onCompleted();
   }

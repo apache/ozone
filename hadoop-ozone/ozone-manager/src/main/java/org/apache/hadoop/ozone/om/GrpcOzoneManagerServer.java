@@ -45,6 +45,7 @@ import org.apache.hadoop.ozone.grpc.metrics.GrpcMetricsServerTransportFilter;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.ClientAddressServerInterceptor;
+import org.apache.hadoop.ozone.om.protocolPB.grpc.ClientCallIdServerInterceptor;
 import org.apache.hadoop.ozone.protocolPB.OzoneManagerProtocolServerSideTranslatorPB;
 import org.apache.hadoop.ozone.security.OzoneDelegationTokenSecretManager;
 import org.apache.ratis.thirdparty.io.grpc.Server;
@@ -172,6 +173,7 @@ public class GrpcOzoneManagerServer {
         .addService(ServerInterceptors.intercept(
             new OzoneManagerServiceGrpc(omTranslator, s3AuthRequired),
             new ClientAddressServerInterceptor(),
+            new ClientCallIdServerInterceptor(),
             new GrpcMetricsServerResponseInterceptor(omS3gGrpcMetrics),
             new GrpcMetricsServerRequestInterceptor(omS3gGrpcMetrics)))
         .addTransportFilter(
