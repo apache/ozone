@@ -506,7 +506,7 @@ public class TestRpcClient {
   }
 
   @ParameterizedTest
-  @EnumSource(value = OzoneManagerVersion.class, names = {"RENAME_KEY_REJECTS_NON_FSO", "S3_RENAME_OBJECT"})
+  @EnumSource(value = OzoneManagerVersion.class, names = {"MULTIPART_PART_RENUMBERING", "S3_RENAME_OBJECT"})
   void testRenameObjectOmVersion(OzoneManagerVersion version) throws Exception {
     List<OMRequest> requests = new ArrayList<>();
     RpcClient client = createConditionalRequestClient(requests, version);
