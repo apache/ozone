@@ -93,7 +93,7 @@ public class ChecksumKeyHandler extends KeyHandler {
           name, dataSize, client.getObjectStore().getClientProxy());
 
       this.algorithm = fileChecksum.getAlgorithmName();
-      this.checksum = Hex.encodeHexString(fileChecksum.getBytes());
+      this.checksum = Hex.encodeHexString(fileChecksum.getBytes(), false);
     }
   }
 }

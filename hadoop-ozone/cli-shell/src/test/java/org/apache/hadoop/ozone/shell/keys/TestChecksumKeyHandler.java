@@ -111,7 +111,7 @@ public class TestChecksumKeyHandler {
     assertEquals(keySize, json.get("dataSize").asLong());
     assertEquals("COMPOSITE-CRC32", json.get("algorithm").asText());
 
-    String expectedChecksum = Hex.encodeHexString(CrcUtil.intToBytes(Integer.valueOf(CHECKSUM)));
+    String expectedChecksum = Hex.encodeHexString(CrcUtil.intToBytes(Integer.valueOf(CHECKSUM)), false);
     assertEquals(expectedChecksum, json.get("checksum").asText());
   }
 

@@ -1114,7 +1114,7 @@ public final class OMRequestTestUtils {
                         RandomStringUtils.secure().nextAlphanumeric((int) size)
                             .getBytes(StandardCharsets.UTF_8)),
                     eTagProvider)
-                    .getMessageDigest().digest()))
+                    .getMessageDigest().digest(), false))
             .build());
     // Just adding dummy list. As this is for UT only.
 
