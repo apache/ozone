@@ -208,37 +208,38 @@ public class TestOMBootstrap {
     OzoneConfiguration staleClientConf =
         new OzoneConfiguration(cluster.getConf());
     configureClientRetries(staleClientConf, MAX_FAILOVER_RETRIES);
-    OzoneClient staleClient = OzoneClientFactory.getRpcClient(staleClientConf);
+    try (OzoneClient staleClient = OzoneClientFactory.getRpcClient(staleClientConf)) {
+      String initialVolume = "vol-before-" + UUID.randomUUID();
+      staleClient.getObjectStore().createVolume(initialVolume);
+      assertNotNull(staleClient.getObjectStore().getVolume(initialVolume));
 
-    String initialVolume = "vol-before-" + UUID.randomUUID();
-    staleClient.getObjectStore().createVolume(initialVolume);
-    assertNotNull(staleClient.getObjectStore().getVolume(initialVolume));
+      // 2. Dynamically bootstrap a 4th OM node ("om4") into the Ratis ring
+      String newOmNodeId = "om4";
+      cluster.bootstrapOzoneManager(newOmNodeId);
+      cluster.waitForLeaderOM();
 
-    // 2. Dynamically bootstrap a 4th OM node ("om4") into the Ratis ring
-    String newOmNodeId = "om4";
-    cluster.bootstrapOzoneManager(newOmNodeId);
-    cluster.waitForLeaderOM();
+      // 3. Transfer OM Ratis leadership to the newly bootstrapped OM ("om4")
+      cluster.getOMLeader().transferLeadership(newOmNodeId);
 
-    // 3. Transfer OM Ratis leadership to the newly bootstrapped OM ("om4")
-    cluster.getOMLeader().transferLeadership(newOmNodeId);
+      GenericTestUtils.waitFor(() -> {
+        OzoneManager leader = cluster.getOMLeader();
+        return leader != null && newOmNodeId.equals(leader.getOMNodeId());
+      }, 200, 30_000);
 
-    GenericTestUtils.waitFor(() -> {
-      OzoneManager leader = cluster.getOMLeader();
-      return leader != null && newOmNodeId.equals(leader.getOMNodeId());
-    }, 200, 30_000);
+      // 4. staleClient only knows the initial 3 OMs, when receives the
+      //    OMNotLeaderException hint pointing to "om4", refresh the OM list from the old leader
+      //    and send request to new leader
+      String succeedVolume = "vol-stale-" + UUID.randomUUID();
+      staleClient.getObjectStore().createVolume(succeedVolume);
+      assertNotNull(staleClient.getObjectStore().getVolume(succeedVolume));
 
-    // 4. staleClient only knows the initial 3 OMs, when receives the
-    //    OMNotLeaderException hint pointing to "om4", refresh the OM list from the old leader
-    //    and send request to new leader
-    String succeedVolume = "vol-stale-" + UUID.randomUUID();
-    staleClient.getObjectStore().createVolume(succeedVolume);
-    assertNotNull(staleClient.getObjectStore().getVolume(succeedVolume));
-
-    // 5. Control check: a client initialized with updated config reaches "om4" cleanly
-    OzoneClient freshClient = OzoneClientFactory.getRpcClient(cluster.getConf());
-    String freshVolume = "vol-fresh-" + UUID.randomUUID();
-    freshClient.getObjectStore().createVolume(freshVolume);
-    assertNotNull(freshClient.getObjectStore().getVolume(freshVolume));
+      // 5. Control check: a client initialized with updated config reaches "om4" cleanly
+      try (OzoneClient freshClient = OzoneClientFactory.getRpcClient(cluster.getConf())) {
+        String freshVolume = "vol-fresh-" + UUID.randomUUID();
+        freshClient.getObjectStore().createVolume(freshVolume);
+        assertNotNull(freshClient.getObjectStore().getVolume(freshVolume));
+      }
+    }
   }
 
   private static void configureClientRetries(
