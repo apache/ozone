@@ -62,6 +62,7 @@ import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
@@ -86,6 +87,8 @@ public final class OzoneBucketStub extends OzoneBucket {
   private Map<String, MultipartInfoStub> keyToMultipartUpload = new HashMap<>();
 
   private final Map<String, String> bucketTags = new HashMap<>();
+
+  private final Map<String, ObjectRetention> keyRetentions = new HashMap<>();
 
   private Map<String, Map<Integer, Part>> partList = new HashMap<>();
 
@@ -937,6 +940,22 @@ public final class OzoneBucketStub extends OzoneBucket {
     } else {
       throw new OMException(ResultCodes.KEY_NOT_FOUND);
     }
+  }
+
+  @Override
+  public ObjectRetention getObjectRetention(String keyName) throws IOException {
+    if (!keyDetails.containsKey(keyName)) {
+      throw new OMException(ResultCodes.KEY_NOT_FOUND);
+    }
+    ObjectRetention retention = keyRetentions.get(keyName);
+    if (retention == null) {
+      throw new OMException(ResultCodes.KEY_RETENTION_NOT_FOUND);
+    }
+    return retention;
+  }
+
+  public void setObjectRetention(String keyName, ObjectRetention retention) {
+    keyRetentions.put(keyName, retention);
   }
 
   @Override

@@ -40,6 +40,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketDeletedBytes;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
@@ -50,11 +51,14 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateK
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketDeletedBytesResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectRetentionResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectTaggingResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLocation;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyRetention;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.StartQuotaRepairRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.StartQuotaRepairResponse;
@@ -390,6 +394,33 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
 
     verify(omTransport).submitRequest(captor.capture());
     assertThat(captor.getValue().getAssumeS3Context()).isTrue();
+  }
+
+  @Test
+  void getObjectRetentionSendsS3ContextFlag() throws IOException {
+    KeyRetention retention = KeyRetention.newBuilder()
+        .setRetentionMode(RetentionMode.GOVERNANCE)
+        .setRetentionDate(1L)
+        .build();
+    when(omTransport.submitRequest(any(OMRequest.class))).thenReturn(
+        OMResponse.newBuilder()
+            .setCmdType(Type.GetObjectRetention)
+            .setStatus(Status.OK)
+            .setGetObjectRetentionResponse(GetObjectRetentionResponse.newBuilder().setRetention(retention))
+            .build());
+
+    ArgumentCaptor<OMRequest> captor = ArgumentCaptor.forClass(OMRequest.class);
+    ObjectRetention actual = pb.getObjectRetention(new OmKeyArgs.Builder()
+        .setVolumeName(null)
+        .setBucketName("bucket")
+        .setKeyName("key")
+        .setAssumeS3Context(true)
+        .build());
+
+    verify(omTransport).submitRequest(captor.capture());
+    assertThat(captor.getValue().getCmdType()).isEqualTo(Type.GetObjectRetention);
+    assertThat(captor.getValue().getAssumeS3Context()).isTrue();
+    assertThat(actual).isEqualTo(ObjectRetention.fromProto(retention));
   }
 
   @Test

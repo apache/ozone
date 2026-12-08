@@ -60,6 +60,8 @@ public final class OmSnapshotMetrics implements OmMetadataReaderMetrics {
   private @Metric MutableCounterLong numFSOps;
   private @Metric MutableCounterLong numGetObjectTagging;
   private @Metric MutableCounterLong numGetObjectTaggingFails;
+  private @Metric MutableCounterLong numGetObjectRetention;
+  private @Metric MutableCounterLong numGetObjectRetentionFails;
   private @Metric MutableCounterLong numGetBucketTagging;
   private @Metric MutableCounterLong numGetBucketTaggingFails;
 
@@ -152,6 +154,17 @@ public final class OmSnapshotMetrics implements OmMetadataReaderMetrics {
   @Override
   public void incNumGetObjectTaggingFails() {
     numGetObjectTaggingFails.incr();
+  }
+
+  @Override
+  public void incNumGetObjectRetention() {
+    numGetObjectRetention.incr();
+    numKeyOps.incr();
+  }
+
+  @Override
+  public void incNumGetObjectRetentionFails() {
+    numGetObjectRetentionFails.incr();
   }
 
   @Override

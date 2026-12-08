@@ -129,6 +129,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetKeyI
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetLifecycleConfigurationRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetLifecycleConfigurationResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetLifecycleServiceStatusResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectRetentionRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectRetentionResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectTaggingRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectTaggingResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetS3VolumeContextResponse;
@@ -442,6 +444,11 @@ public class OzoneManagerRequestHandler implements RequestHandler {
             getObjectTagging(request.getGetObjectTaggingRequest(),
                 request.getAssumeS3Context());
         responseBuilder.setGetObjectTaggingResponse(getObjectTaggingResponse);
+        break;
+      case GetObjectRetention:
+        GetObjectRetentionResponse getObjectRetentionResponse =
+            getObjectRetention(request.getGetObjectRetentionRequest(), request.getAssumeS3Context());
+        responseBuilder.setGetObjectRetentionResponse(getObjectRetentionResponse);
         break;
       case GetLifecycleConfiguration:
         GetLifecycleConfigurationResponse getLifecycleConfigurationResponse =
@@ -1829,6 +1836,19 @@ public class OzoneManagerRequestHandler implements RequestHandler {
 
     resp.addAllTags(KeyValueUtil.toProtobuf(result));
     return resp.build();
+  }
+
+  private GetObjectRetentionResponse getObjectRetention(GetObjectRetentionRequest request, boolean assumeS3Context)
+      throws IOException {
+    KeyArgs keyArgs = request.getKeyArgs();
+    OmKeyArgs omKeyArgs = new OmKeyArgs.Builder()
+        .setVolumeName(keyArgs.getVolumeName())
+        .setBucketName(keyArgs.getBucketName())
+        .setKeyName(keyArgs.getKeyName())
+        .setAssumeS3Context(assumeS3Context)
+        .build();
+
+    return GetObjectRetentionResponse.newBuilder().setRetention(impl.getObjectRetention(omKeyArgs).toProto()).build();
   }
 
   private GetBucketTaggingResponse getBucketTagging(GetBucketTaggingRequest request)
