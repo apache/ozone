@@ -95,6 +95,16 @@ public final class TestSpanCollector implements SpanProcessor, AutoCloseable {
     return matches.get(0).toSpanData();
   }
 
+  /**
+   * @return W3C traceparent carrier for the only ended span named {@code spanName}, in the same form as
+   * {@link TracingUtil#exportCurrentSpan()}.
+   */
+  public String traceParent(String spanName) {
+    SpanData span = onlySpan(spanName);
+    return "traceparent=00-" + span.getTraceId() + "-" + span.getSpanId() + "-"
+        + span.getSpanContext().getTraceFlags().asHex() + ";";
+  }
+
   public void assertError(String spanName, String expectedDescription) {
     SpanData span = onlySpan(spanName);
     assertEquals(StatusCode.ERROR, span.getStatus().getStatusCode(), () -> spanName + " status");

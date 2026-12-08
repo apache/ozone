@@ -75,7 +75,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-import io.opentelemetry.sdk.trace.data.SpanData;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.ContainerBlockID;
@@ -1647,10 +1646,8 @@ class TestKeyDeletingService extends OzoneTestBase {
     @Test
     void testPurgeRequestCarriesTraceIdWhenInternalTracingOn() throws Exception {
       try (TestSpanCollector collector = TestSpanCollector.install("OzoneManager", tracingConf(true))) {
-        String traceId = capturePurgeRequestTraceId();
-        SpanData root = collector.onlySpan("KeyDeletingService");
-        assertEquals("traceparent=00-" + root.getTraceId() + "-" + root.getSpanId() + "-"
-            + root.getSpanContext().getTraceFlags().asHex() + ";", traceId);
+        String purgeTraceId = capturePurgeRequestTraceId();
+        assertEquals(collector.traceParent("KeyDeletingService"), purgeTraceId);
         collector.assertParent("deleteKeyBlocks", "KeyDeletingService");
       }
     }
