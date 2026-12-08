@@ -2449,6 +2449,18 @@ public class RpcClient implements ClientProtocol {
   public OmMultipartUploadCompleteInfo completeMultipartUpload(String volumeName, String bucketName, String keyName,
       String uploadID, Map<Integer, String> partsMap, Long expectedDataGeneration, String expectedETag,
       String excludedETag) throws IOException {
+    return completeMultipartUpload(volumeName, bucketName, keyName, uploadID, partsMap, expectedDataGeneration,
+        expectedETag, excludedETag, null);
+  }
+
+  @Override
+  @SuppressWarnings("checkstyle:parameternumber")
+  public OmMultipartUploadCompleteInfo completeMultipartUpload(String volumeName, String bucketName, String keyName,
+      String uploadID, Map<Integer, String> partsMap, Long expectedDataGeneration, String expectedETag,
+      String excludedETag, Long expectedDataSize) throws IOException {
+    if (expectedDataSize != null) {
+      Preconditions.checkArgument(expectedDataSize >= 0, "Expected object size must be non-negative");
+    }
     // Conditional MPU completion and atomic create-if-absent first shipped in 2.2.0.
     if ((expectedDataGeneration != null || expectedETag != null)
         && !OzoneManagerVersion.ATOMIC_CREATE_IF_NOT_EXISTS.isSupportedBy(getOmVersion())) {
@@ -2477,6 +2489,9 @@ public class RpcClient implements ClientProtocol {
     }
 
     builder.setExcludedETag(excludedETag);
+    if (expectedDataSize != null) {
+      builder.setExpectedDataSize(expectedDataSize);
+    }
     OmKeyArgs keyArgs = builder.build();
 
     OmMultipartUploadCompleteList omMultipartUploadCompleteList =
