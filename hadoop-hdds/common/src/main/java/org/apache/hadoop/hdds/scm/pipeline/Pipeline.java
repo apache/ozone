@@ -305,8 +305,9 @@ public final class Pipeline {
   }
 
   /**
-   * Returns the serialized component version this pipeline should execute writes at. All nodes in
-   * a pipeline are expected to share the same version, so we use the first node's. The raw
+   * Returns the serialized component version this pipeline should execute writes at, which is the
+   * lowest version among its nodes. Pipelines from block allocation carry the same version on every
+   * node, but pipelines from container lookups carry each node's own version. The raw
    * serialized value is returned (see {@link DatanodeDetails#getSerializedCurrentVersion()}) so a
    * client that cannot deserialize a newer datanode version still forwards the original value
    * rather than {@link HDDSVersion#UNKNOWN_VERSION}.
@@ -315,7 +316,15 @@ public final class Pipeline {
     if (nodeStatus.isEmpty()) {
       throw new IOException(String.format("Pipeline=%s is empty", id));
     }
-    return nodeStatus.keySet().iterator().next().getSerializedCurrentVersion();
+    int writeVersion = -1;
+    for (DatanodeDetails dn : nodeStatus.keySet()) {
+      int version = dn.getSerializedCurrentVersion();
+      // Negative values are unknown future versions, which are newer than any known version.
+      if (writeVersion < 0 || (version >= 0 && version < writeVersion)) {
+        writeVersion = version;
+      }
+    }
+    return writeVersion;
   }
 
   public DatanodeDetails getClosestNode() throws IOException {
