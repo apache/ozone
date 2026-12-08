@@ -94,3 +94,9 @@ File ${file} Should
 Log Contents of ${file}
     ${content} =    Get File    ${file}
     Log    ${content}
+
+Is Zstd Compressed
+    [arguments]    ${file}
+    ${magic} =     Execute    head -c 4 '${file}' | od -An -tx1 | tr -d ' \\n'
+    ${result} =    Evaluate    '${magic}' == '28b52ffd'
+    [return]       ${result}
