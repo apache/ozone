@@ -244,7 +244,7 @@ const ContainerTable: React.FC<ContainerTableProps> = ({
       (container: Container) => {
         return (searchColumn === 'containerID')
           ? container[searchColumn].toString().includes(searchTerm)
-          : container[searchColumn].includes(searchTerm)
+          : (container[searchColumn] ?? '').includes(searchTerm)
       }
     ) ?? [];
   }
