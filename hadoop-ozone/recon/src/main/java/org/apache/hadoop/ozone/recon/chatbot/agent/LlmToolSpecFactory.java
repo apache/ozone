@@ -198,7 +198,7 @@ public class LlmToolSpecFactory {
     specs.add(createSpec("api_v1_keys_open_mpu_summary",
         "Summary of open multipart upload (MPU) keys. Use for: MPU or incomplete multipart uploads. "
             + "Not for: non-MPU open keys (api_v1_keys_open_summary). Returns: MPU open-key summary. "
-            + "Notes: aggregate only; use api_v1_keys_open to list MPU keys.",
+            + "Notes: aggregate only; no tool lists only MPU keys (api_v1_keys_open has no MPU filter).",
         null));
 
     specs.add(createSpec("api_v1_keys_deletePending_summary",
@@ -240,7 +240,8 @@ public class LlmToolSpecFactory {
     specs.add(createSpec("api_v1_keys_deletePending_buckets",
         "Buckets ranked by pending deletion bytes (replicated sizes). Use for: which bucket has most delete-pending "
             + "data. Not for: individual pending keys (api_v1_keys_deletePending). Returns: volumeName, bucketName, "
-            + "pending byte counts. Notes: cluster-wide scan; can be slow on large clusters.",
+            + "pending byte counts. Notes: scans all delete-pending keys and directories on every call, so call it "
+            + "at most once per question; can be slow on large clusters.",
         limitOnly));
   }
 
@@ -310,17 +311,19 @@ public class LlmToolSpecFactory {
         null));
 
     Map<String, Object> pendingDeletionParams = linkedParams(RECON_QUERY_COMPONENT,
-        prop("string", describeParam(RECON_QUERY_COMPONENT, "string"), "scm", "om"));
+        prop("string", describeParam(RECON_QUERY_COMPONENT, "string"), "scm"));
     specs.add(createSpec("api_v1_pendingDeletion",
-        "Pending deletion backlog for SCM or OM. Use for: how much is pending deletion in OM/SCM. Not for: datanode "
-            + "backlog (component=dn rejected) or per-bucket view (api_v1_keys_deletePending_buckets). Returns: scm "
-            + "block totals or om pendingDirectorySize, pendingKeySize, totalSize. Notes: -1 means not computed.",
+        "Pending deletion backlog in SCM. Use for: how many blocks and bytes SCM has pending deletion. Not for: OM "
+            + "backlog (api_v1_keys_deletePending_summary, api_v1_keys_deletePending_dirs_summary), datanode backlog "
+            + "(not available) or per-bucket view (api_v1_keys_deletePending_buckets). Returns: totalBlocksize, "
+            + "totalReplicatedBlockSize, totalBlocksCount. Notes: -1 values mean SCM could not be reached.",
         pendingDeletionParams,
         Collections.singletonList(RECON_QUERY_COMPONENT)));
 
     specs.add(createSpec("api_v1_datanodes_decommission_info",
-        "Datanodes in DECOMMISSIONING with SCM metrics and container lists. Use for: which nodes decommissioning, "
-            + "progress. Not for: all datanodes (api_v1_datanodes). Returns: DatanodesDecommissionInfo array. "
+        "Datanodes in DECOMMISSIONING with SCM metrics and container counts. Use for: which nodes decommissioning, "
+            + "progress. Not for: all datanodes (api_v1_datanodes). Returns: DatanodesDecommissionInfo array with "
+            + "datanodeDetails, metrics and containerCounts (a count per category, not container ids). "
             + "Notes: live SCM; excludes DECOMMISSIONED nodes.",
         null));
 
@@ -422,8 +425,7 @@ public class LlmToolSpecFactory {
     case RECON_NAMESPACE_USAGE_SORT_SUB_PATHS:
       return "Sort sub-paths by size (top 30). Optional. Default true. Accepted true or false.";
     case RECON_QUERY_COMPONENT:
-      return "Backlog component: scm (SCM block deletion) or om (OM delete-pending bytes). Required. "
-          + "No default. Accepted scm or om (case-insensitive).";
+      return "Backlog component. Required. No default. Accepted scm (SCM block deletion, case-insensitive).";
     case RECON_QUERY_UUID:
       return "Datanode UUID. Optional. Default none. Accepted datanode UUID; preferred over ipAddress when both set.";
     case RECON_QUERY_IP_ADDRESS:

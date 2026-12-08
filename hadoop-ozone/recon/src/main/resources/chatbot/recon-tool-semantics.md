@@ -121,8 +121,8 @@ These facts shape both selection and the final answer:
 - `api_v1_namespace_quota` — Quota usage for a namespace path
 - `api_v1_namespace_dist` — File size distribution under a namespace path
 - `api_v1_triggerdbsync_scm_snapshot_status` — Read-only SCM DB snapshot sync status; does not start a sync
-- `api_v1_pendingDeletion` — Pending deletion backlog for SCM or OM
-- `api_v1_datanodes_decommission_info` — Datanodes in DECOMMISSIONING with SCM metrics and container lists
+- `api_v1_pendingDeletion` — Pending deletion backlog in SCM
+- `api_v1_datanodes_decommission_info` — Datanodes in DECOMMISSIONING with SCM metrics and container counts
 - `api_v1_datanodes_decommission_info_datanode` — Decommission status for one datanode (uuid preferred over ipAddress)
 - `api_v1_features_disabledFeatures` — Recon features disabled in configuration
 
@@ -235,7 +235,7 @@ Answer: The cluster has ~400 GiB used of ~1 TiB capacity; 11 of 12 datanodes are
 **Summary.** Live datanode inventory with state and storage reports.
 **Purpose.** Inventory and health of datanodes.
 **Use when.** "datanodes", "nodes", "hosts", "storage nodes", "dead/stale node", "node health", "how many datanodes are healthy", "decommissioned/retired/stale nodes".
-**Do not use when.** They want a cluster-wide capacity headline (`api_v1_clusterState`), container replica placement history (not available — §10), or pure pipeline topology (`api_v1_pipelines`).
+**Do not use when.** They want a cluster-wide capacity headline (`api_v1_clusterState`), container replica placement history (`api_v1_containers_replicaHistory`), or pure pipeline topology (`api_v1_pipelines`).
 **Parameters.**
 None.
 **Returns.** Per-node: hostname, uuid, state (HEALTHY/STALE/DEAD/…), operational state, storage report (capacity/used/remaining), last heartbeat, pipelines the node is in, container count, leader count. List (≤ 1000).
@@ -401,7 +401,7 @@ health (`api_v1_containers_unhealthy*`). Key → container lookup has no tool.
 `volume`, `bucket`, `key`, `completePath`, `dataSize` (bytes), `versions`, `blockIds` (per version: `containerID`,
 `localID`), `creationTime`, `modificationTime`.
 **Errors and edge cases.** Missing or non-positive `containerId` is rejected — ask for the id. `totalCount` 0 → say
-no keys were found for that container (it may not exist). Fewer keys than `totalCount` → say this is the first page.
+no keys were found for that container (it may not exist). Fewer keys than `totalCount` → say the list is incomplete (first page, or some keys have no OM metadata) and give both numbers.
 **Example.**
 Call: `api_v1_containers_keys {"containerId": 5, "limit": 2}`
 Result (abbreviated): `{"totalCount":14,"lastKey":"/vol1/b1/k2","keys":[{"completePath":"/vol1/b1/k1","dataSize":1048576}]}`
@@ -451,7 +451,7 @@ Answer: Export job job-1 completed with 42 records; report the job status, not f
 **Example.**
 Call: `api_v1_keys_open {"includeFso": true, "includeNonFso": true, "limit": 5}`
 Result (abbreviated): `{"lastKey":"/v1/b1/k2","replicatedDataSize":1048576,"unreplicatedDataSize":1048576,"fso":[{"path":"/v1/b1/k1","size":1024,"replicatedSize":3072}]}`
-Answer: Open keys under the scope total ~1 MiB replicated; at least one FSO open key /v1/b1/k1 is listed.
+Answer: The 5 open keys returned (first page only, not the whole scope) total ~1 MiB replicated; one of them is the FSO key /v1/b1/k1.
 ### `api_v1_keys_open_summary`
 **Summary.** Aggregate open-key counts cluster-wide.
 **Purpose.** Aggregate open-key statistics (no per-key listing).
@@ -473,7 +473,7 @@ Answer: There are 340 open keys totaling ~10 GiB replicated and ~5 GiB logical.
 **Parameters.**
 None.
 **Returns.** Totals for open MPU keys (counts/sizes).
-**Errors and edge cases.** MPU aggregate only; list MPU keys via `api_v1_keys_open` with layout flags.
+**Errors and edge cases.** MPU aggregate only. No tool lists only MPU keys; `api_v1_keys_open` has no MPU filter, so say that listing is not available.
 **Example.**
 Call: `api_v1_keys_open_mpu_summary {}`
 Result (abbreviated): `{"totalOpenMPUKeys":12,"totalReplicatedDataSize":2147483648,"totalDataSize":1073741824}`
@@ -558,13 +558,13 @@ Answer: Committed keys under /v1/b1 include data.parquet (512 KiB) with EC repli
 **Summary.** Buckets ranked by pending deletion bytes (replicated sizes).
 **Purpose.** Ranks buckets by total delete-pending replicated bytes so operators can prioritize cleanup.
 **Use when.** "which bucket has the most delete-pending data", "top buckets by pending deletion size".
-**Do not use when.** Listing individual delete-pending keys (`api_v1_keys_deletePending`) or OM backlog totals (`api_v1_pendingDeletion` with `component=om`).
+**Do not use when.** Listing individual delete-pending keys (`api_v1_keys_deletePending`) or OM backlog totals (`api_v1_keys_deletePending_summary`, `api_v1_keys_deletePending_dirs_summary`).
 **Parameters.**
 | Name | Type | Required | Default | Accepted values | Meaning |
 |---|---|---|---|---|---|
 | `limit` | integer | no | 1000 | 1–1000 | Maximum records to return |
 **Returns.** Array sorted by `totalPendingDeletionBytes` (replicated bytes): `volumeName`, `bucketName`, `pendingDeletionKeys`, `pendingDeletionKeyBytes`, `pendingDeletionDirs`, `pendingDeletionDirBytes`, `totalPendingDeletionBytes`.
-**Errors and edge cases.** Scan can be slow on large clusters. Byte fields are replicated sizes.
+**Errors and edge cases.** Scans all delete-pending keys and directories on every call, so call it at most once per question; it can be slow on large clusters. Byte fields are replicated sizes.
 **Example.**
 Call: `api_v1_keys_deletePending_buckets {"limit": 2}`
 Result (abbreviated): `[{"volumeName":"v1","bucketName":"b1","pendingDeletionKeys":10,"pendingDeletionKeyBytes":1048576,"pendingDeletionDirs":1,"pendingDeletionDirBytes":4096,"totalPendingDeletionBytes":1052672}]`
@@ -722,32 +722,32 @@ Call: `api_v1_triggerdbsync_scm_snapshot_status {}`
 Result (abbreviated): `{"status":"IN_PROGRESS","phase":"DOWNLOADING_CHECKPOINT","startedAt":1730000000000,"finishedAt":0,"durationMs":60000,"cancelAllowed":true,"lastError":null}`
 Answer: SCM DB snapshot sync is in progress (downloading checkpoint); it started at the given time and can be cancelled.
 ### `api_v1_pendingDeletion`
-**Summary.** Pending deletion backlog for SCM or OM.
-**Purpose.** Single call for cluster-wide delete-pending backlog in SCM (blocks) or OM (keys/dirs bytes).
-**Use when.** "how much is pending deletion in SCM", "OM delete backlog bytes", "pending deletion in OM".
-**Do not use when.** Per-bucket ranking (`api_v1_keys_deletePending_buckets`) or datanode metrics (`component=dn` is rejected).
+**Summary.** Pending deletion backlog in SCM.
+**Purpose.** One call for how many blocks and bytes SCM has waiting for deletion.
+**Use when.** "how much is pending deletion in SCM", "SCM block deletion backlog".
+**Do not use when.** OM backlog (`api_v1_keys_deletePending_summary` for keys, `api_v1_keys_deletePending_dirs_summary` for directories), per-bucket ranking (`api_v1_keys_deletePending_buckets`) or datanode backlog (not available).
 **Parameters.**
 | Name | Type | Required | Default | Accepted values | Meaning |
 |---|---|---|---|---|---|
-| `component` | string | yes | – | scm or om | SCM blocks or OM delete-pending backlog |
-**Returns.** `component=scm`: `totalBlocksize`, `totalReplicatedBlockSize`, `totalBlocksCount` (bytes/counts). `component=om`: `pendingDirectorySize`, `pendingKeySize`, `totalSize` (replicated bytes; -1 if not computed).
-**Errors and edge cases.** component=dn is rejected by the chatbot. SCM fields use totalBlocksize spelling; OM returns pendingDirectorySize, pendingKeySize, totalSize with -1 when not computed.
+| `component` | string | yes | – | scm | Which backlog; only SCM is supported |
+**Returns.** `totalBlocksize`, `totalReplicatedBlockSize` (bytes), `totalBlocksCount`.
+**Errors and edge cases.** `component=om` and `component=dn` are rejected; send OM questions to the summary tools above. All three fields -1 means SCM could not be reached; say the data is unavailable, not zero. Fields use the spelling `totalBlocksize`.
 **Example.**
 Call: `api_v1_pendingDeletion {"component": "scm"}`
 Result (abbreviated): `{"totalBlocksize":1048576,"totalReplicatedBlockSize":3145728,"totalBlocksCount":100}`
 Answer: SCM has 100 blocks pending deletion (~1 MiB logical, ~3 MiB replicated).
 ### `api_v1_datanodes_decommission_info`
-**Summary.** Datanodes in DECOMMISSIONING with SCM metrics and container lists.
+**Summary.** Datanodes in DECOMMISSIONING with SCM metrics and container counts.
 **Purpose.** Lists datanodes currently decommissioning with SCM-reported progress metadata for capacity operations.
 **Use when.** "which datanodes are decommissioning", "decommission progress", "nodes in DECOMMISSIONING".
 **Do not use when.** Full datanode inventory (`api_v1_datanodes`) or one named node (`api_v1_datanodes_decommission_info_datanode`).
 **Parameters.**
 None.
-**Returns.** Object with `DatanodesDecommissionInfo` array: each item has `datanodeDetails`, `metrics`, and `containers` maps (SCM-sourced).
-**Errors and edge cases.** Live SCM data; DECOMMISSIONED nodes are excluded. Inner metrics/container maps vary—summarize at node level.
+**Returns.** Object with `DatanodesDecommissionInfo` array: each item has `datanodeDetails`, `metrics`, and `containerCounts` (a count per category, `UnderReplicated` and `UnClosed`; container ids are not listed).
+**Errors and edge cases.** Live SCM data; DECOMMISSIONED nodes are excluded. The metrics map varies; summarize at node level and give counts, never container ids.
 **Example.**
 Call: `api_v1_datanodes_decommission_info {}`
-Result (abbreviated): `{"DatanodesDecommissionInfo":[{"datanodeDetails":{"uuidString":"654c4b89-04ef-4015-8a3b-50d0fb0e1684","hostName":"dn1","ipAddress":"10.0.0.1"},"metrics":{},"containers":{}}]}`
+Result (abbreviated): `{"DatanodesDecommissionInfo":[{"datanodeDetails":{"uuidString":"654c4b89-04ef-4015-8a3b-50d0fb0e1684","hostName":"dn1","ipAddress":"10.0.0.1"},"metrics":{},"containerCounts":{"UnderReplicated":12,"UnClosed":3}}]}`
 Answer: One datanode (dn1, 654c4b89-04ef-4015-8a3b-50d0fb0e1684) is in the decommissioning list from the live SCM view.
 ### `api_v1_datanodes_decommission_info_datanode`
 **Summary.** Decommission status for one datanode (uuid preferred over ipAddress).
@@ -845,8 +845,8 @@ When no tool fits:
 - **Prometheus metrics** (formerly `api_v1_metrics_api`): removed; not available. For health use `api_v1_clusterState`,
   `api_v1_datanodes`, `api_v1_task_status`.
 
-Key↔container mapping **is** available via `api_v1_containers_keys` and replica timeline via
-`api_v1_containers_replicaHistory` when the user supplies a container id.
+Container → keys **is** available via `api_v1_containers_keys`, and the replica timeline of a container via
+`api_v1_containers_replicaHistory`, when the user supplies a container id. The reverse (key → containers) has no tool.
 
 ---
 

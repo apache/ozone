@@ -20,6 +20,10 @@ package org.apache.hadoop.ozone.recon.chatbot.recon;
 import com.google.inject.Inject;
 import com.google.inject.Singleton;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import javax.ws.rs.core.Response;
 import org.apache.hadoop.ozone.recon.ReconConstants;
@@ -48,6 +52,8 @@ import org.apache.hadoop.ozone.recon.api.VolumeEndpoint;
  */
 @Singleton
 public class ReconEndpointRouter {
+
+  private static final String DECOMMISSION_INFO_KEY = "DatanodesDecommissionInfo";
 
   private final ClusterStateEndpoint clusterStateEndpoint;
   private final NodeEndpoint nodeEndpoint;
@@ -114,11 +120,11 @@ public class ReconEndpointRouter {
     case "api_v1_datanodes":
       return nodeEndpoint.getDatanodes();
     case "api_v1_datanodes_decommission_info":
-      return nodeEndpoint.getDatanodesDecommissionInfo();
+      return withContainerCounts(nodeEndpoint.getDatanodesDecommissionInfo());
     case "api_v1_datanodes_decommission_info_datanode":
-      return nodeEndpoint.getDecommissionInfoForDatanode(
+      return withContainerCounts(nodeEndpoint.getDecommissionInfoForDatanode(
           params.get(ReconConstants.RECON_QUERY_UUID),
-          params.get(ReconConstants.RECON_QUERY_IP_ADDRESS));
+          params.get(ReconConstants.RECON_QUERY_IP_ADDRESS)));
     case "api_v1_features_disabledFeatures":
       return featuresEndpoint.getDisabledFeatures();
     case "api_v1_pendingDeletion":
@@ -194,6 +200,52 @@ public class ReconEndpointRouter {
     default:
       throw new IllegalArgumentException("No in-process route for " + toolName);
     }
+  }
+
+  /**
+   * Replaces each decommissioning node's container id lists with a count per category. Those lists can hold
+   * hundreds of thousands of ids, and the record counter skips arrays of strings, so nothing else would bound
+   * them. Only the chatbot's copy is trimmed; the REST endpoint is unchanged.
+   */
+  private static Response withContainerCounts(Response response) {
+    if (response == null || response.getStatus() != Response.Status.OK.getStatusCode()
+        || !(response.getEntity() instanceof Map)) {
+      return response;
+    }
+    Object nodes = ((Map<?, ?>) response.getEntity()).get(DECOMMISSION_INFO_KEY);
+    if (!(nodes instanceof List)) {
+      return response;
+    }
+    List<Object> trimmed = new ArrayList<>();
+    for (Object node : (List<?>) nodes) {
+      if (!(node instanceof Map)) {
+        trimmed.add(node);
+        continue;
+      }
+      Map<String, Object> copy = new LinkedHashMap<>();
+      for (Map.Entry<?, ?> field : ((Map<?, ?>) node).entrySet()) {
+        if ("containers".equals(field.getKey())) {
+          copy.put("containerCounts", countPerCategory(field.getValue()));
+        } else {
+          copy.put(String.valueOf(field.getKey()), field.getValue());
+        }
+      }
+      trimmed.add(copy);
+    }
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put(DECOMMISSION_INFO_KEY, trimmed);
+    return Response.ok(body).build();
+  }
+
+  private static Map<String, Integer> countPerCategory(Object containers) {
+    Map<String, Integer> counts = new LinkedHashMap<>();
+    if (containers instanceof Map) {
+      for (Map.Entry<?, ?> category : ((Map<?, ?>) containers).entrySet()) {
+        counts.put(String.valueOf(category.getKey()),
+            category.getValue() instanceof Collection ? ((Collection<?>) category.getValue()).size() : 0);
+      }
+    }
+    return counts;
   }
 
   private Response routeUnhealthyContainers(Map<String, String> params, int limit) {

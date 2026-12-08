@@ -26,8 +26,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import javax.ws.rs.core.Response;
 import org.apache.hadoop.ozone.recon.api.BucketEndpoint;
@@ -233,6 +235,43 @@ public class TestReconEndpointRouter {
   public void testRouteDatanodesDecommissionInfo() throws Exception {
     router.route("api_v1_datanodes_decommission_info", Collections.emptyMap());
     verify(nodeEndpoint).getDatanodesDecommissionInfo();
+  }
+
+  @Test
+  public void testDecommissionInfoReturnsContainerCountsNotIds() throws Exception {
+    Map<String, Object> containers = new HashMap<>();
+    containers.put("UnderReplicated", Arrays.asList("ContainerID#1", "ContainerID#2", "ContainerID#3"));
+    containers.put("UnClosed", Collections.emptyList());
+    Map<String, Object> node = new HashMap<>();
+    node.put("datanodeDetails", "dn1");
+    node.put("metrics", Collections.emptyMap());
+    node.put("containers", containers);
+    when(nodeEndpoint.getDatanodesDecommissionInfo()).thenReturn(Response.ok(
+        Collections.singletonMap("DatanodesDecommissionInfo", Collections.singletonList(node))).build());
+
+    Response response = router.route("api_v1_datanodes_decommission_info", Collections.emptyMap());
+
+    Map<?, ?> body = (Map<?, ?>) response.getEntity();
+    Map<?, ?> first = (Map<?, ?>) ((List<?>) body.get("DatanodesDecommissionInfo")).get(0);
+    assertFalse(first.containsKey("containers"));
+    assertEquals("dn1", first.get("datanodeDetails"));
+    Map<?, ?> counts = (Map<?, ?>) first.get("containerCounts");
+    assertEquals(3, counts.get("UnderReplicated"));
+    assertEquals(0, counts.get("UnClosed"));
+  }
+
+  @Test
+  public void testSingleDatanodeDecommissionInfoAlsoReturnsCounts() throws Exception {
+    Map<String, Object> node = new HashMap<>();
+    node.put("containers", Collections.singletonMap("UnClosed", Arrays.asList("ContainerID#7", "ContainerID#8")));
+    when(nodeEndpoint.getDecommissionInfoForDatanode("dn-uuid-1", null)).thenReturn(Response.ok(
+        Collections.singletonMap("DatanodesDecommissionInfo", Collections.singletonList(node))).build());
+
+    Response response = router.route("api_v1_datanodes_decommission_info_datanode", params("uuid", "dn-uuid-1"));
+
+    Map<?, ?> body = (Map<?, ?>) response.getEntity();
+    Map<?, ?> first = (Map<?, ?>) ((List<?>) body.get("DatanodesDecommissionInfo")).get(0);
+    assertEquals(2, ((Map<?, ?>) first.get("containerCounts")).get("UnClosed"));
   }
 
   @Test
