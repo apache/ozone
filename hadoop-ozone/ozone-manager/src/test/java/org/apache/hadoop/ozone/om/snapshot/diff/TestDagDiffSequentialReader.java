@@ -152,6 +152,84 @@ class TestDagDiffSequentialReader {
     }
   }
 
+  /**
+   * Pruned snapshot hydration after the native delta scan. Native delta uses {@code nativeDelta}
+   * records; pruned delta lists the same user keys for table {@code multiGet} (tombstone vs put in
+   * real SSTs is not modeled separately in {@code scanFileTablesFromPrunedKeys}).
+   * <ol>
+   *   <li>{@code key1}: put in native, pruned lists key; absent in to, present in from → DELETE</li>
+   *   <li>{@code key2}: tombstone in native, pruned lists key; present in to, absent in from → CREATE</li>
+   *   <li>{@code key3}: put in native, pruned lists key; present in both → MODIFY (pruned overwrites native)</li>
+   *   <li>{@code key4}: tombstone in native, pruned lists key; absent in to, present in from → DELETE</li>
+   *   <li>{@code key5}: put in native and pruned; both tables; to differs from native value → pruned wins</li>
+   * </ol>
+   */
+  @Test
+  void testPrunedKeyHydrationOverwritesNative() throws Exception {
+    byte[] key1 = userKey("key1");
+    byte[] key2 = userKey("key2");
+    byte[] key3 = userKey("key3");
+    byte[] key4 = userKey("key4");
+    byte[] key5 = userKey("key5");
+
+    byte[] key1From = keyBytes("key1", 1L, 0L, 100L);
+    byte[] key2To = keyBytes("key2", 2L, 0L, 200L);
+    byte[] key3From = keyBytes("key3", 3L, 0L, 300L);
+    byte[] key3To = keyBytes("key3", 3L, 0L, 330L);
+    byte[] key4From = keyBytes("key4", 4L, 0L, 400L);
+    byte[] key5From = keyBytes("key5", 5L, 0L, 550L);
+    byte[] key5To = keyBytes("key5", 5L, 0L, 505L);
+
+    byte[] key1NativeValue = keyBytes("key1", 101L, 0L, 11L);
+    byte[] key3NativeValue = keyBytes("key3", 3L, 0L, 30L);
+    byte[] key5NativeValue = keyBytes("key5", 5L, 0L, 50L);
+
+    Table<byte[], byte[]> fromTable =
+        rawFileTable(key1, key1From, key3, key3From, key4, key4From, key5, key5From);
+    Table<byte[], byte[]> toTable = rawFileTable(key2, key2To, key3, key3To, key5, key5To);
+
+    List<MergedKeyValue> nativeDelta = Arrays.asList(
+        toMergedKV(key1, 70L, LatestVersionedKWayMergeIterator.ROCKS_TYPE_VALUE, key1NativeValue),
+        toMergedKV(key2, 71L, 0, null),
+        toMergedKV(key3, 72L, LatestVersionedKWayMergeIterator.ROCKS_TYPE_VALUE, key3NativeValue),
+        toMergedKV(key4, 73L, 0, null),
+        toMergedKV(key5, 74L, LatestVersionedKWayMergeIterator.ROCKS_TYPE_VALUE, key5NativeValue));
+
+    try (SnapDiffJobStore store = newStore(false)) {
+      DagDiffSequentialReader reader = new DagDiffSequentialReader(store, 50L);
+      reader.scanFileTablesFromDelta(mergeIterator(nativeDelta, 50L), fromTable);
+
+      assertNotNull(store.getNewList(101L));
+      assertNull(store.getNewList(1L));
+      assertNull(store.getNewList(2L));
+      assertNewListSignature(store, 3L, key3NativeValue, "key3");
+      assertNull(store.getNewList(4L));
+      assertNewListSignature(store, 5L, key5NativeValue, "key5");
+
+      try (ClosableIterator<byte[]> prunedKeys = byteKeyIterator(key1, key2, key3, key4, key5)) {
+        reader.scanFileTablesFromPrunedKeys(prunedKeys, fromTable, toTable);
+      }
+
+      assertNull(store.getNewList(1L));
+      assertOldListSignature(store, 1L, key1From, "key1");
+
+      assertNewListSignature(store, 2L, key2To, "key2");
+      assertNull(store.getOldList(2L));
+
+      assertNewListSignature(store, 3L, key3To, "key3");
+      assertOldListSignature(store, 3L, key3From, "key3");
+
+      assertNull(store.getNewList(4L));
+      assertOldListSignature(store, 4L, key4From, "key4");
+
+      assertNewListSignature(store, 5L, key5To, "key5");
+      assertOldListSignature(store, 5L, key5From, "key5");
+      assertFalse(Arrays.equals(
+          SnapshotDiffValueParser.computeKeyInfoCompareSignature(key5NativeValue),
+          EntryValue.fromBytes(store.getNewList(5L)).getSignature()));
+    }
+  }
+
   @Test
   void testKeyDiffShapes() throws Exception {
     long gate = 50L;
@@ -360,6 +438,27 @@ class TestDagDiffSequentialReader {
     }
   }
 
+  private static ClosableIterator<byte[]> byteKeyIterator(byte[]... keys) {
+    return new ClosableIterator<byte[]>() {
+      private final Iterator<byte[]> delegate = List.of(keys).iterator();
+
+      @Override
+      public boolean hasNext() {
+        return delegate.hasNext();
+      }
+
+      @Override
+      public byte[] next() {
+        return delegate.next();
+      }
+
+      @Override
+      public void close() {
+        // no-op
+      }
+    };
+  }
+
   private static LatestVersionedKWayMergeIterator mergeIterator(List<MergedKeyValue> entries, long gate) {
     ClosableIterator<MergedKeyValue> source = new ClosableIterator<MergedKeyValue>() {
       private final Iterator<MergedKeyValue> delegate = entries.iterator();
@@ -409,6 +508,26 @@ class TestDagDiffSequentialReader {
 
   private static byte[] userKey(String name) {
     return name.getBytes(StandardCharsets.UTF_8);
+  }
+
+  private static void assertNewListSignature(SnapDiffJobStore store, long objectId,
+      byte[] keyInfoBytes, String keyName) throws Exception {
+    byte[] listBytes = store.getNewList(objectId);
+    assertNotNull(listBytes);
+    EntryValue entry = EntryValue.fromBytes(listBytes);
+    assertEquals(keyName, entry.getName());
+    assertArrayEquals(SnapshotDiffValueParser.computeKeyInfoCompareSignature(keyInfoBytes),
+        entry.getSignature());
+  }
+
+  private static void assertOldListSignature(SnapDiffJobStore store, long objectId,
+      byte[] keyInfoBytes, String keyName) throws Exception {
+    byte[] listBytes = store.getOldList(objectId);
+    assertNotNull(listBytes);
+    EntryValue entry = EntryValue.fromBytes(listBytes);
+    assertEquals(keyName, entry.getName());
+    assertArrayEquals(SnapshotDiffValueParser.computeKeyInfoCompareSignature(keyInfoBytes),
+        entry.getSignature());
   }
 
   private static byte[] keyBytes(String keyName, long objectId, long parentId, long dataSize) throws Exception {
