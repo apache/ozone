@@ -3921,8 +3921,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
         data.length, 1, uploadID);
     ozoneOutputStream.write(data, 0, data.length);
     ozoneOutputStream.getMetadata().put(ETAG,
-        Hex.encodeHexString(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.close();
 
     OmMultipartCommitUploadPartInfo omMultipartCommitUploadPartInfo =
@@ -3932,8 +3931,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     ozoneOutputStream = bucket.createMultipartKey(keyName,
         data.length, 2, omMultipartInfo.getUploadID());
     ozoneOutputStream.getMetadata().put(ETAG,
-        Hex.encodeHexString(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.write(data, 0, data.length);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
@@ -4740,8 +4738,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     ozoneOutputStream.write(data, 0,
         data.length);
     ozoneOutputStream.getMetadata().put(ETAG,
-        Hex.encodeHexString(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.close();
 
     OmMultipartCommitUploadPartInfo omMultipartCommitUploadPartInfo =
@@ -5360,8 +5357,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     ozoneStreamOutput.write(ByteBuffer.wrap(sampleData), 0,
         valueLength);
     ozoneStreamOutput.getMetadata().put(OzoneConsts.ETAG,
-        Hex.encodeHexString(MessageDigest.getInstance(OzoneConsts.MD5_HASH)
-            .digest(sampleData)).toLowerCase());
+        Hex.encodeHexString(MessageDigest.getInstance(OzoneConsts.MD5_HASH).digest(sampleData)));
     ozoneStreamOutput.close();
 
     OzoneMultipartUploadPartListParts parts =

@@ -217,8 +217,7 @@ public abstract class TestObjectStoreWithLegacyFS implements ClusterForTests.Tes
         data.length, 1, uploadID);
     ozoneOutputStream.write(data, 0, data.length);
     ozoneOutputStream.getMetadata().put(OzoneConsts.ETAG,
-        Hex.encodeHexString(MessageDigest.getInstance(OzoneConsts.MD5_HASH)
-            .digest(data)).toLowerCase());
+        Hex.encodeHexString(MessageDigest.getInstance(OzoneConsts.MD5_HASH).digest(data)));
     ozoneOutputStream.close();
 
     if (bucket.getBucketLayout() == BucketLayout.OBJECT_STORE) {

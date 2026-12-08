@@ -283,8 +283,7 @@ public abstract class TestOzoneFSWithObjectStoreCreate implements ClusterForTest
     // This should succeed, as we check during creation of part or during
     // complete MPU.
     ozoneOutputStream.getMetadata().put(ETAG,
-        Hex.encodeHexString(MessageDigest.getInstance(MD5_HASH)
-            .digest(b)).toLowerCase());
+        Hex.encodeHexString(MessageDigest.getInstance(MD5_HASH).digest(b)));
     ozoneOutputStream.close();
 
     Map<Integer, String> partsMap = new HashMap<>();
