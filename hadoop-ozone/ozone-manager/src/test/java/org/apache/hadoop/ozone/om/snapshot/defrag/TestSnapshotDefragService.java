@@ -1100,6 +1100,8 @@ public class TestSnapshotDefragService {
         mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
             eq(previousSnapshotInfo.getSnapshotId()))).thenReturn(previousSnapshotInfo);
       }
+      mockedStatic.when(() -> SnapshotUtils.getActivePathPreviousSnapshot(eq(ozoneManager), eq(chainManager),
+          eq(snapshotInfo))).thenReturn(previousSnapshotInfo);
       SnapshotDefragService spyDefragService = Mockito.spy(defragService);
       doReturn(new DefragCheckResult(true, 10)).when(spyDefragService).needsDefragmentation(eq(snapshotInfo));
       OmMetadataManagerImpl checkpointMetadataManager = mock(OmMetadataManagerImpl.class);
@@ -1164,6 +1166,8 @@ public class TestSnapshotDefragService {
         mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
             eq(previousSnapshotInfo.getSnapshotId()))).thenReturn(previousSnapshotInfo);
       }
+      mockedStatic.when(() -> SnapshotUtils.getActivePathPreviousSnapshot(eq(ozoneManager), eq(chainManager),
+          eq(snapshotInfo))).thenReturn(previousSnapshotInfo);
 
       SnapshotDefragService spyDefragService = Mockito.spy(defragService);
       doReturn(new DefragCheckResult(true, 10)).when(spyDefragService).needsDefragmentation(eq(snapshotInfo));
@@ -1272,6 +1276,8 @@ public class TestSnapshotDefragService {
         mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
             eq(previousSnapshotInfo.getSnapshotId()))).thenReturn(previousSnapshotInfo);
       }
+      mockedStatic.when(() -> SnapshotUtils.getActivePathPreviousSnapshot(eq(ozoneManager), eq(chainManager),
+          eq(snapshotInfo))).thenReturn(previousSnapshotInfo);
       SnapshotDefragService spyDefragService = Mockito.spy(defragService);
       doReturn(new DefragCheckResult(true, 10)).when(spyDefragService).needsDefragmentation(eq(snapshotInfo));
       OmMetadataManagerImpl checkpointMetadataManager = mock(OmMetadataManagerImpl.class);
