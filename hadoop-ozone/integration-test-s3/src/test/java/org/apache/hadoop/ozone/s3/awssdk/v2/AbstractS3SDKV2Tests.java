@@ -57,6 +57,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -104,6 +105,7 @@ import org.apache.hadoop.ozone.s3.S3GatewayConfigKeys;
 import org.apache.hadoop.ozone.s3.awssdk.S3SDKTestUtils;
 import org.apache.hadoop.ozone.s3.endpoint.S3Owner;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
+import org.apache.hadoop.ozone.s3.util.RFC1123Util;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ozone.test.ClusterForTests;
@@ -2241,10 +2243,6 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertThat(v2AfterPrefix.contents()).isEmpty();
   }
 
-  /**
-   * Prefix "/" matches no key here. On an OBS bucket, S3 Gateway still pages through the whole bucket and filters
-   * the keys, so pagination must end when a page ends at a key that sorts before "/".
-   */
   @ParameterizedTest
   @EnumSource(value = BucketLayout.class, names = {"OBJECT_STORE", "FILE_SYSTEM_OPTIMIZED"})
   @Timeout(120)
@@ -2258,6 +2256,10 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
 
     ListObjectsV2Response v2 = s3Client.listObjectsV2(b -> b.bucket(bucketName).prefix("/"));
     assertThat(v2.contents()).isEmpty();
+    if (layout == BucketLayout.OBJECT_STORE) {
+      ListObjectsV2Response afterSlash = s3Client.listObjectsV2(b -> b.bucket(bucketName).startAfter("/"));
+      assertThat(afterSlash.contents()).isEmpty();
+    }
   }
 
   /**
@@ -2276,6 +2278,64 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
 
     ListObjectsV2Response v2 = s3Client.listObjectsV2(b -> b.bucket(bucketName).prefix("/"));
     assertThat(v2.contents()).extracting(S3Object::key).containsExactly("/keep");
+
+    ListObjectsV2Response afterSlash = s3Client.listObjectsV2(b -> b.bucket(bucketName).startAfter("/"));
+    assertThat(afterSlash.contents()).extracting(S3Object::key).containsExactly("/keep");
+  }
+
+  @Test
+  public void testListObjectsLeadingSlashDelimiter() throws Exception {
+    final String bucketName = getBucketName("leading-slash");
+    try (OzoneClient ozoneClient = cluster.newClient()) {
+      ozoneClient.getObjectStore().getS3Volume().createBucket(bucketName,
+          BucketArgs.newBuilder().setBucketLayout(BucketLayout.OBJECT_STORE).build());
+    }
+    for (String key : Arrays.asList("//double", "/leading", "/leading/x", "m")) {
+      s3Client.putObject(b -> b.bucket(bucketName).key(key), RequestBody.fromString("x"));
+    }
+
+    ListObjectsV2Response response = s3Client.listObjectsV2(b -> b.bucket(bucketName).delimiter("/"));
+    assertThat(response.commonPrefixes()).extracting(p -> p.prefix()).containsExactly("/");
+    assertThat(response.contents()).extracting(S3Object::key).containsExactly("m");
+
+    ListObjectsV2Response first = s3Client.listObjectsV2(b -> b.bucket(bucketName).delimiter("/").maxKeys(1));
+    assertThat(first.commonPrefixes()).extracting(p -> p.prefix()).containsExactly("/");
+    assertThat(first.isTruncated()).isTrue();
+    ListObjectsV2Response second = s3Client.listObjectsV2(
+        b -> b.bucket(bucketName).delimiter("/").maxKeys(1).continuationToken(first.nextContinuationToken()));
+    assertThat(second.commonPrefixes()).isEmpty();
+    assertThat(second.contents()).extracting(S3Object::key).containsExactly("m");
+    assertThat(second.isTruncated()).isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "/", "//d"})
+  public void testListObjectsLastCommonPrefixFillsPage(String prefix) throws Exception {
+    final String bucketName = getBucketName("last-common-prefix");
+    try (OzoneClient ozoneClient = cluster.newClient()) {
+      ozoneClient.getObjectStore().getS3Volume().createBucket(bucketName,
+          BucketArgs.newBuilder().setBucketLayout(BucketLayout.OBJECT_STORE).build());
+    }
+    s3Client.putObject(b -> b.bucket(bucketName).key(prefix + "dir/a"), RequestBody.fromString("x"));
+    s3Client.putObject(b -> b.bucket(bucketName).key(prefix + "dir/b"), RequestBody.fromString("x"));
+
+    ListObjectsV2Response response = s3Client.listObjectsV2(
+        b -> b.bucket(bucketName).prefix(prefix).delimiter("/").maxKeys(1));
+    assertThat(response.commonPrefixes()).extracting(p -> p.prefix()).containsExactly(prefix + "dir/");
+    assertThat(response.contents()).isEmpty();
+    assertThat(response.isTruncated()).isFalse();
+    assertThat(response.nextContinuationToken()).isNull();
+
+    s3Client.putObject(b -> b.bucket(bucketName).key(prefix + "tail"), RequestBody.fromString("x"));
+    ListObjectsV2Response first = s3Client.listObjectsV2(
+        b -> b.bucket(bucketName).prefix(prefix).delimiter("/").maxKeys(1));
+    assertThat(first.commonPrefixes()).extracting(p -> p.prefix()).containsExactly(prefix + "dir/");
+    assertThat(first.isTruncated()).isTrue();
+    ListObjectsV2Response second = s3Client.listObjectsV2(b -> b.bucket(bucketName).prefix(prefix).delimiter("/")
+        .maxKeys(1).continuationToken(first.nextContinuationToken()));
+    assertThat(second.commonPrefixes()).isEmpty();
+    assertThat(second.contents()).extracting(S3Object::key).containsExactly(prefix + "tail");
+    assertThat(second.isTruncated()).isFalse();
   }
 
   private void testListObjectsMany(boolean isListV2) throws Exception {
@@ -4173,6 +4233,39 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         () -> s3Client.deleteBucketLifecycle(b -> b.bucket(nonExistentBucket)));
     assertEquals(HttpURLConnection.HTTP_NOT_FOUND, noBucket.statusCode());
     assertEquals(S3ErrorTable.NO_SUCH_BUCKET.getCode(), noBucket.awsErrorDetails().errorCode());
+  }
+
+  /**
+   * HeadObject and GetObject return x-amz-expiration for a key that an enabled lifecycle Expiration rule applies to.
+   */
+  @Test
+  public void testObjectExpirationHeader() {
+    final String bucketName = getBucketName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key("logs/a"), RequestBody.fromString("a"));
+    s3Client.putObject(b -> b.bucket(bucketName).key("data/a"), RequestBody.fromString("a"));
+    LifecycleRule rule = LifecycleRule.builder()
+        .id("expire-logs")
+        .prefix("logs/")
+        .status(ExpirationStatus.ENABLED)
+        .expiration(LifecycleExpiration.builder().days(30).build())
+        .build();
+    s3Client.putBucketLifecycleConfiguration(b -> b
+        .bucket(bucketName)
+        .lifecycleConfiguration(BucketLifecycleConfiguration.builder().rules(rule).build()));
+
+    HeadObjectResponse head = s3Client.headObject(b -> b.bucket(bucketName).key("logs/a"));
+    // The modification time plus 30 days, rounded up to the next midnight UTC.
+    Instant expiryDate = head.lastModified().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.DAYS)
+        .plus(1, ChronoUnit.DAYS);
+    String expected = "expiry-date=\"" + RFC1123Util.FORMAT.format(expiryDate.atZone(ZoneId.of("GMT")))
+        + "\", rule-id=\"expire-logs\"";
+    assertEquals(expected, head.expiration());
+    assertEquals(expected, s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key("logs/a")).response().expiration());
+
+    // No rule applies to a key outside the prefix.
+    assertNull(s3Client.headObject(b -> b.bucket(bucketName).key("data/a")).expiration());
+    assertNull(s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key("data/a")).response().expiration());
   }
 
   @Test

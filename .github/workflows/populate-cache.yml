@@ -76,6 +76,14 @@ jobs:
           RANGER_VERSION=$(get_version ranger)
           echo "RANGER_VERSION=$RANGER_VERSION" >> $GITHUB_ENV
 
+      - name: Restore Hadoop AWS dependencies
+        id: restore-hadoop-deps
+        uses: apache/infrastructure-actions/stash/restore@restore/v1
+        with:
+          path: ~/.cache/ozone/maven-repo
+          key: hadoop-${{ env.HADOOP_VERSION }}-deps
+          lookup-only: true
+
       - name: Restore Hadoop
         id: restore-hadoop
         uses: apache/infrastructure-actions/stash/restore@restore/v1
@@ -83,6 +91,7 @@ jobs:
           clean: true
           path: ~/.cache/ozone
           key: hadoop-${{ env.HADOOP_VERSION }}
+          lookup-only: ${{ steps.restore-hadoop-deps.outputs.stash-hit == 'true' }}
 
       - name: Get Hadoop
         if: steps.restore-hadoop.outputs.stash-hit != 'true'
@@ -99,13 +108,6 @@ jobs:
           path: ~/.cache/ozone
           key: hadoop-${{ env.HADOOP_VERSION }}
           retention-days: 90
-
-      - name: Restore Hadoop AWS dependencies
-        id: restore-hadoop-deps
-        uses: apache/infrastructure-actions/stash/restore@restore/v1
-        with:
-          path: ~/.cache/ozone/maven-repo
-          key: hadoop-${{ env.HADOOP_VERSION }}-deps
 
       - name: Fetch Hadoop AWS dependencies
         if: steps.restore-hadoop-deps.outputs.stash-hit != 'true'
@@ -131,6 +133,7 @@ jobs:
           clean: true
           path: ~/.cache/ozone
           key: ranger-${{ env.RANGER_VERSION }}
+          lookup-only: true
 
       - name: Get Ranger
         if: steps.restore-ranger.outputs.stash-hit != 'true'

@@ -30,7 +30,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.TableIterator;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -51,11 +50,11 @@ public class FSODirectoryPathResolver implements ObjectPathResolver {
     this.bucketId = bucketId;
   }
 
-  private void addToPathMap(Pair<Long, Path> objectIDPath,
+  private void addToPathMap(ObjectIdPath objectIDPath,
                             Set<Long> dirObjIds, Map<Long, Path> pathMap) {
-    if (dirObjIds.contains(objectIDPath.getKey())) {
-      pathMap.put(objectIDPath.getKey(), objectIDPath.getValue());
-      dirObjIds.remove(objectIDPath.getKey());
+    if (dirObjIds.contains(objectIDPath.objectId())) {
+      pathMap.put(objectIDPath.objectId(), objectIDPath.path());
+      dirObjIds.remove(objectIDPath.objectId());
     }
   }
 
@@ -78,20 +77,20 @@ public class FSODirectoryPathResolver implements ObjectPathResolver {
     }
     Set<Long> objIds = Sets.newHashSet(dirObjIds.get());
     Map<Long, Path> objectIdPathMap = new HashMap<>();
-    Queue<Pair<Long, Path>> objectIdPathVals = new LinkedList<>();
-    Pair<Long, Path> root = Pair.of(bucketId, ROOT_PATH);
+    Queue<ObjectIdPath> objectIdPathVals = new LinkedList<>();
+    ObjectIdPath root = new ObjectIdPath(bucketId, ROOT_PATH);
     objectIdPathVals.add(root);
     addToPathMap(root, objIds, objectIdPathMap);
 
     while (!objectIdPathVals.isEmpty() && !objIds.isEmpty()) {
-      Pair<Long, Path> parent = objectIdPathVals.poll();
+      ObjectIdPath parent = objectIdPathVals.poll();
       try (TableIterator<String, Table.KeyValue<String, OmDirectoryInfo>>
               subDirIter = dirInfoTable.iterator(
-                  prefix + parent.getKey() + OM_KEY_PREFIX)) {
+                  prefix + parent.objectId() + OM_KEY_PREFIX)) {
         while (!objIds.isEmpty() && subDirIter.hasNext()) {
           OmDirectoryInfo childDir = subDirIter.next().getValue();
-          Pair<Long, Path> pathVal = Pair.of(childDir.getObjectID(),
-              parent.getValue().resolve(childDir.getName()));
+          ObjectIdPath pathVal = new ObjectIdPath(childDir.getObjectID(),
+              parent.path().resolve(childDir.getName()));
           addToPathMap(pathVal, objIds, objectIdPathMap);
           objectIdPathVals.add(pathVal);
         }
@@ -103,5 +102,11 @@ public class FSODirectoryPathResolver implements ObjectPathResolver {
           "Dir object Ids required but not found in bucket: " + objIds);
     }
     return objectIdPathMap;
+  }
+
+  /**
+   * A directory object id paired with its resolved absolute path, used as a node of the path resolution traversal.
+   */
+  private record ObjectIdPath(long objectId, Path path) {
   }
 }
