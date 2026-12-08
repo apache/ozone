@@ -676,6 +676,36 @@ class TestXceiverClientGrpcCallerRuns {
     assertEquals(concurrent + 1, streamsOpened.get());
   }
 
+  /** Steady load keeps reusing the stream released last, so the other streams of an earlier burst still time out. */
+  @Test
+  void steadyLoadLetsTheStreamsOfABurstTimeOut() throws Exception {
+    client.close();
+    client = new XceiverClientGrpc(MockPipeline.createPipeline(Collections.singletonList(dn)),
+        new OzoneConfiguration());
+    client.setIdleStreamTimeout(1000);
+    client.connect();
+
+    // a stream is released only once its waiter calls get, so each request of the burst opens its own
+    final int burst = 3;
+    List<CompletableFuture<ContainerCommandResponseProto>> futures = new ArrayList<>();
+    for (int i = 0; i < burst; i++) {
+      futures.add(client.sendCommandAsync(readContainer(), dn).getResponse());
+    }
+    for (CompletableFuture<ContainerCommandResponseProto> future : futures) {
+      assertEquals(ContainerProtos.Result.SUCCESS, future.get().getResult());
+    }
+    assertEquals(burst, client.getIdleStreamCount(dn));
+
+    // one request at a time, much more often than the idle timeout
+    for (int i = 0; i < 500 && streamsEnded.get() < burst - 1; i++) {
+      client.sendCommand(readContainer(), Collections.emptyList());
+      Thread.sleep(10);
+    }
+    assertEquals(burst - 1, streamsEnded.get());
+    assertEquals(burst, streamsOpened.get());
+    assertEquals(1, client.getIdleStreamCount(dn));
+  }
+
   @Test
   void fanOutDeliversOneReplyPerNode() throws Exception {
     List<DatanodeDetails> nodes = new ArrayList<>();
