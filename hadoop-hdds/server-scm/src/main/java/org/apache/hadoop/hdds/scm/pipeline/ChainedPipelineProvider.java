@@ -77,7 +77,7 @@ public class ChainedPipelineProvider extends NCopyPipelineProvider<ChainedReplic
           d -> d.hasPort(RATIS_DATASTREAM));
       break;
     case THREE:
-      dns = chooseThreeFactorDatanodesWithoutFallback(excludedNodes, favoredNodes, factor.getNumber());
+      dns = chooseThreeFactorDatanodesOnDataStream(excludedNodes, favoredNodes, factor.getNumber());
       break;
     default:
       throw new IllegalArgumentException("Unsupported factor " + factor + " for " + replicationConfig);

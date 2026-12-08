@@ -171,7 +171,7 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
    *                              When false, the port is ignored and no fallback occurs.
    * @return the chosen datanodes, which may include datanodes without the port.
    */
-  List<DatanodeDetails> chooseThreeFactorDatanodesWithFallback(
+  List<DatanodeDetails> chooseThreeFactorDatanodesPreferDataStream(
       List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes, int requiredNode,
       boolean excludeNonStreamNodes)
       throws IOException {
@@ -201,7 +201,7 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
    * @return the chosen datanodes, which all have the port.
    * @throws SCMException if there are not enough datanodes with the port.
    */
-  List<DatanodeDetails> chooseThreeFactorDatanodesWithoutFallback(
+  List<DatanodeDetails> chooseThreeFactorDatanodesOnDataStream(
       List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes, int requiredNode)
       throws IOException {
     final List<DatanodeDetails> healthyNodes = getNodeManager().getNodes(NodeStatus.inServiceHealthy());

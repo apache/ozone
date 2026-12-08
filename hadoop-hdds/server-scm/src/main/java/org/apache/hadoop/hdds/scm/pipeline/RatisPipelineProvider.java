@@ -115,7 +115,7 @@ public class RatisPipelineProvider
       dns = pickNodesNotUsed(replicationConfig, getMinRatisVolumeSizeBytes(), getContainerSizeBytes());
       break;
     case THREE:
-      dns = chooseThreeFactorDatanodesWithFallback(excludedNodes, favoredNodes, factor.getNumber(),
+      dns = chooseThreeFactorDatanodesPreferDataStream(excludedNodes, favoredNodes, factor.getNumber(),
           isRatisStreamingEnabled);
 
       break;
