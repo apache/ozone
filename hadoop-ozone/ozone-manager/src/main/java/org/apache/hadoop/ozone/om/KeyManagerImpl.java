@@ -66,7 +66,9 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.FILE
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INTERNAL_ERROR;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_KMS_PROVIDER;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_PART;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_RETENTION_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.SCM_GET_PIPELINE_EXCEPTION;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.VOLUME_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
@@ -140,7 +142,9 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketEncryptionKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.EventHold;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
@@ -158,6 +162,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.RetentionUtil;
 import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
@@ -1021,6 +1026,36 @@ public class KeyManagerImpl implements KeyManager {
         () -> readKeyInfo(args, bucket.bucketLayout()));
 
     return value.getTags();
+  }
+
+  @Override
+  public ObjectRetention getObjectRetention(OmKeyArgs args, ResolvedBucket bucket) throws IOException {
+    Objects.requireNonNull(args, "args == null");
+
+    OmBucketInfo bucketInfo = getBucketInfo(args.getVolumeName(), args.getBucketName());
+    if (bucketInfo == null) {
+      throw new OMException("Bucket " + args.getBucketName() + " not found.", BUCKET_NOT_FOUND);
+    }
+    if (!bucketInfo.isObjectLockEnabled()) {
+      throw new OMException("Bucket is missing Object Lock Configuration", INVALID_REQUEST);
+    }
+
+    OmKeyInfo value = captureLatencyNs(metrics.getLookupReadKeyInfoLatencyNs(),
+        () -> readKeyInfo(args, bucket.bucketLayout()));
+
+    ObjectRetention retention = value.getRetention();
+    if (retention == null) {
+      throw new OMException("The specified object does not have an ObjectLock configuration",
+          KEY_RETENTION_NOT_FOUND);
+    }
+    EventHold eventHold = retention.getEventHold();
+    if (eventHold == null || !eventHold.getEnabled()) {
+      return retention;
+    }
+    // While the event hold is enabled, the stored retention date is only the minimum.
+    long retainUntilDate = Math.max(retention.getRetentionDate(),
+        RetentionUtil.calculateRetainUntilDate(eventHold.getDuration(), Time.now()));
+    return new ObjectRetention(retention.getRetentionMode(), retainUntilDate, eventHold);
   }
 
   @Override

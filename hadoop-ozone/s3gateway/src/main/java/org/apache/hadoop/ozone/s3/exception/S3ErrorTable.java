@@ -191,6 +191,9 @@ public enum S3ErrorTable {
   NO_SUCH_LIFECYCLE_CONFIGURATION("NoSuchLifecycleConfiguration",
       "The specified lifecycle configurations does not exist", HTTP_NOT_FOUND),
 
+  NO_SUCH_OBJECT_LOCK_CONFIGURATION("NoSuchObjectLockConfiguration",
+      "The specified object does not have an ObjectLock configuration", HTTP_NOT_FOUND),
+
   X_AMZ_CONTENT_SHA256_MISMATCH(
       "XAmzContentSHA256Mismatch", "The provided 'x-amz-content-sha256' header does " +
       "not match the computed hash.", HTTP_BAD_REQUEST),
@@ -299,6 +302,8 @@ public enum S3ErrorTable {
       return INVALID_REQUEST;
     case KEY_NOT_FOUND:
       return NO_SUCH_KEY;
+    case KEY_RETENTION_NOT_FOUND:
+      return NO_SUCH_OBJECT_LOCK_CONFIGURATION;
     case NOT_SUPPORTED_OPERATION:
       return NOT_IMPLEMENTED;
     case QUOTA_EXCEEDED:

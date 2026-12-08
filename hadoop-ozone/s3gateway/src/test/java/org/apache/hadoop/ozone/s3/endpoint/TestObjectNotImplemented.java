@@ -76,9 +76,10 @@ public class TestObjectNotImplemented {
         QueryParams.UPLOADS);
   }
 
-  /** Same as {@link #subresources()}, except GetObjectAttributes, which is implemented. */
+  /** Same as {@link #subresources()}, except GetObjectAttributes and GetObjectRetention, which are implemented. */
   private static Stream<String> getSubresources() {
-    return subresources().filter(subresource -> !QueryParams.ATTRIBUTES.equals(subresource));
+    return subresources().filter(subresource -> !QueryParams.ATTRIBUTES.equals(subresource)
+        && !QueryParams.RETENTION.equals(subresource));
   }
 
   @ParameterizedTest

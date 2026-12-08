@@ -175,8 +175,9 @@ enum Type {
   StartFinalizeUpgrade = 159;
   QueryUpgradeStatus = 160;
   CompleteFinalizeUpgrade = 161;
-  SetBucketObjectLockConfig = 162;
-  GetBucketObjectLockConfig = 163;
+  GetObjectRetention = 162;
+  GetBucketObjectLockConfig = 164;
+  SetBucketObjectLockConfig = 165;
 }
 
 enum SafeMode {
@@ -348,8 +349,10 @@ message OMRequest {
   optional StartFinalizeUpgradeRequest      startFinalizeUpgradeRequest     = 161;
   optional QueryUpgradeStatusRequest        queryUpgradeStatusRequest       = 162;
   optional CompleteFinalizeUpgradeRequest   completeFinalizeUpgradeRequest  = 163;
-  optional SetBucketObjectLockConfigRequest setBucketObjectLockConfigRequest = 164;
-  optional GetBucketObjectLockConfigRequest getBucketObjectLockConfigRequest = 165;
+  optional GetObjectRetentionRequest        getObjectRetentionRequest       = 164;
+  optional GetBucketObjectLockConfigRequest getBucketObjectLockConfigRequest = 166;
+  optional SetBucketObjectLockConfigRequest setBucketObjectLockConfigRequest = 167;
+
 }
 
 message OMResponse {
@@ -504,8 +507,9 @@ message OMResponse {
   optional QueryUpgradeStatusResponse        queryUpgradeStatusResponse    = 160;
   optional CompleteFinalizeUpgradeResponse   completeFinalizeUpgradeResponse = 161;
   optional string userPrincipal = 162;
-  optional SetBucketObjectLockConfigResponse setBucketObjectLockConfigResponse = 163;
-  optional GetBucketObjectLockConfigResponse getBucketObjectLockConfigResponse = 164;
+  optional GetObjectRetentionResponse        getObjectRetentionResponse    = 163;
+  optional GetBucketObjectLockConfigResponse getBucketObjectLockConfigResponse = 165;
+  optional SetBucketObjectLockConfigResponse setBucketObjectLockConfigResponse = 166;
 }
 
 enum Status {
@@ -647,7 +651,8 @@ enum Status {
     UPDATE_ID_NOT_MATCH = 103;
     REVOKED_TOKEN = 104;
     MALFORMED_POLICY_DOCUMENT = 105;
-    OBJECT_LOCK_CONFIGURATION_NOT_FOUND = 106;
+    KEY_RETENTION_NOT_FOUND = 106;
+    OBJECT_LOCK_CONFIGURATION_NOT_FOUND = 107;
 }
 
 /**
@@ -2704,6 +2709,14 @@ message GetObjectTaggingRequest {
 
 message GetObjectTaggingResponse {
   repeated hadoop.hdds.KeyValue tags = 1;
+}
+
+message GetObjectRetentionRequest {
+  required KeyArgs keyArgs = 1;
+}
+
+message GetObjectRetentionResponse {
+  optional KeyRetention retention = 1;
 }
 
 message DeleteObjectTaggingRequest {

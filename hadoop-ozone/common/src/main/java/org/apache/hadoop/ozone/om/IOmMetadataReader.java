@@ -25,6 +25,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.ListKeysLightResult;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
@@ -174,6 +175,13 @@ public interface IOmMetadataReader {
    * @return Tags associated with the key.
    */
   Map<String, String> getObjectTagging(OmKeyArgs args) throws IOException;
+
+  /**
+   * Gets the retention of the specified key.
+   * @param args Key args
+   * @return Retention of the key.
+   */
+  ObjectRetention getObjectRetention(OmKeyArgs args) throws IOException;
 
   /**
    * Gets the tags for the specified bucket.

@@ -56,6 +56,7 @@ import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
@@ -1331,6 +1332,16 @@ public class OzoneBucket extends WithMetadata {
   public Map<String, String> getObjectTagging(String keyName)
       throws IOException {
     return proxy.getObjectTagging(volumeName, name, keyName);
+  }
+
+  /**
+   * Gets the retention of an existing key.
+   * @param keyName Key name.
+   * @return Retention of the specified key.
+   * @throws IOException
+   */
+  public ObjectRetention getObjectRetention(String keyName) throws IOException {
+    return proxy.getObjectRetention(volumeName, name, keyName);
   }
 
   /**

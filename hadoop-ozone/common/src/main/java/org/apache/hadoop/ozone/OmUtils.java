@@ -271,6 +271,7 @@ public final class OmUtils {
       // keeping it here for compatibility
     case GetSnapshotInfo:
     case GetObjectTagging:
+    case GetObjectRetention:
     case GetBucketTagging:
     case GetBucketDeletedBytes:
       return true;
@@ -413,6 +414,7 @@ public final class OmUtils {
     case GetSnapshotInfo:
     case GetObjectTagging:
     case GetBucketObjectLockConfig:
+    case GetObjectRetention:
     case GetLifecycleConfiguration:
     case GetLifecycleServiceStatus:
     case GetBucketDeletedBytes:

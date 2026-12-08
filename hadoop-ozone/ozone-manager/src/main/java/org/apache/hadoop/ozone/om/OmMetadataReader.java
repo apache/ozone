@@ -53,6 +53,7 @@ import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.ListKeysLightResult;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
@@ -558,6 +559,34 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
       }
 
       perfMetrics.addGetObjectTaggingLatencyNs(Time.monotonicNowNanos() - start);
+    }
+  }
+
+  @Override
+  public ObjectRetention getObjectRetention(OmKeyArgs args) throws IOException {
+    ResolvedBucket bucket = captureLatencyNs(perfMetrics.getLookupResolveBucketLatencyNs(),
+        () -> ozoneManager.resolveBucketLink(args));
+
+    boolean auditSuccess = true;
+    Map<String, String> auditMap = bucket.audit(args.toAuditMap());
+
+    OmKeyArgs resolvedArgs = normalizeKeyArgs(bucket.update(args), bucket);
+
+    try {
+      if (isAclEnabled) {
+        checkAcls(ResourceType.KEY, StoreType.OZONE, ACLType.READ, bucket, resolvedArgs.getKeyName());
+      }
+      metrics.incNumGetObjectRetention();
+      return keyManager.getObjectRetention(resolvedArgs, bucket);
+    } catch (Exception ex) {
+      metrics.incNumGetObjectRetentionFails();
+      auditSuccess = false;
+      audit.logReadFailure(buildAuditMessageForFailure(OMAction.GET_OBJECT_RETENTION, auditMap, ex));
+      throw ex;
+    } finally {
+      if (auditSuccess) {
+        audit.logReadSuccess(buildAuditMessageForSuccess(OMAction.GET_OBJECT_RETENTION, auditMap));
+      }
     }
   }
 

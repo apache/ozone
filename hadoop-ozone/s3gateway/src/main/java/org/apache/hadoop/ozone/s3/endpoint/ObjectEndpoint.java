@@ -155,6 +155,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         .add(new ObjectGetTorrentHandler())
         .add(new ObjectAclHandler())
         .add(new ObjectTaggingHandler())
+        .add(new ObjectRetentionHandler())
         .add(new ObjectAttributesHandler())
         .add(new MultipartKeyHandler())
         .add(new ObjectOperationNotImplementedHandler())
