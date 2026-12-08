@@ -72,6 +72,20 @@ class TestXceiverClientRatisTracing {
   }
 
   @Test
+  void testRequestIsRecordedOnSpan() throws Exception {
+    CompletableFuture<RaftClientReply> reply = new CompletableFuture<>();
+    try (TestSpanCollector collector = TestSpanCollector.install("client")) {
+      clientReturning(reply).sendCommandAsync(writeChunkRequest());
+      reply.complete(mock(RaftClientReply.class));
+
+      collector.assertAttribute("XceiverClientRatis.WriteChunk", "hdds.container.id", 1L);
+      collector.assertAttribute("XceiverClientRatis.WriteChunk", "hdds.block.local_id", 2L);
+      collector.assertAttribute("XceiverClientRatis.WriteChunk", "hdds.chunk.offset", 8L);
+      collector.assertAttribute("XceiverClientRatis.WriteChunk", "hdds.chunk.length", 4L);
+    }
+  }
+
+  @Test
   void testConnectIsTraced() throws Exception {
     try (TestSpanCollector collector = TestSpanCollector.install("client");
          XceiverClientCreator creator = new XceiverClientCreator(new OzoneConfiguration())) {
@@ -102,6 +116,23 @@ class TestXceiverClientRatisTracing {
     field.setAccessible(true);
     ((AtomicReference<RaftClient>) field.get(client)).set(raftClient);
     return client;
+  }
+
+  private static ContainerCommandRequestProto writeChunkRequest() {
+    return ContainerCommandRequestProto.newBuilder()
+        .setCmdType(ContainerProtos.Type.WriteChunk)
+        .setContainerID(1L)
+        .setDatanodeUuid("dn")
+        .setWriteChunk(ContainerProtos.WriteChunkRequestProto.newBuilder()
+            .setBlockID(ContainerProtos.DatanodeBlockID.newBuilder().setContainerID(1L).setLocalID(2L))
+            .setChunkData(ContainerProtos.ChunkInfo.newBuilder()
+                .setChunkName("chunk")
+                .setOffset(8)
+                .setLen(4)
+                .setChecksumData(ContainerProtos.ChecksumData.newBuilder()
+                    .setType(ContainerProtos.ChecksumType.NONE)
+                    .setBytesPerChecksum(4))))
+        .build();
   }
 
   private static ContainerCommandRequestProto putBlockRequest() {

@@ -34,6 +34,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerC
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.ratis.util.function.CheckedBiConsumer;
 
 /**
@@ -207,6 +208,21 @@ public abstract class XceiverClientSpi implements Closeable {
       ContainerCommandRequestProto request, Exception e) {
     return new IOException("Failed to execute command "
         + HddsUtils.processForDebug(request), e);
+  }
+
+  /** Adds the container, block and chunk of {@code request} to the current span, to tell the calls apart. */
+  protected static void addRequestAttributesToCurrentSpan(ContainerCommandRequestProto request) {
+    TracingUtil.addAttributesToCurrentSpan("hdds.container.id", request.getContainerID());
+    final BlockID blockID = HddsUtils.getBlockID(request);
+    if (blockID != null) {
+      TracingUtil.addAttributesToCurrentSpan("hdds.block.local_id", blockID.getLocalID());
+    }
+    final ContainerProtos.ChunkInfo chunk = request.hasReadChunk() ? request.getReadChunk().getChunkData()
+        : request.hasWriteChunk() ? request.getWriteChunk().getChunkData() : null;
+    if (chunk != null) {
+      TracingUtil.addAttributesToCurrentSpan("hdds.chunk.offset", chunk.getOffset());
+      TracingUtil.addAttributesToCurrentSpan("hdds.chunk.length", chunk.getLen());
+    }
   }
 
   /**
