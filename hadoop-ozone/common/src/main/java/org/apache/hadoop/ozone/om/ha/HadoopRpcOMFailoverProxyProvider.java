@@ -23,9 +23,12 @@ import com.google.protobuf.ServiceException;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.io.Text;
@@ -200,20 +203,66 @@ public class HadoopRpcOMFailoverProxyProvider<T> extends
   }
 
   /**
-   * Rewrite Ozone tokens issued for {@code previous} so their service contains the refreshed OM set.
+   * Add the refreshed OM addresses to the service of the Ozone tokens issued by this OM service.
    * {@link org.apache.hadoop.ozone.security.OzoneDelegationTokenSelector} selects a token only when
    * its service contains the address being dialed.
+   * Existing addresses are kept, since the token may be shared with clients configured with other OMs.
+   * Edge case like:
+   *  1. ClientA and ClientB use the same delegation token, OM HA is om1, om2, om3
+   *  2. ClientA gets a not-leader redirect to om4 with OM HA(om2, om3, om4).
+   *     Delegation token should be refreshed to om2, om3, om4
+   *  3. ClientB gets a not-leader redirect to om5 with OM HA(om3, om4, om5).
+   *     Delegation token should be refreshed to om3, om4, om5
+   * Merging addresses instead of replacing them fixes the problem.
    */
   private void updateHeldDelegationTokens(Text previous, Text updated) {
-    if (previous == null || updated == null || previous.equals(updated) || getUGI() == null) {
+    if (updated == null || updated.equals(previous) || getUGI() == null) {
       return;
     }
     for (Token<? extends TokenIdentifier> token : getUGI().getTokens()) {
-      if (OzoneTokenIdentifier.KIND_NAME.equals(token.getKind()) && previous.equals(token.getService())) {
-        token.setService(new Text(updated));
-        LOG.info("Updated delegation token service from {} to {}", previous, updated);
+      // Jobs that span two clusters, such as cross-cluster distcp, might hold both kinds,
+      // or the same kind but the different OM cluster ID
+      if (!OzoneTokenIdentifier.KIND_NAME.equals(token.getKind()) || !isIssuedByThisOmService(token, previous)) {
+        continue;
+      }
+      final Text before = token.getService();
+      // There is no harm to keep the decommissioned OM included in the final Text service,
+      // as the service is only used at client side to pick which token to authenticate to remote OM.
+      final Text merged = mergeTokenService(before, updated);
+      if (!merged.equals(before)) {
+        token.setService(merged);
+        LOG.info("Updated delegation token service from {} to {}", before, merged);
       }
     }
+  }
+
+  /**
+   * Tokens identify their OM service by {@link OzoneTokenIdentifier#getOmServiceId()}.
+   * Tokens without it, or a provider without a service id, fall back to matching the previous aggregate service.
+   */
+  private boolean isIssuedByThisOmService(Token<? extends TokenIdentifier> token, Text previous) {
+    final String omServiceId = getOmServiceId();
+    if (omServiceId != null) {
+      try {
+        final String tokenOmServiceId = OzoneTokenIdentifier.readProtoBuf(token.getIdentifier()).getOmServiceId();
+        if (tokenOmServiceId != null) {
+          return omServiceId.equals(tokenOmServiceId);
+        }
+      } catch (IOException e) {
+        LOG.debug("Failed to decode Ozone token identifier of service {}", token.getService(), e);
+      }
+    }
+    return previous != null && previous.equals(token.getService());
+  }
+
+  private static Text mergeTokenService(Text tokenService, Text updated) {
+    final Set<String> addresses = new TreeSet<>();
+    for (Text service : Arrays.asList(tokenService, updated)) {
+      if (service != null && service.getLength() > 0) {
+        addresses.addAll(Arrays.asList(service.toString().split(",")));
+      }
+    }
+    return new Text(String.join(",", addresses));
   }
 
   protected Text computeDelegationTokenService() {

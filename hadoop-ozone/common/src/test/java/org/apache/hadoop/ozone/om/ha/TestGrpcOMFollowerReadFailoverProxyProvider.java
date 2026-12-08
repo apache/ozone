@@ -59,6 +59,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 public class TestGrpcOMFollowerReadFailoverProxyProvider {
   private static final String OM_SERVICE_ID = "om-service-test1";
 
+  private GrpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy;
   private GrpcOMFollowerReadFailoverProxyProvider provider;
   /** The OM nodes in the order used for follower read. */
   private List<String> nodeIds;
@@ -79,7 +80,7 @@ public class TestGrpcOMFollowerReadFailoverProxyProvider {
       conf.set(ConfUtils.addKeySuffixes(OZONE_OM_ADDRESS_KEY, OM_SERVICE_ID, "om" + i), "localhost");
       conf.setInt(ConfUtils.addKeySuffixes(OZONE_OM_GRPC_PORT_KEY, OM_SERVICE_ID, "om" + i), 19880 + i);
     }
-    final GrpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy = new GrpcOMFailoverProxyProvider<>(
+    leaderProxy = new GrpcOMFailoverProxyProvider<>(
         conf, UserGroupInformation.getCurrentUser(), OM_SERVICE_ID, OzoneManagerProtocolPB.class);
     nodeIds = new ArrayList<>(leaderProxy.getOMProxyMap().getNodeIds());
     for (String nodeId : nodeIds) {
@@ -183,6 +184,32 @@ public class TestGrpcOMFollowerReadFailoverProxyProvider {
     assertEquals(1, countNodeRequests());
     assertEquals(0, leaderRequests.size());
     assertEquals(nodeIds.get(0), provider.getCurrentFollowerReadNodeId());
+  }
+
+  /**
+   * The selected OM node is removed by a concurrent OM list refresh before its address is looked up.
+   * The read goes to another OM node instead of failing.
+   */
+  @Test
+  void testSelectedNodeRemovedByRefresh() throws Exception {
+    provider = new GrpcOMFollowerReadFailoverProxyProvider(leaderProxy,
+        ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true) {
+      private boolean removedNodeSelected;
+
+      @Override
+      protected synchronized String selectFollowerReadNodeId(ReadConsistency readConsistency) {
+        if (!removedNodeSelected) {
+          removedNodeSelected = true;
+          return "removedOm";
+        }
+        return super.selectFollowerReadNodeId(readConsistency);
+      }
+    };
+
+    submit(newRequest(Type.ListVolume));
+
+    assertEquals(1, nodeRequests.get(nodeIds.get(0)).size());
+    assertEquals(0, leaderRequests.size());
   }
 
   private void submit(OMRequest request) throws IOException {

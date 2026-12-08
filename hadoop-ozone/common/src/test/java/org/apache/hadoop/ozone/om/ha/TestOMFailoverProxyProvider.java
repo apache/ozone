@@ -375,6 +375,11 @@ public class TestOMFailoverProxyProvider {
     }
   }
 
+  /**
+   * Test OM Leader exception message handle. One example message is:
+   * org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException): OM:om152 is not the leader.
+   *    Suggested leader is OM:om156[quasar-ushehp-3.vpc.eng.*.com/10.82.214.108]
+   */
   @Test
   public void testOMNotLeaderExceptionFromMessage() {
     final RaftPeerId current = RaftPeerId.valueOf("om1");
@@ -392,6 +397,11 @@ public class TestOMFailoverProxyProvider {
     e = new OMNotLeaderException(new OMNotLeaderException(current).getMessage());
     assertNull(e.getSuggestedLeaderNodeId());
     assertNull(e.getSuggestedLeaderAddress());
+
+    // RaftPeer#getAddress brackets IPv6 hosts
+    e = new OMNotLeaderException(new OMNotLeaderException(current, leader, "[2001:db8::4]").getMessage());
+    assertEquals("om4", e.getSuggestedLeaderNodeId());
+    assertEquals("[2001:db8::4]", e.getSuggestedLeaderAddress());
   }
 
   /**
@@ -433,7 +443,7 @@ public class TestOMFailoverProxyProvider {
   }
 
   /**
-   * An Ozone token issued for the previous OM set is rewritten to the refreshed set,
+   * The refreshed OM addresses are added to an Ozone token issued for the previous OM set,
    * so it can be selected for a newly added OM. A token for another service is left unchanged.
    */
   @Test
@@ -455,11 +465,84 @@ public class TestOMFailoverProxyProvider {
 
       p.getRetryPolicy(10).shouldRetry(newNotLeaderException(p.getCurrentProxyOMNodeId(), newLeader), 0, 0, false);
 
-      assertEquals(p.getCurrentProxyDelegationToken(), token.getService());
+      assertEquals(new Text(previous + "," + p.getOMProxyMap().get(newLeader).getDelegationTokenService()),
+          token.getService());
       final Text newLeaderService = p.getOMProxyMap().get(newLeader).getDelegationTokenService();
       assertNotNull(new OzoneDelegationTokenSelector().selectToken(newLeaderService, ugi.getTokens()));
       assertEquals(new Text("other-cluster:9862"), other.getService());
     }
+  }
+
+  /**
+   * A token of this OM service is updated even when its service differs from the client's OM set,
+   * e.g. it was issued to a client configured with other OMs. A token of another OM service is unchanged.
+   */
+  @Test
+  public void testRefreshUpdatesTokenIssuedForDifferentOmSet() throws Exception {
+    final String newLeader = NODE_ID_BASE_STR + 4;
+    final UserGroupInformation ugi = UserGroupInformation.createRemoteUser("tokenUser");
+    try (ServiceListProvider p = new ServiceListProvider(newConfWithDistinctAddresses(), ugi)) {
+      final String unknownOm = "10.0.0.9:9869";
+      final Token<OzoneTokenIdentifier> token =
+          newOzoneToken(OM_SERVICE_ID, "127.0.0.1:9861,127.0.0.1:9862," + unknownOm);
+      final Text previous = new Text(p.getCurrentProxyDelegationToken());
+      final Token<OzoneTokenIdentifier> other = newOzoneToken("other-service", previous.toString());
+      ugi.addToken(token);
+      ugi.addToken(other);
+      p.response = newServiceListResponse(
+          newOmServiceInfo(NODE_ID_BASE_STR + 1, RaftPeerRole.FOLLOWER),
+          newOmServiceInfo(NODE_ID_BASE_STR + 3, RaftPeerRole.FOLLOWER),
+          newOmServiceInfo(newLeader, RaftPeerRole.LEADER));
+
+      assertTrue(p.refreshOmProxies(p.getCurrentProxyOMNodeId()));
+
+      final String service = token.getService().toString();
+      for (OMProxyInfo<OzoneManagerProtocolPB> info : p.getOMProxies()) {
+        assertTrue(service.contains(info.getDelegationTokenService().toString()), service);
+      }
+      assertTrue(service.contains(unknownOm), service);
+      assertEquals(previous, other.getService());
+    }
+  }
+
+  /**
+   * Two clients share a UGI. The second refresh still updates the token rewritten by the first refresh.
+   */
+  @Test
+  public void testSuccessiveRefreshesWithSharedUgi() throws Exception {
+    final UserGroupInformation ugi = UserGroupInformation.createRemoteUser("tokenUser");
+    try (ServiceListProvider p1 = new ServiceListProvider(newConfWithDistinctAddresses(), ugi);
+         ServiceListProvider p2 = new ServiceListProvider(newConfWithDistinctAddresses(), ugi)) {
+      final Token<OzoneTokenIdentifier> token =
+          newOzoneToken(OM_SERVICE_ID, p1.getCurrentProxyDelegationToken().toString());
+      ugi.addToken(token);
+
+      p1.response = newServiceListResponse(
+          newOmServiceInfo(NODE_ID_BASE_STR + 1, RaftPeerRole.FOLLOWER),
+          newOmServiceInfo(NODE_ID_BASE_STR + 3, RaftPeerRole.FOLLOWER),
+          newOmServiceInfo(NODE_ID_BASE_STR + 4, RaftPeerRole.LEADER));
+      assertTrue(p1.refreshOmProxies(p1.getCurrentProxyOMNodeId()));
+      assertNotEquals(p2.getCurrentProxyDelegationToken(), token.getService());
+
+      p2.response = newServiceListResponse(
+          newOmServiceInfo(NODE_ID_BASE_STR + 1, RaftPeerRole.FOLLOWER),
+          newOmServiceInfo(NODE_ID_BASE_STR + 3, RaftPeerRole.FOLLOWER),
+          newOmServiceInfo(NODE_ID_BASE_STR + 5, RaftPeerRole.LEADER));
+      assertTrue(p2.refreshOmProxies(p2.getCurrentProxyOMNodeId()));
+
+      final OzoneDelegationTokenSelector selector = new OzoneDelegationTokenSelector();
+      assertNotNull(selector.selectToken(
+          p1.getOMProxyMap().get(NODE_ID_BASE_STR + 4).getDelegationTokenService(), ugi.getTokens()));
+      assertNotNull(selector.selectToken(
+          p2.getOMProxyMap().get(NODE_ID_BASE_STR + 5).getDelegationTokenService(), ugi.getTokens()));
+    }
+  }
+
+  private static Token<OzoneTokenIdentifier> newOzoneToken(String omServiceId, String service) {
+    final OzoneTokenIdentifier identifier = new OzoneTokenIdentifier(new Text("owner"), new Text("renewer"),
+        new Text("owner"));
+    identifier.setOmServiceId(omServiceId);
+    return new Token<>(identifier.getBytes(), new byte[] {2}, OzoneTokenIdentifier.KIND_NAME, new Text(service));
   }
 
   /**

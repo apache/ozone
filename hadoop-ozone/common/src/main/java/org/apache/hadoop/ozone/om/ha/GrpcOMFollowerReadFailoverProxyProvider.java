@@ -85,7 +85,12 @@ public class GrpcOMFollowerReadFailoverProxyProvider extends FollowerReadFailove
         if (nodeId == null) {
           break;
         }
-        String followerHost = leaderProxy.getGrpcProxyAddress(nodeId);
+        final OMProxyInfo<OzoneManagerProtocolPB> info = leaderProxy.getOMProxyMap().get(nodeId);
+        if (info == null) {
+          // Removed by a concurrent OM list refresh; select again from the refreshed OM nodes.
+          continue;
+        }
+        String followerHost = info.getAddressString();
         try {
           OMResponse response = submitToHost.apply(followerPayload, followerHost);
           LOG.debug("Invocation with cmdType {} using follower read host {} was successful",

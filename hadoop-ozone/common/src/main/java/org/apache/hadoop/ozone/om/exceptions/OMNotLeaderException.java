@@ -32,7 +32,7 @@ public class OMNotLeaderException extends IOException {
 
   /** Matches the suggested leader in the message, e.g. "Suggested leader is OM:om2[hostname/ip]." */
   private static final Pattern SUGGESTED_LEADER_PATTERN =
-      Pattern.compile("Suggested leader is OM:([^\\[\\s]+)\\[([^\\]]*)\\]\\.");
+      Pattern.compile("Suggested leader is OM:([^\\[\\s]+)\\[(.*)\\]\\.");
 
   private final String leaderPeerId;
   private final String leaderAddress;
