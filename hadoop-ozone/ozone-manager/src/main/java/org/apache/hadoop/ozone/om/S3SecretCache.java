@@ -31,18 +31,12 @@ public interface S3SecretCache {
    */
   void put(String id, S3SecretValue secretValue);
 
-  /**
-   * Invalidate secret value with provided secret identifier.
-   * @param id secret identifier.
-   */
-  void invalidate(String id);
-
   /** Mark a secret as deleted until the given transaction is flushed. */
   void invalidate(String id, long transactionLogIndex);
 
   /**
-   * Clears the cache, removing all entries, this is called when the
-   * doubleBuffer is flushed to the DB.
+   * Removes the entries whose current transaction index is in the given list.
+   * This is called when the doubleBuffer has flushed those transactions to the DB.
    */
   void clearCache(List<Long> transactionIds);
 

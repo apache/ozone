@@ -113,8 +113,7 @@ public class TestOMTenantRevokeUserAccessIdRequest {
     secretManager.clearS3Cache(Collections.singletonList(0L));
     assertNull(secretManager.cache().get(ACCESS_ID));
     OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
-    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request)
-        .validateAndUpdateCache(ozoneManager, 2L);
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 2L);
     assertEquals(Status.OK, response.getOMResponse().getStatus());
     assertTrue(secretManager.cache().get(ACCESS_ID).isDeleted());
     assertEquals(2L, secretManager.cache().get(ACCESS_ID).getTransactionLogIndex());

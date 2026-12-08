@@ -41,11 +41,6 @@ public class S3InMemoryCache implements S3SecretCache {
   }
 
   @Override
-  public void invalidate(String id) {
-    cache.asMap().computeIfPresent(id, (k, secret) -> secret.deleted());
-  }
-
-  @Override
   public void invalidate(String id, long transactionLogIndex) {
     cache.put(id, S3SecretValue.of(id, "", transactionLogIndex).deleted());
   }
