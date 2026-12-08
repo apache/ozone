@@ -20,6 +20,7 @@ package org.apache.hadoop.hdds.scm.storage;
 import static org.apache.hadoop.hdds.protocol.MockDatanodeDetails.randomDatanodeDetails;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.THREE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
@@ -46,6 +47,8 @@ import org.apache.hadoop.hdds.scm.XceiverClientReply;
 import org.apache.hadoop.hdds.scm.XceiverClientSpi;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.common.Checksum;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Test;
@@ -85,6 +88,20 @@ public class TestContainerProtocolCalls {
         .setChecksumData(new Checksum(ChecksumType.CRC32, 256)
             .computeChecksum(data).getProtoBufMessage())
         .build();
+  }
+
+  @Test
+  void testReadBlockRequestCarriesTraceIdOfCurrentSpan() throws IOException {
+    try (TestSpanCollector ignored = TestSpanCollector.install("client")) {
+      ContainerCommandRequestProto request = TracingUtil.executeInNewSpan("read", () -> {
+        ContainerCommandRequestProto built = ContainerProtocolCalls.buildReadBlockCommandProto(
+            new BlockID(1, 1), 0, 10, 10, true, null, pipelineWithVersion(VERSION));
+        assertEquals(TracingUtil.exportCurrentSpan(), built.getTraceID());
+        return built;
+      });
+
+      assertFalse(request.getTraceID().isEmpty());
+    }
   }
 
   @Test

@@ -37,6 +37,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import io.opentelemetry.api.trace.SpanKind;
 import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -77,6 +78,7 @@ import org.apache.hadoop.hdds.scm.XceiverClientSpi;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenIdentifier;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
 import org.apache.hadoop.ozone.common.Checksum;
 import org.apache.hadoop.ozone.common.OzoneChecksumException;
 import org.apache.hadoop.security.token.Token;
@@ -533,6 +535,55 @@ public class TestStreamBlockInputStream {
           .build();
     });
     return client;
+  }
+
+  @Test
+  public void testSequentialReadBlockRunsInClientSpan() throws Exception {
+    byte[] data = {1, 2, 3, 4};
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+    try (TestSpanCollector collector = TestSpanCollector.install("client");
+         StreamBlockInputStream stream = newStreamForBlock(newBlockInfo(new BlockID(1L, 30L), data.length),
+             mockStandalonePipeline(), client)) {
+      assertEquals(data.length, stream.read(ByteBuffer.allocate(data.length)));
+
+      collector.assertKind("StreamBlockInputStream.readBlockImpl", SpanKind.CLIENT);
+      collector.assertNotError("StreamBlockInputStream.readBlockImpl");
+      assertRequestCarriesTraceOf(client, collector, "StreamBlockInputStream.readBlockImpl");
+    }
+  }
+
+  @Test
+  public void testSequentialReadBlockSpanRecordsSendFailure() throws Exception {
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(new byte[4], mock(ClientCallStreamObserver.class));
+    doThrow(new IOException("send failed")).when(client).streamRead(any(), any());
+    try (TestSpanCollector collector = TestSpanCollector.install("client");
+         StreamBlockInputStream stream = newStreamForBlock(newBlockInfo(new BlockID(1L, 33L), 4),
+             mockStandalonePipeline(), client)) {
+      assertThrows(IOException.class, () -> stream.read(ByteBuffer.allocate(4)));
+
+      collector.assertError("StreamBlockInputStream.readBlockImpl", "send failed");
+    }
+  }
+
+  @Test
+  public void testPositionedReadBlockRunsInClientSpan() throws Exception {
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(new byte[100], mock(ClientCallStreamObserver.class));
+    try (TestSpanCollector collector = TestSpanCollector.install("client");
+         StreamBlockInputStream stream = newStreamForBlock(newBlockInfo(new BlockID(1L, 31L), 100),
+             mockStandalonePipeline(), client)) {
+      stream.readFully(10, ByteBuffer.allocate(2));
+
+      collector.assertKind("StreamBlockInputStream.readPositioned", SpanKind.CLIENT);
+      collector.assertNotError("StreamBlockInputStream.readPositioned");
+      assertRequestCarriesTraceOf(client, collector, "StreamBlockInputStream.readPositioned");
+    }
+  }
+
+  private static void assertRequestCarriesTraceOf(XceiverClientGrpc client, TestSpanCollector collector,
+      String spanName) throws IOException {
+    ArgumentCaptor<ContainerCommandRequestProto> request = ArgumentCaptor.forClass(ContainerCommandRequestProto.class);
+    verify(client).streamRead(request.capture(), any());
+    collector.assertTraceContext(spanName, request.getValue().getTraceID());
   }
 
   private static BlockLocationInfo newBlockInfo(BlockID blockID, long length) {

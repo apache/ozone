@@ -980,6 +980,7 @@ public final class ContainerProtocolCalls  {
     }
 
     return builder.setDatanodeUuid(datanode.getUuidString())
+        .setTraceID(TracingUtil.exportCurrentSpan())
         .setReadBlock(readBlockRequest)
         .build();
   }

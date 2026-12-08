@@ -136,6 +136,13 @@ public final class TestSpanCollector implements SpanProcessor, AutoCloseable {
     assertEquals(parent.getSpanId(), child.getParentSpanId(), () -> childName + " parent");
   }
 
+  /** Fails unless {@code encodedContext}, as sent to another service, is the trace context of the named span. */
+  public void assertTraceContext(String spanName, String encodedContext) {
+    SpanData span = onlySpan(spanName);
+    assertTrue(encodedContext.contains(span.getTraceId()) && encodedContext.contains(span.getSpanId()),
+        () -> spanName + " trace context: " + encodedContext);
+  }
+
   @Override
   public void close() {
     TracingUtil.shutdownTracing();
