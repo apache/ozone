@@ -38,6 +38,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 import javax.management.ObjectName;
 import org.apache.hadoop.hdds.HddsConfigKeys;
+import org.apache.hadoop.hdds.client.ChainedReplicationConfig;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StandaloneReplicationConfig;
@@ -285,6 +286,8 @@ public class PipelineManagerImpl implements PipelineManager {
       return ((StandaloneReplicationConfig) replicationConfig)
           .getReplicationFactor()
           == ReplicationFactor.ONE;
+    } else if (replicationConfig.getReplicationType() == ReplicationType.CHAINED) {
+      return ((ChainedReplicationConfig) replicationConfig).getReplicationFactor() == ReplicationFactor.ONE;
     }
     return false;
   }

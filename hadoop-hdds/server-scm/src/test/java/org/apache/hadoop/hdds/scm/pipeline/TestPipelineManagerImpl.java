@@ -65,6 +65,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import org.apache.hadoop.hdds.client.ChainedReplicationConfig;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -93,6 +94,7 @@ import org.apache.hadoop.hdds.scm.ha.SCMHAManagerStub;
 import org.apache.hadoop.hdds.scm.ha.SCMService.Event;
 import org.apache.hadoop.hdds.scm.ha.SCMServiceManager;
 import org.apache.hadoop.hdds.scm.metadata.SCMDBDefinition;
+import org.apache.hadoop.hdds.scm.net.NetworkTopologyImpl;
 import org.apache.hadoop.hdds.scm.node.DatanodeInfo;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
 import org.apache.hadoop.hdds.scm.node.NodeStatus;
@@ -736,6 +738,26 @@ public class TestPipelineManagerImpl {
     GenericTestUtils.waitFor(() -> !pipelineManager.getPipelines().isEmpty(),
         100, 10000);
     pipelineManager.close();
+  }
+
+  @Test
+  public void testChainedPipelineNotCreatedUntilSafeModePrecheck() throws Exception {
+    final List<DatanodeDetails> nodes = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      nodes.add(AbstractNCopyPipelineProviderTest.createDatanodeDetails(true));
+    }
+    nodeManager = new MockNodeManager(new NetworkTopologyImpl(conf), nodes, false, nodes.size());
+    scmContext.updateSafeModeStatus(SafeModeStatus.INITIAL);
+
+    try (PipelineManagerImpl pipelineManager = createPipelineManager(true)) {
+      final IOException e = assertThrows(IOException.class,
+          () -> pipelineManager.createPipeline(ChainedReplicationConfig.getInstance(ReplicationFactor.THREE)));
+      assertThat(e).hasMessageContaining("safe mode prechecks");
+
+      final ChainedReplicationConfig factorOne = ChainedReplicationConfig.getInstance(ReplicationFactor.ONE);
+      final Pipeline pipeline = pipelineManager.createPipeline(factorOne);
+      assertThat(pipelineManager.getPipelines(factorOne)).contains(pipeline);
+    }
   }
 
   @Test
