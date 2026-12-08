@@ -2569,6 +2569,7 @@ message RecoverLeaseRequest {
   optional string bucketName = 2;
   optional string keyName = 3;
   optional bool force = 4;
+  optional uint64 modificationTime = 5;
 }
 
 message RecoverLeaseResponse {
