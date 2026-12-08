@@ -251,12 +251,17 @@ public class ECBlockInputStreamProxy extends BlockExtendedInputStream {
       failedLocations.addAllAbsent(badLocations);
     }
     BlockExtendedInputStream replacement = createBlockReader(true);
+    boolean positioned = false;
     try {
       if (lastPosition != 0) {
         replacement.seek(lastPosition);
       }
+      positioned = true;
       blockReader.close();
     } catch (IOException | RuntimeException e) {
+      if (!positioned) {
+        XceiverClientManager.getXceiverClientMetrics().incECReconstructionFailsTotal();
+      }
       try {
         replacement.close();
       } catch (IOException | RuntimeException closeFailure) {
@@ -293,7 +298,7 @@ public class ECBlockInputStreamProxy extends BlockExtendedInputStream {
     try {
       blockReader.seek(pos);
     } catch (IOException e) {
-      if (reconstructionReader) {
+      if (reconstructionReader || pos < 0 || pos > getLength()) {
         throw e;
       }
       failoverToReconstructionRead(null, pos);
@@ -301,7 +306,7 @@ public class ECBlockInputStreamProxy extends BlockExtendedInputStream {
   }
 
   @Override
-  public void close() throws IOException {
+  public synchronized void close() throws IOException {
     if (blockReader != null) {
       blockReader.close();
     }
