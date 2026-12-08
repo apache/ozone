@@ -159,23 +159,67 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
   }
 
   /**
-   * Choose datanodes for a factor THREE pipeline,
-   * excluding the datanodes which have reached their pipeline limit.
+   * Choose datanodes for a factor THREE pipeline, preferring the datanodes with the
+   * {@link DatanodeDetails.Port.Name#RATIS_DATASTREAM} port but falling back to all the datanodes.
+   * <p>
+   * The datanodes which have reached their pipeline limit are always excluded.
    * Only the pipelines with the same {@link ReplicationType} are counted for the pipeline limit.
+   * When excludeNonStreamNodes is true, it first tries to choose only the datanodes with the port;
+   * if there are not enough such datanodes, it falls back to choosing from all the datanodes.
    *
-   * @param excludeNonStreamNodes Should it first try to exclude the datanodes without the
-   *                              {@link DatanodeDetails.Port.Name#RATIS_DATASTREAM} port,
-   *                              falling back to all the datanodes if there are not enough datanodes with the port?
+   * @param excludeNonStreamNodes Should it prefer the datanodes with the port?
+   *                              When false, the port is ignored and no fallback occurs.
+   * @return the chosen datanodes, which may include datanodes without the port.
    */
-  List<DatanodeDetails> chooseThreeFactorDatanodes(
+  List<DatanodeDetails> chooseThreeFactorDatanodesWithFallback(
       List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes, int requiredNode,
       boolean excludeNonStreamNodes)
       throws IOException {
+    final List<DatanodeDetails> healthyNodes = getNodeManager().getNodes(NodeStatus.inServiceHealthy());
+    excludedNodes = excludeNodesReachedLimit(healthyNodes, excludedNodes);
+    // If the cluster does not support Ratis streaming, or if all nodes support it, no fallback will occur.
+    final List<DatanodeDetails> strictExcludedNodes = excludeNonStreamNodes
+        ? excludeNonStreamNodes(healthyNodes, excludedNodes) : null;
+    if (strictExcludedNodes != null) {
+      try {
+        return chooseDatanodes(strictExcludedNodes, favoredNodes, requiredNode);
+      } catch (SCMException scmException) {
+        LOG.debug("Failed to allocate datanodes with strict exclusion (non-streaming nodes excluded)." +
+            " Falling back.", scmException);
+      }
+    }
+    return chooseDatanodes(excludedNodes, favoredNodes, requiredNode);
+  }
+
+  /**
+   * Choose datanodes for a factor THREE pipeline, using only the datanodes with the
+   * {@link DatanodeDetails.Port.Name#RATIS_DATASTREAM} port, without falling back.
+   * <p>
+   * The datanodes which have reached their pipeline limit are also excluded.
+   * Only the pipelines with the same {@link ReplicationType} are counted for the pipeline limit.
+   *
+   * @return the chosen datanodes, which all have the port.
+   * @throws SCMException if there are not enough datanodes with the port.
+   */
+  List<DatanodeDetails> chooseThreeFactorDatanodesWithoutFallback(
+      List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes, int requiredNode)
+      throws IOException {
+    final List<DatanodeDetails> healthyNodes = getNodeManager().getNodes(NodeStatus.inServiceHealthy());
+    excludedNodes = excludeNodesReachedLimit(healthyNodes, excludedNodes);
+    final List<DatanodeDetails> strictExcludedNodes = excludeNonStreamNodes(healthyNodes, excludedNodes);
+    return chooseDatanodes(strictExcludedNodes != null ? strictExcludedNodes : excludedNodes,
+        favoredNodes, requiredNode);
+  }
+
+  /**
+   * @return the given excluded nodes plus the healthy datanodes which have reached their pipeline limit,
+   *         or null if there are no such nodes.
+   */
+  private List<DatanodeDetails> excludeNodesReachedLimit(List<DatanodeDetails> healthyNodes,
+      List<DatanodeDetails> excludedNodes) {
     final NodeManager nodeManager = getNodeManager();
     final PipelineStateManager stateManager = getPipelineStateManager();
-    final List<DatanodeDetails> healthyNodes = nodeManager.getNodes(NodeStatus.inServiceHealthy());
     excludedNodes = excludedNodes.isEmpty() ? null : excludedNodes;
-    List<DatanodeDetails> additionalExcludedNodes = null;
     for (DatanodeDetails d : healthyNodes) {
       final int count = PipelinePlacementPolicy.currentPipelineCount(nodeManager, stateManager, d, replicationType);
       if (count >= nodeManager.pipelineLimit(d, replicationType)) {
@@ -183,30 +227,37 @@ public abstract class NCopyPipelineProvider<C extends ReplicatedReplicationConfi
           excludedNodes = new ArrayList<>();
         }
         excludedNodes.add(d);
-      } else if (excludeNonStreamNodes && !d.hasPort(RATIS_DATASTREAM)) {
-        if (additionalExcludedNodes == null) {
-          additionalExcludedNodes = new ArrayList<>();
+      }
+    }
+    return excludedNodes;
+  }
+
+  /**
+   * @return the given excluded nodes plus the healthy datanodes without the
+   *         {@link DatanodeDetails.Port.Name#RATIS_DATASTREAM} port,
+   *         or null if all the healthy datanodes have the port.
+   */
+  private static List<DatanodeDetails> excludeNonStreamNodes(List<DatanodeDetails> healthyNodes,
+      List<DatanodeDetails> excludedNodes) {
+    List<DatanodeDetails> nonStreamNodes = null;
+    for (DatanodeDetails d : healthyNodes) {
+      if (!d.hasPort(RATIS_DATASTREAM)) {
+        if (nonStreamNodes == null) {
+          nonStreamNodes = new ArrayList<>();
         }
-        additionalExcludedNodes.add(d);
+        nonStreamNodes.add(d);
       }
     }
-    // If the cluster does not support Ratis streaming, or if all nodes support it, no fallback will occur.
-    if (additionalExcludedNodes != null) {
-      if (excludedNodes != null) {
-        additionalExcludedNodes.addAll(excludedNodes);
-      }
-      try {
-        return placementPolicy.chooseDatanodes(additionalExcludedNodes,
-            favoredNodes, requiredNode, minRatisVolumeSizeBytes,
-            containerSizeBytes);
-      } catch (SCMException scmException) {
-        LOG.debug("Failed to allocate datanodes with strict exclusion (non-streaming nodes excluded)." +
-            " Falling back.", scmException);
-      }
+    if (nonStreamNodes != null && excludedNodes != null) {
+      nonStreamNodes.addAll(excludedNodes);
     }
-    return placementPolicy.chooseDatanodes(excludedNodes,
-          favoredNodes, requiredNode, minRatisVolumeSizeBytes,
-          containerSizeBytes);
+    return nonStreamNodes;
+  }
+
+  private List<DatanodeDetails> chooseDatanodes(List<DatanodeDetails> excludedNodes,
+      List<DatanodeDetails> favoredNodes, int requiredNode) throws IOException {
+    return placementPolicy.chooseDatanodes(excludedNodes, favoredNodes, requiredNode, minRatisVolumeSizeBytes,
+        containerSizeBytes);
   }
 
   /**

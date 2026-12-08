@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -84,9 +85,16 @@ public abstract class PipelineProvider<REPLICATION_CONFIG
                                          long metadataSizeRequired,
                                          long dataSizeRequired)
       throws SCMException {
+    return pickNodesNotUsed(replicationConfig, metadataSizeRequired, dataSizeRequired, dn -> true);
+  }
+
+  /** Same as {@link #pickNodesNotUsed(ReplicationConfig, long, long)} but only pick the nodes passing the filter. */
+  List<DatanodeDetails> pickNodesNotUsed(REPLICATION_CONFIG replicationConfig, long metadataSizeRequired,
+      long dataSizeRequired, Predicate<DatanodeDetails> filter) throws SCMException {
     int nodesRequired = replicationConfig.getRequiredNodes();
     List<DatanodeDetails> healthyDNs = pickAllNodesNotUsed(replicationConfig);
     List<DatanodeDetails> healthyDNsWithSpace = healthyDNs.stream()
+        .filter(filter)
         .filter(dn -> SCMCommonPlacementPolicy.hasEnoughSpace(
             dn, metadataSizeRequired, nodeManager))
         .limit(nodesRequired)
