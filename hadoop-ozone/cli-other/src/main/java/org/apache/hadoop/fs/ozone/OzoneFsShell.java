@@ -18,6 +18,9 @@
 package org.apache.hadoop.fs.ozone;
 
 import com.google.common.annotations.VisibleForTesting;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FsShell;
 import org.apache.hadoop.fs.shell.CommandFactory;
@@ -32,6 +35,9 @@ import org.apache.hadoop.util.ToolRunner;
 public class OzoneFsShell extends FsShell {
 
   private static final String OZONE_USAGE_PREFIX = "Usage: ozone fs [generic options]";
+
+  private static final Set<String> GENERIC_OPTIONS_WITH_VALUE = new HashSet<>(Arrays.asList(
+      "-conf", "-D", "-fs", "-jt", "-files", "-libjars", "-archives", "-tokenCacheFile"));
 
   /**
    * Default ctor with no configuration.  Be sure to invoke
@@ -78,8 +84,8 @@ public class OzoneFsShell extends FsShell {
   public static void main(String[] argv) throws Exception {
     OzoneFsShell shell = newShellInstance();
     OzoneConfiguration conf = new OzoneConfiguration();
-    String spanName = "ozone fs " + String.join(" ", argv);
-    int res = TracingUtil.execute("FsShell", spanName, conf, () -> {
+    int res = TracingUtil.execute("FsShell", commandName(argv), conf, () -> {
+      TracingUtil.addAttributesToCurrentSpan("cli.args", commandArgs(argv));
       conf.setQuietMode(false);
       shell.setConf(conf);
       return shell.execute(argv);
@@ -99,6 +105,33 @@ public class OzoneFsShell extends FsShell {
   // TODO: this should be abstract in a base class
   protected static OzoneFsShell newShellInstance() {
     return new OzoneFsShell();
+  }
+
+  /** @return the FsShell command, for example {@code ozone fs -put}, without the generic options and arguments. */
+  static String commandName(String[] argv) {
+    final int index = commandIndex(argv);
+    return index < argv.length ? "ozone fs " + argv[index] : "ozone fs";
+  }
+
+  /** @return the arguments of the FsShell command; the generic options before it can hold credentials. */
+  static String commandArgs(String[] argv) {
+    final int index = commandIndex(argv) + 1;
+    return index < argv.length ? String.join(" ", Arrays.copyOfRange(argv, index, argv.length)) : "";
+  }
+
+  /** @return the index of the FsShell command, after the generic options and their values. */
+  private static int commandIndex(String[] argv) {
+    int index = 0;
+    while (index < argv.length) {
+      if (GENERIC_OPTIONS_WITH_VALUE.contains(argv[index])) {
+        index += 2;
+      } else if (argv[index].startsWith("-D")) {
+        index++;
+      } else {
+        break;
+      }
+    }
+    return Math.min(index, argv.length);
   }
 
   // for testing purposes, ensure that ozone specific
