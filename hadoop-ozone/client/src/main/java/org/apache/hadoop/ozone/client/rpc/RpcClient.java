@@ -2462,7 +2462,7 @@ public class RpcClient implements ClientProtocol {
     }
 
     builder.setExcludedETag(excludedETag);
-    if (expectedDataSize != null && OzoneManagerVersion.S3_MULTIPART_OBJECT_SIZE.isSupportedBy(getOmVersion())) {
+    if (expectedDataSize != null) {
       builder.setExpectedDataSize(expectedDataSize);
     }
     OmKeyArgs keyArgs = builder.build();
