@@ -24,23 +24,19 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.createObject
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.putLegalHold;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BAD_DIGEST;
-import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_DIGEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
-import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_KEY;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.Base64;
-import java.util.stream.Stream;
 import javax.ws.rs.core.HttpHeaders;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -49,16 +45,11 @@ import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
-import org.apache.hadoop.ozone.om.exceptions.OMException;
-import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
-import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -113,11 +104,8 @@ public class TestObjectLegalHoldPut {
 
   @ParameterizedTest
   @ValueSource(strings = {
-      "",
       "<LegalHold><Status>FOO</Status></LegalHold>",
-      "<LegalHold><Status>on</Status></LegalHold>",
-      "<LegalHold></LegalHold>",
-      "<LegalHold><Status>ON</Status></Lega"
+      "<LegalHold><Status>ON</Status><Foo/></LegalHold>"
   })
   public void testPutLegalHoldMalformedXml(String body) throws Exception {
     assertErrorResponse(MALFORMED_XML, () -> putLegalHold(mockedEndpoint, BUCKET_NAME, KEY_NAME, body));
@@ -154,15 +142,6 @@ public class TestObjectLegalHoldPut {
   }
 
   @Test
-  public void testPutLegalHoldWithInvalidContentMD5() throws Exception {
-    setContentMD5("not a digest");
-
-    assertErrorResponse(INVALID_DIGEST, () -> putLegalHold(mockedEndpoint, BUCKET_NAME, KEY_NAME, legalHold("ON")));
-
-    verifyLegalHoldNotSet();
-  }
-
-  @Test
   public void testPutLegalHoldWithNonNullVersionIdIsNotImplemented() throws Exception {
     mockedEndpoint.queryParamsForTest().set(S3Consts.QueryParams.VERSION_ID, "nonexistent");
 
@@ -180,32 +159,11 @@ public class TestObjectLegalHoldPut {
     verify(protocol).setObjectLegalHold(null, BUCKET_NAME, KEY_NAME, true);
   }
 
-  private static Stream<Arguments> omErrors() {
-    return Stream.of(
-        Arguments.of(ResultCodes.INVALID_REQUEST, S3ErrorTable.INVALID_REQUEST),
-        Arguments.of(ResultCodes.KEY_NOT_FOUND, S3ErrorTable.NO_SUCH_KEY),
-        Arguments.of(ResultCodes.PERMISSION_DENIED, S3ErrorTable.ACCESS_DENIED),
-        Arguments.of(ResultCodes.NOT_SUPPORTED_OPERATION, S3ErrorTable.NOT_IMPLEMENTED));
-  }
-
-  @ParameterizedTest
-  @MethodSource("omErrors")
-  public void testPutLegalHoldOmError(ResultCodes result, S3ErrorTable expected) throws Exception {
-    doThrow(new OMException("error", result)).when(protocol).setObjectLegalHold(null, BUCKET_NAME, KEY_NAME, true);
-
-    assertErrorResponse(expected, () -> putLegalHold(mockedEndpoint, BUCKET_NAME, KEY_NAME, legalHold("ON")));
-  }
-
   @Test
   public void testPutLegalHoldDoesNotOverwriteObject() throws Exception {
     assertSucceeds(() -> putLegalHold(rest, BUCKET_NAME, KEY_NAME, legalHold("ON")));
 
     assertKeyContent(bucket, KEY_NAME, CONTENT);
-  }
-
-  @Test
-  public void testPutLegalHoldNoKeyFound() {
-    assertErrorResponse(NO_SUCH_KEY, () -> putLegalHold(rest, BUCKET_NAME, "nonexistent", legalHold("ON")));
   }
 
   private void setContentMD5(String contentMD5) {

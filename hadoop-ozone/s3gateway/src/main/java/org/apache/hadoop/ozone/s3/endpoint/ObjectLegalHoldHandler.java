@@ -47,8 +47,8 @@ class ObjectLegalHoldHandler extends ObjectOperationHandler {
 
   private static final int MAX_BODY_SIZE = 64 * 1024;
 
-  private static final Supplier<MessageUnmarshaller<S3LegalHold>> UNMARSHALLER =
-      MemoizedSupplier.valueOf(() -> new MessageUnmarshaller<>(S3LegalHold.class));
+  private static final Supplier<LegalHoldUnmarshaller> UNMARSHALLER =
+      MemoizedSupplier.valueOf(LegalHoldUnmarshaller::new);
 
   @Override
   Response handlePutRequest(ObjectRequestContext context, String keyName, InputStream body) throws IOException {
