@@ -34,11 +34,10 @@ ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk
 
 # Release branches before 2.3 have no Maven Wrapper.
 ARG MAVEN_VERSION=3.10.1
-ARG MAVEN_SHA512=8af2fcc48ee6b8f8fc0b21054226e14404b88500df6483cdeb3ae603408f6de27b1397ac591a9fb0d98fee64f4f624fee1383efd25b8998786cda1598fb9ea39
 RUN set -eux ; \
-    curl -fsSL -o /tmp/maven.tar.gz \
-      "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
-    && echo "${MAVEN_SHA512}  /tmp/maven.tar.gz" | sha512sum -c - \
+    tarball="maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" ; \
+    curl -fsSL -o /tmp/maven.tar.gz "https://www.apache.org/dyn/closer.lua?action=download&filename=${tarball}" \
+    && echo "$(curl -fsSL "https://downloads.apache.org/${tarball}.sha512")  /tmp/maven.tar.gz" | sha512sum -c - \
     && mkdir -p /opt/maven \
     && tar -xzf /tmp/maven.tar.gz -C /opt/maven --strip-components=1 \
     && rm -f /tmp/maven.tar.gz \
