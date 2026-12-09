@@ -21,13 +21,16 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import javax.ws.rs.core.Response;
+import org.apache.hadoop.hdds.server.JsonUtils;
 
 /**
  * Converts a JAX-RS Response entity to JsonNode for the chatbot pipeline.
  */
 public final class ReconResponseUnwrapper {
 
-  private static final ObjectMapper MAPPER = new ObjectMapper();
+  // Entities can embed HDDS types such as Pipeline, which have java.time fields that a bare
+  // ObjectMapper refuses to serialize.
+  private static final ObjectMapper MAPPER = JsonUtils.getDefaultMapper();
 
   private ReconResponseUnwrapper() {
     // Utility class

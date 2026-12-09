@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.om.helpers;
 
 import java.io.IOException;
 import java.util.Optional;
+import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetKeyInfoResponse;
 
 /**
@@ -37,12 +38,33 @@ public class KeyInfoWithVolumeContext {
 
   private final OmKeyInfo keyInfo;
 
+  private final Optional<BucketLayout> bucketLayout;
+
+  private final Optional<LifecycleExpirationInfo> lifecycleExpiration;
+
   public KeyInfoWithVolumeContext(OmVolumeArgs volumeArgs,
                                   String userPrincipal,
                                   OmKeyInfo keyInfo) {
+    this(volumeArgs, userPrincipal, keyInfo, null);
+  }
+
+  public KeyInfoWithVolumeContext(OmVolumeArgs volumeArgs,
+                                  String userPrincipal,
+                                  OmKeyInfo keyInfo,
+                                  BucketLayout bucketLayout) {
+    this(volumeArgs, userPrincipal, keyInfo, bucketLayout, null);
+  }
+
+  private KeyInfoWithVolumeContext(OmVolumeArgs volumeArgs,
+                                   String userPrincipal,
+                                   OmKeyInfo keyInfo,
+                                   BucketLayout bucketLayout,
+                                   LifecycleExpirationInfo lifecycleExpiration) {
     this.volumeArgs = Optional.ofNullable(volumeArgs);
     this.userPrincipal = Optional.ofNullable(userPrincipal);
     this.keyInfo = keyInfo;
+    this.bucketLayout = Optional.ofNullable(bucketLayout);
+    this.lifecycleExpiration = Optional.ofNullable(lifecycleExpiration);
   }
 
   public static KeyInfoWithVolumeContext fromProtobuf(
@@ -52,14 +74,20 @@ public class KeyInfoWithVolumeContext {
             OmVolumeArgs.getFromProtobuf(proto.getVolumeInfo()) : null)
         .setUserPrincipal(proto.getUserPrincipal())
         .setKeyInfo(OmKeyInfo.getFromProtobuf(proto.getKeyInfo()))
+        .setBucketLayout(proto.hasBucketLayout()
+            ? BucketLayout.fromProto(proto.getBucketLayout()) : null)
+        .setLifecycleExpiration(proto.hasLifecycleExpiration()
+            ? LifecycleExpirationInfo.getFromProtobuf(proto.getLifecycleExpiration()) : null)
         .build();
   }
 
-  public GetKeyInfoResponse toProtobuf(int clientVersion) {
+  public GetKeyInfoResponse toProtobuf(ClientVersion clientVersion) {
     GetKeyInfoResponse.Builder builder = GetKeyInfoResponse.newBuilder();
     volumeArgs.ifPresent(v -> builder.setVolumeInfo(v.getProtobuf()));
     userPrincipal.ifPresent(builder::setUserPrincipal);
     builder.setKeyInfo(keyInfo.getProtobuf(clientVersion));
+    bucketLayout.ifPresent(layout -> builder.setBucketLayout(layout.toProto()));
+    lifecycleExpiration.ifPresent(expiration -> builder.setLifecycleExpiration(expiration.getProtobuf()));
     return builder.build();
   }
 
@@ -75,6 +103,14 @@ public class KeyInfoWithVolumeContext {
     return userPrincipal;
   }
 
+  public Optional<BucketLayout> getBucketLayout() {
+    return bucketLayout;
+  }
+
+  public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
+    return lifecycleExpiration;
+  }
+
   public static Builder newBuilder() {
     return new Builder();
   }
@@ -86,6 +122,8 @@ public class KeyInfoWithVolumeContext {
     private OmVolumeArgs volumeArgs;
     private String userPrincipal;
     private OmKeyInfo keyInfo;
+    private BucketLayout bucketLayout;
+    private LifecycleExpirationInfo lifecycleExpiration;
 
     public Builder setVolumeArgs(OmVolumeArgs volumeArgs) {
       this.volumeArgs = volumeArgs;
@@ -102,8 +140,18 @@ public class KeyInfoWithVolumeContext {
       return this;
     }
 
+    public Builder setBucketLayout(BucketLayout layout) {
+      this.bucketLayout = layout;
+      return this;
+    }
+
+    public Builder setLifecycleExpiration(LifecycleExpirationInfo lifecycleExpiration) {
+      this.lifecycleExpiration = lifecycleExpiration;
+      return this;
+    }
+
     public KeyInfoWithVolumeContext build() {
-      return new KeyInfoWithVolumeContext(volumeArgs, userPrincipal, keyInfo);
+      return new KeyInfoWithVolumeContext(volumeArgs, userPrincipal, keyInfo, bucketLayout, lifecycleExpiration);
     }
   }
 }

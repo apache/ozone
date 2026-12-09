@@ -26,8 +26,6 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.ImmutablePair;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.TableIterator;
@@ -73,8 +71,7 @@ public class NSSummaryTaskWithLegacy extends NSSummaryTaskDbEventHandler {
     this.nsSummaryFlushToDBMaxThreshold = nsSummaryFlushToDBMaxThreshold;
   }
 
-  public Pair<Integer, Boolean> processWithLegacy(OMUpdateEventBatch events,
-                                                  int seekPos) {
+  public ProcessResult processWithLegacy(OMUpdateEventBatch events, int seekPos) {
     Iterator<OMDBUpdateEvent> eventIterator = events.getIterator();
     int itrPos = 0;
     while (eventIterator.hasNext() && itrPos < seekPos) {
@@ -94,14 +91,9 @@ public class NSSummaryTaskWithLegacy extends NSSummaryTaskDbEventHandler {
 
       String table = omdbUpdateEvent.getTable();
       // A bucket can be deleted and recreated under the same name with a new
-      // objectID. A recreate is always preceded by a delete, so dropping the
-      // cached OmBucketInfo on the delete event is enough for a later key event
-      // to re-read the recreated bucket. Bucket property updates don't change
-      // objectID or layout, so they need not invalidate the cache.
+      // objectID, so keep the cached OmBucketInfo in line with bucketTable events.
       if (table.equals(BUCKET_TABLE)) {
-        if (action == OMDBUpdateEvent.OMDBUpdateAction.DELETE) {
-          invalidateBucketCache(omdbUpdateEvent.getKey());
-        }
+        updateBucketCache(omdbUpdateEvent);
         continue;
       }
 
@@ -137,27 +129,27 @@ public class NSSummaryTaskWithLegacy extends NSSummaryTaskDbEventHandler {
           processWithObjectStoreLayout(updatedKeyInfo, oldKeyInfo, action,
               nsSummaryMap);
         }
-      } catch (IOException ioEx) {
-        LOG.error("Unable to process Namespace Summary data in Recon DB. ",
-            ioEx);
-        nsSummaryMap.clear();
-        return new ImmutablePair<>(seekPos, false);
-      }
-      if (nsSummaryMap.size() >= nsSummaryFlushToDBMaxThreshold) {
-        if (!flushAndCommitNSToDB(nsSummaryMap)) {
-          return new ImmutablePair<>(seekPos, false);
+        if (nsSummaryMap.size() >= nsSummaryFlushToDBMaxThreshold) {
+          if (!flushAndCommitNSToDB(nsSummaryMap)) {
+            return new ProcessResult(seekPos, false);
+          }
+          seekPos = itrPos + eventCounter;
         }
-        seekPos = eventCounter + 1;
+      } catch (IOException | RuntimeException ex) {
+        LOG.error("Unable to process Namespace Summary data in Recon DB. ",
+            ex);
+        nsSummaryMap.clear();
+        return new ProcessResult(seekPos, false);
       }
     }
 
     // flush and commit left out entries at end
     if (!flushAndCommitNSToDB(nsSummaryMap)) {
-      return new ImmutablePair<>(seekPos, false);
+      return new ProcessResult(seekPos, false);
     }
 
     LOG.debug("Completed a process run of NSSummaryTaskWithLegacy");
-    return new ImmutablePair<>(seekPos, true);
+    return new ProcessResult(itrPos + eventCounter, true);
   }
 
   private void processWithFileSystemLayout(OmKeyInfo updatedKeyInfo,
@@ -201,11 +193,12 @@ public class NSSummaryTaskWithLegacy extends NSSummaryTaskDbEventHandler {
       OmDirectoryInfo oldDirectoryInfo = null;
 
       if (oldKeyInfo != null) {
+        // The old value of an UPDATE is stored under the same key as the new value, so it has the same parent.
         oldDirectoryInfo =
             OmDirectoryInfo.newBuilder()
                 .setName(oldKeyInfo.getKeyName())
                 .setObjectID(oldKeyInfo.getObjectID())
-                .setParentObjectID(oldKeyInfo.getParentObjectID())
+                .setParentObjectID(updatedKeyParentObjectID)
                 .build();
       }
 
@@ -400,7 +393,8 @@ public class NSSummaryTaskWithLegacy extends NSSummaryTaskDbEventHandler {
     String bucketDBKey = metadataManager.getBucketKey(volumeName, bucketName);
     OmBucketInfo omBucketInfo = lookupBucketCached(bucketDBKey);
 
-    if (omBucketInfo.getBucketLayout() != LEGACY_BUCKET_LAYOUT) {
+    // The Recon OM DB can be ahead of the event, so the bucket may already be deleted.
+    if (omBucketInfo == null || omBucketInfo.getBucketLayout() != LEGACY_BUCKET_LAYOUT) {
       LOG.debug(
           "Skipping processing for bucket {} as bucket layout is not LEGACY",
           bucketName);

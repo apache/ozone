@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.s3.endpoint;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.util.Collections.singletonList;
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_FSO_DIRECTORY_CREATION_ENABLED;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointBase.CACHE_CONTROL_CUSTOM;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointBase.CONTENT_DISPOSITION_CUSTOM;
@@ -28,21 +29,37 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointBase.EXPIRES_CUSTOM;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertStatus;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertSucceeds;
+import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.completeMultipartUpload;
+import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.initiateMultipartUpload;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
+import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.uploadPart;
 import static org.apache.hadoop.ozone.s3.endpoint.TestObjectGet.EXPIRES1;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_RANGE;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.ACCEPT_RANGE_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.CONTENT_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_HEADER_PREFIX;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPIRATION_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MATCH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_NONE_MATCH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_UNMODIFIED_SINCE_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER_SUPPORTED_UNIT;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_COUNT_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -61,6 +78,10 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
+import org.apache.hadoop.ozone.client.OzoneKey;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
+import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.util.RFC1123Util;
@@ -70,12 +91,18 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.stubbing.Answer;
 
 /**
  * Test head object.
  */
 public class TestObjectHead {
+  private static final String RANGE_KEY = "range-key";
+  private static final String RANGE_CONTENT = "0123456789";
+
   private String bucketName = "b1";
   private ObjectEndpoint keyEndpoint;
   private OzoneBucket bucket;
@@ -121,12 +148,93 @@ public class TestObjectHead {
     assertStatus(HttpStatus.SC_NOT_FOUND, () -> keyEndpoint.head(bucketName, "badKeyName"));
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {-1, 0})
+  public void testHeadWithNonPositivePartNumber(int partNumber) throws Exception {
+    assertSucceeds(() -> put(keyEndpoint, bucketName, RANGE_KEY, RANGE_CONTENT));
+    keyEndpoint.queryParamsForTest().setInt(S3Consts.QueryParams.PART_NUMBER, partNumber);
+    long failureBefore = keyEndpoint.getMetrics().getHeadKeyFailure();
+
+    assertErrorResponse(INVALID_ARGUMENT, () -> keyEndpoint.head(bucketName, RANGE_KEY));
+
+    assertThat(keyEndpoint.getMetrics().getHeadKeyFailure() - failureBefore).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "2, bytes=100-200",
+      "2, ''",
+      "0, bytes=0-4",
+      "-1, bytes=0-4",
+      "abc, bytes=0-4",
+      "'', bytes=0-4",
+      "1, bytes=0-4"
+  })
+  public void testHeadWithPartNumberAndRange(String partNumber, String range) throws Exception {
+    String uploadId = initiateMultipartUpload(keyEndpoint, bucketName, RANGE_KEY);
+    CompleteMultipartUploadRequest.Part part =
+        uploadPart(keyEndpoint, bucketName, RANGE_KEY, 2, uploadId, RANGE_CONTENT);
+    completeMultipartUpload(keyEndpoint, bucketName, RANGE_KEY, uploadId, singletonList(part));
+    keyEndpoint.queryParamsForTest().unset(S3Consts.QueryParams.UPLOAD_ID);
+    keyEndpoint.queryParamsForTest().setInt(S3Consts.QueryParams.PART_NUMBER, 2);
+    assertSucceeds(() -> keyEndpoint.head(bucketName, RANGE_KEY));
+
+    keyEndpoint.queryParamsForTest().set(S3Consts.QueryParams.PART_NUMBER, partNumber);
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn(range);
+    long failureBefore = keyEndpoint.getMetrics().getHeadKeyFailure();
+
+    OS3Exception exception = assertErrorResponse(INVALID_REQUEST, () -> keyEndpoint.head(bucketName, RANGE_KEY));
+
+    assertThat(exception.getErrorMessage())
+        .isEqualTo("Cannot specify both Range header and partNumber query parameter");
+    assertThat(keyEndpoint.getMetrics().getHeadKeyFailure() - failureBefore).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @MethodSource("rangeCases")
+  public void testHeadWithRange(String range, int expectedStatus, long expectedLength, String expectedContentRange)
+      throws Exception {
+    assertSucceeds(() -> put(keyEndpoint, bucketName, RANGE_KEY, RANGE_CONTENT));
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn(range);
+
+    Response response = keyEndpoint.head(bucketName, RANGE_KEY);
+
+    assertEquals(expectedStatus, response.getStatus());
+    assertEquals(expectedLength, Long.parseLong(response.getHeaderString(HttpHeaders.CONTENT_LENGTH)));
+    assertEquals(expectedContentRange, response.getHeaderString(CONTENT_RANGE_HEADER));
+    assertEquals(RANGE_HEADER_SUPPORTED_UNIT, response.getHeaderString(ACCEPT_RANGE_HEADER));
+    assertNotNull(response.getHeaderString(HttpHeaders.ETAG));
+  }
+
   @Test
-  public void testHeadWithNegativePartNumber() throws Exception {
-    keyEndpoint.queryParamsForTest()
-        .setInt(S3Consts.QueryParams.PART_NUMBER, -1);
-    assertErrorResponse(INVALID_ARGUMENT,
-        () -> keyEndpoint.head(bucketName, "key1"));
+  public void testHeadWithInvalidRange() throws Exception {
+    assertSucceeds(() -> put(keyEndpoint, bucketName, RANGE_KEY, RANGE_CONTENT));
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=10-20");
+    long failureBefore = keyEndpoint.getMetrics().getHeadKeyFailure();
+
+    assertErrorResponse(INVALID_RANGE, () -> keyEndpoint.head(bucketName, RANGE_KEY));
+    assertEquals(1L, keyEndpoint.getMetrics().getHeadKeyFailure() - failureBefore);
+  }
+
+  @Test
+  public void testHeadIfNoneMatchTakesPrecedenceOverRange() throws Exception {
+    assertSucceeds(() -> put(keyEndpoint, bucketName, RANGE_KEY, RANGE_CONTENT));
+    String eTag = keyEndpoint.head(bucketName, RANGE_KEY).getHeaderString(HttpHeaders.ETAG);
+    when(headers.getHeaderString(IF_NONE_MATCH_HEADER)).thenReturn(eTag);
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=10-20");
+
+    Response response = keyEndpoint.head(bucketName, RANGE_KEY);
+
+    assertEquals(Response.Status.NOT_MODIFIED.getStatusCode(), response.getStatus());
+  }
+
+  @Test
+  public void testHeadIfMatchFailureTakesPrecedenceOverRange() throws Exception {
+    assertSucceeds(() -> put(keyEndpoint, bucketName, RANGE_KEY, RANGE_CONTENT));
+    when(headers.getHeaderString(IF_MATCH_HEADER)).thenReturn("\"mismatched-etag\"");
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=10-20");
+
+    assertErrorResponse(PRECOND_FAILED, () -> keyEndpoint.head(bucketName, RANGE_KEY));
   }
 
   @Test
@@ -226,7 +334,9 @@ public class TestObjectHead {
     bucket.createDirectory(keyPath);
 
     // THEN
-    assertSucceeds(() -> keyEndpoint.head(bucketName, keyPath));
+    Response response = keyEndpoint.head(bucketName, keyPath);
+    assertEquals(HttpStatus.SC_OK, response.getStatus());
+    assertEquals("application/x-directory", response.getHeaderString(HttpHeaders.CONTENT_TYPE));
   }
 
   @Test
@@ -311,6 +421,22 @@ public class TestObjectHead {
         response.getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + "cache-control-custom"));
   }
 
+  @Test
+  public void testHeadAppliesResponseHeaderOverrides() throws Exception {
+    String keyName = "head-response-overrides";
+    when(headers.getHeaderString(HeaderPreprocessor.ORIGINAL_CONTENT_TYPE)).thenReturn("video/mp4");
+    when(headers.getHeaderString(HttpHeaders.CACHE_CONTROL)).thenReturn("max-age=60");
+    assertSucceeds(() -> put(keyEndpoint, bucketName, keyName, "body"));
+
+    keyEndpoint.queryParamsForTest().set("response-content-type", "text/plain");
+    keyEndpoint.queryParamsForTest().set("response-cache-control", "no-store");
+
+    Response response = keyEndpoint.head(bucketName, keyName);
+    assertEquals(HttpStatus.SC_OK, response.getStatus());
+    assertEquals("text/plain", response.getHeaderString(HttpHeaders.CONTENT_TYPE));
+    assertEquals("no-store", response.getHeaderString(HttpHeaders.CACHE_CONTROL));
+  }
+
   private static Stream<Arguments> reservedMetadataCollisionCases() {
     return Stream.of(
         Arguments.of(HttpHeaders.CONTENT_TYPE, CONTENT_TYPE_CUSTOM, "image/jpeg", "user/custom-type"),
@@ -319,6 +445,73 @@ public class TestObjectHead {
         Arguments.of(HttpHeaders.CONTENT_ENCODING, CONTENT_ENCODING_CUSTOM, "gzip", "user-encoding"),
         Arguments.of(HttpHeaders.CONTENT_LANGUAGE, CONTENT_LANGUAGE_CUSTOM, "en-CA", "user-lang"),
         Arguments.of(HttpHeaders.CONTENT_DISPOSITION, CONTENT_DISPOSITION_CUSTOM, "inline", "user-disp"));
+  }
+
+  private static Stream<Arguments> rangeCases() {
+    return Stream.of(
+        Arguments.of(null, HttpStatus.SC_OK, 10L, null),
+        Arguments.of("bytes=0-4", HttpStatus.SC_PARTIAL_CONTENT, 5L, "bytes 0-4/10"),
+        Arguments.of("bytes=5-", HttpStatus.SC_PARTIAL_CONTENT, 5L, "bytes 5-9/10"),
+        Arguments.of("bytes=-3", HttpStatus.SC_PARTIAL_CONTENT, 3L, "bytes 7-9/10"),
+        Arguments.of("bytes=8-20", HttpStatus.SC_PARTIAL_CONTENT, 2L, "bytes 8-9/10"),
+        Arguments.of("bytes=5-2", HttpStatus.SC_OK, 10L, null),
+        Arguments.of("bytes=-", HttpStatus.SC_OK, 10L, null),
+        Arguments.of("bytes=0-" + Long.MAX_VALUE, HttpStatus.SC_PARTIAL_CONTENT, 10L, "bytes 0-9/10"),
+        Arguments.of("bytes=0-9223372036854775808", HttpStatus.SC_OK, 10L, null),
+        Arguments.of("bytes=0-99999999999999999999", HttpStatus.SC_OK, 10L, null));
+  }
+
+  @Test
+  public void testHeadObjectExpiration() throws Exception {
+    createKey("key1");
+    assertNull(keyEndpoint.head(bucketName, "key1").getHeaderString(EXPIRATION_HEADER));
+
+    OzoneClient client = spy(keyEndpoint.getClient());
+    ClientProtocol proxy = spy(client.getProxy());
+    doReturn(proxy).when(client).getProxy();
+    Answer<S3KeyReadResult<?>> withExpiration = invocation -> {
+      S3KeyReadResult<?> result = (S3KeyReadResult<?>) invocation.callRealMethod();
+      return new S3KeyReadResult<>(result.getKey(),
+          new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), "rule1"));
+    };
+    doAnswer(withExpiration).when(proxy).headS3ObjectWithExpiration(anyString(), anyString());
+    doAnswer(withExpiration).when(proxy).headS3ObjectWithExpiration(anyString(), anyString(), anyInt());
+    ObjectEndpoint endpoint = EndpointBuilder.newObjectEndpointBuilder()
+        .setClient(client)
+        .setHeaders(headers)
+        .build();
+
+    assertEquals("expiry-date=\"Fri, 27 Nov 2026 00:00:00 GMT\", rule-id=\"rule1\"",
+        endpoint.head(bucketName, "key1").getHeaderString(EXPIRATION_HEADER));
+  }
+
+  @Test
+  public void testExpirationHeaderRuleIdIsUrlEncoded() throws Exception {
+    assertThat(expirationHeader("rule1")).endsWith("rule-id=\"rule1\"");
+    // As in AWS S3, a space is encoded as %20, not +.
+    assertThat(expirationHeader("expire logs/a+b")).endsWith("rule-id=\"expire%20logs%2Fa%2Bb\"");
+    assertThat(expirationHeader("a\"b\\c")).endsWith("rule-id=\"a%22b%5Cc\"");
+    assertThat(expirationHeader("rule\r\n1")).endsWith("rule-id=\"rule%0D%0A1\"");
+  }
+
+  @Test
+  public void testExpirationHeaderOmittedForYearAfter9999() throws Exception {
+    assertThat(expirationHeader(Instant.parse("9999-12-31T00:00:00Z"), "rule1"))
+        .startsWith("expiry-date=\"Fri, 31 Dec 9999 00:00:00 GMT\"");
+    // A rule like Days=9999999 is valid, but RFC 1123 dates only have four-digit years.
+    assertNull(expirationHeader(Instant.parse("+10000-01-01T00:00:00Z"), "rule1"));
+  }
+
+  private static String expirationHeader(String ruleId) throws Exception {
+    return expirationHeader(Instant.parse("2026-11-27T00:00:00Z"), ruleId);
+  }
+
+  private static String expirationHeader(Instant expiryTime, String ruleId) throws Exception {
+    OzoneKey key = new OzoneKey("s3v", "b1", "key1", 0, 0, 0, null, true, "owner");
+    Response.ResponseBuilder responseBuilder = Response.ok();
+    ObjectEndpoint.addExpirationIfAny(responseBuilder,
+        new S3KeyReadResult<>(key, new LifecycleExpirationInfo(expiryTime, ruleId)));
+    return responseBuilder.build().getHeaderString(EXPIRATION_HEADER);
   }
 
   private byte[] createKey(String keyPath) throws IOException {

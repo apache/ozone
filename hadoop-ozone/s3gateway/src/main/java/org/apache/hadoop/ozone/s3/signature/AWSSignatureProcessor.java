@@ -43,6 +43,7 @@ import javax.enterprise.context.RequestScoped;
 import javax.ws.rs.container.ContainerRequestContext;
 import javax.ws.rs.core.Context;
 import javax.ws.rs.core.MultivaluedMap;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.ozone.audit.AuditEventStatus;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditLoggerType;
@@ -53,7 +54,6 @@ import org.apache.hadoop.ozone.s3.exception.OSTSException;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.signature.SignatureInfo.Version;
 import org.apache.hadoop.ozone.s3.util.AuditUtils;
-import org.apache.kerby.util.Hex;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -101,7 +101,8 @@ public class AWSSignatureProcessor implements SignatureProcessor {
         throw S3ErrorTable.newError(ACCESS_DENIED, e.getResource());
       } catch (MalformedResourceException e) {
         AUDIT.logAuthFailure(buildAuthFailureMessage(e));
-        throw S3ErrorTable.newError(MALFORMED_HEADER, e.getResource());
+        S3ErrorTable error = e.getErrorCode() != null ? e.getErrorCode() : MALFORMED_HEADER;
+        throw S3ErrorTable.newError(error, e.getResource());
       }
       if (signatureInfo != null) {
         break;
@@ -190,7 +191,7 @@ public class AWSSignatureProcessor implements SignatureProcessor {
     // For STS payload hash is calculated over the body
     InputStream in = context.getEntityStream();
     byte[] body = readAllBytes(in);
-    String payloadHash = Hex.encode(MessageDigest.getInstance("SHA-256").digest(body));
+    String payloadHash = Hex.encodeHexString(MessageDigest.getInstance("SHA-256").digest(body));
     context.setEntityStream(new ByteArrayInputStream(body));
     return payloadHash;
   }

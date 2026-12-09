@@ -41,7 +41,7 @@ import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.hadoop.fs.FSDataInputStream;
@@ -60,7 +60,7 @@ import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
-import org.apache.ozone.test.NonHATests;
+import org.apache.ozone.test.ClusterForTests;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -74,7 +74,7 @@ import org.junit.jupiter.params.provider.ValueSource;
  * Class tests create with object store and getFileStatus.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-public abstract class TestOzoneFSWithObjectStoreCreate implements NonHATests.TestCase {
+public abstract class TestOzoneFSWithObjectStoreCreate implements ClusterForTests.TestCase {
 
   private OzoneClient client;
   private OzoneFileSystem o3fs;
@@ -283,8 +283,7 @@ public abstract class TestOzoneFSWithObjectStoreCreate implements NonHATests.Tes
     // This should succeed, as we check during creation of part or during
     // complete MPU.
     ozoneOutputStream.getMetadata().put(ETAG,
-        DatatypeConverter.printHexBinary(MessageDigest.getInstance(MD5_HASH)
-            .digest(b)).toLowerCase());
+        Hex.encodeHexString(MessageDigest.getInstance(MD5_HASH).digest(b)));
     ozoneOutputStream.close();
 
     Map<Integer, String> partsMap = new HashMap<>();

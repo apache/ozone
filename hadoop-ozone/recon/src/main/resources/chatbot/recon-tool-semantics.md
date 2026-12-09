@@ -399,7 +399,7 @@ list"; "deleted container count"; "replication type of deleted containers".
 **Use when the user asks about.** "mismatch", "inconsistent containers", "exists in OM not SCM",
 "exists in SCM not OM", "OM/SCM reconciliation".
 **Do not use when.** They mean physical health (`api_v1_containers_unhealthy*`/`_missing`).
-**Parameters.** `missingIn` (optional: `OM` or `SCM`), `limit`.
+**Parameters.** `missingIn` (optional: `OM` or `SCM`; defaults to `SCM`), `limit`.
 **Inference.** `missingIn` names the side that **lacks** the container: `missingIn=OM` → exists in
 SCM, missing from OM; `missingIn=SCM` → exists in OM, missing from SCM.
 **Select examples.** "mismatched containers between OM and SCM"; "containers missing in OM";
@@ -629,11 +629,16 @@ status and timestamps.
 count", "object-count analytics".
 **Do not use when.** They want to *list* files (`api_v1_keys_listKeys`) or total disk usage
 (`api_v1_namespace_usage`).
-**Parameters.** `volume`, `bucket`, `fileSize` (all optional; set volume/bucket to scope).
-**Select examples.** "file size distribution"; "how many files are under 1MB"; "small vs large file
-counts in bucket b1"; "histogram of file sizes"; "object count by size tier".
+**Parameters.** `volume`, `bucket`, `fileSize` (all optional and independent; set volume/bucket to
+scope). `fileSize` is an exact histogram-bin upper bound in bytes, not an arbitrary file size or a
+cumulative less-than-or-equal threshold. A positive value that is not a bin upper bound returns an
+empty result. The first bin has upper bound 1024; for example, upper bound 2048 represents files
+larger than 1024 bytes and up to 2048 bytes.
+**Select examples.** "file size distribution"; "how many files are in the bin ending at 1MiB";
+"small vs large file counts in bucket b1"; "histogram of file sizes"; "object count by size tier".
 **Do-not-select examples.** "list large files" → `api_v1_keys_listKeys` with `keySize`.
-**Answering guidance.** Present as a distribution; don't imply it lists files.
+**Answering guidance.** Present as a distribution; don't imply it lists files or returns a
+cumulative count.
 
 ### `api_v1_utilization_containerCount`
 **Purpose.** Container-count distribution across size tiers.
@@ -672,7 +677,8 @@ directories", "storage consumed by X".
 **Do not use when.** They want to list files (`api_v1_keys_listKeys`), object counts
 (`api_v1_namespace_summary`), or quota (`api_v1_namespace_quota`).
 **Parameters.** `path` (required for a scoped answer), `files` (boolean — include keys in
-breakdown), `replica` (boolean — include replicated sizes), `sortSubPaths` (boolean — sort by size).
+breakdown), `replica` (boolean — include replicated sizes), `sortSubPaths` (boolean, default true —
+return only the 30 largest sub-paths, sorted by size; false returns every sub-path unsorted).
 **Inference.** "biggest subdirectories of /v1/b1" → `path=/v1/b1`, `sortSubPaths=true`; "with
 replication" → `replica=true`.
 **Select examples.** "disk usage of /v1/b1"; "how much space does volume v1 use"; "largest

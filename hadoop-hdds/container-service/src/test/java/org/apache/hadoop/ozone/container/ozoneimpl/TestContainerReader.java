@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.container.ozoneimpl;
 
+import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State.CLOSED;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State.DELETED;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State.RECOVERING;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State.UNHEALTHY;
@@ -34,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.anyList;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
@@ -51,8 +53,11 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
+import org.apache.hadoop.hdds.server.StartupProgress;
+import org.apache.hadoop.hdds.server.StartupProgressMXBean;
 import org.apache.hadoop.hdds.utils.db.InMemoryTestTable;
 import org.apache.hadoop.hdds.utils.db.Table;
+import org.apache.hadoop.ozone.DatanodeStartupPhase;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.container.checksum.ContainerChecksumTreeManager;
@@ -60,6 +65,7 @@ import org.apache.hadoop.ozone.container.checksum.ContainerMerkleTreeTestUtils;
 import org.apache.hadoop.ozone.container.checksum.ContainerMerkleTreeWriter;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
+import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.impl.ContainerSet;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
@@ -82,11 +88,13 @@ import org.apache.hadoop.ozone.container.metadata.DatanodeStoreSchemaOneImpl;
 import org.apache.hadoop.ozone.container.metadata.DatanodeStoreSchemaThreeImpl;
 import org.apache.hadoop.ozone.container.metadata.DatanodeStoreSchemaTwoImpl;
 import org.apache.hadoop.ozone.container.metadata.WitnessedContainerMetadataStore;
+import org.apache.hadoop.ozone.container.replication.ContainerImporter;
 import org.apache.hadoop.util.Time;
 import org.apache.ozone.test.GenericTestUtils.LogCapturer;
 import org.apache.ratis.util.FileUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
 
 /**
  * Test ContainerReader class which loads containers from disks.
@@ -272,6 +280,21 @@ public class TestContainerReader {
     }
 
     return blkNames;
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testContainerReaderProgress(ContainerTestVersionInfo versionInfo) throws Exception {
+    setup(versionInfo);
+    StartupProgress.Step step = new StartupProgress<>(DatanodeStartupPhase.class)
+        .addStep(DatanodeStartupPhase.LOADING_CONTAINERS, hddsVolume.getHddsRootDir().getPath());
+
+    new ContainerReader(volumeSet, hddsVolume, containerSet, conf, true, step).run();
+
+    assertEquals(2, containerSet.containerCount());
+    assertEquals(StartupProgressMXBean.Status.COMPLETE, step.getStatus());
+    assertEquals(2, step.getTotal());
+    assertEquals(2, step.getDone());
+    assertEquals(0, step.getRemainingTime());
   }
 
   @ContainerTestVersionInfo.ContainerTest
@@ -636,8 +659,7 @@ public class TestContainerReader {
     KeyValueContainerData keyValueContainerData =
         new KeyValueContainerData(id, layout,
             (long) StorageUnit.GB.toBytes(5), UUID.randomUUID().toString(),
-            datanodeId.toString());
-    keyValueContainerData.setReplicaIndex(replicaIndex);
+            datanodeId.toString(), null, replicaIndex);
 
     KeyValueContainer keyValueContainer =
         new KeyValueContainer(keyValueContainerData,
@@ -710,6 +732,85 @@ public class TestContainerReader {
         assertEquals(baseCount, store.getMetadataTable()
             .getEstimatedKeyCount());
       }
+    }
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testLeftoverContainerImportFilesCleared(ContainerTestVersionInfo versionInfo) throws Exception {
+    setLayoutAndSchemaVersion(versionInfo);
+    setup(versionInfo);
+    Path copyDir = Files.createDirectories(ContainerImporter.getUntarDirectory(hddsVolume));
+    Path tarball = Files.write(copyDir.resolve(ContainerUtils.getContainerTarName(5)), new byte[1024]);
+    Path untarDir = Files.createDirectories(copyDir.resolve("5").resolve("chunks"));
+    Files.write(untarDir.resolve("5.block"), new byte[1024]);
+
+    // The debug CLI must leave interrupted imports alone.
+    new ContainerReader(volumeSet, hddsVolume, newContainerSet(), conf, false).run();
+    assertThat(tarball).exists();
+    assertThat(untarDir).isNotEmptyDirectory();
+
+    // Startup removes interrupted imports and still loads completed containers.
+    new ContainerReader(volumeSet, hddsVolume, containerSet, conf, true).run();
+    assertThat(copyDir).isEmptyDirectory();
+    assertNotNull(containerSet.getContainer(0));
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testContainerImportCleanupLogsEachFailedFile(ContainerTestVersionInfo versionInfo) throws Exception {
+    setLayoutAndSchemaVersion(versionInfo);
+    setup(versionInfo);
+    Path copyDir = Files.createDirectories(ContainerImporter.getUntarDirectory(hddsVolume));
+    Path first = Files.createFile(copyDir.resolve("5.tar"));
+    Path second = Files.createFile(copyDir.resolve("6.tar"));
+    Path removable = Files.createDirectories(copyDir.resolve("7").resolve("chunks"));
+    Files.createFile(removable.resolve("7.block"));
+
+    LogCapturer logs = LogCapturer.captureLogs(ContainerReader.class);
+    try (MockedStatic<org.apache.commons.io.FileUtils> mocked =
+        mockStatic(org.apache.commons.io.FileUtils.class, invocation -> {
+          if ("forceDelete".equals(invocation.getMethod().getName())) {
+            File file = invocation.getArgument(0);
+            if (file.equals(first.toFile()) || file.equals(second.toFile())) {
+              throw new IOException("simulated deletion failure");
+            }
+          }
+          return invocation.callRealMethod();
+        })) {
+
+      new ContainerReader(volumeSet, hddsVolume, containerSet, conf, true).run();
+
+      assertThat(first).exists();
+      assertThat(second).exists();
+      assertThat(copyDir.resolve("7")).doesNotExist();
+      assertNotNull(containerSet.getContainer(0));
+      assertThat(logs.getOutput()).contains("Failed to remove leftover container import file " + first);
+      assertThat(logs.getOutput()).contains("Failed to remove leftover container import file " + second);
+      assertThat(logs.getOutput()).doesNotContain("java.io.IOException: simulated deletion failure");
+    } finally {
+      logs.stopCapturing();
+    }
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testContainerImportCleanupFailureDoesNotPreventLoading(ContainerTestVersionInfo versionInfo)
+      throws Exception {
+    setLayoutAndSchemaVersion(versionInfo);
+    setup(versionInfo);
+    Path copyDir = ContainerImporter.getUntarDirectory(hddsVolume);
+    Files.createDirectories(copyDir.getParent());
+    // A file in place of the directory makes cleanup fail on every platform.
+    Files.createFile(copyDir);
+
+    LogCapturer logs = LogCapturer.captureLogs(ContainerReader.class);
+    try {
+      new ContainerReader(volumeSet, hddsVolume, containerSet, conf, true).run();
+      assertNotNull(containerSet.getContainer(0));
+      assertThat(logs.getOutput()).contains("Failed to list files in container import directory: " + copyDir);
+      assertThat(logs.getOutput()).doesNotContain("Failed to remove leftover container import files under",
+          "java.io.IOException");
+      assertThat(logs.getOutput()).contains(copyDir.toString());
+    } finally {
+      logs.stopCapturing();
     }
   }
 
@@ -877,5 +978,32 @@ public class TestContainerReader {
     String schemaVersion = versionInfo.getSchemaVersion();
     conf = new OzoneConfiguration();
     ContainerTestVersionInfo.setTestSchemaVersion(schemaVersion, conf);
+  }
+
+  /**
+   * A replica on disk is loaded at startup even if its witnessed entry is DELETED, and the entry then follows the
+   * replica. This is the state after a delete that could not mark the replica deleted on disk and then stopped.
+   */
+  @ContainerTestVersionInfo.ContainerTest
+  public void testReplicaLoadsWhenWitnessEntryIsDeleted(ContainerTestVersionInfo versionInfo) throws Exception {
+    setup(versionInfo);
+    Table<ContainerID, ContainerCreateInfo> entries = mockMetadataStore.getContainerCreateInfoTable();
+    int[] replicaIndexes = {0, 3};
+    for (int i = 0; i < replicaIndexes.length; i++) {
+      createContainerWithId(2 + i, volumeSet, volumeChoosingPolicy, 10L, replicaIndexes[i]).close();
+      entries.put(ContainerID.valueOf(2 + i), ContainerCreateInfo.valueOf(DELETED, -1));
+    }
+    ContainerCache.getInstance(conf).shutdownCache();
+
+    new ContainerReader(volumeSet, hddsVolume, containerSet, conf, true).run();
+
+    for (int i = 0; i < replicaIndexes.length; i++) {
+      Container<?> loaded = containerSet.getContainer(2 + i);
+      assertNotNull(loaded);
+      assertEquals(CLOSED, loaded.getContainerState());
+      ContainerCreateInfo entry = entries.get(ContainerID.valueOf(2 + i));
+      assertEquals(CLOSED, entry.getState());
+      assertEquals(replicaIndexes[i], entry.getReplicaIndex());
+    }
   }
 }

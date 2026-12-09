@@ -24,6 +24,7 @@ import static org.assertj.core.api.Assumptions.assumeThat;
 
 import java.io.IOException;
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.contract.AbstractContractCreateTest;
 import org.apache.hadoop.fs.contract.AbstractContractDeleteTest;
 import org.apache.hadoop.fs.contract.AbstractContractGetFileStatusTest;
@@ -40,6 +41,8 @@ import org.apache.hadoop.ozone.MiniOzoneCluster;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.tools.contract.AbstractContractDistCpTest;
 import org.apache.ozone.test.ClusterForTests;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -63,6 +66,21 @@ abstract class AbstractOzoneContractTest extends ClusterForTests<MiniOzoneCluste
    * @return the FS contract
    */
   abstract AbstractFSContract createOzoneContract(Configuration conf);
+
+  @BeforeAll
+  void beforeAll() throws Exception {
+    startCluster();
+  }
+
+  @AfterAll
+  void afterAll() throws IOException {
+    try {
+      // Contracts cache filesystems for different buckets; release their clients before the cluster's leak check.
+      FileSystem.closeAll();
+    } finally {
+      shutdownCluster();
+    }
+  }
 
   @Override
   protected OzoneConfiguration createOzoneConfig() {

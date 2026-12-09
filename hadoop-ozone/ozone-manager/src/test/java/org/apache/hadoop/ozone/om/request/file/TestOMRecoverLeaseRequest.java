@@ -18,9 +18,20 @@
 package org.apache.hadoop.ozone.om.request.file;
 
 import static org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolClientSideTranslatorPB.setReplicationConfig;
+import static org.apache.hadoop.ozone.om.request.OMRequestTestUtils.blocksWith;
+import static org.apache.hadoop.security.UserGroupInformation.createRemoteUser;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
@@ -31,11 +42,18 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
+import org.apache.hadoop.ipc_.ExternalCall;
+import org.apache.hadoop.ipc_.Server;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.audit.AuditMessage;
+import org.apache.hadoop.ozone.audit.OMAction;
+import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
+import org.apache.hadoop.ozone.om.helpers.OMAuditLogger;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
@@ -56,9 +74,15 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RecoverLeaseRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RecoverLeaseResponse;
+import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
+import org.apache.hadoop.ozone.security.acl.OzoneObj;
+import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.hadoop.security.token.Token;
+import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 /**
  * Tests OMRecoverLeaseRequest.
@@ -71,6 +95,45 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
   @Override
   public BucketLayout getBucketLayout() {
     return BucketLayout.FILE_SYSTEM_OPTIMIZED;
+  }
+
+  @Test
+  public void preExecutePermissionDeniedWhenAclEnabled() {
+    OMRecoverLeaseRequest req = new OMRecoverLeaseRequest(
+        createRecoverLeaseRequest(volumeName, bucketName, keyName, false)) {
+      @Override
+      protected void checkKeyAcls(OzoneManager ozoneManager, String volume,
+          String bucket, String key, IAccessAuthorizer.ACLType aclType,
+          OzoneObj.ResourceType type) throws IOException {
+        throw new OMException("denied", OMException.ResultCodes.PERMISSION_DENIED);
+      }
+    };
+
+    OMException e = assertThrows(OMException.class, () -> req.preExecute(ozoneManager));
+    assertEquals(OMException.ResultCodes.PERMISSION_DENIED, e.getResult());
+    // Simulate what OMExecutionFlow does in its catch block: flush the audit builder
+    OMAuditLogger.log(req.getAuditBuilder());
+    ArgumentCaptor<AuditMessage> captor = ArgumentCaptor.forClass(AuditMessage.class);
+    verify(auditLogger).logWrite(captor.capture());
+    AuditMessage message = captor.getValue();
+    assertEquals(OMAction.RECOVER_LEASE.getAction(), message.getOp());
+    assertSame(e, message.getThrowable());
+  }
+
+  @Test
+  public void preExecuteSetsModificationTime() throws Exception {
+    final OMRequest originalRequest = createRecoverLeaseRequest(volumeName, bucketName, keyName, false);
+    final long before = Time.now();
+    final OMRequest requestWithClientTime = originalRequest.toBuilder()
+        .setRecoverLeaseRequest(
+            originalRequest.getRecoverLeaseRequest().toBuilder()
+                .setModificationTime(1L))
+        .build();
+
+    final OMRequest preExecutedRequest = doPreExecute(requestWithClientTime);
+
+    assertThat(preExecutedRequest.getRecoverLeaseRequest().getModificationTime())
+        .isGreaterThanOrEqualTo(before);
   }
 
   /**
@@ -151,6 +214,82 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
     omClientResponse = validateAndUpdateCacheForCommit(newKeyArgs);
     omResponse = omClientResponse.getOMResponse();
     assertEquals(OzoneManagerProtocolProtos.Status.KEY_ALREADY_CLOSED, omResponse.getStatus());
+  }
+
+  /**
+   * Verify that applying a RecoverLease request does not ask SCM for pipelines. The leader adds them to the
+   * reply afterward, for the last block of the file and the last two blocks of the open file.
+   */
+  @Test
+  public void testPipelinesAreAddedAfterApply() throws Exception {
+    populateNamespace(true, true, true, true);
+
+    final OMResponse applied = validateAndUpdateCache().getOMResponse();
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, applied.getStatus());
+    verify(scmContainerLocationProtocol, never()).getContainerWithPipeline(anyLong());
+    assertThat(blocksWith(applied.getRecoverLeaseResponse().getKeyInfo(), KeyLocation::hasPipeline))
+        .containsOnly(false);
+    assertThat(blocksWith(applied.getRecoverLeaseResponse().getOpenKeyInfo(), KeyLocation::hasPipeline))
+        .containsOnly(false);
+
+    final OMRecoverLeaseRequest request = getOmRecoverLeaseRequest(
+        createRecoverLeaseRequest(volumeName, bucketName, keyName, forceRecovery));
+    final RecoverLeaseResponse reply = request.postExecute(ozoneManager, applied).getRecoverLeaseResponse();
+    assertThat(blocksWith(reply.getKeyInfo(), KeyLocation::hasPipeline)).containsExactly(false, false, true);
+    assertThat(blocksWith(reply.getOpenKeyInfo(), KeyLocation::hasPipeline)).containsExactly(false, true, true);
+  }
+
+  /**
+   * Verify that block tokens are not generated while applying a RecoverLease request, and that the leader issues
+   * them to the calling user afterward, for the same blocks that get a pipeline.
+   */
+  @Test
+  public void testBlockTokensAreAddedAfterApplyForCallingUser() throws Exception {
+    populateNamespace(true, true, true, true);
+    when(ozoneManager.isGrpcBlockTokenEnabled()).thenReturn(true);
+    when(ozoneBlockTokenSecretManager.generateToken(any(), any(), any(), anyLong())).thenReturn(new Token<>());
+
+    final OMResponse applied = validateAndUpdateCache().getOMResponse();
+    verify(ozoneBlockTokenSecretManager, never()).generateToken(any(), any(), any(), anyLong());
+    assertThat(blocksWith(applied.getRecoverLeaseResponse().getKeyInfo(), KeyLocation::hasToken))
+        .containsOnly(false);
+    assertThat(blocksWith(applied.getRecoverLeaseResponse().getOpenKeyInfo(), KeyLocation::hasToken))
+        .containsOnly(false);
+
+    Server.getCurCall().set(new RpcCallerStub(createRemoteUser("alice")));
+    try {
+      final OMRecoverLeaseRequest request = getOmRecoverLeaseRequest(
+          createRecoverLeaseRequest(volumeName, bucketName, keyName, forceRecovery));
+      final RecoverLeaseResponse reply = request.postExecute(ozoneManager, applied).getRecoverLeaseResponse();
+      assertThat(blocksWith(reply.getKeyInfo(), KeyLocation::hasToken)).containsExactly(false, false, true);
+      assertThat(blocksWith(reply.getOpenKeyInfo(), KeyLocation::hasToken)).containsExactly(false, true, true);
+      final ArgumentCaptor<String> tokenUser = ArgumentCaptor.forClass(String.class);
+      verify(ozoneBlockTokenSecretManager, times(3)).generateToken(tokenUser.capture(), any(), any(), anyLong());
+      assertThat(tokenUser.getAllValues()).containsOnly("alice");
+    } finally {
+      Server.getCurCall().remove();
+    }
+  }
+
+  /**
+   * Verify that a RecoverLease request is applied when SCM cannot be reached, and that only the reply fails.
+   */
+  @Test
+  public void testScmFailureDoesNotFailApply() throws Exception {
+    populateNamespace(true, true, true, true);
+    when(scmContainerLocationProtocol.getContainerWithPipeline(anyLong()))
+        .thenThrow(new IOException("SCM is not reachable"));
+
+    final OMResponse applied = validateAndUpdateCache().getOMResponse();
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, applied.getStatus());
+    assertThat(omMetadataManager.getOpenKeyTable(getBucketLayout()).get(getOpenFileName()).getMetadata())
+        .containsKey(OzoneConsts.LEASE_RECOVERY);
+
+    final OMRecoverLeaseRequest request = getOmRecoverLeaseRequest(
+        createRecoverLeaseRequest(volumeName, bucketName, keyName, forceRecovery));
+    final OMException e = assertThrows(OMException.class, () -> request.postExecute(ozoneManager, applied));
+    assertEquals(OMException.ResultCodes.SCM_GET_PIPELINE_EXCEPTION, e.getResult());
+    assertEquals("SCM is not reachable", e.getMessage());
   }
 
   /**
@@ -354,6 +493,60 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
     assertNotNull(keyInfo);
   }
 
+  @Test
+  public void testLeaseSoftLimitUsesTimeOfRequest() throws Exception {
+    populateNamespace(true, true, true, true);
+    ozoneManager.getConfiguration().set(OzoneConfigKeys.OZONE_OM_LEASE_SOFT_LIMIT, "60s");
+    final long openKeyModificationTime = getOpenKeyInfo().getModificationTime();
+    final long requestModificationTime = openKeyModificationTime + 60_000L;
+
+    final OMClientResponse omClientResponse = validateAndUpdateCache(requestModificationTime);
+    final OMResponse omResponse = omClientResponse.getOMResponse();
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, omResponse.getStatus());
+
+    final OmKeyInfo openKeyInfo = getOpenKeyInfo();
+    assertEquals(requestModificationTime, openKeyInfo.getModificationTime());
+    assertThat(openKeyInfo.getMetadata()).containsEntry(OzoneConsts.LEASE_RECOVERY, "true");
+  }
+
+  @Test
+  public void testLeaseSoftLimitRejectsTimeOfRequestInsideSoftLimit() throws Exception {
+    populateNamespace(true, true, true, true);
+    final long openKeyModificationTime = getOpenKeyInfo().getModificationTime();
+    final long requestModificationTime = openKeyModificationTime - 60_000L;
+
+    final OMClientResponse omClientResponse = validateAndUpdateCache(requestModificationTime);
+    final OMResponse omResponse = omClientResponse.getOMResponse();
+    assertEquals(OzoneManagerProtocolProtos.Status.KEY_UNDER_LEASE_SOFT_LIMIT_PERIOD, omResponse.getStatus());
+  }
+
+  @Test
+  public void testLeaseSoftLimitUsesLocalTimeIfRequestHasNone() throws Exception {
+    populateNamespace(true, true, true, true);
+    final long before = Time.now();
+    final OMRequest request = createRecoverLeaseRequest(volumeName, bucketName, keyName, false);
+
+    final OMClientResponse omClientResponse = getOmRecoverLeaseRequest(request).validateAndUpdateCache(
+        ozoneManager, 100L);
+    final OMResponse omResponse = omClientResponse.getOMResponse();
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, omResponse.getStatus());
+
+    final OmKeyInfo openKeyInfo = getOpenKeyInfo();
+    assertThat(openKeyInfo.getModificationTime()).isGreaterThanOrEqualTo(before);
+  }
+
+  @Test
+  public void testLeaseSoftLimitRejectsLocalTimeInsideSoftLimitIfRequestHasNone() throws Exception {
+    populateNamespace(true, true, true, true);
+    ozoneManager.getConfiguration().set(OzoneConfigKeys.OZONE_OM_LEASE_SOFT_LIMIT, "60s");
+    final OMRequest request = createRecoverLeaseRequest(volumeName, bucketName, keyName, false);
+
+    final OMClientResponse omClientResponse = getOmRecoverLeaseRequest(request).validateAndUpdateCache(
+        ozoneManager, 100L);
+    final OMResponse omResponse = omClientResponse.getOMResponse();
+    assertEquals(OzoneManagerProtocolProtos.Status.KEY_UNDER_LEASE_SOFT_LIMIT_PERIOD, omResponse.getStatus());
+  }
+
   private KeyArgs getNewKeyArgs(OmKeyInfo omKeyInfo, long deltaLength) throws IOException {
     OmKeyLocationInfoGroup omKeyLocationInfoGroup = omKeyInfo.getLatestVersionLocations();
     List<OmKeyLocationInfo> omKeyLocationInfoList = omKeyLocationInfoGroup.getBlocksLatestVersionOnly();
@@ -377,7 +570,7 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
         .setDataSize(keyArgs.getDataSize())
         .addAllMetadata(KeyValueUtil.toProtobuf(keyArgs.getMetadata()))
         .addAllKeyLocations(locationInfoList.stream()
-            .map(info -> info.getProtobuf(ClientVersion.CURRENT_VERSION))
+            .map(info -> info.getProtobuf(ClientVersion.CURRENT))
             .collect(Collectors.toList()));
     setReplicationConfig(keyArgs.getReplicationConfig(), keyArgsBuilder);
     return keyArgsBuilder.build();
@@ -415,6 +608,12 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
 
     // Set lease soft limit to 0
     ozoneManager.getConfiguration().set(OzoneConfigKeys.OZONE_OM_LEASE_SOFT_LIMIT, "0s");
+  }
+
+  private OmKeyInfo getOpenKeyInfo() throws IOException {
+    final OmKeyInfo openKeyInfo = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(getOpenFileName());
+    assertNotNull(openKeyInfo);
+    return openKeyInfo;
   }
 
   protected OMRequest createAllocateBlockRequest(String volumeName, String bucketName, String keyName) {
@@ -456,6 +655,17 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
     OMClientResponse omClientResponse =
         omRecoverLeaseRequest.validateAndUpdateCache(ozoneManager, 100L);
     return omClientResponse;
+  }
+
+  private OMClientResponse validateAndUpdateCache(long modificationTime) throws Exception {
+    final OMRequest preExecutedRequest = doPreExecute(createRecoverLeaseRequest(
+        volumeName, bucketName, keyName, forceRecovery));
+    final OMRequest request = preExecutedRequest.toBuilder()
+        .setRecoverLeaseRequest(preExecutedRequest.getRecoverLeaseRequest().toBuilder()
+            .setModificationTime(modificationTime))
+        .build();
+    final OMRecoverLeaseRequest omRecoverLeaseRequest = getOmRecoverLeaseRequest(request);
+    return omRecoverLeaseRequest.validateAndUpdateCache(ozoneManager, 100L);
   }
 
   @Nonnull
@@ -606,6 +816,20 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
 
     return omMetadataManager.getOzonePathKey(volumeId, bucketId, parentId,
         omKeyInfo.getFileName());
+  }
+
+  private static final class RpcCallerStub extends ExternalCall<String> {
+    private final UserGroupInformation remoteUser;
+
+    RpcCallerStub(UserGroupInformation remoteUser) {
+      super(null);
+      this.remoteUser = remoteUser;
+    }
+
+    @Override
+    public UserGroupInformation getRemoteUser() {
+      return remoteUser;
+    }
   }
 
 }

@@ -66,12 +66,8 @@ final class S3ConditionalDelete {
       throws IOException {
     boolean conditional = StringUtils.isNotBlank(deletePreconditionEtag);
     try {
-      if (conditional) {
-        protocol.deleteKey(volumeName, bucketName, keyName, false,
-            parseETag(deletePreconditionEtag.trim()));
-      } else {
-        protocol.deleteKey(volumeName, bucketName, keyName, false);
-      }
+      protocol.deleteKey(volumeName, bucketName, keyName, false,
+          conditional ? parseETag(deletePreconditionEtag.trim()) : null);
       return new Result(Outcome.DELETED, null);
     } catch (OMException ex) {
       return mapOmException(ex, conditional);

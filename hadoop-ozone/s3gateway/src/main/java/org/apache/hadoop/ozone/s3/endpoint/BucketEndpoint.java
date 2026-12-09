@@ -66,6 +66,7 @@ import org.apache.hadoop.ozone.s3.util.ContinueToken;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import org.apache.hadoop.ozone.s3.util.S3StorageType;
+import org.apache.hadoop.ozone.s3.util.S3Utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -105,21 +106,23 @@ public class BucketEndpoint extends BucketOperationHandler {
 
   @Override
   Response handleGetRequest(S3RequestContext context, String bucketName) throws IOException, OS3Exception {
-    final String continueToken = queryParams().get(QueryParams.CONTINUATION_TOKEN);
+    if (isListObjectVersions()) {
+      context.setAction(S3GAction.LIST_OBJECT_VERSIONS);
+    }
+    final String continueToken = isListObjectVersions() ? null : queryParams().get(QueryParams.CONTINUATION_TOKEN);
     final String delimiter = queryParams().containsKey(QueryParams.DELIMITER) ?
         queryParams().get(QueryParams.DELIMITER) : null;
     final String encodingType = queryParams().get(QueryParams.ENCODING_TYPE);
-    final String marker = queryParams().get(QueryParams.MARKER);
+    final String marker = getListMarker();
     int maxKeys = queryParams().getInt(QueryParams.MAX_KEYS, 1000);
     String prefix = queryParams().get(QueryParams.PREFIX, "");
-    String startAfter = queryParams().get(QueryParams.START_AFTER);
+    String startAfter = isListObjectVersions() ? null : queryParams().get(QueryParams.START_AFTER);
     boolean includeOwner = shouldIncludeOwnerInListResponse();
     Iterator<? extends OzoneKey> ozoneKeyIterator = null;
     // AWS S3 treats an empty continuation-token as no token: list from the
     // start and echo the empty token back (see setContinueToken below).
-    ContinueToken decodedToken =
-        (continueToken == null || continueToken.isEmpty())
-            ? null : ContinueToken.decodeFromString(continueToken);
+    ContinueToken decodedToken = (continueToken == null || continueToken.isEmpty())
+        ? null : ContinueToken.decodeFromString(continueToken);
     OzoneBucket bucket = null;
 
     try {
@@ -132,17 +135,12 @@ public class BucketEndpoint extends BucketOperationHandler {
 
       // If continuation token and start after both are provided, then we
       // ignore start After
-      String prevKey = decodedToken != null ? decodedToken.getLastKey()
-          : startAfter;
+      String prevKey = decodedToken != null ? decodedToken.getLastKey() : startAfter;
 
-      // If shallow is true, only list immediate children
-      // delimited by OZONE_URI_DELIMITER
-      boolean shallow = listKeysShallowEnabled
-          && OZONE_URI_DELIMITER.equals(delimiter);
-
-      bucket = context.getVolume().getBucket(bucketName);
+      bucket = context.getBucket(bucketName);
       S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
 
+      boolean shallow = listKeysShallowEnabled && OZONE_URI_DELIMITER.equals(delimiter);
       ozoneKeyIterator = bucket.listKeys(prefix, prevKey, shallow);
     } catch (OMException ex) {
       getMetrics().updateGetBucketFailureStats(context.getStartNanos());
@@ -175,7 +173,7 @@ public class BucketEndpoint extends BucketOperationHandler {
     response.setContinueToken(continueToken);
     response.setStartAfter(EncodingTypeObject.createNullable(startAfter, encodingType));
 
-    String prevDir = decodedToken != null ? decodedToken.getLastDir() : null;
+    String prevDir = getPreviousDirectory(decodedToken, prefix, delimiter);
     String lastKey = null;
     int count = 0;
     if (maxKeys > 0) {
@@ -190,25 +188,24 @@ public class BucketEndpoint extends BucketOperationHandler {
           }
           String relativeKeyName = next.getName().substring(prefix.length());
 
-          int depth = StringUtils.countMatches(relativeKeyName, delimiter);
           if (!StringUtils.isEmpty(delimiter)) {
-            if (depth > 0) {
+            int delimiterIndex = relativeKeyName.indexOf(delimiter);
+            if (delimiterIndex >= 0) {
               // means key has multiple delimiters in its value.
               // ex: dir/dir1/dir2, where delimiter is "/" and prefix is dir/
-              String dirName = relativeKeyName.substring(0, relativeKeyName
-                  .indexOf(delimiter));
+              // Keys that equal prefix + delimiter (ex: dir/ with prefix dir and
+              // delimiter /) also hit this branch and become a common prefix.
+              String dirName = relativeKeyName.substring(0, delimiterIndex);
               if (!dirName.equals(prevDir)) {
-                response.addPrefix(EncodingTypeObject.createNullable(
-                    prefix + dirName + delimiter, encodingType));
                 prevDir = dirName;
+                String commonPrefix = prefix + dirName + delimiter;
+                // AWS omits common prefixes at or before start-after; startAfter also holds marker and key-marker.
+                if (StringUtils.startsWith(startAfter, commonPrefix)) {
+                  continue;
+                }
+                response.addPrefix(EncodingTypeObject.createNullable(commonPrefix, encodingType));
                 count++;
               }
-            } else if (relativeKeyName.endsWith(delimiter)) {
-              // means or key is same as prefix with delimiter at end and ends with
-              // delimiter. ex: dir/, where prefix is dir and delimiter is /
-              response.addPrefix(
-                  EncodingTypeObject.createNullable(relativeKeyName, encodingType));
-              count++;
             } else {
               // means our key is matched with prefix if prefix is given and it
               // does not have any common prefix.
@@ -252,7 +249,46 @@ public class BucketEndpoint extends BucketOperationHandler {
     context.getPerf().appendCount(keyCount);
     context.getPerf().appendOpLatencyNanos(opLatencyNs);
     response.setKeyCount(keyCount);
-    return Response.ok(response).build();
+    return Response.ok(toListResult(response)).build();
+  }
+
+  private static String getPreviousDirectory(ContinueToken token, String prefix, String delimiter) {
+    if (token == null) {
+      return null;
+    }
+    // The token encodes an empty directory name as null. Recover it from the last key.
+    if (token.getLastDir() == null && StringUtils.isNotEmpty(delimiter)
+        && token.getLastKey().startsWith(prefix + delimiter)) {
+      return "";
+    }
+    return token.getLastDir();
+  }
+
+  private boolean isListObjectVersions() {
+    return queryParams().get(QueryParams.VERSIONS) != null;
+  }
+
+  /** ListObjectVersions lists the same keys as ListObjects (V1), but paginates with key-marker instead of marker. */
+  private String getListMarker() throws OS3Exception {
+    if (!isListObjectVersions()) {
+      return queryParams().get(QueryParams.MARKER);
+    }
+    final String keyMarker = queryParams().get(QueryParams.KEY_MARKER);
+    final String versionIdMarker = queryParams().get(QueryParams.VERSION_ID_MARKER);
+    if (StringUtils.isNotEmpty(versionIdMarker)) {
+      if (StringUtils.isEmpty(keyMarker)) {
+        throw newError(S3ErrorTable.INVALID_ARGUMENT, "A version-id marker cannot be specified without a key marker");
+      }
+      if (isUnsupportedVersionId(versionIdMarker)) {
+        throw newError(S3ErrorTable.NOT_IMPLEMENTED, versionIdMarker);
+      }
+    }
+    return keyMarker;
+  }
+
+  private Object toListResult(ListObjectResponse response) {
+    return isListObjectVersions()
+        ? ListVersionsResult.of(response, queryParams().get(QueryParams.VERSION_ID_MARKER)) : response;
   }
 
   private int validateMaxKeys(int maxKeys) throws OS3Exception {
@@ -296,7 +332,7 @@ public class BucketEndpoint extends BucketOperationHandler {
     S3RequestContext context = new S3RequestContext(this, S3GAction.HEAD_BUCKET);
     long startNanos = context.getStartNanos();
     try {
-      OzoneBucket bucket = getVolume().getBucket(bucketName);
+      OzoneBucket bucket = context.getBucket(bucketName);
       S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
       auditReadSuccess(context.getAction());
       getMetrics().updateHeadBucketSuccessStats(startNanos);
@@ -346,15 +382,23 @@ public class BucketEndpoint extends BucketOperationHandler {
       MultiDeleteRequest request
   ) throws OS3Exception, IOException {
     S3RequestContext context = new S3RequestContext(this, S3GAction.MULTI_DELETE);
+    // Content-MD5 is the integrity check for this body. Reject a mismatch before any key is deleted.
+    validateDeleteContentMD5(bucketName, request);
 
     if (request.getObjects() != null
         && request.getObjects().size() > S3Consts.S3_DELETE_OBJECTS_MAX_KEYS) {
       throw newError(S3ErrorTable.MALFORMED_XML, bucketName);
     }
 
+    // Only the null version can be deleted; ignoring any other VersionId would delete the current object instead.
+    if (request.getObjects() != null
+        && request.getObjects().stream().anyMatch(o -> isUnsupportedVersionId(o.getVersionId()))) {
+      throw newError(S3ErrorTable.NOT_IMPLEMENTED, bucketName);
+    }
+
     final OzoneBucket bucket;
     try {
-      bucket = getVolume().getBucket(bucketName);
+      bucket = context.getBucket(bucketName);
     } catch (OMException ex) {
       throw newError(bucketName, ex);
     } catch (IOException ex) {
@@ -375,7 +419,7 @@ public class BucketEndpoint extends BucketOperationHandler {
       try {
         S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
         if (hasConditionalDeletes) {
-          String volumeName = getVolume().getName();
+          String volumeName = bucket.getVolumeName();
           for (DeleteObject keyToDelete : request.getObjects()) {
             deleteSingleObject(volumeName, bucketName, keyToDelete, result, request.isQuiet(),
                 failedDeletes);
@@ -389,11 +433,15 @@ public class BucketEndpoint extends BucketOperationHandler {
                 ResultCodes.KEY_NOT_FOUND.name().equals(error.getCode());
             if (deleted) {
               if (!request.isQuiet()) {
-                result.addDeleted(new DeletedObject(d.getKey()));
+                DeletedObject deletedObject = new DeletedObject(d.getKey());
+                deletedObject.setVersionId(d.getVersionId());
+                result.addDeleted(deletedObject);
               }
             } else {
               failedDeletes.add(d.getKey());
-              result.addError(new Error(d.getKey(), error.getCode(), error.getMessage()));
+              Error deleteError = new Error(d.getKey(), error.getCode(), error.getMessage());
+              deleteError.setVersionId(d.getVersionId());
+              result.addError(deleteError);
             }
           }
         }
@@ -425,6 +473,13 @@ public class BucketEndpoint extends BucketOperationHandler {
     return result;
   }
 
+  private void validateDeleteContentMD5(String bucketName, MultiDeleteRequest request) throws OS3Exception {
+    String clientContentMD5 = getHeaders().getHeaderString(S3Consts.CHECKSUM_HEADER);
+    if (clientContentMD5 != null) {
+      S3Utils.validateContentMD5(clientContentMD5, request.getBodyContentMD5(), bucketName);
+    }
+  }
+
   private void deleteSingleObject(String volumeName, String bucketName,
       DeleteObject deleteObject, MultiDeleteResponse result, boolean quiet,
       List<String> failedDeletes) throws IOException {
@@ -437,17 +492,21 @@ public class BucketEndpoint extends BucketOperationHandler {
     case NOT_FOUND_UNCONDITIONAL:
     case DIRECTORY_NOT_EMPTY:
       if (!quiet) {
-        result.addDeleted(new DeletedObject(key));
+        DeletedObject deletedObject = new DeletedObject(key);
+        deletedObject.setVersionId(deleteObject.getVersionId());
+        result.addDeleted(deletedObject);
       }
       break;
     case PRECONDITION_FAILED:
-      addPreconditionFailedError(result, key);
+      addPreconditionFailedError(result, deleteObject);
       failedDeletes.add(key);
       break;
     case FAILED:
       OMException ex = deleteResult.getOmException();
       failedDeletes.add(key);
-      result.addError(new Error(key, ex.getResult().name(), ex.getMessage()));
+      Error deleteError = new Error(key, ex.getResult().name(), ex.getMessage());
+      deleteError.setVersionId(deleteObject.getVersionId());
+      result.addError(deleteError);
       break;
     default:
       throw new IllegalStateException("Unexpected delete outcome: "
@@ -455,10 +514,11 @@ public class BucketEndpoint extends BucketOperationHandler {
     }
   }
 
-  private static void addPreconditionFailedError(MultiDeleteResponse result,
-      String key) {
-    result.addError(new Error(key, S3ErrorTable.PRECOND_FAILED.getCode(),
-        S3ErrorTable.PRECOND_FAILED.getErrorMessage()));
+  private static void addPreconditionFailedError(MultiDeleteResponse result, DeleteObject deleteObject) {
+    Error error = new Error(deleteObject.getKey(), S3ErrorTable.PRECOND_FAILED.getCode(),
+        S3ErrorTable.PRECOND_FAILED.getErrorMessage());
+    error.setVersionId(deleteObject.getVersionId());
+    result.addError(error);
   }
 
   void auditMultiDeleteFailure(S3RequestContext context, List<String> deleteKeys, Throwable ex) {
@@ -502,6 +562,7 @@ public class BucketEndpoint extends BucketOperationHandler {
         .add(new ListMultipartUploadsHandler())
         .add(new BucketTaggingHandler())
         .add(new BucketLifecycleHandler())
+        .add(new BucketOperationNotImplementedHandler())
         .add(new BucketCrudHandler())
         .add(this)
         .build();
@@ -538,6 +599,6 @@ public class BucketEndpoint extends BucketOperationHandler {
   private boolean shouldIncludeOwnerInListResponse() {
     int listType = queryParams().getInt(QueryParams.LIST_TYPE, 1);
     boolean fetchOwner = queryParams().getBoolean(QueryParams.FETCH_OWNER, false);
-    return listType != 2 || fetchOwner;
+    return isListObjectVersions() || listType != 2 || fetchOwner;
   }
 }
