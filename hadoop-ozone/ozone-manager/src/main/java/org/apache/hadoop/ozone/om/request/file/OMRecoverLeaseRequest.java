@@ -126,7 +126,8 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
     return request.toBuilder()
         .setRecoverLeaseRequest(
             recoverLeaseRequest.toBuilder()
-                .setKeyName(normalizedKeyPath))
+                .setKeyName(normalizedKeyPath)
+                .setModificationTime(Time.now()))
         .build();
   }
 
@@ -234,9 +235,13 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
     if (openKeyInfo.getMetadata().containsKey(OzoneConsts.LEASE_RECOVERY)) {
       LOG.debug("Key: " + keyName + " is already under recovery");
     } else {
+      final RecoverLeaseRequest recoverLeaseRequest = getOmRequest().getRecoverLeaseRequest();
+      // Preserve apply-time behavior for entries written before modificationTime was added.
+      final long modificationTime = recoverLeaseRequest.hasModificationTime() ?
+          recoverLeaseRequest.getModificationTime() : Time.now();
       final long leaseSoftLimit = ozoneManager.getConfiguration()
           .getTimeDuration(OZONE_OM_LEASE_SOFT_LIMIT, OZONE_OM_LEASE_SOFT_LIMIT_DEFAULT, TimeUnit.MILLISECONDS);
-      if (!force && Time.now() < openKeyInfo.getModificationTime() + leaseSoftLimit) {
+      if (!force && modificationTime < openKeyInfo.getModificationTime() + leaseSoftLimit) {
         throw new OMException("Open Key " + keyName + " updated recently and is inside soft limit period",
             KEY_UNDER_LEASE_SOFT_LIMIT_PERIOD);
       }
@@ -244,7 +249,7 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
           .addMetadata(OzoneConsts.LEASE_RECOVERY, "true")
           .setUpdateID(transactionLogIndex)
           .build();
-      openKeyInfo.setModificationTime(Time.now());
+      openKeyInfo.setModificationTime(modificationTime);
       // add to cache.
       omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
           dbOpenFileKey, openKeyInfo, transactionLogIndex);
