@@ -24,6 +24,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
+import org.apache.hadoop.metrics2.MetricsCollector;
+import org.apache.hadoop.metrics2.MetricsRecordBuilder;
+import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.annotation.Metric;
 import org.apache.hadoop.metrics2.annotation.Metrics;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
@@ -31,8 +34,8 @@ import org.apache.hadoop.metrics2.lib.Interns;
 import org.apache.hadoop.metrics2.lib.MetricsRegistry;
 import org.apache.hadoop.metrics2.lib.MutableCounterLong;
 import org.apache.hadoop.metrics2.lib.MutableQuantiles;
-import org.apache.hadoop.metrics2.lib.MutableRate;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.util.ConcurrentMutableRate;
 import org.apache.hadoop.ozone.util.MetricUtil;
 
 /**
@@ -40,7 +43,7 @@ import org.apache.hadoop.ozone.util.MetricUtil;
  * pipelines.
  */
 @Metrics(about = "Client Metrics", context = OzoneConsts.OZONE)
-public final class ContainerClientMetrics {
+public final class ContainerClientMetrics implements MetricsSource {
   private static ContainerClientMetrics instance;
   @VisibleForTesting
   static int referenceCount = 0;
@@ -54,14 +57,18 @@ public final class ContainerClientMetrics {
   @Metric
   private MutableCounterLong totalWriteChunkBytes;
 
-  @Metric
-  private MutableRate hsyncSynchronizedWorkNs;
-  @Metric
-  private MutableRate hsyncSendWriteChunkNs;
-  @Metric
-  private MutableRate hsyncWaitForFlushNs;
-  @Metric
-  private MutableRate hsyncWatchForCommitNs;
+  private final ConcurrentMutableRate hsyncSynchronizedWorkNs =
+      new ConcurrentMutableRate("HsyncSynchronizedWorkNs",
+          "Time spent in synchronized hsync work in nanoseconds", false);
+  private final ConcurrentMutableRate hsyncSendWriteChunkNs =
+      new ConcurrentMutableRate("HsyncSendWriteChunkNs",
+          "Time spent sending writeChunk during hsync in nanoseconds", false);
+  private final ConcurrentMutableRate hsyncWaitForFlushNs =
+      new ConcurrentMutableRate("HsyncWaitForFlushNs",
+          "Time spent waiting for flush during hsync in nanoseconds", false);
+  private final ConcurrentMutableRate hsyncWatchForCommitNs =
+      new ConcurrentMutableRate("HsyncWatchForCommitNs",
+          "Time spent watching for commit during hsync in nanoseconds", false);
   @Metric
   private MutableCounterLong writeChunksDuringWrite;
   @Metric
@@ -194,6 +201,16 @@ public final class ContainerClientMetrics {
     MetricUtil.stop(datanodeHsyncLatencyNs);
   }
 
+  @Override
+  public void getMetrics(MetricsCollector collector, boolean all) {
+    MetricsRecordBuilder builder = collector.addRecord(registry.info());
+    registry.snapshot(builder, all);
+    hsyncSynchronizedWorkNs.snapshot(builder, all);
+    hsyncSendWriteChunkNs.snapshot(builder, all);
+    hsyncWaitForFlushNs.snapshot(builder, all);
+    hsyncWatchForCommitNs.snapshot(builder, all);
+  }
+
   public void recordWriteChunk(Pipeline pipeline, long chunkSizeBytes) {
     writeChunkCallsByPipeline.computeIfAbsent(pipeline.getId(),
         pipelineID -> registry.newCounter(
@@ -304,19 +321,19 @@ public final class ContainerClientMetrics {
     return writeChunksCallsByLeaders;
   }
 
-  public MutableRate getHsyncSynchronizedWorkNs() {
+  public ConcurrentMutableRate getHsyncSynchronizedWorkNs() {
     return hsyncSynchronizedWorkNs;
   }
 
-  public MutableRate getHsyncSendWriteChunkNs() {
+  public ConcurrentMutableRate getHsyncSendWriteChunkNs() {
     return hsyncSendWriteChunkNs;
   }
 
-  public MutableRate getHsyncWaitForFlushNs() {
+  public ConcurrentMutableRate getHsyncWaitForFlushNs() {
     return hsyncWaitForFlushNs;
   }
 
-  public MutableRate getHsyncWatchForCommitNs() {
+  public ConcurrentMutableRate getHsyncWatchForCommitNs() {
     return hsyncWatchForCommitNs;
   }
 

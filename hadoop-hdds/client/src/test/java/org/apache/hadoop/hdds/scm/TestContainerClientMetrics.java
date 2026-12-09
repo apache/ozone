@@ -17,16 +17,24 @@
 
 package org.apache.hadoop.hdds.scm;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
+import org.apache.hadoop.metrics2.AbstractMetric;
+import org.apache.hadoop.metrics2.MetricsRecord;
+import org.apache.hadoop.metrics2.MetricsSource;
+import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -36,6 +44,13 @@ import org.junit.jupiter.api.Test;
 public class TestContainerClientMetrics {
   @BeforeEach
   public void setup() {
+    while (ContainerClientMetrics.referenceCount > 0) {
+      ContainerClientMetrics.release();
+    }
+  }
+
+  @AfterEach
+  public void tearDown() {
     while (ContainerClientMetrics.referenceCount > 0) {
       ContainerClientMetrics.release();
     }
@@ -101,6 +116,72 @@ public class TestContainerClientMetrics {
 
     ContainerClientMetrics.acquire();
     assertNotNull(ContainerClientMetrics.acquire());
+  }
+
+  @Test
+  public void testHsyncRateNamesAreUnchanged() {
+    ContainerClientMetrics metrics = ContainerClientMetrics.acquire();
+
+    metrics.getHsyncSynchronizedWorkNs().add(10);
+    metrics.getHsyncSynchronizedWorkNs().add(20);
+    metrics.getHsyncSendWriteChunkNs().add(100);
+    metrics.getHsyncWaitForFlushNs().add(200);
+    metrics.getHsyncWatchForCommitNs().add(300);
+
+    Map<String, Number> values = snapshotMetrics(metrics);
+
+    assertEquals(2L, values.get("HsyncSynchronizedWorkNsNumOps").longValue());
+    assertEquals(15.0, values.get("HsyncSynchronizedWorkNsAvgTime").doubleValue(), 0.001);
+    assertEquals(1L, values.get("HsyncSendWriteChunkNsNumOps").longValue());
+    assertEquals(100.0, values.get("HsyncSendWriteChunkNsAvgTime").doubleValue(), 0.001);
+    assertEquals(1L, values.get("HsyncWaitForFlushNsNumOps").longValue());
+    assertEquals(200.0, values.get("HsyncWaitForFlushNsAvgTime").doubleValue(), 0.001);
+    assertEquals(1L, values.get("HsyncWatchForCommitNsNumOps").longValue());
+    assertEquals(300.0, values.get("HsyncWatchForCommitNsAvgTime").doubleValue(), 0.001);
+
+    assertThat(values).doesNotContainKeys(
+        "HsyncSynchronizedWorkNsStdevTime",
+        "HsyncSendWriteChunkNsStdevTime",
+        "HsyncWaitForFlushNsStdevTime",
+        "HsyncWatchForCommitNsStdevTime");
+  }
+
+  @Test
+  public void testHsyncRatesAreInTheRegistryRecord() {
+    ContainerClientMetrics metrics = ContainerClientMetrics.acquire();
+    metrics.recordWriteChunk(
+        createPipeline(PipelineID.randomId(), DatanodeID.randomID()), 42);
+    metrics.getHsyncWatchForCommitNs().add(5);
+
+    MetricsCollectorImpl collector = new MetricsCollectorImpl();
+    metrics.getMetrics(collector, true);
+    assertEquals(1, collector.getRecords().size());
+
+    MetricsRecord record = collector.getRecords().get(0);
+    assertEquals(ContainerClientMetrics.class.getSimpleName(), record.name());
+    Map<String, Number> values = new HashMap<>();
+    for (AbstractMetric metric : record.metrics()) {
+      values.put(metric.name(), metric.value());
+    }
+    assertEquals(1L, values.get("TotalWriteChunkCalls").longValue());
+    assertEquals(42L, values.get("TotalWriteChunkBytes").longValue());
+    assertEquals(1L, values.get("HsyncWatchForCommitNsNumOps").longValue());
+    assertThat(values).containsKeys(
+        "HsyncSynchronizedWorkNsNumOps",
+        "HsyncSendWriteChunkNsNumOps",
+        "HsyncWaitForFlushNsNumOps");
+  }
+
+  private static Map<String, Number> snapshotMetrics(MetricsSource source) {
+    MetricsCollectorImpl collector = new MetricsCollectorImpl();
+    source.getMetrics(collector, true);
+    Map<String, Number> values = new HashMap<>();
+    for (MetricsRecord record : collector.getRecords()) {
+      for (AbstractMetric metric : record.metrics()) {
+        values.put(metric.name(), metric.value());
+      }
+    }
+    return values;
   }
 
   private Pipeline createPipeline(PipelineID piplineId, DatanodeID leaderId) {
