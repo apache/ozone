@@ -91,8 +91,8 @@ public final class SnapDiffJobStore implements AutoCloseable {
   private static final String NEW_LIST_SUFFIX = "-new-list";
   private static final String OLD_LIST_SUFFIX = "-old-list";
   private static final String CAND_IDS_SUFFIX = "-cand-ids";
-  private static final String DIR_FROM_LOOKUP_KEYS_SUFFIX = "-from-dir-lookup-keys";
-  private static final String DIR_TO_LOOKUP_KEYS_SUFFIX = "-to-dir-lookup-keys";
+  private static final String FROM_LOOKUP_KEYS_SUFFIX = "-from-lookup-keys";
+  private static final String TO_LOOKUP_KEYS_SUFFIX = "-to-lookup-keys";
   private static final String TO_EDGES_SUFFIX = "-to-edges";
   private static final String FROM_EDGES_SUFFIX = "-from-edges";
   private static final String CLASSIFIED_CREATE_SUFFIX = "-cls-create";
@@ -128,15 +128,15 @@ public final class SnapDiffJobStore implements AutoCloseable {
   private ColumnFamilyHandle diffCandidatesCf;
   private boolean diffCandidatesSpilled;
 
-  private String dirFromLookupKeysCfName;
-  private final NavigableSet<byte[]> dirFromLookupKeys;
-  private ColumnFamilyHandle dirFromLookupKeysCf;
-  private boolean dirFromLookupKeysSpilled;
+  private String fromLookupKeysCfName;
+  private final NavigableSet<byte[]> fromLookupKeys;
+  private ColumnFamilyHandle fromLookupKeysCf;
+  private boolean fromLookupKeysSpilled;
 
-  private String dirToLookupKeysCfName;
-  private final NavigableSet<byte[]> dirToLookupKeys;
-  private ColumnFamilyHandle dirToLookupKeysCf;
-  private boolean dirToLookupKeysSpilled;
+  private String toLookupKeysCfName;
+  private final NavigableSet<byte[]> toLookupKeys;
+  private ColumnFamilyHandle toLookupKeysCf;
+  private boolean toLookupKeysSpilled;
 
   private final Set<Long> deletedDirectoryIds;
   private final Set<Long> renamedDirectoryIds;
@@ -183,8 +183,8 @@ public final class SnapDiffJobStore implements AutoCloseable {
     this.writeOptions = new ManagedWriteOptions();
     this.pendingOps = 0;
     this.diffCandidates = new HashSet<>();
-    this.dirFromLookupKeys = new TreeSet<>(LOOKUP_KEY_COMPARATOR);
-    this.dirToLookupKeys = new TreeSet<>(LOOKUP_KEY_COMPARATOR);
+    this.fromLookupKeys = new TreeSet<>(LOOKUP_KEY_COMPARATOR);
+    this.toLookupKeys = new TreeSet<>(LOOKUP_KEY_COMPARATOR);
     this.deletedDirectoryIds = new HashSet<>();
     this.renamedDirectoryIds = new HashSet<>();
   }
@@ -491,65 +491,65 @@ public final class SnapDiffJobStore implements AutoCloseable {
   }
 
   /** Records a directory-table key touched in a DAG delta SST scan (put or tombstone). */
-  public void addFromDirLookupKey(byte[] tableKey) throws IOException {
-    if (dirFromLookupKeysSpilled) {
-      batchPut(dirFromLookupKeysCf, tableKey, presentMarker);
+  public void addFromLookupKey(byte[] tableKey) throws IOException {
+    if (fromLookupKeysSpilled) {
+      batchPut(fromLookupKeysCf, tableKey, presentMarker);
       return;
     }
-    if (dirFromLookupKeys.size() >= maxInMemoryEntries) {
-      spillDirFromLookupKeys();
+    if (fromLookupKeys.size() >= maxInMemoryEntries) {
+      spillFromLookupKeys();
     }
-    if (dirFromLookupKeysSpilled) {
-      batchPut(dirFromLookupKeysCf, tableKey, presentMarker);
+    if (fromLookupKeysSpilled) {
+      batchPut(fromLookupKeysCf, tableKey, presentMarker);
     } else {
-      dirFromLookupKeys.add(tableKey);
+      fromLookupKeys.add(tableKey);
     }
   }
 
-  public void addToDirLookupKey(byte[] tableKey) throws IOException {
-    if (dirToLookupKeysSpilled) {
-      batchPut(dirToLookupKeysCf, tableKey, presentMarker);
+  public void addToLookupKey(byte[] tableKey) throws IOException {
+    if (toLookupKeysSpilled) {
+      batchPut(toLookupKeysCf, tableKey, presentMarker);
       return;
     }
-    if (dirToLookupKeys.size() >= maxInMemoryEntries) {
-      spillDirToLookupKeys();
+    if (toLookupKeys.size() >= maxInMemoryEntries) {
+      spillToLookupKeys();
     }
-    if (dirToLookupKeysSpilled) {
-      batchPut(dirToLookupKeysCf, tableKey, presentMarker);
+    if (toLookupKeysSpilled) {
+      batchPut(toLookupKeysCf, tableKey, presentMarker);
     } else {
-      dirToLookupKeys.add(tableKey);
+      toLookupKeys.add(tableKey);
     }
   }
 
   /** Returns whether {@code tableKey} was recorded from a directory delta SST scan. */
-  public boolean isDirFromLookupKey(byte[] tableKey) throws IOException {
-    if (dirFromLookupKeysSpilled) {
-      return get(dirFromLookupKeysCf, tableKey) != null;
+  public boolean isFromLookupKey(byte[] tableKey) throws IOException {
+    if (fromLookupKeysSpilled) {
+      return get(fromLookupKeysCf, tableKey) != null;
     }
-    return dirFromLookupKeys.contains(tableKey);
+    return fromLookupKeys.contains(tableKey);
   }
 
-  public boolean isDirToLookupKey(byte[] tableKey) throws IOException {
-    if (dirToLookupKeysSpilled) {
-      return get(dirToLookupKeysCf, tableKey) != null;
+  public boolean isToLookupKey(byte[] tableKey) throws IOException {
+    if (toLookupKeysSpilled) {
+      return get(toLookupKeysCf, tableKey) != null;
     }
-    return dirToLookupKeys.contains(tableKey);
+    return toLookupKeys.contains(tableKey);
   }
 
   /** Clears directory delta lookup keys after the from-side directory scan. */
-  public void clearDirFromLookupKeys() {
-    dirFromLookupKeys.clear();
-    if (dirFromLookupKeysSpilled) {
-      dropAndClose(dirFromLookupKeysCf);
-      dirFromLookupKeysSpilled = false;
+  public void clearFromLookupKeys() {
+    fromLookupKeys.clear();
+    if (fromLookupKeysSpilled) {
+      dropAndClose(fromLookupKeysCf);
+      fromLookupKeysSpilled = false;
     }
   }
 
-  public void clearDirToLookupKeys() {
-    dirToLookupKeys.clear();
-    if (dirToLookupKeysSpilled) {
-      dropAndClose(dirToLookupKeysCf);
-      dirToLookupKeysSpilled = false;
+  public void clearToLookupKeys() {
+    toLookupKeys.clear();
+    if (toLookupKeysSpilled) {
+      dropAndClose(toLookupKeysCf);
+      toLookupKeysSpilled = false;
     }
   }
 
@@ -742,8 +742,8 @@ public final class SnapDiffJobStore implements AutoCloseable {
     newListCf = createColumnFamily(this.jobId + NEW_LIST_SUFFIX);
     oldListCf = createColumnFamily(this.jobId + OLD_LIST_SUFFIX);
     diffCandCfName = this.jobId + CAND_IDS_SUFFIX;
-    dirFromLookupKeysCfName = this.jobId + DIR_FROM_LOOKUP_KEYS_SUFFIX;
-    dirToLookupKeysCfName = this.jobId + DIR_TO_LOOKUP_KEYS_SUFFIX;
+    fromLookupKeysCfName = this.jobId + FROM_LOOKUP_KEYS_SUFFIX;
+    toLookupKeysCfName = this.jobId + TO_LOOKUP_KEYS_SUFFIX;
     deletedDirectoryIdsCfName = this.jobId + DELETED_DIR_IDS_SUFFIX;
     renamedDirectoryIdsCfName = this.jobId + RENAMED_DIR_IDS_SUFFIX;
     classifiedCreateCf = createColumnFamily(this.jobId + CLASSIFIED_CREATE_SUFFIX);
@@ -771,34 +771,34 @@ public final class SnapDiffJobStore implements AutoCloseable {
     diffCandidatesSpilled = true;
   }
 
-  private void spillDirFromLookupKeys() throws IOException {
+  private void spillFromLookupKeys() throws IOException {
     try {
-      dirFromLookupKeysCf = createColumnFamily(dirFromLookupKeysCfName);
+      fromLookupKeysCf = createColumnFamily(fromLookupKeysCfName);
     } catch (RocksDBException e) {
       throw new IOException("Failed to create directory delta lookup key column family "
-          + dirFromLookupKeysCfName, e);
+          + fromLookupKeysCfName, e);
     }
-    for (byte[] tableKey : dirFromLookupKeys) {
-      batchPut(dirFromLookupKeysCf, tableKey, presentMarker);
+    for (byte[] tableKey : fromLookupKeys) {
+      batchPut(fromLookupKeysCf, tableKey, presentMarker);
     }
-    dirFromLookupKeys.clear();
+    fromLookupKeys.clear();
     flushWrites();
-    dirFromLookupKeysSpilled = true;
+    fromLookupKeysSpilled = true;
   }
 
-  private void spillDirToLookupKeys() throws IOException {
+  private void spillToLookupKeys() throws IOException {
     try {
-      dirToLookupKeysCf = createColumnFamily(dirToLookupKeysCfName);
+      toLookupKeysCf = createColumnFamily(toLookupKeysCfName);
     } catch (RocksDBException e) {
       throw new IOException("Failed to create directory delta lookup key column family "
-          + dirToLookupKeysCfName, e);
+          + toLookupKeysCfName, e);
     }
-    for (byte[] tableKey : dirToLookupKeys) {
-      batchPut(dirToLookupKeysCf, tableKey, presentMarker);
+    for (byte[] tableKey : toLookupKeys) {
+      batchPut(toLookupKeysCf, tableKey, presentMarker);
     }
-    dirToLookupKeys.clear();
+    toLookupKeys.clear();
     flushWrites();
-    dirToLookupKeysSpilled = true;
+    toLookupKeysSpilled = true;
   }
 
   private void spillDeletedDirectoryIds() throws IOException {
