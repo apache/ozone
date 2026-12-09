@@ -76,10 +76,10 @@ public final class SCMHAMetrics implements MetricsSource {
   public synchronized void getMetrics(MetricsCollector collector, boolean all) {
     // Check current node state (1 leader, 0 follower)
     int state = currNodeId.equals(leaderId) ? 1 : 0;
-    long latestSnapshotIndex = transactionBuffer == null ? -1
-        : transactionBuffer.getLatestSnapshotIndex();
-    long lastSnapshotTimeMs = transactionBuffer == null ? -1
-        : transactionBuffer.getLastSnapshotTimeMs();
+    SCMHADBTransactionBuffer.FlushState flushState = transactionBuffer == null
+        ? null : transactionBuffer.getLatestFlushState();
+    long latestSnapshotIndex = flushState == null ? -1 : flushState.getSnapshotIndex();
+    long lastSnapshotTimeMs = flushState == null ? -1 : flushState.getSnapshotTimeMs();
     scmHAMetricsInfo.setNodeId(currNodeId);
     scmHAMetricsInfo.setScmHALeaderState(state);
     scmHAMetricsInfo.setScmHALastTransactionInfoIndex(latestSnapshotIndex);

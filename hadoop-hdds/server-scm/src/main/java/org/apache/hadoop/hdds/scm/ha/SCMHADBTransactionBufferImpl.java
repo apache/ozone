@@ -53,6 +53,7 @@ public class SCMHADBTransactionBufferImpl implements SCMHADBTransactionBuffer {
   private TransactionInfo latestTrxInfo;
   private final AtomicReference<SnapshotInfo> latestSnapshot
       = new AtomicReference<>();
+  private long latestFlushedSnapshotIndex;
   private final AtomicLong txFlushPending = new AtomicLong(0);
   private final AtomicInteger applyingTransactions = new AtomicInteger(0);
   private long lastSnapshotTimeMs = 0;
@@ -111,20 +112,10 @@ public class SCMHADBTransactionBufferImpl implements SCMHADBTransactionBuffer {
   }
 
   @Override
-  public long getLatestSnapshotIndex() {
+  public FlushState getLatestFlushState() {
     rwLock.readLock().lock();
     try {
-      return latestSnapshot.get().getIndex();
-    } finally {
-      rwLock.readLock().unlock();
-    }
-  }
-
-  @Override
-  public long getLastSnapshotTimeMs() {
-    rwLock.readLock().lock();
-    try {
-      return lastSnapshotTimeMs;
+      return new FlushState(latestFlushedSnapshotIndex, lastSnapshotTimeMs);
     } finally {
       rwLock.readLock().unlock();
     }
@@ -181,6 +172,7 @@ public class SCMHADBTransactionBufferImpl implements SCMHADBTransactionBuffer {
     metadataStore.getStore().commitBatchOperation(currentBatchOperation);
     currentBatchOperation.close();
     this.latestSnapshot.set(latestTrxInfo.toSnapshotInfo());
+    latestFlushedSnapshotIndex = latestTrxInfo.getTransactionIndex();
     // reset batch operation
     currentBatchOperation = metadataStore.getStore().initBatchOperation();
 
@@ -232,6 +224,7 @@ public class SCMHADBTransactionBufferImpl implements SCMHADBTransactionBuffer {
         latestTrxInfo = TransactionInfo.DEFAULT_VALUE;
       }
       latestSnapshot.set(latestTrxInfo.toSnapshotInfo());
+      latestFlushedSnapshotIndex = latestTrxInfo.getTransactionIndex();
     } finally {
       txFlushPending.set(0);
       lastSnapshotTimeMs = scm.getSystemClock().millis();

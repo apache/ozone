@@ -32,15 +32,39 @@ import org.apache.ratis.statemachine.SnapshotInfo;
 public interface SCMHADBTransactionBuffer
     extends DBTransactionBuffer {
 
+  final class FlushState {
+    private final long snapshotIndex;
+    private final long snapshotTimeMs;
+
+    public FlushState(long snapshotIndex, long snapshotTimeMs) {
+      this.snapshotIndex = snapshotIndex;
+      this.snapshotTimeMs = snapshotTimeMs;
+    }
+
+    public long getSnapshotIndex() {
+      return snapshotIndex;
+    }
+
+    public long getSnapshotTimeMs() {
+      return snapshotTimeMs;
+    }
+  }
+
   void updateLatestTrxInfo(TransactionInfo info);
 
   TransactionInfo getLatestTrxInfo();
 
   SnapshotInfo getLatestSnapshot();
 
-  long getLatestSnapshotIndex();
+  FlushState getLatestFlushState();
 
-  long getLastSnapshotTimeMs();
+  default long getLatestSnapshotIndex() {
+    return getLatestFlushState().getSnapshotIndex();
+  }
+
+  default long getLastSnapshotTimeMs() {
+    return getLatestFlushState().getSnapshotTimeMs();
+  }
 
   void setLatestSnapshot(SnapshotInfo latestSnapshot);
 

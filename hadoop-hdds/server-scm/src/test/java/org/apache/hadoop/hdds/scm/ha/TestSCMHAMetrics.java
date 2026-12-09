@@ -68,8 +68,8 @@ class TestSCMHAMetrics {
   public void testGetMetricsWithFlushMetrics() {
     // GIVEN
     SCMHADBTransactionBuffer transactionBuffer = mock(SCMHADBTransactionBuffer.class);
-    when(transactionBuffer.getLatestSnapshotIndex()).thenReturn(123L);
-    when(transactionBuffer.getLastSnapshotTimeMs()).thenReturn(456L);
+    when(transactionBuffer.getLatestFlushState())
+        .thenReturn(new SCMHADBTransactionBuffer.FlushState(123L, 456L));
 
     // WHEN
     SCMHAMetrics scmhaMetrics = SCMHAMetrics.create(NODE_ID, NODE_ID, transactionBuffer);
