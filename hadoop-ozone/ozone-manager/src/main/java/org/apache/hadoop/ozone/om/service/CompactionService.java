@@ -156,11 +156,11 @@ public class CompactionService extends BackgroundService {
   }
 
   /**
-   * Returns the number of point deletion entries (tombstones) for the given table in levels above the bottommost
-   * level, which is the pressure the scheduled compaction policy can actually process.
+   * Returns the number of point deletion entries (tombstones) for the given table that the scheduled compaction
+   * policy can actually remove, which is the pressure used to decide whether to compact.
    */
   protected long getTombstoneCount(String tableName) throws IOException {
-    return CompactDBUtil.countTombstonesAboveBottommostLevel(omMetadataManager, tableName);
+    return CompactDBUtil.countRemovableTombstones(omMetadataManager, tableName);
   }
 
   private class CompactTask implements BackgroundTask {

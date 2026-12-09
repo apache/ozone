@@ -25,6 +25,7 @@ import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.RU
 import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.TIMEOUT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.TimeUnit;
@@ -96,6 +97,20 @@ class TestCompactionServiceConfig {
     conf.set(BOTTOMMOST_LEVEL_COMPACTION, value);
     assertEquals(ManagedCompactRangeOptions.BottommostLevelCompaction.kSkip,
         conf.getObject(CompactionServiceConfig.class).getBottommostLevelCompaction());
+  }
+
+  @Test
+  void testZeroMinTombstoneCountDisablesGate() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setLong(MIN_TOMBSTONE_COUNT, 0);
+    assertEquals(0, conf.getObject(CompactionServiceConfig.class).getMinTombstoneCount());
+  }
+
+  @Test
+  void testNegativeMinTombstoneCountRejected() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setLong(MIN_TOMBSTONE_COUNT, -1);
+    assertThrows(IllegalArgumentException.class, () -> conf.getObject(CompactionServiceConfig.class));
   }
 
   @Test
