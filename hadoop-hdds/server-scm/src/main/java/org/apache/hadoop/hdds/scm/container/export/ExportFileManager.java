@@ -36,6 +36,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
 import org.apache.commons.compress.archivers.ArchiveOutputStream;
@@ -45,6 +46,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.server.ServerUtils;
 import org.apache.hadoop.hdds.utils.Archiver;
 import org.apache.hadoop.ozone.util.UUIDUtil;
+import org.apache.hadoop.util.StringUtils;
 import org.apache.ratis.util.AtomicFileOutputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -95,10 +97,38 @@ final class ExportFileManager {
       DateTimeFormatter.ofPattern("yyyy-MM-dd-HH-mm-ss").withZone(ZoneOffset.UTC);
 
   private final String exportDirectory;
+  private final LongSupplier usableSpace;
   private FileLock exportDirectoryLock;
 
   ExportFileManager(String exportDirectory) {
+    this(exportDirectory, null);
+  }
+
+  /** @param usableSpace bytes available on the export directory's volume; null reads it from the file system */
+  ExportFileManager(String exportDirectory, LongSupplier usableSpace) {
     this.exportDirectory = Objects.requireNonNull(exportDirectory, "exportDirectory == null");
+    this.usableSpace = usableSpace != null ? usableSpace : () -> new File(exportDirectory).getUsableSpace();
+  }
+
+  /**
+   * @return why the export directory's volume cannot take {@code bytesNeeded} more bytes while keeping
+   * {@link ExportLimits#MIN_FREE_SPACE_BYTES} free for SCM, or null if it can
+   */
+  String lowFreeSpaceMessage(long bytesNeeded) {
+    final long free = usableSpace.getAsLong();
+    if (free >= ExportLimits.MIN_FREE_SPACE_BYTES + bytesNeeded) {
+      return null;
+    }
+    return "Not enough free space for the container ID export in " + exportDirectory + ": " + StringUtils.byteDesc(free)
+        + " free, but " + StringUtils.byteDesc(ExportLimits.MIN_FREE_SPACE_BYTES) + " must stay free for SCM and "
+        + StringUtils.byteDesc(bytesNeeded) + " more are needed. Free up space or export fewer containers.";
+  }
+
+  void requireFreeSpace(long bytesNeeded) throws IOException {
+    final String message = lowFreeSpaceMessage(bytesNeeded);
+    if (message != null) {
+      throw new IOException(message);
+    }
   }
 
   static String resolveExportDirectory(OzoneConfiguration conf) {
@@ -165,6 +195,8 @@ final class ExportFileManager {
       throw new IOException("No part files found for " + job);
     }
     Arrays.sort(parts, Comparator.comparing(File::getName));
+    // The archive is at most as large as the parts, which stay until it is complete.
+    requireFreeSpace(Arrays.stream(parts).mapToLong(File::length).sum());
     File archiveFile = new File(exportDirectory, job.getFileName());
     try (AtomicFileOutputStream atomicOut = new AtomicFileOutputStream(archiveFile);
          GZIPOutputStream gzipOut = new GZIPOutputStream(atomicOut);

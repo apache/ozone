@@ -39,6 +39,8 @@ public final class ExportLimits {
   public static final int MAX_BATCH_SIZE = 1_000_000;
   /** Maximum allowed {@code partSize} override for a single export job. */
   public static final int MAX_PART_SIZE = 5_000_000;
+  /** Free space that must stay available on the export directory's volume, which SCM's own DB shares. */
+  public static final long MIN_FREE_SPACE_BYTES = 1L << 30;
   /** Maximum number of part files a single export job may write, which bounds its temporary files on the SCM disk. */
   public static final int MAX_PARTS = 999;
 

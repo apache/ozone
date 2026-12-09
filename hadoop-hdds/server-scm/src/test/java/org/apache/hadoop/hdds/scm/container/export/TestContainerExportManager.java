@@ -46,7 +46,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
@@ -126,15 +128,16 @@ public class TestContainerExportManager {
   @Test
   public void testRejectNonPositiveValues() {
     final ExportSizing sizing = new ExportSizing(0, 0, 0, 1, 1);
+    final ExportFileManager fileManager = new ExportFileManager(tempDir.getAbsolutePath());
     // part size and batch size: the default sizing itself is rejected
     assertThrows(IllegalArgumentException.class, () -> new ExportSizing(0, 0, 0, 1, 0));
     assertThrows(IllegalArgumentException.class, () -> new ExportSizing(0, 0, 0, 0, 1));
     // max retained
     assertThrows(IllegalArgumentException.class, () ->
-        new ContainerExportManager(TEST_SCM_ID, containerManager, () -> true, tempDir.getAbsolutePath(), sizing, 0, 1));
+        new ContainerExportManager(TEST_SCM_ID, containerManager, () -> true, fileManager, sizing, 0, 1));
     // max parts
     assertThrows(IllegalArgumentException.class, () ->
-        new ContainerExportManager(TEST_SCM_ID, containerManager, () -> true, tempDir.getAbsolutePath(), sizing, 1, 0));
+        new ContainerExportManager(TEST_SCM_ID, containerManager, () -> true, fileManager, sizing, 1, 0));
   }
 
   @Test
@@ -542,6 +545,22 @@ public class TestContainerExportManager {
   }
 
   @Test
+  public void testContainerExportStatusOfFailedJobCountsTheIdsWrittenBeforeTheFailure() throws Exception {
+    final SimplifiedContainerHealthStateForReporting health = SimplifiedContainerHealthStateForReporting.MISSING;
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(health)))
+        .thenReturn(ids(0, 1, 2));
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(3)), anyInt(), isNull(), eq(health)))
+        .thenThrow(new RuntimeException("container listing failed"));
+    final ExportJob job = submit(ContainerID.valueOf(0), null, health);
+    waitForDone(job.getId());
+
+    final GetContainerIdExportStatusResponseProto status = statusOf(job.getId());
+    assertEquals(ExecutionState.FAILED, status.getState());
+    assertEquals(3, status.getIdsWritten());
+    assertFalse(status.hasTarPath());
+  }
+
+  @Test
   public void testContainerExportStatusOfFailureWithoutMessageNamesTheException() throws Exception {
     when(containerManager.getContainerIDs(
         eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
@@ -575,6 +594,89 @@ public class TestContainerExportManager {
     waitForDone(other.getId());
     assertNotEquals(other.getId(), submit(ContainerID.valueOf(0), null, 
         SimplifiedContainerHealthStateForReporting.MISSING).getId());
+  }
+
+  @Test
+  public void testRequestIdUsedWithDifferentOptionsIsRejected() throws Exception {
+    final SimplifiedContainerHealthStateForReporting missing = SimplifiedContainerHealthStateForReporting.MISSING;
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(missing)))
+        .thenReturn(Collections.emptyList());
+    final ExportJob first = exportManager.submitJob(ContainerID.valueOf(0), null, missing, 0, 0, 0, "req-1");
+    waitForDone(first.getId());
+
+    final ContainerID zero = ContainerID.valueOf(0);
+    final NonRetriableException e = assertThrows(NonRetriableException.class, () ->
+        exportManager.submitJob(zero, LifeCycleState.CLOSED, missing, 0, 0, 0, "req-1"));
+    assertTrue(e.getMessage().contains("req-1") && e.getMessage().contains(first.getId().toString()), e.getMessage());
+    assertThrows(NonRetriableException.class, () -> exportManager.submitJob(zero, null,
+        SimplifiedContainerHealthStateForReporting.EMPTY, 0, 0, 0, "req-1"));
+    assertThrows(NonRetriableException.class, () ->
+        exportManager.submitJob(ContainerID.valueOf(5), null, missing, 0, 0, 0, "req-1"));
+    assertThrows(NonRetriableException.class, () -> exportManager.submitJob(zero, null, missing, 10, 0, 0, "req-1"));
+    assertThrows(NonRetriableException.class, () -> exportManager.submitJob(zero, null, missing, 0, 1, 0, "req-1"));
+    assertThrows(NonRetriableException.class, () -> exportManager.submitJob(zero, null, missing, 0, 0, 1, "req-1"));
+
+    // Asking for the defaults explicitly is the same request, and a rejected request changes nothing.
+    assertEquals(first.getId(), exportManager.submitJob(
+        null, null, missing, 0, TEST_BATCH_SIZE, TEST_PART_SIZE, "req-1").getId());
+    assertEquals(1, exportManager.getMetrics().getNumExportJobsSubmitted());
+  }
+
+  @Test
+  public void testSubmitIsRejectedWhileTheVolumeHasLessThanTheReserveFree() throws Exception {
+    final AtomicLong free = new AtomicLong(ExportLimits.MIN_FREE_SPACE_BYTES - 1);
+    exportManager.shutdown();
+    exportManager = newExportManager(TEST_PART_SIZE, TEST_BATCH_SIZE, TEST_MAX_RETAINED, free::get);
+    when(containerManager.getContainerIDs(
+        eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
+        .thenReturn(Collections.emptyList());
+
+    final NonRetriableException e = assertThrows(NonRetriableException.class, () ->
+        submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING));
+    assertTrue(e.getMessage().contains("Not enough free space"), e.getMessage());
+    assertEquals(0, exportManager.getMetrics().getNumExportJobsSubmitted());
+
+    free.set(ExportLimits.MIN_FREE_SPACE_BYTES);
+    waitForDone(submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.MISSING).getId());
+  }
+
+  @Test
+  public void testExportFailsWhenTheVolumeFillsUpBeforeAPart() throws Exception {
+    final ExportJob job = exportThreeIdsWithSpaceForChecks(2);
+
+    final GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
+    assertEquals(ExecutionState.FAILED, status.getState());
+    assertTrue(status.getErrorMessage().contains("Not enough free space"), status.getErrorMessage());
+    assertEquals(1, status.getIdsWritten());
+    assertFalse(archiveFile(job).exists());
+  }
+
+  @Test
+  public void testExportFailsWhenTheVolumeFillsUpBeforeTheArchive() throws Exception {
+    // The checks are: the submit, each of the 3 parts, then the archive.
+    final ExportJob job = exportThreeIdsWithSpaceForChecks(4);
+
+    final GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
+    assertEquals(ExecutionState.FAILED, status.getState());
+    assertTrue(status.getErrorMessage().contains("Not enough free space"), status.getErrorMessage());
+    assertEquals(3, status.getIdsWritten());
+    assertFalse(archiveFile(job).exists());
+  }
+
+  /** Exports 3 container IDs in 3 parts, with room on the volume only for the first {@code checks} checks. */
+  private ExportJob exportThreeIdsWithSpaceForChecks(int checks) throws Exception {
+    final AtomicInteger checked = new AtomicInteger();
+    exportManager.shutdown();
+    exportManager = newExportManager(1, TEST_BATCH_SIZE, TEST_MAX_RETAINED, ExportLimits.MAX_PARTS, () -> true,
+        () -> checked.incrementAndGet() <= checks ? Long.MAX_VALUE : 0);
+    final SimplifiedContainerHealthStateForReporting health = SimplifiedContainerHealthStateForReporting.MISSING;
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(health)))
+        .thenReturn(ids(1, 2));
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(3)), anyInt(), isNull(), eq(health)))
+        .thenReturn(ids(3));
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(4)), anyInt(), isNull(), eq(health)))
+        .thenReturn(Collections.emptyList());
+    return submit(ContainerID.valueOf(0), null, health);
   }
 
   @Test
@@ -691,7 +793,8 @@ public class TestContainerExportManager {
   public void testManagersOfDifferentScmsKeepSeparateMetricsSources() {
     final MetricsSystem metricsSystem = DefaultMetricsSystem.instance();
     final ContainerExportManager other = new ContainerExportManager("other-scm", containerManager, () -> true,
-        new File(tempDir, "other").getAbsolutePath(), new ExportSizing(0, 0, 0, TEST_BATCH_SIZE, TEST_PART_SIZE), 1, 1);
+        new ExportFileManager(new File(tempDir, "other").getAbsolutePath()),
+        new ExportSizing(0, 0, 0, TEST_BATCH_SIZE, TEST_PART_SIZE), 1, 1);
 
     other.shutdown();
     assertNull(metricsSystem.getSource("ContainerExportMetrics-other-scm"));
@@ -955,10 +1058,21 @@ public class TestContainerExportManager {
     return newExportManager(partSize, batchSize, maxRetained, ExportLimits.MAX_PARTS, isLeaderReady);
   }
 
+  private ContainerExportManager newExportManager(int partSize, int batchSize, int maxRetained,
+      LongSupplier usableSpace) throws Exception {
+    return newExportManager(partSize, batchSize, maxRetained, ExportLimits.MAX_PARTS, () -> true, usableSpace);
+  }
+
   private ContainerExportManager newExportManager(int partSize, int batchSize, int maxRetained, int maxParts,
       BooleanSupplier isLeaderReady) throws Exception {
+    return newExportManager(partSize, batchSize, maxRetained, maxParts, isLeaderReady, null);
+  }
+
+  private ContainerExportManager newExportManager(int partSize, int batchSize, int maxRetained, int maxParts,
+      BooleanSupplier isLeaderReady, LongSupplier usableSpace) throws Exception {
     ContainerExportManager manager = new ContainerExportManager(TEST_SCM_ID, containerManager, isLeaderReady,
-        tempDir.getAbsolutePath(), new ExportSizing(0, 0, 0, batchSize, partSize), maxRetained, maxParts);
+        new ExportFileManager(tempDir.getAbsolutePath(), usableSpace), new ExportSizing(0, 0, 0, batchSize, partSize),
+        maxRetained, maxParts);
     manager.start();
     return manager;
   }

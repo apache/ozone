@@ -104,6 +104,27 @@ class TestExportContainerCommands {
     assertEquals(0, result.exitCode, err());
     verify(result.client()).submitContainerIdExport(
         eq(ContainerID.valueOf(0)), eq(HddsProtos.LifeCycleState.OPEN), isNull(), eq(0L), eq(0), eq(0), any());
+    assertFalse(err().contains("part files"), err());
+  }
+
+  @Test
+  void testWarnsWhenCountAndPartSizeNeedTooManyParts() throws Exception {
+    final Result result = run(client -> stubSubmit(client, "job-1"),
+        "--scm", SCM, "--lifecycle-state", "OPEN", "--count", "9991", "--part-size", "10");
+
+    // The export may still succeed if fewer containers match, so it is submitted anyway.
+    assertEquals(0, result.exitCode, err());
+    assertContains(err(), "needs more than 999 part files");
+    verify(result.client()).submitContainerIdExport(any(), any(), any(), eq(9991L), anyInt(), eq(10), any());
+  }
+
+  @Test
+  void testNoPartWarningWhenTheLimitIsNotExceeded() throws Exception {
+    final Result result = run(client -> stubSubmit(client, "job-1"),
+        "--scm", SCM, "--lifecycle-state", "OPEN", "--count", "9990", "--part-size", "10");
+
+    assertEquals(0, result.exitCode, err());
+    assertFalse(err().contains("part files"), err());
   }
 
   @Test
@@ -200,14 +221,15 @@ class TestExportContainerCommands {
             .setStartContainerID(HddsProtos.ContainerID.newBuilder().setId(5))
             .setMaxRows(5000).setBatchSize(2).setPartSize(3)
             .setIdsWritten(4).setElapsedMs(1234)
-            .setScmNodeId("scm1").setTarPath("/data/exports/job-1.tar.gz").build()),
+            .setScmHostname("scm1.example.com").setScmNodeId("scm1")
+            .setTarPath("/data/exports/job-1.tar.gz").build()),
         "status", "--scm", SCM, "--job-id", "job-1");
 
     assertEquals(0, result.exitCode, err());
     final String out = out();
     for (String line : new String[] {"jobId=job-1", "state=SUCCEEDED", "lifecycleState=OPEN", "healthState=MISSING",
         "startContainerId=5", "maxRows=5000", "batchSize=2", "partSize=3", "idsWritten=4", "elapsedMs=1234",
-        "scmNodeId=scm1", "tarPath=/data/exports/job-1.tar.gz"}) {
+        "scmHostname=scm1.example.com", "scmNodeId=scm1", "tarPath=/data/exports/job-1.tar.gz"}) {
       assertContains(out, line + System.lineSeparator());
     }
   }

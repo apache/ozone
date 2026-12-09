@@ -31,7 +31,9 @@ import picocli.CommandLine;
  */
 @CommandLine.Command(
     name = "status",
-    description = "Get status of a container ID export job on the SCM leader.")
+    description = {"Get status of a container ID export job on the SCM leader.",
+        "Exits 0 whenever the status could be read, including for a failed job: check the state line. "
+          + "(export --watch exits with an error if the job fails.)"})
 public class ExportContainerStatus extends AbstractSubcommand implements Callable<Void> {
 
   @CommandLine.Mixin
@@ -70,6 +72,9 @@ public class ExportContainerStatus extends AbstractSubcommand implements Callabl
     out.printf("partSize=%d%n", status.getPartSize());
     out.printf("idsWritten=%d%n", status.getIdsWritten());
     out.printf("elapsedMs=%d%n", status.getElapsedMs());
+    if (status.hasScmHostname()) {
+      out.printf("scmHostname=%s%n", status.getScmHostname());
+    }
     if (status.hasScmNodeId()) {
       out.printf("scmNodeId=%s%n", status.getScmNodeId());
     }

@@ -34,13 +34,18 @@ import picocli.CommandLine;
 
 /**
  * Command to export container IDs to a TAR file on the SCM leader.
- *
- * <p>Health filters use Replication Manager's last-known health state and may be stale if it has not evaluated a
+ * The export is best-effort, not a point-in-time snapshot: containers are read in batches while SCM keeps
+ * running, so a container whose lifecycle or health state changes during the export may or may not be included.
+ * Health filters use Replication Manager's last-known health state and may be stale if it has not evaluated a
  * container yet.
  */
 @CommandLine.Command(
     name = "export",
-    description = "Export container IDs matching filters to a TAR on the SCM leader.",
+    description = {"Export container IDs matching filters to a TAR on the SCM leader."
+          + "The export is best-effort, not a point-in-time snapshot: a container whose lifecycle or health state "
+          + "changes while it runs may or may not be included. Part files and the TAR are written on the SCM leader's "
+          + "DB volume. The export is refused, or fails, if less than " + (ExportLimits.MIN_FREE_SPACE_BYTES >> 30) 
+          + " GiB of that volume would stay free."},
     subcommands = {
         ExportContainerStatus.class
     })
@@ -85,12 +90,15 @@ public class ExportContainerIDs extends AbstractSubcommand implements Callable<V
   @CommandLine.Option(
       names = {"--request-id"},
       description = "Identifies this export request. Running the command again with the same ID returns the job "
-          + "already started instead of starting another (default: a new UUID)")
+          + "already started instead of starting another. If the other options differ, SCM rejects the request. "
+          + "This only works while the same SCM still holds the job: after a restart, leader change or eviction, "
+          + "the same ID starts a new export (default: a new UUID)")
   private String requestId;
 
   @CommandLine.Option(
       names = {"-n", "--watch"},
-      description = "Poll the export status every N seconds until the job finishes")
+      description = "Poll the export status every N seconds until the job finishes. "
+          + "Exits with an error if the job fails.")
   private Long watchIntervalSec;
 
   @Override
@@ -106,8 +114,9 @@ public class ExportContainerIDs extends AbstractSubcommand implements Callable<V
           ContainerID.valueOf(startId), lifeCycleState, healthState, count, batchSize, partSize, id);
       out().printf("Submitted container ID export job: %s%n", jobId);
       out().printf("Check status with: ozone debug scm container export status --job-id %s%n", jobId);
-      out().println("The job is tracked in the memory of the SCM leader that runs it. If leadership changes or that "
-          + "SCM restarts, the job ID can no longer be queried and the export must be submitted again.");
+      out().println("The job is tracked only in the memory of the SCM leader that runs it. If leadership changes or "
+          + "that SCM restarts, the job ID can no longer be queried, but a finished TAR stays in the export "
+          + "directory of the SCM that wrote it. Submit again only if it is not there.");
 
       if (watchIntervalSec != null) {
         watch(client, jobId);
@@ -141,7 +150,13 @@ public class ExportContainerIDs extends AbstractSubcommand implements Callable<V
     }
     if (healthState != null && lifeCycleState == null) {
       err().println("Note: a health-only export scans all containers (there is no health index). "
-          + "Prefer adding --lifecycle-state when possible.");
+          + "Prefer adding --lifecycle-state when possible. On a large cluster this can take long and load SCM even"
+          + "if few containers match.");
+    }
+    if (count > 0 && partSize > 0 && (count + partSize - 1) / partSize > ExportLimits.MAX_PARTS) {
+      err().printf("Warning: --count %,d with --part-size %,d needs more than %d part files, which is the limit. "
+          + "The export fails once it reaches the limit, unless fewer containers match. "
+          + "Raise --part-size or lower --count.%n", count, partSize, ExportLimits.MAX_PARTS);
     }
   }
 

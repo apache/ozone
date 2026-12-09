@@ -19,6 +19,7 @@ package org.apache.ozone.test;
 
 import org.apache.hadoop.ozone.MiniOzoneCluster;
 import org.apache.hadoop.ozone.shell.TestOzoneDebugReplicasVerify;
+import org.apache.hadoop.ozone.shell.TestOzoneDebugScmContainerExport;
 import org.apache.hadoop.ozone.shell.TestOzoneDebugShell;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -55,6 +56,14 @@ abstract class DebugTests extends ClusterForTests<MiniOzoneCluster> {
 
   @Nested
   class OzoneDebugReplicasVerify extends TestOzoneDebugReplicasVerify {
+    @Override
+    public MiniOzoneCluster cluster() {
+      return getCluster();
+    }
+  }
+
+  @Nested
+  class OzoneDebugScmContainerExport extends TestOzoneDebugScmContainerExport {
     @Override
     public MiniOzoneCluster cluster() {
       return getCluster();

@@ -94,12 +94,12 @@ public class ContainerExportManager {
   public ContainerExportManager(String scmId, ContainerManager containerManager, BooleanSupplier isLeaderReady,
       OzoneConfiguration conf) {
     this(scmId, containerManager, isLeaderReady,
-        ExportFileManager.resolveExportDirectory(conf),
+        new ExportFileManager(ExportFileManager.resolveExportDirectory(conf)),
         new ExportSizing(0, 0, 0, DEFAULT_BATCH_SIZE, DEFAULT_PART_SIZE), DEFAULT_MAX_RETAINED, MAX_PARTS);
   }
 
   ContainerExportManager(String scmId, ContainerManager containerManager, BooleanSupplier isLeaderReady,
-      String exportDirectory, ExportSizing defaultSizing, int maxRetained, int maxParts) {
+      ExportFileManager fileManager, ExportSizing defaultSizing, int maxRetained, int maxParts) {
     // With maxRetained 0, a finished job would be dropped from jobMap at once, so its status could never be read.
     if (maxRetained < 1) {
       throw new IllegalArgumentException("maxRetained must be at least 1 but is " + maxRetained);
@@ -111,7 +111,7 @@ public class ContainerExportManager {
     this.defaultSizing = Objects.requireNonNull(defaultSizing, "defaultSizing == null");
     this.containerManager = Objects.requireNonNull(containerManager, "containerManager == null");
     this.isLeaderReady = Objects.requireNonNull(isLeaderReady, "isLeaderReady == null");
-    this.fileManager = new ExportFileManager(exportDirectory);
+    this.fileManager = Objects.requireNonNull(fileManager, "fileManager == null");
     this.workerPool = newWorkerPool(scmId);
     this.maxRetained = maxRetained;
     this.metrics = ContainerExportMetrics.create(scmId);
@@ -149,9 +149,11 @@ public class ContainerExportManager {
    * @param requestBatchSize container IDs per listing query; {@code 0} means the manager default
    * @param requestPartSize container IDs per part file; {@code 0} means the manager default
    * @param requestId id the client keeps across retries of one submit; if a job was already started for it, that job
-   *                  is returned and nothing new is started.
+   *                  is returned and nothing new is started, provided the other arguments are the same.
    * @return the submitted job, or the job already started for {@code requestId}
    * @throws IllegalArgumentException if a size is negative or above its {@link ExportLimits} maximum
+   * @throws NonRetriableException if {@code requestId} was used with other arguments, or the export directory's
+   *         volume has less than {@link ExportLimits#MIN_FREE_SPACE_BYTES} free
    * @throws SCMException with {@link SCMException.ResultCodes#SCM_NOT_LEADER} if this SCM is not the ready leader
    * @throws IOException if another export is already running or the export worker is shut down
    */
@@ -166,16 +168,24 @@ public class ContainerExportManager {
           SCMException.ResultCodes.SCM_NOT_LEADER);
     }
 
+    final ExportScope scope = ExportScope.of(lifeCycleState, healthState);
     final String key = requestId == null || requestId.isEmpty() ? null : requestId;
     if (key != null) {
       final ExportJob existing = jobsByRequestId.get(key);
       if (existing != null) {
+        if (!existing.hasSameOptions(scope, start, sizing)) {
+          throw new NonRetriableException("Request id " + key + " was already used for " + existing.getId()
+              + " with different options (" + existing.describeOptions() + "). Use a new request id for this export.");
+        }
         LOG.info("Returning {} for the repeated submit with request id {}", existing, key);
         return existing;
       }
     }
 
-    final ExportScope scope = ExportScope.of(lifeCycleState, healthState);
+    final String lowFreeSpace = fileManager.lowFreeSpaceMessage(0);
+    if (lowFreeSpace != null) {
+      throw new NonRetriableException(lowFreeSpace);
+    }
     final ExportJob job = new ExportJob(scope, start, sizing, key);
     if (!runningJob.compareAndSet(null, job)) {
       // The running job may finish right after the failed compareAndSet, so the slot can already be empty here.
@@ -233,6 +243,7 @@ public class ContainerExportManager {
     final Throwable failure = status.getException();
     if (failure != null) {
       return builder.setState(GetContainerIdExportStatusResponseProto.ExecutionState.FAILED)
+          .setIdsWritten(job.getIdsWritten())
           .setErrorMessage(failure.getMessage() != null ? failure.getMessage() : failure.toString()).build();
     }
     builder.setState(GetContainerIdExportStatusResponseProto.ExecutionState.SUCCEEDED)
@@ -384,6 +395,7 @@ public class ContainerExportManager {
             + "Resubmit with a higher partSize or lower maxRows.");
       }
       final ContainerID partStartContainerId = batch.get(batchIndex);
+      fileManager.requireFreeSpace(maxPartBytes(job, idsWritten));
       try (OutputStream out = fileManager.newPartOutputStream(job.getId(), job.partFileName(partNumber))) {
         job.writeMetadataHeader(out, partNumber, partStartContainerId);
         LOG.info("{} created part{}", job, partNumber);
@@ -422,6 +434,15 @@ public class ContainerExportManager {
       partNumber++;
     }
     return idsWritten;
+  }
+
+  /** The most bytes the next part file can take: its container IDs, each at most 19 digits and a newline. */
+  private static long maxPartBytes(ExportJob job, long idsWritten) {
+    long ids = job.getPartSize();
+    if (job.getMaxRows() > 0) {
+      ids = Math.min(ids, job.getMaxRows() - idsWritten);
+    }
+    return ids * 20;
   }
 
   private static ContainerID nextCursor(List<ContainerID> batch) {
