@@ -102,6 +102,10 @@ public class TestTransferLeadershipShell {
             .allMatch(peer -> peer.getPriority() == RatisHelper.NEUTRAL_PRIORITY), 100, 30000);
     assertEquals(newLeader, cluster.getOMLeader());
     assertOMResetPriorities();
+    // The old leader's metric drops to 0 and only the new leader has it set to 1
+    GenericTestUtils.waitFor(() -> cluster.getOzoneManagersList().stream()
+        .allMatch(om -> om.getOmhaMetrics() != null
+            && om.getOmhaMetrics().getOmhaInfoOzoneManagerHALeaderState() == (om == newLeader ? 1 : 0)), 100, 30000);
 
     final RaftServer.Division division = newLeader.getOmRatisServer().getServerDivision();
     final long term = division.getInfo().getCurrentTerm();

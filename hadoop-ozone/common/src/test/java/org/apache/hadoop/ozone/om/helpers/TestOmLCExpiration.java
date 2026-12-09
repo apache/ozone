@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleAction;
 import org.junit.jupiter.api.Test;
@@ -176,6 +177,25 @@ class TestOmLCExpiration {
   }
 
   @Test
+  public void testValidationInTestMode() {
+    long currentTime = System.currentTimeMillis();
+    OmLCExpiration.setTest(true);
+    try {
+      // Days 0 and non-midnight UTC Date are allowed in test mode
+      assertDoesNotThrow(() -> new OmLCExpiration.Builder().setDays(0).build().valid(currentTime));
+      assertDoesNotThrow(() -> new OmLCExpiration.Builder().setDate("2099-10-10T10:00:00Z").build().valid(currentTime));
+
+      // Negative Days and past Date are still rejected
+      assertOMException(() -> new OmLCExpiration.Builder().setDays(-1).build().valid(currentTime), INVALID_REQUEST,
+          "'Days' for Expiration action must be a positive integer");
+      assertOMException(() -> new OmLCExpiration.Builder().setDate(getFutureDateString(-1)).build().valid(currentTime),
+          INVALID_REQUEST, "'Date' must be in the future");
+    } finally {
+      OmLCExpiration.setTest(false);
+    }
+  }
+
+  @Test
   public void testIsExpiredWithDate() throws OMException {
     long now = System.currentTimeMillis();
     long beforeDate = Instant.parse("2019-12-31T00:00:00Z").toEpochMilli();
@@ -191,6 +211,31 @@ class TestOmLCExpiration {
     pastDate.valid(beforeDate);
     assertTrue(pastDate.isExpired(beforeDate));
     assertTrue(pastDate.isExpired(now));
+  }
+
+  @Test
+  public void testIsExpiredWithDaysRoundsUpToMidnight() throws OMException {
+    Instant todayMidnight = Instant.now().truncatedTo(ChronoUnit.DAYS);
+    OmLCExpiration oneDay = new OmLCExpiration.Builder().setDays(1).build();
+    oneDay.valid(System.currentTimeMillis());
+
+    // Modified yesterday at 01:00 UTC: one day later is today at 01:00, rounded up to midnight tonight.
+    assertFalse(oneDay.isExpired(todayMidnight.minus(23, ChronoUnit.HOURS).toEpochMilli()));
+    // Modified two days ago at midnight UTC: expired at midnight yesterday, no rounding needed.
+    assertTrue(oneDay.isExpired(todayMidnight.minus(2, ChronoUnit.DAYS).toEpochMilli()));
+  }
+
+  @Test
+  public void testIsExpiredWithZeroDaysInTestMode() throws OMException {
+    OmLCExpiration.setTest(true);
+    try {
+      OmLCExpiration zeroDays = new OmLCExpiration.Builder().setDays(0).build();
+      zeroDays.valid(System.currentTimeMillis());
+      // Keys expire immediately, not at the next midnight UTC.
+      assertTrue(zeroDays.isExpired(System.currentTimeMillis() - 1000));
+    } finally {
+      OmLCExpiration.setTest(false);
+    }
   }
 
   @Test
@@ -215,5 +260,24 @@ class TestOmLCExpiration {
         protoFromDate.getExpiration());
     assertNull(expFromProto2.getDays());
     assertEquals(dateStr, expFromProto2.getDate());
+  }
+
+  @Test
+  public void testGetExpiryTime() {
+    long modificationTime = Instant.parse("2026-11-25T10:30:00Z").toEpochMilli();
+    // Days: modification time plus the days, rounded up to the next midnight UTC.
+    assertEquals(Instant.parse("2026-11-27T00:00:00Z"),
+        new OmLCExpiration.Builder().setDays(1).build().getExpiryTime(modificationTime));
+    long midnight = Instant.parse("2026-11-25T00:00:00Z").toEpochMilli();
+    assertEquals(Instant.parse("2026-11-28T00:00:00Z"),
+        new OmLCExpiration.Builder().setDays(3).build().getExpiryTime(midnight));
+    // Days 0 (test mode only): the modification time itself, without rounding.
+    assertEquals(Instant.ofEpochMilli(modificationTime),
+        new OmLCExpiration.Builder().setDays(0).build().getExpiryTime(modificationTime));
+    // Date: the configured date.
+    assertEquals(Instant.parse("2027-01-05T00:00:00Z"),
+        new OmLCExpiration.Builder().setDate("2027-01-05T00:00:00Z").build().getExpiryTime(modificationTime));
+    assertNull(new OmLCExpiration.Builder().setDate("invalid").build().getExpiryTime(modificationTime));
+    assertNull(new OmLCExpiration.Builder().build().getExpiryTime(modificationTime));
   }
 }

@@ -21,11 +21,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.ozone.s3.signature.ChunksValidator;
 
@@ -202,7 +201,7 @@ public class SignedChunksInputStream extends AwsChunkedInputStream {
   void validateChunk() {
     if (validator != null) {
       validator.validateChunk(chunkSignature,
-          DatatypeConverter.printHexBinary(chunkDigest.digest()).toLowerCase(Locale.ROOT));
+          Hex.encodeHexString(chunkDigest.digest()));
     }
   }
 

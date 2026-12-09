@@ -63,9 +63,11 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLoca
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Part;
 import org.apache.hadoop.util.Time;
+import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests S3 Multipart Upload Complete request.
@@ -81,6 +83,24 @@ public class TestS3MultipartUploadCompleteRequest
 
     doPreExecuteCompleteMPU(volumeName, bucketName, keyName,
         UUID.randomUUID().toString(), new ArrayList<>());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testPreExecuteStampsRenumberParts(boolean renumberingFinalized) throws Exception {
+    if (renumberingFinalized) {
+      finalizeMultipartPartRenumbering();
+    }
+    OMRequest omRequest = OMRequestTestUtils.createCompleteMPURequest(UUID.randomUUID().toString(),
+        UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(),
+        Collections.emptyList());
+    // A client cannot opt in or out: preExecute overwrites whatever it sent with the OM's finalization state.
+    omRequest = omRequest.toBuilder().setCompleteMultiPartUploadRequest(
+        omRequest.getCompleteMultiPartUploadRequest().toBuilder().setRenumberParts(!renumberingFinalized)).build();
+
+    OMRequest modifiedRequest = getS3MultipartUploadCompleteReq(omRequest).preExecute(ozoneManager);
+
+    assertEquals(renumberingFinalized, modifiedRequest.getCompleteMultiPartUploadRequest().getRenumberParts());
   }
 
   @Test
@@ -100,6 +120,100 @@ public class TestS3MultipartUploadCompleteRequest
         UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(),
         Collections.emptyList());
     assertPreExecuteAclDenialIsAudited(getS3MultipartUploadCompleteReq(omRequest), OMAction.COMPLETE_MULTIPART_UPLOAD);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "false, unchanged, OK",
+      "true, unchanged, OK",
+      "true, uploadID, NO_SUCH_MULTIPART_UPLOAD_ERROR",
+      "true, eTag, NO_SUCH_MULTIPART_UPLOAD_ERROR",
+      "true, partNumber, NO_SUCH_MULTIPART_UPLOAD_ERROR",
+      "true, emptyParts, NO_SUCH_MULTIPART_UPLOAD_ERROR",
+      "true, overwritten, NO_SUCH_MULTIPART_UPLOAD_ERROR",
+      "true, deleted, NO_SUCH_MULTIPART_UPLOAD_ERROR"
+  })
+  public void testCompleteMultipartUploadRetry(boolean flush, String change, OzoneManagerProtocolProtos.Status status)
+      throws Exception {
+    String volumeName = UUID.randomUUID().toString();
+    String bucketName = UUID.randomUUID().toString();
+    String keyName = getKeyName();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+
+    OMRequest initiate = doPreExecuteInitiateMPU(volumeName, bucketName, keyName);
+    OMClientResponse initiateResponse = getS3InitiateMultipartUploadReq(initiate)
+        .validateAndUpdateCache(ozoneManager, 1L);
+    String uploadID = initiateResponse.getOMResponse().getInitiateMultiPartUploadResponse().getMultipartUploadID();
+    long clientID = Time.now();
+    OMRequest commit = doPreExecuteCommitMPU(volumeName, bucketName, keyName, clientID, uploadID, 1);
+    addKeyToTable(volumeName, bucketName, keyName, clientID);
+    getS3MultipartUploadCommitReq(commit).validateAndUpdateCache(ozoneManager, 2L);
+    String partETag = commit.getCommitMultiPartUploadRequest().getKeyArgs().getMetadataList().stream()
+        .filter(kv -> kv.getKey().equals(OzoneConsts.ETAG)).findFirst().get().getValue();
+    List<Part> parts = Collections.singletonList(Part.newBuilder().setETag(partETag).setPartName(partETag)
+        .setPartNumber(1).build());
+    OMClientResponse completed = getS3MultipartUploadCompleteReq(
+        doPreExecuteCompleteMPU(volumeName, bucketName, keyName, uploadID, parts))
+        .validateAndUpdateCache(ozoneManager, 3L);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, completed.getOMResponse().getStatus());
+    if (flush) {
+      try (BatchOperation batch = omMetadataManager.getStore().initBatchOperation()) {
+        completed.checkAndUpdateDB(omMetadataManager, batch);
+        omMetadataManager.getStore().commitBatchOperation(batch);
+      }
+      String persistedKey = getOzoneDBKey(volumeName, bucketName, keyName);
+      omMetadataManager.getKeyTable(getBucketLayout()).cleanupCache(Collections.singletonList(3L));
+      GenericTestUtils.waitFor(() -> omMetadataManager.getKeyTable(getBucketLayout())
+          .getCacheValue(new CacheKey<>(persistedKey)) == null, 10, 5000);
+    }
+
+    String dbKey = getOzoneDBKey(volumeName, bucketName, keyName);
+    switch (change) {
+    case "uploadID":
+      uploadID = UUID.randomUUID().toString();
+      break;
+    case "eTag":
+      parts = Collections.singletonList(parts.get(0).toBuilder().setETag("different-etag").build());
+      break;
+    case "partNumber":
+      parts = Collections.singletonList(parts.get(0).toBuilder().setPartNumber(2).build());
+      break;
+    case "emptyParts":
+      parts = Collections.emptyList();
+      break;
+    case "overwritten":
+      checkValidateAndUpdateCacheSuccess(volumeName, bucketName, keyName, new HashMap<>(), new HashMap<>());
+      break;
+    case "deleted":
+      omMetadataManager.getKeyTable(getBucketLayout()).addCacheEntry(new CacheKey<>(dbKey), CacheValue.get(4L));
+      break;
+    default:
+      break;
+    }
+    OmKeyInfo keyBeforeRetry = omMetadataManager.getKeyTable(getBucketLayout()).get(dbKey);
+    String dbBucket = omMetadataManager.getBucketKey(volumeName, bucketName);
+    OmBucketInfo bucketBeforeRetry = omMetadataManager.getBucketTable().get(dbBucket).copyObject();
+    OMClientResponse retried = getS3MultipartUploadCompleteReq(
+        doPreExecuteCompleteMPU(volumeName, bucketName, keyName, uploadID, parts))
+        .validateAndUpdateCache(ozoneManager, 5L);
+
+    assertEquals(status, retried.getOMResponse().getStatus());
+    if (status == OzoneManagerProtocolProtos.Status.OK) {
+      assertEquals(completed.getOMResponse().getCompleteMultiPartUploadResponse(),
+          retried.getOMResponse().getCompleteMultiPartUploadResponse());
+    }
+    try (BatchOperation batch = omMetadataManager.getStore().initBatchOperation()) {
+      retried.checkAndUpdateDB(omMetadataManager, batch);
+      omMetadataManager.getStore().commitBatchOperation(batch);
+    }
+    OmKeyInfo keyAfterRetry = omMetadataManager.getKeyTable(getBucketLayout()).get(dbKey);
+    assertEquals(keyBeforeRetry, keyAfterRetry);
+    if (flush && keyBeforeRetry != null) {
+      assertEquals(keyBeforeRetry, omMetadataManager.getKeyTable(getBucketLayout()).getSkipCache(dbKey));
+    }
+    OmBucketInfo bucketAfterRetry = omMetadataManager.getBucketTable().get(dbBucket);
+    assertEquals(bucketBeforeRetry.getUsedBytes(), bucketAfterRetry.getUsedBytes());
+    assertEquals(bucketBeforeRetry.getUsedNamespace(), bucketAfterRetry.getUsedNamespace());
   }
 
   @Test
@@ -647,6 +761,61 @@ public class TestS3MultipartUploadCompleteRequest
     assertEquals(expectedETag, completeResponse.getOMResponse().getCompleteMultiPartUploadResponse().getHash());
     assertEquals(expectedETag, omMetadataManager.getKeyTable(getBucketLayout())
         .get(getOzoneDBKey(volumeName, bucketName, keyName)).getMetadata().get(OzoneConsts.ETAG));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testPartsRenumberedSequentiallyOnComplete(boolean renumberingFinalized) throws Exception {
+    String volumeName = UUID.randomUUID().toString();
+    String bucketName = UUID.randomUUID().toString();
+    String keyName = getKeyName();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    if (renumberingFinalized) {
+      finalizeMultipartPartRenumbering();
+    }
+
+    OMClientResponse initiateResponse = getS3InitiateMultipartUploadReq(
+        doPreExecuteInitiateMPU(volumeName, bucketName, keyName)).validateAndUpdateCache(ozoneManager, 1L);
+    String uploadID = initiateResponse.getOMResponse().getInitiateMultiPartUploadResponse().getMultipartUploadID();
+
+    Map<Integer, String> partETags = new HashMap<>();
+    long trxnLogIndex = 2L;
+    // Upload parts with non-contiguous part numbers 1, 3 and 5.
+    for (int partNumber : new int[] {1, 3, 5}) {
+      long clientID = Time.now() + partNumber;
+      KeyLocation keyLocation = createKeyLocation(1000L + partNumber, 100L + partNumber);
+      OMRequest commit = doPreExecuteCommitMPU(volumeName, bucketName, keyName,
+          clientID, uploadID, partNumber, Collections.singletonList(keyLocation));
+      addKeyToTable(volumeName, bucketName, keyName, clientID,
+          Collections.singletonList(OmKeyLocationInfo.getFromProtobuf(keyLocation)));
+      getS3MultipartUploadCommitReq(commit).validateAndUpdateCache(ozoneManager, trxnLogIndex++);
+      partETags.put(partNumber, commit.getCommitMultiPartUploadRequest().getKeyArgs().getMetadataList().stream()
+          .filter(kv -> kv.getKey().equals(OzoneConsts.ETAG)).findFirst().get().getValue());
+    }
+
+    List<Part> parts = Arrays.asList(
+        Part.newBuilder().setETag(partETags.get(1)).setPartName(partETags.get(1)).setPartNumber(1).build(),
+        Part.newBuilder().setETag(partETags.get(3)).setPartName(partETags.get(3)).setPartNumber(3).build(),
+        Part.newBuilder().setETag(partETags.get(5)).setPartName(partETags.get(5)).setPartNumber(5).build());
+    OMClientResponse completeResponse = getS3MultipartUploadCompleteReq(
+        doPreExecuteCompleteMPU(volumeName, bucketName, keyName, uploadID, parts))
+        .validateAndUpdateCache(ozoneManager, trxnLogIndex);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, completeResponse.getOMResponse().getStatus());
+
+    BatchOperation batchOperation = omMetadataManager.getStore().initBatchOperation();
+    completeResponse.checkAndUpdateDB(omMetadataManager, batchOperation);
+    omMetadataManager.getStore().commitBatchOperation(batchOperation);
+
+    OmKeyInfo completedKeyInfo = omMetadataManager.getKeyTable(getBucketLayout())
+        .get(getOzoneDBKey(volumeName, bucketName, keyName));
+    assertNotNull(completedKeyInfo);
+    List<OmKeyLocationInfo> locations = completedKeyInfo.getLatestVersionLocations().getBlocksLatestVersionOnly();
+    // Once MULTIPART_PART_RENUMBERING is finalized, parts uploaded as 1, 3 and 5 are renumbered to 1..3 at
+    // completion; before that they keep their upload part numbers. The ascending order of the data is unchanged.
+    assertEquals(renumberingFinalized ? Arrays.asList(1, 2, 3) : Arrays.asList(1, 3, 5),
+        locations.stream().map(OmKeyLocationInfo::getPartNumber).collect(Collectors.toList()));
+    assertEquals(Arrays.asList(1001L, 1003L, 1005L),
+        locations.stream().map(OmKeyLocationInfo::getContainerID).collect(Collectors.toList()));
   }
 
   @Test
