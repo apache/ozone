@@ -34,15 +34,11 @@
     <apache-rat-plugin.version>0.16.1</apache-rat-plugin.version>
     <asm.version>9.11.1</asm.version>
     <aspectj-plugin.version>1.14.1</aspectj-plugin.version>
-    <aspectj.java11.version>1.9.20</aspectj.java11.version>
-    <aspectj.java21.version>1.9.24</aspectj.java21.version>
-    <aspectj.java25.version>1.9.25.1</aspectj.java25.version>
-    <aspectj.java8.version>1.9.7</aspectj.java8.version>
+    <aspectj.version>1.9.27</aspectj.version>
     <assertj.version>3.27.7</assertj.version>
     <aws-java-sdk2.version>2.55.6</aws-java-sdk2.version>
     <ban-httpcomponents.skip>true</ban-httpcomponents.skip>
     <ban-rocksdb.skip>true</ban-rocksdb.skip>
-    <ban-unshaded-grpc.skip>true</ban-unshaded-grpc.skip>
     <bonecp.version>0.8.0.RELEASE</bonecp.version>
     <bouncycastle.version>1.86</bouncycastle.version>
     <build-helper-maven-plugin.version>3.6.2</build-helper-maven-plugin.version>
@@ -89,7 +85,7 @@
     <failIfNoTests>false</failIfNoTests>
     <frontend-maven-plugin.version>1.15.4</frontend-maven-plugin.version>
     <gson.version>2.14.0</gson.version>
-    <guava.version>33.7.2-jre</guava.version>
+    <guava.version>33.8.0-jre</guava.version>
     <guice.version>6.0.0</guice.version>
     <hadoop.version>3.4.3</hadoop.version>
     <hadoop2.version>2.10.2</hadoop2.version>
@@ -99,7 +95,7 @@
     <httpclient.version>4.5.14</httpclient.version>
     <httpcore.version>4.4.16</httpcore.version>
     <io.grpc.version>1.82.4</io.grpc.version>
-    <jackson2-bom.version>2.21.8</jackson2-bom.version>
+    <jackson2-bom.version>2.21.9</jackson2-bom.version>
     <jacoco.version>0.8.15</jacoco.version>
     <jakarta.annotation.version>2.1.1</jakarta.annotation.version>
     <jakarta.inject.version>2.6.1</jakarta.inject.version>
@@ -146,6 +142,7 @@
     <maven-javadoc-plugin.version>3.12.0</maven-javadoc-plugin.version>
     <maven-patch-plugin.version>1.3</maven-patch-plugin.version>
     <maven-remote-resources-plugin.version>3.3.0</maven-remote-resources-plugin.version>
+    <maven-replacer-plugin.skip>false</maven-replacer-plugin.skip>
     <maven-replacer-plugin.version>1.5.3</maven-replacer-plugin.version>
     <maven-resources-plugin.version>3.5.0</maven-resources-plugin.version>
     <maven-shade-plugin.version>3.6.2</maven-shade-plugin.version>
@@ -161,7 +158,6 @@
     <metainf-services.version>1.11</metainf-services.version>
     <mockito.version>4.11.0</mockito.version>
     <native.lib.tmp.dir />
-    <netty.version>4.1.139.Final</netty.version>
     <!-- Node.js version number (without the v prefix required by frontend-maven-plugin) -->
     <nodejs.version>24.22.1</nodejs.version>
     <okhttp3.version>4.12.0</okhttp3.version>
@@ -229,7 +225,7 @@
     <weld-servlet.version>3.1.9.Final</weld-servlet.version>
     <woodstox.version>5.4.0</woodstox.version>
     <zookeeper.version>3.8.6</zookeeper.version>
-    <zstd-jni.version>1.5.7-23</zstd-jni.version>
+    <zstd-jni.version>1.5.7-29</zstd-jni.version>
   </properties>
 
   <dependencyManagement>
@@ -238,20 +234,6 @@
         <groupId>com.fasterxml.jackson</groupId>
         <artifactId>jackson-bom</artifactId>
         <version>${jackson2-bom.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
-      <dependency>
-        <groupId>io.grpc</groupId>
-        <artifactId>grpc-bom</artifactId>
-        <version>${io.grpc.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
-      <dependency>
-        <groupId>io.netty</groupId>
-        <artifactId>netty-bom</artifactId>
-        <version>${netty.version}</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
@@ -845,6 +827,10 @@
             <artifactId>*</artifactId>
           </exclusion>
           <exclusion>
+            <groupId>io.netty</groupId>
+            <artifactId>*</artifactId>
+          </exclusion>
+          <exclusion>
             <groupId>javax.servlet</groupId>
             <artifactId>javax.servlet-api</artifactId>
           </exclusion>
@@ -909,6 +895,10 @@
             <!-- depend on jcl-over-slf4j instead -->
             <groupId>commons-logging</groupId>
             <artifactId>commons-logging</artifactId>
+          </exclusion>
+          <exclusion>
+            <groupId>io.netty</groupId>
+            <artifactId>*</artifactId>
           </exclusion>
           <exclusion>
             <groupId>javax.servlet</groupId>
@@ -1874,8 +1864,8 @@
           <artifactId>aspectj-maven-plugin</artifactId>
           <version>${aspectj-plugin.version}</version>
           <configuration>
-            <complianceLevel>${maven.compiler.release}</complianceLevel>
             <argumentFileDirectory>${project.build.directory}/aspectj-build</argumentFileDirectory>
+            <release>${maven.compiler.release}</release>
           </configuration>
           <dependencies>
             <dependency>
@@ -2161,15 +2151,14 @@
               </goals>
               <phase>validate</phase>
               <configuration>
-                <!-- enabled in the shaded filesystem module -->
-                <skip>${ban-unshaded-grpc.skip}</skip>
                 <rules>
                   <bannedDependencies>
                     <excludes>
                       <exclude>io.grpc</exclude>
                       <exclude>io.netty</exclude>
                     </excludes>
-                    <message>The Ozone filesystem jar must use Ratis's shaded gRPC and Netty, not unshaded io.grpc / io.netty</message>
+                    <message>Use Ratis's shaded gRPC and Netty, not unshaded io.grpc / io.netty</message>
+                    <searchTransitive>false</searchTransitive>
                   </bannedDependencies>
                 </rules>
               </configuration>
@@ -2934,11 +2923,11 @@
               </execution>
             </executions>
           </plugin>
+          <!-- inherited=false per execution: on the plugin, children lose create-testdirs and extract-protolock -->
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-antrun-plugin</artifactId>
             <version>${maven-antrun-plugin.version}</version>
-            <inherited>false</inherited>
             <executions>
               <execution>
                 <id>extract-linux-x86_64-library</id>
@@ -2946,6 +2935,7 @@
                   <goal>run</goal>
                 </goals>
                 <phase>generate-resources</phase>
+                <inherited>false</inherited>
                 <configuration>
                   <target>
                     <exec dir="${project.build.directory}/native-lib" executable="bash" failonerror="true">
@@ -2961,6 +2951,7 @@
                   <goal>run</goal>
                 </goals>
                 <phase>generate-resources</phase>
+                <inherited>false</inherited>
                 <configuration>
                   <target>
                     <exec dir="${project.build.directory}/native-lib" executable="bash" failonerror="true">
@@ -2996,69 +2987,13 @@
         </plugins>
       </build>
     </profile>
-    <!-- Profiles for specific aspectj versions -->
-    <profile>
-      <id>aspectj-java8-10</id>
-      <activation>
-        <jdk>[1.8,11)</jdk>
-      </activation>
-      <properties>
-        <aspectj.version>${aspectj.java8.version}</aspectj.version>
-      </properties>
-    </profile>
-    <profile>
-      <id>aspectj-java11-20</id>
-      <activation>
-        <jdk>[11,21)</jdk>
-      </activation>
-      <properties>
-        <aspectj.version>${aspectj.java11.version}</aspectj.version>
-      </properties>
-    </profile>
-    <profile>
-      <id>aspectj-java21-24</id>
-      <activation>
-        <jdk>[21,25)</jdk>
-      </activation>
-      <properties>
-        <aspectj.version>${aspectj.java21.version}</aspectj.version>
-      </properties>
-    </profile>
-    <profile>
-      <id>aspectj-java25-or-later</id>
-      <activation>
-        <jdk>[25,]</jdk>
-      </activation>
-      <properties>
-        <aspectj.version>${aspectj.java25.version}</aspectj.version>
-      </properties>
-    </profile>
-    <profile>
-      <id>java11+</id>
-      <activation>
-        <jdk>[11,]</jdk>
-      </activation>
-      <build>
-        <plugins>
-          <plugin>
-            <groupId>dev.aspectj</groupId>
-            <artifactId>aspectj-maven-plugin</artifactId>
-            <configuration>
-              <release>${maven.compiler.release}</release>
-            </configuration>
-          </plugin>
-        </plugins>
-      </build>
-    </profile>
     <profile>
       <id>go-offline</id>
       <properties>
-        <cyclonedx.skip>true</cyclonedx.skip>
         <enforcer.skip>true</enforcer.skip>
         <jacoco.skip>true</jacoco.skip>
         <maven.javadoc.skip>true</maven.javadoc.skip>
         <mdep.analyze.skip>true</mdep.analyze.skip>
-        <skip.installnodepnpm>true</skip.installnodepnpm>
         <skip.pnpm>true</skip.pnpm>
         <test>void</test>
       </properties>
@@ -3313,11 +3248,11 @@
               </execution>
             </executions>
           </plugin>
+          <!-- inherited=false per execution: on the plugin, children lose create-testdirs and extract-protolock -->
           <plugin>
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-antrun-plugin</artifactId>
             <version>${maven-antrun-plugin.version}</version>
-            <inherited>false</inherited>
             <executions>
               <execution>
                 <id>extract-linux-x86_64-library</id>
@@ -3325,6 +3260,7 @@
                   <goal>run</goal>
                 </goals>
                 <phase>generate-resources</phase>
+                <inherited>false</inherited>
                 <configuration>
                   <target>
                     <exec dir="${project.build.directory}/native-lib" executable="bash" failonerror="true">
@@ -3340,12 +3276,49 @@
                   <goal>run</goal>
                 </goals>
                 <phase>generate-resources</phase>
+                <inherited>false</inherited>
                 <configuration>
                   <target>
                     <exec dir="${project.build.directory}/native-lib" executable="bash" failonerror="true">
                       <arg value="-c" />
                       <arg value="ln -sf libhadoop_osx_aarch_64.dylib libhadoop.dylib" />
                     </exec>
+                  </target>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <profile>
+      <!-- extract protolock early, so the plugin does not write and exec it at once (Text file busy with -T) -->
+      <id>protolock</id>
+      <activation>
+        <file>
+          <exists>${basedir}/src/main/resources/proto.lock</exists>
+        </file>
+      </activation>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-antrun-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>extract-protolock</id>
+                <goals>
+                  <goal>run</goal>
+                </goals>
+                <phase>initialize</phase>
+                <configuration>
+                  <failOnError>false</failOnError>
+                  <target>
+                    <unzip dest="${project.build.directory}/protolock-bin" src="${settings.localRepository}/com/salesforce/servicelibs/proto-backwards-compatibility/${proto-backwards-compatibility.version}/proto-backwards-compatibility-${proto-backwards-compatibility.version}.jar">
+                      <patternset includes="${os.detected.classifier}/protolock*" />
+                      <mapper type="flatten" />
+                    </unzip>
+                    <chmod dir="${project.build.directory}/protolock-bin" includes="protolock*" perm="ugo+rx" />
                   </target>
                 </configuration>
               </execution>

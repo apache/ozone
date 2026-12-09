@@ -1490,9 +1490,10 @@
     <value>7d</value>
     <tag>OZONE, OM, PERFORMANCE</tag>
     <description>
-      Controls how long an open key operation is considered active. Specifically, if a key
-      has been open longer than the value of this config entry, that open key is considered as
-      expired (e.g. due to client crash). Unit could be defined with postfix (ns,ms,s,m,h,d)
+      Controls how long a non-hsync open key is considered active since its creation or most
+      recent modification, whichever is later. Allocating a block updates the modification time.
+      An open key past this threshold is considered expired (e.g. due to client crash).
+      Unit could be defined with postfix (ns,ms,s,m,h,d)
     </description>
   </property>
 
@@ -1807,8 +1808,8 @@
     <description>
       Maximum number of report messages (not containers) a datanode includes in
       a single heartbeat to an SCM or Recon endpoint. Reports beyond the limit
-      stay queued and are sent in an immediate follow-up heartbeat. Values below
-      1 are treated as 1.
+      stay queued and are sent in later scheduled heartbeats. Values below 1
+      are treated as 1.
     </description>
   </property>
   <property>
@@ -3567,8 +3568,9 @@
     <value>4</value>
     <tag>OZONE, RECON</tag>
     <description>
-      Maximum number of export jobs (waiting + executing) that can exist at once.
-      Submissions beyond this limit are rejected with HTTP 429. Kept small because
+      Maximum number of export jobs waiting in the queue at once, not counting
+      the job that is executing. Submissions beyond this limit are rejected with HTTP 429.
+      Kept small because
       export is single-threaded and the number of distinct unhealthy-container
       states is bounded.
     </description>

@@ -67,7 +67,7 @@ public class TestKeyValueContainerData {
 
     final KeyValueContainerData kvData = new KeyValueContainerData(containerId,
         layout,
-        MAXSIZE, pipelineId.toString(), datanodeId.toString());
+        MAXSIZE, pipelineId.toString(), datanodeId.toString(), null, 4);
     kvData.setVolume(vol);
 
     assertEquals(containerType, kvData.getContainerType());
@@ -87,7 +87,6 @@ public class TestKeyValueContainerData {
     kvData.setContainerDBType(containerDBType);
     kvData.setChunksPath(path);
     kvData.setMetadataPath(path);
-    kvData.setReplicaIndex(4);
     statistics.updateRead(10);
     statistics.incrementBlockCount();
     kvData.updateWriteStats(10, true);
