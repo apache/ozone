@@ -280,13 +280,13 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
     OMRequestTestUtils.addVolumeAndBucketToDB(volume, bucket,
         omMetadataManager, getBucketLayout());
 
-    final List<Pair<Long, OmKeyInfo>> openKeys = new ArrayList<>();
-    for (Pair<Long, OmKeyInfo> openKey : makeOpenKeys(volume, bucket, 3)) {
-      final OmKeyInfo keyInfo = openKey.getRight().toBuilder()
+    final List<OpenKeyWithClientId> openKeys = new ArrayList<>();
+    for (OpenKeyWithClientId openKey : makeOpenKeys(volume, bucket, 3)) {
+      final OmKeyInfo keyInfo = openKey.keyInfo().toBuilder()
           .setOmKeyLocationInfos(Collections.singletonList(
               new OmKeyLocationInfoGroup(0L, new ArrayList<>(), false)))
           .build();
-      openKeys.add(Pair.of(openKey.getLeft(), keyInfo));
+      openKeys.add(new OpenKeyWithClientId(openKey.clientID(), keyInfo));
     }
     // a non-zero key size so that the keys have blocks that can be queued for deletion.
     // The DB copy carries no HSYNC_CLIENT_ID, which is why the cleanup scan selected these keys.
@@ -294,23 +294,23 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
 
     // the first hsync of each key is only in the open key table cache when the delete is applied
     final List<String> dbKeyNames = getDBKeyNames(openKeys);
-    final List<Pair<Long, OmKeyInfo>> hsyncedKeys = new ArrayList<>(openKeys.size());
+    final List<OpenKeyWithClientId> hsyncedKeys = new ArrayList<>(openKeys.size());
     for (int i = 0; i < openKeys.size(); i++) {
-      final long clientId = openKeys.get(i).getLeft();
-      final OmKeyInfo hsyncedKeyInfo = hsync(openKeys.get(i).getRight(), clientId).toBuilder()
+      final long clientId = openKeys.get(i).clientID();
+      final OmKeyInfo hsyncedKeyInfo = hsync(openKeys.get(i).keyInfo(), clientId).toBuilder()
           .setUpdateID(HSYNC_TRXN_INDEX)
           .build();
       omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
           new CacheKey<>(dbKeyNames.get(i)), CacheValue.get(HSYNC_TRXN_INDEX, hsyncedKeyInfo));
-      hsyncedKeys.add(Pair.of(clientId, hsyncedKeyInfo));
+      hsyncedKeys.add(new OpenKeyWithClientId(clientId, hsyncedKeyInfo));
     }
-    final List<Pair<Long, OmKeyInfo>> keysToKeep = hsyncedKeys.subList(0, 1);
-    final List<Pair<Long, OmKeyInfo>> keysToDelete = hsyncedKeys.subList(1, 3);
+    final List<OpenKeyWithClientId> keysToKeep = hsyncedKeys.subList(0, 1);
+    final List<OpenKeyWithClientId> keysToDelete = hsyncedKeys.subList(1, 3);
 
     // the committed key of the first open key still refers to it
-    addToKeyTableDB(hsyncedKeys.get(0).getRight());
+    addToKeyTableDB(hsyncedKeys.get(0).keyInfo());
     // the second was overwritten, so its committed key carries another client's ID
-    addToKeyTableDB(hsync(hsyncedKeys.get(1).getRight(), hsyncedKeys.get(1).getLeft() + 1));
+    addToKeyTableDB(hsync(hsyncedKeys.get(1).keyInfo(), hsyncedKeys.get(1).clientID() + 1));
     // the third has no committed key at all
 
     final OMRequest omRequest = doPreExecute(createDeleteOpenKeyRequest(hsyncedKeys));
@@ -331,24 +331,24 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
     assertInDeletedTable(keysToDelete);
   }
 
-  private void assertInDeletedTable(List<Pair<Long, OmKeyInfo>> openKeys) throws Exception {
+  private void assertInDeletedTable(List<OpenKeyWithClientId> openKeys) throws Exception {
     for (String deletePathKey : getDeletePathKeys(openKeys)) {
       assertTrue(omMetadataManager.getDeletedTable().isExist(deletePathKey));
     }
   }
 
-  private void assertNotInDeletedTable(List<Pair<Long, OmKeyInfo>> openKeys) throws Exception {
+  private void assertNotInDeletedTable(List<OpenKeyWithClientId> openKeys) throws Exception {
     for (String deletePathKey : getDeletePathKeys(openKeys)) {
       assertFalse(omMetadataManager.getDeletedTable().isExist(deletePathKey));
     }
   }
 
-  private List<String> getDeletePathKeys(List<Pair<Long, OmKeyInfo>> openKeys) throws IOException {
+  private List<String> getDeletePathKeys(List<OpenKeyWithClientId> openKeys) throws IOException {
     final List<String> dbKeyNames = getDBKeyNames(openKeys);
     final List<String> result = new ArrayList<>(openKeys.size());
     for (int i = 0; i < openKeys.size(); i++) {
       result.add(omMetadataManager.getOzoneDeletePathKey(
-          openKeys.get(i).getRight().getObjectID(), dbKeyNames.get(i)));
+          openKeys.get(i).keyInfo().getObjectID(), dbKeyNames.get(i)));
     }
     return result;
   }
