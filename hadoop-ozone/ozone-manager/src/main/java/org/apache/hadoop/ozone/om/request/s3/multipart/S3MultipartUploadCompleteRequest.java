@@ -18,6 +18,8 @@
 package org.apache.hadoop.ozone.om.request.s3.multipart;
 
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_A_FILE;
+import static org.apache.hadoop.ozone.om.helpers.OmKeyInfo.COMPLETED_UPLOAD_ID;
+import static org.apache.hadoop.ozone.om.helpers.OmKeyInfo.COMPLETED_UPLOAD_PARTS;
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
 
 import jakarta.annotation.Nullable;
@@ -41,6 +43,7 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneConfigUtil;
@@ -65,6 +68,7 @@ import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
 import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
 import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
+import org.apache.hadoop.ozone.om.response.DummyOMClientResponse;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.s3.multipart.S3MultipartUploadCompleteResponse;
 import org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature;
@@ -141,9 +145,12 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       throw ex;
     }
 
+    // Decided once here and carried in the Ratis log entry, so every OM applying this request numbers the parts
+    // the same way, even while a rolling upgrade has not finalized MULTIPART_PART_RENUMBERING yet.
+    boolean renumberParts = ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.MULTIPART_PART_RENUMBERING);
     return getOmRequest().toBuilder().setCompleteMultiPartUploadRequest(
         multipartUploadCompleteRequest.toBuilder().setKeyArgs(
-            resolvedArgs)).setUserInfo(getUserInfo()).build();
+            resolvedArgs).setRenumberParts(renumberParts)).setUserInfo(getUserInfo()).build();
   }
 
   @Override
@@ -274,6 +281,17 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
           getDBOzoneKey(omMetadataManager, volumeName, bucketName, keyName);
 
       if (multipartKeyInfo == null) {
+        OmKeyInfo completedKey = omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey);
+        if (completedKey != null && uploadID.equals(completedKey.getMetadata().get(COMPLETED_UPLOAD_ID))
+            && completedPartsHash(partsList).equals(completedKey.getMetadata().get(COMPLETED_UPLOAD_PARTS))) {
+          omResponse.setCompleteMultiPartUploadResponse(MultipartUploadCompleteResponse.newBuilder()
+              .setVolume(requestedVolume).setBucket(requestedBucket).setKey(keyName)
+              .setHash(completedKey.getMetadata().get(OzoneConsts.ETAG)));
+          omClientResponse = new DummyOMClientResponse(omResponse.build());
+          logResult(ozoneManager, multipartUploadCompleteRequest, partsList, auditMap,
+              volumeName, bucketName, keyName, null, Result.SUCCESS);
+          return omClientResponse;
+        }
         throw new OMException(
             failureMessage(requestedVolume, requestedBucket, keyName),
             OMException.ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR);
@@ -315,7 +333,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
         List<OmKeyLocationInfo> partLocationInfos = new ArrayList<>();
         long dataSize = getMultipartDataSize(requestedVolume, requestedBucket,
                 keyName, ozoneKey, partKeyInfoMap, partsListSize,
-                partLocationInfos, partsList, ozoneManager);
+                partLocationInfos, partsList, multipartUploadCompleteRequest.getRenumberParts(), ozoneManager);
 
         // All parts have same replication information. Here getting from last
         // part.
@@ -559,7 +577,10 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
         builder.setTags(dbOpenKeyInfo.getTags());
       }
     }
-    return builder.setUpdateID(trxnLogIndex).build();
+    // Retain enough information to recognize a retry after the multipart tables have been cleaned up.
+    return builder.addMetadata(COMPLETED_UPLOAD_ID, keyArgs.getMultipartUploadID())
+        .addMetadata(COMPLETED_UPLOAD_PARTS, completedPartsHash(partsList))
+        .setUpdateID(trxnLogIndex).build();
   }
 
   protected String getDBOzoneKey(OMMetadataManager omMetadataManager,
@@ -664,7 +685,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       String requestedBucket, String keyName, String ozoneKey,
       OmMultipartKeyInfo.PartKeyInfoMap partKeyInfoMap,
       int partsListSize, List<OmKeyLocationInfo> partLocationInfos,
-      List<OzoneManagerProtocolProtos.Part> partsList,
+      List<OzoneManagerProtocolProtos.Part> partsList, boolean renumberParts,
       OzoneManager ozoneManager) throws OMException {
     long dataSize = 0;
     int currentPartCount = 0;
@@ -706,10 +727,13 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       OmKeyLocationInfoGroup currentKeyInfoGroup = currentPartKeyInfo
           .getKeyLocationVersions().get(0);
 
-      // Set partNumber in each block.
+      // S3 addresses the parts of a completed object as 1..N. partsList is strictly ascending, so the 1-based
+      // position of a part is its final part number, regardless of the part number used to upload it. Until
+      // MULTIPART_PART_RENUMBERING is finalized the upload part number is kept, as OMs of the previous version do.
+      final int finalPartNumber = renumberParts ? currentPartCount : partNumber;
       currentKeyInfoGroup.getLocationLists().forEach(locationList -> {
         locationList.forEach(
-            omKeyLocationInfo -> omKeyLocationInfo.setPartNumber(partNumber));
+            omKeyLocationInfo -> omKeyLocationInfo.setPartNumber(finalPartNumber));
         partLocationInfos.addAll(locationList);
       });
       dataSize += currentPartKeyInfo.getDataSize();
@@ -803,6 +827,12 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       }
     }
     return req;
+  }
+
+  private static String completedPartsHash(List<OzoneManagerProtocolProtos.Part> partsList) {
+    // Only serialize the parts; the required keyArgs are deliberately excluded from this digest.
+    return DigestUtils.sha256Hex(MultipartUploadCompleteRequest.newBuilder()
+        .addAllPartsList(partsList).buildPartial().toByteArray());
   }
 
   private String multipartUploadedKeyHash(

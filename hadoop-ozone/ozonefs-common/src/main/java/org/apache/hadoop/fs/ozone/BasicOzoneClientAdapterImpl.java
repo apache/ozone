@@ -116,6 +116,7 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
   private ReplicationConfig clientConfiguredReplicationConfig;
   private boolean securityEnabled;
   private int configuredDnPort;
+  private short filePermission;
   private OzoneConfiguration config;
   private long nextReplicationConfigRefreshTime;
   private long bucketRepConfigRefreshPeriodMS;
@@ -180,6 +181,7 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
 
     clientConfiguredReplicationConfig =
         OzoneClientUtils.getClientConfiguredReplicationConfig(conf);
+    filePermission = OzoneClientUtils.getReportedFilePermission(conf);
 
     if (OmUtils.isOmHAServiceId(conf, omHost)) {
       // omHost is listed as one of the service ids in the config,
@@ -565,7 +567,7 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
         status.getBlockSize(),
         keyInfo.getModificationTime(),
         keyInfo.getModificationTime(),
-        status.isDirectory() ? (short) 00777 : (short) 00666,
+        status.isDirectory() ? (short) 00777 : filePermission,
         StringUtils.defaultIfEmpty(keyInfo.getOwnerName(), owner),
         owner,
         null,
@@ -598,7 +600,7 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
         status.getBlockSize(),
         keyInfo.getModificationTime(),
         keyInfo.getModificationTime(),
-        status.isDirectory() ? (short) 00777 : (short) 00666,
+        status.isDirectory() ? (short) 00777 : filePermission,
         StringUtils.defaultIfEmpty(keyInfo.getOwnerName(), owner),
         owner,
         null,

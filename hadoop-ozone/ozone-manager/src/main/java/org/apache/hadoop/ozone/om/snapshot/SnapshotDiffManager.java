@@ -110,7 +110,6 @@ import java.util.function.DoubleConsumer;
 import java.util.stream.Collectors;
 import javax.management.ObjectName;
 import org.apache.commons.io.file.PathUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.StringUtils;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
@@ -150,6 +149,7 @@ import org.apache.hadoop.ozone.om.snapshot.db.SnapshotDiffDBDefinition;
 import org.apache.hadoop.ozone.om.snapshot.diff.DagDiffSequentialReader;
 import org.apache.hadoop.ozone.om.snapshot.diff.FullDiffSequentialReader;
 import org.apache.hadoop.ozone.om.snapshot.diff.MergeJoinSnapDiffWriter;
+import org.apache.hadoop.ozone.om.snapshot.diff.ReportWriteResult;
 import org.apache.hadoop.ozone.om.snapshot.diff.SnapDiffJobStore;
 import org.apache.hadoop.ozone.om.snapshot.diff.delta.CompositeDeltaDiffComputer;
 import org.apache.hadoop.ozone.om.snapshot.diff.delta.DeltaFileComputer;
@@ -797,16 +797,15 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
 
     OFSPath path = getSnapshotRootPath(volumeName, bucketName);
 
-    Pair<List<DiffReportEntry>, String> pageResponse =
-        createPageResponse(snapDiffJob, index, pageSize);
-    List<DiffReportEntry> diffReportList = pageResponse.getLeft();
-    String tokenString = pageResponse.getRight();
+    DiffReportPage pageResponse = createPageResponse(snapDiffJob, index, pageSize);
+    List<DiffReportEntry> diffReportList = pageResponse.entries();
+    String tokenString = pageResponse.nextToken();
 
     return new SnapshotDiffReportOzone(path.toString(), volumeName, bucketName,
         fromSnapshotName, toSnapshotName, diffReportList, tokenString);
   }
 
-  Pair<List<DiffReportEntry>, String> createPageResponse(
+  DiffReportPage createPageResponse(
       final SnapshotDiffJob snapDiffJob,
       final String index,
       final int pageSize
@@ -835,7 +834,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
           getIndexFromReportKey(StringCodec.get().fromPersistedFormat(iterator.next().getKey())) : null;
 
       checkReportsIntegrity(snapDiffJob, pageLastKey, nextTokenString == null);
-      return Pair.of(diffReportList, nextTokenString);
+      return new DiffReportPage(diffReportList, nextTokenString);
     }
 
 
@@ -1153,13 +1152,13 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
               updateProgress(jobKey, 0.0);
               long reportGenStart = Time.monotonicNow();
               DoubleConsumer reportProgress = pct -> updateProgress(jobKey, pct);
-              Pair<Long, String> reportMeta = MergeJoinSnapDiffWriter.writeReport(this, store,
+              ReportWriteResult reportMeta = MergeJoinSnapDiffWriter.writeReport(this, store,
                   fromMeta.getBucketId(volumeName, bucketName), isFso, orderedReport, reportProgress);
-              if (reportMeta.getKey() >= 0 && areDiffJobAndSnapshotsActive(volumeName,
+              if (reportMeta.entryCount() >= 0 && areDiffJobAndSnapshotsActive(volumeName,
                   bucketName, fromSnapshotName, toSnapshotName)) {
                 LOG.info("Generated optimized snapshot diff report, entry count: {}, elapsed: {}ms, jobId: {}",
-                    reportMeta.getKey(), Time.monotonicNow() - reportGenStart, jobId);
-                updateJobStatusToDone(jobKey, jobId, reportMeta.getKey(), reportMeta.getValue(),
+                    reportMeta.entryCount(), Time.monotonicNow() - reportGenStart, jobId);
+                updateJobStatusToDone(jobKey, jobId, reportMeta.entryCount(), reportMeta.largestReportKey(),
                     store.isReportDependencyOrdered());
               }
               return null;
@@ -1341,7 +1340,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
           () -> {
             recordActivity(jobKey, DIFF_REPORT_GEN);
             long reportGenStart = Time.monotonicNow();
-            Pair<Long, String> reportEntries = generateDiffReport(jobId,
+            ReportWriteResult reportEntries = generateDiffReport(jobId,
                 fsKeyTable,
                 tsKeyTable,
                 fsDirTable,
@@ -1354,14 +1353,14 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
                 bucketLayout.isFileSystemOptimized(), oldParentIdPathMap,
                 newParentIdPathMap, tablePrefixes);
             // If job is cancelled, totalDiffEntries will be equal to -1.
-            if (reportEntries.getKey() >= 0 &&
+            if (reportEntries.entryCount() >= 0 &&
                 areDiffJobAndSnapshotsActive(volumeName, bucketName,
                     fromSnapshotName, toSnapshotName)) {
               if (LOG.isDebugEnabled()) {
                 LOG.debug("Generated snapshot diff report, entry count: {}, elapsed: {}ms, jobId: {}",
-                    reportEntries.getKey(), Time.monotonicNow() - reportGenStart, jobId);
+                    reportEntries.entryCount(), Time.monotonicNow() - reportGenStart, jobId);
               }
-              updateJobStatusToDone(jobKey, jobId, reportEntries.getKey(), reportEntries.getValue(), null);
+              updateJobStatusToDone(jobKey, jobId, reportEntries.entryCount(), reportEntries.largestReportKey(), null);
             }
             return null;
           }
@@ -1754,7 +1753,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
   }
 
   @SuppressWarnings({"checkstyle:ParameterNumber", "checkstyle:MethodLength"})
-  Pair<Long, String> generateDiffReport(
+  ReportWriteResult generateDiffReport(
       final String jobId,
       final Table<String, OmKeyInfo> fsTable,
       final Table<String, OmKeyInfo> tsTable,
@@ -1786,7 +1785,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
           if (counter % 100 == 0 &&
               !areDiffJobAndSnapshotsActive(volumeName, bucketName,
                   fromSnapshotName, toSnapshotName)) {
-            return Pair.of(-1L, null);
+            return new ReportWriteResult(-1L, null);
           }
 
           Map.Entry<byte[], Boolean> nextEntry = iterator.next();
@@ -1877,7 +1876,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
           }
           counter++;
         }
-        return Pair.of(index, largestJobKey);
+        return new ReportWriteResult(index, largestJobKey);
       }
     } catch (IOException e) {
       // TODO: [SNAPSHOT] Fail gracefully.
@@ -2189,5 +2188,12 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
         executorService.shutdownNow();
       }
     }
+  }
+
+  /**
+   * A page of snapshot diff report entries paired with the token of the next page,
+   * used as the result of reading one page of a snapshot diff report.
+   */
+  record DiffReportPage(List<DiffReportEntry> entries, String nextToken) {
   }
 }

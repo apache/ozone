@@ -27,7 +27,6 @@ import java.util.UUID;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
-import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.ozone.container.common.impl.ContainerData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.volume.HddsVolume;
@@ -68,7 +67,7 @@ public class TestKeyValueContainerData {
 
     final KeyValueContainerData kvData = new KeyValueContainerData(containerId,
         layout,
-        MAXSIZE, pipelineId.toString(), datanodeId.toString(), ReplicationType.RATIS, 4);
+        MAXSIZE, pipelineId.toString(), datanodeId.toString(), null, 4);
     kvData.setVolume(vol);
 
     assertEquals(containerType, kvData.getContainerType());
