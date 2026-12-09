@@ -196,6 +196,21 @@ public class TestS3PutObjectLegalHoldRequest extends OMKeyRequestTests {
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
+  public void testValidateAndUpdateCacheKeyWithoutLegalHold(boolean legalHold) throws Exception {
+    addBucket(true);
+    String ozoneKey = addKeyToTable(null, null);
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey).getLegalHold());
+
+    S3PutObjectLegalHoldRequest request = getPutObjectLegalHoldRequest(
+        getPutObjectLegalHoldRequest(createPutObjectLegalHoldRequest(legalHold)).preExecute(ozoneManager));
+    OMResponse omResponse = request.validateAndUpdateCache(ozoneManager, 2L).getOMResponse();
+
+    assertEquals(Status.OK, omResponse.getStatus());
+    assertEquals(legalHold, omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey).getLegalHold());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
   public void testValidateAndUpdateCacheBucketWithoutObjectLock(boolean keyExists) throws Exception {
     addBucket(false);
     String ozoneKey = omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
@@ -248,7 +263,7 @@ public class TestS3PutObjectLegalHoldRequest extends OMKeyRequestTests {
         .setObjectLockEnabled(objectLockEnabled));
   }
 
-  private String addKeyToTable(ObjectRetention retention, boolean legalHold) throws Exception {
+  private String addKeyToTable(ObjectRetention retention, Boolean legalHold) throws Exception {
     OmKeyInfo omKeyInfo = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName,
             RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE))
         .setRetention(retention)

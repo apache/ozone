@@ -17,7 +17,7 @@
 
 package org.apache.hadoop.ozone.om.response.s3.objectlock;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
@@ -48,7 +48,7 @@ public class TestS3PutObjectLegalHoldResponse extends OMKeyResponseTests {
         RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE), omMetadataManager);
     String ozoneKey = omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
     OmKeyInfo omKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey);
-    assertFalse(omKeyInfo.getLegalHold());
+    assertNull(omKeyInfo.getLegalHold());
 
     omKeyInfo = omKeyInfo.toBuilder().setLegalHold(true).build();
     new S3PutObjectLegalHoldResponse(omResponse, omKeyInfo).addToDBBatch(omMetadataManager, batchOperation);
