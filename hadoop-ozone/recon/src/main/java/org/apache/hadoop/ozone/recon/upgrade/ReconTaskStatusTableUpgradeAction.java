@@ -120,7 +120,13 @@ public class ReconTaskStatusTableUpgradeAction implements ReconUpgradeAction {
   @Override
   public void execute(DataSource dataSource) throws DataAccessException, SQLException {
     ReconUpgradeAction.updateUnhealthyContainerStatesConstraint(dataSource, LOG);
+    repairTaskStatusColumns(dataSource);
+  }
 
+  /**
+   * Adds the task status columns if they are missing. Does nothing when they already exist.
+   */
+  void repairTaskStatusColumns(DataSource dataSource) throws SQLException {
     try (Connection conn = dataSource.getConnection()) {
       if (!TABLE_EXISTS_CHECK.test(conn, RECON_TASK_STATUS_TABLE_NAME)) {
         LOG.info("{} table does not exist; task status schema repair is not "

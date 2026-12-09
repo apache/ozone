@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.recon.upgrade;
 
 import static org.apache.ozone.recon.schema.ContainerSchemaDefinition.UNHEALTHY_CONTAINERS_TABLE_NAME;
 import static org.apache.ozone.recon.schema.ReconTaskSchemaDefinition.RECON_TASK_STATUS_TABLE_NAME;
+import static org.apache.ozone.recon.schema.SchemaVersionTableDefinition.SCHEMA_VERSION_TABLE_NAME;
 import static org.apache.ozone.recon.schema.SqlDbUtils.TABLE_EXISTS_CHECK;
 import static org.apache.ozone.recon.schema.SqlDbUtils.constraintExists;
 import static org.jooq.impl.DSL.field;
@@ -35,6 +36,7 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.HashMap;
 import javax.sql.DataSource;
 import org.apache.hadoop.ozone.recon.persistence.AbstractReconSqlDBTest;
 import org.apache.ozone.recon.schema.ReconTaskSchemaDefinition;
@@ -43,6 +45,8 @@ import org.jooq.impl.DSL;
 import org.jooq.impl.SQLDataType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * Tests for ReconTaskStatusTableUpgradeAction.
@@ -147,6 +151,35 @@ public class TestReconTaskStatusTableUpgradeAction
     try (Connection conn = dataSource.getConnection()) {
       assertTrue(constraintExists(conn, UNHEALTHY_CONTAINERS_TABLE_NAME, UNHEALTHY_CONTAINERS_CONSTRAINT));
     }
+  }
+
+  /**
+   * The stored schema version can already be past TASK_STATUS_STATISTICS while the table still lacks its columns.
+   * Finalization must add them even though the version-based upgrade action is skipped.
+   */
+  @ParameterizedTest
+  @EnumSource(value = ReconVersion.class, mode = EnumSource.Mode.EXCLUDE, names = {"INITIAL_VERSION", "UNKNOWN_VERSION"})
+  public void testFinalizeRepairsColumnsWhenVersionIsPastTaskStatus(ReconVersion storedVersion) throws Exception {
+    setStoredSchemaVersion(storedVersion);
+
+    try (ReconVersionManager versionManager = new ReconVersionManager(dataSource, HashMap::new)) {
+      versionManager.finalizeUpgrade();
+    }
+
+    assertTrue(columnExists(LAST_TASK_RUN_STATUS));
+    assertTrue(columnExists(IS_CURRENT_TASK_RUNNING));
+    assertFalse(columnIsNullable(LAST_TASK_RUN_STATUS));
+    assertFalse(columnIsNullable(IS_CURRENT_TASK_RUNNING));
+    assertEquals(0, getStatusValue(LAST_TASK_RUN_STATUS));
+    assertEquals(0, getStatusValue(IS_CURRENT_TASK_RUNNING));
+  }
+
+  private void setStoredSchemaVersion(ReconVersion version) {
+    dslContext.deleteFrom(DSL.table(SCHEMA_VERSION_TABLE_NAME)).execute();
+    dslContext.insertInto(DSL.table(SCHEMA_VERSION_TABLE_NAME))
+        .set(field(name("version_number")), version.serialize())
+        .set(field(name("applied_on")), DSL.currentTimestamp())
+        .execute();
   }
 
   private void createLegacyTaskStatusTable() throws SQLException {
