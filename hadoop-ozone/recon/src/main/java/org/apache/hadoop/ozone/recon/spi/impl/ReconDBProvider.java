@@ -141,13 +141,28 @@ public class ReconDBProvider implements AutoCloseable {
       Files.move(stagedDbPath.toPath(), dbPath.toPath(), StandardCopyOption.ATOMIC_MOVE,
           StandardCopyOption.REPLACE_EXISTING);
       dbStore = initializeDBStore(configuration, dbPath.getName());
+      if (dbStore == null) {
+        throw new IOException("Unable to open Recon DB " + dbPath + " swapped in from " + stagedDbPath);
+      }
     } catch (Exception e) {
       if (dbStore == null) {
-        Files.move(dbPath.toPath(), stagedDbPath.toPath(), StandardCopyOption.ATOMIC_MOVE,
-            StandardCopyOption.REPLACE_EXISTING);
-        Files.move(backupPath.toPath(), dbPath.toPath(), StandardCopyOption.ATOMIC_MOVE,
-            StandardCopyOption.REPLACE_EXISTING);
-        dbStore = initializeDBStore(configuration, dbPath.getName());
+        try {
+          // The backup was deleted above, so it exists only if the current DB was moved aside.
+          if (backupPath.exists()) {
+            if (dbPath.exists()) {
+              Files.move(dbPath.toPath(), stagedDbPath.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                  StandardCopyOption.REPLACE_EXISTING);
+            }
+            Files.move(backupPath.toPath(), dbPath.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING);
+          }
+          dbStore = initializeDBStore(configuration, dbPath.getName());
+          if (dbStore == null) {
+            e.addSuppressed(new IOException("Unable to reopen Recon DB " + dbPath));
+          }
+        } catch (IOException restoreException) {
+          e.addSuppressed(restoreException);
+        }
       }
       throw e;
     }
