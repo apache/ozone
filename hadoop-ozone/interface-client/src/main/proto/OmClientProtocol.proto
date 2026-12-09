@@ -176,8 +176,8 @@ enum Type {
   QueryUpgradeStatus = 160;
   CompleteFinalizeUpgrade = 161;
   GetObjectRetention = 162;
+  GetObjectLegalHold = 166;
   PutObjectLegalHold = 167;
-  GetObjectLegalHold = 164;
 }
 
 enum SafeMode {
@@ -350,8 +350,8 @@ message OMRequest {
   optional QueryUpgradeStatusRequest        queryUpgradeStatusRequest       = 162;
   optional CompleteFinalizeUpgradeRequest   completeFinalizeUpgradeRequest  = 163;
   optional GetObjectRetentionRequest        getObjectRetentionRequest       = 164;
+  optional GetObjectLegalHoldRequest        getObjectLegalHoldRequest       = 168;
   optional PutObjectLegalHoldRequest        putObjectLegalHoldRequest       = 169;
-  optional GetObjectLegalHoldRequest        getObjectLegalHoldRequest       = 166;
 }
 
 message OMResponse {
@@ -507,8 +507,8 @@ message OMResponse {
   optional CompleteFinalizeUpgradeResponse   completeFinalizeUpgradeResponse = 161;
   optional string userPrincipal = 162;
   optional GetObjectRetentionResponse        getObjectRetentionResponse    = 163;
+  optional GetObjectLegalHoldResponse        getObjectLegalHoldResponse    = 167;
   optional PutObjectLegalHoldResponse        putObjectLegalHoldResponse    = 168;
-  optional GetObjectLegalHoldResponse        getObjectLegalHoldResponse    = 165;
 }
 
 enum Status {
@@ -651,7 +651,7 @@ enum Status {
     REVOKED_TOKEN = 104;
     MALFORMED_POLICY_DOCUMENT = 105;
     KEY_RETENTION_NOT_FOUND = 106;
-    KEY_LEGAL_HOLD_NOT_FOUND = 107;
+    KEY_LEGAL_HOLD_NOT_FOUND = 108;
 }
 
 /**
