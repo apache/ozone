@@ -176,7 +176,7 @@ enum Type {
   QueryUpgradeStatus = 160;
   CompleteFinalizeUpgrade = 161;
   GetObjectRetention = 162;
-  PutObjectLegalHold = 163;
+  PutObjectLegalHold = 167;
   GetObjectLegalHold = 164;
 }
 
@@ -350,7 +350,7 @@ message OMRequest {
   optional QueryUpgradeStatusRequest        queryUpgradeStatusRequest       = 162;
   optional CompleteFinalizeUpgradeRequest   completeFinalizeUpgradeRequest  = 163;
   optional GetObjectRetentionRequest        getObjectRetentionRequest       = 164;
-  optional PutObjectLegalHoldRequest        putObjectLegalHoldRequest       = 165;
+  optional PutObjectLegalHoldRequest        putObjectLegalHoldRequest       = 169;
   optional GetObjectLegalHoldRequest        getObjectLegalHoldRequest       = 166;
 }
 
@@ -507,7 +507,7 @@ message OMResponse {
   optional CompleteFinalizeUpgradeResponse   completeFinalizeUpgradeResponse = 161;
   optional string userPrincipal = 162;
   optional GetObjectRetentionResponse        getObjectRetentionResponse    = 163;
-  optional PutObjectLegalHoldResponse        putObjectLegalHoldResponse    = 164;
+  optional PutObjectLegalHoldResponse        putObjectLegalHoldResponse    = 168;
   optional GetObjectLegalHoldResponse        getObjectLegalHoldResponse    = 165;
 }
 
