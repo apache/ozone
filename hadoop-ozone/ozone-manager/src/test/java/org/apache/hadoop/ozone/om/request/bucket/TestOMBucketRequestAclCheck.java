@@ -56,6 +56,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBuck
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
+import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ratis.util.function.UncheckedAutoCloseableSupplier;
@@ -79,12 +80,14 @@ public class TestOMBucketRequestAclCheck extends BucketRequestTests {
 
   static Stream<Arguments> requests() {
     return Stream.of(
-        arguments(OMAction.DELETE_BUCKET, OMRequestTestUtils.createDeleteBucketRequest(VOLUME, BUCKET)),
-        arguments(OMAction.SET_OWNER, setBucketPropertyRequest(bucketArgs().setOwnerName("bilbo"))),
-        arguments(OMAction.UPDATE_BUCKET, setBucketPropertyRequest(bucketArgs().setIsVersionEnabled(true))),
-        arguments(OMAction.ADD_ACL, aclRequest(OMAction.ADD_ACL, VOLUME, BUCKET)),
-        arguments(OMAction.REMOVE_ACL, aclRequest(OMAction.REMOVE_ACL, VOLUME, BUCKET)),
-        arguments(OMAction.SET_ACL, aclRequest(OMAction.SET_ACL, VOLUME, BUCKET)));
+        arguments(OMAction.DELETE_BUCKET, ACLType.DELETE, OMRequestTestUtils.createDeleteBucketRequest(VOLUME, BUCKET)),
+        arguments(OMAction.SET_OWNER, ACLType.WRITE_ACL, setBucketPropertyRequest(bucketArgs().setOwnerName("bilbo"))),
+        // WRITE as with Ranger: the mocked authorizer is not native
+        arguments(OMAction.UPDATE_BUCKET, ACLType.WRITE,
+            setBucketPropertyRequest(bucketArgs().setIsVersionEnabled(true))),
+        arguments(OMAction.ADD_ACL, ACLType.WRITE_ACL, aclRequest(OMAction.ADD_ACL, VOLUME, BUCKET)),
+        arguments(OMAction.REMOVE_ACL, ACLType.WRITE_ACL, aclRequest(OMAction.REMOVE_ACL, VOLUME, BUCKET)),
+        arguments(OMAction.SET_ACL, ACLType.WRITE_ACL, aclRequest(OMAction.SET_ACL, VOLUME, BUCKET)));
   }
 
   private static OMRequest aclRequest(OMAction action, String volume, String bucket) {
@@ -124,7 +127,7 @@ public class TestOMBucketRequestAclCheck extends BucketRequestTests {
 
   @ParameterizedTest
   @MethodSource("requests")
-  void testPreExecuteAclDenialIsAudited(OMAction action, OMRequest omRequest) throws Exception {
+  void testPreExecuteAclDenialIsAudited(OMAction action, ACLType aclType, OMRequest omRequest) throws Exception {
     denyAccess();
     OMClientRequest request = createRequest(omRequest);
 
@@ -137,12 +140,15 @@ public class TestOMBucketRequestAclCheck extends BucketRequestTests {
     verify(auditLogger).logWrite(captor.capture());
     assertEquals(action.getAction(), captor.getValue().getOp());
     assertThat(captor.getValue().getFormattedMessage()).contains(VOLUME, BUCKET, "ret=FAILURE");
+    assertEquals(0, omMetrics.getNumBucketUpdateFails());
   }
 
   @ParameterizedTest
   @MethodSource("requests")
-  void testAclsCheckedOnlyInPreExecute(OMAction action, OMRequest omRequest) throws Exception {
+  void testAclsCheckedOnlyInPreExecute(OMAction action, ACLType aclType, OMRequest omRequest) throws Exception {
     OMRequest preExecuted = createRequest(omRequest).preExecute(ozoneManager);
+    verify(omMetadataReader).checkAcls(eq(OzoneObj.ResourceType.BUCKET), any(), eq(aclType),
+        eq(VOLUME), eq(BUCKET), any(), any(), any(), any(), anyBoolean(), any());
     denyAccess();
 
     assertEquals(Status.OK, apply(preExecuted));

@@ -29,6 +29,7 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.AuditLogger;
+import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OzoneManager;
@@ -79,7 +80,13 @@ public abstract class OMBucketAclRequest extends OMClientRequest {
     } catch (IOException ex) {
       Map<String, String> auditMap = obj.toAuditMap();
       auditMap.put(OzoneConsts.ACL, getAcls().toString());
-      onComplete(false, ex, ozoneManager.getMetrics(), ozoneManager.getAuditLogger(), auditMap);
+      OMAction action = OMAction.SET_ACL;
+      if (omRequest.hasAddAclRequest()) {
+        action = OMAction.ADD_ACL;
+      } else if (omRequest.hasRemoveAclRequest()) {
+        action = OMAction.REMOVE_ACL;
+      }
+      markForAudit(ozoneManager.getAuditLogger(), buildAuditMessage(action, auditMap, ex, omRequest.getUserInfo()));
       throw ex;
     }
     // Store the bucket that was checked: a link may point to another one when the request is applied.
