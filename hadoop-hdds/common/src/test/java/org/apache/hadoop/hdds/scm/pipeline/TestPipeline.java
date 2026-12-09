@@ -181,6 +181,9 @@ public class TestPipeline {
 
     assertEquals(HDDSVersion.ZDU.serialize(),
         MockPipeline.createPipeline(Arrays.asList(unknown, newer, old)).getWriteVersion());
+    // An unknown member after known members must not replace the lowest known version.
+    assertEquals(HDDSVersion.ZDU.serialize(),
+        MockPipeline.createPipeline(Arrays.asList(old, newer, unknown)).getWriteVersion());
     assertEquals(Integer.MAX_VALUE, MockPipeline.createPipeline(Arrays.asList(unknown, newer)).getWriteVersion());
     assertEquals(HDDSVersion.UNKNOWN_VERSION.serialize(),
         MockPipeline.createPipeline(Arrays.asList(unknown, unknown2)).getWriteVersion());
