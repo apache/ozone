@@ -52,6 +52,8 @@ public final class OmLifecycleConfiguration extends WithObjectID
 
   // Ref: https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html#intro-lifecycle-rule-id
   public static final int LC_MAX_RULES = 1000;
+  // The latest expiry time LifecycleExpirationInfo can carry as epoch milliseconds.
+  private static final Instant MAX_EXPIRY_TIME = Instant.ofEpochMilli(Long.MAX_VALUE);
   private final String volume;
   private final String bucket;
   private final Long bucketObjectID;
@@ -79,7 +81,7 @@ public final class OmLifecycleConfiguration extends WithObjectID
 
   /**
    * Returns when the key expires under this lifecycle configuration: the earliest expiry time among the enabled
-   * Expiration rules that apply to the key.
+   * Expiration rules that apply to the key. A rule whose expiry time is beyond the epoch millisecond range is skipped.
    *
    * @param omKeyInfo detail Key info to evaluate against the rules
    * @param keyPath path include key name and all its parent, except bucket and volume
@@ -93,7 +95,10 @@ public final class OmLifecycleConfiguration extends WithObjectID
         continue;
       }
       Instant expiryTime = rule.getExpiration().getExpiryTime(omKeyInfo.getModificationTime());
-      if (expiryTime != null && (earliest == null || expiryTime.isBefore(earliest.getExpiryTime()))) {
+      if (expiryTime == null || expiryTime.isAfter(MAX_EXPIRY_TIME)) {
+        continue;
+      }
+      if (earliest == null || expiryTime.isBefore(earliest.getExpiryTime())) {
         earliest = new LifecycleExpirationInfo(expiryTime, rule.getId());
       }
     }
