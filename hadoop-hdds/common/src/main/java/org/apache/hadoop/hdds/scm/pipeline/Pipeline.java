@@ -316,9 +316,10 @@ public final class Pipeline {
     if (nodeStatus.isEmpty()) {
       throw new IOException(String.format("Pipeline=%s is empty", id));
     }
-    int writeVersion = -1;
-    for (DatanodeDetails dn : nodeStatus.keySet()) {
-      int version = dn.getSerializedCurrentVersion();
+    Iterator<DatanodeDetails> nodes = nodeStatus.keySet().iterator();
+    int writeVersion = nodes.next().getSerializedCurrentVersion();
+    while (nodes.hasNext()) {
+      int version = nodes.next().getSerializedCurrentVersion();
       // Negative values are unknown future versions, which are newer than any known version.
       if (writeVersion < 0 || (version >= 0 && version < writeVersion)) {
         writeVersion = version;
