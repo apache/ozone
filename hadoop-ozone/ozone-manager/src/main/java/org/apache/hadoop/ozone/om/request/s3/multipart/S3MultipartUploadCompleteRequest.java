@@ -17,9 +17,9 @@
 
 package org.apache.hadoop.ozone.om.request.s3.multipart;
 
-import static org.apache.hadoop.ozone.OzoneConsts.COMPLETED_UPLOAD_ID;
-import static org.apache.hadoop.ozone.OzoneConsts.COMPLETED_UPLOAD_PARTS;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_A_FILE;
+import static org.apache.hadoop.ozone.om.helpers.OmKeyInfo.COMPLETED_UPLOAD_ID;
+import static org.apache.hadoop.ozone.om.helpers.OmKeyInfo.COMPLETED_UPLOAD_PARTS;
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
 
 import jakarta.annotation.Nullable;
