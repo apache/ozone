@@ -36,7 +36,7 @@ ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk
 ARG MAVEN_VERSION=3.10.1
 RUN set -eux ; \
     tarball="maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" ; \
-    curl -fsSL -o /tmp/maven.tar.gz "https://www.apache.org/dyn/closer.lua?action=download&filename=${tarball}" \
+    curl -fsSL -o /tmp/maven.tar.gz "https://www.apache.org/dyn/closer.lua/${tarball}?action=download" \
     && echo "$(curl -fsSL "https://downloads.apache.org/${tarball}.sha512")  /tmp/maven.tar.gz" | sha512sum -c - \
     && mkdir -p /opt/maven \
     && tar -xzf /tmp/maven.tar.gz -C /opt/maven --strip-components=1 \
