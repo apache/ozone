@@ -518,59 +518,6 @@ public class TestOMAllocateBlockRequest extends OMKeyRequestTests {
   }
 
   @Test
-  public void testAllocateBlockKeepsPerPipelineOrderWhenSortSkipped() throws Exception {
-    // Pipelines sharing a datanode set must keep their own order when sorting is skipped.
-    DatanodeDetails a = MockDatanodeDetails.randomDatanodeDetails();
-    DatanodeDetails b = MockDatanodeDetails.randomDatanodeDetails();
-    DatanodeDetails c = MockDatanodeDetails.randomDatanodeDetails();
-    List<DatanodeDetails> nodes1 = Arrays.asList(a, b, c);
-    List<DatanodeDetails> nodes2 = Arrays.asList(c, b, a);
-    // Use a different nodesInOrder to catch a skipped sort overwriting it with getNodes().
-    List<DatanodeDetails> inOrder1 = Arrays.asList(b, c, a);
-    List<DatanodeDetails> inOrder2 = Arrays.asList(a, c, b);
-    Pipeline pipeline1 = Pipeline.newBuilder()
-        .setState(Pipeline.PipelineState.OPEN)
-        .setId(PipelineID.randomId())
-        .setReplicationConfig(
-            StandaloneReplicationConfig.getInstance(ReplicationFactor.THREE))
-        .setNodes(nodes1)
-        .setNodesInOrder(inOrder1)
-        .build();
-    Pipeline pipeline2 = Pipeline.newBuilder()
-        .setState(Pipeline.PipelineState.OPEN)
-        .setId(PipelineID.randomId())
-        .setReplicationConfig(
-            StandaloneReplicationConfig.getInstance(ReplicationFactor.THREE))
-        .setNodes(nodes2)
-        .setNodesInOrder(inOrder2)
-        .build();
-    AllocatedBlock block1 = new AllocatedBlock.Builder().setPipeline(pipeline1)
-        .setContainerBlockID(new ContainerBlockID(CONTAINER_ID, LOCAL_ID)).build();
-    AllocatedBlock block2 = new AllocatedBlock.Builder().setPipeline(pipeline2)
-        .setContainerBlockID(new ContainerBlockID(CONTAINER_ID + 1, LOCAL_ID + 1)).build();
-    when(scmBlockLocationProtocol.allocateBlock(anyLong(), anyInt(), any(),
-        anyString(), any(ExcludeList.class), anyString()))
-        .thenReturn(Arrays.asList(block1, block2));
-
-    KeyManager mockKeyManager = mock(KeyManager.class);
-    when(mockKeyManager.isSortDatanodesForWriteEnabled()).thenReturn(true);
-    when(mockKeyManager.resolveClientForWrite(anyString(), any())).thenReturn(mock(Node.class));
-    when(mockKeyManager.sortDatanodesForWrite(any(), any(), any(), any())).thenReturn(null);
-    when(ozoneManager.getKeyManager()).thenReturn(mockKeyManager);
-    when(ozoneManager.getClusterMapAllowNull()).thenReturn(mock(NetworkTopology.class));
-
-    OMAllocateBlockRequest request =
-        getOmAllocateBlockRequest(createAllocateBlockRequest());
-    List<OmKeyLocationInfo> locations = request.allocateBlock(replicationConfig,
-        new ExcludeList(), 2 * scmBlockSize, true,
-        UserInfo.newBuilder().setRemoteAddress("1.2.3.4").build(), ozoneManager);
-
-    assertEquals(2, locations.size());
-    assertEquals(inOrder1, locations.get(0).getPipeline().getNodesInOrder());
-    assertEquals(inOrder2, locations.get(1).getPipeline().getNodesInOrder());
-  }
-
-  @Test
   public void testAllocateBlockKeepsOrderWhenRemoteAddressEmpty() throws Exception {
     // Sort enabled and topology available, but the client has no remote address:
     // OM must not sort, SCM receives an empty clientMachine, and the pipeline

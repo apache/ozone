@@ -2305,45 +2305,13 @@ public class KeyManagerImpl implements KeyManager {
           // A pipeline datanode matching the client is at distance zero from
           // itself, so it sorts first; the rack-level client cannot do that.
           final Node pipelineClient = findClientInPipeline(clientMachine, nodes, clusterMap);
-          return sortByClusterMapDistance(clusterMap, pipelineClient != null ? pipelineClient : client, nodes);
+          return clusterMap.sortByDistanceCost(pipelineClient != null ? pipelineClient : client, nodes, nodes.size());
         });
   }
 
   @Override
   public boolean isSortDatanodesForWriteEnabled() {
     return ozoneManager.getConfig().isSortDatanodesForWriteEnabled();
-  }
-
-  /**
-   * Sort a pipeline's nodes by topology distance to the client. The nodes come
-   * from SCM over RPC, so they are deserialized {@link DatanodeDetails} with no
-   * parent/level: the topology treats them as unknown (distance
-   * {@link Integer#MAX_VALUE}) and the order comes out random. Look each node
-   * up in OM's cluster map to get the topology-linked instance, sort those,
-   * then map the order back to the original nodes.
-   *
-   * @return the sorted nodes, or null when a node is missing from the cluster map
-   */
-  private List<? extends DatanodeDetails> sortByClusterMapDistance(
-      NetworkTopology clusterMap, Node client,
-      List<? extends DatanodeDetails> nodes) {
-    final List<Node> topologyNodes = new ArrayList<>(nodes.size());
-    final Map<String, DatanodeDetails> nodeByPath = new HashMap<>();
-    for (DatanodeDetails node : nodes) {
-      final Node resolved = clusterMap.getNode(node.getNetworkFullPath());
-      if (resolved == null) {
-        return null;
-      }
-      topologyNodes.add(resolved);
-      nodeByPath.put(resolved.getNetworkFullPath(), node);
-    }
-    final List<Node> sorted =
-        clusterMap.sortByDistanceCost(client, topologyNodes, topologyNodes.size());
-    final List<DatanodeDetails> result = new ArrayList<>(sorted.size());
-    for (Node node : sorted) {
-      result.add(nodeByPath.get(node.getNetworkFullPath()));
-    }
-    return result;
   }
 
   private Node getClientNode(String clientMachine,
