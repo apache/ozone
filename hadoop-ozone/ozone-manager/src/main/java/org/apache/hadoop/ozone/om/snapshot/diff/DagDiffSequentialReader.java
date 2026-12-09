@@ -62,7 +62,7 @@ import org.slf4j.LoggerFactory;
  * (tombstones and rows with {@code sequence > fromSnapshot.dbTxSequenceNumber}).
  *
  * <p>Value-pruned compaction-backup SSTs ({@link SstFileSetReader#hasExternalSstFile(Path)}) are
- * scanned after native files via {@link SstFileSetReader#getKeyStreamWithTombstone(byte[], byte[])} (deduped
+ * scanned before native files via {@link SstFileSetReader#getKeyStreamWithTombstone(byte[], byte[])} (deduped
  * across files). Old and New diff candidate Lists are hydrated from snapshot tables
  * with batched {@code multiGetSkipCache}.
  *
@@ -130,10 +130,11 @@ public class DagDiffSequentialReader {
       try (LatestVersionedKWayMergeIterator iterator =
           LatestVersionedKWayMergeIterator.overRawSstFilesFromSequence(nativeSstFiles,
               exclusiveMinSequenceNumber, keyPrefix, prefixUpperBoundExclusive(keyPrefix))) {
-        processedKeys += scanFileDeltaEntries(iterator, fromFileTable, progress, estimatedDeltaKeys, checkpoint);
+        processedKeys = scanFileDeltaEntries(iterator, fromFileTable, progress, processedKeys,
+            estimatedDeltaKeys, checkpoint);
       }
     }
-    store.flushWrites();
+    store.clearToLookupKeys();
     if (progress != null) {
       progress.accept(SCAN_END);
     }
@@ -176,11 +177,10 @@ public class DagDiffSequentialReader {
         try (LatestVersionedKWayMergeIterator iterator =
             LatestVersionedKWayMergeIterator.overRawSstFilesFromSequence(nativeSstFiles,
                 exclusiveMinSequenceNumber, keyPrefix, prefixUpperBoundExclusive(keyPrefix))) {
-          processedDeltaKeys = scanDirectoryDeltaEntries(iterator, progress, estimatedDeltaKeys,
+          processedDeltaKeys = scanDirectoryDeltaEntries(iterator, progress, estimatedDeltaKeys, processedDeltaKeys,
               checkpoint);
         }
       }
-      store.flushWrites();
     }
     if (progress != null) {
       progress.accept(DIRECTORY_DELTA_PROGRESS_END);
@@ -193,7 +193,7 @@ public class DagDiffSequentialReader {
     LOG.info("SnapDiff job {} scan from directory table stage elapsed: {}ms.", store.getJobId(),
         scanFromDirectoryEnd - scanDeltaEnd);
     scanToDirectoryTable(toDirectoryTable, keyPrefix, progress, estimatedToDirectoryKeys);
-    LOG.info("SnapDiff job {} scan from directory table stage elapsed: {}ms.",
+    LOG.info("SnapDiff job {} scan to directory table stage elapsed: {}ms.",
         store.getJobId(), Time.monotonicNow() - scanFromDirectoryEnd);
   }
 
@@ -204,9 +204,8 @@ public class DagDiffSequentialReader {
       scanFileTablesFromPrunedSsts(prunedEntries, fromFileTable, toFileTable, null, 1L, 0L,
           new SnapDiffProgressHelper.TenPercentCheckpoint());
     }
-    scanFileDeltaEntries(nativeEntries, fromFileTable, null, 1L,
+    scanFileDeltaEntries(nativeEntries, fromFileTable, null, 0L, 1L,
         new SnapDiffProgressHelper.TenPercentCheckpoint());
-    store.flushWrites();
   }
 
   @VisibleForTesting
@@ -218,19 +217,18 @@ public class DagDiffSequentialReader {
       scanDirectoryDeltaFromPrunedSsts(prunedEntries, null, 1L, 0L,
           new SnapDiffProgressHelper.TenPercentCheckpoint());
     }
-    scanDirectoryDeltaEntries(nativeEntries, null, 1L,
+    scanDirectoryDeltaEntries(nativeEntries, null, 1L, 0L,
         new SnapDiffProgressHelper.TenPercentCheckpoint());
-    store.flushWrites();
     scanFromDirectoryTable(fromDirectoryTable, keyPrefix, null, 1L);
     scanToDirectoryTable(toDirectoryTable, keyPrefix, null, 1L);
   }
 
   private long scanFileDeltaEntries(ClosableIterator<MergedKeyValue> entries,
-      Table<byte[], byte[]> fromFileTable, DoubleConsumer progress,
+      Table<byte[], byte[]> fromFileTable, DoubleConsumer progress, long processedDeltaKeys,
       long estimatedDeltaKeys, SnapDiffProgressHelper.TenPercentCheckpoint checkpoint) throws IOException {
+    store.flushWrites();
     int batchSize = store.getWriteBatchSize();
     List<byte[]> lookupBatch = new ArrayList<>(batchSize);
-    long processedDeltaKeys = 0L;
     try {
       while (entries.hasNext()) {
         MergedKeyValue entry = entries.next();
@@ -255,11 +253,11 @@ public class DagDiffSequentialReader {
       }
     } finally {
       entries.close();
-      store.clearToLookupKeys();
     }
     if (!lookupBatch.isEmpty()) {
       multiGetAndPutInFileList(lookupBatch, fromFileTable, true);
     }
+    store.flushWrites();
     return processedDeltaKeys;
   }
 
@@ -267,6 +265,7 @@ public class DagDiffSequentialReader {
       Table<byte[], byte[]> fromFileTable, Table<byte[], byte[]> toFileTable, DoubleConsumer progress,
       long estimatedDeltaKeys, long processedDeltaKeys, SnapDiffProgressHelper.TenPercentCheckpoint checkpoint)
       throws IOException {
+    store.flushWrites();
     int batchSize = store.getWriteBatchSize();
     List<byte[]> lookupBatch = new ArrayList<>(batchSize);
     try {
@@ -290,12 +289,14 @@ public class DagDiffSequentialReader {
     } finally {
       entries.close();
     }
+    store.flushWrites();
     return processedDeltaKeys;
   }
 
   private long scanDirectoryDeltaEntries(ClosableIterator<MergedKeyValue> entries, DoubleConsumer progress,
-      long estimatedDeltaKeys, SnapDiffProgressHelper.TenPercentCheckpoint checkpoint) throws IOException {
-    long processedDeltaKeys = 0L;
+      long estimatedDeltaKeys, long processedDeltaKeys,
+      SnapDiffProgressHelper.TenPercentCheckpoint checkpoint) throws IOException {
+    store.flushWrites();
     try {
       while (entries.hasNext()) {
         MergedKeyValue entry = entries.next();
@@ -317,12 +318,14 @@ public class DagDiffSequentialReader {
     } finally {
       entries.close();
     }
+    store.flushWrites();
     return processedDeltaKeys;
   }
 
   private long scanDirectoryDeltaFromPrunedSsts(ClosableIterator<byte[]> entries,
       DoubleConsumer progress, long estimatedDeltaKeys, long processedDeltaKeys,
       SnapDiffProgressHelper.TenPercentCheckpoint checkpoint) throws IOException {
+    store.flushWrites();
     try {
       while (entries.hasNext()) {
         byte[] userKey = entries.next();
@@ -335,6 +338,7 @@ public class DagDiffSequentialReader {
     } finally {
       entries.close();
     }
+    store.flushWrites();
     return processedDeltaKeys;
   }
 
