@@ -30,6 +30,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -417,10 +418,7 @@ public class BucketEndpoint extends BucketOperationHandler {
       long startNanos = context.getStartNanos();
       try {
         S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
-        // An OzoneManager that does not support it deletes FSO directories recursively, as before.
-        boolean recursive =
-            !OzoneManagerVersion.NON_RECURSIVE_DELETE_KEYS.isSupportedBy(getClientProtocol().getOmVersion());
-        undeletedKeyResultMap = bucket.deleteKeys(deleteKeys, true, recursive);
+        undeletedKeyResultMap = deleteNonRecursively(bucket, deleteKeys);
         for (DeleteObject d : request.getObjects()) {
           ErrorInfo error = undeletedKeyResultMap.get(d.getKey());
           boolean deleted = error == null ||
@@ -467,6 +465,32 @@ public class BucketEndpoint extends BucketOperationHandler {
     }
 
     return result;
+  }
+
+  /**
+   * Deletes the keys, but never a non-empty directory of an FSO bucket. DeleteKeys of an OzoneManager that does not
+   * support the non-recursive request would delete such a directory with everything under it, so the keys of an FSO
+   * bucket are then deleted one by one, as before HDDS-10572.
+   *
+   * @return key name to error for each key that could not be deleted
+   */
+  private Map<String, ErrorInfo> deleteNonRecursively(OzoneBucket bucket, List<String> keys) throws IOException {
+    if (OzoneManagerVersion.NON_RECURSIVE_DELETE_KEYS.isSupportedBy(getClientProtocol().getOmVersion())) {
+      return bucket.deleteKeys(keys, true, false);
+    }
+    if (!bucket.getBucketLayout().isFileSystemOptimized()) {
+      // Only FSO buckets have directories.
+      return bucket.deleteKeys(keys, true);
+    }
+    final Map<String, ErrorInfo> errors = new HashMap<>();
+    for (String key : keys) {
+      try {
+        bucket.deleteKey(key);
+      } catch (OMException e) {
+        errors.put(key, new ErrorInfo(e.getResult().name(), e.getMessage()));
+      }
+    }
+    return errors;
   }
 
   private void validateDeleteContentMD5(String bucketName, MultiDeleteRequest request) throws OS3Exception {

@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -60,7 +61,9 @@ import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.s3.endpoint.MultiDeleteRequest.DeleteObject;
 import org.apache.hadoop.ozone.s3.endpoint.MultiDeleteResponse.DeletedObject;
@@ -71,7 +74,6 @@ import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
@@ -206,22 +208,41 @@ public class TestObjectMultiDelete {
     MultiDeleteResponse response = newEndpointFor(bucket, new HashMap<>()).multiDelete("b1", "", threeKeyRequest());
 
     // S3 has no directories: the key of a non-empty FSO directory names no object, so deleting it is a no-op
+    verify(bucket).deleteKeys(asList("key1", "key2", "key3"), true, false);
     assertThat(response.getErrors()).isEmpty();
     assertThat(response.getDeletedObjects()).extracting(DeletedObject::getKey)
         .containsExactly("key1", "key2", "key3");
   }
 
-  @ParameterizedTest
-  @EnumSource(value = OzoneManagerVersion.class, names = {"CONDITIONAL_DELETE", "NON_RECURSIVE_DELETE_KEYS"})
-  public void multiDeleteIsNonRecursiveIfOmSupportsIt(OzoneManagerVersion omVersion) throws Exception {
+  @Test
+  public void multiDeleteWithOlderOmDeletesFsoKeysOneByOne() throws Exception {
     OzoneBucket bucket = mock(OzoneBucket.class);
-    when(bucket.deleteKeys(any(), anyBoolean(), anyBoolean())).thenReturn(new HashMap<>());
+    when(bucket.getBucketLayout()).thenReturn(BucketLayout.FILE_SYSTEM_OPTIMIZED);
+    doThrow(new OMException("Directory is not empty", ResultCodes.DIRECTORY_NOT_EMPTY)).when(bucket).deleteKey("key2");
+    doThrow(new OMException("Permission denied", ResultCodes.PERMISSION_DENIED)).when(bucket).deleteKey("key3");
 
-    newEndpointFor(bucket, new HashMap<>(), omVersion).multiDelete("b1", "", threeKeyRequest());
+    MultiDeleteResponse response = newEndpointFor(bucket, new HashMap<>(), OzoneManagerVersion.CONDITIONAL_DELETE)
+        .multiDelete("b1", "", threeKeyRequest());
 
-    // An older OzoneManager does not support it, so the request stays recursive, as before.
-    boolean recursive = !OzoneManagerVersion.NON_RECURSIVE_DELETE_KEYS.isSupportedBy(omVersion);
-    verify(bucket).deleteKeys(asList("key1", "key2", "key3"), true, recursive);
+    // DeleteKeys of such an OzoneManager would delete a non-empty directory with everything under it.
+    verify(bucket).deleteKey("key1");
+    assertThat(response.getDeletedObjects()).extracting(DeletedObject::getKey).containsExactly("key1", "key2");
+    assertThat(response.getErrors())
+        .extracting(MultiDeleteResponse.Error::getKey, MultiDeleteResponse.Error::getCode)
+        .containsExactly(tuple("key3", ResultCodes.PERMISSION_DENIED.name()));
+  }
+
+  @Test
+  public void multiDeleteWithOlderOmSendsOneRequestForObsBucket() throws Exception {
+    OzoneBucket bucket = mock(OzoneBucket.class);
+    when(bucket.getBucketLayout()).thenReturn(BucketLayout.OBJECT_STORE);
+    when(bucket.deleteKeys(any(), anyBoolean())).thenReturn(new HashMap<>());
+
+    newEndpointFor(bucket, new HashMap<>(), OzoneManagerVersion.CONDITIONAL_DELETE)
+        .multiDelete("b1", "", threeKeyRequest());
+
+    // Only FSO buckets have directories.
+    verify(bucket).deleteKeys(asList("key1", "key2", "key3"), true);
   }
 
   @Test
