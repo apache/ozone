@@ -25,6 +25,8 @@ fi
 
 : "${SONAR_MAVEN_PLUGIN_VERSION:=5.1.0.4751}"
 
+# uploading the report often takes 40-60s, close to the scanner's default 60s timeout
 ./mvnw -V -B -DskipShade -DskipTests -DskipRecon \
   -Dsonar.coverage.jacoco.xmlReportPaths="$(pwd)/target/coverage/all.xml" \
+  -Dsonar.scanner.socketTimeout=300 \
   verify "org.sonarsource.scanner.maven:sonar-maven-plugin:${SONAR_MAVEN_PLUGIN_VERSION}:sonar"

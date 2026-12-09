@@ -47,7 +47,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.RandomUtils;
@@ -507,8 +507,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
         data.length, 1, uploadID);
     ozoneOutputStream.write(data, 0, data.length);
     ozoneOutputStream.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.close();
 
     OmMultipartCommitUploadPartInfo omMultipartCommitUploadPartInfo =
@@ -518,8 +517,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     ozoneOutputStream = bucket.createMultipartKey(keyName,
         data.length, 2, uploadID);
     ozoneOutputStream.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.write(data, 0, data.length);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
@@ -1122,14 +1120,17 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
 
     s3Bucket.completeMultipartUpload(keyName, uploadID, partsMap);
 
-    // Part 3 exists among the object's blocks, so reading it must succeed.
-    OzoneKeyDetails part3 =
-        ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 3);
-    assertEquals(part3Data.length, part3.getDataSize());
+    // The object was completed with two parts (uploaded as 1 and 3), which
+    // are renumbered to 1..2 at completion (HDDS-17663), matching how AWS S3
+    // addresses parts of a completed object. The data uploaded as part 3 is
+    // therefore read back as part number 2.
+    OzoneKeyDetails part2 =
+        ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 2);
+    assertEquals(part3Data.length, part2.getDataSize());
 
-    // Part 2 was omitted at completion, so it does not exist and must fail.
+    // The object has only 2 parts, so part number 3 is out of range.
     OzoneTestUtils.expectOmException(OMException.ResultCodes.INVALID_PART, () ->
-        ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 2));
+        ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 3));
   }
 
   @Test
@@ -1222,8 +1223,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
         data.length, partNumber, uploadID);
     ozoneOutputStream.write(data, 0, data.length);
     ozoneOutputStream.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.close();
 
     OmMultipartCommitUploadPartInfo omMultipartCommitUploadPartInfo =
