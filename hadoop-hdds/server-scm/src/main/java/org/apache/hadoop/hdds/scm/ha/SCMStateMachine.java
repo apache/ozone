@@ -22,7 +22,10 @@ import static java.util.Objects.requireNonNull;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.EnumMap;
 import java.util.List;
@@ -30,8 +33,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 import org.apache.hadoop.hdds.protocol.proto.SCMRatisProtocol.RequestType;
 import org.apache.hadoop.hdds.scm.block.DeletedBlockLog;
 import org.apache.hadoop.hdds.scm.block.DeletedBlockLogImpl;
@@ -41,6 +47,7 @@ import org.apache.hadoop.hdds.scm.exceptions.SCMException.ResultCodes;
 import org.apache.hadoop.hdds.scm.ha.invoker.ScmInvoker;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.security.symmetric.ManagedSecretKey;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.DBCheckpoint;
 import org.apache.hadoop.util.Time;
@@ -82,6 +89,24 @@ public class SCMStateMachine extends BaseStateMachine {
   private final boolean isInitialized;
   private ExecutorService installSnapshotExecutor;
 
+  // Interval for the fallback retry that starts the deferred datanode-server on
+  // a follower (see retryStartDNServerUntilReady).
+  private static final Duration DN_SERVER_START_RETRY_INTERVAL =
+      Duration.ofSeconds(1);
+  private static final Duration DN_SERVER_START_INITIAL_WARNING_DELAY = Duration.ofSeconds(30);
+  private static final Duration DN_SERVER_START_WARNING_INTERVAL = Duration.ofMinutes(5);
+  private final Duration dnServerStartRetryInterval;
+  private final LongSupplier monotonicClock;
+
+  // Periodically retries the deferred datanode-server start on a follower so an
+  // idle cluster (no new transactions, only Ratis heartbeats) still exits safe
+  // mode once catch-up becomes observable.
+  private ScheduledExecutorService dnServerStartRetryExecutor;
+  private ScheduledFuture<?> dnServerStartRetryFuture;
+  private long dnServerStartRetryAttempts;
+  private long dnServerStartRetryStartedAt;
+  private long dnServerStartNextWarningAt;
+
   private DBCheckpoint installingDBCheckpoint = null;
   private List<ManagedSecretKey> installingSecretKeys = null;
 
@@ -95,10 +120,18 @@ public class SCMStateMachine extends BaseStateMachine {
 
   public SCMStateMachine(final StorageContainerManager scm,
       SCMHADBTransactionBuffer buffer) {
+    this(scm, buffer, DN_SERVER_START_RETRY_INTERVAL, Time::monotonicNow);
+  }
+
+  @VisibleForTesting
+  SCMStateMachine(final StorageContainerManager scm,
+      SCMHADBTransactionBuffer buffer, Duration retryInterval, LongSupplier monotonicClock) {
     this.scm = scm;
     this.invokers = new EnumMap<>(RequestType.class);
     this.transactionBuffer = buffer;
     this.metrics = scm.getMetrics();
+    this.dnServerStartRetryInterval = retryInterval;
+    this.monotonicClock = monotonicClock;
     TransactionInfo latestTrxInfo = this.transactionBuffer.getLatestTrxInfo();
     if (!latestTrxInfo.isDefault()) {
       updateLastAppliedTermIndex(latestTrxInfo.getTerm(),
@@ -111,12 +144,21 @@ public class SCMStateMachine extends BaseStateMachine {
             .setNameFormat(scm.threadNamePrefix() + "SCMInstallSnapshot-%d")
             .build()
     );
+    this.dnServerStartRetryExecutor = HadoopExecutors.newScheduledThreadPool(1,
+        new ThreadFactoryBuilder()
+            .setNameFormat(scm.threadNamePrefix() + "SCMDNServerStartRetry-%d")
+            .setDaemon(true)
+            .build());
     isInitialized = true;
   }
 
+  // Used only by SCMRatisServerImpl.initialize() to bootstrap Ratis storage;
+  // there is no SCM instance or background work to start or stop.
   public SCMStateMachine() {
     isInitialized = false;
     this.metrics = null;
+    this.dnServerStartRetryInterval = DN_SERVER_START_RETRY_INTERVAL;
+    this.monotonicClock = Time::monotonicNow;
   }
 
   private void addRatisEvent(String message) {
@@ -153,9 +195,15 @@ public class SCMStateMachine extends BaseStateMachine {
   @Override
   public CompletableFuture<Message> applyTransaction(
       final TransactionContext trx) {
+    if (!isInitialized) {
+      final String message = "Unexpected applyTransaction " + TermIndex.valueOf(trx.getLogEntry())
+          + " on the bootstrap state machine used by SCM init";
+      ExitUtils.terminate(1, message, new IllegalStateException(message), StateMachine.LOG);
+    }
     final CompletableFuture<Message> applyTransactionFuture =
         new CompletableFuture<>();
     transactionBuffer.beginApplyingTransaction();
+    Span span = Span.getInvalid();
     try {
       final SCMRatisRequest request = SCMRatisRequest.decode(
           Message.valueOf(trx.getStateMachineLogEntry().getLogData()));
@@ -163,7 +211,10 @@ public class SCMStateMachine extends BaseStateMachine {
       if (LOG.isDebugEnabled()) {
         LOG.debug("{}: applyTransaction {}", getId(), TermIndex.valueOf(trx.getLogEntry()));
       }
-      try {
+      if (!request.getTraceID().isEmpty()) {
+        span = TracingUtil.importAndCreateSpan("SCMStateMachine.applyTransaction", request.getTraceID());
+      }
+      try (Scope ignored = span.makeCurrent()) {
         applyTransactionFuture.complete(process(request));
       } catch (SCMException ex) {
         // For SCM exceptions while applying a transaction, if the error
@@ -172,6 +223,7 @@ public class SCMStateMachine extends BaseStateMachine {
             || ex.getResult() == ResultCodes.IO_EXCEPTION) {
           throw ex;
         }
+        TracingUtil.recordError(span, ex);
         // Otherwise, it's considered as a logical rejection and is returned to
         // Ratis client, leaving SCM intact.
         applyTransactionFuture.completeExceptionally(ex);
@@ -179,16 +231,26 @@ public class SCMStateMachine extends BaseStateMachine {
 
       final TermIndex appliedTermIndex = TermIndex.valueOf(trx.getLogEntry());
       transactionBuffer.updateLatestTrxInfo(TransactionInfo.valueOf(appliedTermIndex));
+      // Configuration writes must be readable when apply completes, with their matching transaction index.
+      if (request.getType() == RequestType.STATEFUL_SERVICE_CONFIG) {
+        transactionBuffer.flush();
+      }
       updateLastAppliedTermIndex(appliedTermIndex);
+
+      transactionBuffer.flushIfPendingLimitReached();
 
       // A restarted follower may catch up by applying data-carrying entries
       // here rather than through notifyTermIndexUpdated, so check for catch-up
       // in both places. No-op once the datanode protocol server has started.
       tryStartDNServerAndRefreshSafeMode();
     } catch (Exception ex) {
+      TracingUtil.recordError(span, ex);
+      // ExitUtils.terminate() below exits the JVM so the finally block never runs; end the span here.
+      span.end();
       applyTransactionFuture.completeExceptionally(ex);
       ExitUtils.terminate(1, ex.getMessage(), ex, StateMachine.LOG);
     } finally {
+      span.end();
       transactionBuffer.endApplyingTransaction();
     }
     return applyTransactionFuture;
@@ -205,6 +267,25 @@ public class SCMStateMachine extends BaseStateMachine {
       RaftProtos.LogEntryProto failedEntry) {
     LOG.error("SCM statemachine appendLog failed, entry: {}", failedEntry);
     ExitUtils.terminate(1, ex.getMessage(), ex, StateMachine.LOG);
+  }
+
+  @Override
+  public void notifyServerShutdown(RaftProtos.RoleInfoProto roleInfo, boolean allServer) {
+    // If SCM is stopped, this shutdown originates from scm.stop(); otherwise it originates from Ratis.
+    if (!isInitialized || scm.isStopped()) {
+      return;
+    }
+    LOG.error("SCM Ratis server is shut down by Ratis, terminating SCM");
+    // Run on a different thread, so that the Ratis server can finish closing.
+    CompletableFuture.runAsync(() -> {
+      try {
+        close();
+      } catch (IOException e) {
+        String message = "Failed to close the SCM state machine after the Ratis server shutdown";
+        LOG.error(message, e);
+        scm.shutDown(message);
+      }
+    });
   }
 
   @Override
@@ -290,7 +371,28 @@ public class SCMStateMachine extends BaseStateMachine {
 
     final boolean isLeader = groupMemberId.getPeerId().equals(newLeaderId);
 
-    if (!isLeader) {
+    if (isLeader) {
+      long currentTerm = scm.getScmHAManager().getRatisServer().getDivision()
+          .getInfo().getCurrentTerm();
+      String message = "current SCM " + scm.getScmId() +
+          " becomes leader of term " + currentTerm;
+      LOG.info(message);
+      addRatisEvent(message);
+
+      scm.getScmContext().updateLeaderAndTerm(true, currentTerm);
+      scm.getSequenceIdGen().invalidateBatch();
+
+      // isLeader() is now true -> start the datanode protocol server for the new
+      // leader (a leader has applied all committed entries) and refresh safe mode.
+      tryStartDNServerAndRefreshSafeMode();
+
+      DeletedBlockLog deletedBlockLog = scm.getScmBlockManager()
+          .getDeletedBlockLog();
+      Preconditions.checkArgument(
+          deletedBlockLog instanceof DeletedBlockLogImpl);
+      ((DeletedBlockLogImpl) deletedBlockLog).onBecomeLeader();
+      scm.getScmDecommissionManager().onBecomeLeader();
+    } else {
       // Follower: capture the (possibly new) leader's current committed index
       // as the fixed catch-up target, then start the datanode protocol server
       // if we are already caught up with it; otherwise applyTransaction /
@@ -301,41 +403,12 @@ public class SCMStateMachine extends BaseStateMachine {
         leaderCommitIndexOnStart = getLeaderCommitIndex();
       }
       tryStartDNServerAndRefreshSafeMode();
+      scheduleDNServerStartRetry();
       String message = "Leader changed to " + newLeaderId +
           ", current SCM " + scm.getScmId() + " is still follower.";
       LOG.info(message);
       addRatisEvent(message);
-      return;
     }
-
-    long currentTerm = scm.getScmHAManager().getRatisServer().getDivision()
-        .getInfo().getCurrentTerm();
-    String message = "current SCM " + scm.getScmId() +
-        " becomes leader of term " + currentTerm;
-    LOG.info(message);
-    addRatisEvent(message);
-
-    scm.getScmContext().updateLeaderAndTerm(true, currentTerm);
-    scm.getSequenceIdGen().invalidateBatch();
-
-    // isLeader() is now true -> start the datanode protocol server for the new
-    // leader (a leader has applied all committed entries) and refresh safe mode.
-    tryStartDNServerAndRefreshSafeMode();
-
-    try {
-      transactionBuffer.flush();
-    } catch (Exception ex) {
-      ExitUtils.terminate(1, "Failed to flush transactionBuffer", ex, StateMachine.LOG);
-    }
-
-    DeletedBlockLog deletedBlockLog = scm.getScmBlockManager()
-        .getDeletedBlockLog();
-    Preconditions.checkArgument(
-        deletedBlockLog instanceof DeletedBlockLogImpl);
-    ((DeletedBlockLogImpl) deletedBlockLog).onBecomeLeader();
-    scm.getScmDecommissionManager().onBecomeLeader();
-
-    scm.scmHAMetricsUpdate(newLeaderId.toString());
   }
 
   @Override
@@ -414,16 +487,100 @@ public class SCMStateMachine extends BaseStateMachine {
    * container reports are processed against the up-to-date container/pipeline
    * state rather than a stale, mid-replay snapshot.
    */
-  private void tryStartDNServerAndRefreshSafeMode() {
-    if (isStateMachineReady.get()) {
+  private synchronized void tryStartDNServerAndRefreshSafeMode() {
+    if (scm.isStopped() || isStateMachineReady.get()) {
       return;
     }
     if (scm.getScmContext().isLeader() || isFollowerCaughtUp()) {
       if (isStateMachineReady.compareAndSet(false, true)) {
+        // No further retry is needed. shutdown() lets the current retry, if
+        // this method was called by it, finish normally without cancellation.
+        dnServerStartRetryExecutor.shutdown();
         scm.getDatanodeProtocolServer().start();
         scm.getScmSafeModeManager().refreshAndValidate();
       }
     }
+  }
+
+  /**
+   * Periodic fallback for the deferred datanode-server start on a follower. The
+   * Ratis callbacks ({@code applyTransaction}, {@code notifyTermIndexUpdated},
+   * {@code notifyLeaderChanged}) only fire on new activity, so on an idle
+   * cluster a restarted follower can miss the moment the leader's committed
+   * index becomes observable (it is not yet known when {@code notifyLeaderChanged}
+   * fires) and never start its datanode server, leaving it stuck in safe mode.
+   * This re-checks until the server starts. Starting stays
+   * gated by the same {@link #tryStartDNServerAndRefreshSafeMode()} predicate, so
+   * it cannot start the server before genuine catch-up.
+   */
+  private void retryStartDNServerUntilReady() {
+    try {
+      synchronized (this) {
+        if (!scm.isStopped() && !isStateMachineReady.get()) {
+          dnServerStartRetryAttempts++;
+          tryStartDNServerAndRefreshSafeMode();
+          logPendingDNServerStart();
+        }
+      }
+    } catch (Exception e) {
+      // Do not let a failed readiness check terminate the fallback. The
+      // finally block only schedules another attempt if startup is pending.
+      LOG.warn("Deferred datanode-server start retry failed", e);
+    } finally {
+      synchronized (this) {
+        dnServerStartRetryFuture = null;
+        scheduleDNServerStartRetry();
+      }
+    }
+  }
+
+  private void logPendingDNServerStart() {
+    if (scm.isStopped() || isStateMachineReady.get()) {
+      return;
+    }
+    long now = monotonicClock.getAsLong();
+    if (now >= dnServerStartNextWarningAt) {
+      long lastAppliedIndex = scm.getScmHAManager().getRatisServer().getDivision().getInfo().getLastAppliedIndex();
+      LOG.warn("Deferred datanode-server start is still waiting for follower catch-up: " +
+          "attempts={}, elapsed={}ms, lastAppliedIndex={}, leaderCommitIndexOnStart={}",
+          dnServerStartRetryAttempts, now - dnServerStartRetryStartedAt, lastAppliedIndex, leaderCommitIndexOnStart);
+      dnServerStartNextWarningAt = now + DN_SERVER_START_WARNING_INTERVAL.toMillis();
+    }
+  }
+
+  private synchronized void scheduleDNServerStartRetry() {
+    if (scm.isStopped() || isStateMachineReady.get() ||
+        dnServerStartRetryExecutor.isShutdown() || dnServerStartRetryFuture != null) {
+      return;
+    }
+    if (dnServerStartRetryAttempts == 0) {
+      dnServerStartRetryStartedAt = monotonicClock.getAsLong();
+      dnServerStartNextWarningAt = dnServerStartRetryStartedAt + DN_SERVER_START_INITIAL_WARNING_DELAY.toMillis();
+    }
+    dnServerStartRetryFuture = dnServerStartRetryExecutor.schedule(
+        this::retryStartDNServerUntilReady,
+        dnServerStartRetryInterval.toMillis(), TimeUnit.MILLISECONDS);
+  }
+
+  public void stopDNServerStartRetry() {
+    if (!isInitialized) {
+      return;
+    }
+    synchronized (this) {
+      dnServerStartRetryExecutor.shutdownNow();
+      dnServerStartRetryFuture = null;
+    }
+    HadoopExecutors.shutdown(dnServerStartRetryExecutor, LOG, 5, TimeUnit.SECONDS);
+  }
+
+  @VisibleForTesting
+  boolean isDNServerStartRetryStopped() {
+    return dnServerStartRetryExecutor.isShutdown();
+  }
+
+  @VisibleForTesting
+  boolean isDNServerStartRetryTerminated() {
+    return dnServerStartRetryExecutor.isTerminated();
   }
 
   /**
@@ -492,11 +649,22 @@ public class SCMStateMachine extends BaseStateMachine {
     if (!isInitialized) {
       return;
     }
+    // Transactions of the previous leader terms may be applied after notifyLeaderChanged, so the deleted blocks
+    // summary is reloaded here. This runs on the apply thread, so no transaction is applied between flush and
+    // reload.
+    try {
+      transactionBuffer.flush();
+    } catch (Exception ex) {
+      ExitUtils.terminate(1, "Failed to flush transactionBuffer", ex, StateMachine.LOG);
+    }
+    DeletedBlockLog deletedBlockLog = scm.getScmBlockManager().getDeletedBlockLog();
+    Preconditions.checkArgument(deletedBlockLog instanceof DeletedBlockLogImpl);
+    ((DeletedBlockLogImpl) deletedBlockLog).onLeaderReady();
+
     // On leader SCM once after it is ready, notify SCM services and also set
     // leader ready  in SCMContext.
     scm.getScmContext().setLeaderReady();
     scm.getSCMServiceManager().notifyStatusChanged();
-    scm.getFinalizationManager().onLeaderReady();
     addRatisEvent("SCM " + scm.getScmId() +
         " is ready to serve requests as the leader");
   }
@@ -569,7 +737,16 @@ public class SCMStateMachine extends BaseStateMachine {
       transactionBuffer.close();
       HadoopExecutors.
           shutdown(installSnapshotExecutor, LOG, 5, TimeUnit.SECONDS);
+      stopDNServerStartRetry();
     } else if (!scm.isStopped()) {
+      // A removed SCM may only have received the joint configuration, which still lists it among the old peers.
+      boolean decommissioned = scm.getScmHAManager().getRatisServer().getDivision().getRaftConf()
+          .getCurrentPeers().stream().noneMatch(peer -> peer.getId().equals(RaftPeerId.valueOf(scm.getScmId())));
+      if (decommissioned) {
+        scm.stop();
+        ExitUtils.terminate(0, "SCM is decommissioned, terminate SCM", LOG);
+        return;
+      }
       scm.shutDown("scm statemachine is closed by ratis, terminate SCM");
     }
   }

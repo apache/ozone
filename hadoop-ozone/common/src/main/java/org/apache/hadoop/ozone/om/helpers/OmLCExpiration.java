@@ -24,7 +24,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
-import java.util.concurrent.TimeUnit;
+import java.time.temporal.ChronoUnit;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleAction;
@@ -36,10 +36,15 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Lifecyc
  * action type in lifecycle configuration.
  */
 public final class OmLCExpiration implements OmLCAction {
+  /**
+   * TEST ONLY. Relaxes Expiration validation, see {@link #setTest(boolean)}. Validation runs in both OM and
+   * S3 Gateway, so it must be set on both.
+   */
+  public static final String TEST_ENABLED_KEY = "ozone.lifecycle.service.test.enabled";
+
   private final Integer days;
   private final String date;
   private ZonedDateTime zonedDateTime;
-  private long daysInMilli;
   private static boolean test;
 
   private OmLCExpiration() {
@@ -61,17 +66,47 @@ public final class OmLCExpiration implements OmLCAction {
     return date;
   }
 
+  /**
+   * Whether an object last modified at the given time has expired under this action, that is, the current time is
+   * after {@link #getExpiryTime(long)}.
+   *
+   * @param timestamp modification time of the object in milliseconds since epoch
+   */
   public boolean isExpired(long timestamp) {
-    if (zonedDateTime != null) {
-      Instant instant = Instant.ofEpochMilli(timestamp);
-      ZonedDateTime objectTime = instant.atZone(ZoneOffset.UTC);
-      return objectTime.isBefore(zonedDateTime);
-    } else {
-      ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime dateTime =
-          ZonedDateTime.ofInstant(Instant.ofEpochMilli(timestamp + daysInMilli), ZoneOffset.UTC);
-      return now.isAfter(dateTime);
+    Instant expiryTime = getExpiryTime(timestamp);
+    return expiryTime != null && Instant.now().isAfter(expiryTime);
+  }
+
+  /**
+   * Returns when an object last modified at the given time expires under this action, as AWS S3 computes it for both
+   * the x-amz-expiration header and the actual expiration: for Days, the modification time plus the days, rounded up
+   * to the next midnight UTC; for Date, the configured date. Days 0, only allowed in test mode, expires at the
+   * modification time itself, so keys expire immediately.
+   *
+   * @param modificationTime modification time of the object in milliseconds since epoch
+   * @return the expiry time, or null if neither a non-negative Days nor a parsable Date is set
+   */
+  @Nullable
+  public Instant getExpiryTime(long modificationTime) {
+    if (days != null && days == 0) {
+      return Instant.ofEpochMilli(modificationTime);
     }
+    if (days != null && days > 0) {
+      ZonedDateTime expiry = Instant.ofEpochMilli(modificationTime).atZone(ZoneOffset.UTC).plusDays(days);
+      ZonedDateTime midnight = expiry.truncatedTo(ChronoUnit.DAYS);
+      return (midnight.equals(expiry) ? midnight : midnight.plusDays(1)).toInstant();
+    }
+    if (zonedDateTime != null) {
+      return zonedDateTime.toInstant();
+    }
+    if (!StringUtils.isBlank(date)) {
+      try {
+        return ZonedDateTime.parse(date, DateTimeFormatter.ISO_DATE_TIME).toInstant();
+      } catch (DateTimeParseException ex) {
+        return null;
+      }
+    }
+    return null;
   }
 
   @Override
@@ -100,11 +135,11 @@ public final class OmLCExpiration implements OmLCAction {
           "should be specified, but not both or neither.", OMException.ResultCodes.INVALID_REQUEST);
     }
     if (hasDays) {
-      if (days <= 0) {
+      // Days 0 is allowed in test mode so that keys expire immediately.
+      if (days < 0 || (days == 0 && !test)) {
         throw new OMException("'Days' for Expiration action must be a positive integer greater than zero.",
             OMException.ResultCodes.INVALID_REQUEST);
       }
-      daysInMilli = TimeUnit.DAYS.toMillis(days);
     }
     if (hasDate) {
       validateExpirationDate(date, creationTime);
@@ -208,6 +243,9 @@ public final class OmLCExpiration implements OmLCAction {
     }
   }
 
+  /**
+   * In test mode, 'Days' 0 is allowed and 'Date' is not required to be at midnight UTC.
+   */
   @VisibleForTesting
   public static void setTest(boolean isTest) {
     test = isTest;

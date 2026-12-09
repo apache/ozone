@@ -89,6 +89,10 @@ message ScmContainerLocationRequest {
   optional GetDeletedBlocksTxnSummaryRequestProto getDeletedBlocksTxnSummaryRequest = 50;
   optional SCMListContainerIDsRequestProto scmListContainerIDsRequest = 51;
   optional SuppressContainerRequestProto suppressContainerRequest = 52;
+  optional GetPeerUpgradeStatusRequestProto getPeerUpgradeStatusRequest = 53;
+  optional GetExistingContainersInBatchRequestProto getExistingContainersInBatchRequest = 54;
+  optional SubmitContainerIdExportRequestProto submitContainerIdExportRequest = 55;
+  optional GetContainerIdExportStatusRequestProto getContainerIdExportStatusRequest = 56;
 }
 
 message ScmContainerLocationResponse {
@@ -149,6 +153,10 @@ message ScmContainerLocationResponse {
   optional GetDeletedBlocksTxnSummaryResponseProto getDeletedBlocksTxnSummaryResponse = 50;
   optional SCMListContainerIDsResponseProto scmListContainerIDsResponse = 51;
   optional SuppressContainerResponseProto suppressContainerResponse = 52;
+  optional GetPeerUpgradeStatusResponseProto getPeerUpgradeStatusResponse = 53;
+  optional GetExistingContainersInBatchResponseProto getExistingContainersInBatchResponse = 54;
+  optional SubmitContainerIdExportResponseProto submitContainerIdExportResponse = 55;
+  optional GetContainerIdExportStatusResponseProto getContainerIdExportStatusResponse = 56;
 
   enum Status {
     OK = 1;
@@ -208,6 +216,10 @@ enum Type {
   GetDeletedBlocksTransactionSummary = 46;
   ListContainerIDs = 47;
   SuppressContainer = 48;
+  GetPeerUpgradeStatus = 49;
+  GetExistingContainersInBatch = 50;
+  SubmitContainerIdExport = 51;
+  GetContainerIdExportStatus = 52;
 }
 
 /**
@@ -589,6 +601,17 @@ message QueryUpgradeFinalizationProgressResponseProto {
   required hadoop.hdds.UpgradeFinalizationStatus status = 1;
 }
 
+// Request from an SCM leader to a peer SCM to read its local upgrade status.
+// The resulting status returned currently only contains the SCM's software version to use in pre-finalization
+// safety checks.
+message GetPeerUpgradeStatusRequestProto {
+}
+
+message GetPeerUpgradeStatusResponseProto {
+  // Serialized HDDSVersion.SOFTWARE_VERSION of the responding SCM binary.
+  optional int32 scmSoftwareVersion = 1;
+}
+
 message ContainerTokenSecretProto {
     required string ownerId = 1;
     required ContainerID containerId = 2;
@@ -743,10 +766,59 @@ message SuppressContainerResponseProto {
   repeated int64 failedContainerIDs = 1;
 }
 
+message SubmitContainerIdExportRequestProto {
+  optional ContainerID startContainerID = 1;
+  optional LifeCycleState lifecycleState = 2;
+  optional string healthState = 3;
+  optional int64 maxRows = 4;
+  optional int32 batchSize = 5;
+  optional int32 partSize = 6;
+  optional string requestId = 7;
+}
+
+message SubmitContainerIdExportResponseProto {
+  optional string jobId = 1;
+}
+
+message GetContainerIdExportStatusRequestProto {
+  optional string jobId = 1;
+}
+
+message GetContainerIdExportStatusResponseProto {
+  enum ExecutionState {
+    RUNNING = 1;
+    SUCCEEDED = 2;
+    FAILED = 3;
+  }
+
+  optional string jobId = 1;
+  optional ExecutionState state = 2;
+  optional LifeCycleState lifecycleState = 3;
+  optional string healthState = 4;
+  optional int64 maxRows = 5;
+  optional int32 batchSize = 6;
+  optional int32 partSize = 7;
+  optional int64 idsWritten = 8;
+  optional int64 elapsedMs = 9;
+  optional string tarPath = 10;
+  optional string errorMessage = 11;
+  optional ContainerID startContainerID = 12;
+  optional string scmHostname = 13;
+}
+
 /**
  * Protocol used from an HDFS node to StorageContainerManager.  See the request
  * and response messages for details of the RPC calls.
  */
 service StorageContainerLocationProtocolService {
   rpc submitRequest (ScmContainerLocationRequest) returns (ScmContainerLocationResponse);
+}
+
+/** Returns metadata for existing containers without resolving their pipelines. */
+message GetExistingContainersInBatchRequestProto {
+  repeated int64 containerIDs = 1;
+}
+
+message GetExistingContainersInBatchResponseProto {
+  repeated ContainerInfoProto containers = 1;
 }

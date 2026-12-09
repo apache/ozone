@@ -34,6 +34,7 @@ import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
 import org.apache.hadoop.ozone.container.keyvalue.ContainerLayoutTestInfo;
@@ -69,19 +70,23 @@ public class TestContainerDataYaml {
    */
   private File createContainerFile(long containerID, int replicaIndex)
       throws IOException {
+    return createContainerFile(containerID, replicaIndex, null);
+  }
+
+  private File createContainerFile(long containerID, int replicaIndex, ReplicationType replicationType)
+      throws IOException {
     String containerPath = containerID + ".container";
 
     KeyValueContainerData keyValueContainerData = new KeyValueContainerData(
         containerID, layoutVersion, MAXSIZE,
         UUID.randomUUID().toString(),
-        UUID.randomUUID().toString());
+        UUID.randomUUID().toString(), replicationType, replicaIndex);
     keyValueContainerData.setContainerDBType(CONTAINER_DB_TYPE);
     keyValueContainerData.setMetadataPath(testRoot.getAbsolutePath());
     keyValueContainerData.setChunksPath(testRoot.getAbsolutePath());
     keyValueContainerData.updateDataScanTime(SCAN_TIME);
     keyValueContainerData.setSchemaVersion(
         VersionedDatanodeFeatures.SchemaV2.chooseSchemaVersion());
-    keyValueContainerData.setReplicaIndex(replicaIndex);
     keyValueContainerData.setDataChecksum(12345);
 
     File containerFile = new File(testRoot, containerPath);
@@ -270,6 +275,38 @@ public class TestContainerDataYaml {
     KeyValueContainerData kvData = (KeyValueContainerData) ContainerDataYaml
         .readContainerFile(containerFile);
     ContainerUtils.verifyContainerFileChecksum(kvData, conf);
+  }
+
+  /**
+   * Test that CHAINED is persisted in the .container file,
+   * and that RATIS and EC are not persisted so that the .container file is unchanged.
+   */
+  @ContainerLayoutTestInfo.ContainerTest
+  public void testReplicationTypeInContainerFile(ContainerLayoutVersion layout) throws IOException {
+    setLayoutVersion(layout);
+
+    final File ratisFile = createContainerFile(testContainerID++, 0, ReplicationType.RATIS);
+    assertThat(FileUtils.readFileToString(ratisFile, Charset.defaultCharset()))
+        .doesNotContain(OzoneConsts.REPLICATION_TYPE);
+    final ContainerData ratis = ContainerDataYaml.readContainerFile(ratisFile);
+    assertEquals(ReplicationType.RATIS, ratis.getReplicationType());
+    ContainerUtils.verifyContainerFileChecksum(ratis, conf);
+
+    // EC is implied by replicaIndex > 0
+    final File ecFile = createContainerFile(testContainerID++, 3, ReplicationType.EC);
+    assertThat(FileUtils.readFileToString(ecFile, Charset.defaultCharset()))
+        .doesNotContain(OzoneConsts.REPLICATION_TYPE);
+    final ContainerData ec = ContainerDataYaml.readContainerFile(ecFile);
+    assertEquals(ReplicationType.EC, ec.getReplicationType());
+    assertEquals(3, ec.getReplicaIndex());
+    ContainerUtils.verifyContainerFileChecksum(ec, conf);
+
+    final File chainedFile = createContainerFile(testContainerID++, 0, ReplicationType.CHAINED);
+    assertThat(FileUtils.readFileToString(chainedFile, Charset.defaultCharset()))
+        .contains(OzoneConsts.REPLICATION_TYPE + ": CHAINED");
+    final ContainerData chained = ContainerDataYaml.readContainerFile(chainedFile);
+    assertEquals(ReplicationType.CHAINED, chained.getReplicationType());
+    ContainerUtils.verifyContainerFileChecksum(chained, conf);
   }
 
   private KeyValueContainerData getKeyValueContainerData() throws IOException {
