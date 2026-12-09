@@ -398,9 +398,9 @@ public class TestVolumeSetDiskChecks {
       int replicaIndex) throws IOException {
     long containerID = ContainerTestHelper.getTestContainerID();
     KeyValueContainerData data = new KeyValueContainerData(containerID, ContainerLayoutVersion.FILE_PER_CHUNK,
-        ContainerTestHelper.CONTAINER_MAX_SIZE, UUID.randomUUID().toString(), datanodeId.toString());
+        ContainerTestHelper.CONTAINER_MAX_SIZE, UUID.randomUUID().toString(), datanodeId.toString(),
+        null, replicaIndex);
     data.setState(state);
-    data.setReplicaIndex(replicaIndex);
     data.setSchemaVersion(OzoneConsts.SCHEMA_V3);
     KeyValueContainer container = new KeyValueContainer(data, conf);
     container.create(volumeSet, new RoundRobinVolumeChoosingPolicy(), UUID.randomUUID().toString());

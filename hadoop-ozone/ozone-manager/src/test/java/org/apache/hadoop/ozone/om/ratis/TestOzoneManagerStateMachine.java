@@ -682,6 +682,21 @@ public class TestOzoneManagerStateMachine {
         () -> sm.processResponse(response));
   }
 
+  @Test
+  public void testNotifyLogFailedTerminates() {
+    IOException cause = new IOException("Raft log write failed");
+    try {
+      assertThatThrownBy(() -> sm.notifyLogFailed(cause, null))
+          .isInstanceOfSatisfying(ExitUtils.ExitException.class, e -> assertThat(e.getStatus()).isEqualTo(1))
+          .hasCause(cause);
+      assertThatThrownBy(() -> sm.notifyLogFailed(cause, LogProtoUtils.toLogEntryProto(7, 2, 7)))
+          .isInstanceOfSatisfying(ExitUtils.ExitException.class, e -> assertThat(e.getStatus()).isEqualTo(1))
+          .hasMessageContaining(TermIndex.valueOf(2, 7).toString());
+    } finally {
+      ExitUtils.clear();
+    }
+  }
+
   // --- createErrorResponse tests ---
 
   @Test
@@ -1256,7 +1271,6 @@ public class TestOzoneManagerStateMachine {
 
     // Same node becomes leader → should warm up EDEK cache
     verify(om).initializeEdekCache(any());
-    verify(om).omHAMetricsInit("om1");
   }
 
   @Test
@@ -1273,7 +1287,6 @@ public class TestOzoneManagerStateMachine {
 
     // Different node is leader → should NOT warm up cache
     verify(om, never()).initializeEdekCache(any());
-    verify(om).omHAMetricsInit("om2");
   }
 
   @Test

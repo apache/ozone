@@ -290,6 +290,7 @@ import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadListParts;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
+import org.apache.hadoop.ozone.om.helpers.S3STSUtils;
 import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfoEx;
@@ -518,6 +519,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   private final boolean isS3MultiTenancyEnabled;
   private final boolean isStrictS3;
   private final boolean isS3STSEnabled;
+  private final int s3StsMinDurationSeconds;
   private ExitManager exitManager;
   /** Test-only hook to fail a checkpoint-install DB backup part way through. */
   private FaultInjector checkpointBackupInjector;
@@ -768,6 +770,9 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     this.isS3STSEnabled = conf.getBoolean(
         OzoneConfigKeys.OZONE_S3G_STS_HTTP_ENABLED_KEY,
         OzoneConfigKeys.OZONE_S3G_STS_HTTP_ENABLED_DEFAULT);
+    // Invalid AssumeRole min duration with STS feature flag off must not break startup
+    this.s3StsMinDurationSeconds = isS3STSEnabled ? S3STSUtils.getMinDurationSeconds(conf) :
+        S3STSUtils.MIN_DURATION_SECONDS;
 
     metrics = OMMetrics.create(conf);
     omSnapshotIntMetrics = OmSnapshotInternalMetrics.create(getOMServiceId(),
@@ -1215,6 +1220,13 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
    */
   public boolean isS3STSEnabled() {
     return isS3STSEnabled;
+  }
+
+  /**
+   * Returns the minimum valid AssumeRole {@code DurationSeconds}, including any test-only override.
+   */
+  public int getS3StsMinDurationSeconds() {
+    return s3StsMinDurationSeconds;
   }
 
   /**
@@ -2043,6 +2055,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     startSecretManagerIfNecessary();
     // Start Ratis services
     if (omRatisServer != null) {
+      omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), omRatisServer);
       omRatisServer.start();
     }
 
@@ -2182,6 +2195,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     // Ratis must be initialized first so that upgrade actions (e.g. quota repair) can check leader status.
     versionManager.finalizeFromDBIfRequired(metadataManager.getMetaTable());
     if (omRatisServer != null) {
+      omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), omRatisServer);
       omRatisServer.start();
     }
 
@@ -2619,11 +2633,16 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       if (isOmGrpcServerEnabled) {
         omS3gGrpcServer.stop();
       }
+      if (omhaMetrics != null) {
+        // omhaMetrics uses the Ratis server to check leadership status. Stop the metrics before the server so there is
+        // no window to publish incorrect metrics.
+        omhaMetrics.unRegister();
+        omhaMetrics = null;
+      }
       // When ratis is not enabled, we need to call stop() to stop
       // OzoneManageDoubleBuffer in OM server protocol.
       if (omRatisServer != null) {
         omRatisServer.stop();
-        OMHAMetrics.unRegister();
       }
       isOmRpcServerRunning = false;
       if (isOmGrpcServerEnabled) {
@@ -2661,9 +2680,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
         certClient.close();
       }
 
-      if (omhaMetrics != null) {
-        OMHAMetrics.unRegister();
-      }
       omRatisServer = null;
 
       if (volumeUtilizationMetrics != null) {
@@ -3802,17 +3818,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
         localNodeId, localLeaderStatus);
   }
 
-  /**
-   * Create OMHAMetrics instance.
-   */
-  public void omHAMetricsInit(String leaderId) {
-    // unregister, in case metrics already exist
-    // so that the metrics will get updated.
-    OMHAMetrics.unRegister();
-    omhaMetrics = OMHAMetrics
-        .create(getOMNodeId(), leaderId);
-  }
-
   @VisibleForTesting
   public OMHAMetrics getOmhaMetrics() {
     return omhaMetrics;
@@ -4065,9 +4070,9 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     auditMap.put("newLeaderId", newLeaderId);
     try {
       final RaftServer.Division division = omRatisServer.getServerDivision();
+      final RaftPeerId curLeader = omRatisServer.getLeaderId();
       final RaftPeerId targetPeerId;
       if (newLeaderId.isEmpty()) {
-        final RaftPeerId curLeader = omRatisServer.getLeaderId();
         targetPeerId = division.getGroup().getPeers().stream()
             .map(RaftPeer::getId)
             .filter(id -> !id.equals(curLeader))
@@ -4075,6 +4080,11 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
             .orElseThrow(() -> new IOException("Cannot find a new leader to transfer leadership."));
       } else {
         targetPeerId = RaftPeerId.valueOf(newLeaderId);
+      }
+
+      if (targetPeerId.equals(curLeader)) {
+        LOG.info("Target {} is already the leader. Skipping leadership transfer.", targetPeerId);
+        return;
       }
 
       final GrpcTlsConfig tlsConfig =
