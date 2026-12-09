@@ -3929,6 +3929,22 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
               .setType(ServicePort.Type.RPC)
               .setValue(peerNode.getRpcPort())
               .build());
+      // The HTTP policy is cluster-wide, so advertise the same HTTP/HTTPS port types for peers as for this OM,
+      // so that the leader service info returned by a follower will have the ported included.
+      if (httpServer != null && httpServer.getHttpAddress() != null) {
+        HddsUtils.getHostPort(peerNode.getHttpAddress()).ifPresent(port -> peerOmServiceInfoBuilder.addServicePort(
+            ServicePort.newBuilder().setType(ServicePort.Type.HTTP).setValue(port).build()));
+      }
+      if (httpServer != null && httpServer.getHttpsAddress() != null) {
+        HddsUtils.getHostPort(peerNode.getHttpsAddress()).ifPresent(port -> peerOmServiceInfoBuilder.addServicePort(
+            ServicePort.newBuilder().setType(ServicePort.Type.HTTPS).setValue(port).build()));
+      }
+      if (omRatisServer != null) {
+        peerOmServiceInfoBuilder.addServicePort(ServicePort.newBuilder()
+            .setType(ServicePort.Type.RATIS)
+            .setValue(peerNode.getRatisPort())
+            .build());
+      }
 
       RaftPeerRole roleForPeer;
       if (leaderId != null && peerNode.getNodeId().equals(leaderId.toString())) {
