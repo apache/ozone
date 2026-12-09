@@ -280,6 +280,19 @@ abstract class AbstractRootedOzoneFileSystemTest extends OzoneFileSystemTestBase
         userOfs.getHomeDirectory());
   }
 
+  /**
+   * Like HDFS, getFileStatus has no block locations (HDDS-17714): getFileBlockLocations fetches them, for a status
+   * and for a path.
+   */
+  @Test
+  void testGetFileBlockLocations() throws Exception {
+    Path path = new Path(bucketPath, "testGetFileBlockLocations");
+    byte[] data = ContractTestUtils.dataset(1024, 'a', 26);
+    ContractTestUtils.createFile(fs, path, true, data);
+
+    fileBlockLocations(fs, path, data.length);
+  }
+
   @Test
   void testCreateDoesNotAddParentDirKeys() throws Exception {
     Path grandparent = new Path(bucketPath,
@@ -2168,6 +2181,20 @@ abstract class AbstractRootedOzoneFileSystemTest extends OzoneFileSystemTestBase
   }
 
   @Test
+  void testContentSummaryErasureCodingPolicyOfBucketRoot() throws Exception {
+    ECReplicationConfig ecConfig = new ECReplicationConfig("RS-3-2-1024k");
+    OzoneBucket ecBucket = DataTestUtil.createVolumeAndBucket(client, bucketLayout,
+        new DefaultReplicationConfig(ecConfig));
+    OzoneBucket ratisBucket = DataTestUtil.createVolumeAndBucket(client, bucketLayout,
+        new DefaultReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE)));
+    Path ecBucketPath = new Path(new Path(OZONE_URI_DELIMITER, ecBucket.getVolumeName()), ecBucket.getName());
+    Path ratisBucketPath = new Path(new Path(OZONE_URI_DELIMITER, ratisBucket.getVolumeName()), ratisBucket.getName());
+
+    assertEquals(ecConfig.getReplication(), fs.getContentSummary(ecBucketPath).getErasureCodingPolicy());
+    assertEquals("", fs.getContentSummary(ratisBucketPath).getErasureCodingPolicy());
+  }
+
+  @Test
   void testLsDashEDoesNotThrow() throws Exception {
     FsShell shell = new FsShell(conf);
     try {
@@ -2387,6 +2414,11 @@ abstract class AbstractRootedOzoneFileSystemTest extends OzoneFileSystemTestBase
   @Test
   void testSetVerifyChecksum() throws Exception {
     setVerifyChecksum(cluster, new Path(bucketPath, "testSetVerifyChecksum"));
+  }
+
+  @Test
+  void testReportedFilePermission() throws Exception {
+    reportedFilePermission(bucketPath);
   }
 
   @Test

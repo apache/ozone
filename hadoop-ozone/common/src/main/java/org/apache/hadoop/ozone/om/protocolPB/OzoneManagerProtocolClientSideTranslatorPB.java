@@ -59,6 +59,7 @@ import org.apache.hadoop.ipc_.CallerContext;
 import org.apache.hadoop.ipc_.RemoteException;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneAcl;
+import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
 import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
@@ -275,6 +276,7 @@ import org.apache.hadoop.ozone.snapshot.SnapshotDiffResponse.JobStatus;
 import org.apache.hadoop.ozone.snapshot.SubmitSnapshotDiffResponse;
 import org.apache.hadoop.ozone.upgrade.UpgradeFinalization;
 import org.apache.hadoop.ozone.upgrade.UpgradeFinalization.StatusAndMessages;
+import org.apache.hadoop.ozone.util.MetricUtil;
 import org.apache.hadoop.ozone.util.ProtobufUtils;
 import org.apache.hadoop.security.token.Token;
 import org.apache.hadoop.util.Time;
@@ -289,6 +291,7 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
 
   private final String clientID;
   private OmTransport transport;
+  private OmClientMetrics omClientMetrics;
   private ThreadLocal<S3Auth> threadLocalS3Auth
       = new ThreadLocal<>();
   private ThreadLocal<ReadConsistencyHint> threadLocalReadConsistencyHint
@@ -313,6 +316,11 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     this.s3AuthCheck = false;
     this.blockAllocationRetryCount = retryCount;
     this.blockAllocationRetryWaitTimeMs = retryWaitTimeMs;
+  }
+
+  /** The owning RpcClient supplies the metrics after initialization and releases them on close. */
+  public void setOmClientMetrics(OmClientMetrics metrics) {
+    this.omClientMetrics = metrics;
   }
 
   /**
@@ -393,10 +401,13 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         CallerContext.setCurrent(callerContext);
       }
     }
-    OMResponse response =
-        transport.submitRequest(
-            builder.setTraceID(TracingUtil.exportCurrentSpan()).build());
-    return response;
+    OMRequest request = builder.setTraceID(TracingUtil.exportCurrentSpan()).build();
+    OmClientMetrics metrics = omClientMetrics;
+    if (metrics == null) {
+      return transport.submitRequest(request);
+    }
+    return MetricUtil.captureLatencyNs(latency -> metrics.addLatency(request.getCmdType(), latency),
+        () -> transport.submitRequest(request));
   }
 
   /**
@@ -1986,6 +1997,12 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
   public OmMultipartUploadListParts listParts(String volumeName,
       String bucketName, String keyName, String uploadID,
       int partNumberMarker, int maxParts) throws IOException {
+    return listParts(volumeName, bucketName, keyName, uploadID, partNumberMarker, maxParts, false);
+  }
+
+  @Override
+  public OmMultipartUploadListParts listParts(String volumeName, String bucketName, String keyName, String uploadID,
+      int partNumberMarker, int maxParts, boolean assumeS3Context) throws IOException {
     MultipartUploadListPartsRequest.Builder multipartUploadListPartsRequest =
         MultipartUploadListPartsRequest.newBuilder();
     multipartUploadListPartsRequest.setVolume(volumeName)
@@ -1993,6 +2010,7 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         .setPartNumbermarker(partNumberMarker).setMaxParts(maxParts);
 
     OMRequest omRequest = createOMRequest(Type.ListMultiPartUploadParts)
+        .setAssumeS3Context(assumeS3Context)
         .setListMultipartUploadPartsRequest(
             multipartUploadListPartsRequest.build()).build();
 
@@ -2018,6 +2036,14 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
       String bucketName,
       String prefix,
       String keyMarker, String uploadIdMarker, int maxUploads, boolean withPagination) throws IOException {
+    return listMultipartUploads(volumeName, bucketName, prefix, keyMarker, uploadIdMarker, maxUploads,
+        withPagination, false);
+  }
+
+  @Override
+  public OmMultipartUploadList listMultipartUploads(String volumeName, String bucketName, String prefix,
+      String keyMarker, String uploadIdMarker, int maxUploads, boolean withPagination, boolean assumeS3Context)
+      throws IOException {
     ListMultipartUploadsRequest request = ListMultipartUploadsRequest
         .newBuilder()
         .setVolume(volumeName)
@@ -2030,6 +2056,7 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         .build();
 
     OMRequest omRequest = createOMRequest(Type.ListMultipartUploads)
+        .setAssumeS3Context(assumeS3Context)
         .setListMultipartUploadsRequest(request)
         .build();
 

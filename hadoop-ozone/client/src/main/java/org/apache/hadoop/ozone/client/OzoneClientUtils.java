@@ -17,6 +17,8 @@
 
 package org.apache.hadoop.ozone.client;
 
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_FS_FILE_PERMISSION_REPORTED;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_FS_FILE_PERMISSION_REPORTED_DEFAULT;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_REPLICATION;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_REPLICATION_TYPE;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_REPLICATION_TYPE_DEFAULT;
@@ -28,8 +30,8 @@ import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.Set;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.fs.FileChecksum;
+import org.apache.hadoop.fs.permission.FsPermission;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationFactor;
 import org.apache.hadoop.hdds.client.ReplicationType;
@@ -44,6 +46,7 @@ import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,11 +64,9 @@ public final class OzoneClientUtils {
 
   public static BucketLayout resolveLinkBucketLayout(OzoneBucket bucket,
                                                      ObjectStore objectStore,
-                                                     Set<Pair<String,
-                                                         String>> visited)
-      throws IOException {
+                                                     Set<VolumeBucket> visited) throws IOException {
     if (bucket.isLink()) {
-      if (!visited.add(Pair.of(bucket.getVolumeName(),
+      if (!visited.add(new VolumeBucket(bucket.getVolumeName(),
           bucket.getName()))) {
         throw new OMException("Detected loop in bucket links. Bucket name: " +
             bucket.getName() + ", Volume name: " + bucket.getVolumeName(),
@@ -179,6 +180,16 @@ public final class OzoneClientUtils {
         replication, config);
   }
 
+  public static short getReportedFilePermission(ConfigurationSource config) {
+    String value = config.get(OZONE_FS_FILE_PERMISSION_REPORTED, OZONE_FS_FILE_PERMISSION_REPORTED_DEFAULT);
+    try {
+      return new FsPermission(value).toShort();
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException("Invalid value '" + value + "' for " + OZONE_FS_FILE_PERMISSION_REPORTED
+          + ": expected an octal permission such as 600 or a symbolic one such as u=rw", e);
+    }
+  }
+
   /**
    * Gets the client side replication config by checking user passed values vs
    * client configured values.
@@ -258,6 +269,14 @@ public final class OzoneClientUtils {
   public static boolean isKeyErasureCode(BasicOmKeyInfo keyInfo) {
     return keyInfo.getReplicationConfig().getReplicationType() ==
         HddsProtos.ReplicationType.EC;
+  }
+
+  /**
+   * @return the EC policy name of the given replication config, or an empty string if it is not EC.
+   */
+  public static String getErasureCodingPolicyName(ReplicationConfig replicationConfig) {
+    return replicationConfig != null && replicationConfig.getReplicationType() == HddsProtos.ReplicationType.EC
+        ? replicationConfig.getReplication() : "";
   }
 
   public static boolean isKeyEncrypted(OmKeyInfo keyInfo) {

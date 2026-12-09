@@ -319,15 +319,6 @@ Apache License 2.0
    info.picocli:picocli-shell-jline3
    io.airlift:aircompressor
    io.dropwizard.metrics:metrics-core
-   io.netty:netty-buffer
-   io.netty:netty-codec
-   io.netty:netty-common
-   io.netty:netty-handler
-   io.netty:netty-resolver
-   io.netty:netty-transport
-   io.netty:netty-transport-classes-epoll
-   io.netty:netty-transport-native-epoll
-   io.netty:netty-transport-native-unix-common
    io.opencensus:opencensus-api
    io.opencensus:opencensus-contrib-grpc-metrics
    io.opentelemetry:opentelemetry-api
@@ -362,7 +353,6 @@ Apache License 2.0
    org.apache.commons:commons-text
    org.apache.curator:curator-client
    org.apache.curator:curator-framework
-   org.apache.derby:derby
    org.apache.hadoop:hadoop-annotations
    org.apache.hadoop:hadoop-auth
    org.apache.hadoop:hadoop-common
@@ -502,6 +492,7 @@ BSD 3-Clause
    com.google.re2j:re2j
    com.jcraft:jsch
    com.thoughtworks.paranamer:paranamer
+   libzstd (bundled in com.github.luben:zstd-jni)
    org.jline:jline3
    org.ow2.asm:asm
    org.ow2.asm:asm-analysis

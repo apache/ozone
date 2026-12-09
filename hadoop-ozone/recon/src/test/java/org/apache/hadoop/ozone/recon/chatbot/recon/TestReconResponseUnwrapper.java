@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.recon.chatbot.recon;
 
+import static org.apache.hadoop.ozone.recon.OMMetadataManagerTestUtils.getRandomPipeline;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -25,6 +26,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.util.Collections;
 import javax.ws.rs.core.Response;
+import org.apache.hadoop.ozone.recon.api.types.ContainerDiscrepancyInfo;
 import org.junit.jupiter.api.Test;
 
 /** Tests for {@link ReconResponseUnwrapper}. */
@@ -44,6 +46,21 @@ public class TestReconResponseUnwrapper {
     JsonNode node = ReconResponseUnwrapper.unwrap(response);
     assertTrue(node.isObject());
     assertTrue(node.isEmpty());
+  }
+
+  @Test
+  public void testUnwrapEntityWithHddsPipeline() throws IOException {
+    ContainerDiscrepancyInfo info = new ContainerDiscrepancyInfo();
+    info.setContainerID(1L);
+    info.setPipelines(Collections.singletonList(getRandomPipeline()));
+    info.setExistsAt("SCM");
+    Response response = Response.ok(
+        Collections.singletonMap("containerDiscrepancyInfo", Collections.singletonList(info))).build();
+
+    JsonNode pipeline = ReconResponseUnwrapper.unwrap(response)
+        .get("containerDiscrepancyInfo").get(0).get("pipelines").get(0);
+    assertTrue(pipeline.isObject());
+    assertTrue(pipeline.get("creationTimestamp").isTextual());
   }
 
   @Test

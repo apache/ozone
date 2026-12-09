@@ -126,6 +126,17 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName) throws IOException {
+    return delegate.headS3ObjectWithExpiration(bucketName, keyName);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName, int partNumber)
+      throws IOException {
+    return delegate.headS3ObjectWithExpiration(bucketName, keyName, partNumber);
+  }
+
+  @Override
   public S3HeadObjectAttributes headS3ObjectAttributes(String bucketName, String keyName) throws IOException {
     return delegate.headS3ObjectAttributes(bucketName, keyName);
   }
@@ -138,6 +149,18 @@ final class S3ClientProtocol implements ClientProtocol {
   @Override
   public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName, int partNumber) throws IOException {
     return delegate.getS3KeyDetails(bucketName, keyName, partNumber);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName)
+      throws IOException {
+    return delegate.getS3KeyDetailsWithExpiration(bucketName, keyName);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName,
+      int partNumber) throws IOException {
+    return delegate.getS3KeyDetailsWithExpiration(bucketName, keyName, partNumber);
   }
 
   @Override
@@ -484,24 +507,20 @@ final class S3ClientProtocol implements ClientProtocol {
   @Override
   public void abortMultipartUpload(String volumeName, String bucketName, String keyName, String uploadID)
       throws IOException {
-    delegate.abortMultipartUpload(volumeName, bucketName, keyName, uploadID);
-  }
-
-  @Override
-  public void abortS3MultipartUpload(String bucketName, String keyName, String uploadID) throws IOException {
-    delegate.abortS3MultipartUpload(bucketName, keyName, uploadID);
+    delegate.abortMultipartUpload(resolveVolumeName(volumeName), bucketName, keyName, uploadID);
   }
 
   @Override
   public OzoneMultipartUploadPartListParts listParts(String volumeName, String bucketName, String keyName,
       String uploadID, int partNumberMarker, int maxParts) throws IOException {
-    return delegate.listParts(volumeName, bucketName, keyName, uploadID, partNumberMarker, maxParts);
+    return delegate.listParts(resolveVolumeName(volumeName), bucketName, keyName, uploadID, partNumberMarker, maxParts);
   }
 
   @Override
   public OzoneMultipartUploadList listMultipartUploads(String volumename, String bucketName, String prefix,
       String keyMarker, String uploadIdMarker, int maxUploads) throws IOException {
-    return delegate.listMultipartUploads(volumename, bucketName, prefix, keyMarker, uploadIdMarker, maxUploads);
+    return delegate.listMultipartUploads(
+        resolveVolumeName(volumename), bucketName, prefix, keyMarker, uploadIdMarker, maxUploads);
   }
 
   @Override

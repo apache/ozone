@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.container.keyvalue;
 import static org.apache.hadoop.hdds.HddsConfigKeys.OZONE_METADATA_DIRS;
 import static org.apache.hadoop.hdds.HddsUtils.checksumToString;
 import static org.apache.hadoop.hdds.protocol.MockDatanodeDetails.randomDatanodeDetails;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.RATIS;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.HDDS_DATANODE_DIR_KEY;
 import static org.apache.hadoop.ozone.container.checksum.ContainerMerkleTreeTestUtils.verifyAllDataChecksumsMatch;
 import static org.apache.hadoop.ozone.container.common.ContainerTestUtils.WRITE_STAGE;
@@ -699,7 +700,7 @@ public class TestContainerReconciliationWithMockDatanodes {
               .setDatanodeUuid(dnDetails.getUuidString())
               .build();
 
-      handler.handleCreateContainer(request, null);
+      handler.handleCreateContainer(request, null, RATIS);
       KeyValueContainer container = getContainer(containerId);
 
       // Verify container is initially empty.

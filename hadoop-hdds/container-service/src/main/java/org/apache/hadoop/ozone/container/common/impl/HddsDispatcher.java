@@ -57,7 +57,6 @@ import org.apache.hadoop.hdds.security.token.TokenVerifier;
 import org.apache.hadoop.hdds.server.OzoneProtocolMessageDispatcher;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.ProtocolMessageMetrics;
-import org.apache.hadoop.hdds.utils.io.RandomAccessFileChannel;
 import org.apache.hadoop.ozone.audit.AuditAction;
 import org.apache.hadoop.ozone.audit.AuditEventStatus;
 import org.apache.hadoop.ozone.audit.AuditLogger;
@@ -69,6 +68,7 @@ import org.apache.hadoop.ozone.audit.DNAction;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerMetrics;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
+import org.apache.hadoop.ozone.container.common.helpers.ReadBlockContext;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher;
 import org.apache.hadoop.ozone.container.common.interfaces.Handler;
@@ -178,6 +178,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
     case SUCCESS:
     case CONTAINER_UNHEALTHY:
     case CLOSED_CONTAINER_IO:
+    case CONTAINER_NOT_OPEN:
     case DELETE_ON_OPEN_CONTAINER:
     case UNSUPPORTED_REQUEST:// Blame client for sending unsupported request.
     case MALFORMED_REQUEST:// Blame client for sending malformed request.
@@ -320,7 +321,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
         }
         // If container does not exist, create one for WriteChunk and
         // PutSmallFile request
-        responseProto = createContainer(msg);
+        responseProto = createContainer(msg, dispatcherContext);
         metrics.incContainerOpsMetrics(Type.CreateContainer);
         metrics.incContainerOpsLatencies(Type.CreateContainer,
                 Time.monotonicNowNanos() - startTime);
@@ -348,6 +349,18 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
         StorageContainerException sce = new StorageContainerException(
             "ContainerID " + containerID + " does not exist",
             ContainerProtos.Result.CONTAINER_NOT_FOUND);
+        if (isWriteCommitStage) {
+          // The write stage of this WriteChunk was refused if this datanode held the container before and deleted it.
+          // Answer the commit stage the same way, as a closed replica does, so that a late write does not close the
+          // pipeline.
+          try {
+            containerSet.ensureContainerNotWitnessed(containerID);
+          } catch (StorageContainerException e) {
+            if (e.getResult() == ContainerProtos.Result.CLOSED_CONTAINER_IO) {
+              sce = e;
+            }
+          }
+        }
         audit(action, eventType, msg, dispatcherContext, AuditEventStatus.FAILURE, sce);
         return ContainerUtils.logAndReturnError(LOG, sce, msg);
       }
@@ -508,11 +521,12 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
    * Create a container using the input container request.
    * @param containerRequest - the container request which requires container
    *                         to be created.
+   * @param dispatcherContext - the context of the container request.
    * @return ContainerCommandResponseProto container command response.
    */
   @VisibleForTesting
   ContainerCommandResponseProto createContainer(
-      ContainerCommandRequestProto containerRequest) {
+      ContainerCommandRequestProto containerRequest, DispatcherContext dispatcherContext) {
     ContainerProtos.CreateContainerRequestProto.Builder createRequest =
         ContainerProtos.CreateContainerRequestProto.newBuilder();
     ContainerType containerType =
@@ -542,7 +556,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
     // TODO: Assuming the container type to be KeyValueContainer for now.
     // We need to get container type from the containerRequest.
     Handler handler = getHandler(containerType);
-    return handler.handle(requestBuilder.build(), null, null);
+    return handler.handle(requestBuilder.build(), null, dispatcherContext);
   }
 
   private void validateToken(
@@ -876,7 +890,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
   @Override
   public void streamDataReadOnly(ContainerCommandRequestProto msg,
       StreamObserver<ContainerCommandResponseProto> streamObserver,
-      RandomAccessFileChannel blockFile, DispatcherContext dispatcherContext) {
+      ReadBlockContext readBlockContext, DispatcherContext dispatcherContext) {
     Objects.requireNonNull(msg, "msg == null");
     Type cmdType = msg.getCmdType();
     String traceID = msg.getTraceID();
@@ -918,7 +932,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
             ContainerProtos.Result.CONTAINER_INTERNAL_ERROR);
       }
       perf.appendPreOpLatencyMs(Time.monotonicNow() - startTime);
-      responseProto = handler.readBlock(msg, container, blockFile, streamObserver);
+      responseProto = handler.readBlock(msg, container, readBlockContext, streamObserver);
       long oPLatencyMS = Time.monotonicNow() - startTime;
       metrics.incContainerOpsLatencies(cmdType, oPLatencyMS);
       if (responseProto == null) {

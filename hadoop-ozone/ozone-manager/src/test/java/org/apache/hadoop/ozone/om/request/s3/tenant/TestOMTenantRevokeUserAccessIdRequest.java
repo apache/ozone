@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.om.request.s3.tenant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
@@ -105,6 +106,19 @@ public class TestOMTenantRevokeUserAccessIdRequest {
   public void tearDown() throws Exception {
     metadataManager.stop();
     metrics.unRegister();
+  }
+
+  @Test
+  public void testRevokeUncachedSecretRemainsVisibleUntilFlushed() throws Exception {
+    secretManager.clearS3Cache(Collections.singletonList(0L));
+    assertNull(secretManager.cache().get(ACCESS_ID));
+    OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 2L);
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+    assertTrue(secretManager.cache().get(ACCESS_ID).isDeleted());
+    assertEquals(2L, secretManager.cache().get(ACCESS_ID).getTransactionLogIndex());
+    assertNull(secretManager.getSecret(ACCESS_ID));
+    assertNotNull(metadataManager.getSecret(ACCESS_ID));
   }
 
   @Test
