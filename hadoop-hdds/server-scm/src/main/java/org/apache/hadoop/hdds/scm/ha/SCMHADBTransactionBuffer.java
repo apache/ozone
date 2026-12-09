@@ -32,19 +32,34 @@ import org.apache.ratis.statemachine.SnapshotInfo;
 public interface SCMHADBTransactionBuffer
     extends DBTransactionBuffer {
 
+  /**
+   * Immutable snapshot of the latest durable flush state.
+   */
   final class FlushState {
     private final long snapshotIndex;
     private final long snapshotTimeMs;
 
+    /**
+     * Creates a durable flush-state snapshot.
+     *
+     * @param snapshotIndex flushed transaction index
+     * @param snapshotTimeMs flush completion time in milliseconds
+     */
     public FlushState(long snapshotIndex, long snapshotTimeMs) {
       this.snapshotIndex = snapshotIndex;
       this.snapshotTimeMs = snapshotTimeMs;
     }
 
+    /**
+     * @return the latest flushed transaction index
+     */
     public long getSnapshotIndex() {
       return snapshotIndex;
     }
 
+    /**
+     * @return the latest flush completion time in milliseconds
+     */
     public long getSnapshotTimeMs() {
       return snapshotTimeMs;
     }
