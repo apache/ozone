@@ -181,8 +181,13 @@ public final class OzoneClientUtils {
   }
 
   public static short getReportedFilePermission(ConfigurationSource config) {
-    return new FsPermission(config.get(OZONE_FS_FILE_PERMISSION_REPORTED, OZONE_FS_FILE_PERMISSION_REPORTED_DEFAULT))
-        .toShort();
+    String value = config.get(OZONE_FS_FILE_PERMISSION_REPORTED, OZONE_FS_FILE_PERMISSION_REPORTED_DEFAULT);
+    try {
+      return new FsPermission(value).toShort();
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException("Invalid value '" + value + "' for " + OZONE_FS_FILE_PERMISSION_REPORTED
+          + ": expected an octal permission such as 600 or a symbolic one such as u=rw", e);
+    }
   }
 
   /**

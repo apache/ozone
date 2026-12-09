@@ -17,7 +17,9 @@
 
 package org.apache.hadoop.ozone.client;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
@@ -269,11 +271,17 @@ public class TestOzoneClientUtils {
     assertEquals((short) 0600, OzoneClientUtils.getReportedFilePermission(conf));
   }
 
-  @Test
-  public void testReportedFilePermissionInvalid() {
+  @ParameterizedTest
+  @ValueSource(strings = {"rw", "rw-------", "-rw-------"})
+  public void testReportedFilePermissionInvalid(String value) {
     OzoneConfiguration conf = new OzoneConfiguration();
-    conf.set(OzoneConfigKeys.OZONE_FS_FILE_PERMISSION_REPORTED, "rw");
-    assertThrows(IllegalArgumentException.class, () -> OzoneClientUtils.getReportedFilePermission(conf));
+    conf.set(OzoneConfigKeys.OZONE_FS_FILE_PERMISSION_REPORTED, value);
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> OzoneClientUtils.getReportedFilePermission(conf));
+    assertThat(e.getMessage())
+        .contains(OzoneConfigKeys.OZONE_FS_FILE_PERMISSION_REPORTED)
+        .contains(value);
+    assertInstanceOf(IllegalArgumentException.class, e.getCause());
   }
 
 }
