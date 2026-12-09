@@ -63,6 +63,10 @@ public class MultiDeleteRequest {
     this.objects = objects;
   }
 
+  public boolean hasDeletePrecondition() {
+    return objects != null && objects.stream().anyMatch(DeleteObject::hasDeletePrecondition);
+  }
+
   public String getBodyContentMD5() {
     return bodyContentMD5;
   }
@@ -84,13 +88,8 @@ public class MultiDeleteRequest {
     @XmlElement(name = "VersionId")
     private String versionId;
 
-    /** AWS DeleteObjects conditional delete (see DeleteObjects API). */
     @XmlElement(name = OzoneConsts.ETAG)
     private String eTag;
-
-    /** Non-AWS element retained for compatibility with earlier Ozone drafts. */
-    @XmlElement(name = S3Consts.IF_MATCH_HEADER)
-    private String ifMatch;
 
     public DeleteObject() {
     }
@@ -99,9 +98,9 @@ public class MultiDeleteRequest {
       this.key = key;
     }
 
-    public DeleteObject(String key, String ifMatch) {
+    public DeleteObject(String key, String eTag) {
       this.key = key;
-      this.ifMatch = ifMatch;
+      this.eTag = eTag;
     }
 
     public String getKey() {
@@ -120,14 +119,6 @@ public class MultiDeleteRequest {
       this.versionId = versionId;
     }
 
-    public String getIfMatch() {
-      return ifMatch;
-    }
-
-    public void setIfMatch(String ifMatch) {
-      this.ifMatch = ifMatch;
-    }
-
     public String getETag() {
       return eTag;
     }
@@ -136,18 +127,8 @@ public class MultiDeleteRequest {
       this.eTag = eTagValue;
     }
 
-    /**
-     * ETag precondition for conditional delete ({@code ETag} in AWS DeleteObjects XML).
-     */
-    public String getDeletePreconditionEtag() {
-      if (StringUtils.isNotBlank(eTag)) {
-        return eTag;
-      }
-      return ifMatch;
-    }
-
     public boolean hasDeletePrecondition() {
-      return StringUtils.isNotBlank(getDeletePreconditionEtag());
+      return StringUtils.isNotBlank(eTag);
     }
   }
 }

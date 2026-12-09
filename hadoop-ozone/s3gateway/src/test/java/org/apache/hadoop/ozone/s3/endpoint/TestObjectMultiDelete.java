@@ -190,30 +190,6 @@ public class TestObjectMultiDelete {
         .build();
 
     MultiDeleteRequest mdr = new MultiDeleteRequest();
-    MultiDeleteRequest.DeleteObject obj1 = new MultiDeleteRequest.DeleteObject("key1");
-    obj1.setETag("\"match-1\"");
-    mdr.getObjects().add(obj1);
-    MultiDeleteRequest.DeleteObject obj2 = new MultiDeleteRequest.DeleteObject("key2");
-    obj2.setETag("match-2");
-    mdr.getObjects().add(obj2);
-
-    MultiDeleteResponse response = rest.multiDelete("b1", "", mdr);
-
-    assertEquals(2, response.getDeletedObjects().size());
-    assertEquals(0, response.getErrors().size());
-    assertEquals(singleton("key3"), listKeyNames(bucket));
-  }
-
-  @Test
-  public void conditionalDeleteMatchingIfMatch() throws Exception {
-    OzoneClient client = new OzoneClientStub();
-    OzoneBucket bucket = initConditionalDeleteTestData(client);
-
-    BucketEndpoint rest = EndpointBuilder.newBucketEndpointBuilder()
-        .setClient(client)
-        .build();
-
-    MultiDeleteRequest mdr = new MultiDeleteRequest();
     mdr.getObjects().add(new DeleteObject("key1", "\"match-1\""));
     mdr.getObjects().add(new DeleteObject("key2", "match-2"));
 
@@ -225,7 +201,7 @@ public class TestObjectMultiDelete {
   }
 
   @Test
-  public void conditionalDeleteMismatchedIfMatch() throws Exception {
+  public void conditionalDeleteMismatchedEtag() throws Exception {
     OzoneClient client = new OzoneClientStub();
     initConditionalDeleteTestData(client);
 
@@ -264,7 +240,7 @@ public class TestObjectMultiDelete {
   }
 
   @Test
-  public void conditionalDeleteWildcardIfMatch() throws Exception {
+  public void conditionalDeleteWildcardEtag() throws Exception {
     OzoneClient client = new OzoneClientStub();
     OzoneBucket bucket = initConditionalDeleteTestData(client);
 
@@ -507,16 +483,15 @@ public class TestObjectMultiDelete {
     client.getObjectStore().createS3Bucket("b1");
 
     OzoneBucket bucket = client.getObjectStore().getS3Bucket("b1");
-    createKeyWithIfMatchTarget(bucket, "key1", "\"match-1\"");
-    createKeyWithIfMatchTarget(bucket, "key2", "match-2");
-    createKeyWithIfMatchTarget(bucket, "key3", "match-3");
+    createKeyWithETag(bucket, "key1", "\"match-1\"");
+    createKeyWithETag(bucket, "key2", "match-2");
+    createKeyWithETag(bucket, "key3", "match-3");
     return bucket;
   }
 
-  private static void createKeyWithIfMatchTarget(OzoneBucket bucket, String keyName,
-      String ifMatch) throws IOException {
+  private static void createKeyWithETag(OzoneBucket bucket, String keyName, String eTag) throws IOException {
     Map<String, String> metadata = new HashMap<>();
-    metadata.put(ETAG, parseETag(ifMatch));
+    metadata.put(ETAG, parseETag(eTag));
     try (OzoneOutputStream out = bucket.createKey(keyName, 1,
         bucket.getReplicationConfig(), metadata, emptyMap())) {
       out.write('x');

@@ -170,6 +170,15 @@ final class S3ConditionalRequest {
     return new DeleteCondition(ifMatch);
   }
 
+  /**
+   * Creates the condition for one object of a DeleteObjects request.
+   *
+   * @param eTag the ETag given for the object, null or blank to delete it unconditionally
+   */
+  static DeleteCondition parseDeleteCondition(String eTag) {
+    return new DeleteCondition(StringUtils.isBlank(eTag) ? null : eTag);
+  }
+
   private static Response buildNotModifiedResponse(OzoneKey key) {
     ResponseBuilder responseBuilder = Response.status(Status.NOT_MODIFIED);
     ObjectEndpoint.addEntityTagHeader(responseBuilder, key);
@@ -177,10 +186,13 @@ final class S3ConditionalRequest {
     return responseBuilder.build();
   }
 
-  public static boolean eTagMatches(String headerValue, String currentETag) {
+  private static boolean eTagMatches(String headerValue, String currentETag) {
     if (headerValue == null) {
       return false;
     }
+
+    // RFC 9110 define: "If the field value is a list of entity tags, the condition is true if any of the listed tags
+    // match the entity tag of the selected representation.". // Not sure if AWS S3 allow it, keep flexibility first.
     for (String candidate : headerValue.split(",")) {
       String parsedCandidate = parseETag(candidate);
       if ("*".equals(parsedCandidate)) {

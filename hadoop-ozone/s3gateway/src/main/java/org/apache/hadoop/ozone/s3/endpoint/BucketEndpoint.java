@@ -410,15 +410,13 @@ public class BucketEndpoint extends BucketOperationHandler {
 
     if (request.getObjects() != null) {
       Map<String, ErrorInfo> undeletedKeyResultMap;
-      boolean hasConditionalDeletes = request.getObjects().stream()
-          .anyMatch(MultiDeleteRequest.DeleteObject::hasDeletePrecondition);
       for (DeleteObject keyToDelete : request.getObjects()) {
         deleteKeys.add(keyToDelete.getKey());
       }
       long startNanos = context.getStartNanos();
       try {
         S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
-        if (hasConditionalDeletes) {
+        if (request.hasDeletePrecondition()) {
           String volumeName = bucket.getVolumeName();
           for (DeleteObject keyToDelete : request.getObjects()) {
             deleteSingleObject(volumeName, bucketName, keyToDelete, result, request.isQuiet(),
@@ -484,39 +482,35 @@ public class BucketEndpoint extends BucketOperationHandler {
       DeleteObject deleteObject, MultiDeleteResponse result, boolean quiet,
       List<String> failedDeletes) throws IOException {
     String key = deleteObject.getKey();
-    S3ConditionalDelete.Result deleteResult = S3ConditionalDelete.deleteKey(
-        getClientProtocol(), volumeName, bucketName, key,
-        deleteObject.getDeletePreconditionEtag());
-    switch (deleteResult.getOutcome()) {
-    case DELETED:
-    case NOT_FOUND_UNCONDITIONAL:
-    case DIRECTORY_NOT_EMPTY:
-      if (!quiet) {
-        DeletedObject deletedObject = new DeletedObject(key);
-        deletedObject.setVersionId(deleteObject.getVersionId());
-        result.addDeleted(deletedObject);
+    S3ConditionalRequest.DeleteCondition deleteCondition =
+        S3ConditionalRequest.parseDeleteCondition(deleteObject.getETag());
+    try {
+      getClientProtocol().deleteKey(volumeName, bucketName, key, false, deleteCondition.getExpectedETag());
+    } catch (OMException ex) {
+      ResultCodes code = ex.getResult();
+      if (code == ResultCodes.ETAG_MISMATCH || code == ResultCodes.ETAG_NOT_AVAILABLE
+          || (code == ResultCodes.KEY_NOT_FOUND && deleteCondition.hasIfMatch())) {
+        addError(result, deleteObject, S3ErrorTable.PRECOND_FAILED.getCode(),
+            S3ErrorTable.PRECOND_FAILED.getErrorMessage());
+        failedDeletes.add(key);
+        return;
       }
-      break;
-    case PRECONDITION_FAILED:
-      addPreconditionFailedError(result, deleteObject);
-      failedDeletes.add(key);
-      break;
-    case FAILED:
-      OMException ex = deleteResult.getOmException();
-      failedDeletes.add(key);
-      Error deleteError = new Error(key, ex.getResult().name(), ex.getMessage());
-      deleteError.setVersionId(deleteObject.getVersionId());
-      result.addError(deleteError);
-      break;
-    default:
-      throw new IllegalStateException("Unexpected delete outcome: "
-          + deleteResult.getOutcome());
+      // As in DeleteObject, a missing key and a non-empty directory (PREFIX layout) are not errors.
+      if (code != ResultCodes.KEY_NOT_FOUND && code != ResultCodes.DIRECTORY_NOT_EMPTY) {
+        addError(result, deleteObject, code.name(), ex.getMessage());
+        failedDeletes.add(key);
+        return;
+      }
+    }
+    if (!quiet) {
+      DeletedObject deletedObject = new DeletedObject(key);
+      deletedObject.setVersionId(deleteObject.getVersionId());
+      result.addDeleted(deletedObject);
     }
   }
 
-  private static void addPreconditionFailedError(MultiDeleteResponse result, DeleteObject deleteObject) {
-    Error error = new Error(deleteObject.getKey(), S3ErrorTable.PRECOND_FAILED.getCode(),
-        S3ErrorTable.PRECOND_FAILED.getErrorMessage());
+  private static void addError(MultiDeleteResponse result, DeleteObject deleteObject, String code, String message) {
+    Error error = new Error(deleteObject.getKey(), code, message);
     error.setVersionId(deleteObject.getVersionId());
     result.addError(error);
   }
