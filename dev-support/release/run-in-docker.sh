@@ -28,9 +28,9 @@
 # stays on the host. The passphrase is asked by the host's pinentry.
 # - The pinentry must not need a terminal, for example pinentry-mac on macOS.
 #   A terminal pinentry fails with "Inappropriate ioctl for device".
-# - Do not pass -B (batch mode) to Maven or set a passphrase (for example
-#   MAVEN_GPG_PASSPHRASE): the gpg plugin then sets a pinentry mode, which the
-#   agent refuses ("Forbidden").
+# - Do not pass -B (batch mode) to Maven, set interactiveMode to false in
+#   settings.xml, or set a passphrase (for example MAVEN_GPG_PASSPHRASE): the
+#   gpg plugin then sets a pinentry mode, which the agent refuses ("Forbidden").
 # - "gpg: problem with fast path key listing: Forbidden - ignored" is harmless.
 # - While the container runs, it can sign with any key the agent holds, without
 #   asking again if the passphrase is cached. Exit the container when done.
@@ -66,20 +66,26 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 echo "Building image ${IMAGE} (the first build takes a while)" >&2
-docker build -q --platform "${PLATFORM}" \
-  --build-arg "USER_ID=$(id -u)" --build-arg "GROUP_ID=$(id -g)" \
-  -t "${IMAGE}" "${DIR}" > /dev/null
+build_log="$(mktemp)"
+if ! docker build --platform "${PLATFORM}" \
+    --build-arg "USER_ID=$(id -u)" --build-arg "GROUP_ID=$(id -g)" \
+    -t "${IMAGE}" "${DIR}" > "${build_log}" 2>&1; then
+  cat "${build_log}" >&2
+  rm -f "${build_log}"
+  exit 1
+fi
+rm -f "${build_log}"
 
 # Otherwise Docker creates it as root on Linux.
 mkdir -p "${HOME}/.m2"
 
-args=(--rm --platform "${PLATFORM}"
+args=(--rm -i --platform "${PLATFORM}"
   -v "${PWD}:/ozone" -w /ozone
   -v "${HOME}/.m2:${CONTAINER_HOME}/.m2"
   -e VERSION -e RC -e CODESIGNINGKEY)
 
 if [[ -t 0 ]] && [[ -t 1 ]]; then
-  args+=(-it)
+  args+=(-t)
 fi
 
 if [[ -n "${CODESIGNINGKEY:-}" ]]; then
@@ -97,10 +103,16 @@ if [[ -n "${CODESIGNINGKEY:-}" ]]; then
     echo "No public key found for CODESIGNINGKEY=${CODESIGNINGKEY}" >&2
     exit 1
   fi
+  # Docker would create a directory in place of a missing socket.
+  socket="$(gpgconf --list-dirs agent-extra-socket)"
+  if [[ ! -S "${socket}" ]]; then
+    echo "No gpg-agent extra socket at ${socket}, check extra-socket in gpg-agent.conf" >&2
+    exit 1
+  fi
   # Docker Desktop exposes the forwarded socket as root:root 0660.
   args+=(--group-add 0
     -v "${public_key}:/tmp/codesigning.asc:ro"
-    -v "$(gpgconf --list-dirs agent-extra-socket):${CONTAINER_HOME}/.gnupg/S.gpg-agent")
+    -v "${socket}:${CONTAINER_HOME}/.gnupg/S.gpg-agent")
   set -- bash -c 'gpg -q --import /tmp/codesigning.asc && exec "$@"' -- "$@"
 fi
 

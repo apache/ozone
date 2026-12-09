@@ -46,7 +46,7 @@ RUN set -eux ; \
 # /ozone and ~/.m2 are separate mounts, so Maven cannot hard-link artifacts into ~/.m2.
 ENV MAVEN_ARGS=-Daether.installer.hardLink=false
 
-# The source tree is mounted from the host with a different owner.
+# In case the source tree owner differs from the container user, for example with sudo.
 RUN git config --system --add safe.directory '*'
 
 # Run as the host user, so files written to the mounted source tree and ~/.m2 keep the host owner.
