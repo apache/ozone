@@ -15,7 +15,7 @@
       }
     ]
   },
-  "description": "Short-circuit local read activity on datanodes: GetBlock requests served over the UNIX domain socket compared with the gRPC GetBlock and ReadChunk read path.",
+  "description": "Short-circuit local read activity on datanodes: GetBlock requests served over the UNIX domain socket compared with all GetBlock traffic (gRPC and domain socket).",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 1,
@@ -75,8 +75,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 0,
+        "w": 8,
+        "x": 8,
         "y": 1
       },
       "id": 2,
@@ -138,8 +138,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 6,
+        "w": 8,
+        "x": 0,
         "y": 1
       },
       "id": 3,
@@ -171,7 +171,7 @@
           "refId": "A"
         }
       ],
-      "title": "All GetBlock (gRPC + short-circuit)",
+      "title": "All GetBlock",
       "type": "stat"
     },
     {
@@ -203,8 +203,8 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 6,
-        "x": 12,
+        "w": 8,
+        "x": 16,
         "y": 1
       },
       "id": 4,
@@ -237,69 +237,6 @@
         }
       ],
       "title": "Short-circuit share of GetBlock",
-      "type": "stat"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "description": "ReadChunk requests (numReadChunk) in the selected time range. Short-circuit reads do not send ReadChunk, so this counts block data read over gRPC only.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "thresholds"
-          },
-          "decimals": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "text",
-                "value": 0
-              }
-            ]
-          },
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 1
-      },
-      "id": 5,
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "justifyMode": "auto",
-        "orientation": "auto",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "showPercentChange": false,
-        "textMode": "value",
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum(increase(storage_container_metrics_num_read_chunk{instance=~\"$datanode\"}[$__range]))",
-          "instant": true,
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "ReadChunk over gRPC",
       "type": "stat"
     },
     {
@@ -340,7 +277,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 24,
         "x": 0,
         "y": 6
       },
@@ -390,66 +327,6 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "ReadChunk requests per second. Only gRPC reads send ReadChunk. If short-circuit GetBlock rises while this stays flat, colocated clients are reading block data from local disk.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": false
-          },
-          "min": 0,
-          "unit": "ops"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 6
-      },
-      "id": 8,
-      "options": {
-        "legend": {
-          "calcs": [
-            "mean",
-            "max"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (instance) (rate(storage_container_metrics_num_read_chunk{instance=~\"$datanode\"}[$__rate_interval]))",
-          "legendFormat": "{{instance}} ReadChunk (gRPC)",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "ReadChunk ops/s (gRPC data path)",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
       "description": "Fraction of GetBlock requests per second that arrived over the domain socket. There is no value when the datanode receives no GetBlock requests.",
       "fieldConfig": {
         "defaults": {
@@ -471,7 +348,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 12,
         "x": 0,
         "y": 14
       },
@@ -510,66 +387,6 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Block data bytes per second sent to clients in ReadChunk responses over gRPC. Data read through short-circuit never passes through the datanode, so it does not appear here.",
-      "fieldConfig": {
-        "defaults": {
-          "color": {
-            "mode": "palette-classic"
-          },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "showPoints": "never",
-            "spanNulls": false
-          },
-          "min": 0,
-          "unit": "Bps"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 14
-      },
-      "id": 10,
-      "options": {
-        "legend": {
-          "calcs": [
-            "mean",
-            "max"
-          ],
-          "displayMode": "table",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "sum by (instance) (rate(storage_container_metrics_bytes_read_chunk{instance=~\"$datanode\"}[$__rate_interval]))",
-          "legendFormat": "{{instance}} ReadChunk (gRPC)",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "title": "ReadChunk bytes/s (gRPC data)",
-      "type": "timeseries"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
       "description": "Size of the block metadata (chunk list) returned in GetBlock responses, not block data. Short-circuit is localBytesGetBlock, counted only when short-circuit access was granted; all paths is bytesGetBlock.",
       "fieldConfig": {
         "defaults": {
@@ -590,8 +407,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
+        "w": 12,
+        "x": 12,
         "y": 14
       },
       "id": 11,
@@ -723,7 +540,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Average dispatcher handling time over the last metrics interval. GetBlock covers both gRPC and domain socket requests; ReadChunk covers gRPC data reads only.",
+      "description": "Average dispatcher handling time for GetBlock over the last metrics interval, including both gRPC and domain socket requests.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -773,19 +590,9 @@
           "legendFormat": "{{instance}} GetBlock (all paths)",
           "range": true,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "expr": "storage_container_metrics_latency_ns_read_chunk_avg_time{instance=~\"$datanode\"} / 1e6",
-          "legendFormat": "{{instance}} ReadChunk (gRPC)",
-          "range": true,
-          "refId": "B"
         }
       ],
-      "title": "Dispatcher latency: GetBlock and ReadChunk (ms)",
+      "title": "GetBlock latency (all paths) (ms)",
       "type": "timeseries"
     }
   ],
