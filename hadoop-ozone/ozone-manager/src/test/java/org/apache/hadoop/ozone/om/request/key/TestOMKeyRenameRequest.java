@@ -49,6 +49,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 /**
@@ -253,6 +254,30 @@ public class TestOMKeyRenameRequest extends OMKeyRequestTests {
 
     assertEquals(OzoneManagerProtocolProtos.Status.BUCKET_NOT_FOUND,
         omKeyRenameResponse.getOMResponse().getStatus());
+  }
+
+  /**
+   * ':' is rejected in the new name, but accepted in the old name in buckets that use filesystem paths (HDDS-18117).
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testPreExecuteWithColon(boolean enableFileSystemPaths) throws Exception {
+    when(ozoneManager.getEnableFileSystemPaths()).thenReturn(enableFileSystemPaths);
+    OMKeyRenameRequest request = getOMKeyRenameRequest(createRenameKeyRequest(volumeName, bucketName, fromKeyName,
+        "dir/a:b"));
+
+    if (getBucketLayout().shouldNormalizePaths(enableFileSystemPaths)) {
+      OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+      assertEquals(OMException.ResultCodes.INVALID_KEY_NAME, e.getResult());
+      assertThat(e.getMessage()).contains("ozone repair om fix-colon-paths");
+    } else {
+      assertNotNull(request.preExecute(ozoneManager));
+    }
+    // FSO checks in preExecute that the source exists, see TestOMKeyRenameRequestWithFSO for a source with ':'.
+    if (!getBucketLayout().isFileSystemOptimized()) {
+      assertNotNull(getOMKeyRenameRequest(createRenameKeyRequest(volumeName, bucketName, "dir/a:b", toKeyName))
+          .preExecute(ozoneManager));
+    }
   }
 
   @Test

@@ -255,10 +255,31 @@ public final class OzoneFSUtils {
     }
 
     if (!validateKeyPathComponents(path, false, allowColon)) {
-      throw new OMException("Invalid KeyPath " + path, INVALID_KEY_NAME);
+      // ':' gets a message of its own, as paths with ':' may exist from before such names were rejected.
+      String message = !allowColon && validateKeyPathComponents(path, false, true)
+          ? colonNotSupportedMessage(path) : "Invalid KeyPath " + path;
+      throw new OMException(message, INVALID_KEY_NAME);
     }
 
     return path;
+  }
+
+  /**
+   * Rejects a path containing ':', which is not supported in the path names of FSO buckets and of LEGACY buckets with
+   * filesystem paths enabled.
+   *
+   * @throws OMException if the path contains ':'
+   */
+  public static void validateNoColon(String path) throws OMException {
+    if (path.contains(":")) {
+      throw new OMException(colonNotSupportedMessage(path), INVALID_KEY_NAME);
+    }
+  }
+
+  private static String colonNotSupportedMessage(String path) {
+    return "Invalid KeyPath " + path + ": ':' is not supported in the path names of FSO buckets and of LEGACY buckets"
+        + " with filesystem paths enabled. Rename or delete existing paths with ':', for example with"
+        + " 'ozone sh key rename', 'ozone sh key delete' or 'ozone repair om fix-colon-paths'.";
   }
 
   /**
