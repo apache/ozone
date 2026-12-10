@@ -39,7 +39,6 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
-import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.OmMetadataReaderMetrics;
 import org.apache.hadoop.ozone.om.OzoneManager;
@@ -130,37 +129,15 @@ class TestOMKeySetRetentionRequest extends OMKeyRequestTests {
   }
 
   @Test
-  void complianceReductionRequiresAdminAndEnabledSwitch() throws Exception {
+  void complianceAllowsExtensionsAndRejectsReductions() throws Exception {
     addBucket(true);
     addKey(fixed(COMPLIANCE, 20));
-    ObjectRetention sooner = fixed(COMPLIANCE, 10);
     ObjectRetention later = fixed(COMPLIANCE, 30);
 
     assertEquals(OK, apply(later, false, 2));
-    assertEquals(PERMISSION_DENIED, apply(sooner, true, 3));
-
-    enableComplianceReduction();
-    when(ozoneManager.isAdmin(USER)).thenReturn(false);
-    assertEquals(PERMISSION_DENIED, apply(sooner, true, 4));
-    assertEquals(later, getKey().getRetention());
-
-    when(ozoneManager.isAdmin(USER)).thenReturn(true);
-    assertEquals(OK, apply(sooner, false, 5));
-    assertEquals(sooner, getKey().getRetention());
-  }
-
-  @Test
-  void cannotUseComplianceApprovalForDifferentRevision() throws Exception {
-    addBucket(true);
-    addKey(fixed(COMPLIANCE, 20));
-    enableComplianceReduction();
-
-    OMRequest approved = prepare(ObjectRetention.empty(), false);
-    assertTrue(approved.getSetObjectRetentionRequest().hasApprovedComplianceKeyId());
-    ObjectRetention later = fixed(COMPLIANCE, 30);
-    assertEquals(OK, apply(later, false, 2));
-
-    assertEquals(PERMISSION_DENIED, commit(approved, 3).getOMResponse().getStatus());
+    assertEquals(PERMISSION_DENIED, apply(fixed(COMPLIANCE, 10), true, 3));
+    assertEquals(PERMISSION_DENIED, apply(ObjectRetention.empty(), true, 4));
+    assertEquals(PERMISSION_DENIED, apply(fixed(GOVERNANCE, 30), true, 5));
     assertEquals(later, getKey().getRetention());
   }
 
@@ -294,12 +271,6 @@ class TestOMKeySetRetentionRequest extends OMKeyRequestTests {
     OmMetadataReader reader = new OmMetadataReader(null, null, ozoneManager, mock(Logger.class),
         auditLogger, mock(OmMetadataReaderMetrics.class), authorizer);
     when(ozoneManager.getOmMetadataReader().get()).thenReturn(reader);
-  }
-
-  private void enableComplianceReduction() {
-    OmConfig config = mock(OmConfig.class);
-    when(config.isComplianceRetentionReductionEnabled()).thenReturn(true);
-    when(ozoneManager.getConfig()).thenReturn(config);
   }
 
   private void addBucket(boolean objectLockEnabled) throws Exception {

@@ -2700,9 +2700,6 @@ message SetObjectRetentionRequest {
   // Set by the leader in preExecute.
   optional uint64 evaluationTime = 3;
   optional uint64 bucketObjectId = 4;
-  // A Compliance release approval is tied to the key state checked by the leader.
-  optional uint64 approvedComplianceKeyId = 5;
-  optional uint64 approvedComplianceUpdateId = 6;
 }
 
 message SetObjectRetentionResponse {

@@ -95,7 +95,7 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
       }
 
       long now = Time.now();
-      ObjectRetention retention = readRetention(request, now);
+      readRetention(request, now);
       String key = validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(),
           args.getKeyName(), getBucketLayout());
       KeyArgs resolved = resolveBucketLink(ozoneManager, args.toBuilder().setKeyName(key).build(), auditMap);
@@ -110,20 +110,7 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
       SetObjectRetentionRequest.Builder prepared = request.toBuilder()
           .setKeyArgs(resolved)
           .setEvaluationTime(now)
-          .setBucketObjectId(bucket.getObjectID())
-          .clearApprovedComplianceKeyId()
-          .clearApprovedComplianceUpdateId();
-      if (ozoneManager.getConfig().isComplianceRetentionReductionEnabled()
-          && ozoneManager.isAdmin(createUGIForApi())) {
-        String dbKey = metadata.getOzoneKey(resolved.getVolumeName(), resolved.getBucketName(), key);
-        OmKeyInfo existing = metadata.getKeyTable(getBucketLayout()).get(dbKey);
-        if (existing != null && existing.getRetention() != null
-            && existing.getRetention().getRetentionMode() == RetentionMode.COMPLIANCE
-            && planUpdate(existing.getRetention(), retention, now).reducesRetention()) {
-          prepared.setApprovedComplianceKeyId(existing.getObjectID())
-              .setApprovedComplianceUpdateId(existing.getUpdateID());
-        }
-      }
+          .setBucketObjectId(bucket.getObjectID());
       return omRequest.toBuilder().setSetObjectRetentionRequest(prepared).build();
     } catch (IOException e) {
       audit(ozoneManager, auditMap, e, userInfo != null ? userInfo : getPreExecuteFailureUserInfo());
@@ -183,7 +170,7 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
       RetentionUpdate update = planUpdate(previous, requested, now);
       auditMap.put("previousRetention", describeRetention(previous));
       auditMap.put("requestedRetention", describeRetention(requested));
-      checkReduction(request, current, update);
+      checkReduction(previous, update, args.getBypassGovernanceRetention());
       if (update.earlierDateWithoutEventHold()) {
         throw new OMException("Shortening retention while an event hold is active requires EventHold",
             INVALID_REQUEST);
@@ -319,20 +306,16 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
         earlierDate || downgrade, earlierWithoutHold);
   }
 
-  private static void checkReduction(SetObjectRetentionRequest request, OmKeyInfo current, RetentionUpdate update)
+  private static void checkReduction(ObjectRetention previous, RetentionUpdate update, boolean bypassGovernance)
       throws OMException {
     if (!update.reducesRetention()) {
       return;
     }
-    if (current.getRetention().getRetentionMode() == RetentionMode.GOVERNANCE) {
-      if (!request.getKeyArgs().getBypassGovernanceRetention()) {
-        throw new OMException("Shortening or removing Governance retention requires governance bypass",
-            PERMISSION_DENIED);
-      }
-    } else if (!request.hasApprovedComplianceKeyId() || !request.hasApprovedComplianceUpdateId()
-        || request.getApprovedComplianceKeyId() != current.getObjectID()
-        || request.getApprovedComplianceUpdateId() != current.getUpdateID()) {
-      throw new OMException("Shortening, removing, or downgrading Compliance retention requires Ozone admin approval",
+    if (previous.getRetentionMode() != RetentionMode.GOVERNANCE) {
+      throw new OMException("Compliance retention cannot be shortened, removed, or downgraded", PERMISSION_DENIED);
+    }
+    if (!bypassGovernance) {
+      throw new OMException("Shortening or removing Governance retention requires governance bypass",
           PERMISSION_DENIED);
     }
   }
