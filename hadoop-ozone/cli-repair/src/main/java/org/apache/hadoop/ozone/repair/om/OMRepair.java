@@ -34,7 +34,8 @@ import picocli.CommandLine;
         QuotaRepair.class,
         CompactOMDB.class,
         OMRatisLogRepair.class,
-        DownloadOMDB.class
+        DownloadOMDB.class,
+        FixColonPaths.class
     },
     description = "Operational tool to repair OM.")
 @MetaInfServices(RepairSubcommand.class)
