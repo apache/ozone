@@ -903,6 +903,12 @@ final class S3ClientProtocol implements ClientProtocol {
     return delegate.getObjectRetention(volumeName, bucketName, keyName);
   }
 
+  @Override
+  public void setObjectRetention(String volumeName, String bucketName, String keyName,
+      ObjectRetention retention, boolean bypassGovernanceRetention) throws IOException {
+    delegate.setObjectRetention(volumeName, bucketName, keyName, retention, bypassGovernanceRetention);
+  }
+
   private String resolveVolumeName(String volumeName) throws IOException {
     if (volumeName != null || OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION
         .isSupportedBy(delegate.getOmVersion())) {

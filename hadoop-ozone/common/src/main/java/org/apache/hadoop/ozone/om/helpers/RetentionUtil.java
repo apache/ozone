@@ -69,27 +69,32 @@ public final class RetentionUtil {
     return hold > years * DAYS_PER_YEAR + Math.max(0, years / 4 - 1);
   }
 
-  /**
-   * Validate retention submitted by a write request at the given time in epoch milliseconds.
-   */
-  public static void validateObjectRetention(ObjectRetention retention, long currentTime) {
-    long retentionDate = retention.getRetentionDate();
+  /** Validates time-independent object retention fields. */
+  public static void validateObjectRetentionFields(ObjectRetention retention) {
     EventHold eventHold = retention.getEventHold();
-    if (retentionDate == 0 && eventHold == null) {
+    if (retention.getRetentionDate() == 0 && eventHold == null) {
       throw new IllegalArgumentException("Retention requires an expiration time or event hold");
-    }
-    if (retentionDate != 0) {
-      validateRetainUntilDate(retentionDate, currentTime);
     }
     if (eventHold != null) {
       RetentionDuration duration = eventHold.getDuration();
       if (eventHold.getEnabled()) {
         validateEventHoldRule(duration);
-        if (retentionDate != 0 && retentionDate < calculateRetainUntilDate(duration, currentTime)) {
-          throw new IllegalArgumentException("Retention expiration must be at least the event hold duration from now");
-        }
       } else if (duration != null) {
         throw new IllegalArgumentException("Disabled event hold must not have a duration");
+      }
+    }
+  }
+
+  /** Validates retention submitted by a write request at the given time in epoch milliseconds. */
+  public static void validateObjectRetention(ObjectRetention retention, long currentTime) {
+    validateObjectRetentionFields(retention);
+    long retentionDate = retention.getRetentionDate();
+    if (retentionDate != 0) {
+      validateRetainUntilDate(retentionDate, currentTime);
+      EventHold eventHold = retention.getEventHold();
+      if (eventHold != null && eventHold.getEnabled()
+          && retentionDate < calculateRetainUntilDate(eventHold.getDuration(), currentTime)) {
+        throw new IllegalArgumentException("RetainUntilDate must be at least the event hold duration from now");
       }
     }
   }

@@ -103,6 +103,8 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   private @Metric MutableCounterLong deleteObjectTaggingFailure;
   private @Metric MutableCounterLong getObjectRetentionSuccess;
   private @Metric MutableCounterLong getObjectRetentionFailure;
+  private @Metric MutableCounterLong putObjectRetentionSuccess;
+  private @Metric MutableCounterLong putObjectRetentionFailure;
   private @Metric MutableCounterLong getBucketTaggingSuccess;
   private @Metric MutableCounterLong getBucketTaggingFailure;
   private @Metric MutableCounterLong putBucketTaggingSuccess;
@@ -288,6 +290,12 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   @Metric(about = "Latency for failing to get object retention of a key in nanoseconds")
   private PerformanceMetrics getObjectRetentionFailureLatencyNs;
 
+  @Metric(about = "Latency for successful put object retention of a key in nanoseconds")
+  private PerformanceMetrics putObjectRetentionSuccessLatencyNs;
+
+  @Metric(about = "Latency for failing to put object retention of a key in nanoseconds")
+  private PerformanceMetrics putObjectRetentionFailureLatencyNs;
+
   @Metric(about = "Latency for successful get bucket tagging in nanoseconds")
   private PerformanceMetrics getBucketTaggingSuccessLatencyNs;
 
@@ -471,6 +479,10 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     getObjectRetentionSuccessLatencyNs.snapshot(recordBuilder, true);
     getObjectRetentionFailure.snapshot(recordBuilder, true);
     getObjectRetentionFailureLatencyNs.snapshot(recordBuilder, true);
+    putObjectRetentionSuccess.snapshot(recordBuilder, true);
+    putObjectRetentionSuccessLatencyNs.snapshot(recordBuilder, true);
+    putObjectRetentionFailure.snapshot(recordBuilder, true);
+    putObjectRetentionFailureLatencyNs.snapshot(recordBuilder, true);
     getBucketTaggingSuccess.snapshot(recordBuilder, true);
     getBucketTaggingSuccessLatencyNs.snapshot(recordBuilder, true);
     getBucketTaggingFailure.snapshot(recordBuilder, true);
@@ -750,6 +762,16 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   public void updateGetObjectRetentionFailureStats(long startNanos) {
     this.getObjectRetentionFailure.incr();
     this.getObjectRetentionFailureLatencyNs.add(Time.monotonicNowNanos() - startNanos);
+  }
+
+  public void updatePutObjectRetentionSuccessStats(long startNanos) {
+    this.putObjectRetentionSuccess.incr();
+    this.putObjectRetentionSuccessLatencyNs.add(Time.monotonicNowNanos() - startNanos);
+  }
+
+  public void updatePutObjectRetentionFailureStats(long startNanos) {
+    this.putObjectRetentionFailure.incr();
+    this.putObjectRetentionFailureLatencyNs.add(Time.monotonicNowNanos() - startNanos);
   }
 
   public void updateGetBucketTaggingSuccessStats(long startNanos) {

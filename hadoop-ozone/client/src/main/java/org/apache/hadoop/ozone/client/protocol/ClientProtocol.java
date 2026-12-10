@@ -1768,6 +1768,13 @@ public interface ClientProtocol {
   ObjectRetention getObjectRetention(String volumeName, String bucketName, String keyName) throws IOException;
 
   /**
+   * Set or clear the retention on an existing key.
+   * The volume name may be null to resolve it from the S3 request context.
+   */
+  void setObjectRetention(String volumeName, String bucketName, String keyName,
+      ObjectRetention retention, boolean bypassGovernanceRetention) throws IOException;
+
+  /**
    * Sets the tags to an existing key.
    * @param volumeName Volume name.
    * @param bucketName Bucket name.

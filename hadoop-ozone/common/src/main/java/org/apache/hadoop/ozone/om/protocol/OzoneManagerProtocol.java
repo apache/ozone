@@ -1327,6 +1327,11 @@ public interface OzoneManagerProtocol
         "this to be implemented, as write requests use a new approach.");
   }
 
+  default void setObjectRetention(OmKeyArgs args, ObjectRetention retention, boolean bypassGovernanceRetention)
+      throws IOException {
+    throw new UnsupportedOperationException();
+  }
+
   /**
    * Removes all the tags from the specified key.
    * @param args Key args

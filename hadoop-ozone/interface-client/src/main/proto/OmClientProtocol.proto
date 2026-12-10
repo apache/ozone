@@ -176,6 +176,7 @@ enum Type {
   QueryUpgradeStatus = 160;
   CompleteFinalizeUpgrade = 161;
   GetObjectRetention = 162;
+  SetObjectRetention = 164;
 }
 
 enum SafeMode {
@@ -348,6 +349,7 @@ message OMRequest {
   optional QueryUpgradeStatusRequest        queryUpgradeStatusRequest       = 162;
   optional CompleteFinalizeUpgradeRequest   completeFinalizeUpgradeRequest  = 163;
   optional GetObjectRetentionRequest        getObjectRetentionRequest       = 164;
+  optional SetObjectRetentionRequest        setObjectRetentionRequest       = 166;
 }
 
 message OMResponse {
@@ -503,6 +505,7 @@ message OMResponse {
   optional CompleteFinalizeUpgradeResponse   completeFinalizeUpgradeResponse = 161;
   optional string userPrincipal = 162;
   optional GetObjectRetentionResponse        getObjectRetentionResponse    = 163;
+  optional SetObjectRetentionResponse        setObjectRetentionResponse    = 165;
 }
 
 enum Status {
@@ -1213,6 +1216,7 @@ message KeyArgs {
     // part is created, the part is encrypted with it instead of the IV in the
     // FileEncryptionInfo, which is still used to decrypt the EDEK.
     optional bytes partIv = 26;
+    optional bool bypassGovernanceRetention = 27 [default = false];
 }
 
 message KeyLocation {
@@ -2687,6 +2691,17 @@ message GetObjectRetentionRequest {
 
 message GetObjectRetentionResponse {
   optional KeyRetention retention = 1;
+}
+
+message SetObjectRetentionRequest {
+  required KeyArgs keyArgs = 1;
+  optional KeyRetention retention = 2;
+  // Set by the leader in preExecute.
+  optional uint64 evaluationTime = 3;
+  optional uint64 bucketObjectId = 4;
+}
+
+message SetObjectRetentionResponse {
 }
 
 message DeleteObjectTaggingRequest {

@@ -4444,6 +4444,11 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     return getS3VolumeContext(false);
   }
 
+  /** Resolves the volume for an S3 operation that performs its own access checks. */
+  public String resolveS3VolumeName() throws IOException {
+    return getS3VolumeContext(true).getOmVolumeArgs().getVolume();
+  }
+
   S3VolumeContext getS3VolumeContext(boolean skipChecks) throws IOException {
     long start = Time.monotonicNowNanos();
     // Unless the OM request contains S3 authentication info with an access
@@ -5877,7 +5882,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   public ObjectRetention getObjectRetention(final OmKeyArgs args) throws IOException {
     OmKeyArgs keyArgs = args;
     if (args.isAssumeS3Context()) {
-      keyArgs = args.toBuilder().setVolumeName(getS3VolumeContext(true).getOmVolumeArgs().getVolume()).build();
+      keyArgs = args.toBuilder().setVolumeName(resolveS3VolumeName()).build();
     }
     try (UncheckedAutoCloseableSupplier<IOmMetadataReader> rcReader = getReader(keyArgs)) {
       return rcReader.get().getObjectRetention(keyArgs);

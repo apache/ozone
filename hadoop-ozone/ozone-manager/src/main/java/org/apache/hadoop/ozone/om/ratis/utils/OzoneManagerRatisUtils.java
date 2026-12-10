@@ -366,6 +366,16 @@ public final class OzoneManagerRatisUtils {
       return new S3ExpiredMultipartUploadsAbortRequest(omRequest);
     case QuotaRepair:
       return new OMQuotaRepairRequest(omRequest);
+    case SetObjectRetention:
+      keyArgs = omRequest.getSetObjectRetentionRequest().getKeyArgs();
+      if (omRequest.getAssumeS3Context()) {
+        keyArgs = keyArgs.toBuilder().setVolumeName(ozoneManager.resolveS3VolumeName()).build();
+        omRequest = omRequest.toBuilder().setSetObjectRetentionRequest(
+            omRequest.getSetObjectRetentionRequest().toBuilder().setKeyArgs(keyArgs)).build();
+      }
+      volumeName = keyArgs.getVolumeName();
+      bucketName = keyArgs.getBucketName();
+      break;
     case PutObjectTagging:
       keyArgs = omRequest.getPutObjectTaggingRequest().getKeyArgs();
       volumeName = keyArgs.getVolumeName();

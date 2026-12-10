@@ -3268,6 +3268,28 @@ public class RpcClient implements ClientProtocol {
   }
 
   @Override
+  public void setObjectRetention(String volumeName, String bucketName, String keyName,
+      ObjectRetention retention, boolean bypassGovernanceRetention) throws IOException {
+    if (!OzoneManagerVersion.S3_OBJECT_LOCK.isSupportedBy(getOmVersion())) {
+      throw new IOException("OzoneManager does not support S3 Object Lock API");
+    }
+    boolean assumeS3Context = volumeName == null;
+    if (assumeS3Context) {
+      volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
+    }
+    verifyVolumeName(volumeName);
+    verifyBucketName(bucketName);
+    Objects.requireNonNull(keyName, "keyName == null");
+    OmKeyArgs keyArgs = new OmKeyArgs.Builder()
+        .setVolumeName(volumeName)
+        .setBucketName(bucketName)
+        .setKeyName(keyName)
+        .setAssumeS3Context(assumeS3Context)
+        .build();
+    ozoneManagerClient.setObjectRetention(keyArgs, retention, bypassGovernanceRetention);
+  }
+
+  @Override
   public void putObjectTagging(String volumeName, String bucketName,
                                String keyName, Map<String, String> tags) throws IOException {
     if (!OzoneManagerVersion.S3_OBJECT_TAGGING_API.isSupportedBy(getOmVersion())) {

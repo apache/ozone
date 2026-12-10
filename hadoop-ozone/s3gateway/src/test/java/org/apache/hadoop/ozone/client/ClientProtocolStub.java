@@ -1046,6 +1046,12 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
+  public void setObjectRetention(String volumeName, String bucketName, String keyName,
+      ObjectRetention retention, boolean bypassGovernanceRetention) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
   public void putObjectTagging(String volumeName, String bucketName, String keyName, Map<String, String> tags)
       throws IOException {
     getBucket(volumeName, bucketName).putObjectTagging(keyName, tags);

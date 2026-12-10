@@ -769,8 +769,16 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
    */
   public boolean checkAcls(OzoneObj obj, RequestContext.Builder contextBuilder,
       boolean throwIfPermissionDenied) throws OMException {
+    return checkAcls(obj, contextBuilder, throwIfPermissionDenied, null);
+  }
 
+  /** Authorize a target resource for an explicit dependent S3 action within the same request. */
+  public boolean checkAcls(OzoneObj obj, RequestContext.Builder contextBuilder,
+      boolean throwIfPermissionDenied, String s3Action) throws OMException {
     maybeAddToContextFromThreadLocal(contextBuilder);
+    if (s3Action != null) {
+      contextBuilder.setS3Action(s3Action);
+    }
     final RequestContext context = contextBuilder.build();
 
     if (!captureLatencyNs(perfMetrics::setCheckAccessLatencyNs,

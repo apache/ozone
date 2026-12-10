@@ -144,6 +144,7 @@ public final class S3Consts {
   public static final String EXPECTED_SOURCE_BUCKET_OWNER_HEADER = "x-amz-source-expected-bucket-owner";
 
   public static final String CHECKSUM_HEADER = "Content-MD5";
+  public static final String BYPASS_GOVERNANCE_RETENTION_HEADER = "x-amz-bypass-governance-retention";
 
   // Conditional request headers
   public static final String IF_NONE_MATCH_HEADER = "If-None-Match";

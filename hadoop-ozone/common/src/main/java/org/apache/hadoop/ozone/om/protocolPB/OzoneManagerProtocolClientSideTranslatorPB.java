@@ -241,6 +241,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetAclR
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketPropertyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketPropertyResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetLifecycleConfigurationRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetObjectRetentionRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetS3SecretRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetS3SecretResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetSafeModeRequest;
@@ -3016,6 +3017,29 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     GetObjectRetentionResponse resp = handleError(submitRequest(omRequest)).getGetObjectRetentionResponse();
 
     return ObjectRetention.fromProto(resp.getRetention());
+  }
+
+  @Override
+  public void setObjectRetention(OmKeyArgs args, ObjectRetention retention, boolean bypassGovernanceRetention)
+      throws IOException {
+    KeyArgs keyArgs = KeyArgs.newBuilder()
+        .setVolumeName(args.getVolumeName())
+        .setBucketName(args.getBucketName())
+        .setKeyName(args.getKeyName())
+        .setBypassGovernanceRetention(bypassGovernanceRetention)
+        .build();
+    SetObjectRetentionRequest.Builder request = SetObjectRetentionRequest.newBuilder().setKeyArgs(keyArgs);
+    if (!Objects.requireNonNull(retention, "retention == null").isEmpty()) {
+      if (retention.getRetentionDate() < 0) {
+        throw new IOException("RetainUntilDate must not be negative");
+      }
+      request.setRetention(retention.toProto());
+    }
+    OMRequest omRequest = createOMRequest(Type.SetObjectRetention)
+        .setAssumeS3Context(args.isAssumeS3Context())
+        .setSetObjectRetentionRequest(request)
+        .build();
+    handleError(submitRequest(omRequest));
   }
 
   @Override
