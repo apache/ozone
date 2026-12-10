@@ -120,7 +120,8 @@ class TestStreamBlockInputStreamStalledDatanode {
     clientConfig.setStreamReadResponseDataSize(1024);
     clientConfig.setStreamReadTimeout(Duration.ofSeconds(1));
     clientConfig.setMaxReadRetryCount(1);
-    clientConfig.setReadRetryInterval(0);
+    // Ends after the stall: a cancel sent only after the wait before the retry would reach the server too late.
+    clientConfig.setReadRetryInterval(2);
 
     try (XceiverClientGrpc client = new XceiverClientGrpc(pipeline, new OzoneConfiguration())) {
       client.connect();

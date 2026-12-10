@@ -292,17 +292,14 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
         retries = 0;
         return hasRemaining(readBuffer);
       } catch (IOException ex) {
-        try {
-          handleExceptions(ex);
-        } catch (IOException e) {
-          // The datanode may still be serving the requests of the failed read: cancel the call now,
-          // and let the next read start a fresh stream from the current position.
-          if (streamingReader != null) {
-            streamingReader.abandon(e);
-            closeReader("failed read");
-          }
-          throw e;
+        // The datanode may still be serving the requests of the failed read: cancel the call before
+        // handleExceptions waits to retry, and let the next read start a fresh stream from the current position.
+        final StreamingReader failed = streamingReader;
+        if (failed != null) {
+          failed.abandon(ex);
+          closeReader("failed read");
         }
+        handleExceptions(ex, failed);
       }
     }
   }
@@ -543,14 +540,16 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   }
 
   private void handleExceptions(IOException cause) throws IOException {
+    handleExceptions(cause, null);
+  }
+
+  /** @param failedReader the already closed reader of the failed read, if any, whose datanode a retry excludes. */
+  private void handleExceptions(IOException cause, StreamingReader failedReader) throws IOException {
     IOException root = ConnectionFailureUtils.unwrapCause(cause);
     if (root instanceof StorageContainerException || isConnectivityIssue(root) ||
          root instanceof TimeoutIOException) {
       if (shouldRetryRead(root, retryPolicy, retries++)) {
-        recordFailedStreamingDatanode();
-        if (streamingReader != null) {
-          streamingReader.abandon(root);
-        }
+        recordFailedStreamingDatanode(failedReader);
         releaseClient();
         refreshBlockInfo(root);
         requestedLength = position;
@@ -561,10 +560,6 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
     } else {
       throw cause;
     }
-  }
-
-  private void recordFailedStreamingDatanode() {
-    recordFailedStreamingDatanode(streamingReader);
   }
 
   private void recordFailedStreamingDatanode(StreamingReader reader) {
