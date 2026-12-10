@@ -524,11 +524,6 @@ public class TestOzoneManagerHAWithStoppedNodes extends OzoneManagerHATests {
     getCluster().restartOzoneManager(leaderOM, true);
     waitForLeaderToBeReady();
 
-    // Do some writes so that the old leader can receive AppendEntries
-    // which will trigger notifyLeaderChanged, instead of relying on
-    // AppendEntries
-    setupBucket();
-
     // Get the new leader
     OzoneManager newLeaderOM = getCluster().getOMLeader();
     String newLeaderOMId = newLeaderOM.getOMNodeId();

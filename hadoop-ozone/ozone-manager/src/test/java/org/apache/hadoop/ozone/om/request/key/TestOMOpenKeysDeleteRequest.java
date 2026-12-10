@@ -45,11 +45,16 @@ import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationFactor;
 import org.apache.hadoop.hdds.client.ReplicationType;
+import org.apache.hadoop.hdds.utils.db.BatchOperation;
+import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
+import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
+import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.OMSystemAction;
 import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
@@ -65,6 +70,9 @@ import org.junit.jupiter.params.provider.MethodSource;
  * This class tests the OM Open Keys Delete Request.
  */
 public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
+
+  /** Transaction index of the hsync that lands before the open key cleanup is applied at 100. */
+  private static final long HSYNC_TRXN_INDEX = 50L;
 
   private BucketLayout bucketLayout;
 
@@ -256,6 +264,107 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
 
     assertInOpenKeyTable(keysWithHigherUpdateID);
     assertNotInOpenKeyTable(keysWithSameUpdateID);
+  }
+
+  /**
+   * Tests that an open key hsync'ed after it was selected for cleanup is kept
+   * as long as the committed key still refers to it.
+   */
+  @ParameterizedTest
+  @MethodSource("bucketLayouts")
+  public void testDeleteHsyncedKeys(BucketLayout buckLayout) throws Exception {
+    this.bucketLayout = buckLayout;
+    final String volume = UUID.randomUUID().toString();
+    final String bucket = UUID.randomUUID().toString();
+
+    OMRequestTestUtils.addVolumeAndBucketToDB(volume, bucket,
+        omMetadataManager, getBucketLayout());
+
+    final List<OpenKeyWithClientId> openKeys = new ArrayList<>();
+    for (OpenKeyWithClientId openKey : makeOpenKeys(volume, bucket, 3)) {
+      final OmKeyInfo keyInfo = openKey.keyInfo().toBuilder()
+          .setOmKeyLocationInfos(Collections.singletonList(
+              new OmKeyLocationInfoGroup(0L, new ArrayList<>(), false)))
+          .build();
+      openKeys.add(new OpenKeyWithClientId(openKey.clientID(), keyInfo));
+    }
+    // a non-zero key size so that the keys have blocks that can be queued for deletion.
+    // The DB copy carries no HSYNC_CLIENT_ID, which is why the cleanup scan selected these keys.
+    addToOpenKeyTableDB(100L, openKeys);
+
+    // the first hsync of each key is only in the open key table cache when the delete is applied
+    final List<String> dbKeyNames = getDBKeyNames(openKeys);
+    final List<OpenKeyWithClientId> hsyncedKeys = new ArrayList<>(openKeys.size());
+    for (int i = 0; i < openKeys.size(); i++) {
+      final long clientId = openKeys.get(i).clientID();
+      final OmKeyInfo hsyncedKeyInfo = hsync(openKeys.get(i).keyInfo(), clientId).toBuilder()
+          .setUpdateID(HSYNC_TRXN_INDEX)
+          .build();
+      omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
+          new CacheKey<>(dbKeyNames.get(i)), CacheValue.get(HSYNC_TRXN_INDEX, hsyncedKeyInfo));
+      hsyncedKeys.add(new OpenKeyWithClientId(clientId, hsyncedKeyInfo));
+    }
+    final List<OpenKeyWithClientId> keysToKeep = hsyncedKeys.subList(0, 1);
+    final List<OpenKeyWithClientId> keysToDelete = hsyncedKeys.subList(1, 3);
+
+    // the committed key of the first open key still refers to it
+    addToKeyTableDB(hsyncedKeys.get(0).keyInfo());
+    // the second was overwritten, so its committed key carries another client's ID
+    addToKeyTableDB(hsync(hsyncedKeys.get(1).keyInfo(), hsyncedKeys.get(1).clientID() + 1));
+    // the third has no committed key at all
+
+    final OMRequest omRequest = doPreExecute(createDeleteOpenKeyRequest(hsyncedKeys));
+    final OMClientResponse omClientResponse = new OMOpenKeysDeleteRequest(omRequest, getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(Status.OK, omClientResponse.getOMResponse().getStatus());
+
+    assertInOpenKeyTable(keysToKeep);
+    assertNotInOpenKeyTable(keysToDelete);
+
+    // the kept key's blocks must not be queued for deletion
+    try (BatchOperation batchOperation =
+        omMetadataManager.getStore().initBatchOperation()) {
+      omClientResponse.checkAndUpdateDB(omMetadataManager, batchOperation);
+      omMetadataManager.getStore().commitBatchOperation(batchOperation);
+    }
+    assertNotInDeletedTable(keysToKeep);
+    assertInDeletedTable(keysToDelete);
+  }
+
+  private void assertInDeletedTable(List<OpenKeyWithClientId> openKeys) throws Exception {
+    for (String deletePathKey : getDeletePathKeys(openKeys)) {
+      assertTrue(omMetadataManager.getDeletedTable().isExist(deletePathKey));
+    }
+  }
+
+  private void assertNotInDeletedTable(List<OpenKeyWithClientId> openKeys) throws Exception {
+    for (String deletePathKey : getDeletePathKeys(openKeys)) {
+      assertFalse(omMetadataManager.getDeletedTable().isExist(deletePathKey));
+    }
+  }
+
+  private List<String> getDeletePathKeys(List<OpenKeyWithClientId> openKeys) throws IOException {
+    final List<String> dbKeyNames = getDBKeyNames(openKeys);
+    final List<String> result = new ArrayList<>(openKeys.size());
+    for (int i = 0; i < openKeys.size(); i++) {
+      result.add(omMetadataManager.getOzoneDeletePathKey(
+          openKeys.get(i).keyInfo().getObjectID(), dbKeyNames.get(i)));
+    }
+    return result;
+  }
+
+  private OmKeyInfo hsync(OmKeyInfo keyInfo, long clientId) {
+    return keyInfo.withMetadataMutations(
+        metadata -> metadata.put(OzoneConsts.HSYNC_CLIENT_ID, String.valueOf(clientId)));
+  }
+
+  private void addToKeyTableDB(OmKeyInfo keyInfo) throws Exception {
+    if (getBucketLayout().isFileSystemOptimized()) {
+      OMRequestTestUtils.addFileToKeyTable(false, false, keyInfo.getFileName(),
+          keyInfo, 0L, 0L, omMetadataManager);
+    } else {
+      OMRequestTestUtils.addKeyToTable(false, false, keyInfo, 0L, 0L, omMetadataManager);
+    }
   }
 
   /**
