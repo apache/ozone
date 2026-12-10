@@ -24,6 +24,7 @@ import static org.apache.hadoop.ozone.security.acl.OzoneObj.ResourceType.BUCKET;
 import static org.apache.hadoop.ozone.security.acl.OzoneObj.ResourceType.KEY;
 import static org.apache.hadoop.ozone.security.acl.OzoneObj.ResourceType.VOLUME;
 import static org.apache.hadoop.ozone.security.acl.OzoneObj.StoreType.OZONE;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -37,6 +38,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -50,6 +52,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -90,6 +93,7 @@ import org.apache.ozone.test.HddsWhiteboxTestUtils;
 import org.apache.ratis.thirdparty.io.grpc.Context;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -939,6 +943,46 @@ public class TestOMMetadataReader {
     OzoneFileStatus status = reader.getFileStatus(keyArgs);
     assertEquals(expectedStatus, status);
     verify(keyManager).getFileStatus(any(OmKeyArgs.class), anyString());
+  }
+
+  /**
+   * Reading a key with ':' in its name is rejected in the active namespace of a bucket that uses filesystem paths,
+   * but allowed in a snapshot, where the key cannot be renamed (HDDS-18116).
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void readKeyWithColonInName(boolean allowColonInKeyNames) throws Throwable {
+    OzoneManager ozoneManager = mock(OzoneManager.class);
+    KeyManager keyManager = mock(KeyManager.class);
+    when(ozoneManager.getAclsEnabled()).thenReturn(false);
+    when(ozoneManager.getBucketManager()).thenReturn(mock(BucketManager.class));
+    when(ozoneManager.getVolumeManager()).thenReturn(mock(VolumeManager.class));
+    when(ozoneManager.getPerfMetrics()).thenReturn(mock(OMPerformanceMetrics.class, RETURNS_DEEP_STUBS));
+    when(ozoneManager.resolveBucketLink(any(OmKeyArgs.class)))
+        .thenReturn(new ResolvedBucket("vol", "fso-bucket", "vol", "fso-bucket", "owner", FILE_SYSTEM_OPTIMIZED));
+    OmMetadataReader reader = new OmMetadataReader(keyManager, mock(PrefixManager.class), ozoneManager,
+        mock(org.slf4j.Logger.class), mock(AuditLogger.class), mock(OmMetadataReaderMetrics.class), null,
+        allowColonInKeyNames);
+    OmKeyArgs keyArgs = new OmKeyArgs.Builder().setVolumeName("vol").setBucketName("fso-bucket")
+        .setKeyName("dir/./a:b").build();
+
+    List<Executable> reads = Arrays.asList(() -> reader.lookupKey(keyArgs), () -> reader.lookupFile(keyArgs),
+        () -> reader.getObjectTagging(keyArgs));
+    for (Executable read : reads) {
+      if (allowColonInKeyNames) {
+        read.execute();
+      } else {
+        OMException e = assertThrows(OMException.class, read);
+        assertEquals(ResultCodes.INVALID_KEY_NAME, e.getResult());
+      }
+    }
+
+    ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
+    int calls = allowColonInKeyNames ? 1 : 0;
+    verify(keyManager, times(calls)).lookupKey(args.capture(), any(), any());
+    verify(keyManager, times(calls)).lookupFile(args.capture(), any());
+    verify(keyManager, times(calls)).getObjectTagging(args.capture(), any());
+    assertThat(args.getAllValues()).hasSize(3 * calls).allMatch(a -> a.getKeyName().equals("dir/a:b"));
   }
 
   @Test

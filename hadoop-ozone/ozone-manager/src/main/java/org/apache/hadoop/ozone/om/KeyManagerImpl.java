@@ -589,9 +589,10 @@ public class KeyManagerImpl implements KeyManager {
     metadataManager.getLock().acquireReadLock(BUCKET_LOCK, volumeName,
         bucketName);
     try {
-      keyName = OMClientRequest
-          .validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(), keyName,
-              bucketLayout);
+      // ':' is accepted: OmMetadataReader decides whether a key with ':' in its name can be read, as it can in a
+      // snapshot, but not in the active namespace.
+      keyName = OMClientRequest.validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(), keyName, bucketLayout,
+          true);
 
       if (bucketLayout.isFileSystemOptimized()) {
         value = getOmKeyInfoFSO(volumeName, bucketName, keyName);
