@@ -196,7 +196,7 @@ public class OmConfig extends ReconfigurableConfig {
           "of asking SCM to sort on every allocateBlock. Defaults to false so " +
           "SCM performs the sort. Enable this to offload the sort from SCM " +
           "when multiple OM services share a single SCM service. SCM still sorts if OM has no cached topology " +
-          "or cannot resolve the client. If OM's topology lacks a pipeline datanode, the pipeline order is preserved."
+          "or cannot resolve the client."
   )
   private boolean sortDatanodesForWriteEnabled;
 
