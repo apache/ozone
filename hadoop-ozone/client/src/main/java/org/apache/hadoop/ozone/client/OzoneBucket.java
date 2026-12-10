@@ -53,6 +53,7 @@ import org.apache.hadoop.ozone.client.protocol.ListStatusLightOptions;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
 import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
@@ -1361,6 +1362,30 @@ public class OzoneBucket extends WithMetadata {
    */
   public void deleteObjectTagging(String keyName) throws IOException {
     proxy.deleteObjectTagging(volumeName, name, keyName);
+  }
+
+  /**
+   * Enables Object Lock and sets the default retention for this bucket.
+   *
+   * <p>Pass {@link BucketRetention#empty()} to enable Object Lock without a default retention rule.
+   * When Object Lock is already enabled, this clears any existing default retention rule.
+   *
+   * @param defaultRetention the default retention to set. A {@code null} value is treated as an empty configuration.
+   * @throws IOException if the configuration could not be set
+   */
+  public void setObjectLockConfiguration(BucketRetention defaultRetention) throws IOException {
+    proxy.setBucketObjectLockConfiguration(volumeName, name, defaultRetention);
+  }
+
+  /**
+   * Gets the bucket's Object Lock configuration.
+   *
+   * @return the default retention, or {@link BucketRetention#empty()} if Object Lock has no default retention
+   * @throws IOException if Object Lock is disabled or the configuration could not be read
+   */
+  @JsonIgnore
+  public BucketRetention getObjectLockConfiguration() throws IOException {
+    return proxy.getBucketObjectLockConfiguration(volumeName, name);
   }
 
   /**

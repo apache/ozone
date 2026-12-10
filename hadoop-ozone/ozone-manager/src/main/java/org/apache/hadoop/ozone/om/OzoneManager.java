@@ -270,6 +270,7 @@ import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketDeletedBytes;
 import org.apache.hadoop.ozone.om.helpers.BucketInfoWithS3Context;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.DBUpdates;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
@@ -3676,6 +3677,49 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     private SnapshotBucketCount toResponse() {
       return new SnapshotBucketCount(volumeName, bucketName, active, deleted, total);
     }
+  }
+
+  @Override
+  public BucketRetention getBucketObjectLockConfiguration(String volumeName, String bucketName) throws IOException {
+    Map<String, String> auditMap = buildAuditMap(volumeName);
+    auditMap.put(OzoneConsts.BUCKET, bucketName);
+    BucketRetention retention;
+    try {
+      if (!getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK)) {
+        throw new OMException("S3 Object Lock configuration is not supported before finalization",
+            ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
+      }
+
+      ResolvedBucket resolved = resolveBucketLink(Pair.of(volumeName, bucketName));
+      String sourceVolume = resolved.realVolume();
+      String sourceBucket = resolved.realBucket();
+      auditMap.put(OzoneConsts.VOLUME, sourceVolume);
+      auditMap.put(OzoneConsts.BUCKET, sourceBucket);
+      if (getAclsEnabled()) {
+        omMetadataReader.checkAcls(ResourceType.BUCKET, StoreType.OZONE, ACLType.READ,
+            sourceVolume, sourceBucket, null);
+      }
+
+      boolean lockAcquired = metadataManager.getLock()
+          .acquireReadLock(BUCKET_LOCK, sourceVolume, sourceBucket).isLockAcquired();
+      try {
+        OmBucketInfo bucket = OzoneManagerUtils.getBucketInfo(metadataManager, sourceVolume, sourceBucket);
+        if (!bucket.isObjectLockEnabled()) {
+          throw new OMException("Bucket has no Object Lock configuration",
+              ResultCodes.OBJECT_LOCK_CONFIGURATION_NOT_FOUND);
+        }
+        retention = bucket.getDefaultRetention();
+      } finally {
+        if (lockAcquired) {
+          metadataManager.getLock().releaseReadLock(BUCKET_LOCK, sourceVolume, sourceBucket);
+        }
+      }
+    } catch (Exception ex) {
+      AUDIT.logReadFailure(buildAuditMessageForFailure(OMAction.GET_BUCKET_OBJECT_LOCK_CONFIG, auditMap, ex));
+      throw ex;
+    }
+    AUDIT.logReadSuccess(buildAuditMessageForSuccess(OMAction.GET_BUCKET_OBJECT_LOCK_CONFIG, auditMap));
+    return retention == null ? BucketRetention.empty() : retention;
   }
 
   /**

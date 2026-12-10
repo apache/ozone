@@ -38,6 +38,7 @@ import org.apache.hadoop.io.Text;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketDeletedBytes;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
@@ -282,6 +283,20 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
         .isInstanceOf(NullPointerException.class)
         .hasMessageContaining("buckets == null");
     verifyNoInteractions(omTransport);
+  }
+
+  @Test
+  void setBucketObjectLockConfigurationOmitsEmptyRetention() throws IOException {
+    CapturingTransport transport = new CapturingTransport();
+    OzoneManagerProtocolClientSideTranslatorPB client =
+        new OzoneManagerProtocolClientSideTranslatorPB(transport, "client-id");
+
+    client.setBucketObjectLockConfiguration("vol", "bucket", BucketRetention.empty());
+
+    OMRequest request = transport.getLastRequest();
+    assertThat(request.getCmdType()).isEqualTo(Type.SetBucketObjectLockConfig);
+    assertThat(request.hasSetBucketObjectLockConfigRequest()).isTrue();
+    assertThat(request.getSetBucketObjectLockConfigRequest().hasDefaultRetention()).isFalse();
   }
 
   @Test
