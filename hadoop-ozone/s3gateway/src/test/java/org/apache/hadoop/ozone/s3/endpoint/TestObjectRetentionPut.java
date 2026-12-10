@@ -47,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 import javax.ws.rs.core.Response;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -54,7 +55,6 @@ import org.apache.hadoop.ozone.om.helpers.EventHold;
 import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketOwnerInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit;
 import org.apache.hadoop.ozone.s3.metrics.S3GatewayMetrics;
@@ -156,12 +156,18 @@ class TestObjectRetentionPut {
 
   @Test
   void verifiesExpectedBucketOwner() throws Exception {
-    BucketOwnerInfo linkOwner = BucketOwnerInfo.newBuilder().setVolumeName(VOLUME).setOwner("link-owner").build();
+    OzoneBucket link = OzoneBucket.newBuilder(new OzoneConfiguration(), proxy)
+        .setVolumeName(VOLUME)
+        .setName(BUCKET)
+        .setOwner("link-owner")
+        .setSourceVolume("source-volume")
+        .setSourceBucket("source-bucket")
+        .build();
     ArgumentCaptor<S3Auth> auth = ArgumentCaptor.forClass(S3Auth.class);
     verify(proxy).setThreadLocalS3Auth(auth.capture());
-    when(proxy.getS3BucketOwner(BUCKET)).thenAnswer(invocation -> {
+    when(proxy.getBucketDetails(null, BUCKET)).thenAnswer(invocation -> {
       assertEquals("PutObjectRetention", auth.getValue().getS3Action());
-      return linkOwner;
+      return link;
     });
 
     when(endpoint.getHeaders().getHeaderString(EXPECTED_BUCKET_OWNER_HEADER)).thenReturn("source-owner");
@@ -170,7 +176,6 @@ class TestObjectRetentionPut {
 
     when(endpoint.getHeaders().getHeaderString(EXPECTED_BUCKET_OWNER_HEADER)).thenReturn("link-owner");
     assertSucceeds(() -> put("<Retention/>"));
-    verify(proxy, never()).getBucketDetails(any(), any());
     verify(proxy).setObjectRetention(VOLUME, BUCKET, KEY, ObjectRetention.empty(), false);
   }
 

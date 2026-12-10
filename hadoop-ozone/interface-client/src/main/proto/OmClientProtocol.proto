@@ -1124,17 +1124,10 @@ message CreateBucketResponse {
 message InfoBucketRequest {
     required string volumeName = 1;
     required string bucketName = 2;
-    optional bool ownerOnly = 3 [default = false];
 }
 
 message InfoBucketResponse {
     optional BucketInfo bucketInfo = 2;
-    optional BucketOwnerInfo bucketOwnerInfo = 3;
-}
-
-message BucketOwnerInfo {
-    required string volumeName = 1;
-    optional string owner = 2;
 }
 
 message SetBucketPropertyRequest {

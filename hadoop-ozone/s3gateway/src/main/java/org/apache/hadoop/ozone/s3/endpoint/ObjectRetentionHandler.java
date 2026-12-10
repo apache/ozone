@@ -36,7 +36,6 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketOwnerInfo;
 import org.apache.hadoop.ozone.s3.endpoint.ObjectEndpoint.ObjectRequestContext;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
@@ -69,12 +68,10 @@ class ObjectRetentionHandler extends ObjectOperationHandler {
     try {
       HttpHeaders headers = getHeaders();
       String bucket = context.getBucketName();
-      String volume = context.getCachedVolumeName();
       if (StringUtils.isNotEmpty(headers.getHeaderString(EXPECTED_BUCKET_OWNER_HEADER))) {
-        BucketOwnerInfo owner = getClientProtocol().getS3BucketOwner(bucket);
-        S3Owner.verifyBucketOwnerCondition(headers, bucket, owner.hasOwner() ? owner.getOwner() : null);
-        volume = owner.getVolumeName();
+        S3Owner.verifyBucketOwnerCondition(headers, bucket, context.getBucket().getOwner());
       }
+      String volume = context.getCachedVolumeName();
       if (isUnsupportedVersionId(queryParams().get(S3Consts.QueryParams.VERSION_ID))) {
         throw newError(NOT_IMPLEMENTED, keyName);
       }

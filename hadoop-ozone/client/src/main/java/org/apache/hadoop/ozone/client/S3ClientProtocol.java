@@ -62,7 +62,6 @@ import org.apache.hadoop.ozone.om.helpers.TenantUserInfoValue;
 import org.apache.hadoop.ozone.om.helpers.TenantUserList;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketOwnerInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRoleInfo;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
@@ -203,11 +202,6 @@ final class S3ClientProtocol implements ClientProtocol {
   @Override
   public OzoneBucket getBucketDetails(String volumeName, String bucketName) throws IOException {
     return delegate.getBucketDetails(resolveVolumeName(volumeName), bucketName);
-  }
-
-  @Override
-  public BucketOwnerInfo getS3BucketOwner(String bucketName) throws IOException {
-    return delegate.getS3BucketOwner(bucketName);
   }
 
   @Override

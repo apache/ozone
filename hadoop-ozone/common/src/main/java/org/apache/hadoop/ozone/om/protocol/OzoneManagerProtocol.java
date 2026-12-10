@@ -69,7 +69,6 @@ import org.apache.hadoop.ozone.om.helpers.TenantStateList;
 import org.apache.hadoop.ozone.om.helpers.TenantUserInfoValue;
 import org.apache.hadoop.ozone.om.helpers.TenantUserList;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketOwnerInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CancelPrepareResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.EchoRPCResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetLifecycleServiceStatusResponse;
@@ -228,9 +227,6 @@ public interface OzoneManagerProtocol
                                      boolean assumeS3Context) throws IOException {
     return BucketInfoWithS3Context.newBuilder().setBucketInfo(getBucketInfo(volumeName, bucketName)).build();
   }
-
-  /** Looks up the named bucket's owner in the volume selected by the S3 context. */
-  BucketOwnerInfo getS3BucketOwner(String bucketName) throws IOException;
 
   /**
    * Sets bucket property from args.

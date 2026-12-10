@@ -330,7 +330,6 @@ import org.apache.hadoop.ozone.om.upgrade.OMUpgradeFinalizeService;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerAdminProtocolProtos.OzoneManagerAdminService;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketOwnerInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DBUpdatesRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.EchoRPCResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ExtendedUserAccessIdInfo;
@@ -3325,21 +3324,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   @Override
   public BucketInfoWithS3Context getBucketInfo(String volume, String bucket, boolean assumeS3Context)
       throws IOException {
-    return getBucketInfo(volume, bucket, assumeS3Context, false);
-  }
-
-  @Override
-  public BucketOwnerInfo getS3BucketOwner(String bucketName) throws IOException {
-    OmBucketInfo bucket = getBucketInfo(resolveS3VolumeName(), bucketName, false, true).getBucketInfo();
-    BucketOwnerInfo.Builder owner = BucketOwnerInfo.newBuilder().setVolumeName(bucket.getVolumeName());
-    if (bucket.getOwner() != null) {
-      owner.setOwner(bucket.getOwner());
-    }
-    return owner.build();
-  }
-
-  private BucketInfoWithS3Context getBucketInfo(String volume, String bucket, boolean assumeS3Context,
-      boolean ownerOnly) throws IOException {
     String resolvedVolumeName = volume;
     BucketInfoWithS3Context.Builder builder = BucketInfoWithS3Context.newBuilder();
     if (assumeS3Context) {
@@ -3352,19 +3336,14 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     Map<String, String> auditMap = buildAuditMap(resolvedVolumeName);
     auditMap.put(OzoneConsts.BUCKET, bucket);
     try {
-      OmBucketInfo namedBucket = ownerOnly ? bucketManager.getBucketInfo(resolvedVolumeName, bucket) : null;
       if (getAclsEnabled()) {
-        if (ownerOnly && namedBucket.isLink()) {
-          omMetadataReader.checkLinkBucketRead(resolvedVolumeName, bucket);
-        } else {
-          omMetadataReader.checkAcls(ResourceType.BUCKET, StoreType.OZONE, ACLType.READ, resolvedVolumeName,
-              bucket, null);
-        }
+        omMetadataReader.checkAcls(ResourceType.BUCKET,
+            StoreType.OZONE, ACLType.READ, resolvedVolumeName,
+            bucket, null);
       }
       metrics.incNumBucketInfos();
 
-      builder.setBucketInfo(ownerOnly
-          ? namedBucket : enrichLinkBucketInfo(bucketManager.getBucketInfo(resolvedVolumeName, bucket)));
+      builder.setBucketInfo(enrichLinkBucketInfo(bucketManager.getBucketInfo(resolvedVolumeName, bucket)));
       return builder.build();
     } catch (Exception ex) {
       metrics.incNumBucketInfoFails();

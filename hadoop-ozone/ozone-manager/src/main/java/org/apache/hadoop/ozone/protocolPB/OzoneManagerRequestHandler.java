@@ -670,11 +670,6 @@ public class OzoneManagerRequestHandler implements RequestHandler {
   private InfoBucketResponse infoBucket(OMRequest request, OMResponse.Builder responseBuilder)
       throws IOException {
     InfoBucketRequest infoBucketRequest = request.getInfoBucketRequest();
-    if (infoBucketRequest.getOwnerOnly()) {
-      return InfoBucketResponse.newBuilder()
-          .setBucketOwnerInfo(impl.getS3BucketOwner(infoBucketRequest.getBucketName()))
-          .build();
-    }
     InfoBucketResponse.Builder resp =
         InfoBucketResponse.newBuilder();
     boolean assumeS3Context = request.hasAssumeS3Context() && request.getAssumeS3Context();

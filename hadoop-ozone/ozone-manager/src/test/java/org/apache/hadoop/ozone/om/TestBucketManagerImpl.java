@@ -32,8 +32,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -70,7 +68,6 @@ import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.OpenKeySession;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketOwnerInfo;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ozone.test.HddsWhiteboxTestUtils;
 import org.apache.ozone.test.OzoneTestBase;
@@ -578,18 +575,8 @@ class TestBucketManagerImpl extends OzoneTestBase {
     assertThat(result.getMetadata())
         .containsEntry("linkKey", "linkValue")
         .doesNotContainKey("sourceKey");
+    assertEquals("link-owner", result.getOwner());
     verify(metadataReader).checkAcls(BUCKET, OZONE, READ, sourceVolume, "source", null);
-
-    doReturn(linkVolume).when(omSpy).resolveS3VolumeName();
-    doThrow(new OMException("Entry volume READ denied", ResultCodes.PERMISSION_DENIED))
-        .when(metadataReader).checkAcls(BUCKET, OZONE, READ, linkVolume, "link", null);
-    OMException denied = assertThrows(OMException.class, () -> omSpy.getBucketInfo(linkVolume, "link"));
-    assertEquals(ResultCodes.PERMISSION_DENIED, denied.getResult());
-
-    BucketOwnerInfo owner = omSpy.getS3BucketOwner("link");
-    assertEquals("link-owner", owner.getOwner());
-    assertEquals(linkVolume, owner.getVolumeName());
-    verify(metadataReader).checkLinkBucketRead(linkVolume, "link");
     verify(bucketManager, times(1)).getBucketInfo(sourceVolume, "source");
   }
 
