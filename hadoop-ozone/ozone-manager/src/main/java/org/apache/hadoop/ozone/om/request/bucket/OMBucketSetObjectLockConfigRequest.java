@@ -37,6 +37,7 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
+import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.OzoneManagerUtils;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
@@ -148,6 +149,8 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
     String name = request.getBucketName();
     long index = context.getIndex();
     OMMetadataManager metadata = ozoneManager.getMetadataManager();
+    OMMetrics omMetrics = ozoneManager.getMetrics();
+    omMetrics.incNumBucketUpdates();
     OMResponse.Builder response = OmResponseUtil.getOMResponseBuilder(omRequest);
     Map<String, String> auditMap = new LinkedHashMap<>();
     auditMap.put(OzoneConsts.VOLUME, volume);
@@ -178,6 +181,7 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
       result = new OMBucketSetPropertyResponse(response.build(), updated);
       addRetentionAuditFields(auditMap, updated.getDefaultRetention(), bucket.getDefaultRetention() != null);
     } catch (IOException e) {
+      omMetrics.incNumBucketUpdateFails();
       failure = e;
       result = new OMBucketSetPropertyResponse(createErrorOMResponse(response, e));
     } finally {
