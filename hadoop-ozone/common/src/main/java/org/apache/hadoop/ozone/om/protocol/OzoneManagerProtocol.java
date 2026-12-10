@@ -32,6 +32,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketDeletedBytes;
 import org.apache.hadoop.ozone.om.helpers.BucketInfoWithS3Context;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.CallerIdentityInfo;
 import org.apache.hadoop.ozone.om.helpers.DBUpdates;
 import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
@@ -1374,6 +1375,14 @@ public interface OzoneManagerProtocol
    * @throws IOException
    */
   void startQuotaRepair(List<String> buckets) throws IOException;
+
+  /**
+   * Enables Object Lock and replaces the bucket's optional default retention.
+   */
+  default void setBucketObjectLockConfiguration(String volumeName, String bucketName,
+      BucketRetention defaultRetention) throws IOException {
+    throw new UnsupportedOperationException("Bucket Object Lock is not supported");
+  }
 
   /**
    * Gets the lifecycle configuration information.

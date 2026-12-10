@@ -40,6 +40,7 @@ public enum OMAction implements AuditAction {
   SET_OWNER,
   SET_QUOTA,
   UPDATE_VOLUME,
+  SET_BUCKET_OBJECT_LOCK_CONFIG,
   UPDATE_BUCKET,
   UPDATE_KEY,
   PURGE_KEYS,

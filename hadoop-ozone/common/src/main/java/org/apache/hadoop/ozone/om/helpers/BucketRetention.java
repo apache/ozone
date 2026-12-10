@@ -26,9 +26,17 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Retenti
  * Immutable default retention configuration for a bucket.
  */
 public final class BucketRetention {
+  private static final BucketRetention EMPTY = new BucketRetention();
+
   private final RetentionMode retentionMode;
   private final RetentionDuration duration;
   private final RetentionDuration defaultEventHold;
+
+  private BucketRetention() {
+    this.retentionMode = null;
+    this.duration = null;
+    this.defaultEventHold = null;
+  }
 
   public BucketRetention(RetentionMode retentionMode, RetentionDuration duration, RetentionDuration defaultEventHold) {
     this.retentionMode = Objects.requireNonNull(retentionMode, "retention mode is null");
@@ -36,6 +44,23 @@ public final class BucketRetention {
     this.defaultEventHold = defaultEventHold;
   }
 
+  /**
+   * Returns a value representing no default retention rule.
+   *
+   * <p>Setting a bucket's Object Lock configuration to this value enables Object Lock if it is disabled
+   * and clears any existing default retention rule.
+   */
+  public static BucketRetention empty() {
+    return EMPTY;
+  }
+
+  public boolean isEmpty() {
+    return retentionMode == null;
+  }
+
+  /**
+   * Returns the configured mode, or {@code null} for {@link #empty()}.
+   */
   public RetentionMode getRetentionMode() {
     return retentionMode;
   }
@@ -56,6 +81,9 @@ public final class BucketRetention {
   }
 
   public OzoneManagerProtocolProtos.BucketRetention toProto() {
+    if (isEmpty()) {
+      throw new IllegalStateException("Empty bucket retention must be omitted from the request");
+    }
     OzoneManagerProtocolProtos.BucketRetention.Builder builder =
         OzoneManagerProtocolProtos.BucketRetention.newBuilder().setRetentionMode(retentionMode);
     if (duration != null) {
@@ -82,7 +110,7 @@ public final class BucketRetention {
 
   @Override
   public String toString() {
-    return "BucketRetention{" + TextFormat.shortDebugString(toProto()) + '}';
+    return isEmpty() ? "BucketRetention{}" : "BucketRetention{" + TextFormat.shortDebugString(toProto()) + '}';
   }
 
   @Override

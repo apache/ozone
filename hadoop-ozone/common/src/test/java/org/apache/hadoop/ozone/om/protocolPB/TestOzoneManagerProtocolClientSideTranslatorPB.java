@@ -38,11 +38,13 @@ import org.apache.hadoop.io.Text;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketDeletedBytes;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
+import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AllocateBlockResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateFileResponse;
@@ -58,7 +60,9 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyRete
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketObjectLockConfigRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.StartQuotaRepairRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.StartQuotaRepairResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
@@ -282,6 +286,35 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
         .isInstanceOf(NullPointerException.class)
         .hasMessageContaining("buckets == null");
     verifyNoInteractions(omTransport);
+  }
+
+  @Test
+  void setBucketObjectLockConfigurationOmitsEmptyRetention() throws IOException {
+    CapturingTransport transport = new CapturingTransport();
+    OzoneManagerProtocolClientSideTranslatorPB client =
+        new OzoneManagerProtocolClientSideTranslatorPB(transport, "client-id");
+
+    client.setBucketObjectLockConfiguration("vol", "bucket", BucketRetention.empty());
+
+    OMRequest request = transport.getLastRequest();
+    assertThat(request.getCmdType()).isEqualTo(Type.SetBucketObjectLockConfig);
+    assertThat(request.hasSetBucketObjectLockConfigRequest()).isTrue();
+    assertThat(request.getSetBucketObjectLockConfigRequest().hasDefaultRetention()).isFalse();
+  }
+
+  @Test
+  void setBucketObjectLockConfigurationIncludesDefaultRetention() throws IOException {
+    CapturingTransport transport = new CapturingTransport();
+    OzoneManagerProtocolClientSideTranslatorPB client =
+        new OzoneManagerProtocolClientSideTranslatorPB(transport, "client-id");
+    BucketRetention retention =
+        new BucketRetention(RetentionMode.COMPLIANCE, new RetentionDuration(RetentionTimeUnit.DAYS, 30), null);
+
+    client.setBucketObjectLockConfiguration("vol", "bucket", retention);
+
+    SetBucketObjectLockConfigRequest request = transport.getLastRequest().getSetBucketObjectLockConfigRequest();
+    assertThat(request.hasDefaultRetention()).isTrue();
+    assertThat(request.getDefaultRetention()).isEqualTo(retention.toProto());
   }
 
   @Test

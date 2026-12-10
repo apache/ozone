@@ -290,6 +290,7 @@ public final class OmUtils {
     case DeleteVolume:
     case CreateBucket:
     case SetBucketProperty:
+    case SetBucketObjectLockConfig:
     case DeleteBucket:
     case CreateKey:
     case RenameKey:
@@ -423,6 +424,7 @@ public final class OmUtils {
     case DeleteVolume:
     case CreateBucket:
     case SetBucketProperty:
+    case SetBucketObjectLockConfig:
     case DeleteBucket:
     case CreateKey:
     case RenameKey:
