@@ -26,6 +26,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.TreeSet;
@@ -39,9 +40,11 @@ import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OMMultiTenantManager;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.S3Batcher;
 import org.apache.hadoop.ozone.om.S3SecretLockedManager;
 import org.apache.hadoop.ozone.om.S3SecretManager;
 import org.apache.hadoop.ozone.om.S3SecretManagerImpl;
+import org.apache.hadoop.ozone.om.S3SecretStore;
 import org.apache.hadoop.ozone.om.TenantOp;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmDBAccessIdInfo;
@@ -182,6 +185,67 @@ public class TestOMTenantRevokeUserAccessIdRequest {
       metadataManager.getStore().commitBatchOperation(batch);
     }
     assertEquals(existing, metadataManager.getS3RevokedStsTokenTable().getSkipCache(ACCESS_ID));
+  }
+
+  @Test
+  public void testRevokeWithoutBatcherKeepsSecretRecreatedBeforeFlush() throws Exception {
+    useSecretManagerWithoutBatcher();
+    OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 2L);
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+    // A later transaction re-creates the secret, which a non-batch store writes at apply time.
+    secretManager.storeSecret(ACCESS_ID, S3SecretValue.of(ACCESS_ID, "new-secret", 3L));
+
+    commit(response);
+    assertEquals("new-secret", metadataManager.getSecret(ACCESS_ID).getAwsSecret());
+  }
+
+  @Test
+  public void testRevokeWithoutBatcherRemovesSecretOnFlush() throws Exception {
+    useSecretManagerWithoutBatcher();
+    OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 2L);
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+    assertNotNull(metadataManager.getSecret(ACCESS_ID));
+
+    commit(response);
+    assertNull(metadataManager.getSecret(ACCESS_ID));
+  }
+
+  /** Uses a secret manager whose store has no batcher, like an external store, backed by the OM DB. */
+  private void useSecretManagerWithoutBatcher() {
+    S3SecretStore store = new S3SecretStore() {
+      @Override
+      public void storeSecret(String kerberosId, S3SecretValue secret) throws IOException {
+        metadataManager.storeSecret(kerberosId, secret);
+      }
+
+      @Override
+      public S3SecretValue getSecret(String kerberosID) throws IOException {
+        return metadataManager.getSecret(kerberosID);
+      }
+
+      @Override
+      public void revokeSecret(String kerberosId) throws IOException {
+        metadataManager.revokeSecret(kerberosId);
+      }
+
+      @Override
+      public S3Batcher batcher() {
+        return null;
+      }
+    };
+    secretManager = new S3SecretLockedManager(
+        new S3SecretManagerImpl(store, S3SecretCacheProvider.IN_MEMORY.get(new OzoneConfiguration())),
+        metadataManager.getLock());
+    when(ozoneManager.getS3SecretManager()).thenReturn(secretManager);
+  }
+
+  private void commit(OMClientResponse response) throws IOException {
+    try (BatchOperation batch = metadataManager.getStore().initBatchOperation()) {
+      response.checkAndUpdateDB(metadataManager, batch);
+      metadataManager.getStore().commitBatchOperation(batch);
+    }
   }
 
   private OMRequest revokeRequest() {

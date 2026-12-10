@@ -23,6 +23,7 @@ import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.S3SecretManager;
 import org.apache.hadoop.ozone.om.helpers.OmDBUserPrincipalInfo;
+import org.apache.hadoop.ozone.om.request.s3.security.S3SecretRequestHelper;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -72,7 +73,7 @@ public class OMTenantRevokeUserAccessIdResponse extends OMClientResponse {
       if (s3SecretManager.isBatchSupported()) {
         s3SecretManager.batcher().deleteWithBatch(batchOperation, accessId);
       } else {
-        s3SecretManager.revokeSecret(accessId);
+        S3SecretRequestHelper.revokeUnlessRecreated(s3SecretManager, accessId);
       }
     }
 

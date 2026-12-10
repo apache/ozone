@@ -103,14 +103,14 @@ public class S3RevokeSecretRequest extends OMClientRequest {
                   ozoneManager.getMetadataManager(), getOmRequest(), kerberosID, context.getIndex());
               // Invalid entry in table cache immediately
               s3SecretManager.invalidateCacheEntry(kerberosID, context.getIndex());
-              return new S3RevokeSecretResponse(kerberosID, stsRevocationCutoff, s3SecretManager,
+              return new S3RevokeSecretResponse(kerberosID, stsRevocationCutoff, ozoneManager.getS3SecretManager(),
                   omResponse.setStatus(Status.OK).build());
             } else {
               LOG.info(
                   "Secret for {} doesn't exist in table hence cannot" +
                       " invalidate it", kerberosID);
               return new S3RevokeSecretResponse(null, null,
-                  s3SecretManager,
+                  ozoneManager.getS3SecretManager(),
                   omResponse.setStatus(Status.S3_SECRET_NOT_FOUND).build());
             }
           });
