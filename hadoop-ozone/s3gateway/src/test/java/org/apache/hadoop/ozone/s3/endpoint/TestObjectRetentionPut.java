@@ -18,7 +18,6 @@
 package org.apache.hadoop.ozone.s3.endpoint;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.RETENTION_DATE_BEFORE_EVENT_HOLD;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertSucceeds;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.createObjectEndpoint;
@@ -132,9 +131,9 @@ class TestObjectRetentionPut {
         + "<EventHold>OFF</EventHold><EventHoldDuration><Days>1</Days></EventHoldDuration>")));
     verifyNoWrite();
 
-    doThrow(new OMException("RetainUntilDate precedes the event hold", RETENTION_DATE_BEFORE_EVENT_HOLD))
+    doThrow(new OMException("RetainUntilDate precedes the event hold", OMException.ResultCodes.INVALID_REQUEST))
         .when(proxy).setObjectRetention(any(), any(), any(), any(), anyBoolean());
-    assertErrorResponse(INVALID_ARGUMENT, () -> put(retention(MODE + RETAIN_UNTIL_ELEMENT
+    assertErrorResponse(INVALID_REQUEST, () -> put(retention(MODE + RETAIN_UNTIL_ELEMENT
         + "<EventHold>ON</EventHold><EventHoldDuration><Days>11</Days></EventHoldDuration>")));
     verify(proxy).setObjectRetention(any(), any(), any(), any(), anyBoolean());
   }

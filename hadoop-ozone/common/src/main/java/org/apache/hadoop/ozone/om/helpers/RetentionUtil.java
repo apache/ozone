@@ -94,17 +94,8 @@ public final class RetentionUtil {
       EventHold eventHold = retention.getEventHold();
       if (eventHold != null && eventHold.getEnabled()
           && retentionDate < calculateRetainUntilDate(eventHold.getDuration(), currentTime)) {
-        throw new RetainUntilDateBeforeEventHoldException();
+        throw new IllegalArgumentException("RetainUntilDate must be at least the event hold duration from now");
       }
-    }
-  }
-
-  /** The requested expiration precedes the earliest allowed event hold expiration. */
-  public static final class RetainUntilDateBeforeEventHoldException extends IllegalArgumentException {
-    private static final long serialVersionUID = 1L;
-
-    private RetainUntilDateBeforeEventHoldException() {
-      super("RetainUntilDate must be at least the event hold duration from now");
     }
   }
 

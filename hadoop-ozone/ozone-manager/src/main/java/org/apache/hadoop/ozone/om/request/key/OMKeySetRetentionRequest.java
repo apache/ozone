@@ -22,7 +22,6 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVA
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
-import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.RETENTION_DATE_BEFORE_EVENT_HOLD;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.DELETE;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.WRITE;
 import static org.apache.hadoop.ozone.security.acl.OzoneObj.ResourceType.KEY;
@@ -47,7 +46,6 @@ import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.RetentionUtil;
-import org.apache.hadoop.ozone.om.helpers.RetentionUtil.RetainUntilDateBeforeEventHoldException;
 import org.apache.hadoop.ozone.om.lock.OzoneLockStrategy;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
@@ -214,8 +212,6 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
       ObjectRetention retention = ObjectRetention.fromProto(request.getRetention());
       RetentionUtil.validateObjectRetention(retention, now);
       return retention;
-    } catch (RetainUntilDateBeforeEventHoldException e) {
-      throw new OMException(e.getMessage(), e, RETENTION_DATE_BEFORE_EVENT_HOLD);
     } catch (IllegalArgumentException e) {
       throw new OMException(e.getMessage(), e, INVALID_REQUEST);
     }
