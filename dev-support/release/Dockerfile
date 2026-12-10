@@ -53,6 +53,6 @@ ARG USER_ID=1000
 ARG GROUP_ID=1000
 RUN set -eux ; \
     groupadd --non-unique -g "${GROUP_ID}" ozone \
-    && useradd --non-unique -m -u "${USER_ID}" -g "${GROUP_ID}" ozone \
+    && useradd --non-unique --no-log-init -m -u "${USER_ID}" -g "${GROUP_ID}" ozone \
     && install -d -m 700 -o ozone -g ozone /home/ozone/.gnupg /home/ozone/.m2
 USER ozone

@@ -39,7 +39,7 @@
 
 set -euo pipefail
 
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 IMAGE="${OZONE_RELEASE_IMAGE:-ozone-release-build}"
 PLATFORM=linux/amd64
 CONTAINER_HOME=/home/ozone
@@ -49,10 +49,11 @@ if [[ ! -f pom.xml ]] || [[ ! -d hadoop-ozone ]]; then
   exit 1
 fi
 
-# In a worktree .git is a file pointing outside the mount: git fails in the
-# container, and the build records revision "Unknown".
-if [[ ! -d .git ]]; then
-  echo "Run from a full git clone, not a worktree." >&2
+# In a worktree .git is a file pointing outside the mount, and a --shared clone
+# reads objects from outside it: git fails in the container, and the build
+# records revision "Unknown".
+if [[ ! -d .git ]] || [[ -s .git/objects/info/alternates ]]; then
+  echo "Run from a full git clone, not a worktree or a --shared clone." >&2
   exit 1
 fi
 
@@ -67,7 +68,7 @@ fi
 
 echo "Building image ${IMAGE} (the first build takes a while)" >&2
 build_log="$(mktemp)"
-if ! docker build --platform "${PLATFORM}" \
+if ! docker build --load --platform "${PLATFORM}" \
     --build-arg "USER_ID=$(id -u)" --build-arg "GROUP_ID=$(id -g)" \
     -t "${IMAGE}" "${DIR}" > "${build_log}" 2>&1; then
   cat "${build_log}" >&2
