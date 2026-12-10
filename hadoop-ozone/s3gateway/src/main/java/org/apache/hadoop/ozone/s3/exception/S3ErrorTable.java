@@ -186,7 +186,7 @@ public enum S3ErrorTable {
       "PayloadTooLarge", "Your request body size was too large.", HTTP_BAD_REQUEST),
 
   OBJECT_LOCK_CONFIGURATION_NOT_FOUND("ObjectLockConfigurationNotFoundError",
-      "The specified object does not have a ObjectLock configuration", HTTP_NOT_FOUND),
+      "Object Lock configuration does not exist for this bucket", HTTP_NOT_FOUND),
 
   NO_SUCH_LIFECYCLE_CONFIGURATION("NoSuchLifecycleConfiguration",
       "The specified lifecycle configurations does not exist", HTTP_NOT_FOUND),
