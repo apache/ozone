@@ -640,8 +640,7 @@ public class TestRpcClient {
       if (request.getCmdType() == Type.GetBucketObjectLockConfig) {
         lastObjectLockConfigRequest = request;
         return OMResponse.newBuilder().setCmdType(Type.GetBucketObjectLockConfig).setStatus(Status.OK)
-            .setGetBucketObjectLockConfigResponse(
-                GetBucketObjectLockConfigResponse.newBuilder().setObjectLockEnabled(true))
+            .setGetBucketObjectLockConfigResponse(GetBucketObjectLockConfigResponse.getDefaultInstance())
             .build();
       }
       if (request.getCmdType() == Type.SetBucketObjectLockConfig) {
