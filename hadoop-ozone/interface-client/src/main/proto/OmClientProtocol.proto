@@ -1161,7 +1161,6 @@ message GetBucketObjectLockConfigRequest {
 }
 
 message GetBucketObjectLockConfigResponse {
-    required bool objectLockEnabled = 1;
     optional BucketRetention defaultRetention = 2;
 }
 

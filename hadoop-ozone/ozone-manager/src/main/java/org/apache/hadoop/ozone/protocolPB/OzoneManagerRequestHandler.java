@@ -1573,8 +1573,7 @@ public class OzoneManagerRequestHandler implements RequestHandler {
   private GetBucketObjectLockConfigResponse getBucketObjectLockConfiguration(
       GetBucketObjectLockConfigRequest request) throws IOException {
     BucketRetention retention = impl.getBucketObjectLockConfiguration(request.getVolumeName(), request.getBucketName());
-    GetBucketObjectLockConfigResponse.Builder response = GetBucketObjectLockConfigResponse.newBuilder()
-        .setObjectLockEnabled(true);
+    GetBucketObjectLockConfigResponse.Builder response = GetBucketObjectLockConfigResponse.newBuilder();
     if (!retention.isEmpty()) {
       response.setDefaultRetention(retention.toProto());
     }

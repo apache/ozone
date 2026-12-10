@@ -119,7 +119,7 @@ public class TestOzoneManagerBucketObjectLockConfiguration {
     OMResponse response = read(LINK_VOLUME, LINK);
 
     assertEquals(OK, response.getStatus());
-    assertTrue(response.getGetBucketObjectLockConfigResponse().getObjectLockEnabled());
+    assertTrue(response.hasGetBucketObjectLockConfigResponse());
     assertEquals(RETENTION.toProto(), response.getGetBucketObjectLockConfigResponse().getDefaultRetention());
   }
 
@@ -128,7 +128,7 @@ public class TestOzoneManagerBucketObjectLockConfiguration {
     OMResponse response = read(VOLUME, "empty-bucket");
 
     assertEquals(OK, response.getStatus());
-    assertTrue(response.getGetBucketObjectLockConfigResponse().getObjectLockEnabled());
+    assertTrue(response.hasGetBucketObjectLockConfigResponse());
     assertFalse(response.getGetBucketObjectLockConfigResponse().hasDefaultRetention());
   }
 

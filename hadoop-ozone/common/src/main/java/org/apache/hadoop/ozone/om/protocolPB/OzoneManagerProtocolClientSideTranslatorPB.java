@@ -3125,9 +3125,6 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         .build();
     GetBucketObjectLockConfigResponse response =
         handleError(submitRequest(request)).getGetBucketObjectLockConfigResponse();
-    if (!response.getObjectLockEnabled()) {
-      throw new OMException("Bucket has no Object Lock configuration", ResultCodes.OBJECT_LOCK_CONFIGURATION_NOT_FOUND);
-    }
     return response.hasDefaultRetention()
         ? BucketRetention.fromProto(response.getDefaultRetention()) : BucketRetention.empty();
   }
