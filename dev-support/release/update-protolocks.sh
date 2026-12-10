@@ -42,7 +42,7 @@ if [[ -n "${changes}" ]]; then
 fi
 
 discard_hint() {
-  echo 'Run "git checkout -- ." to discard the changes made so far.' >&2
+  echo 'Run "git checkout -- :/" to discard the changes made so far.' >&2
 }
 trap discard_hint ERR
 

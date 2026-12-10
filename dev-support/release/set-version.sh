@@ -46,8 +46,15 @@ if [[ -n "${changes}" ]]; then
   exit 1
 fi
 
+backups="$(git ls-files --others '*pom.xml.versionsBackup')"
+if [[ -n "${backups}" ]]; then
+  echo "Remove leftover backup files first:" >&2
+  echo "${backups}" >&2
+  exit 1
+fi
+
 discard_hint() {
-  echo 'Run "git checkout -- ." to discard the changes made so far.' >&2
+  echo 'Run "git checkout -- :/" to discard the changes made so far.' >&2
 }
 trap discard_hint ERR
 
@@ -58,8 +65,7 @@ if [[ -n "${release_name}" ]]; then
   ./mvnw -B -q versions:set-property -DgenerateBackupPoms=false -Dproperty=ozone.release -DnewVersion="${release_name}"
 fi
 
-unexpected="$( (git diff --name-only | grep -v '\(^\|/\)pom\.xml$'
-  git ls-files '*pom.xml' | sed 's/$/.versionsBackup/' | xargs ls 2> /dev/null) || true)"
+unexpected="$(git diff --name-only | grep -v '\(^\|/\)pom\.xml$' || true)"
 if [[ -n "${unexpected}" ]]; then
   echo "Unexpected changes:" >&2
   echo "${unexpected}" >&2
