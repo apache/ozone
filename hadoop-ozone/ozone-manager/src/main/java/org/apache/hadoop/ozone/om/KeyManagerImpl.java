@@ -2304,7 +2304,7 @@ public class KeyManagerImpl implements KeyManager {
         metrics.getAllocateBlockSortDatanodesLatencyNs(), () -> {
           // A pipeline datanode matching the client is at distance zero from
           // itself, so it sorts first; the rack-level client cannot do that.
-          final Node pipelineClient = findClientInPipeline(clientMachine, nodes, clusterMap);
+          final Node pipelineClient = findClientInPipeline(clientMachine, nodes);
           return clusterMap.sortByDistanceCost(pipelineClient != null ? pipelineClient : client, nodes, nodes.size());
         });
   }
@@ -2316,22 +2316,18 @@ public class KeyManagerImpl implements KeyManager {
 
   private Node getClientNode(String clientMachine,
       List<? extends DatanodeDetails> nodes, NetworkTopology clusterMap) {
-    final Node pipelineClient = findClientInPipeline(clientMachine, nodes, clusterMap);
+    final Node pipelineClient = findClientInPipeline(clientMachine, nodes);
     return pipelineClient != null ? pipelineClient : getOtherNode(clientMachine, clusterMap);
   }
 
-  private Node findClientInPipeline(String clientMachine,
-      List<? extends DatanodeDetails> nodes, NetworkTopology clusterMap) {
+  private Node findClientInPipeline(String clientMachine, List<? extends DatanodeDetails> nodes) {
     for (DatanodeDetails node : nodes) {
       // Match by either IP or hostname, like SCM's getNodesByAddress. clientMachine
       // may be a hostname on the read path; the streaming-write remoteAddress is
       // typically an IP. Matching both covers use.datanode.hostname either way.
       if (clientMachine.equals(node.getIpAddress())
           || clientMachine.equals(node.getHostName())) {
-        // The pipeline nodes are RPC-deserialized and not linked into OM's
-        // cluster map; prefer the map's instance so distance can be computed.
-        final Node resolved = clusterMap.getNode(node.getNetworkFullPath());
-        return resolved != null ? resolved : node;
+        return node;
       }
     }
     return null;
