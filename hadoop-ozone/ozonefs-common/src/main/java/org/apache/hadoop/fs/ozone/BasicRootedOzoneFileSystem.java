@@ -63,7 +63,6 @@ import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.FileChecksum;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
-import org.apache.hadoop.fs.InvalidPathException;
 import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Options;
 import org.apache.hadoop.fs.Path;
@@ -1453,7 +1452,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
     }
     String key = path.toUri().getPath();
     if (!OzoneFSUtils.isValidName(key)) {
-      throw new InvalidPathException("Invalid path Name " + key);
+      throw BasicOzoneFileSystem.invalidPathException(key);
     }
     // removing leading '/' char
     key = key.substring(1);

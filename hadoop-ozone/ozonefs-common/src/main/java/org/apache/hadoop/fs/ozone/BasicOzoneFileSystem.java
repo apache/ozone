@@ -1314,10 +1314,23 @@ public class BasicOzoneFileSystem extends FileSystem {
     String key = path.toUri().getPath();
 
     if (!OzoneFSUtils.isValidName(key)) {
-      throw new InvalidPathException("Invalid path Name " + key);
+      throw invalidPathException(key);
     }
     LOG.trace("path for key:{} is:{}", key, path);
     return key.substring(1);
+  }
+
+  /**
+   * Returns the error for a path that is not a valid filesystem path. A path with ':' gets its own message, as such
+   * paths may exist from before they were rejected, and the filesystem client cannot be used to rename or delete them.
+   */
+  static InvalidPathException invalidPathException(String path) {
+    if (OzoneFSUtils.isValidName(path, true)) {
+      return new InvalidPathException(path, "':' is not supported in the path names of the Ozone filesystem."
+          + " Use 'ozone sh key rename' or 'ozone sh key delete' to rename or delete an existing path with ':',"
+          + " or 'ozone repair om fix-colon-paths' to rename all of them.");
+    }
+    return new InvalidPathException("Invalid path Name " + path);
   }
 
   /**
