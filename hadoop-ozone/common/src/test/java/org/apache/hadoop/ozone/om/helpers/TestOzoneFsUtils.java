@@ -107,4 +107,13 @@ public class TestOzoneFsUtils {
     // Valid path ending with "/"
     assertEquals("a/b/", OzoneFSUtils.isValidKeyPath("a/b/", true));
   }
+
+  @Test
+  void testIsValidKeyPathAllowingColon() throws OMException {
+    assertEquals("a:b/c:d", OzoneFSUtils.isValidKeyPath("a:b/c:d", true, true));
+    assertThrows(OMException.class, () -> OzoneFSUtils.isValidKeyPath("a:b/c", true, false));
+    // Other invalid components are still rejected.
+    assertThrows(OMException.class, () -> OzoneFSUtils.isValidKeyPath("a:b/../c", true, true));
+    assertThrows(OMException.class, () -> OzoneFSUtils.isValidKeyPath("a:b//c", true, true));
+  }
 }

@@ -42,6 +42,7 @@ import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.request.key.OMKeyRequest;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.MultipartInfoInitiateRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -156,6 +157,37 @@ public class TestS3MultipartUploadAbortRequest extends S3MultipartRequestTests {
     // that the abort published the copy it released on.
     assertNotSame(cachedBeforeAbort, omMetadataManager.getBucketTable()
         .getCacheValue(new CacheKey<>(bucketKey)).getCacheValue());
+  }
+
+  /**
+   * An upload of a key with ':' in its name, started before such names were rejected, can be aborted (HDDS-18115).
+   */
+  @Test
+  public void testAbortUploadWithColonInKeyName() throws Exception {
+    when(ozoneManager.getEnableFileSystemPaths()).thenReturn(true);
+    String volumeName = UUID.randomUUID().toString();
+    String bucketName = UUID.randomUUID().toString();
+    String validKeyName = getKeyName();
+    String keyName = validKeyName + ":x";
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    createParentPath(volumeName, bucketName);
+
+    // Initiate the upload with the name that an earlier OM version accepted.
+    OMRequest initiateMPURequest = doPreExecuteInitiateMPU(volumeName, bucketName, validKeyName);
+    MultipartInfoInitiateRequest initiate = initiateMPURequest.getInitiateMultiPartUploadRequest();
+    initiateMPURequest = initiateMPURequest.toBuilder().setInitiateMultiPartUploadRequest(initiate.toBuilder()
+        .setKeyArgs(initiate.getKeyArgs().toBuilder().setKeyName(keyName))).build();
+    String multipartUploadID = getS3InitiateMultipartUploadReq(initiateMPURequest)
+        .validateAndUpdateCache(ozoneManager, 1L).getOMResponse()
+        .getInitiateMultiPartUploadResponse().getMultipartUploadID();
+
+    OMRequest abortMPURequest = doPreExecuteAbortMPU(volumeName, bucketName, keyName, multipartUploadID);
+    OMClientResponse omClientResponse =
+        getS3MultipartUploadAbortReq(abortMPURequest).validateAndUpdateCache(ozoneManager, 2L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, omClientResponse.getOMResponse().getStatus());
+    assertNull(omMetadataManager.getMultipartInfoTable().get(
+        omMetadataManager.getMultipartKey(volumeName, bucketName, keyName, multipartUploadID)));
   }
 
   @Test

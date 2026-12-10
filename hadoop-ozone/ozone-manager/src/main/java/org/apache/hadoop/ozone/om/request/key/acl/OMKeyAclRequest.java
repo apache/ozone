@@ -164,6 +164,21 @@ public abstract class OMKeyAclRequest extends OMClientRequest {
    */
   abstract String getPath();
 
+  /**
+   * Rejects the request if the key name contains ':' in a bucket that uses filesystem paths. Keys with such names may
+   * exist from before these names were rejected; they can be renamed or deleted, but their ACLs cannot be changed.
+   */
+  protected void validateKeyName(OzoneManager ozoneManager) throws OMException {
+    if (getBucketLayout().shouldNormalizePaths(ozoneManager.getEnableFileSystemPaths())) {
+      String keyName = new ObjectParser(getPath(), ObjectType.KEY).getKey();
+      if (keyName.contains(":")) {
+        throw new OMException("Cannot change the ACLs of key " + keyName + ": names containing ':' are not supported"
+            + " in FSO buckets and in LEGACY buckets with filesystem paths enabled. Rename or delete the key.",
+            OMException.ResultCodes.INVALID_KEY_NAME);
+      }
+    }
+  }
+
   public void initializeBucketLayout(OzoneManager ozoneManager) {
     OmBucketInfo buckInfo;
     try {

@@ -498,7 +498,8 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
   }
 
   /**
-   * Returns the validated and normalized source key name.
+   * Returns the validated and normalized source key name. ':' is accepted, so that keys created before such names
+   * were rejected can be renamed to a valid name.
    *
    * @param keyArgs
    * @return {@code String}
@@ -506,7 +507,7 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
    */
   @Override
   protected String extractSrcKey(KeyArgs keyArgs) throws OMException {
-    return validateAndNormalizeKey(keyArgs.getKeyName());
+    return OzoneFSUtils.isValidKeyPath(normalizeKey(keyArgs.getKeyName(), false), true, true);
   }
 
   /**
