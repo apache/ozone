@@ -215,6 +215,30 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
   }
 
   @Test
+  void allowsNativeBucketOwnerToSetObjectLock() throws Exception {
+    UserGroupInformation owner = UserGroupInformation.createRemoteUser("bucket-owner");
+    OMRequestTestUtils.addVolumeAndBucketToDB(VOLUME, omMetadataManager, OmBucketInfo.newBuilder()
+        .setVolumeName(VOLUME)
+        .setBucketName(BUCKET)
+        .setBucketLayout(BucketLayout.OBJECT_STORE)
+        .setOwner(owner.getShortUserName()));
+
+    IAccessAuthorizer authorizer = mock(IAccessAuthorizer.class);
+    when(authorizer.isNative()).thenReturn(true);
+    when(ozoneManager.getAclsEnabled()).thenReturn(true);
+    when(ozoneManager.getAccessAuthorizer()).thenReturn(authorizer);
+    when(ozoneManager.isOwner(owner, owner.getShortUserName())).thenCallRealMethod();
+
+    OMBucketSetObjectLockConfigRequest request = spy(request(RETENTION));
+    doReturn(owner).when(request).createUGIForApi();
+    OMRequest prepared = request.preExecute(ozoneManager);
+
+    assertEquals(Status.OK, commit(prepared, 2).getOMResponse().getStatus());
+    assertTrue(getBucket().isObjectLockEnabled());
+    assertEquals(RETENTION, getBucket().getDefaultRetention());
+  }
+
+  @Test
   void rejectsNativeCallerOtherThanAnOwnerOrAdmin() throws Exception {
     addBucket(BucketLayout.OBJECT_STORE);
     IAccessAuthorizer authorizer = mock(IAccessAuthorizer.class);
