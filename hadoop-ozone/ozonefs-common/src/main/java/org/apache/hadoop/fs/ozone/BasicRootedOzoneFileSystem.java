@@ -1005,7 +1005,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
           statuses.addAll(tmpStatusList.subList(1, tmpStatusList.size()));
           entriesAdded += tmpStatusList.size() - 1;
         }
-        startPath = pathToKey(statuses.getLast().getPath());
+        startPath = BasicOzoneFileSystem.listedPathToKey(statuses.getLast().getPath());
       }
       // OM may return fewer than numEntries even when more entries follow, as it caps the page size, so
       // stop only when OM reports the listing complete or a page adds nothing.
@@ -1338,8 +1338,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
       // fetch the first batch of entries in the directory
       thisListing = nextListing();
       if (thisListing != null && !thisListing.isEmpty()) {
-        startPath = pathToKey(
-            thisListing.get(thisListing.size() - 1).getPath());
+        startPath = BasicOzoneFileSystem.listedPathToKey(thisListing.get(thisListing.size() - 1).getPath());
         LOG.debug("Got {} file status, next start path {}",
             thisListing.size(), startPath);
       }
@@ -1377,8 +1376,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
           // current listing is exhausted & fetch a new listing
           thisListing = nextListing();
           if (thisListing != null && !thisListing.isEmpty()) {
-            startPath = pathToKey(
-                thisListing.get(thisListing.size() - 1).getPath());
+            startPath = BasicOzoneFileSystem.listedPathToKey(thisListing.get(thisListing.size() - 1).getPath());
             LOG.debug("Got {} file status, next start path {}",
                 thisListing.size(), startPath);
           } else {
@@ -1431,7 +1429,8 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
             .map(this::convertFileStatus);
     List<FileStatus> statusList = page.getStatuses();
 
-    if (!statusList.isEmpty() && !startPath.isEmpty() && pathToKey(statusList.get(0).getPath()).equals(startPath)) {
+    if (!statusList.isEmpty() && !startPath.isEmpty()
+        && BasicOzoneFileSystem.listedPathToKey(statusList.get(0).getPath()).equals(startPath)) {
       // Exclude the start path if the page includes it.
       statusList.remove(0);
     }
