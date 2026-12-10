@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -46,6 +47,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameK
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests RenameKey request.
@@ -226,6 +228,25 @@ public class TestOMKeysRenameRequest extends OMKeyRequestTests {
     Table<String, OmKeyInfo> keyTable = omMetadataManager.getKeyTable(getBucketLayout());
     assertThat(keyTable.get(omMetadataManager.getOzoneKey(volumeName, bucketName, "a"))).isNull();
     assertThat(keyTable.get(omMetadataManager.getOzoneKey(volumeName, bucketName, "b"))).isNotNull();
+  }
+
+  /**
+   * ':' is rejected in the new names in buckets that use filesystem paths (HDDS-18117).
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testPreExecuteWithColon(boolean enableFileSystemPaths) throws Exception {
+    when(ozoneManager.getEnableFileSystemPaths()).thenReturn(enableFileSystemPaths);
+    OMKeysRenameRequest request = new OMKeysRenameRequest(createRenameKeyRequest(Arrays.asList(
+        RenameKeysMap.newBuilder().setFromKeyName("a").setToKeyName("dir/b:c").build())), getBucketLayout());
+
+    if (getBucketLayout().shouldNormalizePaths(enableFileSystemPaths)) {
+      OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+      assertEquals(OMException.ResultCodes.INVALID_KEY_NAME, e.getResult());
+      assertThat(e.getMessage()).contains("ozone repair om fix-colon-paths");
+    } else {
+      assertNotNull(request.preExecute(ozoneManager));
+    }
   }
 
   private static Long objectId(OmKeyInfo keyInfo) {

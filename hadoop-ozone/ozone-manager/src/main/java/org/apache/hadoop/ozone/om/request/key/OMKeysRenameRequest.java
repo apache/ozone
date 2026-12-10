@@ -47,6 +47,7 @@ import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmRenameKeys;
+import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
 import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
@@ -90,6 +91,9 @@ public class OMKeysRenameRequest extends OMKeyRequest {
       String toKeyName = pair.getToKeyName();
       if (fromKeyName.isEmpty() || toKeyName.isEmpty()) {
         continue; // never applied, see validateAndUpdateCache
+      }
+      if (getBucketLayout().shouldNormalizePaths(ozoneManager.getEnableFileSystemPaths())) {
+        OzoneFSUtils.validateNoColon(toKeyName);
       }
       if (keyNames.contains(fromKeyName) || keyNames.contains(toKeyName)) {
         throw new OMException("Rename of " + fromKeyName + " to " + toKeyName + " shares a key with an earlier pair",

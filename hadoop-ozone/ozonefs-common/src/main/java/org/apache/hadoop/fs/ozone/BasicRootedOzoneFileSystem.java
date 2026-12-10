@@ -373,6 +373,9 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
         } catch (OMException ome) {
           LOG.error("Key rename failed for source key: {} to " +
               "destination key: {}.", keyPath, newPath, ome);
+          if (OMException.ResultCodes.INVALID_KEY_NAME == ome.getResult() && newPath.contains(":")) {
+            throw BasicOzoneFileSystem.colonInRenameError(srcPath, dstPath, keyPath, ome);
+          }
           if (OMException.ResultCodes.KEY_ALREADY_EXISTS == ome.getResult() ||
               OMException.ResultCodes.KEY_RENAME_ERROR  == ome.getResult() ||
               OMException.ResultCodes.KEY_NOT_FOUND == ome.getResult()) {

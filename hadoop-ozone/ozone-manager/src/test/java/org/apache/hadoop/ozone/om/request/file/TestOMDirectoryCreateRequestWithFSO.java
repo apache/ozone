@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doNothing;
@@ -55,6 +56,7 @@ import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -141,6 +143,19 @@ public class TestOMDirectoryCreateRequestWithFSO {
 
     // As in preExecute, we modify original request.
     assertNotEquals(omRequest, modifiedOmRequest);
+  }
+
+  /**
+   * ':' is rejected in FSO buckets (HDDS-18117).
+   */
+  @Test
+  public void testPreExecuteWithColon() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB("vol1", "bucket1", omMetadataManager, getBucketLayout());
+    OMDirectoryCreateRequestWithFSO request = new OMDirectoryCreateRequestWithFSO(
+        createDirectoryRequest("vol1", "bucket1", "a/b:c"), BucketLayout.FILE_SYSTEM_OPTIMIZED);
+
+    OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+    assertEquals(OMException.ResultCodes.INVALID_KEY_NAME, e.getResult());
   }
 
   @Test
