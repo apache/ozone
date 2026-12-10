@@ -610,6 +610,35 @@ public class TestOMMetadataReader {
   }
 
   @Test
+  public void testGetObjectRetentionUsesReadAcl() throws Exception {
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    final KeyManager keyManager = mock(KeyManager.class);
+
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    omMetadataReader.getObjectRetention(createOmKeyArgs());
+
+    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 2);
+    assertContainsVolumeReadCheck(checks);
+    assertContainsKeyReadCheckWithName(checks);
+    verify(keyManager).getObjectRetention(any(), any());
+  }
+
+  @Test
+  public void testGetObjectRetentionDeniedWithoutKeyReadAcl() throws Exception {
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    when(accessAuthorizer.checkAccess(any(OzoneObj.class), any(RequestContext.class))).thenAnswer(
+        invocation -> invocation.<OzoneObj>getArgument(0).getResourceType() != KEY);
+    final KeyManager keyManager = mock(KeyManager.class);
+
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    final OMException ex = assertThrows(
+        OMException.class, () -> omMetadataReader.getObjectRetention(createOmKeyArgs()));
+
+    assertEquals(ResultCodes.PERMISSION_DENIED, ex.getResult());
+    verify(keyManager, never()).getObjectRetention(any(), any());
+  }
+
+  @Test
   public void testListKeysUsesPrefixCheckForStsS3Request() throws Exception {
     setupStsS3Request();
 
@@ -658,6 +687,7 @@ public class TestOMMetadataReader {
     // OmMetadataReader uses these MutableRate metrics via MetricUtil.captureLatencyNs(...).
     when(perfMetrics.getListKeysResolveBucketLatencyNs()).thenReturn(mock(ConcurrentMutableRate.class));
     when(perfMetrics.getListKeysAclCheckLatencyNs()).thenReturn(mock(ConcurrentMutableRate.class));
+    when(perfMetrics.getLookupResolveBucketLatencyNs()).thenReturn(mock(ConcurrentMutableRate.class));
     when(ozoneManager.getPerfMetrics()).thenReturn(perfMetrics);
     when(ozoneManager.getVolumeOwner(any(), any(), any())).thenReturn("volume-owner");
     when(ozoneManager.getBucketOwner(any(), any(), any(), any())).thenReturn("bucket-owner");

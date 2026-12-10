@@ -662,7 +662,7 @@ class TestKeyManagerUnit extends OzoneTestBase {
     assertGetObjectRetentionFails(OMException.ResultCodes.INVALID_REQUEST, bucketWithoutObjectLock);
 
     OmKeyArgs keyWithoutRetention = insertKeyWithRetention(true, null);
-    assertGetObjectRetentionFails(OMException.ResultCodes.OBJECT_LOCK_CONFIG_NOT_FOUND, keyWithoutRetention);
+    assertGetObjectRetentionFails(OMException.ResultCodes.KEY_RETENTION_NOT_FOUND, keyWithoutRetention);
 
     OmKeyArgs missingKey = keyWithoutRetention.toBuilder().setKeyName("missing").build();
     assertGetObjectRetentionFails(OMException.ResultCodes.KEY_NOT_FOUND, missingKey);

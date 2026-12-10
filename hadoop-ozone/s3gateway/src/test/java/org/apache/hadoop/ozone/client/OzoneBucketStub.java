@@ -949,7 +949,7 @@ public final class OzoneBucketStub extends OzoneBucket {
     }
     ObjectRetention retention = keyRetentions.get(keyName);
     if (retention == null) {
-      throw new OMException(ResultCodes.OBJECT_LOCK_CONFIG_NOT_FOUND);
+      throw new OMException(ResultCodes.KEY_RETENTION_NOT_FOUND);
     }
     return retention;
   }
