@@ -218,7 +218,14 @@ public final class OzoneFSUtils {
    * names which contain a ":" or "//", or other non-canonical paths.
    */
   public static boolean isValidName(String path) {
-    return validateKeyPathComponents(path, true, false);
+    return isValidName(path, false);
+  }
+
+  /**
+   * Like {@link #isValidName(String)}, but optionally accepts ':' in the path.
+   */
+  public static boolean isValidName(String path, boolean allowColon) {
+    return validateKeyPathComponents(path, true, allowColon);
   }
 
   /**
