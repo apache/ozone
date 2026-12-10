@@ -130,6 +130,27 @@ public class TestOMKeyRenameRequestWithFSO extends TestOMKeyRenameRequest {
     assertEquals(OzoneManagerProtocolProtos.Status.KEY_ALREADY_EXISTS, response.getOMResponse().getStatus());
   }
 
+  /**
+   * A directory created before ':' was rejected can be renamed to a valid name (HDDS-18115).
+   */
+  @Test
+  public void testRenameDirectoryWithColonToValidName() throws Exception {
+    long volumeId = omMetadataManager.getVolumeId(volumeName);
+    long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
+    OmKeyInfo colonDirInfo = getOmKeyInfo("a:b").setParentObjectID(bucketId).build();
+    OMRequestTestUtils.addDirKeyToDirTable(false, OMFileRequest.getDirectoryInfo(colonDirInfo), volumeName,
+        bucketName, txnLogId, omMetadataManager);
+
+    OMRequest omRequest = doPreExecute(createRenameKeyRequest(volumeName, bucketName, "a:b", "ab"));
+    OMClientResponse response = getOMKeyRenameRequest(omRequest).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    assertNull(omMetadataManager.getDirectoryTable().get(
+        omMetadataManager.getOzonePathKey(volumeId, bucketId, bucketId, "a:b")));
+    assertNotNull(omMetadataManager.getDirectoryTable().get(
+        omMetadataManager.getOzonePathKey(volumeId, bucketId, bucketId, "ab")));
+  }
+
   @Override
   @Test
   public void testValidateAndUpdateCacheWithUpdateID() throws Exception {

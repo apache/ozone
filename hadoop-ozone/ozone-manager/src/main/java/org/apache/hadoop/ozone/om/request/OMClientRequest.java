@@ -621,9 +621,19 @@ public abstract class OMClientRequest implements RequestAuditor {
   
   public static String validateAndNormalizeKey(boolean enableFileSystemPaths,
       String keyPath, BucketLayout bucketLayout) throws OMException {
+    return validateAndNormalizeKey(enableFileSystemPaths, keyPath, bucketLayout, false);
+  }
+
+  /**
+   * Like {@link #validateAndNormalizeKey(boolean, String, BucketLayout)}, but optionally accepts ':' in the path.
+   * Operations that move existing keys away use it, as keys with ':' in their name may exist from before such names
+   * were rejected.
+   */
+  public static String validateAndNormalizeKey(boolean enableFileSystemPaths, String keyPath,
+      BucketLayout bucketLayout, boolean allowColon) throws OMException {
     LOG.debug("Bucket Layout: {}", bucketLayout);
     if (bucketLayout.shouldNormalizePaths(enableFileSystemPaths)) {
-      keyPath = validateAndNormalizeKey(true, keyPath);
+      keyPath = OzoneFSUtils.isValidKeyPath(OmUtils.normalizeKey(keyPath, false), true, allowColon);
       if (keyPath.endsWith("/")) {
         throw new OMException(
                 "Invalid KeyPath, key names with trailing / "
