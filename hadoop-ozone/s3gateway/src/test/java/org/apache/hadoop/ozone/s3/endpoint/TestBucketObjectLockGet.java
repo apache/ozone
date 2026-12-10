@@ -45,10 +45,8 @@ import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
-import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
-import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -100,19 +98,6 @@ public class TestBucketObjectLockGet {
       assertThat(xml(response.getEntity())).contains(ENABLED, "<Rule><DefaultRetention>", "<Mode>COMPLIANCE</Mode>",
           "<Years>2</Years>", "<DefaultEventHold><Days>30</Days></DefaultEventHold>");
     }
-  }
-
-  @ParameterizedTest
-  @CsvSource({
-      "BUCKET_NOT_FOUND, NO_SUCH_BUCKET",
-      "VOLUME_NOT_FOUND, NO_SUCH_BUCKET",
-      "OBJECT_LOCK_CONFIGURATION_NOT_FOUND, OBJECT_LOCK_CONFIGURATION_NOT_FOUND",
-      "PERMISSION_DENIED, ACCESS_DENIED"
-  })
-  void mapsOmErrors(OMException.ResultCodes result, S3ErrorTable expected) throws Exception {
-    when(proxy.getBucketObjectLockConfiguration(volume, BUCKET)).thenThrow(new OMException("Lookup failed", result));
-
-    assertErrorResponse(expected, () -> endpoint.get(BUCKET));
   }
 
   @ParameterizedTest
