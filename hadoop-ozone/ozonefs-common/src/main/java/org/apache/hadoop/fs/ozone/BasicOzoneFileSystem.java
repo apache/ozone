@@ -711,7 +711,7 @@ public class BasicOzoneFileSystem extends FileSystem {
           statuses.addAll(tmpStatusList.subList(1, tmpStatusList.size()));
           entriesAdded += tmpStatusList.size() - 1;
         }
-        startKey = pathToKey(statuses.getLast().getPath());
+        startKey = listedPathToKey(statuses.getLast().getPath());
       }
       // OM may return fewer than numEntries even when more entries follow, as it caps the page size, so
       // stop only when OM reports the listing complete or a page adds nothing.
@@ -1020,7 +1020,7 @@ public class BasicOzoneFileSystem extends FileSystem {
           statuses.addAll(tmpStatusList.subList(1, tmpStatusList.size()));
           entriesAdded += tmpStatusList.size() - 1;
         }
-        startKey = pathToKey(statuses.getLast().getPath());
+        startKey = listedPathToKey(statuses.getLast().getPath());
       }
     } while (entriesAdded > 0 && !page.isComplete());
 
@@ -1198,8 +1198,7 @@ public class BasicOzoneFileSystem extends FileSystem {
       // fetch the first batch of entries in the directory
       thisListing = nextListing();
       if (thisListing != null && !thisListing.isEmpty()) {
-        startPath = pathToKey(
-            thisListing.get(thisListing.size() - 1).getPath());
+        startPath = listedPathToKey(thisListing.get(thisListing.size() - 1).getPath());
         LOG.debug("Got {} file status, next start path {}",
             thisListing.size(), startPath);
       }
@@ -1237,8 +1236,7 @@ public class BasicOzoneFileSystem extends FileSystem {
           // current listing is exhausted & fetch a new listing
           thisListing = nextListing();
           if (thisListing != null && !thisListing.isEmpty()) {
-            startPath = pathToKey(
-                thisListing.get(thisListing.size() - 1).getPath());
+            startPath = listedPathToKey(thisListing.get(thisListing.size() - 1).getPath());
             LOG.debug("Got {} file status, next start path {}",
                 thisListing.size(), startPath);
           } else {
@@ -1317,6 +1315,14 @@ public class BasicOzoneFileSystem extends FileSystem {
     }
     LOG.trace("path for key:{} is:{}", key, path);
     return key.substring(1);
+  }
+
+  /**
+   * Turn the path of a listed entry into an Ozone key. Unlike {@link #pathToKey(Path)}, the name is not validated,
+   * so that a listing can continue after an existing entry whose name is not valid, like a name containing ':'.
+   */
+  static String listedPathToKey(Path path) {
+    return path.toUri().getPath().substring(1);
   }
 
   /**
