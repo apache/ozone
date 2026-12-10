@@ -126,10 +126,10 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
         this);
     OMMetadataManager metadata = ozoneManager.getMetadataManager();
     OmBucketInfo bucket = OzoneManagerUtils.getBucketInfo(metadata, resolved.realVolume(), resolved.realBucket());
-    validateBucketLayout(bucket);
     if (ozoneManager.getAclsEnabled()) {
       checkBucketAccess(ozoneManager, bucket);
     }
+    validateBucketLayout(bucket);
 
     return omRequest.toBuilder()
         .setSetBucketObjectLockConfigRequest(request.toBuilder()
