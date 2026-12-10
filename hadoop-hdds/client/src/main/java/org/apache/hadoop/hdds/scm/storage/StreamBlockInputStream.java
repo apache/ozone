@@ -236,16 +236,19 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
     while (true) {
       final long generation = idlePreadGeneration.get();
       final Pipeline pipeline = pipelineRef.get();
+      // Acquired for every positioned read, also when an idle reader serves it, so the client cache sees the client
+      // in use and does not evict it. This reference is released at the end; an idle reader holds its own.
+      final XceiverClientGrpc client = acquireGrpcClientForReadData(factory, pipeline);
       // after an idle reader failed, retry on a new stream: the other idle readers may be just as stale
       final IdlePreadReader idle;
       try {
-        idle = preadReuseEnabled && !retriedIdleReader ? leaseIdlePreadReader(pipeline) : null;
+        idle = preadReuseEnabled && !retriedIdleReader ? leaseIdlePreadReader(pipeline, client) : null;
       } catch (IOException e) {
+        factory.releaseClientForReadData(client, false);
         // Waiting for a stream permit timed out or was interrupted: retried like the same failure in initStreamRead.
         handlePreadException(e, null, blockOffset, callRetries++);
         continue;
       }
-      final XceiverClientGrpc client = idle != null ? idle.client : acquireGrpcClientForReadData(factory, pipeline);
       final StreamingReader reader = idle != null ? idle.reader : new StreamingReader(client);
       boolean reuse = false;
       try {
@@ -275,10 +278,16 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
         }
         handlePreadException(e, reader, blockOffset, callRetries++);
       } finally {
-        if (reuse) {
-          final IdlePreadReader returned = idle != null ? idle : new IdlePreadReader(reader, client, factory, pipeline);
-          returnIdlePreadReader(returned, generation);
+        if (reuse && idle == null) {
+          // this read's client reference becomes the new idle reader's
+          returnIdlePreadReader(new IdlePreadReader(reader, client, factory, pipeline), generation);
         } else {
+          if (reuse) {
+            returnIdlePreadReader(idle, generation);
+          } else if (idle != null) {
+            // the stream is closed already; release the idle reader's own client reference
+            factory.releaseClientForReadData(idle.client, false);
+          }
           factory.releaseClientForReadData(client, false);
         }
       }
@@ -296,15 +305,17 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   }
 
   /**
-   * Takes an idle reader that can serve a positioned read on {@code pipeline}, closing the ones that cannot, and
-   * takes a stream permit back for it.
+   * Takes an idle reader that can serve a positioned read on {@code pipeline} with {@code client}, closing the ones
+   * that cannot, and takes a stream permit back for it. A reader of another client, for example one that the client
+   * cache evicted, is closed.
    *
    * @return the reader, or null if there is none
    */
-  private IdlePreadReader leaseIdlePreadReader(Pipeline pipeline) throws IOException {
+  private IdlePreadReader leaseIdlePreadReader(Pipeline pipeline, XceiverClientGrpc client) throws IOException {
     for (IdlePreadReader idle = idlePreadReaders.poll(); idle != null; idle = idlePreadReaders.poll()) {
       idlePreadReaderCount.decrementAndGet();
-      if (idle.generation == idlePreadGeneration.get() && idle.pipeline == pipeline && idle.reader.isReusable()
+      if (idle.generation == idlePreadGeneration.get() && idle.pipeline == pipeline && idle.client == client
+          && idle.reader.isReusable()
           && !failedStreamingDatanodes.contains(idle.reader.getResponse().getDatanodeDetails().getID())) {
         try {
           idle.reader.resumePermit();

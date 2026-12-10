@@ -319,9 +319,16 @@ public class TestStreamBlockInputStream {
   }
 
   @Test
-  public void testPositionedReadsDoNotReuseStreamsByDefault() throws Exception {
+  public void testPositionedReadsReuseStreamsByDefault() {
+    assertTrue(newStreamReadConfig().isStreamReadPreadReuseEnabled());
+  }
+
+  @Test
+  public void testPositionedReadsDoNotReuseStreamsWhenDisabled() throws Exception {
     ReusableStreamDatanode dn = new ReusableStreamDatanode(TestChunkInputStream.generateRandomData(100));
-    try (StreamBlockInputStream stream = dn.newStream(newStreamReadConfig())) {
+    OzoneClientConfig config = newStreamReadConfig();
+    config.setStreamReadPreadReuseEnabled(false);
+    try (StreamBlockInputStream stream = dn.newStream(config)) {
       dn.assertPositionedRead(stream, 0, 10);
       dn.assertPositionedRead(stream, 10, 10);
     }
@@ -346,8 +353,30 @@ public class TestStreamBlockInputStream {
     assertEquals(1, dn.halfClosed.get());
     // closing the idle reader must not release its permit again
     verify(dn.client, times(5)).completeStreamRead();
-    verify(dn.factory, times(1)).acquireClientForReadData(any());
-    verify(dn.factory, times(1)).releaseClientForReadData(dn.client, false);
+    // every read acquires the client, so the client cache sees it in use; each acquire is released
+    verify(dn.factory, times(5)).acquireClientForReadData(any());
+    verify(dn.factory, times(5)).releaseClientForReadData(dn.client, false);
+  }
+
+  /** An idle reader is only reused with the client the read acquired: one the client cache replaced is closed. */
+  @Test
+  public void testIdleReaderOfAReplacedClientIsNotReused() throws Exception {
+    ReusableStreamDatanode dn = new ReusableStreamDatanode(TestChunkInputStream.generateRandomData(100));
+    try (StreamBlockInputStream stream = dn.newStream(newPreadReuseConfig(2, Duration.ofMinutes(1)))) {
+      dn.assertPositionedRead(stream, 0, 10);
+      assertEquals(0, dn.halfClosed.get());
+
+      // the cache evicted the client, so the next acquire returns a new one for the same pipeline
+      XceiverClientGrpc replacement = dn.replaceClient();
+      dn.assertPositionedRead(stream, 10, 10);
+      // the idle reader of the old client was closed and released its reference, and a stream opened on the new one
+      assertEquals(1, dn.halfClosed.get());
+      verify(dn.client, never()).resumeStreamRead(any());
+      verify(replacement, times(1)).initStreamRead(any(), any(), any());
+      verify(dn.factory, times(1)).releaseClientForReadData(dn.client, false);
+    }
+    verify(dn.factory, times(2)).acquireClientForReadData(any());
+    verify(dn.factory, times(2)).releaseClientForReadData(any(), anyBoolean());
   }
 
   @Test
@@ -549,7 +578,8 @@ public class TestStreamBlockInputStream {
       doThrow(new InterruptedIOException("injected")).when(dn.client).resumeStreamRead(any());
       assertThrows(InterruptedIOException.class, () -> stream.readPositioned(10, ByteBuffer.allocate(10)));
       assertEquals(1, dn.halfClosed.get());
-      verify(dn.factory, times(1)).releaseClientForReadData(dn.client, false);
+      // the first read's reference (kept by the idle reader) and the second read's own
+      verify(dn.factory, times(2)).releaseClientForReadData(dn.client, false);
     }
     assertEquals(dn.permitsTaken.get(), dn.permitsReleased.get());
   }
@@ -893,6 +923,7 @@ public class TestStreamBlockInputStream {
       StreamingReaderSpi reader = invocation.getArgument(1);
       StreamingReadResponse response = mock(StreamingReadResponse.class);
       when(response.getRequestObserver()).thenReturn(requestObserver);
+      when(response.getDatanodeDetails()).thenReturn(MockDatanodeDetails.randomDatanodeDetails());
       reader.setStreamingReadResponse(response);
       readersByResponse.put(response, reader);
       return null;
@@ -1131,6 +1162,18 @@ public class TestStreamBlockInputStream {
     ReusableStreamDatanode(byte[] data) throws Exception {
       this.data = data;
       when(factory.acquireClientForReadData(any())).thenReturn(client);
+      serveStreams(client);
+    }
+
+    /** Makes the next acquires return a new client for the same datanodes, as after the client cache evicted one. */
+    XceiverClientGrpc replaceClient() throws Exception {
+      XceiverClientGrpc replacement = mock(XceiverClientGrpc.class);
+      serveStreams(replacement);
+      when(factory.acquireClientForReadData(any())).thenReturn(replacement);
+      return replacement;
+    }
+
+    private void serveStreams(XceiverClientGrpc xceiverClient) throws Exception {
       doAnswer(inv -> {
         StreamingReaderSpi reader = inv.getArgument(1);
         ClientCallStreamObserver<ContainerCommandRequestProto> observer = mock(ClientCallStreamObserver.class);
@@ -1142,9 +1185,9 @@ public class TestStreamBlockInputStream {
         streamsOpened.incrementAndGet();
         permitsTaken.incrementAndGet();
         return null;
-      }).when(client).initStreamRead(any(), any(), any());
-      doAnswer(inv -> permitsTaken.incrementAndGet()).when(client).resumeStreamRead(any());
-      doAnswer(inv -> permitsReleased.incrementAndGet()).when(client).completeStreamRead();
+      }).when(xceiverClient).initStreamRead(any(), any(), any());
+      doAnswer(inv -> permitsTaken.incrementAndGet()).when(xceiverClient).resumeStreamRead(any());
+      doAnswer(inv -> permitsReleased.incrementAndGet()).when(xceiverClient).completeStreamRead();
       doAnswer(inv -> {
         ContainerCommandRequestProto request = inv.getArgument(0);
         StreamingReaderSpi reader = readers.get(inv.getArgument(1));
@@ -1168,7 +1211,7 @@ public class TestStreamBlockInputStream {
         int end = (int) Math.min(data.length, start + request.getReadBlock().getLength());
         reader.onNext(buildResponseProto(Arrays.copyOfRange(data, start, end), start));
         return null;
-      }).when(client).streamRead(any(), any());
+      }).when(xceiverClient).streamRead(any(), any());
     }
 
     StreamBlockInputStream newStream(OzoneClientConfig config) throws Exception {

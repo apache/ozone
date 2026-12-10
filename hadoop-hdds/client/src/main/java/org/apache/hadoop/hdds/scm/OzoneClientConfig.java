@@ -405,13 +405,13 @@ public class OzoneClientConfig {
   private int streamReadMaxConcurrentStreams = -1;
 
   @Config(key = "ozone.client.stream.read.pread.reuse.enabled",
-      defaultValue = "false",
+      defaultValue = "true",
       type = ConfigType.BOOLEAN,
       tags = {ConfigTag.CLIENT},
       description = "Reuse the streams of positioned streaming reads: after a positioned read, its stream to the "
           + "datanode stays open for the next positioned read of the same block, instead of a new stream being opened "
-          + "for every positioned read.")
-  private boolean streamReadPreadReuseEnabled = false;
+          + "for every positioned read. Only applies when ozone.client.stream.readblock.enable is true.")
+  private boolean streamReadPreadReuseEnabled = true;
 
   @Config(key = "ozone.client.stream.read.pread.max-idle-readers",
       defaultValue = "2",
