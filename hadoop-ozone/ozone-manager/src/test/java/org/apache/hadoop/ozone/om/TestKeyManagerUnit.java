@@ -707,6 +707,9 @@ class TestKeyManagerUnit extends OzoneTestBase {
   public void testGetObjectLegalHoldFailures() throws IOException {
     OmKeyArgs bucketWithoutObjectLock = insertKeyWithLegalHold(false, null, true);
     assertGetObjectLegalHoldFails(OMException.ResultCodes.INVALID_REQUEST, bucketWithoutObjectLock);
+    // AWS S3 returns InvalidRequest for a missing key in such a bucket too.
+    OmKeyArgs missingKeyWithoutObjectLock = bucketWithoutObjectLock.toBuilder().setKeyName("missing").build();
+    assertGetObjectLegalHoldFails(OMException.ResultCodes.INVALID_REQUEST, missingKeyWithoutObjectLock);
 
     OmKeyArgs keyWithoutLegalHold = insertKeyWithLegalHold(true, null, null);
     assertGetObjectLegalHoldFails(OMException.ResultCodes.KEY_LEGAL_HOLD_NOT_FOUND, keyWithoutLegalHold);

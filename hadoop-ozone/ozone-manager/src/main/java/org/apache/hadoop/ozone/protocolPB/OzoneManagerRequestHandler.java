@@ -62,6 +62,7 @@ import org.apache.hadoop.hdds.utils.db.cache.TableCacheUpdateTracker;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneAcl;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.OzoneAclUtils;
 import org.apache.hadoop.ozone.om.OzoneManager;
@@ -106,6 +107,7 @@ import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
 import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.upgrade.DisallowedUntilLayoutVersion;
+import org.apache.hadoop.ozone.om.upgrade.DisallowedUntilOmVersion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CancelPrepareResponse;
@@ -1858,6 +1860,7 @@ public class OzoneManagerRequestHandler implements RequestHandler {
     return GetObjectRetentionResponse.newBuilder().setRetention(impl.getObjectRetention(omKeyArgs).toProto()).build();
   }
 
+  @DisallowedUntilOmVersion(OzoneManagerVersion.S3_OBJECT_LOCK)
   private GetObjectLegalHoldResponse getObjectLegalHold(GetObjectLegalHoldRequest request, boolean assumeS3Context)
       throws IOException {
     KeyArgs keyArgs = request.getKeyArgs();
