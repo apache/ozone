@@ -22,7 +22,10 @@ import static org.apache.hadoop.hdds.scm.ha.HASecurityUtils.createSCMRatisTLSCon
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.net.InetAddresses;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nullable;
+import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.util.ArrayList;
@@ -45,6 +48,7 @@ import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.ha.invoker.ScmInvoker;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.security.SecurityConfig;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.util.Time;
 import org.apache.ratis.conf.Parameters;
@@ -101,6 +105,7 @@ public class SCMRatisServerImpl implements SCMRatisServer {
         "Ratis request timeout cannot be less than 1000ms.");
     
     final RaftGroupId groupId = buildRaftGroupId(scm.getClusterId());
+    verifyNoOtherRaftGroup(conf, groupId);
     LOG.info("starting Raft server for scm:{}", scm.getScmId());
     // During SCM startup, the bootstrapped node will be started just with
     // groupId information, so that it won't trigger any leader election
@@ -132,6 +137,7 @@ public class SCMRatisServerImpl implements SCMRatisServer {
   public static void initialize(String clusterId, String scmId,
       SCMNodeDetails details, OzoneConfiguration conf) throws IOException {
     final RaftGroup group = buildRaftGroup(details, scmId, clusterId);
+    verifyNoOtherRaftGroup(conf, group.getGroupId());
     RaftServer server = null;
     try {
       server = newRaftServer(scmId, conf).setGroup(group)
@@ -143,6 +149,36 @@ public class SCMRatisServerImpl implements SCMRatisServer {
     } finally {
       if (server != null) {
         server.close();
+      }
+    }
+  }
+
+  /**
+   * Fail if the SCM Ratis storage directory contains a Raft group directory other than the given one.
+   * SCM has a single Raft group derived from the cluster ID.
+   */
+  static void verifyNoOtherRaftGroup(ConfigurationSource conf, RaftGroupId groupId) throws IOException {
+    final File ratisDir = new File(SCMHAUtils.getSCMRatisDirectory(conf));
+    final File[] children = ratisDir.listFiles(File::isDirectory);
+    if (children == null) {
+      return;
+    }
+    for (File child : children) {
+      final RaftGroupId childGroupId;
+      try {
+        final UUID uuid = UUID.fromString(child.getName());
+        if (!uuid.toString().equals(child.getName())) {
+          continue;
+        }
+        childGroupId = RaftGroupId.valueOf(uuid);
+      } catch (IllegalArgumentException e) {
+        // not a Raft group directory, ignore
+        continue;
+      }
+      if (!childGroupId.equals(groupId)) {
+        throw new IOException("Found stale Raft group directory " + child + " in the SCM Ratis storage directory "
+            + ratisDir + ", expected only group " + groupId
+            + ". Remove it if it was left by a previous cluster and retry.");
       }
     }
   }
@@ -232,20 +268,32 @@ public class SCMRatisServerImpl implements SCMRatisServer {
   public SCMRatisResponse submitRequest(SCMRatisRequest request)
       throws IOException, ExecutionException, InterruptedException,
       TimeoutException {
-    final RaftClientRequest raftClientRequest = RaftClientRequest.newBuilder()
-        .setClientId(clientId)
-        .setServerId(getDivision().getId())
-        .setGroupId(getDivision().getGroup().getGroupId())
-        .setCallId(nextCallId())
-        .setMessage(request.encode())
-        .setType(RaftClientRequest.writeRequestType())
-        .build();
-    // any request submitted to
-    final RaftClientReply raftClientReply =
-        server.submitClientRequestAsync(raftClientRequest)
-            .get(requestTimeout, TimeUnit.MILLISECONDS);
-    LOG.debug("request {} Reply {}", raftClientRequest, raftClientReply);
-    return SCMRatisResponse.decode(raftClientReply);
+    final Span span = TracingUtil.createInternalSpan("SCMRatisServerImpl.submit." + request.getOperation());
+    try (Scope ignored = span.makeCurrent()) {
+      final RaftClientRequest raftClientRequest = RaftClientRequest.newBuilder()
+          .setClientId(clientId)
+          .setServerId(getDivision().getId())
+          .setGroupId(getDivision().getGroup().getGroupId())
+          .setCallId(nextCallId())
+          .setMessage(request.encode())
+          .setType(RaftClientRequest.writeRequestType())
+          .build();
+      // any request submitted to
+      final RaftClientReply raftClientReply =
+          server.submitClientRequestAsync(raftClientRequest)
+              .get(requestTimeout, TimeUnit.MILLISECONDS);
+      LOG.debug("request {} Reply {}", raftClientRequest, raftClientReply);
+      final SCMRatisResponse response = SCMRatisResponse.decode(raftClientReply);
+      if (!response.isSuccess()) {
+        TracingUtil.recordError(span, response.getException());
+      }
+      return response;
+    } catch (Exception e) {
+      TracingUtil.recordError(span, e);
+      throw e;
+    } finally {
+      span.end();
+    }
   }
 
   @Override

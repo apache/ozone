@@ -42,6 +42,7 @@ import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
 import org.apache.hadoop.ozone.client.OzoneSnapshot;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.S3HeadObjectAttributes;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
 import org.apache.hadoop.ozone.client.TenantArgs;
 import org.apache.hadoop.ozone.client.VolumeArgs;
 import org.apache.hadoop.ozone.client.io.OzoneDataStreamOutput;
@@ -180,6 +181,30 @@ public interface ClientProtocol {
       throws IOException;
 
   /**
+   * Same as {@link #headS3Object(String, String)}, also returning when the key expires under the bucket lifecycle
+   * configuration, from the same {@code GetKeyInfo} OM call.
+   *
+   * @param bucketName Name of the Bucket
+   * @param keyName Key name
+   * @return {@link OzoneKey} with its lifecycle expiration
+   * @throws IOException
+   */
+  S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName) throws IOException;
+
+  /**
+   * Same as {@link #headS3Object(String, String, int)}, also returning when the object expires under the bucket
+   * lifecycle configuration, from the same {@code GetKeyInfo} OM call.
+   *
+   * @param bucketName Name of the Bucket
+   * @param keyName Key name
+   * @param partNumber Multipart-upload part number
+   * @return {@link OzoneKey} for the requested part, with the lifecycle expiration of the object
+   * @throws IOException
+   */
+  S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName, int partNumber)
+      throws IOException;
+
+  /**
    * Returns S3 head metadata and completed multipart part sizes from a single
    * {@code GetKeyInfo} OM call.
    *
@@ -211,6 +236,31 @@ public interface ClientProtocol {
    */
   OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName,
                                   int partNumber)
+      throws IOException;
+
+  /**
+   * Same as {@link #getS3KeyDetails(String, String)}, also returning when the key expires under the bucket lifecycle
+   * configuration, from the same {@code GetKeyInfo} OM call.
+   *
+   * @param bucketName Name of the Bucket
+   * @param keyName Key name
+   * @return {@link OzoneKeyDetails} with the lifecycle expiration of the key
+   * @throws IOException
+   */
+  S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName)
+      throws IOException;
+
+  /**
+   * Same as {@link #getS3KeyDetails(String, String, int)}, also returning when the object expires under the bucket
+   * lifecycle configuration, from the same {@code GetKeyInfo} OM call.
+   *
+   * @param bucketName Name of the Bucket
+   * @param keyName Key name
+   * @param partNumber Multipart-upload part number
+   * @return {@link OzoneKeyDetails} for the requested part, with the lifecycle expiration of the object
+   * @throws IOException
+   */
+  S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName, int partNumber)
       throws IOException;
 
   OzoneVolume buildOzoneVolume(OmVolumeArgs volume);
@@ -653,7 +703,7 @@ public interface ClientProtocol {
 
   /**
    * Deletes an existing key.
-   * @param volumeName Name of the Volume
+   * @param volumeName Name of the Volume, or null to resolve it from the S3 request context.
    * @param bucketName Name of the Bucket
    * @param keyName Name of the Key
    * @param recursive recursive deletion of all sub path keys if true,
@@ -666,7 +716,7 @@ public interface ClientProtocol {
 
   /**
    * Deletes an existing key if the key's current ETag matches expectedETag.
-   * @param volumeName Name of the Volume
+   * @param volumeName Name of the Volume, or null to resolve it from the S3 request context.
    * @param bucketName Name of the Bucket
    * @param keyName Name of the Key
    * @param recursive recursive deletion of all sub path keys if true,
@@ -712,6 +762,18 @@ public interface ClientProtocol {
    */
   void renameKey(String volumeName, String bucketName, String fromKeyName,
                  String toKeyName) throws IOException;
+
+  /**
+   * Renames an existing key within a bucket, like
+   * {@link #renameKey(String, String, String, String)}.
+   *
+   * @param requireFileSystemOptimized if true, OM rejects the rename with
+   *     NOT_SUPPORTED_OPERATION unless the resolved bucket layout is
+   *     FILE_SYSTEM_OPTIMIZED. An OM older than
+   *     OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO ignores it.
+   */
+  void renameKey(String volumeName, String bucketName, String fromKeyName,
+      String toKeyName, boolean requireFileSystemOptimized) throws IOException;
 
   /**
    * Renames existing keys within a bucket.
@@ -903,12 +965,10 @@ public interface ClientProtocol {
   void abortMultipartUpload(String volumeName,
       String bucketName, String keyName, String uploadID) throws IOException;
 
-  /** Abort a multipart upload in S3 volume context. */
-  void abortS3MultipartUpload(String bucketName, String keyName, String uploadID) throws IOException;
-
   /**
    * Returns list of parts of a multipart upload key.
-   * @param volumeName
+   * Use an S3 client when passing null for compatibility with older OMs.
+   * @param volumeName volume name, or null to resolve the S3 volume context
    * @param bucketName
    * @param keyName
    * @param uploadID
@@ -922,7 +982,8 @@ public interface ClientProtocol {
       int maxParts)  throws IOException;
 
   /**
-   * Return with the inflight multipart uploads.
+   * Return with the inflight multipart uploads. A null volume name resolves the S3 volume context.
+   * Use an S3 client when passing null for compatibility with older OMs.
    */
   OzoneMultipartUploadList listMultipartUploads(String volumename,
       String bucketName, String prefix, String keyMarker, String uploadIdMarker, int maxUploads) throws IOException;
@@ -1759,7 +1820,7 @@ public interface ClientProtocol {
 
   /**
    * Removes all the tags from the specified key.
-   * @param volumeName Volume name.
+   * @param volumeName Volume name, or null to resolve it from the S3 request context.
    * @param bucketName Bucket name.
    * @param keyName Key name.
    * @throws IOException
