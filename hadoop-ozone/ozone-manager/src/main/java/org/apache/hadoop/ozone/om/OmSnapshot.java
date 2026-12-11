@@ -207,6 +207,11 @@ public class OmSnapshot implements IOmMetadataReader, Closeable {
   }
 
   @Override
+  public boolean getObjectLegalHold(OmKeyArgs args) throws IOException {
+    return omMetadataReader.getObjectLegalHold(normalizeOmKeyArgs(args));
+  }
+
+  @Override
   public Map<String, String> getBucketTagging(OmBucketArgs args) throws IOException {
     if (args == null) {
       return null;

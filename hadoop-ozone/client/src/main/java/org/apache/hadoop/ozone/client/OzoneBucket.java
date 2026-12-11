@@ -1344,6 +1344,16 @@ public class OzoneBucket extends WithMetadata {
   }
 
   /**
+   * Gets the legal hold of an existing key.
+   * @param keyName Key name.
+   * @return true if the legal hold is ON, false if it is OFF.
+   * @throws IOException
+   */
+  public boolean getObjectLegalHold(String keyName) throws IOException {
+    return proxy.getObjectLegalHold(volumeName, name, keyName);
+  }
+
+  /**
    * Sets the tags to an existing key.
    * @param keyName Key name.
    * @param tags Tags to set on the key.
@@ -1361,6 +1371,16 @@ public class OzoneBucket extends WithMetadata {
    */
   public void deleteObjectTagging(String keyName) throws IOException {
     proxy.deleteObjectTagging(volumeName, name, keyName);
+  }
+
+  /**
+   * Sets the legal hold of an existing key.
+   * @param keyName Key name.
+   * @param hold true to set the legal hold, false to release it.
+   * @throws IOException
+   */
+  public void setObjectLegalHold(String keyName, boolean hold) throws IOException {
+    proxy.setObjectLegalHold(volumeName, name, keyName, hold);
   }
 
   /**

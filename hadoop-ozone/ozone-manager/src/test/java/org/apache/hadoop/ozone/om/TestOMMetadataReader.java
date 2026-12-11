@@ -639,6 +639,35 @@ public class TestOMMetadataReader {
   }
 
   @Test
+  public void testGetObjectLegalHoldUsesReadAcl() throws Exception {
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    final KeyManager keyManager = mock(KeyManager.class);
+
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    omMetadataReader.getObjectLegalHold(createOmKeyArgs());
+
+    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 2);
+    assertContainsVolumeReadCheck(checks);
+    assertContainsKeyReadCheckWithName(checks);
+    verify(keyManager).getObjectLegalHold(any(), any());
+  }
+
+  @Test
+  public void testGetObjectLegalHoldDeniedWithoutKeyReadAcl() throws Exception {
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    when(accessAuthorizer.checkAccess(any(OzoneObj.class), any(RequestContext.class))).thenAnswer(
+        invocation -> invocation.<OzoneObj>getArgument(0).getResourceType() != KEY);
+    final KeyManager keyManager = mock(KeyManager.class);
+
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    final OMException ex = assertThrows(
+        OMException.class, () -> omMetadataReader.getObjectLegalHold(createOmKeyArgs()));
+
+    assertEquals(ResultCodes.PERMISSION_DENIED, ex.getResult());
+    verify(keyManager, never()).getObjectLegalHold(any(), any());
+  }
+
+  @Test
   public void testListKeysUsesPrefixCheckForStsS3Request() throws Exception {
     setupStsS3Request();
 

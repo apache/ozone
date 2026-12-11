@@ -30,11 +30,13 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.deleteBucket
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.deleteTagging;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.get;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.getBucketTagging;
+import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.getLegalHold;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.getRetention;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.getTagging;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.listParts;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.putBucketTagging;
+import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.putLegalHold;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.putTagging;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.uploadPart;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_ALREADY_EXISTS;
@@ -597,6 +599,48 @@ public class TestS3GatewayMetrics {
     assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> deleteTagging(keyEndpoint, bucketName, "nonexistent"));
 
     long curMetric = metrics.getDeleteObjectTaggingFailure();
+    assertEquals(1L, curMetric - oriMetric);
+  }
+
+  @Test
+  public void testPutObjectLegalHoldSuccess() throws Exception {
+    long oriMetric = metrics.getPutObjectLegalHoldSuccess();
+    assertSucceeds(() -> put(keyEndpoint, bucketName, keyName, CONTENT));
+    assertSucceeds(() -> putLegalHold(keyEndpoint, bucketName, keyName, "<LegalHold><Status>ON</Status></LegalHold>"));
+
+    long curMetric = metrics.getPutObjectLegalHoldSuccess();
+    assertEquals(1L, curMetric - oriMetric);
+  }
+
+  @Test
+  public void testPutObjectLegalHoldFailure() {
+    long oriMetric = metrics.getPutObjectLegalHoldFailure();
+
+    assertErrorResponse(S3ErrorTable.NO_SUCH_KEY,
+        () -> putLegalHold(keyEndpoint, bucketName, "nonexistent", "<LegalHold><Status>ON</Status></LegalHold>"));
+
+    long curMetric = metrics.getPutObjectLegalHoldFailure();
+    assertEquals(1L, curMetric - oriMetric);
+  }
+
+  @Test
+  public void testGetObjectLegalHoldSuccess() throws Exception {
+    long oriMetric = metrics.getGetObjectLegalHoldSuccess();
+    assertSucceeds(() -> put(keyEndpoint, bucketName, keyName, CONTENT));
+    bucket.setObjectLegalHold(keyName, true);
+    assertSucceeds(() -> getLegalHold(keyEndpoint, bucketName, keyName));
+
+    long curMetric = metrics.getGetObjectLegalHoldSuccess();
+    assertEquals(1L, curMetric - oriMetric);
+  }
+
+  @Test
+  public void testGetObjectLegalHoldFailure() {
+    long oriMetric = metrics.getGetObjectLegalHoldFailure();
+
+    assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> getLegalHold(keyEndpoint, bucketName, "nonexistent"));
+
+    long curMetric = metrics.getGetObjectLegalHoldFailure();
     assertEquals(1L, curMetric - oriMetric);
   }
 

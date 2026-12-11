@@ -1768,6 +1768,16 @@ public interface ClientProtocol {
   ObjectRetention getObjectRetention(String volumeName, String bucketName, String keyName) throws IOException;
 
   /**
+   * Gets the legal hold of an existing key.
+   * @param volumeName Volume name, or null to resolve it from the S3 request context.
+   * @param bucketName Bucket name.
+   * @param keyName Key name.
+   * @return true if the legal hold is ON, false if it is OFF.
+   * @throws IOException
+   */
+  boolean getObjectLegalHold(String volumeName, String bucketName, String keyName) throws IOException;
+
+  /**
    * Sets the tags to an existing key.
    * @param volumeName Volume name.
    * @param bucketName Bucket name.
@@ -1788,6 +1798,16 @@ public interface ClientProtocol {
    */
   void deleteObjectTagging(String volumeName, String bucketName, String keyName)
       throws IOException;
+
+  /**
+   * Sets the legal hold of an existing key.
+   * @param volumeName Volume name, or null to resolve it from the S3 request context.
+   * @param bucketName Bucket name.
+   * @param keyName Key name.
+   * @param legalHold true to set the legal hold, false to release it.
+   * @throws IOException
+   */
+  void setObjectLegalHold(String volumeName, String bucketName, String keyName, boolean legalHold) throws IOException;
 
   /**
    * Process the AssumeRole operation.

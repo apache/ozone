@@ -50,6 +50,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateK
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketDeletedBytesResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectLegalHoldResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectRetentionResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectTaggingResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyInfo;
@@ -66,6 +67,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -409,6 +411,29 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
   }
 
   @Test
+  void getObjectLegalHoldSendsS3ContextFlag() throws IOException {
+    when(omTransport.submitRequest(any(OMRequest.class))).thenReturn(
+        OMResponse.newBuilder()
+            .setCmdType(Type.GetObjectLegalHold)
+            .setStatus(Status.OK)
+            .setGetObjectLegalHoldResponse(GetObjectLegalHoldResponse.newBuilder().setLegalHold(true))
+            .build());
+
+    ArgumentCaptor<OMRequest> captor = ArgumentCaptor.forClass(OMRequest.class);
+    boolean actual = pb.getObjectLegalHold(new OmKeyArgs.Builder()
+        .setVolumeName(null)
+        .setBucketName("bucket")
+        .setKeyName("key")
+        .setAssumeS3Context(true)
+        .build());
+
+    verify(omTransport).submitRequest(captor.capture());
+    assertThat(captor.getValue().getCmdType()).isEqualTo(Type.GetObjectLegalHold);
+    assertThat(captor.getValue().getAssumeS3Context()).isTrue();
+    assertThat(actual).isTrue();
+  }
+
+  @Test
   void abortMultipartUploadSetsS3Context() throws IOException {
     CapturingTransport transport = new CapturingTransport();
     OzoneManagerProtocolClientSideTranslatorPB client =
@@ -469,6 +494,28 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
     assertThat(request.getAssumeS3Context()).isEqualTo(assumeS3Context);
     assertThat(request.hasAssumeS3Context()).isEqualTo(assumeS3Context);
     assertThat(request.getDeleteObjectTaggingRequest().getKeyArgs().getKeyName()).isEqualTo("key");
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true,false", "false,true"})
+  void setObjectLegalHoldSendsLegalHoldAndS3Context(boolean legalHold, boolean assumeS3Context) throws IOException {
+    CapturingTransport transport = new CapturingTransport();
+    OzoneManagerProtocolClientSideTranslatorPB client =
+        new OzoneManagerProtocolClientSideTranslatorPB(transport, "client-id");
+    OmKeyArgs keyArgs = new OmKeyArgs.Builder()
+        .setVolumeName("s3v")
+        .setBucketName("bucket")
+        .setKeyName("key")
+        .setAssumeS3Context(assumeS3Context)
+        .build();
+
+    client.setObjectLegalHold(keyArgs, legalHold);
+
+    OMRequest request = transport.getLastRequest();
+    assertThat(request.getCmdType()).isEqualTo(Type.PutObjectLegalHold);
+    assertThat(request.getAssumeS3Context()).isEqualTo(assumeS3Context);
+    assertThat(request.getPutObjectLegalHoldRequest().getKeyArgs().getKeyName()).isEqualTo("key");
+    assertThat(request.getPutObjectLegalHoldRequest().getLegalHold()).isEqualTo(legalHold);
   }
 
   @Test

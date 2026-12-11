@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -927,6 +928,35 @@ public class TestRpcClient {
     }
   }
 
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class, names = {"RENAME_KEY_REJECTS_NON_FSO", "S3_OBJECT_LOCK"})
+  void testGetObjectLegalHoldOmVersion(OzoneManagerVersion version) throws Exception {
+    RpcClient client = createRpcClient();
+    try {
+      OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+      FieldUtils.writeField(client, "omVersion", version, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+
+      if (OzoneManagerVersion.S3_OBJECT_LOCK.isSupportedBy(version)) {
+        client.getObjectLegalHold(null, "bucket", "key");
+        client.getObjectLegalHold("volume", "bucket", "key");
+
+        ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
+        verify(om, times(2)).getObjectLegalHold(args.capture());
+        assertThat(args.getAllValues().get(0).getVolumeName()).isEqualTo("s3v");
+        assertThat(args.getAllValues().get(0).isAssumeS3Context()).isTrue();
+        assertThat(args.getAllValues().get(1).getVolumeName()).isEqualTo("volume");
+        assertThat(args.getAllValues().get(1).isAssumeS3Context()).isFalse();
+      } else {
+        IOException e = assertThrows(IOException.class, () -> client.getObjectLegalHold(null, "bucket", "key"));
+        assertThat(e).hasMessage("OzoneManager does not support S3 Object Lock API");
+        verifyNoInteractions(om);
+      }
+    } finally {
+      client.close();
+    }
+  }
+
   @Test
   void testDeleteObjectTaggingPreservesExplicitVolume() throws Exception {
     RpcClient client = createRpcClient();
@@ -940,6 +970,36 @@ public class TestRpcClient {
       verify(om).deleteObjectTagging(args.capture());
       assertThat(args.getValue().getVolumeName()).isEqualTo("s3v");
       assertThat(args.getValue().isAssumeS3Context()).isFalse();
+    } finally {
+      client.close();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class, names = {"RENAME_KEY_REJECTS_NON_FSO", "S3_OBJECT_LOCK"})
+  void testSetObjectLegalHoldOmVersion(OzoneManagerVersion version) throws Exception {
+    RpcClient client = createRpcClient();
+    try {
+      OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+      FieldUtils.writeField(client, "omVersion", version, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+
+      if (OzoneManagerVersion.S3_OBJECT_LOCK.isSupportedBy(version)) {
+        client.setObjectLegalHold(null, "bucket", "key", true);
+        client.setObjectLegalHold("volume", "bucket", "key", false);
+
+        ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
+        verify(om).setObjectLegalHold(args.capture(), eq(true));
+        assertThat(args.getValue().getVolumeName()).isEqualTo("s3v");
+        assertThat(args.getValue().isAssumeS3Context()).isTrue();
+        verify(om).setObjectLegalHold(args.capture(), eq(false));
+        assertThat(args.getValue().getVolumeName()).isEqualTo("volume");
+        assertThat(args.getValue().isAssumeS3Context()).isFalse();
+      } else {
+        IOException e = assertThrows(IOException.class, () -> client.setObjectLegalHold(null, "bucket", "key", true));
+        assertThat(e).hasMessage("OzoneManager does not support S3 Object Lock API");
+        verifyNoInteractions(om);
+      }
     } finally {
       client.close();
     }

@@ -1168,6 +1168,8 @@ public final class IamSessionPolicyResolver {
     GET_OBJECT_TAGGING("s3:GetObjectTagging", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ), EnumSet.of(READ)),
     GET_OBJECT_RETENTION("s3:GetObjectRetention", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ),
         EnumSet.of(READ)),
+    GET_OBJECT_LEGAL_HOLD("s3:GetObjectLegalHold", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ),
+        EnumSet.of(READ)),
     // Used for ListParts API
     LIST_MULTIPART_UPLOAD_PARTS("s3:ListMultipartUploadParts", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ),
         EnumSet.of(READ)),
@@ -1175,6 +1177,8 @@ public final class IamSessionPolicyResolver {
     // CopyObject (for destination bucket), PutObject APIs
     PUT_OBJECT("s3:PutObject", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ),
         EnumSet.of(CREATE, ACLType.WRITE)),
+    PUT_OBJECT_LEGAL_HOLD("s3:PutObjectLegalHold", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ),
+        EnumSet.of(ACLType.WRITE)),
     PUT_OBJECT_TAGGING("s3:PutObjectTagging", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ),
         EnumSet.of(ACLType.WRITE));
 

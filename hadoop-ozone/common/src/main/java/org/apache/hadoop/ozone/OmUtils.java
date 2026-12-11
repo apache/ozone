@@ -272,6 +272,7 @@ public final class OmUtils {
     case GetSnapshotInfo:
     case GetObjectTagging:
     case GetObjectRetention:
+    case GetObjectLegalHold:
     case GetBucketTagging:
     case GetBucketDeletedBytes:
       return true;
@@ -347,6 +348,7 @@ public final class OmUtils {
     case QuotaRepair:
     case PutObjectTagging:
     case DeleteObjectTagging:
+    case PutObjectLegalHold:
     case DeleteRevokedSTSTokens:
     case PutBucketTagging:
     case DeleteBucketTagging:
@@ -412,6 +414,7 @@ public final class OmUtils {
     case GetSnapshotInfo:
     case GetObjectTagging:
     case GetObjectRetention:
+    case GetObjectLegalHold:
     case GetLifecycleConfiguration:
     case GetLifecycleServiceStatus:
     case GetBucketDeletedBytes:
@@ -480,6 +483,7 @@ public final class OmUtils {
     case QuotaRepair:
     case PutObjectTagging:
     case DeleteObjectTagging:
+    case PutObjectLegalHold:
     case AssumeRole:
     case RevokeSTSToken:
     case DeleteRevokedSTSTokens:

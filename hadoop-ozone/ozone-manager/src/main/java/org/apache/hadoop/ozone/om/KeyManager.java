@@ -281,6 +281,16 @@ public interface KeyManager extends OzoneManagerFS, IOzoneAcl {
   ObjectRetention getObjectRetention(OmKeyArgs args, ResolvedBucket bucket) throws IOException;
 
   /**
+   * Look up an existing key from the OM table and retrieve the legal hold from the key info.
+   *
+   * @param args the args of the key provided by client.
+   * @param bucket the resolved parent bucket of the key.
+   * @return true if the legal hold is ON, false if it is OFF.
+   * @throws IOException
+   */
+  boolean getObjectLegalHold(OmKeyArgs args, ResolvedBucket bucket) throws IOException;
+
+  /**
    * Returns the metadataManager.
    * @return OMMetadataManager.
    */

@@ -5885,6 +5885,17 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   }
 
   @Override
+  public boolean getObjectLegalHold(final OmKeyArgs args) throws IOException {
+    OmKeyArgs keyArgs = args;
+    if (args.isAssumeS3Context()) {
+      keyArgs = args.toBuilder().setVolumeName(getS3VolumeContext(true).getOmVolumeArgs().getVolume()).build();
+    }
+    try (UncheckedAutoCloseableSupplier<IOmMetadataReader> rcReader = getReader(keyArgs)) {
+      return rcReader.get().getObjectLegalHold(keyArgs);
+    }
+  }
+
+  @Override
   public Map<String, String> getBucketTagging(final OmBucketArgs args)
       throws IOException {
     try (UncheckedAutoCloseableSupplier<IOmMetadataReader> rcReader =

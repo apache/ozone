@@ -3268,6 +3268,28 @@ public class RpcClient implements ClientProtocol {
   }
 
   @Override
+  public boolean getObjectLegalHold(String volumeName, String bucketName, String keyName) throws IOException {
+    if (!OzoneManagerVersion.S3_OBJECT_LOCK.isSupportedBy(getOmVersion())) {
+      throw new IOException("OzoneManager does not support S3 Object Lock API");
+    }
+
+    boolean assumeS3Context = volumeName == null;
+    if (assumeS3Context) {
+      volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
+    }
+    verifyVolumeName(volumeName);
+    verifyBucketName(bucketName);
+    Objects.requireNonNull(keyName, "keyName == null");
+    OmKeyArgs keyArgs = new OmKeyArgs.Builder()
+        .setVolumeName(volumeName)
+        .setBucketName(bucketName)
+        .setKeyName(keyName)
+        .setAssumeS3Context(assumeS3Context)
+        .build();
+    return ozoneManagerClient.getObjectLegalHold(keyArgs);
+  }
+
+  @Override
   public void putObjectTagging(String volumeName, String bucketName,
                                String keyName, Map<String, String> tags) throws IOException {
     if (!OzoneManagerVersion.S3_OBJECT_TAGGING_API.isSupportedBy(getOmVersion())) {
@@ -3308,6 +3330,29 @@ public class RpcClient implements ClientProtocol {
         .setAssumeS3Context(assumeS3Context)
         .build();
     ozoneManagerClient.deleteObjectTagging(keyArgs);
+  }
+
+  @Override
+  public void setObjectLegalHold(String volumeName, String bucketName, String keyName, boolean legalHold)
+      throws IOException {
+    if (!OzoneManagerVersion.S3_OBJECT_LOCK.isSupportedBy(getOmVersion())) {
+      throw new IOException("OzoneManager does not support S3 Object Lock API");
+    }
+
+    boolean assumeS3Context = volumeName == null;
+    if (assumeS3Context) {
+      volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
+    }
+    verifyVolumeName(volumeName);
+    verifyBucketName(bucketName);
+    Objects.requireNonNull(keyName, "keyName == null");
+    OmKeyArgs keyArgs = new OmKeyArgs.Builder()
+        .setVolumeName(volumeName)
+        .setBucketName(bucketName)
+        .setKeyName(keyName)
+        .setAssumeS3Context(assumeS3Context)
+        .build();
+    ozoneManagerClient.setObjectLegalHold(keyArgs, legalHold);
   }
 
   @Override

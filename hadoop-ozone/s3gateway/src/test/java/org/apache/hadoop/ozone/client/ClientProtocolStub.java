@@ -1046,6 +1046,13 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
+  public boolean getObjectLegalHold(String volumeName, String bucketName, String keyName) throws IOException {
+    OzoneBucket bucket = volumeName == null ? objectStoreStub.getS3Volume().getBucket(bucketName)
+        : getBucket(volumeName, bucketName);
+    return bucket.getObjectLegalHold(keyName);
+  }
+
+  @Override
   public void putObjectTagging(String volumeName, String bucketName, String keyName, Map<String, String> tags)
       throws IOException {
     getBucket(volumeName, bucketName).putObjectTagging(keyName, tags);
@@ -1054,6 +1061,12 @@ public class ClientProtocolStub implements ClientProtocol {
   @Override
   public void deleteObjectTagging(String volumeName, String bucketName, String keyName) throws IOException {
     getBucket(volumeName, bucketName).deleteObjectTagging(keyName);
+  }
+
+  @Override
+  public void setObjectLegalHold(String volumeName, String bucketName, String keyName, boolean legalHold)
+      throws IOException {
+    getBucket(volumeName, bucketName).setObjectLegalHold(keyName, legalHold);
   }
 
   @Override

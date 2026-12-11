@@ -67,6 +67,7 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INTE
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_KMS_PROVIDER;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_PART;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_LEGAL_HOLD_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_RETENTION_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.SCM_GET_PIPELINE_EXCEPTION;
@@ -1056,6 +1057,29 @@ public class KeyManagerImpl implements KeyManager {
     long retainUntilDate = Math.max(retention.getRetentionDate(),
         RetentionUtil.calculateRetainUntilDate(eventHold.getDuration(), Time.now()));
     return new ObjectRetention(retention.getRetentionMode(), retainUntilDate, eventHold);
+  }
+
+  @Override
+  public boolean getObjectLegalHold(OmKeyArgs args, ResolvedBucket bucket) throws IOException {
+    Objects.requireNonNull(args, "args == null");
+
+    OmBucketInfo bucketInfo = getBucketInfo(args.getVolumeName(), args.getBucketName());
+    if (bucketInfo == null) {
+      throw new OMException("Bucket " + args.getBucketName() + " not found.", BUCKET_NOT_FOUND);
+    }
+    if (!bucketInfo.isObjectLockEnabled()) {
+      throw new OMException("Bucket is missing Object Lock Configuration", INVALID_REQUEST);
+    }
+
+    OmKeyInfo value = captureLatencyNs(metrics.getLookupReadKeyInfoLatencyNs(),
+        () -> readKeyInfo(args, bucket.bucketLayout()));
+
+    Boolean legalHold = value.getLegalHold();
+    if (legalHold == null) {
+      throw new OMException("The specified object does not have an ObjectLock configuration",
+          KEY_LEGAL_HOLD_NOT_FOUND);
+    }
+    return legalHold;
   }
 
   @Override
