@@ -47,8 +47,6 @@ import org.apache.ratis.util.MemoizedSupplier;
  */
 class ObjectLegalHoldHandler extends ObjectOperationHandler {
 
-  private static final int MAX_BODY_SIZE = 64 * 1024;
-
   private static final Supplier<LegalHoldUnmarshaller> UNMARSHALLER =
       MemoizedSupplier.valueOf(LegalHoldUnmarshaller::new);
 
@@ -94,10 +92,10 @@ class ObjectLegalHoldHandler extends ObjectOperationHandler {
   private boolean readLegalHold(InputStream body, String keyName) throws IOException {
     byte[] xml = IOUtils.toByteArray(BoundedInputStream.builder()
         .setInputStream(body)
-        .setMaxCount(MAX_BODY_SIZE + 1L)
+        .setMaxCount(S3Consts.S3_OBJECT_LOCK_MAX_BODY_SIZE + 1L)
         .setPropagateClose(false)
         .get());
-    if (xml.length > MAX_BODY_SIZE) {
+    if (xml.length > S3Consts.S3_OBJECT_LOCK_MAX_BODY_SIZE) {
       throw newError(PAYLOAD_TOO_LARGE, keyName);
     }
 

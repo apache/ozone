@@ -23,6 +23,8 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HashSet;
+import java.util.Set;
 import org.xml.sax.Attributes;
 import org.xml.sax.SAXException;
 
@@ -45,6 +47,8 @@ public class LegalHoldUnmarshaller extends MessageUnmarshaller<S3LegalHold> {
 
   private static class LegalHoldNamespaceFilter extends XmlNamespaceFilter {
     private final Deque<String> parents = new ArrayDeque<>();
+    // Each element has only one allowed parent, so a name seen twice is a repeated element.
+    private final Set<String> seen = new HashSet<>();
 
     LegalHoldNamespaceFilter() {
       super(S3_XML_NAMESPACE);
@@ -57,6 +61,9 @@ public class LegalHoldUnmarshaller extends MessageUnmarshaller<S3LegalHold> {
       String parent = parents.isEmpty() ? "" : parents.peek();
       if (!ALLOWED_CHILDREN.getOrDefault(parent, ImmutableSet.of()).contains(name)) {
         throw new SAXException("Unsupported or invalid legal hold element: " + name);
+      }
+      if (!seen.add(name)) {
+        throw new SAXException("Duplicate legal hold element: " + name);
       }
       parents.push(name);
       super.startElement(uri, localName, qName, attributes);
