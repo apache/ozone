@@ -309,9 +309,11 @@ public class TestRDBStore {
   @Test
   public void testCheckpointAfterDbClose(@TempDir File cpDir) throws Exception {
     RocksDatabase db = rdbStore.getDb();
+    RDBCheckpointManager manager = new RDBCheckpointManager(db, "test");
     db.close();
 
     assertThrows(RocksDatabaseException.class, () -> db.createCheckpoint(cpDir.toPath().resolve("cp")));
+    assertThrows(RocksDatabaseException.class, () -> manager.createCheckpoint(cpDir.getAbsolutePath()));
   }
 
   @Test

@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.hdds.utils.db.CodecRegistry;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedReadOptions;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksDB;
@@ -92,31 +93,29 @@ public class RocksDbPersistentMap<K, V> implements PersistentMap<K, V> {
   public ClosableIterator<Map.Entry<K, V>> iterator(Optional<K> lowerBound,
                                                     Optional<K> upperBound) {
     final ManagedReadOptions readOptions = new ManagedReadOptions();
-    ManagedRocksIterator iterator;
-    final ManagedSlice lowerBoundSlice;
-    final ManagedSlice upperBoundSlice;
+    ManagedSlice lowerBoundSlice = null;
+    ManagedSlice upperBoundSlice = null;
     try {
       if (lowerBound.isPresent()) {
         lowerBoundSlice = new ManagedSlice(
             codecRegistry.asRawData(lowerBound.get()));
         readOptions.setIterateLowerBound(lowerBoundSlice);
-      } else {
-        lowerBoundSlice = null;
       }
 
       if (upperBound.isPresent()) {
         upperBoundSlice = new ManagedSlice(
             codecRegistry.asRawData(upperBound.get()));
         readOptions.setIterateUpperBound(upperBoundSlice);
-      } else {
-        upperBoundSlice = null;
       }
     } catch (IOException exception) {
+      IOUtils.closeQuietly(readOptions, upperBoundSlice, lowerBoundSlice);
       // TODO: [SNAPSHOT] Fail gracefully.
       throw new RuntimeException(exception);
     }
 
-    iterator = ManagedRocksIterator.managed(
+    final ManagedSlice lower = lowerBoundSlice;
+    final ManagedSlice upper = upperBoundSlice;
+    final ManagedRocksIterator iterator = ManagedRocksIterator.managed(
         db.get().newIterator(columnFamilyHandle, readOptions));
 
     iterator.get().seekToFirst();
@@ -168,11 +167,11 @@ public class RocksDbPersistentMap<K, V> implements PersistentMap<K, V> {
       public void close() {
         iterator.close();
         readOptions.close();
-        if (upperBoundSlice != null) {
-          upperBoundSlice.close();
+        if (upper != null) {
+          upper.close();
         }
-        if (lowerBoundSlice != null) {
-          lowerBoundSlice.close();
+        if (lower != null) {
+          lower.close();
         }
       }
     };

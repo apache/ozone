@@ -501,9 +501,11 @@ public abstract class EndpointBase {
     Map<String, String> metadata = key.getMetadata();
     for (Map.Entry<String, String> entry : metadata.entrySet()) {
       String metadataKey = entry.getKey();
-      // System ETag / Content-Type are returned via their own response header, the SSE algorithm via the SSE header.
+      // System metadata is not user metadata; only remapped user values are rebuilt below.
       if (RESERVED_METADATA_KEYS.containsKey(metadataKey)
-          || ServerSideEncryption.ALGORITHM_METADATA_KEY.equals(metadataKey)) {
+          || ServerSideEncryption.ALGORITHM_METADATA_KEY.equals(metadataKey)
+          || (metadataKey.startsWith(RESERVED_USER_METADATA_KEY_PREFIX)
+              && !REBUILT_RESERVED_KEYS.containsKey(metadataKey))) {
         continue;
       }
       // Rebuild a remapped user value (e.g. ozone-s3-internal-content-type -> content-type).
@@ -881,6 +883,10 @@ public abstract class EndpointBase {
       String amzDecodedLength, String keyPath, boolean opensKey) throws OS3Exception {
     final String amzContentSha256Header = validateSignatureHeader(getHeaders(), keyPath, signatureInfo.isSignPayload());
     final S3ContentSha256Type payloadType = S3ContentSha256Type.fromHeaderValue(amzContentSha256Header);
+    if (payloadType.isEcdsaSignedStreaming()) {
+      throw newError(S3ErrorTable.NOT_IMPLEMENTED, keyPath)
+          .withMessage("ECDSA streaming payload signatures are not supported.");
+    }
     final InputStream chunkInputStream;
     final long effectiveLength;
     if (payloadType.isStreaming()) {
