@@ -73,6 +73,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitK
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLocation;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
 import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -233,16 +234,20 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
 
   /**
    * The commit response carries the earliest expiry among the enabled lifecycle Expiration rules that apply to the
-   * key, for the S3 PutObject x-amz-expiration header, but only while the lifecycle service is enabled. Rules match
-   * the full key path, not only the file name of an FSO key.
+   * key, for the S3 PutObject x-amz-expiration header, but only for S3 writes while the lifecycle service is enabled.
+   * Rules match the full key path, not only the file name of an FSO key.
    */
   @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  public void testValidateAndUpdateCacheReturnsLifecycleExpiration(boolean lifecycleServiceEnabled) throws Exception {
+  @CsvSource({"true, true", "false, true", "true, false"})
+  public void testValidateAndUpdateCacheReturnsLifecycleExpiration(boolean lifecycleServiceEnabled, boolean s3Request)
+      throws Exception {
     when(ozoneManager.getKeyLifecycleServiceConfig().isEnabled()).thenReturn(lifecycleServiceEnabled);
     parentDir = "dir1/dir2/";
     keyName = parentDir + UUID.randomUUID();
     OMRequest modifiedOmRequest = doPreExecute(createCommitKeyRequest());
+    if (s3Request) {
+      modifiedOmRequest = withS3Authentication(modifiedOmRequest);
+    }
     OMKeyCommitRequest omKeyCommitRequest = getOmKeyCommitRequest(modifiedOmRequest);
     KeyArgs keyArgs = modifiedOmRequest.getCommitKeyRequest().getKeyArgs();
     OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager,
@@ -264,7 +269,7 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
     assertEquals(OK, omClientResponse.getOMResponse().getStatus());
     CommitKeyResponse commitKeyResponse = omClientResponse.getOMResponse().getCommitKeyResponse();
     assertEquals(keyArgs.getModificationTime(), commitKeyResponse.getModificationTime());
-    if (!lifecycleServiceEnabled) {
+    if (!lifecycleServiceEnabled || !s3Request) {
       assertFalse(commitKeyResponse.hasLifecycleExpiration());
       return;
     }
@@ -276,23 +281,33 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
   }
 
   /** A failed lifecycle configuration lookup only omits the expiration, it never fails the commit. */
-  @Test
-  public void testValidateAndUpdateCacheWhenLifecycleLookupFails() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testValidateAndUpdateCacheWhenLifecycleLookupFails(boolean runtimeException) throws Exception {
     when(ozoneManager.getKeyLifecycleServiceConfig().isEnabled()).thenReturn(true);
-    OMRequest modifiedOmRequest = doPreExecute(createCommitKeyRequest());
+    OMRequest modifiedOmRequest = withS3Authentication(doPreExecute(createCommitKeyRequest()));
     OMKeyCommitRequest omKeyCommitRequest = getOmKeyCommitRequest(modifiedOmRequest);
     OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager,
         omKeyCommitRequest.getBucketLayout());
     addKeyToOpenKeyTable(modifiedOmRequest.getCommitKeyRequest().getKeyArgs().getKeyLocationsList().stream()
         .map(OmKeyLocationInfo::getFromProtobuf).collect(Collectors.toList()));
     Table<String, OmLifecycleConfiguration> lifecycleTable = mock(Table.class);
-    when(lifecycleTable.get(anyString())).thenThrow(new RocksDatabaseException("injected"));
+    when(lifecycleTable.get(anyString())).thenThrow(
+        runtimeException ? new IllegalStateException("injected") : new RocksDatabaseException("injected"));
     doReturn(lifecycleTable).when(omMetadataManager).getLifecycleConfigurationTable();
 
     OMClientResponse omClientResponse = omKeyCommitRequest.validateAndUpdateCache(ozoneManager, 100L);
 
     assertEquals(OK, omClientResponse.getOMResponse().getStatus());
     assertFalse(omClientResponse.getOMResponse().getCommitKeyResponse().hasLifecycleExpiration());
+  }
+
+  /** S3 Gateway sets the S3 authentication on every request it sends to OM. */
+  private static OMRequest withS3Authentication(OMRequest omRequest) {
+    return omRequest.toBuilder()
+        .setS3Authentication(S3Authentication.newBuilder()
+            .setAccessId("accessId").setSignature("signature").setStringToSign("stringToSign"))
+        .build();
   }
 
   private static OmLCRule expirationRule(String id, String prefix, int days) {

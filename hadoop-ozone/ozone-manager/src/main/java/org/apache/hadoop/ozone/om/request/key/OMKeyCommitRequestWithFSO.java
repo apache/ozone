@@ -393,8 +393,8 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     omMetadataManager.getBucketTable().addCacheEntry(
         omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);
 
-    omResponse.setCommitKeyResponse(
-        getCommitKeyResponse(ozoneManager, commitKeyArgs, prepared.omKeyInfo, isHSync || isRecovery));
+    omResponse.setCommitKeyResponse(getCommitKeyResponse(ozoneManager, commitKeyArgs, prepared.omKeyInfo,
+        needsLifecycleExpiration(isHSync, isRecovery)));
 
     return new OMKeyCommitResponseWithFSO(omResponse.build(),
         prepared.omKeyInfo, prepared.dbFileKey, prepared.dbOpenFileKey, omBucketInfo.copyObject(),

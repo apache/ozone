@@ -55,7 +55,7 @@ import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.io.retry.RetryPolicy;
 import org.apache.hadoop.io_.retry.RetryPolicies;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
-import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartCommitUploadPartInfo;
@@ -674,8 +674,8 @@ public class KeyOutputStream extends OutputStream
     return blockOutputStreamEntryPool.getModificationTime();
   }
 
-  public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
-    return blockOutputStreamEntryPool.getLifecycleExpiration();
+  public Optional<OmKeyCommitInfo> getCommitInfo() {
+    return blockOutputStreamEntryPool.getCommitInfo();
   }
 
   @VisibleForTesting

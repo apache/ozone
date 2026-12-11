@@ -266,8 +266,11 @@ class TestObjectPut {
     assertEquals("value2", tags.get("tag2"));
   }
 
-  @Test
-  void testPutObjectExpirationHeader() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testPutObjectExpirationHeader(boolean streaming) throws Exception {
+    doReturn(streaming).when(objectEndpoint).isDatastreamEnabled();
+    doReturn(0L).when(objectEndpoint).getDatastreamMinLength();
     // OM returns no expiration when no enabled lifecycle Expiration rule applies to the key.
     assertNull(putObject(CONTENT).getHeaderString(EXPIRATION_HEADER));
 
@@ -278,8 +281,11 @@ class TestObjectPut {
         putObject(CONTENT).getHeaderString(EXPIRATION_HEADER));
   }
 
-  @Test
-  void testPutObjectOmitsExpirationHeaderForYearAfter9999() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testPutObjectOmitsExpirationHeaderForYearAfter9999(boolean streaming) throws Exception {
+    doReturn(streaming).when(objectEndpoint).isDatastreamEnabled();
+    doReturn(0L).when(objectEndpoint).getDatastreamMinLength();
     // A rule like Days=9999999 is valid, but RFC 1123 dates only have four-digit years: the committed PUT succeeds.
     ((OzoneBucketStub) bucket).setLifecycleExpiration(
         new LifecycleExpirationInfo(Instant.parse("+10000-01-01T00:00:00Z"), "rule1"));

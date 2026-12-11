@@ -85,7 +85,6 @@ import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
-import org.apache.commons.lang3.tuple.Triple;
 import org.apache.hadoop.fs.StreamCapabilities;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -104,6 +103,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartCommitUploadPartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
@@ -303,15 +303,15 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       final Optional<LifecycleExpirationInfo> lifecycleExpiration;
       if (isDatastreamEnabled() && !enableEC && length > getDatastreamMinLength()) {
         perf.appendStreamMode();
-        Triple<String, Long, Optional<LifecycleExpirationInfo>> keyWriteResult = ObjectEndpointStreaming
+        PutResult keyWriteResult = ObjectEndpointStreaming
             .put(bucket, keyPath, length, replicationConfig, getChunkSize(),
                 customMetadata, tags, multiDigestInputStream, getHeaders(),
                 signatureInfo.isSignPayload(), perf, writeConditions,
                 wantDerivedKey,
                 derivedKey -> attachChunkValidator(chunkInputStreamInfo, keyPath, derivedKey));
-        md5Hash = keyWriteResult.getLeft();
-        putLength = keyWriteResult.getMiddle();
-        lifecycleExpiration = keyWriteResult.getRight();
+        md5Hash = keyWriteResult.getMd5Hash();
+        putLength = keyWriteResult.getSize();
+        lifecycleExpiration = keyWriteResult.getLifecycleExpiration();
       } else {
         final String amzContentSha256Header =
             validateSignatureHeader(getHeaders(), keyPath, signatureInfo.isSignPayload());
@@ -340,7 +340,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           output.checkContentSha256(multiDigestInputStream, amzContentSha256Header);
           output.markTransferComplete();
         }
-        lifecycleExpiration = keyOutput.getLifecycleExpiration();
+        lifecycleExpiration = keyOutput.getCommitInfo().flatMap(OmKeyCommitInfo::getLifecycleExpiration);
       }
       getMetrics().incPutKeySuccessLength(putLength);
       perf.appendSizeBytes(putLength);

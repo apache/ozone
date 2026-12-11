@@ -40,7 +40,6 @@ import org.apache.hadoop.hdds.scm.XceiverClientFactory;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.storage.BufferPool;
-import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
@@ -87,7 +86,7 @@ public class BlockOutputStreamEntryPool implements KeyMetadataAware {
   private final BufferPool bufferPool;
   private OmMultipartCommitUploadPartInfo commitUploadPartInfo;
   private long modificationTime;
-  private Optional<LifecycleExpirationInfo> lifecycleExpiration = Optional.empty();
+  private OmKeyCommitInfo commitInfo;
   private final long openID;
   private final ExcludeList excludeList;
   private final ContainerClientMetrics clientMetrics;
@@ -321,9 +320,8 @@ public class BlockOutputStreamEntryPool implements KeyMetadataAware {
             omClient.commitMultipartUploadPart(buildKeyArgs(), openID);
         modificationTime = commitUploadPartInfo.getModificationTime();
       } else {
-        final OmKeyCommitInfo commitInfo = omClient.commitKey(buildKeyArgs(), openID);
+        commitInfo = omClient.commitKey(buildKeyArgs(), openID);
         modificationTime = commitInfo.getModificationTime();
-        lifecycleExpiration = commitInfo.getLifecycleExpiration();
       }
     } else {
       LOG.warn("Closing KeyOutputStream, but key args is null");
@@ -419,12 +417,9 @@ public class BlockOutputStreamEntryPool implements KeyMetadataAware {
     return modificationTime;
   }
 
-  /**
-   * @return when the committed key expires under the bucket lifecycle configuration, empty if no enabled Expiration
-   *     rule applies to the key, it is not known, or the key is a multipart upload part
-   */
-  public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
-    return lifecycleExpiration;
+  /** @return what OM returned on commit, empty if the key is not committed yet or is a multipart upload part */
+  public Optional<OmKeyCommitInfo> getCommitInfo() {
+    return Optional.ofNullable(commitInfo);
   }
 
   public ExcludeList getExcludeList() {

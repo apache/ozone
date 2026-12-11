@@ -41,7 +41,7 @@ import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.storage.AbstractDataStreamOutput;
 import org.apache.hadoop.hdds.scm.storage.BlockDataStreamOutput;
-import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
@@ -467,8 +467,8 @@ public class KeyDataStreamOutput extends AbstractDataStreamOutput
     return blockDataStreamOutputEntryPool.getModificationTime();
   }
 
-  public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
-    return blockDataStreamOutputEntryPool.getLifecycleExpiration();
+  public Optional<OmKeyCommitInfo> getCommitInfo() {
+    return blockDataStreamOutputEntryPool.getCommitInfo();
   }
 
   @VisibleForTesting

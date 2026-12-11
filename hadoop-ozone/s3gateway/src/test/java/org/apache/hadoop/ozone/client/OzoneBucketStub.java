@@ -64,6 +64,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
@@ -196,8 +197,8 @@ public final class OzoneBucketStub extends OzoneBucket {
           }
 
           @Override
-          public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
-            return Optional.ofNullable(lifecycleExpiration);
+          public Optional<OmKeyCommitInfo> getCommitInfo() {
+            return Optional.of(new OmKeyCommitInfo(getModificationTime(), lifecycleExpiration));
           }
         };
 
@@ -369,8 +370,8 @@ public final class OzoneBucketStub extends OzoneBucket {
           }
 
           @Override
-          public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
-            return Optional.ofNullable(lifecycleExpiration);
+          public Optional<OmKeyCommitInfo> getCommitInfo() {
+            return Optional.of(new OmKeyCommitInfo(getModificationTime(), lifecycleExpiration));
           }
         };
 
@@ -1181,7 +1182,7 @@ public final class OzoneBucketStub extends OzoneBucket {
     }
 
     @Override
-    public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
+    public Optional<OmKeyCommitInfo> getCommitInfo() {
       return Optional.empty();
     }
 
@@ -1242,7 +1243,7 @@ public final class OzoneBucketStub extends OzoneBucket {
     }
 
     @Override
-    public Optional<LifecycleExpirationInfo> getLifecycleExpiration() {
+    public Optional<OmKeyCommitInfo> getCommitInfo() {
       return Optional.empty();
     }
 
