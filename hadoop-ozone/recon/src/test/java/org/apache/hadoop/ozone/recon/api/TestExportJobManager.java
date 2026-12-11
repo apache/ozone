@@ -45,6 +45,7 @@ import org.apache.hadoop.ozone.recon.api.types.ExportJob.JobStatus;
 import org.apache.hadoop.ozone.recon.persistence.ContainerHealthSchemaManager;
 import org.apache.ozone.recon.schema.ContainerSchemaDefinition.UnHealthyContainerStates;
 import org.apache.ozone.recon.schema.generated.tables.records.UnhealthyContainersRecord;
+import org.apache.ozone.test.GenericTestUtils;
 import org.jooq.Cursor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -296,6 +297,9 @@ class TestExportJobManager {
 
     String failedJobId = manager.submitJob(STATE_MISSING);
     awaitStatus(failedJobId, JobStatus.FAILED, DEFAULT_AWAIT);
+    // The worker sets FAILED before the error message, so wait for the message as well.
+    GenericTestUtils.waitFor(() -> manager.getJob(failedJobId).getErrorMessage() != null, 50,
+        (int) DEFAULT_AWAIT.toMillis());
     assertThat(manager.getJob(failedJobId).getErrorMessage()).contains(exportDir.toString());
     assertThat(manager.getQueuePosition(failedJobId)).isZero();
 
