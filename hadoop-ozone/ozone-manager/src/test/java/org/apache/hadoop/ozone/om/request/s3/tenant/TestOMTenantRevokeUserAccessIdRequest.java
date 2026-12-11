@@ -134,7 +134,7 @@ public class TestOMTenantRevokeUserAccessIdRequest {
     revokeAndCommit(request);
     assertEquals(cutoff, metadataManager.getS3RevokedStsTokenTable().get(ACCESS_ID));
     assertEquals(cutoff, metadataManager.getS3RevokedStsTokenTable().getSkipCache(ACCESS_ID));
-    secretManager.storeSecret(ACCESS_ID, S3SecretValue.of(ACCESS_ID, "new-secret"));
+    secretManager.storeSecret(ACCESS_ID, S3SecretValue.of(ACCESS_ID, "new-secret", 3L));
     assertTrue(secretManager.hasS3Secret(ACCESS_ID));
     assertEquals(cutoff, metadataManager.getS3RevokedStsTokenTable().get(ACCESS_ID));
   }
@@ -208,6 +208,24 @@ public class TestOMTenantRevokeUserAccessIdRequest {
     assertEquals(Status.OK, response.getOMResponse().getStatus());
     assertNotNull(metadataManager.getSecret(ACCESS_ID));
 
+    commit(response);
+    assertNull(metadataManager.getSecret(ACCESS_ID));
+  }
+
+  @Test
+  public void testRevokeWithoutBatcherRemovesSecretAssignedBeforeFlush() throws Exception {
+    useSecretManagerWithoutBatcher();
+    // An assign is applied at 2, then the revoke at 3, before either is flushed.
+    S3SecretValue assigned = S3SecretValue.of(ACCESS_ID, "assigned-secret", 2L);
+    secretManager.updateCache(ACCESS_ID, assigned);
+    OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 3L);
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+
+    // Flushing the assign is skipped, since the revoke was applied after it.
+    secretManager.storeSecret(ACCESS_ID, assigned);
+    assertNull(secretManager.getSecret(ACCESS_ID));
+    assertEquals("old-secret", metadataManager.getSecret(ACCESS_ID).getAwsSecret());
     commit(response);
     assertNull(metadataManager.getSecret(ACCESS_ID));
   }

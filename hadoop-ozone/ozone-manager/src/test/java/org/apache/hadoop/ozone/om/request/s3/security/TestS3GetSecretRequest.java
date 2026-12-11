@@ -317,6 +317,64 @@ public class TestS3GetSecretRequest {
     assertNull(manager.getSecret(USER_ALICE));
   }
 
+  @Test
+  public void testFlushOfSetBeforeRevokeKeepsRevokeWithoutBatcher() throws IOException {
+    S3SecretManager manager = useSecretManagerWithoutBatcher(new AtomicBoolean());
+    manager.storeSecret(USER_ALICE, S3SecretValue.of(USER_ALICE, "old", 1));
+    manager.clearS3Cache(Collections.singletonList(1L));
+
+    // A set secret is applied at 2, then a revoke at 3, before either is flushed.
+    S3SecretValue set = S3SecretValue.of(USER_ALICE, "new", 2);
+    manager.updateCache(USER_ALICE, set);
+    OMRequest revoke = new S3RevokeSecretRequest(revokeSecretRequest(USER_ALICE)).preExecute(ozoneManager);
+    OMClientResponse revoked = new S3RevokeSecretRequest(revoke).validateAndUpdateCache(ozoneManager, 3);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, revoked.getOMResponse().getStatus());
+
+    // Flushing the set is skipped, since the revoke was applied after it.
+    manager.storeSecret(USER_ALICE, set);
+    assertNull(manager.getSecret(USER_ALICE));
+    assertEquals("old", omMetadataManager.getSecret(USER_ALICE).getAwsSecret());
+    try (BatchOperation batch = omMetadataManager.getStore().initBatchOperation()) {
+      revoked.checkAndUpdateDB(omMetadataManager, batch);
+      omMetadataManager.getStore().commitBatchOperation(batch);
+    }
+    manager.clearS3Cache(Arrays.asList(2L, 3L));
+
+    assertNull(omMetadataManager.getSecret(USER_ALICE));
+    assertNull(manager.getSecret(USER_ALICE));
+  }
+
+  @Test
+  public void testFlushOfSetBeforeRevokeKeepsRecreatedSecretWithoutBatcher() throws IOException {
+    S3SecretManager manager = useSecretManagerWithoutBatcher(new AtomicBoolean());
+    manager.storeSecret(USER_ALICE, S3SecretValue.of(USER_ALICE, "old", 1));
+    manager.clearS3Cache(Collections.singletonList(1L));
+
+    // A set secret is applied at 2, a revoke at 3 and a re-create at 4, before the set and the revoke are flushed.
+    S3SecretValue set = S3SecretValue.of(USER_ALICE, "new", 2);
+    manager.updateCache(USER_ALICE, set);
+    OMRequest revoke = new S3RevokeSecretRequest(revokeSecretRequest(USER_ALICE)).preExecute(ozoneManager);
+    OMClientResponse revoked = new S3RevokeSecretRequest(revoke).validateAndUpdateCache(ozoneManager, 3);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, revoked.getOMResponse().getStatus());
+    S3GetSecretRequest recreate = new S3GetSecretRequest(
+        new S3GetSecretRequest(s3GetSecretRequest(USER_ALICE)).preExecute(ozoneManager));
+    OMClientResponse recreated = recreate.validateAndUpdateCache(ozoneManager, 4);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, recreated.getOMResponse().getStatus());
+    String recreatedSecret = recreated.getOMResponse().getGetS3SecretResponse().getS3Secret().getAwsSecret();
+
+    // Flushing the set must not overwrite the re-created secret in the store.
+    manager.storeSecret(USER_ALICE, set);
+    try (BatchOperation batch = omMetadataManager.getStore().initBatchOperation()) {
+      revoked.checkAndUpdateDB(omMetadataManager, batch);
+      recreated.checkAndUpdateDB(omMetadataManager, batch);
+      omMetadataManager.getStore().commitBatchOperation(batch);
+    }
+    manager.clearS3Cache(Arrays.asList(2L, 3L, 4L));
+
+    assertEquals(recreatedSecret, omMetadataManager.getSecret(USER_ALICE).getAwsSecret());
+    assertEquals(recreatedSecret, manager.getSecret(USER_ALICE).getAwsSecret());
+  }
+
   /** Uses a secret manager whose store has no batcher, like an external store, backed by the OM DB. */
   private S3SecretManager useSecretManagerWithoutBatcher(AtomicBoolean failStore) throws IOException {
     S3SecretStore store = new S3SecretStore() {
