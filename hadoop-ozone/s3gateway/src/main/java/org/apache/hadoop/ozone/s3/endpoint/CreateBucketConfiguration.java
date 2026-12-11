@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import java.util.Collections;
 import java.util.List;
 import javax.xml.bind.annotation.XmlAccessType;
 import javax.xml.bind.annotation.XmlAccessorType;
@@ -25,7 +26,7 @@ import javax.xml.bind.annotation.XmlRootElement;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 
 /**
- * Request body of CreateBucket. Only the bucket type is read, other elements are ignored.
+ * Request body of CreateBucket. Only the bucket type and tags are read, other elements are ignored.
  */
 @XmlAccessorType(XmlAccessType.FIELD)
 @XmlRootElement(name = "CreateBucketConfiguration", namespace = S3Consts.S3_XML_NAMESPACE)
@@ -35,6 +36,9 @@ public class CreateBucketConfiguration {
   @XmlElement(name = "Bucket")
   private List<BucketInfo> buckets;
 
+  @XmlElement(name = "Tags")
+  private List<S3Tagging.TagSet> tagSets;
+
   /**
    * Returns the requested bucket type, or null if the request does not specify one.
    *
@@ -43,6 +47,16 @@ public class CreateBucketConfiguration {
   public String getBucketType() {
     BucketInfo bucket = single(buckets, "Bucket");
     return bucket == null ? null : single(bucket.types, "Type");
+  }
+
+  /**
+   * Returns the requested bucket tags, or an empty list if the request does not specify any.
+   *
+   * @throws IllegalArgumentException if {@code Tags} is repeated
+   */
+  public List<S3Tagging.Tag> getTags() {
+    S3Tagging.TagSet tagSet = single(tagSets, "Tags");
+    return tagSet == null ? Collections.emptyList() : tagSet.getTags();
   }
 
   private static <T> T single(List<T> elements, String name) {

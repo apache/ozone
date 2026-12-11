@@ -660,6 +660,10 @@ public class RpcClient implements ClientProtocol {
             + " not support Erasure Coded replication.");
       }
     }
+    if (!bucketArgs.getTags().isEmpty() && !OzoneManagerVersion.S3_BUCKET_TAGGING_API.isSupportedBy(getOmVersion())) {
+      throw new OMException("OzoneManager does not support S3 bucket tagging API",
+          OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
 
     final String owner;
     // If S3 auth exists, set owner name to the short user name derived from the
@@ -688,6 +692,7 @@ public class RpcClient implements ClientProtocol {
         .setBucketName(bucketName)
         .setIsVersionEnabled(isVersionEnabled)
         .addAllMetadata(bucketArgs.getMetadata())
+        .setTags(bucketArgs.getTags())
         .setStorageType(storageType)
         .setSourceVolume(bucketArgs.getSourceVolume())
         .setSourceBucket(bucketArgs.getSourceBucket())

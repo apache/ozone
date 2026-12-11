@@ -844,6 +844,23 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testCreateBucketWithTags() {
+    final String bucketName = getBucketName();
+    s3Client.createBucket(b -> b.bucket(bucketName)
+        .createBucketConfiguration(c -> c.tags(
+            Tag.builder().key("tag-key1").value("tag-value1").build(),
+            Tag.builder().key("tag-key2").value("tag-value2").build())));
+
+    GetBucketTaggingResponse taggingResult = s3Client.getBucketTagging(
+        GetBucketTaggingRequest.builder().bucket(bucketName).build());
+    Map<String, String> actualTags = taggingResult.tagSet().stream()
+        .collect(Collectors.toMap(Tag::key, Tag::value));
+    assertEquals(2, actualTags.size());
+    assertEquals("tag-value1", actualTags.get("tag-key1"));
+    assertEquals("tag-value2", actualTags.get("tag-key2"));
+  }
+
+  @Test
   public void testGetObjectWithMalformedReadConsistencyHeader() {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();
