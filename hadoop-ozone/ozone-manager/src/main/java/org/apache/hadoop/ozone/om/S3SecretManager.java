@@ -109,10 +109,11 @@ public interface S3SecretManager {
     }
   }
 
-  default void invalidateCacheEntry(String id) {
+  default void invalidateCacheEntry(String id, long transactionLogIndex) {
     S3SecretCache cache = cache();
     if (cache != null) {
-      cache.invalidate(id);
+      cache.invalidate(id, transactionLogIndex);
+      TableCacheUpdateTracker.recordCacheUpdate(S3_SECRET_TABLE);
     }
   }
 

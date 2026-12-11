@@ -343,6 +343,22 @@ public class TestOmLifeCycleConfiguration {
     assertNull(noMatch.getExpiration(keyInfo("other/a", Collections.emptyMap(), modificationTime), "other/a"));
   }
 
+  @Test
+  public void testGetExpirationSkipsExpiryBeyondEpochMillis() throws OMException {
+    long modificationTime = Instant.parse("2026-11-25T10:30:00Z").toEpochMilli();
+    OmLCRule farFuture = getOmLCRuleBuilder("far-future", "", true, 0, null)
+        .setAction(new OmLCExpiration.Builder().setDate("+300000000-01-01T00:00:00Z").build()).build();
+
+    OmLifecycleConfiguration onlyFarFuture = getOmLifecycleConfiguration("volume", "bucket",
+        Collections.singletonList(farFuture)).build();
+    assertNull(onlyFarFuture.getExpiration(keyInfo("logs/a", Collections.emptyMap(), modificationTime), "logs/a"));
+
+    // Another matching rule still gives the expiration.
+    OmLifecycleConfiguration withDays = getOmLifecycleConfiguration("volume", "bucket", Arrays.asList(
+        farFuture, getOmLCRuleBuilder("logs", "logs/", true, 2, null).build())).build();
+    assertExpiration("logs", "2026-11-28T00:00:00Z", withDays, "logs/a", Collections.emptyMap(), modificationTime);
+  }
+
   private static void assertExpiration(String ruleId, String expiryTime, OmLifecycleConfiguration lcc,
       String keyName, Map<String, String> tags, long modificationTime) {
     LifecycleExpirationInfo expiration = lcc.getExpiration(keyInfo(keyName, tags, modificationTime), keyName);
