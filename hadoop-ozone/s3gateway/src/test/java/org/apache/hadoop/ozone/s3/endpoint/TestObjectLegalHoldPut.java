@@ -115,7 +115,7 @@ public class TestObjectLegalHoldPut {
 
   @Test
   public void testPutLegalHoldPayloadTooLarge() throws Exception {
-    String body = legalHold("ON") + StringUtils.repeat(' ', 64 * 1024);
+    String body = legalHold("ON") + StringUtils.repeat(' ', S3Consts.S3_OBJECT_LOCK_MAX_BODY_SIZE);
 
     assertErrorResponse(PAYLOAD_TOO_LARGE, () -> putLegalHold(mockedEndpoint, BUCKET_NAME, KEY_NAME, body));
 

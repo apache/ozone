@@ -92,7 +92,8 @@ public class S3PutObjectLegalHoldRequest extends OMKeyRequest {
 
   /**
    * With native ACLs a legal hold can only be changed by the bucket owner, the volume owner or an Ozone
-   * administrator, because any ACL type can be granted to other users. Other authorizers check WRITE on the key.
+   * administrator, because any ACL type can be granted to other users. A blacklisted user is denied first, as in
+   * {@code OzoneNativeAuthorizer}. Other authorizers check WRITE on the key.
    */
   private void checkAclPermission(OzoneManager ozoneManager, KeyArgs keyArgs) throws IOException {
     String volumeName = keyArgs.getVolumeName();
@@ -102,8 +103,8 @@ public class S3PutObjectLegalHoldRequest extends OMKeyRequest {
       String bucketOwner = ozoneManager.getBucketOwner(volumeName, bucketName, ACLType.WRITE,
           OzoneObj.ResourceType.KEY);
       String volumeOwner = ozoneManager.getVolumeOwner(volumeName, ACLType.WRITE, OzoneObj.ResourceType.KEY);
-      if (!ozoneManager.isAdmin(ugi) && !ozoneManager.isOwner(ugi, bucketOwner)
-          && !ozoneManager.isOwner(ugi, volumeOwner)) {
+      if (ozoneManager.isBlacklisted(ugi) || (!ozoneManager.isAdmin(ugi)
+          && !ozoneManager.isOwner(ugi, bucketOwner) && !ozoneManager.isOwner(ugi, volumeOwner))) {
         throw new OMException("Legal hold can only be set by cluster Admin, bucket Owner or volume Owner",
             PERMISSION_DENIED);
       }

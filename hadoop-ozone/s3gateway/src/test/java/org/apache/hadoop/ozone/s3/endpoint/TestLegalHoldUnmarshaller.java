@@ -54,6 +54,14 @@ public class TestLegalHoldUnmarshaller {
     assertEquals("Unsupported or invalid legal hold element: " + element, ex.getMessage());
   }
 
+  @Test
+  public void rejectDuplicateStatus() {
+    WebApplicationException ex = assertThrows(WebApplicationException.class,
+        () -> unmarshall("<LegalHold><Status>ON</Status><Status>OFF</Status></LegalHold>"));
+
+    assertEquals("Duplicate legal hold element: Status", ex.getMessage());
+  }
+
   private static S3LegalHold unmarshall(String xml) {
     return new LegalHoldUnmarshaller().readFrom(new ByteArrayInputStream(xml.getBytes(UTF_8)));
   }

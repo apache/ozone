@@ -135,6 +135,19 @@ public class TestS3PutObjectLegalHoldRequest extends OMKeyRequestTests {
     assertThat(message.getFormattedMessage()).contains("ret=FAILURE");
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"admin", "bucketOwner", "volumeOwner"})
+  public void testPreExecuteNativeAclsDenyBlacklisted(String user) throws Exception {
+    useNativeAcls(volumeName, bucketName);
+    when(ozoneManager.isBlacklisted(any(UserGroupInformation.class))).thenReturn(true);
+    S3PutObjectLegalHoldRequest request = getPutObjectLegalHoldRequest(createPutObjectLegalHoldRequest(true));
+    request.setUGI(UserGroupInformation.createRemoteUser(user));
+
+    OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+
+    assertEquals(PERMISSION_DENIED, e.getResult());
+  }
+
   @Test
   public void testPreExecuteNativeAclsOnLinkCheckSourceBucket() throws Exception {
     resolveRequestedBucketAsLinkTo("source-volume", "source-bucket");
