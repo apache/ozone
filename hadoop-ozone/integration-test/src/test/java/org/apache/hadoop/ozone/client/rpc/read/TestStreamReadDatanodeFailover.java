@@ -220,7 +220,7 @@ class TestStreamReadDatanodeFailover {
   void testStreamReadAfterUnbuffer(long preReadSize) throws Exception {
     OzoneConfiguration streamConf = streamReadConfig(cluster.getConf());
     OzoneClientConfig clientConfig = streamConf.getObject(OzoneClientConfig.class);
-    clientConfig.setStreamReadMaxPreReadSize(preReadSize);
+    clientConfig.setStreamReadPreReadSize(preReadSize);
     streamConf.setFromObject(clientConfig);
     try (OzoneClient client = OzoneClientFactory.getRpcClient(streamConf)) {
       BucketForTesting bucket = BucketForTesting.newBuilder(client).build();

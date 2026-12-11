@@ -320,7 +320,6 @@ public class OzoneConfiguration extends Configuration implements MutableConfigur
     Configuration.addDeprecations(new DeprecationDelta[]{
         new DeprecationDelta("ozone.datanode.pipeline.limit",
             ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT),
-        new DeprecationDelta("ozone.client.stream.read.pre-read-size", "ozone.client.stream.read.max-pre-read-size"),
         new DeprecationDelta(HDDS_DATANODE_RATIS_PREFIX_KEY + "."
            + RaftServerConfigKeys.PREFIX + "." + "rpcslowness.timeout",
            HDDS_DATANODE_RATIS_PREFIX_KEY + "."

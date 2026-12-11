@@ -20,6 +20,7 @@ package org.apache.hadoop.hdds.scm;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_BYTES_PER_CHECKSUM_MIN_SIZE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
@@ -28,6 +29,8 @@ import org.apache.hadoop.hdds.conf.Config;
 import org.apache.hadoop.hdds.conf.ConfigurationReflectionUtil;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TestOzoneClientConfig {
 
@@ -94,15 +97,14 @@ class TestOzoneClientConfig {
   @Test
   public void testStreamReadConfigParsing() {
     OzoneConfiguration conf = new OzoneConfiguration();
-    conf.set("ozone.client.stream.read.min-pre-read-size", "65536");
-    conf.set("ozone.client.stream.read.max-pre-read-size", "67108864");
+    conf.set("ozone.client.stream.read.pre-read-size", "67108864");
     conf.set("ozone.client.stream.read.response-data-size", "2097152");
     conf.set("ozone.client.stream.read.timeout", "5s");
     conf.set("ozone.client.stream.read.max-concurrent-streams", "12");
 
     OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
 
-    assertEquals(64L << 10, clientConfig.getStreamReadMinPreReadSize());
+    assertEquals(64L << 20, clientConfig.getStreamReadMinPreReadSize());
     assertEquals(64L << 20, clientConfig.getStreamReadMaxPreReadSize());
     assertEquals(2 << 20, clientConfig.getStreamReadResponseDataSize());
     assertEquals(Duration.ofSeconds(5), clientConfig.getStreamReadTimeout());
@@ -112,14 +114,24 @@ class TestOzoneClientConfig {
   }
 
   @Test
-  public void testDeprecatedStreamReadPreReadSizeSetsTheMaximum() {
+  public void testStreamReadPreReadSizeMinMax() {
+    OzoneClientConfig defaults = new OzoneConfiguration().getObject(OzoneClientConfig.class);
+    assertEquals(128L << 10, defaults.getStreamReadMinPreReadSize());
+    assertEquals(32L << 20, defaults.getStreamReadMaxPreReadSize());
+
     OzoneConfiguration conf = new OzoneConfiguration();
-    conf.set("ozone.client.stream.read.pre-read-size", "67108864");
-
+    conf.set("ozone.client.stream.read.pre-read-size", "65536, 1048576");
     OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
+    assertEquals(64L << 10, clientConfig.getStreamReadMinPreReadSize());
+    assertEquals(1L << 20, clientConfig.getStreamReadMaxPreReadSize());
+  }
 
-    assertEquals(128L << 10, clientConfig.getStreamReadMinPreReadSize());
-    assertEquals(64L << 20, clientConfig.getStreamReadMaxPreReadSize());
+  @ParameterizedTest
+  @ValueSource(strings = {"1048576,65536", "0,65536", "1,2,3"})
+  public void testInvalidStreamReadPreReadSize(String value) {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set("ozone.client.stream.read.pre-read-size", value);
+    assertThrows(IllegalArgumentException.class, () -> conf.getObject(OzoneClientConfig.class));
   }
 
   @Test

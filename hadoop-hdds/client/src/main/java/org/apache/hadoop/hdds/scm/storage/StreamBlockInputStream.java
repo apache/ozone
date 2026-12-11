@@ -93,7 +93,8 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   private ReadBuffer readBuffer;
   private long position = 0;
   private long requestedLength = 0;
-  private long nextPreReadSize;
+  // The pre-read of the last request; 0 after open and after a seek.
+  private long preReadSize;
   private StreamingReader streamingReader;
 
   private final boolean verifyChecksum;
@@ -118,9 +119,10 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
     this.verifyChecksum = config.isChecksumVerify();
     this.retryPolicy = getReadRetryPolicy(config);
     this.refreshFunction = refreshFunction;
+    this.minPreReadSize = config.getStreamReadMinPreReadSize();
     this.maxPreReadSize = config.getStreamReadMaxPreReadSize();
-    this.minPreReadSize = Math.min(config.getStreamReadMinPreReadSize(), maxPreReadSize);
-    this.nextPreReadSize = minPreReadSize;
+    Preconditions.assertTrue(minPreReadSize <= maxPreReadSize,
+        () -> "minPreReadSize = " + minPreReadSize + " > maxPreReadSize = " + maxPreReadSize);
     this.responseDataSize = config.getStreamReadResponseDataSize();
     this.readTimeout = config.getStreamReadTimeout();
     this.readTimeoutNanos = readTimeout.toNanos();
@@ -333,7 +335,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
       // Only rewind the request high-watermark when the buffered (already requested/served) data cannot be reused;
       // otherwise we would re-request data that is still buffered.
       requestedLength = pos;
-      nextPreReadSize = minPreReadSize;
+      preReadSize = 0;
     }
   }
 
@@ -480,11 +482,11 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   synchronized void readBlock(int length, boolean preRead) throws IOException {
     final long outstanding = requestedLength - position;  // bytes requested from the datanode but not yet consumed
     final long required = length - outstanding;           // bytes required to fulfill this call
-    final long preReadLength = preRead ? nextPreReadSize : 0;
-    if (required <= 0 && outstanding >= getPreReadRefillThreshold(preReadLength)) {
+    if (required <= 0 && outstanding >= getPreReadRefillThreshold(preRead ? preReadSize : 0)) {
       // Safe to skip: already has the required bytes and exceeded the refill threshold
       return;
     }
+    final long preReadLength = preRead ? nextPreReadSize() : 0;
     // Clamp so requestedLength never exceeds blockLength: requesting past the end
     // produces an offset the DataNode cannot serve, causing a read timeout.
     final long readLength = Math.min(required + preReadLength, blockLength - requestedLength);
@@ -495,9 +497,13 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
       readBlockImpl(readLength);
       requestedLength += readLength;
       if (preRead) {
-        nextPreReadSize = Math.min(2 * nextPreReadSize, maxPreReadSize);
+        preReadSize = preReadLength;
       }
     }
+  }
+
+  private long nextPreReadSize() {
+    return preReadSize == 0 ? minPreReadSize : Math.min(2 * preReadSize, maxPreReadSize);
   }
 
   synchronized void readBlockImpl(long length) throws IOException {

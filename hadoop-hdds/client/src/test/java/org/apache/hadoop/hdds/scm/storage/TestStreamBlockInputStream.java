@@ -194,7 +194,7 @@ public class TestStreamBlockInputStream {
   public void testCustomStreamReadConfigIsApplied() throws Exception {
     // Arrange: create a config with non-default values
     OzoneClientConfig clientConfig = newStreamReadConfig();
-    clientConfig.setStreamReadMaxPreReadSize(64L << 20);
+    clientConfig.setStreamReadPreReadSize(64L << 20);
     clientConfig.setStreamReadResponseDataSize(2 << 20);
 
     // Sanity check
@@ -565,6 +565,11 @@ public class TestStreamBlockInputStream {
 
   private XceiverClientGrpc mockOffsetAwareStreamingReadClient(byte[] data,
       ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver) throws Exception {
+    return mockOffsetAwareStreamingReadClient(data, requestObserver, data.length);
+  }
+
+  private XceiverClientGrpc mockOffsetAwareStreamingReadClient(byte[] data,
+      ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver, int responseSize) throws Exception {
     XceiverClientGrpc xceiverClient = mock(XceiverClientGrpc.class);
     Map<StreamingReadResponse, StreamingReaderSpi> readersByResponse = new ConcurrentHashMap<>();
     doAnswer(invocation -> {
@@ -587,8 +592,9 @@ public class TestStreamBlockInputStream {
         reader.onCompleted();
         return null;
       }
-      byte[] slice = Arrays.copyOfRange(data, start, end);
-      reader.onNext(buildResponseProto(slice, offset));
+      for (int from = start; from < end; from += responseSize) {
+        reader.onNext(buildResponseProto(Arrays.copyOfRange(data, from, Math.min(from + responseSize, end)), from));
+      }
       if (end >= data.length) {
         reader.onCompleted();
       }
@@ -609,7 +615,7 @@ public class TestStreamBlockInputStream {
 
     OzoneClientConfig clientConfig = newStreamReadConfig();
     clientConfig.setStreamReadResponseDataSize(responseSize);
-    clientConfig.setStreamReadMaxPreReadSize(preReadSize);
+    clientConfig.setStreamReadPreReadSize(preReadSize);
 
     BlockID blockID = new BlockID(1L, 21L);
     byte[] data = new byte[blockLength];
@@ -675,13 +681,14 @@ public class TestStreamBlockInputStream {
   }
 
   /**
-   * The pre-read starts at the minimum and doubles with each request of a sequential read, so a long read reaches the
-   * maximum.
+   * The pre-read starts at the minimum. It is refilled once less than half of it is left, and each refill doubles it,
+   * so a long read reaches the maximum. The responses are smaller than the window, as from a datanode, so every read
+   * gets to decide about a refill.
    */
   @Test
   public void testPreReadGrowsOnSequentialReads() throws Exception {
     final byte[] data = sequentialBytes(4096 * KB);
-    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class), 64 * KB);
 
     try (StreamBlockInputStream sbis = newStreamWithPreRead(client, data.length, 128 * KB, 1024 * KB)) {
       final ByteBuffer all = ByteBuffer.allocate(data.length);
@@ -692,7 +699,8 @@ public class TestStreamBlockInputStream {
       assertArrayEquals(data, all.array());
     }
 
-    assertEquals(Arrays.asList("0+192", "192+320", "512+576", "1088+1088", "2176+1088", "3264+832"),
+    assertEquals(Arrays.asList(
+        "0+192", "192+320", "512+512", "1024+896", "1920+640", "2560+640", "3200+640", "3840+256"),
         requestedRangesInKb(client));
   }
 
@@ -729,15 +737,15 @@ public class TestStreamBlockInputStream {
     assertEquals(Arrays.asList("0+128", "128+192", "320+320", "2048+128", "2176+192"), requestedRangesInKb(client));
   }
 
-  /** The pre-read is never above the maximum, and a maximum of 0 requests only the bytes of each read. */
+  /** A single pre-read size is a window that does not grow, and 0 requests only the bytes of each read. */
   @ParameterizedTest
   @ValueSource(ints = {0, 32})
-  public void testMinPreReadSizeIsLimitedToMax(int preReadKb) throws Exception {
+  public void testSinglePreReadSizeDoesNotGrow(int preReadKb) throws Exception {
     final byte[] data = sequentialBytes(1024 * KB);
     XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
     final int requestKb = 4 + preReadKb;
 
-    try (StreamBlockInputStream sbis = newStreamWithPreRead(client, data.length, 128 * KB, preReadKb * KB)) {
+    try (StreamBlockInputStream sbis = newStreamWithPreRead(client, data.length, preReadKb * KB, preReadKb * KB)) {
       while (sbis.getPos() <= requestKb * KB) {
         assertEquals(4 * KB, sbis.read(ByteBuffer.allocate(4 * KB)));
       }
@@ -757,8 +765,7 @@ public class TestStreamBlockInputStream {
   private StreamBlockInputStream newStreamWithPreRead(XceiverClientGrpc client, long blockLength, long minPreReadSize,
       long maxPreReadSize) throws Exception {
     OzoneClientConfig clientConfig = newStreamReadConfig();
-    clientConfig.setStreamReadMinPreReadSize(minPreReadSize);
-    clientConfig.setStreamReadMaxPreReadSize(maxPreReadSize);
+    clientConfig.setStreamReadPreReadSize(minPreReadSize, maxPreReadSize);
     XceiverClientFactory factory = mock(XceiverClientFactory.class);
     when(factory.acquireClientForReadData(any(Pipeline.class))).thenReturn(client);
     return new StreamBlockInputStream(newBlockInfo(new BlockID(1L, 18017L), blockLength), mockStandalonePipeline(),
@@ -829,7 +836,7 @@ public class TestStreamBlockInputStream {
   @ValueSource(longs = {1024, 4})
   public void testReadAfterUnbufferResumesFromPosition(long preReadSize) throws Exception {
     OzoneClientConfig clientConfig = newStreamReadConfig();
-    clientConfig.setStreamReadMaxPreReadSize(preReadSize);
+    clientConfig.setStreamReadPreReadSize(preReadSize);
     // Keep the test fast if a stale request offset makes the read wait for a response that never comes.
     clientConfig.setStreamReadTimeout(Duration.ofMillis(500));
     clientConfig.setMaxReadRetryCount(0);
@@ -879,7 +886,7 @@ public class TestStreamBlockInputStream {
   private OzoneClientConfig newStreamReadConfig() {
     OzoneClientConfig clientConfig = new OzoneClientConfig();
     clientConfig.setChecksumVerify(false);
-    clientConfig.setStreamReadMaxPreReadSize(0);
+    clientConfig.setStreamReadPreReadSize(0);
     clientConfig.setStreamReadResponseDataSize(1024);
     clientConfig.setStreamReadTimeout(STREAM_READ_TIMEOUT);
     return clientConfig;
@@ -1238,7 +1245,7 @@ public class TestStreamBlockInputStream {
   @Test
   public void testReadWithoutNewRequestGetsFreshTimeoutBudget() throws Exception {
     OzoneClientConfig clientConfig = newStreamReadConfig();
-    clientConfig.setStreamReadMaxPreReadSize(10);
+    clientConfig.setStreamReadPreReadSize(10);
     clientConfig.setStreamReadTimeout(Duration.ofMillis(500));
     BlockID blockID = new BlockID(1L, 13L);
     Pipeline pipeline = mockStandalonePipeline();
