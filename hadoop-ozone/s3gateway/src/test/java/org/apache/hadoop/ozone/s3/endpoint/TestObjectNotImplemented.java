@@ -69,7 +69,7 @@ public class TestObjectNotImplemented {
     assertSucceeds(() -> put(objectEndpoint, BUCKET_NAME, KEY_NAME, CONTENT));
   }
 
-  /** Object subresources that are not implemented for PUT and DELETE. */
+  /** Object subresources that are not implemented for DELETE. */
   private static Stream<String> subresources() {
     return Stream.of(QueryParams.ACL, QueryParams.ANNOTATION, QueryParams.ATTRIBUTES, QueryParams.ENCRYPTION,
         QueryParams.LEGAL_HOLD, QueryParams.RENAME_OBJECT, QueryParams.RETENTION, QueryParams.TORRENT,
@@ -82,6 +82,11 @@ public class TestObjectNotImplemented {
         && !QueryParams.RETENTION.equals(subresource));
   }
 
+  /** Same as {@link #subresources()}, except PutObjectLegalHold, which is implemented. */
+  private static Stream<String> putSubresources() {
+    return subresources().filter(subresource -> !QueryParams.LEGAL_HOLD.equals(subresource));
+  }
+
   @ParameterizedTest
   @MethodSource("getSubresources")
   public void getIsNotImplemented(String subresource) {
@@ -91,7 +96,7 @@ public class TestObjectNotImplemented {
   }
 
   @ParameterizedTest
-  @MethodSource("subresources")
+  @MethodSource("putSubresources")
   public void putIsNotImplementedAndDoesNotOverwriteObject(String subresource) throws IOException {
     objectEndpoint.queryParamsForTest().set(subresource, "");
 

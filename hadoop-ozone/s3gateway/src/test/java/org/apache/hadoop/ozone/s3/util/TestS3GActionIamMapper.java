@@ -52,6 +52,7 @@ public class TestS3GActionIamMapper {
     assertEquals("GetObjectRetention", S3GActionIamMapper.toS3ActionString(S3GAction.GET_OBJECT_RETENTION));
     assertEquals("PutObjectTagging", S3GActionIamMapper.toS3ActionString(S3GAction.PUT_OBJECT_TAGGING));
     assertEquals("DeleteObjectTagging", S3GActionIamMapper.toS3ActionString(S3GAction.DELETE_OBJECT_TAGGING));
+    assertEquals("PutObjectLegalHold", S3GActionIamMapper.toS3ActionString(S3GAction.PUT_OBJECT_LEGAL_HOLD));
     assertEquals("GetObjectAcl", S3GActionIamMapper.toS3ActionString(S3GAction.GET_OBJECT_ACL));
     assertEquals("PutObjectAcl", S3GActionIamMapper.toS3ActionString(S3GAction.PUT_OBJECT_ACL));
     assertEquals("GetObjectAttributes", S3GActionIamMapper.toS3ActionString(S3GAction.GET_OBJECT_ATTRIBUTES));

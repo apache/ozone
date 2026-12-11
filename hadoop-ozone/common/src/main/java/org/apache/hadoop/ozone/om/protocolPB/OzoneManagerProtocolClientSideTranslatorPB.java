@@ -214,6 +214,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Prepare
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PrepareStatusRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PrepareStatusResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PutBucketTaggingRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PutObjectLegalHoldRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PutObjectTaggingRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RangerBGSyncRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RangerBGSyncResponse;
@@ -3055,6 +3056,28 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
 
     OMRequest.Builder omRequest = createOMRequest(Type.DeleteObjectTagging)
         .setDeleteObjectTaggingRequest(req);
+    if (args.isAssumeS3Context()) {
+      omRequest.setAssumeS3Context(true);
+    }
+
+    OMResponse omResponse = submitRequest(omRequest.build());
+    handleError(omResponse);
+  }
+
+  @Override
+  public void setObjectLegalHold(OmKeyArgs args, boolean legalHold) throws IOException {
+    KeyArgs keyArgs = KeyArgs.newBuilder()
+        .setVolumeName(args.getVolumeName())
+        .setBucketName(args.getBucketName())
+        .setKeyName(args.getKeyName())
+        .build();
+
+    PutObjectLegalHoldRequest req = PutObjectLegalHoldRequest.newBuilder()
+        .setKeyArgs(keyArgs)
+        .setLegalHold(legalHold)
+        .build();
+
+    OMRequest.Builder omRequest = createOMRequest(Type.PutObjectLegalHold).setPutObjectLegalHoldRequest(req);
     if (args.isAssumeS3Context()) {
       omRequest.setAssumeS3Context(true);
     }

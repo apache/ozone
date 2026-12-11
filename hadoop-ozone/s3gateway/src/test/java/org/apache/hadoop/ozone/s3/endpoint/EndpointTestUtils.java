@@ -178,6 +178,18 @@ public final class EndpointTestUtils {
     }
   }
 
+  /** Put legal hold on key. */
+  public static Response putLegalHold(ObjectEndpoint subject, String bucket, String key, String content)
+      throws IOException, OS3Exception {
+    subject.queryParamsForTest().set(S3Consts.QueryParams.LEGAL_HOLD, "");
+    when(subject.getContext().getMethod()).thenReturn(HttpMethod.PUT);
+    setLengthHeader(subject, content);
+
+    try (ByteArrayInputStream body = new ByteArrayInputStream(content.getBytes(UTF_8))) {
+      return subject.put(bucket, key, body);
+    }
+  }
+
   /** Put with content, part number, upload ID. */
   public static Response put(
       ObjectEndpoint subject,

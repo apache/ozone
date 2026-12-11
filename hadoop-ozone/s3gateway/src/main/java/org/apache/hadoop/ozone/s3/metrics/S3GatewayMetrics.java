@@ -103,6 +103,8 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   private @Metric MutableCounterLong deleteObjectTaggingFailure;
   private @Metric MutableCounterLong getObjectRetentionSuccess;
   private @Metric MutableCounterLong getObjectRetentionFailure;
+  private @Metric MutableCounterLong putObjectLegalHoldSuccess;
+  private @Metric MutableCounterLong putObjectLegalHoldFailure;
   private @Metric MutableCounterLong getBucketTaggingSuccess;
   private @Metric MutableCounterLong getBucketTaggingFailure;
   private @Metric MutableCounterLong putBucketTaggingSuccess;
@@ -288,6 +290,12 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   @Metric(about = "Latency for failing to get object retention of a key in nanoseconds")
   private PerformanceMetrics getObjectRetentionFailureLatencyNs;
 
+  @Metric(about = "Latency for successful put object legal hold of a key in nanoseconds")
+  private PerformanceMetrics putObjectLegalHoldSuccessLatencyNs;
+
+  @Metric(about = "Latency for failing to put object legal hold of a key in nanoseconds")
+  private PerformanceMetrics putObjectLegalHoldFailureLatencyNs;
+
   @Metric(about = "Latency for successful get bucket tagging in nanoseconds")
   private PerformanceMetrics getBucketTaggingSuccessLatencyNs;
 
@@ -471,6 +479,10 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     getObjectRetentionSuccessLatencyNs.snapshot(recordBuilder, true);
     getObjectRetentionFailure.snapshot(recordBuilder, true);
     getObjectRetentionFailureLatencyNs.snapshot(recordBuilder, true);
+    putObjectLegalHoldSuccess.snapshot(recordBuilder, true);
+    putObjectLegalHoldSuccessLatencyNs.snapshot(recordBuilder, true);
+    putObjectLegalHoldFailure.snapshot(recordBuilder, true);
+    putObjectLegalHoldFailureLatencyNs.snapshot(recordBuilder, true);
     getBucketTaggingSuccess.snapshot(recordBuilder, true);
     getBucketTaggingSuccessLatencyNs.snapshot(recordBuilder, true);
     getBucketTaggingFailure.snapshot(recordBuilder, true);
@@ -752,6 +764,16 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     this.getObjectRetentionFailureLatencyNs.add(Time.monotonicNowNanos() - startNanos);
   }
 
+  public void updatePutObjectLegalHoldSuccessStats(long startNanos) {
+    this.putObjectLegalHoldSuccess.incr();
+    this.putObjectLegalHoldSuccessLatencyNs.add(Time.monotonicNowNanos() - startNanos);
+  }
+
+  public void updatePutObjectLegalHoldFailureStats(long startNanos) {
+    this.putObjectLegalHoldFailure.incr();
+    this.putObjectLegalHoldFailureLatencyNs.add(Time.monotonicNowNanos() - startNanos);
+  }
+
   public void updateGetBucketTaggingSuccessStats(long startNanos) {
     this.getBucketTaggingSuccess.incr();
     this.getBucketTaggingSuccessLatencyNs.add(Time.monotonicNowNanos() - startNanos);
@@ -973,6 +995,14 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
 
   public long getGetObjectRetentionFailure() {
     return getObjectRetentionFailure.value();
+  }
+
+  public long getPutObjectLegalHoldSuccess() {
+    return putObjectLegalHoldSuccess.value();
+  }
+
+  public long getPutObjectLegalHoldFailure() {
+    return putObjectLegalHoldFailure.value();
   }
 
   public long getGetBucketTaggingSuccess() {

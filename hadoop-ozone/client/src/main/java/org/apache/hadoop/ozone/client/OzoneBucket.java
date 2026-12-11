@@ -1364,6 +1364,16 @@ public class OzoneBucket extends WithMetadata {
   }
 
   /**
+   * Sets the legal hold of an existing key.
+   * @param keyName Key name.
+   * @param hold true to set the legal hold, false to release it.
+   * @throws IOException
+   */
+  public void setObjectLegalHold(String keyName, boolean hold) throws IOException {
+    proxy.setObjectLegalHold(volumeName, name, keyName, hold);
+  }
+
+  /**
    * Gets the lifecycle configuration information.
    * @return OzoneLifecycleConfiguration or exception is thrown.
    * @throws IOException

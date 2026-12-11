@@ -923,6 +923,12 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
+  public void setObjectLegalHold(String volumeName, String bucketName, String keyName, boolean legalHold)
+      throws IOException {
+    delegate.setObjectLegalHold(volumeName, bucketName, keyName, legalHold);
+  }
+
+  @Override
   public AssumeRoleResponseInfo assumeRole(String roleArn, String roleSessionName, int durationSeconds,
       String awsIamSessionPolicy, String requestId) throws IOException {
     return delegate.assumeRole(roleArn, roleSessionName, durationSeconds, awsIamSessionPolicy, requestId);
