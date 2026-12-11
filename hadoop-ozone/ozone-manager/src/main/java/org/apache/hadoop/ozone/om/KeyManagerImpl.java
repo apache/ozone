@@ -591,7 +591,7 @@ public class KeyManagerImpl implements KeyManager {
     try {
       keyName = OMClientRequest
           .validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(), keyName,
-              bucketLayout, true);
+              bucketLayout);
 
       if (bucketLayout.isFileSystemOptimized()) {
         value = getOmKeyInfoFSO(volumeName, bucketName, keyName);

@@ -104,11 +104,9 @@ public final class OzoneFSUtils {
    *
    * @param path the path to validate
    * @param allowLeadingSlash whether leading slash is allowed (true) or invalid (false)
-   * @param allowColonInParent whether parent directory names may contain colons
    * @return true if path components are valid, false otherwise
    */
-  private static boolean validateKeyPathComponents(String path, boolean allowLeadingSlash,
-      boolean allowColonInParent) {
+  private static boolean validateKeyPathComponents(String path, boolean allowLeadingSlash) {
     if (allowLeadingSlash) {
       if (!path.startsWith(Path.SEPARATOR)) {
         return false;
@@ -123,7 +121,7 @@ public final class OzoneFSUtils {
     for (int i = 0; i < components.length; i++) {
       String element = components[i];
       if (element.equals(".") ||
-          (element.contains(":") && (!allowColonInParent || i == components.length - 1)) ||
+          element.contains(":") ||
           element.contains("/") ||
           element.equals("..")) {
         return false;
@@ -219,7 +217,7 @@ public final class OzoneFSUtils {
    * names which contain a ":" or "//", or other non-canonical paths.
    */
   public static boolean isValidName(String path) {
-    return validateKeyPathComponents(path, true, false);
+    return validateKeyPathComponents(path, true);
   }
 
   /**
@@ -233,14 +231,6 @@ public final class OzoneFSUtils {
    * @throws OMException if path is invalid
    */
   public static String isValidKeyPath(String path, boolean throwOnEmpty) throws OMException {
-    return isValidKeyPath(path, throwOnEmpty, false);
-  }
-
-  /**
-   * Validates a key path, optionally allowing colons in parent directory names.
-   */
-  public static String isValidKeyPath(String path, boolean throwOnEmpty, boolean allowColonInParent)
-      throws OMException {
     if (path.isEmpty()) {
       if (throwOnEmpty) {
         throw new OMException("Invalid KeyPath, empty keyName",
@@ -249,7 +239,7 @@ public final class OzoneFSUtils {
       return path;
     }
 
-    if (!validateKeyPathComponents(path, false, allowColonInParent)) {
+    if (!validateKeyPathComponents(path, false)) {
       throw new OMException("Invalid KeyPath " + path, INVALID_KEY_NAME);
     }
 

@@ -148,7 +148,7 @@ public class TestOMDirectoryCreateRequestWithFSO {
   }
 
   @ParameterizedTest
-  @CsvSource({"a/./b,a/b", "a/c/../b,a/b", "/a/b,a/b", "a//b/,a/b", "a:b/c,a:b/c"})
+  @CsvSource({"a/./b,a/b", "a/c/../b,a/b", "/a/b,a/b", "a//b/,a/b"})
   public void testPreExecuteNormalizesKeyName(String keyName, String normalizedKeyName) throws Exception {
     OMRequest omRequest = createDirectoryRequest("vol1", "bucket1", keyName);
 

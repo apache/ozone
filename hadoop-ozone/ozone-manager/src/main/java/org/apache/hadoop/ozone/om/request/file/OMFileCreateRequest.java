@@ -91,7 +91,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
     KeyArgs keyArgs = createFileRequest.getKeyArgs();
     if (!keyArgs.getKeyName().isEmpty()) {
       String keyName = validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(), keyArgs.getKeyName(),
-          getBucketLayout(), true);
+          getBucketLayout());
       keyArgs = keyArgs.toBuilder().setKeyName(keyName).build();
     }
     if (keyArgs.getIsMultipartKey()) {

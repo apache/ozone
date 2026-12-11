@@ -90,7 +90,7 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
     KeyArgs keyArgs = allocateBlockRequest.getKeyArgs();
     String keyPath = keyArgs.getKeyName();
     keyPath = validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(),
-        keyPath, getBucketLayout(), true);
+        keyPath, getBucketLayout());
 
     final ExcludeList excludeList = !allocateBlockRequest.hasExcludeList() ? new ExcludeList()
         : ExcludeList.getFromProtoBuf(allocateBlockRequest.getExcludeList());
