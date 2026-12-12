@@ -108,7 +108,7 @@ public enum OzoneManagerVersion implements ComponentVersion {
   MULTIPART_PART_RENUMBERING(107,
       "OzoneManager version that numbers the parts of a completed multipart upload 1..N, "
           + "regardless of the part numbers used to upload them"),
-
+  NON_RECURSIVE_DELETE_KEYS(108, "OzoneManager version that supports non-recursive deletion of multiple keys"),
   UNKNOWN_VERSION(-1, "Used when a version cannot be deserialized to any version recognized by this" +
       " component, which may indicate it came from a component in a newer version");
 
