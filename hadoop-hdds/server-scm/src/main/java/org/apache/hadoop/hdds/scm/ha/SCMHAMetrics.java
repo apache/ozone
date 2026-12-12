@@ -38,14 +38,23 @@ public final class SCMHAMetrics implements MetricsSource {
   private static final MetricsInfo SCM_MANAGER_HA_LEADER_STATE =
       Interns.info("SCMHALeaderState", "Leader active state of SCM node (1 leader, 0 follower)");
   private static final MetricsInfo NODE_ID = Interns.info("NodeId", "SCM node Id");
+  private static final MetricsInfo SCM_MANAGER_HA_LAST_TRANSACTION_INFO_INDEX =
+      Interns.info("SCMHALastTransactionInfoIndex",
+          "Latest flushed transactionInfo index in SCM DB");
+  private static final MetricsInfo SCM_MANAGER_HA_LAST_FLUSH_TIME_MS =
+      Interns.info("SCMHALastFlushTimeMs",
+          "Last SCM DB flush timestamp in milliseconds");
   private final String sourceName;
   private final String currNodeId;
   private final SCMContext scmContext;
+  private final SCMHADBTransactionBuffer transactionBuffer;
 
-  private SCMHAMetrics(String sourceName, String currNodeId, SCMContext scmContext) {
+  private SCMHAMetrics(String sourceName, String currNodeId,
+      SCMContext scmContext, SCMHADBTransactionBuffer transactionBuffer) {
     this.sourceName = sourceName;
     this.currNodeId = currNodeId;
     this.scmContext = scmContext;
+    this.transactionBuffer = transactionBuffer;
   }
 
   /**
@@ -55,8 +64,21 @@ public final class SCMHAMetrics implements MetricsSource {
    * @return SCMHAMetrics
    */
   public static SCMHAMetrics create(String nodeId, SCMContext scmContext) {
+    return create(nodeId, scmContext, null);
+  }
+
+  /**
+   * Creates and returns SCMHAMetrics instance.
+   * @param nodeId ID of the current SCM, reported as the NodeId tag.
+   * @param scmContext checked for the current SCM's leadership each time the metrics are read.
+   * @param transactionBuffer provides flush state gauges.
+   * @return SCMHAMetrics
+   */
+  public static SCMHAMetrics create(String nodeId, SCMContext scmContext,
+      SCMHADBTransactionBuffer transactionBuffer) {
     String sourceName = MetricUtil.getMetricsSourceName(SOURCE_NAME, nodeId);
-    SCMHAMetrics metrics = new SCMHAMetrics(sourceName, nodeId, scmContext);
+    SCMHAMetrics metrics =
+        new SCMHAMetrics(sourceName, nodeId, scmContext, transactionBuffer);
     return DefaultMetricsSystem.instance()
         .register(sourceName, "SCM HA metrics", metrics);
   }
@@ -70,16 +92,41 @@ public final class SCMHAMetrics implements MetricsSource {
 
   @Override
   public void getMetrics(MetricsCollector collector, boolean all) {
+    int state = getSCMHAMetricsInfoLeaderState();
+    SCMHADBTransactionBuffer.FlushState flushState = transactionBuffer == null
+        ? null : transactionBuffer.getLatestFlushState();
+    long latestSnapshotIndex = flushState == null ? -1
+        : flushState.getSnapshotIndex();
+    long lastSnapshotTimeMs = flushState == null ? -1
+        : flushState.getSnapshotTimeMs();
+
     MetricsRecordBuilder recordBuilder = collector.addRecord(SOURCE_NAME);
     recordBuilder
         .tag(NODE_ID, currNodeId)
-        .addGauge(SCM_MANAGER_HA_LEADER_STATE, getSCMHAMetricsInfoLeaderState());
+        .addGauge(SCM_MANAGER_HA_LEADER_STATE, state)
+        .addGauge(SCM_MANAGER_HA_LAST_TRANSACTION_INFO_INDEX,
+            latestSnapshotIndex)
+        .addGauge(SCM_MANAGER_HA_LAST_FLUSH_TIME_MS, lastSnapshotTimeMs);
     recordBuilder.endRecord();
   }
 
   @VisibleForTesting
   public String getSCMHAMetricsInfoNodeId() {
     return currNodeId;
+  }
+
+  @VisibleForTesting
+  public long getSCMHAMetricsInfoLastTransactionInfoIndex() {
+    SCMHADBTransactionBuffer.FlushState flushState = transactionBuffer == null
+        ? null : transactionBuffer.getLatestFlushState();
+    return flushState == null ? -1 : flushState.getSnapshotIndex();
+  }
+
+  @VisibleForTesting
+  public long getSCMHAMetricsInfoLastFlushTimeMs() {
+    SCMHADBTransactionBuffer.FlushState flushState = transactionBuffer == null
+        ? null : transactionBuffer.getLatestFlushState();
+    return flushState == null ? -1 : flushState.getSnapshotTimeMs();
   }
 
   /**
