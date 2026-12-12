@@ -232,7 +232,7 @@ public class RpcClient implements ClientProtocol {
   private final UserGroupInformation ugi;
   private final ClientId clientId = ClientId.randomId();
   private final boolean unsafeByteBufferConversion;
-  private Text dtService;
+  private final OmTransport omTransport;
   private final boolean topologyAwareReadEnabled;
   private final boolean checkKeyNameEnabled;
   private final OzoneClientConfig clientConfig;
@@ -295,7 +295,7 @@ public class RpcClient implements ClientProtocol {
     this.writeExecutor = MemoizedSupplier.valueOf(() -> createThreadPoolExecutor(
         WRITE_POOL_MIN_SIZE, Integer.MAX_VALUE, "client-write-TID-%d"));
 
-    OmTransport omTransport = createOmTransport(omServiceId);
+    this.omTransport = createOmTransport(omServiceId);
     OzoneManagerProtocolClientSideTranslatorPB
         ozoneManagerProtocolClientSideTranslatorPB =
         new OzoneManagerProtocolClientSideTranslatorPB(omTransport,
@@ -303,7 +303,6 @@ public class RpcClient implements ClientProtocol {
     this.ozoneManagerClient = TracingUtil.createClientProxy(
         ozoneManagerProtocolClientSideTranslatorPB,
         OzoneManagerClientProtocol.class, conf);
-    dtService = omTransport.getDelegationTokenService();
     ServiceInfoEx serviceInfoEx = ozoneManagerClient.getServiceInfo();
     omVersion = getOmVersion(serviceInfoEx);
     omVersionLastUpdate.set(clock.millis());
@@ -804,6 +803,8 @@ public class RpcClient implements ClientProtocol {
 
     Token<OzoneTokenIdentifier> token =
         ozoneManagerClient.getDelegationToken(renewer);
+    // The OM nodes may be refreshed, so the service is not cached.
+    final Text dtService = omTransport.getDelegationTokenService();
     if (token != null) {
       token.setService(dtService);
       if (LOG.isDebugEnabled()) {
@@ -3112,6 +3113,7 @@ public class RpcClient implements ClientProtocol {
 
   @Override
   public String getCanonicalServiceName() {
+    final Text dtService = omTransport.getDelegationTokenService();
     return (dtService != null) ? dtService.toString() : null;
   }
 

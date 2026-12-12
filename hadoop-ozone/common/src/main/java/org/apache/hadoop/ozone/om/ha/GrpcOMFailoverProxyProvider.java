@@ -27,7 +27,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
-import java.util.OptionalInt;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationException;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -35,6 +34,7 @@ import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransport;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceInfo;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
@@ -72,14 +72,8 @@ public class GrpcOMFailoverProxyProvider<T> extends
           omSvcId, nodeId);
       Optional<String> hostAddr = getHostNameFromConfigKeys(config,
           rpcAddrKey);
-      OptionalInt hostport = HddsUtils.getNumberFromConfigKeys(config,
-          ConfUtils.addKeySuffixes(OMConfigKeys.OZONE_OM_GRPC_PORT_KEY,
-              omSvcId, nodeId),
-          OMConfigKeys.OZONE_OM_GRPC_PORT_KEY);
       if (hostAddr.isPresent()) {
-        int port = hostport
-            .orElse(config.getObject(GrpcOmTransport.GrpcOmTransportConfig.class).getPort());
-        String rpcAddrStr = HddsUtils.getHostPortString(hostAddr.get(), port);
+        String rpcAddrStr = HddsUtils.getHostPortString(hostAddr.get(), getGrpcPort(config, omSvcId, nodeId));
         omProxies.add(OMProxyInfo.newInstance(createOMProxy(), omSvcId, nodeId, rpcAddrStr));
       } else {
         LOG.error("expected host address not defined for: {}", rpcAddrKey);
@@ -94,6 +88,23 @@ public class GrpcOMFailoverProxyProvider<T> extends
     }
     Collections.shuffle(omProxies);
     return omProxies;
+  }
+
+  private static int getGrpcPort(ConfigurationSource config, String omSvcId, String nodeId) {
+    return HddsUtils.getNumberFromConfigKeys(config,
+            ConfUtils.addKeySuffixes(OMConfigKeys.OZONE_OM_GRPC_PORT_KEY, omSvcId, nodeId),
+            OMConfigKeys.OZONE_OM_GRPC_PORT_KEY)
+        .orElse(config.getObject(GrpcOmTransport.GrpcOmTransportConfig.class).getPort());
+  }
+
+  /**
+   * The service list does not contain the gRPC port,
+   * use the configured gRPC port of the OM node (or the default gRPC port).
+   */
+  @Override
+  protected String getOmAddress(String nodeId, ServiceInfo serviceInfo) {
+    // TODO: once OmClientProtocol.proto#ServicePort support GRPC, use the port number from serviceInfo instead
+    return HddsUtils.getHostPortString(serviceInfo.getHostname(), getGrpcPort(getConf(), getOmServiceId(), nodeId));
   }
 
   private T createOMProxy() throws IOException {

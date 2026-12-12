@@ -26,15 +26,18 @@ import static org.apache.ozone.test.OzoneTestBase.uniqueObjectName;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.apache.commons.lang3.RandomStringUtils;
+import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.ozone.MiniOzoneCluster;
 import org.apache.hadoop.ozone.MiniOzoneHAClusterImpl;
+import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.client.BucketArgs;
 import org.apache.hadoop.ozone.client.ObjectStore;
 import org.apache.hadoop.ozone.client.OzoneBucket;
@@ -70,6 +73,7 @@ public class TestOMBootstrap {
   private static final int NUM_OF_OMS = 3;
   private static final long SNAPSHOT_THRESHOLD = 50;
   private static final BucketLayout TEST_BUCKET_LAYOUT = BucketLayout.OBJECT_STORE;
+  private static final int MAX_FAILOVER_RETRIES = 10;
 
   private MiniOzoneHAClusterImpl cluster;
   private ObjectStore objectStore;
@@ -89,6 +93,7 @@ public class TestOMBootstrap {
     conf.setStorageSize(OMConfigKeys.OZONE_OM_RATIS_SEGMENT_SIZE_KEY, 16, StorageUnit.KB);
     conf.setStorageSize(OMConfigKeys.OZONE_OM_RATIS_SEGMENT_PREALLOCATED_SIZE_KEY, 16, StorageUnit.KB);
     conf.setLong(OMConfigKeys.OZONE_OM_RATIS_SNAPSHOT_AUTO_TRIGGER_THRESHOLD_KEY, SNAPSHOT_THRESHOLD);
+    configureClientRetries(conf, MAX_FAILOVER_RETRIES);
 
     OzoneManagerRatisServerConfig omRatisConf = conf.getObject(OzoneManagerRatisServerConfig.class);
     omRatisConf.setLogAppenderWaitTimeMin(10);
@@ -194,6 +199,58 @@ public class TestOMBootstrap {
         "snap1", keys, snapshotInfo1);
     checkSnapshot(volumeName, bucketName, leaderOM, followerOM,
         "snap2", moreKeys, snapshotInfo2);
+  }
+
+  @Test
+  public void testStaleClientSucceedWhenBootstrappedOmBecomesLeader()
+      throws Exception {
+    // 1. Snapshot pre-bootstrap config (only knows the initial 3 OMs) and open a client
+    OzoneConfiguration staleClientConf =
+        new OzoneConfiguration(cluster.getConf());
+    configureClientRetries(staleClientConf, MAX_FAILOVER_RETRIES);
+    try (OzoneClient staleClient = OzoneClientFactory.getRpcClient(staleClientConf)) {
+      String initialVolume = "vol-before-" + UUID.randomUUID();
+      staleClient.getObjectStore().createVolume(initialVolume);
+      assertNotNull(staleClient.getObjectStore().getVolume(initialVolume));
+
+      // 2. Dynamically bootstrap a 4th OM node ("om4") into the Ratis ring
+      String newOmNodeId = "om4";
+      cluster.bootstrapOzoneManager(newOmNodeId);
+      cluster.waitForLeaderOM();
+
+      // 3. Transfer OM Ratis leadership to the newly bootstrapped OM ("om4")
+      cluster.getOMLeader().transferLeadership(newOmNodeId);
+
+      GenericTestUtils.waitFor(() -> {
+        OzoneManager leader = cluster.getOMLeader();
+        return leader != null && newOmNodeId.equals(leader.getOMNodeId());
+      }, 200, 30_000);
+
+      // 4. staleClient only knows the initial 3 OMs, when receives the
+      //    OMNotLeaderException hint pointing to "om4", refresh the OM list from the old leader
+      //    and send request to new leader
+      String succeedVolume = "vol-stale-" + UUID.randomUUID();
+      staleClient.getObjectStore().createVolume(succeedVolume);
+      assertNotNull(staleClient.getObjectStore().getVolume(succeedVolume));
+
+      // 5. Control check: a client initialized with updated config reaches "om4" cleanly
+      try (OzoneClient freshClient = OzoneClientFactory.getRpcClient(cluster.getConf())) {
+        String freshVolume = "vol-fresh-" + UUID.randomUUID();
+        freshClient.getObjectStore().createVolume(freshVolume);
+        assertNotNull(freshClient.getObjectStore().getVolume(freshVolume));
+      }
+    }
+  }
+
+  private static void configureClientRetries(
+      OzoneConfiguration conf, int maxRetries) {
+    conf.setInt(
+        OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY, maxRetries);
+    conf.setInt("ozone.client.max.retries", maxRetries);
+    conf.setLong(
+        OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 100L);
+    conf.setInt(
+        CommonConfigurationKeysPublic.IPC_CLIENT_CONNECT_MAX_RETRIES_KEY, 1);
   }
 
   private void assertLogCapture(LogCapturer logCapture, String msg)

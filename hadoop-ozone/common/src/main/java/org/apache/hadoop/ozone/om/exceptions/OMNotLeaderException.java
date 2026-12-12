@@ -18,6 +18,8 @@
 package org.apache.hadoop.ozone.om.exceptions;
 
 import java.io.IOException;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.protocol.exceptions.NotLeaderException;
 
@@ -27,6 +29,10 @@ import org.apache.ratis.protocol.exceptions.NotLeaderException;
  * a read request is received by a non leader OM node.
  */
 public class OMNotLeaderException extends IOException {
+
+  /** Matches the suggested leader in the message, e.g. "Suggested leader is OM:om2[hostname/ip]." */
+  private static final Pattern SUGGESTED_LEADER_PATTERN =
+      Pattern.compile("Suggested leader is OM:([^\\[\\s]+)\\[(.*)\\]\\.");
 
   private final String leaderPeerId;
   private final String leaderAddress;
@@ -51,8 +57,17 @@ public class OMNotLeaderException extends IOException {
     this.leaderAddress = suggestedLeaderAddress;
   }
 
+  // required for creation by RemoteException#unwrapRemoteException
   public OMNotLeaderException(String msg) {
-    this(msg, null);
+    super(msg);
+    final Matcher matcher = msg == null ? null : SUGGESTED_LEADER_PATTERN.matcher(msg);
+    if (matcher != null && matcher.find()) {
+      this.leaderPeerId = matcher.group(1);
+      this.leaderAddress = "null".equals(matcher.group(2)) ? null : matcher.group(2);
+    } else {
+      this.leaderPeerId = null;
+      this.leaderAddress = null;
+    }
   }
 
   public OMNotLeaderException(String msg, String suggestedLeaderNodeId) {

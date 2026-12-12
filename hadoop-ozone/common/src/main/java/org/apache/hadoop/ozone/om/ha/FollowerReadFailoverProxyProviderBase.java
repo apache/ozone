@@ -122,7 +122,10 @@ public abstract class FollowerReadFailoverProxyProviderBase {
   }
 
   protected synchronized String getCurrentFollowerReadNodeId() {
-    return getLeaderProxy().getOMProxyMap().getNodeId(currentIndex);
+    final OMProxyInfo.OrderedMap<OzoneManagerProtocolPB> omProxies = getLeaderProxy().getOMProxyMap();
+    // the OM nodes may be changed by refreshing from the OM service list
+    currentIndex %= omProxies.size();
+    return omProxies.getNodeId(currentIndex);
   }
 
   /**

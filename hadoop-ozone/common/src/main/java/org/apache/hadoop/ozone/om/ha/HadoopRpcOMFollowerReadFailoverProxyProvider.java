@@ -207,7 +207,12 @@ public class HadoopRpcOMFollowerReadFailoverProxyProvider extends FollowerReadFa
           if (nodeId == null) {
             break;
           }
-          final OMProxyInfo<OzoneManagerProtocolPB> current = leaderProxy.createOMProxyIfNeeded(nodeId);
+          final OMProxyInfo<OzoneManagerProtocolPB> selected = leaderProxy.getOMProxyMap().get(nodeId);
+          if (selected == null) {
+            // Removed by a concurrent OM list refresh; select again from the refreshed OM nodes.
+            continue;
+          }
+          final OMProxyInfo<OzoneManagerProtocolPB> current = leaderProxy.createOMProxyIfNeeded(selected);
           LOG.debug("Attempting to service submitRequest with cmdType {} using proxy {}",
               omRequest.getCmdType(), current.proxyInfo);
           try {

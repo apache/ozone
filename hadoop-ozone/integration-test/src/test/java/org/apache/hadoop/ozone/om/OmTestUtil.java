@@ -17,11 +17,21 @@
 
 package org.apache.hadoop.ozone.om;
 
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
+
+import java.util.Map;
+import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.ozone.MiniOzoneCluster;
 import org.apache.hadoop.ozone.client.ObjectStore;
+import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFollowerReadFailoverProxyProvider;
+import org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase;
 import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.Hadoop3OmTransport;
+import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolClientSideTranslatorPB;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 
@@ -55,5 +65,35 @@ public interface OmTestUtil {
 
   static String getCurrentOmProxyNodeId(ObjectStore store) {
     return getFailoverProxyProvider(store).getCurrentProxyOMNodeId();
+  }
+
+  static OMFailoverProxyProviderBase<OzoneManagerProtocolPB> getOmFailoverProxyProviderBase(
+      ObjectStore store) {
+    OzoneManagerProtocolClientSideTranslatorPB ozoneManagerClient =
+        (OzoneManagerProtocolClientSideTranslatorPB) store.getClientProxy().getOzoneManagerClient();
+    OmTransport transport = ozoneManagerClient.getTransport();
+    if (transport instanceof Hadoop3OmTransport) {
+      return ((Hadoop3OmTransport) transport).getOmFailoverProxyProvider();
+    }
+    if (transport instanceof GrpcOmTransport) {
+      return ((GrpcOmTransport) transport).getOmFailoverProxyProvider();
+    }
+    throw new IllegalStateException("Unexpected OM transport: " + transport.getClass());
+  }
+
+  /**
+   * Copy the OM nodes, OM address and OM gRPC port keys of the given OM service from the cluster config
+   * to the client config, e.g. so that a client can resolve the gRPC address of a bootstrapped OM.
+   */
+  static void syncOmHaKeysFromCluster(MiniOzoneCluster cluster, OzoneConfiguration clientConf, String omServiceId) {
+    String addressPrefix = ConfUtils.addKeySuffixes(OZONE_OM_ADDRESS_KEY, omServiceId, "");
+    String grpcPrefix = ConfUtils.addKeySuffixes(OZONE_OM_GRPC_PORT_KEY, omServiceId, "");
+    String omNodesKey = ConfUtils.addKeySuffixes(OZONE_OM_NODES_KEY, omServiceId);
+    for (Map.Entry<String, String> entry : cluster.getConf()) {
+      String key = entry.getKey();
+      if (key.equals(omNodesKey) || key.startsWith(addressPrefix) || key.startsWith(grpcPrefix)) {
+        clientConf.set(key, entry.getValue());
+      }
+    }
   }
 }

@@ -41,8 +41,10 @@ import org.apache.hadoop.ozone.om.execution.OMExecutionFlow;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer.RaftServerStatus;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateVolumeRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.VolumeInfo;
 import org.apache.hadoop.ozone.protocolPB.OzoneManagerProtocolServerSideTranslatorPB;
 import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.AfterEach;
@@ -166,8 +168,16 @@ public class TestOMResponse {
     when(ratisServer.getLeaderStatus()).thenReturn(RaftServerStatus.LEADER_AND_READY);
     when(ratisServer.isLinearizableRead()).thenReturn(true);
 
+    CreateVolumeRequest.Builder req = CreateVolumeRequest.newBuilder();
+    VolumeInfo volumeInfo = VolumeInfo.newBuilder()
+        .setVolume("testvolume")
+        .setAdminName("admin")
+        .setOwnerName("admin")
+        .build();
+    req.setVolumeInfo(volumeInfo);
     OMRequest request = OMRequest.newBuilder()
-        .setCmdType(OzoneManagerProtocolProtos.Type.ServiceList)
+        .setCmdType(OzoneManagerProtocolProtos.Type.CreateVolume)
+        .setCreateVolumeRequest(req.build())
         .setClientId("test-client")
         .build();
     OMResponse response = OMResponse.newBuilder()
@@ -179,7 +189,7 @@ public class TestOMResponse {
             .setReadLockNanos(22)
             .setWriteLockNanos(33))
         .build();
-    when(executionFlow.submit(any(OMRequest.class), eq(false))).thenReturn(response);
+    when(executionFlow.submit(any(OMRequest.class), eq(true))).thenReturn(response);
 
     Server.Call call = new Server.Call(1, 0, null, null, RPC.RpcKind.RPC_PROTOCOL_BUFFER, new byte[0]);
     Server.getCurCall().set(call);
