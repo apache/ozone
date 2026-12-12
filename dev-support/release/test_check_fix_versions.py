@@ -86,6 +86,7 @@ class TestCollectGit(unittest.TestCase):
     self.commit("HDDS-3. b")
     self.revert_sha = self.commit('Revert "HDDS-3. b"')
     self.commit("no key")
+    self.git("update-ref", "refs/remotes/upstream/main", "main")
 
   def test_range_and_since_history(self):
     self.build_history()
@@ -125,6 +126,14 @@ class TestCollectGit(unittest.TestCase):
     info = check_fix_versions.collect_git("rel-1.1", "main", "upstream", cwd=self.repo)
     self.assertIn("HDDS-4", info.committed)
     self.assertEqual(info.unkeyed_count, 1)
+
+  def test_unknown_remote(self):
+    # A wrong --remote would silently move "only on other branches" issues to "no commit found".
+    self.build_history()
+    with self.assertRaises(check_fix_versions.GitError) as ctx:
+      check_fix_versions.collect_git("rel-1.1", "main", "upstrem", cwd=self.repo)
+    self.assertIn("--remote", str(ctx.exception))
+    self.assertIn("upstrem", str(ctx.exception))
 
   def test_missing_revision(self):
     self.build_history()

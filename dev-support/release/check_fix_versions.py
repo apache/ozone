@@ -128,6 +128,8 @@ def collect_git(since: str, ref: str, remote: str, cwd: str | None = None) -> Gi
       run_git(["rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"], cwd)
     except GitError:
       raise GitError(f"unknown revision {rev}, fetch it first") from None
+  if not run_git(["for-each-ref", "--count=1", f"refs/remotes/{remote}"], cwd).strip():
+    raise GitError(f"no branches found for remote {remote}, set --remote to the apache/ozone remote")
   ref_sha = run_git(["rev-parse", "--short", f"{ref}^{{commit}}"], cwd).strip()
 
   commits = log([f"{since}..{ref}"], cwd)
@@ -388,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.load_jira:
       issues = load_fixture(args.load_jira)
     else:
-      issues = fetch_issues(args.fix_version, set(git.committed) | set(git.reverted))
+      issues = fetch_issues(args.fix_version, set(git.committed))
     if args.save_jira:
       save_fixture(args.save_jira, issues)
     report = classify(git, issues, args.fix_version,
