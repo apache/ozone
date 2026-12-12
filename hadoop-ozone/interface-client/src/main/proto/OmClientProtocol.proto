@@ -1494,6 +1494,14 @@ message RenameKeyRequest{
     // rejects the request with NOT_SUPPORTED_OPERATION unless the resolved
     // bucket layout is FILE_SYSTEM_OPTIMIZED.
     optional bool requireFileSystemOptimized = 4;
+    // Set for S3 RenameObject: the source must be a file, an existing
+    // destination file is replaced, and missing parent directories of the
+    // destination are created. KeyArgs.expectedETag, if set, must match the
+    // source.
+    optional bool objectRename = 5;
+    // Only read with objectRename: the updateID the destination must have.
+    // 0 means the destination must not exist.
+    optional uint64 expectedToKeyGeneration = 6;
 }
 
 message RenameKeyResponse{

@@ -45,9 +45,13 @@ import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.OMExecutionFlow;
+import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
+import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
 import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
+import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
+import org.apache.hadoop.ozone.om.request.key.OMObjectRenameRequestWithFSO;
 import org.apache.hadoop.ozone.om.request.upgrade.OMCompleteFinalizeUpgradeRequest;
 import org.apache.hadoop.ozone.om.request.upgrade.OMStartFinalizeUpgradeRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
@@ -101,6 +105,51 @@ public class TestOzoneManagerRatisRequest {
             ozoneManager));
     assertEquals(OMException.ResultCodes.BUCKET_NOT_FOUND,
         omException.getResult());
+  }
+
+  /**
+   * S3 RenameObject is dispatched by the request and never handled as a file system rename. The S3 volume of the
+   * caller replaces the one in the request.
+   */
+  @Test
+  public void testObjectRenameRequestIsDispatched() throws Exception {
+    OzoneManagerProtocolProtos.OMRequest omRequest = objectRenameIn(BucketLayout.FILE_SYSTEM_OPTIMIZED);
+
+    OMClientRequest request = OzoneManagerRatisUtils.createClientRequest(omRequest, ozoneManager);
+
+    assertEquals(OMObjectRenameRequestWithFSO.class, request.getClass());
+    assertEquals("tenant-volume", request.getOmRequest().getRenameKeyRequest().getKeyArgs().getVolumeName());
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = BucketLayout.class, names = {"OBJECT_STORE", "LEGACY"})
+  public void testObjectRenameRejectedForOtherLayouts(BucketLayout layout) throws Exception {
+    OzoneManagerProtocolProtos.OMRequest omRequest = objectRenameIn(layout);
+
+    OMException e = assertThrows(OMException.class,
+        () -> OzoneManagerRatisUtils.createClientRequest(omRequest, ozoneManager));
+    assertEquals(OMException.ResultCodes.NOT_SUPPORTED_OPERATION, e.getResult());
+  }
+
+  /** Creates the bucket in the caller's S3 volume and returns a RenameObject request for it. */
+  private OzoneManagerProtocolProtos.OMRequest objectRenameIn(BucketLayout layout) throws Exception {
+    ozoneManager = mock(OzoneManager.class);
+    ozoneConfiguration.set(OMConfigKeys.OZONE_OM_DB_DIRS, folder.resolve("om").toAbsolutePath().toString());
+    OMMetadataManager omMetadataManager = new OmMetadataManagerImpl(ozoneConfiguration, ozoneManager);
+    when(ozoneManager.getMetadataManager()).thenReturn(omMetadataManager);
+    OMRequestTestUtils.addVolumeAndBucketToDB("tenant-volume", "bucket", omMetadataManager, layout);
+    when(ozoneManager.getS3VolumeContext()).thenReturn(new S3VolumeContext(
+        OmVolumeArgs.newBuilder().setVolume("tenant-volume").setOwnerName("owner").setAdminName("admin").build(),
+        "user"));
+    return OzoneManagerProtocolProtos.OMRequest.newBuilder()
+        .setCmdType(OzoneManagerProtocolProtos.Type.RenameKey)
+        .setClientId("test-client-id")
+        .setAssumeS3Context(true)
+        .setRenameKeyRequest(OzoneManagerProtocolProtos.RenameKeyRequest.newBuilder()
+            .setKeyArgs(OzoneManagerProtocolProtos.KeyArgs.newBuilder()
+                .setVolumeName("s3v").setBucketName("bucket").setKeyName("from"))
+            .setToKeyName("to").setObjectRename(true))
+        .build();
   }
 
   @Test

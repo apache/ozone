@@ -776,6 +776,19 @@ public interface ClientProtocol {
       String toKeyName, boolean requireFileSystemOptimized) throws IOException;
 
   /**
+   * Renames a file within a bucket with S3 RenameObject semantics: an existing destination file is replaced, missing
+   * parent directories of the destination are created, and directories cannot be renamed.
+   *
+   * @param volumeName Name of the Volume, or null to let OM resolve the S3 volume of the caller
+   * @param options the conditions of the rename
+   * @throws OMException with NOT_SUPPORTED_OPERATION if OM is older than OzoneManagerVersion.S3_RENAME_OBJECT,
+   *     the resolved bucket layout is not FILE_SYSTEM_OPTIMIZED or the bucket has versioning enabled, and with
+   *     RENAME_OPEN_FILE if the source or the destination is an hsync'ed open file
+   */
+  void renameObject(String volumeName, String bucketName, String fromKeyName, String toKeyName,
+      RenameObjectOptions options) throws IOException;
+
+  /**
    * Renames existing keys within a bucket.
    * @param volumeName Name of the Volume
    * @param bucketName Name of the Bucket
