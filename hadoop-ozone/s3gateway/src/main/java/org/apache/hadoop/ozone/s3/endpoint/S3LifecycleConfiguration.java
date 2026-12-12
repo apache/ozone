@@ -17,6 +17,10 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -438,10 +442,29 @@ public class S3LifecycleConfiguration {
       builder.setDays(expiration.getDays());
     }
     if (expiration.getDate() != null) {
+      validateDateInEpochMilliRange(expiration.getDate());
       builder.setDate(expiration.getDate());
     }
 
     return builder.build();
+  }
+
+  /**
+   * Rejects an expiration Date later than epoch milliseconds can represent, which OM uses to return the expiration
+   * with the key info. A Date that does not parse or is in the past is left to OmLCExpiration. The check stays in the
+   * S3 Gateway so that OM apply does not get a stricter rule than older OMs.
+   */
+  private static void validateDateInEpochMilliRange(String date) {
+    final Instant instant;
+    try {
+      instant = ZonedDateTime.parse(date, DateTimeFormatter.ISO_DATE_TIME).toInstant();
+    } catch (DateTimeParseException e) {
+      return;
+    }
+    if (instant.isAfter(Instant.ofEpochMilli(Long.MAX_VALUE))) {
+      throw new IllegalArgumentException("Invalid lifecycle configuration: Date value '" + date
+          + "' is out of the supported range");
+    }
   }
 
   /**
@@ -578,7 +601,7 @@ public class S3LifecycleConfiguration {
     if (date != null && !date.isEmpty()) {
       expiration.setDate(date);
     }
-    if (ozoneExpiration.getDays() != null && ozoneExpiration.getDays() > 0) {
+    if (ozoneExpiration.getDays() != null) {
       expiration.setDays(ozoneExpiration.getDays());
     }
 

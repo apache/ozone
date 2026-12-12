@@ -34,13 +34,12 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_HEADER_RANGE;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_COPY_DIRECTIVE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CopyDirective;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.DECODED_CONTENT_LENGTH_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPIRATION_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.MP_PARTS_COUNT;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER_MATCH_PATTERN;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER_SUPPORTED_UNIT;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_UNSIGNED_PAYLOAD_TRAILER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_COUNT_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_DIRECTIVE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.normalizeContentEncoding;
@@ -52,6 +51,7 @@ import com.google.common.collect.ImmutableMap;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UnsupportedEncodingException;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -61,6 +61,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import javax.ws.rs.Consumes;
 import javax.ws.rs.DELETE;
@@ -92,12 +93,15 @@ import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.client.OzoneKeyDetails;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
 import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartCommitUploadPartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
@@ -251,17 +255,18 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       String amzDecodedLength =
           getHeaders().getHeaderString(S3Consts.DECODED_CONTENT_LENGTH_HEADER);
       String amzContentSha256 = getHeaders().getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256);
-      boolean useDecodedLength = amzDecodedLength != null && amzContentSha256 != null &&
-          S3ContentSha256Type.fromHeaderValue(amzContentSha256).isStreaming();
+      S3ContentSha256Type payloadType = S3ContentSha256Type.fromHeaderValue(amzContentSha256);
+      boolean useDecodedLength = amzDecodedLength != null && payloadType.isStreaming();
       boolean isEmptyPayload = useDecodedLength ? Long.parseLong(amzDecodedLength) == 0 : length == 0;
       if (canCreateDirectory &&
           isEmptyPayload &&
           StringUtils.endsWith(keyPath, "/")
       ) {
         context.setAction(S3GAction.CREATE_DIRECTORY);
-        if (STREAMING_UNSIGNED_PAYLOAD_TRAILER.equals(amzContentSha256)
-            || STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER.equals(amzContentSha256)) {
-          // No key is opened for a directory: verify trailer framing and checksum without a chunk signing key.
+        if (payloadType == S3ContentSha256Type.STREAMING_UNSIGNED_PAYLOAD_TRAILER
+            || payloadType == S3ContentSha256Type.STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER
+            || payloadType.isEcdsaSignedStreaming()) {
+          // Reject unsupported payloads and verify trailer framing and checksum without a chunk signing key.
           S3ChunkInputStreamInfo info = getS3ChunkInputStreamInfo(body, length, amzDecodedLength, keyPath, false);
           multiDigestInputStream = info.getMultiDigestInputStream();
           validateContentLength(info.getEffectiveLength(), 0, keyPath).run();
@@ -398,9 +403,10 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       String rangeHeaderVal = getHeaders().getHeaderString(RANGE_HEADER);
       final int partNumber = parsePartNumber(rangeHeaderVal, keyPath);
 
-      OzoneKeyDetails keyDetails = (partNumber != 0) ?
-          getClientProtocol().getS3KeyDetails(bucketName, keyPath, partNumber) :
-          getClientProtocol().getS3KeyDetails(bucketName, keyPath);
+      S3KeyReadResult<OzoneKeyDetails> readResult = (partNumber != 0) ?
+          getClientProtocol().getS3KeyDetailsWithExpiration(bucketName, keyPath, partNumber) :
+          getClientProtocol().getS3KeyDetailsWithExpiration(bucketName, keyPath);
+      OzoneKeyDetails keyDetails = readResult.getKey();
 
       validateFileKey(keyPath, keyDetails);
 
@@ -486,6 +492,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       addStoredObjectHeaders(responseBuilder, keyDetails);
 
       addLastModifiedDate(responseBuilder, keyDetails);
+      addExpirationIfAny(responseBuilder, readResult);
       addTagCountIfAny(responseBuilder, keyDetails);
       addCustomMetadataHeaders(responseBuilder, keyDetails);
       ServerSideEncryption.readHeaders(keyDetails).forEach(responseBuilder::header);
@@ -527,6 +534,31 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     responseBuilder
         .header(HttpHeaders.LAST_MODIFIED,
             RFC1123Util.FORMAT.format(lastModificationTime));
+  }
+
+  /**
+   * Adds the {@code x-amz-expiration} header, e.g. {@code expiry-date="Fri, 27 Nov 2026 00:00:00 GMT",
+   * rule-id="rule1"}, if an enabled lifecycle Expiration rule of the bucket applies to the key.
+   * As in AWS S3, the rule ID is URL-encoded. The header is omitted if the expiry year has more than four digits,
+   * which the RFC 1123 date cannot represent.
+   */
+  static void addExpirationIfAny(ResponseBuilder responseBuilder, S3KeyReadResult<?> readResult) {
+    readResult.getLifecycleExpiration()
+        .flatMap(ObjectEndpoint::formatExpirationHeader)
+        .ifPresent(value -> responseBuilder.header(EXPIRATION_HEADER, value));
+  }
+
+  private static Optional<String> formatExpirationHeader(LifecycleExpirationInfo expiration) {
+    ZonedDateTime expiryTime = expiration.getExpiryTime().atZone(ZoneId.of(OzoneConsts.OZONE_TIME_ZONE));
+    if (expiryTime.getYear() > 9999) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of("expiry-date=\"" + RFC1123Util.FORMAT.format(expiryTime)
+          + "\", rule-id=\"" + S3Utils.s3urlEncode(expiration.getRuleId()) + "\"");
+    } catch (UnsupportedEncodingException e) {
+      throw new IllegalStateException("UTF-8 encoding is not supported", e);
+    }
   }
 
   /**
@@ -662,6 +694,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     long startNanos = context.getStartNanos();
     ServerSideEncryption.rejectCustomerKey(getHeaders(), keyPath);
 
+    S3KeyReadResult<OzoneKey> readResult;
     OzoneKey key;
     RangeHeader rangeHeader = null;
     try {
@@ -674,9 +707,10 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       // A partNumber is validated against the object's parts and yields the
       // metadata of that part; an out-of-range part throws InvalidPart.
-      key = (partNumber != 0) ?
-          getClientProtocol().headS3Object(bucketName, keyPath, partNumber) :
-          getClientProtocol().headS3Object(bucketName, keyPath);
+      readResult = (partNumber != 0) ?
+          getClientProtocol().headS3ObjectWithExpiration(bucketName, keyPath, partNumber) :
+          getClientProtocol().headS3ObjectWithExpiration(bucketName, keyPath);
+      key = readResult.getKey();
 
       validateFileKey(keyPath, key);
       Response conditionalResponse = S3ConditionalRequest.evaluatePreconditions(
@@ -736,6 +770,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     addStoredObjectHeaders(response, key);
 
     addLastModifiedDate(response, key);
+    addExpirationIfAny(response, readResult);
     addTagCountIfAny(response, key);
     addCustomMetadataHeaders(response, key);
     ServerSideEncryption.readHeaders(key).forEach(response::header);
@@ -1313,6 +1348,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       if (StringUtils.isEmpty(metadataCopyDirective) || metadataCopyDirective.equals(CopyDirective.COPY.name())) {
         // The custom metadata will be copied from the source key
         customMetadata = new HashMap<>(sourceKeyDetails.getMetadata());
+        customMetadata.remove(OmKeyInfo.COMPLETED_UPLOAD_ID);
+        customMetadata.remove(OmKeyInfo.COMPLETED_UPLOAD_PARTS);
       } else if (metadataCopyDirective.equals(CopyDirective.REPLACE.name())) {
         // Replace the metadata with the metadata form the request headers
         customMetadata = getCustomMetadataFromHeaders(getHeaders().getRequestHeaders());

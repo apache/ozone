@@ -396,6 +396,17 @@ public class TestS3LifecycleConfigurationPut {
   }
 
   @Test
+  public void testPutLifecycleConfigurationWithExpirationDateBeyondEpochMilliRange() throws Exception {
+    // java.time can parse this Date, but it cannot be represented as epoch milliseconds.
+    OS3Exception ex = assertThrows(OS3Exception.class,
+        () -> bucketEndpoint.put("bucket1", withExpirationDateBeyondEpochMilliRange()));
+    assertEquals(HTTP_BAD_REQUEST, ex.getHttpCode());
+    assertEquals(INVALID_ARGUMENT.getCode(), ex.getCode());
+    assertEquals("Invalid lifecycle configuration: Date value "
+        + "'+300000000-01-01T00:00:00Z' is out of the supported range", ex.getErrorMessage());
+  }
+
+  @Test
   public void testPutLifecycleConfigurationWithAbortDaysAfterInitiationOverflow() throws Exception {
     testInvalidLifecycleConfiguration(TestS3LifecycleConfigurationPut::withAbortDaysAfterInitiationOverflow,
         HTTP_BAD_REQUEST, INVALID_ARGUMENT.getCode());
@@ -887,6 +898,19 @@ public class TestS3LifecycleConfigurationPut {
         "<Status>Enabled</Status>" +
         "<Expiration><Date>2044-01-19T00:00:00Z</Date></Expiration>" +
         "<Transition><Days>1</Days><StorageClass>EC</StorageClass></Transition>" +
+        "</Rule>" +
+        "</LifecycleConfiguration>";
+
+    return new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8));
+  }
+
+  private static InputStream withExpirationDateBeyondEpochMilliRange() {
+    String xml = "<LifecycleConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">" +
+        "<Rule>" +
+        "<ID>overflow-date</ID>" +
+        "<Prefix>prefix/</Prefix>" +
+        "<Status>Enabled</Status>" +
+        "<Expiration><Date>+300000000-01-01T00:00:00Z</Date></Expiration>" +
         "</Rule>" +
         "</LifecycleConfiguration>";
 

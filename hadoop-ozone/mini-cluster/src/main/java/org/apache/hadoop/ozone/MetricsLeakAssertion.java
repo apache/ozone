@@ -108,7 +108,6 @@ public final class MetricsLeakAssertion {
       "OMMetrics",
       "OMPerformanceMetrics",
       "OMLockMetrics",
-      "OMHAMetrics",
       "OMSnapshotDirectoryMetrics",
       "OmSnapshotMetrics",
       "OmClientProtocol",
