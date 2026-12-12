@@ -36,8 +36,9 @@ public class NodeImpl implements Node {
   private String path;
   // which level of the tree the node resides, start from 1 for root
   private int level;
-  // node's parent
-  private InnerNode parent;
+  // node's parent. Volatile because NetworkTopologyImpl walks up the tree without its lock: a reader that sees a
+  // parent set by InnerNodeImpl#add also sees that parent fully built.
+  private volatile InnerNode parent;
   // the cost to go through this node
   private final int cost;
 
