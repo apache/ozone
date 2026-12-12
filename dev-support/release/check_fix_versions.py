@@ -40,9 +40,12 @@ import urllib.request
 
 COMMITTER_KEY = re.compile(r"^(HDDS-\d+)\b")
 REVERTED_KEY = re.compile(r"\bRevert(?:\s+of)?\s+\"?(HDDS-\d+)\b", re.IGNORECASE)
+# A revert of a revert applies the change again: 'Reapply "HDDS-1', 'Revert "Revert "HDDS-1'
+REAPPLIED_KEY = re.compile(r"\b(?:Reapply\s+\"|Revert\s+\"(?:HDDS-\d+\.\s*)?Revert\s+\")(HDDS-\d+)\b", re.IGNORECASE)
 
 JIRA_URL = "https://issues.apache.org/jira"
 FIELDS = "summary,status,resolution,fixVersions,issuetype,subtasks"
+EPIC_LINK = "customfield_12311120"
 PAGE_SIZE = 200  # 1000 per page failed with HTTP 500 more often
 KEY_BATCH = 100
 TIMEOUT = 120
@@ -89,9 +92,14 @@ SECTIONS = [
 
 
 def parse_subject(subject: str) -> tuple[str | None, list[str]]:
-  """Returns the key a commit was made for, and the keys it reverts."""
+  """Returns the key a commit was made for, and the keys it reverts.
+
+  A reapplied key is not reverted, and it is the commit's key when the subject has no committer key.
+  """
   match = COMMITTER_KEY.match(subject)
-  return (match.group(1) if match else None), REVERTED_KEY.findall(subject)
+  reapplied = REAPPLIED_KEY.findall(subject)
+  key = match.group(1) if match else (reapplied[0] if reapplied else None)
+  return key, [k for k in REVERTED_KEY.findall(subject) if k not in reapplied]
 
 
 class GitError(Exception):
@@ -205,11 +213,11 @@ def get_json(url: str) -> dict:
       time.sleep(RETRY_DELAY)
 
 
-def search(jql: str, validate: bool = True) -> list[dict]:
+def search(jql: str, validate: bool = True, fields: str = FIELDS) -> list[dict]:
   """Returns all issues matching the query, as raw JSON objects."""
   issues: list[dict] = []
   while True:
-    params = {"jql": jql, "fields": FIELDS, "startAt": len(issues), "maxResults": PAGE_SIZE}
+    params = {"jql": jql, "fields": fields, "startAt": len(issues), "maxResults": PAGE_SIZE}
     if not validate:
       params["validateQuery"] = "false"
     page = get_json(f"{JIRA_URL}/rest/api/2/search?{urllib.parse.urlencode(params)}")
@@ -227,6 +235,11 @@ def fetch_issues(version: str, keys: set[str]) -> dict[str, Issue]:
   for i in range(0, len(missing), KEY_BATCH):
     for raw in search(f"key in ({', '.join(missing[i:i + KEY_BATCH])})", validate=False):
       issues[raw["key"]] = Issue.from_json(raw)
+  # "subtasks" has only sub-task issues; tasks join an epic through Epic Link.
+  epics = sorted((k for k, i in issues.items() if i.issue_type == "Epic" and version in i.fix_versions), key=key_number)
+  for i in range(0, len(epics), KEY_BATCH):
+    for raw in search(f'"Epic Link" in ({", ".join(epics[i:i + KEY_BATCH])}) ORDER BY key', fields=EPIC_LINK):
+      issues[raw["fields"][EPIC_LINK]].subtasks.append(raw["key"])
   return issues
 
 
@@ -314,7 +327,7 @@ def classify(git: GitInfo, issues: dict[str, Issue], version: str,
     if issue.issue_type == "Epic" or issue.subtasks:  # its own commits (e.g. a design doc) say little
       done = [k for k in issue.subtasks if k in git.committed]
       return "extra_umbrella", "subtasks in git: " + (short_list(done) if done else "none")
-    if key in git.since_keys:
+    if key in git.since_keys:  # before other branches: shipped issues are also on older release branches
       return "extra_since", ""
     if key in git.other_branch_shas:
       return "extra_other_branch", short_list(branches(key))

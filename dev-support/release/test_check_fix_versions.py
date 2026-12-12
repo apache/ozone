@@ -50,6 +50,13 @@ class TestParseSubject(unittest.TestCase):
     ("HDDS-12345. Follow-up of HDDS-9 (#1)", ("HDDS-12345", [])),
     ("HDDS-123: fix typo", ("HDDS-123", [])),
     ("HDDS-123 fix typo", ("HDDS-123", [])),
+    # A revert of a revert applies the change again.
+    ('Reapply "HDDS-13594. Use a different endpoint for fetching the OM checkpoint tarball. (#8963)"',
+     ("HDDS-13594", [])),
+    ('Revert "Revert "HDDS-1. Original (#1)""', ("HDDS-1", [])),
+    ('Revert "HDDS-2. Revert "HDDS-1. Original (#1)" (#2)"', ("HDDS-1", ["HDDS-2"])),
+    ('HDDS-3. Revert "Revert "HDDS-1. Original (#1)""', ("HDDS-3", [])),
+    ("HDDS-3. Allow revert and revert HDDS-1", ("HDDS-3", ["HDDS-1"])),
   ]
 
   def test_parse_subject(self):
@@ -156,9 +163,10 @@ def raw_issue(key, status="Resolved", resolution="Fixed", fix=(), issue_type="Bu
 class FakeJira:
   """Answers /search requests: fixVersion queries from `by_version`, key queries from `by_key`."""
 
-  def __init__(self, by_version=(), by_key=(), page_size=1000, fail_on_calls=(), error=None, body=None):
+  def __init__(self, by_version=(), by_key=(), children=(), page_size=1000, fail_on_calls=(), error=None, body=None):
     self.by_version = list(by_version)
     self.by_key = {i["key"]: i for i in by_key}
+    self.children = list(children)  # (child, epic) pairs for Epic Link queries
     self.page_size = page_size
     self.fail_on_calls = set(fail_on_calls)
     self.error = error  # raised on the failing calls instead of HTTP 500
@@ -175,6 +183,9 @@ class FakeJira:
     jql = params["jql"]
     if "fixVersion" in jql:
       issues = self.by_version
+    elif "Epic Link" in jql:
+      epics = jql[jql.index("(") + 1:jql.index(")")].split(", ")
+      issues = [{"key": c, "fields": {check_fix_versions.EPIC_LINK: e}} for c, e in self.children if e in epics]
     else:
       keys = jql[jql.index("(") + 1:jql.rindex(")")].split(",")
       issues = [self.by_key[k.strip()] for k in keys if k.strip() in self.by_key]
@@ -225,6 +236,16 @@ class TestJira(unittest.TestCase):
     self.patch(FakeJira(by_key=[raw_issue("HDDS-1")]))
     issues = check_fix_versions.fetch_issues("2.3.0", {"HDDS-1", "HDDS-99999999"})
     self.assertEqual(set(issues), {"HDDS-1"})
+
+  def test_epic_children(self):
+    # Jira lists only sub-task issues in "subtasks"; tasks join an epic through Epic Link.
+    fake = self.patch(FakeJira(by_version=[
+        raw_issue("HDDS-1", fix=["2.3.0"], issue_type="Epic", subtasks=["HDDS-2"]),
+        raw_issue("HDDS-5", fix=["2.3.0"])], children=[("HDDS-3", "HDDS-1"), ("HDDS-4", "HDDS-1")]))
+    issues = check_fix_versions.fetch_issues("2.3.0", set())
+    self.assertEqual(issues["HDDS-1"].subtasks, ["HDDS-2", "HDDS-3", "HDDS-4"])
+    self.assertEqual(issues["HDDS-5"].subtasks, [])
+    self.assertEqual(fake.params(1)["fields"], check_fix_versions.EPIC_LINK)
 
   def test_retries(self):
     # On Python 3.9 socket.timeout is not a TimeoutError, and IncompleteRead is not an OSError.
@@ -368,6 +389,11 @@ class TestClassify(unittest.TestCase):
     # HDDS-10611: the design doc commit of the epic shipped in 2.2.0, the subtasks later.
     report = self.classify(git_info(since=["HDDS-1"]), [issue("HDDS-1", fix=["2.3.0"], issue_type="Epic")])
     self.assert_section(report, "HDDS-1", "extra_umbrella")
+
+  def test_since_before_other_branch(self):
+    # Most issues shipped in <since> are also on older release branches as backports.
+    report = self.classify(git_info(since=["HDDS-1"], other={"HDDS-1": "s1"}), [issue("HDDS-1", fix=["2.3.0"])])
+    self.assert_section(report, "HDDS-1", "extra_since")
 
   def test_umbrella_parent_only(self):
     report = self.classify(git_info(), [issue("HDDS-1", fix=["2.3.0"], subtasks=["HDDS-2"])])
