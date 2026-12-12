@@ -67,7 +67,6 @@ import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.TableMetadata.MetadataLogEntry;
 import org.apache.iceberg.TableOperations;
 import org.apache.iceberg.actions.RewriteTablePath;
-import org.apache.iceberg.data.GenericRecord;
 import org.apache.iceberg.data.Record;
 import org.apache.iceberg.data.parquet.GenericParquetReaders;
 import org.apache.iceberg.data.parquet.GenericParquetWriter;
@@ -482,7 +481,7 @@ class TestRewriteTablePathOzoneAction {
 
     UnsupportedOperationException exception = assertThrows(UnsupportedOperationException.class,
         () -> RewriteTablePathOzoneAction.positionDeletesWriter(
-            mockOutput, mockUnsupportedFormat, spec, null, null));
+            mockOutput, mockUnsupportedFormat, spec, null));
 
     assertThat(exception).hasMessageContaining("Unsupported file format: txt");
   }
@@ -496,13 +495,9 @@ class TestRewriteTablePathOzoneAction {
     PartitionSpec spec = table.spec();
     
     try (PositionDeleteWriter<Record> writer = RewriteTablePathOzoneAction.positionDeletesWriter(
-        outputFile, format, spec, new PartitionData(spec.partitionType()), SCHEMA)) {
+        outputFile, format, spec, new PartitionData(spec.partitionType()))) {
 
-      GenericRecord row = GenericRecord.create(SCHEMA);
-      row.setField("c1", 42);
-      row.setField("c2", format.name() + "-test");
-
-      writer.write(PositionDelete.<Record>create().set("data.parquet", 100L, row));
+      writer.write(PositionDelete.<Record>create().set("data.parquet", 100L));
     }
     
     try (CloseableIterable<Record> reader = RewriteTablePathOzoneAction.positionDeletesReader(
@@ -516,10 +511,6 @@ class TestRewriteTablePathOzoneAction {
       
       assertThat(record.getField("file_path").toString()).isEqualTo("data.parquet");
       assertThat(record.getField("pos")).isEqualTo(100L);
-      
-      Record rowResult = (Record) record.getField("row");
-      assertThat(rowResult.getField("c1")).isEqualTo(42);
-      assertThat(rowResult.getField("c2")).isEqualTo(format.name() + "-test");
     }
   }
 
@@ -712,14 +703,14 @@ class TestRewriteTablePathOzoneAction {
   private void assertDataManifestPathsRewritten(ManifestFile staged, ManifestFile original,
       String target) throws IOException {
     Set<String> expectedFileNames = new HashSet<>();
-    try (ManifestReader<DataFile> reader = ManifestFiles.read(original, table.io())) {
+    try (ManifestReader<DataFile> reader = ManifestFiles.read(original, table.io(), table.specs())) {
       for (DataFile df : reader) {
         expectedFileNames.add(RewriteTablePathUtil.fileName(df.location()));
       }
     }
 
     Set<String> actualFileNames = new HashSet<>();
-    try (ManifestReader<DataFile> reader = ManifestFiles.read(staged, table.io())) {
+    try (ManifestReader<DataFile> reader = ManifestFiles.read(staged, table.io(), table.specs())) {
       for (DataFile dataPath : reader) {
         assertTrue(dataPath.location().startsWith(target),
             "Data file path inside staged data manifest should start with target prefix: " + dataPath);
@@ -840,7 +831,7 @@ class TestRewriteTablePathOzoneAction {
             .createWriterFunc(GenericParquetWriter::create)
             .withSpec(tbl.spec())
             .withPartition(new PartitionData(tbl.spec().partitionType()))
-            .metricsConfig(MetricsConfig.forPositionDelete(tbl))
+            .metricsConfig(MetricsConfig.forPositionDelete())
             .overwrite()
             .buildPositionWriter();
     try {
