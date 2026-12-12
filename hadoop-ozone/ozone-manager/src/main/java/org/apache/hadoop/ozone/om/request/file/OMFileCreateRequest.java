@@ -242,6 +242,9 @@ public class OMFileCreateRequest extends OMKeyRequest {
           ozoneManager.getPrefixManager(), omBucketInfo, pathInfo, trxnLogIndex,
           ozoneManager.getObjectIdFromTxId(trxnLogIndex),
           repConfig, ozoneManager.getConfig());
+      if (isOpenKeyBucketIdEnabled()) {
+        omKeyInfo = omKeyInfo.toBuilder().setOpenBucketObjectID(omBucketInfo.getObjectID()).build();
+      }
       validateEncryptionKeyInfo(omBucketInfo, keyArgs);
 
       long openVersion = omKeyInfo.getLatestVersionLocations().getVersion();

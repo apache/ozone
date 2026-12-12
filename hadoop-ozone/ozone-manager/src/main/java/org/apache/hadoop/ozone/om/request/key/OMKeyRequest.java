@@ -144,6 +144,17 @@ public abstract class OMKeyRequest extends OMClientRequest {
     return bucketLayout;
   }
 
+  /**
+   * Use the version the leader stamped on the request, which is part of the Ratis log entry.
+   * The apparent version in the DB depends on the software version of the OM that applied
+   * CompleteFinalizeUpgrade, so it can differ when an older log is replayed on a newer OM.
+   */
+  protected boolean isOpenKeyBucketIdEnabled() {
+    OMRequest request = getOmRequest();
+    return request.hasLayoutVersion()
+        && request.getLayoutVersion().getVersion() >= OzoneManagerVersion.OPEN_KEY_BUCKET_ID.serialize();
+  }
+
   protected KeyArgs resolveBucketLink(
       OzoneManager ozoneManager, KeyArgs keyArgs,
       Map<String, String> auditMap) throws IOException {
