@@ -19,10 +19,10 @@ package org.apache.hadoop.ozone.om.protocolPB;
 
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH_DEFAULT;
-import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.SSL_CONNECTION_FAILURE;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.net.HostAndPort;
+import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -33,8 +33,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.conf.Config;
 import org.apache.hadoop.hdds.conf.ConfigGroup;
@@ -42,17 +40,15 @@ import org.apache.hadoop.hdds.conf.ConfigTag;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.io.Text;
-import org.apache.hadoop.io.retry.RetryPolicy;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.ha.GrpcOMFailoverProxyProvider;
-import org.apache.hadoop.ozone.om.ha.GrpcOMFollowerReadFailoverProxyProvider;
+import org.apache.hadoop.ozone.om.ha.OMFollowerReadFailoverProxyProvider;
+import org.apache.hadoop.ozone.om.ha.OMProxyInfo;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.ClientAddressClientInterceptor;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
-import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
-import org.apache.hadoop.ozone.om.protocolPB.grpc.OzoneManagerServiceGrpcBinding;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -74,6 +70,11 @@ public class GrpcOmTransport implements OmTransport {
   private static final Logger LOG =
       LoggerFactory.getLogger(GrpcOmTransport.class);
 
+  /**
+   * RpcController is not used and hence is set to null.
+   */
+  private static final RpcController NULL_RPC_CONTROLLER = null;
+
   private static final String CLIENT_NAME = "GrpcOmTransport";
   private static final int SHUTDOWN_WAIT_INTERVAL = 100;
   private static final int SHUTDOWN_MAX_WAIT_SECONDS = 5;
@@ -84,17 +85,12 @@ public class GrpcOmTransport implements OmTransport {
 
   private final Map<String, Channel> clients;
   private final Map<String, ManagedChannel> channels;
-  private final ConfigurationSource conf;
-
-  private final AtomicReference<String> host;
-  private AtomicInteger globalFailoverCount;
   private final int maxSize;
   private final SecurityConfig secConfig;
 
-  private RetryPolicy retryPolicy;
-  private final GrpcOMFailoverProxyProvider<OzoneManagerProtocolPB>
-      omFailoverProxyProvider;
-  private final GrpcOMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider;
+  private final GrpcOMFailoverProxyProvider omFailoverProxyProvider;
+  private final OMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider;
+  private final OzoneManagerProtocolPB rpcProxy;
 
   public static void setCaCerts(List<X509Certificate> x509Certificates) {
     caCerts = x509Certificates;
@@ -106,19 +102,16 @@ public class GrpcOmTransport implements OmTransport {
 
     this.channels = new HashMap<>();
     this.clients = new HashMap<>();
-    this.conf = conf;
-    this.host = new AtomicReference<>();
-    this.globalFailoverCount = new AtomicInteger();
 
-    secConfig =  new SecurityConfig(conf);
+    secConfig = new SecurityConfig(conf);
     maxSize = conf.getInt(OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH,
         OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH_DEFAULT);
 
-    omFailoverProxyProvider = new GrpcOMFailoverProxyProvider<>(
+    omFailoverProxyProvider = new GrpcOMFailoverProxyProvider(
         conf,
         ugi,
         omServiceId,
-        OzoneManagerProtocolPB.class);
+        clients::get);
 
     boolean defaultFollowerReadEnabled = conf.getBoolean(
         OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY,
@@ -134,167 +127,88 @@ public class GrpcOmTransport implements OmTransport {
         OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_DEFAULT);
     ReadConsistency defaultLeaderReadConsistency =
         ReadConsistency.valueOf(defaultLeaderReadConsistencyStr);
-    this.followerReadFailoverProxyProvider = new GrpcOMFollowerReadFailoverProxyProvider(omFailoverProxyProvider,
+    this.followerReadFailoverProxyProvider = new OMFollowerReadFailoverProxyProvider(omFailoverProxyProvider,
         defaultFollowerReadConsistency, defaultLeaderReadConsistency, defaultFollowerReadEnabled);
+    int maxFailovers = conf.getInt(
+        OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY,
+        OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_DEFAULT);
+    this.rpcProxy = OzoneManagerProtocolPB.newProxy(followerReadFailoverProxyProvider, maxFailovers);
 
     start();
   }
 
   public void start() throws IOException {
-    host.set(omFailoverProxyProvider
-        .getGrpcProxyAddress(
-            omFailoverProxyProvider.getCurrentProxyOMNodeId()));
-
     if (!isRunning.compareAndSet(false, true)) {
       LOG.info("Ignore. already started.");
       return;
     }
 
-    for (String nodeId : omFailoverProxyProvider.getOMProxyMap().getNodeIds()) {
-      String hostaddr = omFailoverProxyProvider.getGrpcProxyAddress(nodeId);
-      HostAndPort hp = HostAndPort.fromString(hostaddr);
-
-      NettyChannelBuilder channelBuilder =
-          NettyChannelBuilder.forAddress(hp.getHost(), hp.getPort())
-              .usePlaintext()
-              .proxyDetector(uri -> null)
-              .maxInboundMessageSize(maxSize);
-
-      if (secConfig.isSecurityEnabled() && secConfig.isGrpcTlsEnabled()) {
-        try {
-          SslContextBuilder sslContextBuilder = GrpcSslContexts.forClient();
-          if (caCerts != null) {
-            sslContextBuilder.trustManager(caCerts);
-          } else {
-            LOG.error("x509Certificates empty");
-          }
-          channelBuilder.useTransportSecurity().
-              sslContext(sslContextBuilder.build());
-        } catch (Exception ex) {
-          LOG.error("cannot establish TLS for grpc om transport client");
-        }
-      } else {
-        channelBuilder.usePlaintext();
-      }
-
-      channels.put(hostaddr,
-          channelBuilder.intercept(new ClientAddressClientInterceptor())
-              .build());
-      clients.put(hostaddr, channels.get(hostaddr));
+    for (OMProxyInfo<OzoneManagerProtocolPB> proxyInfo : omFailoverProxyProvider.getOMProxies()) {
+      ManagedChannel channel = createChannel(proxyInfo.getAddressString());
+      channels.put(proxyInfo.getNodeId(), channel);
+      clients.put(proxyInfo.getNodeId(), channel);
     }
-    int maxFailovers = conf.getInt(
-        OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY,
-        OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_DEFAULT);
-
-    retryPolicy = omFailoverProxyProvider.getRetryPolicy(maxFailovers);
     LOG.info("{}: started", CLIENT_NAME);
+  }
+
+  private ManagedChannel createChannel(String hostaddr) {
+    HostAndPort hp = HostAndPort.fromString(hostaddr);
+
+    NettyChannelBuilder channelBuilder =
+        NettyChannelBuilder.forAddress(hp.getHost(), hp.getPort())
+            .proxyDetector(uri -> null)
+            .maxInboundMessageSize(maxSize);
+
+    if (secConfig.isSecurityEnabled() && secConfig.isGrpcTlsEnabled()) {
+      try {
+        SslContextBuilder sslContextBuilder = GrpcSslContexts.forClient();
+        if (caCerts != null) {
+          sslContextBuilder.trustManager(caCerts);
+        } else {
+          LOG.error("x509Certificates empty");
+        }
+        channelBuilder.useTransportSecurity()
+            .sslContext(sslContextBuilder.build());
+      } catch (Exception ex) {
+        LOG.error("cannot establish TLS for grpc om transport client");
+      }
+    } else {
+      channelBuilder.usePlaintext();
+    }
+
+    return channelBuilder.intercept(new ClientAddressClientInterceptor()).build();
   }
 
   @Override
   public OMResponse submitRequest(OMRequest payload) throws IOException {
-    int requestFailoverCount = 0;
-    boolean tryOtherHost = true;
-    int expectedFailoverCount = 0;
-    ResultCodes resultCode = ResultCodes.INTERNAL_ERROR;
-    while (tryOtherHost) {
-      tryOtherHost = false;
-      expectedFailoverCount = globalFailoverCount.get();
-      try {
-        return followerReadFailoverProxyProvider.submitRequest(payload, this::submitRequestToHost,
-            this::submitRequestToLeader);
-      } catch (StatusRuntimeException e) {
-        LOG.error("Failed to submit request", e);
-        if (e.getStatus().getCode() == Status.Code.UNAVAILABLE) {
-          if (e.getCause() != null &&
-              e.getCause() instanceof javax.net.ssl.SSLHandshakeException) {
-            throw new OMException(SSL_CONNECTION_FAILURE);
-          }
-          resultCode = ResultCodes.TIMEOUT;
-        }
-        Exception exp = new Exception(e);
-        tryOtherHost = shouldRetry(unwrapException(exp),
-            expectedFailoverCount, requestFailoverCount++);
-        if (!tryOtherHost) {
-          throw new OMException(resultCode);
-        }
-      }
-    }
-    throw new OMException(resultCode);
-  }
-
-  private OMResponse submitRequestToLeader(OMRequest payload) throws IOException {
-    return submitRequestToHost(payload, host.get());
-  }
-
-  private OMResponse submitRequestToHost(OMRequest payload, String targetHost)
-      throws IOException {
-    AtomicReference<OMResponse> resp = new AtomicReference<>();
-    InetAddress inetAddress = InetAddress.getLocalHost();
-    Context.current()
-        .withValue(GrpcClientConstants.CLIENT_IP_ADDRESS_CTX_KEY,
-            inetAddress.getHostAddress())
-        .withValue(GrpcClientConstants.CLIENT_HOSTNAME_CTX_KEY,
-            inetAddress.getHostName())
-        .run(() -> resp.set(OzoneManagerServiceGrpcBinding.submitRequest(clients.get(targetHost), payload)));
-    return resp.get();
-  }
-
-  public static Exception unwrapException(Exception ex) {
-    StatusRuntimeException srexp = (StatusRuntimeException) ex.getCause();
-    Status status = srexp.getStatus();
-    LOG.debug("GRPC exception wrapped: {}", status.getDescription());
-    if (status.getCode() == Status.Code.INTERNAL) {
-      OMGrpcError omError = OMGrpcError.fromStatusRuntimeException(srexp);
-      if (omError != null) {
-        // exception generated by OzoneManagerServiceGrpc
-        return new ServiceException(omError.toException());
-      }
-    } else if ((status.getCode() == Status.Code.RESOURCE_EXHAUSTED) ||
-            (status.getCode() == Status.Code.DATA_LOSS)) {
-      return srexp;
-    }
-    // exception generated by gRPC, e.g. a connection failure
-    return ex;
-  }
-
-  private boolean shouldRetry(Exception ex, int expectedFailoverCount, int requestFailoverCount) {
-    boolean retry = false;
-    RetryPolicy.RetryAction action = null;
+    final InetAddress localHost = InetAddress.getLocalHost();
+    final Context context = Context.current()
+        .withValue(GrpcClientConstants.CLIENT_IP_ADDRESS_CTX_KEY, localHost.getHostAddress())
+        .withValue(GrpcClientConstants.CLIENT_HOSTNAME_CTX_KEY, localHost.getHostName());
+    final Context previous = context.attach();
     try {
-      action = retryPolicy.shouldRetry(ex, 0, requestFailoverCount, true);
-      LOG.debug("grpc failover retry action {}", action.action);
-      if (action.action == RetryPolicy.RetryAction.RetryDecision.FAIL) {
-        LOG.error("Retry request failed. Action : {}, {}",
-            action.action, ex.toString());
-      } else {
-        if (action.action == RetryPolicy.RetryAction.RetryDecision.RETRY ||
-            (action.action == RetryPolicy.RetryAction.RetryDecision
-                .FAILOVER_AND_RETRY)) {
-          if (action.delayMillis > 0) {
-            try {
-              Thread.sleep(action.delayMillis);
-            } catch (Exception e) {
-              LOG.error("Error trying sleep thread for {}", action.delayMillis);
-            }
-          }
-          // switch om host to current proxy OMNodeId
-          if (globalFailoverCount.get() == expectedFailoverCount) {
-            omFailoverProxyProvider.performFailover(null);
-            globalFailoverCount.getAndIncrement();
-          } else {
-            LOG.warn("A failover has occurred since the start of current" +
-                " thread retry, NOT failover using current proxy");
-          }
-          host.set(omFailoverProxyProvider
-              .getGrpcProxyAddress(
-                  omFailoverProxyProvider.getCurrentProxyOMNodeId()));
-          retry = true;
-        }
-      }
-    } catch (Exception e) {
-      LOG.error("Failed failover exception {}", e);
+      return rpcProxy.submitRequest(NULL_RPC_CONTROLLER, payload);
+    } catch (ServiceException e) {
+      throw toOMException(e);
+    } finally {
+      context.detach(previous);
     }
-    return retry;
+  }
+
+  /**
+   * @return the exception for a request that has failed after all the retries.
+   *         An {@link OMException}, such as {@link ResultCodes#SSL_CONNECTION_FAILURE}, is returned as is.
+   *         Any other failure becomes {@link ResultCodes#TIMEOUT} if the OM is unavailable,
+   *         otherwise {@link ResultCodes#INTERNAL_ERROR}.
+   */
+  private static OMException toOMException(ServiceException e) {
+    final Throwable cause = e.getCause();
+    if (cause instanceof OMException) {
+      return (OMException) cause;
+    }
+    final boolean unavailable = cause instanceof StatusRuntimeException
+        && ((StatusRuntimeException) cause).getStatus().getCode() == Status.Code.UNAVAILABLE;
+    return new OMException(cause, unavailable ? ResultCodes.TIMEOUT : ResultCodes.INTERNAL_ERROR);
   }
 
   // stub implementation for interface
@@ -364,19 +278,16 @@ public class GrpcOmTransport implements OmTransport {
   }
 
   @VisibleForTesting
-  public void startClient(ManagedChannel testChannel) throws IOException {
+  public void startClient(Channel testChannel) {
     for (String nodeId : omFailoverProxyProvider.getOMProxyMap().getNodeIds()) {
-      String hostaddr = omFailoverProxyProvider.getGrpcProxyAddress(nodeId);
-
-      clients.put(hostaddr, testChannel);
+      clients.put(nodeId, testChannel);
     }
     LOG.info("{}: started", CLIENT_NAME);
   }
 
   @VisibleForTesting
-  public void startClient(String nodeId, ManagedChannel testChannel) throws IOException {
-    String hostaddr = omFailoverProxyProvider.getGrpcProxyAddress(nodeId);
-    clients.put(hostaddr, testChannel);
+  public void startClient(String nodeId, Channel testChannel) {
+    clients.put(nodeId, testChannel);
     LOG.info("{}: started test client for {}", CLIENT_NAME, nodeId);
   }
 
@@ -386,10 +297,9 @@ public class GrpcOmTransport implements OmTransport {
   }
 
   @VisibleForTesting
-  public void changeLeaderProxyForTest(String nodeId) throws IOException {
+  public void changeLeaderProxyForTest(String nodeId) {
     omFailoverProxyProvider.setNextOmProxy(nodeId);
     omFailoverProxyProvider.performFailover(null);
-    host.set(omFailoverProxyProvider.getGrpcProxyAddress(nodeId));
   }
 
 }

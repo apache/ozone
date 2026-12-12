@@ -19,23 +19,36 @@ package org.apache.hadoop.ozone.om.ha;
 
 import static org.apache.hadoop.hdds.HddsUtils.getHostNameFromConfigKeys;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.SSL_CONNECTION_FAILURE;
 
+import com.google.protobuf.RpcController;
+import com.google.protobuf.ServiceException;
+import java.io.Closeable;
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import javax.net.ssl.SSLHandshakeException;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationException;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransport;
+import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
+import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
+import org.apache.hadoop.ozone.om.protocolPB.grpc.OzoneManagerServiceGrpcBinding;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.ratis.thirdparty.io.grpc.Channel;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
@@ -48,24 +61,27 @@ import org.slf4j.LoggerFactory;
  * getRetryAction methods.  In case of OM failover, client can try
  * connecting to another OM node from the list of proxies.
  */
-public class GrpcOMFailoverProxyProvider<T> extends
-    OMFailoverProxyProviderBase<T> {
+public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<OzoneManagerProtocolPB> {
   private static final Logger LOG =
       LoggerFactory.getLogger(GrpcOMFailoverProxyProvider.class);
+
+  /** The gRPC channel of the OM for a given node ID. */
+  private final Function<String, Channel> channels;
 
   public GrpcOMFailoverProxyProvider(ConfigurationSource configuration,
                                      UserGroupInformation ugi,
                                      String omServiceId,
-                                     Class<T> protocol) throws IOException {
-    super(configuration, ugi, omServiceId, protocol);
+                                     Function<String, Channel> channels) throws IOException {
+    super(configuration, ugi, omServiceId, OzoneManagerProtocolPB.class);
+    this.channels = channels;
   }
 
   @Override
-  protected List<OMProxyInfo<T>> initOmProxiesFromConfigs(ConfigurationSource config, String omSvcId)
-      throws IOException {
+  protected List<OMProxyInfo<OzoneManagerProtocolPB>> initOmProxiesFromConfigs(ConfigurationSource config,
+      String omSvcId) throws IOException {
 
     Collection<String> omNodeIds = OmUtils.getActiveNonListenerOMNodeIds(config, omSvcId);
-    final List<OMProxyInfo<T>> omProxies = new ArrayList<>();
+    final List<OMProxyInfo<OzoneManagerProtocolPB>> omProxies = new ArrayList<>();
 
     for (String nodeId : OmUtils.emptyAsSingletonNull(omNodeIds)) {
       String rpcAddrKey = ConfUtils.addKeySuffixes(OZONE_OM_ADDRESS_KEY,
@@ -80,7 +96,8 @@ public class GrpcOMFailoverProxyProvider<T> extends
         int port = hostport
             .orElse(config.getObject(GrpcOmTransport.GrpcOmTransportConfig.class).getPort());
         String rpcAddrStr = HddsUtils.getHostPortString(hostAddr.get(), port);
-        omProxies.add(OMProxyInfo.newInstance(createOMProxy(), omSvcId, nodeId, rpcAddrStr));
+        // The proxy is created lazily since channels are not initialized yet.
+        omProxies.add(OMProxyInfo.newInstance(null, omSvcId, nodeId, rpcAddrStr));
       } else {
         LOG.error("expected host address not defined for: {}", rpcAddrKey);
         throw new ConfigurationException(rpcAddrKey + "is not defined");
@@ -96,25 +113,18 @@ public class GrpcOMFailoverProxyProvider<T> extends
     return omProxies;
   }
 
-  private T createOMProxy() throws IOException {
-    InetSocketAddress addr = new InetSocketAddress(0);
-    return createOMProxy(addr);
-  }
-
-  /**
-   * Get the proxy object which should be used until the next failover event
-   * occurs. RPC proxy object is initialized lazily.
-   * @return the OM proxy object to invoke methods upon
-   */
   @Override
-  public synchronized ProxyInfo<T> getProxy() {
-    return getOMProxyMap().get(getCurrentProxyOMNodeId());
+  protected OMProxyInfo<OzoneManagerProtocolPB> createOMProxyIfNeeded(String nodeId) {
+    final OMProxyInfo<OzoneManagerProtocolPB> omProxyInfo = getOMProxyMap().get(nodeId);
+    omProxyInfo.createProxyIfNeeded(address -> new GrpcOMProxy(() -> channels.apply(nodeId)));
+    return omProxyInfo;
   }
 
   @Override
   protected synchronized boolean shouldFailover(Exception ex) {
-    if (ex instanceof StatusRuntimeException) {
-      StatusRuntimeException srexp = (StatusRuntimeException)ex;
+    final Throwable cause = ex instanceof ServiceException ? ex.getCause() : ex;
+    if (cause instanceof StatusRuntimeException) {
+      StatusRuntimeException srexp = (StatusRuntimeException) cause;
       Status status = srexp.getStatus();
       if (status.getCode() == Status.Code.RESOURCE_EXHAUSTED) {
         LOG.debug("Grpc response has invalid length, {}", srexp.getMessage());
@@ -124,6 +134,8 @@ public class GrpcOMFailoverProxyProvider<T> extends
                 srexp.getMessage());
         return false;
       }
+    } else if (cause instanceof OMException && ((OMException) cause).getResult() == SSL_CONNECTION_FAILURE) {
+      return false;
     }
     return super.shouldFailover(ex);
   }
@@ -131,16 +143,42 @@ public class GrpcOMFailoverProxyProvider<T> extends
   @Override
   public synchronized void close() throws IOException { }
 
-  // need to throw if nodeID not in omAddresses
-  public String getGrpcProxyAddress(String nodeId) throws IOException {
-    final OMProxyInfo<T> p = getOMProxyMap().get(nodeId);
-    if (p != null) {
-      return p.getAddressString();
-    } else {
-      LOG.error("expected nodeId not found in omProxies for proxyhost {}",
-          nodeId);
-      throw new IOException(
-          "expected nodeId not found in omProxies for proxyhost");
+  /**
+   * An {@link OzoneManagerProtocolPB} over the gRPC channel of an OM.
+   * A gRPC failure is thrown as a {@link ServiceException},
+   * whose cause is the OM exception if the failure comes from OM.
+   */
+  private static final class GrpcOMProxy implements OzoneManagerProtocolPB, Closeable {
+    private final Supplier<Channel> channelSupplier;
+
+    private GrpcOMProxy(Supplier<Channel> channelSupplier) {
+      this.channelSupplier = channelSupplier;
+    }
+
+    @Override
+    public OMResponse submitRequest(RpcController controller, OMRequest request) throws ServiceException {
+      try {
+        return OzoneManagerServiceGrpcBinding.submitRequest(channelSupplier.get(), request);
+      } catch (StatusRuntimeException e) {
+        throw toServiceException(e);
+      }
+    }
+
+    private static ServiceException toServiceException(StatusRuntimeException e) {
+      final OMGrpcError omError = OMGrpcError.fromStatusRuntimeException(e);
+      if (omError != null) {
+        return new ServiceException(omError.toException());
+      }
+      if (e.getStatus().getCode() == Status.Code.UNAVAILABLE && e.getCause() instanceof SSLHandshakeException) {
+        return new ServiceException(new OMException(e, SSL_CONNECTION_FAILURE));
+      }
+      // a failure generated by gRPC, e.g. a connection failure
+      return new ServiceException(e);
+    }
+
+    @Override
+    public void close() {
+      // GrpcOmTransport owns the gRPC channels.
     }
   }
 }

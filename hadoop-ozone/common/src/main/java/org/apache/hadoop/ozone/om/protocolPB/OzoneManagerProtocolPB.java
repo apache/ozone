@@ -21,8 +21,8 @@ import org.apache.hadoop.hdds.annotation.InterfaceAudience;
 import org.apache.hadoop.io_.retry.RetryProxy;
 import org.apache.hadoop.ipc_.ProtocolInfo;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
-import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFollowerReadFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase;
+import org.apache.hadoop.ozone.om.ha.OMFollowerReadFailoverProxyProvider;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OzoneManagerService;
 import org.apache.hadoop.ozone.security.OzoneDelegationTokenSelector;
 import org.apache.hadoop.security.KerberosInfo;
@@ -46,8 +46,8 @@ public interface OzoneManagerProtocolPB
         failoverProxyProvider.getRetryPolicy(maxFailovers));
   }
   
-  static OzoneManagerProtocolPB newProxy(HadoopRpcOMFollowerReadFailoverProxyProvider
-      followerReadFailoverProxyProvider, int maxFailovers) {
+  static OzoneManagerProtocolPB newProxy(OMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider,
+      int maxFailovers) {
     return followerReadFailoverProxyProvider.newProxy(maxFailovers);
   }
 }
