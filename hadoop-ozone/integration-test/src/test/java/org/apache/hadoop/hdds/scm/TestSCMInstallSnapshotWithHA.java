@@ -28,6 +28,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.TimeoutException;
@@ -36,8 +37,11 @@ import org.apache.hadoop.hdds.ExitManager;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
+import org.apache.hadoop.hdds.protocol.proto.SCMRatisProtocol.RequestType;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.DeletedBlocksTransaction;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.ha.SCMHAManagerImpl;
+import org.apache.hadoop.hdds.scm.ha.SCMRatisRequest;
 import org.apache.hadoop.hdds.scm.ha.SCMStateMachine;
 import org.apache.hadoop.hdds.scm.metadata.SCMDBDefinition;
 import org.apache.hadoop.hdds.scm.metadata.SCMMetadataStore;
@@ -46,13 +50,17 @@ import org.apache.hadoop.hdds.utils.HAUtils;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.DBCheckpoint;
 import org.apache.hadoop.hdds.utils.db.RocksDBCheckpoint;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.MiniOzoneCluster;
 import org.apache.hadoop.ozone.MiniOzoneHAClusterImpl;
-import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ozone.test.GenericTestUtils.LogCapturer;
 import org.apache.ozone.test.tag.Flaky;
+import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
+import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
 import org.apache.ratis.server.protocol.TermIndex;
+import org.apache.ratis.server.raftlog.LogProtoUtils;
+import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.util.LifeCycle;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -148,27 +156,30 @@ public class TestSCMInstallSnapshotWithHA {
   public void testInstallOldCheckpointFailure() throws Exception {
     // Get the leader SCM
     StorageContainerManager leaderSCM = getLeader(cluster);
-    String followerId = getInactiveSCM(cluster).getSCMNodeId();
-    // Find the inactive SCM
-
-    StorageContainerManager followerSCM = cluster.getSCM(followerId);
-    cluster.startInactiveSCM(followerId);
+    // Use the follower that has been active since the cluster started instead of starting the inactive SCM.
+    // A freshly started SCM is missing log entries that the leader has already purged, so
+    // Ratis makes it download and install a snapshot from the leader in the background. That installation closes and
+    // replaces the follower's DB and resets its applied TermIndex while this test is using them, which causes a
+    // race condition (see HDDS-5631). The active follower has received every log entry through normal replication, so
+    // no such background installation happens, and therefore no specific race with the startup-triggered
+    // snapshot installation.
+    StorageContainerManager followerSCM = getActiveFollower(cluster, leaderSCM);
     followerSCM.exitSafeMode();
     DBCheckpoint leaderDbCheckpoint = leaderSCM.getScmMetadataStore().getStore()
         .getCheckpoint(false);
 
-    SCMStateMachine leaderSM =
-        leaderSCM.getScmHAManager().getRatisServer().getSCMStateMachine();
-    TermIndex lastTermIndex = leaderSM.getLastAppliedTermIndex();
+    // installCheckpoint compares the follower's applied TermIndex with the TermIndex stored in the checkpoint,
+    // so read that exact value instead of the leader's applied TermIndex, which can briefly lag behind it.
+    final TermIndex checkpointTermIndex = HAUtils.getTrxnInfoFromCheckpoint(
+        conf, leaderDbCheckpoint.getCheckpointLocation(), SCMDBDefinition.get()).getTermIndex();
 
     SCMStateMachine followerSM =
         followerSCM.getScmHAManager().getRatisServer().getSCMStateMachine();
-    followerSCM.getScmMetadataStore().getTransactionInfoTable().
-        put(OzoneConsts.TRANSACTION_INFO_KEY,
-            TransactionInfo.valueOf(lastTermIndex.getTerm(), lastTermIndex.getIndex() + 100));
-    // Advance the follower
-    followerSM.notifyTermIndexUpdated(lastTermIndex.getTerm(),
-        lastTermIndex.getIndex() + 100);
+    // The stale-checkpoint check requires the follower's TermIndex to be later than the checkpoint's.
+    // Create new entries on the leader, then wait for Ratis to replicate and apply them on the follower.
+    writeToIncreaseLogIndex(leaderSCM, checkpointTermIndex.getIndex());
+    GenericTestUtils.waitFor(
+        () -> followerSM.getLastAppliedTermIndex().compareTo(checkpointTermIndex) > 0, 100, 10000);
 
     GenericTestUtils.setLogLevel(SCMHAManagerImpl.class, Level.INFO);
     LogCapturer logCapture = LogCapturer.captureLogs(SCMHAManagerImpl.class);
@@ -191,7 +202,9 @@ public class TestSCMInstallSnapshotWithHA {
     assertThat(logCapture.getOutput()).contains(errorMsg);
     assertNull(newTermIndex, " installed checkpoint even though checkpoint " +
         "logIndex is less than it's lastAppliedIndex");
-    assertEquals(followerTermIndex, followerSM.getLastAppliedTermIndex());
+    // Ratis may still apply newer replicated entries on the follower, so only check that the rejected installation did
+    // not move its applied TermIndex backward.
+    assertThat(followerSM.getLastAppliedTermIndex()).isGreaterThanOrEqualTo(followerTermIndex);
     assertFalse(followerSM.getLifeCycleState().isPausingOrPaused());
   }
 
@@ -265,6 +278,54 @@ public class TestSCMInstallSnapshotWithHA {
         leaderCheckpointTrxnInfo.getTermIndex());
   }
 
+  @Test
+  public void testInstallCheckpointAfterDeleteTransactionRemoval() throws Exception {
+    final StorageContainerManager leaderSCM = getLeader(cluster);
+    assertNotNull(leaderSCM);
+    // Keep this SCM inactive so neither Ratis auto-snapshots nor the transaction buffer monitor can flush the removal.
+    final StorageContainerManager followerSCM = getInactiveSCM(cluster);
+    final SCMStateMachine followerSM = followerSCM.getScmHAManager().getRatisServer().getSCMStateMachine();
+    final long removalIndex = followerSM.getLastAppliedTermIndex().getIndex() + 1;
+    writeToIncreaseLogIndex(leaderSCM, removalIndex);
+    leaderSCM.getScmHAManager().asSCMHADBTransactionBuffer().flush();
+    final DBCheckpoint leaderDbCheckpoint = leaderSCM.getScmMetadataStore().getStore().getCheckpoint(true);
+    final TermIndex checkpointTermIndex = HAUtils.getTrxnInfoFromCheckpoint(
+        conf, leaderDbCheckpoint.getCheckpointLocation(), SCMDBDefinition.get()).getTermIndex();
+
+    final long txId = 1L;
+    final Table<Long, DeletedBlocksTransaction> deletedTable =
+        followerSCM.getScmMetadataStore().getDeletedBlocksTXTable();
+    deletedTable.put(txId, DeletedBlocksTransaction.newBuilder().setTxID(txId).setContainerID(1).addLocalID(1).build());
+
+    // Apply the removal directly through the follower's state machine, without starting Ratis.
+    final SCMRatisRequest removal = SCMRatisRequest.of(RequestType.BLOCK, "removeTransactionsFromDB",
+        new Class<?>[] {ArrayList.class}, new ArrayList<>(Collections.singletonList(txId)));
+    final StateMachineLogEntryProto entry = StateMachineLogEntryProto.newBuilder()
+        .setLogData(removal.encode().getContent())
+        .build();
+    followerSM.applyTransaction(TransactionContext.newBuilder()
+        .setStateMachine(followerSM)
+        .setServerRole(RaftPeerRole.FOLLOWER)
+        .setLogEntry(LogProtoUtils.toLogEntryProto(entry, checkpointTermIndex.getTerm(), removalIndex))
+        .build()).get();
+
+    final SCMHAManagerImpl scmhaManager = (SCMHAManagerImpl) followerSCM.getScmHAManager();
+    scmhaManager.setExitManagerForTesting(new DummyExitManager());
+    final LogCapturer logCapture = LogCapturer.captureLogs(SCMHAManagerImpl.class);
+    followerSM.pause();
+    followerSM.setInstallingSnapshotData(leaderDbCheckpoint, null);
+
+    // The row is still on disk, but the deleted-block iterator already hides it.
+    assertNotNull(deletedTable.get(txId), "the removal must not be flushed before installation");
+    assertEquals(0, followerSCM.getScmBlockManager().getDeletedBlockLog().getNumOfValidTransactions(),
+        "the pending removal must hide the transaction");
+
+    followerSM.reinitialize();
+    assertThat(logCapture.getOutput()).doesNotContain("Failed to reload SCM state");
+    assertEquals(checkpointTermIndex, followerSM.getLastAppliedTermIndex());
+    assertThat(followerSCM.getScmMetadataStore().getDeletedBlocksTXTable().isEmpty()).isTrue();
+  }
+
   private List<ContainerInfo> writeToIncreaseLogIndex(
       StorageContainerManager scm, long targetLogIndex)
       throws IOException, InterruptedException, TimeoutException {
@@ -305,6 +366,13 @@ public class TestSCMInstallSnapshotWithHA {
       MiniOzoneHAClusterImpl cluster) {
     Iterator<StorageContainerManager> inactiveScms = cluster.getInactiveSCM();
     return inactiveScms.hasNext() ? inactiveScms.next() : null;
+  }
+
+  private static StorageContainerManager getActiveFollower(
+      MiniOzoneHAClusterImpl cluster, StorageContainerManager leader) {
+    return cluster.getStorageContainerManagers().stream()
+        .filter(scm -> scm != leader && cluster.isSCMActive(scm.getSCMNodeId()))
+        .findFirst().get();
   }
 }
 

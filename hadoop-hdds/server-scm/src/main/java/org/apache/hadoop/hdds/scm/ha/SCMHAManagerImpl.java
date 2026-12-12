@@ -297,6 +297,13 @@ public class SCMHAManagerImpl implements SCMHAManager {
     long term = checkpointTxnInfo.getTerm();
     long lastAppliedIndex = checkpointTxnInfo.getTransactionIndex();
 
+    // Flush buffered operations before replacing the DB.  Checkpoint installation stops the metadata store,
+    // replaces the DB, and reloads the deleted-block log. Reload (more specifically
+    // DeletedBlockLogStateManagerImpl.reinitialize()) assumes the deletingTxIDs set is empty and throws if it is not.
+    // A successful flush commits pending removals and calls DeletedBlockLogStateManagerImpl.onFlush(), which resets
+    // deletingTxIDs, so the DeletedBlockLogStateManagerImpl.reinitialize() will not throw.
+    transactionBuffer.flush();
+
     File oldDBLocation = scm.getScmMetadataStore().getStore().getDbLocation();
 
     try {
