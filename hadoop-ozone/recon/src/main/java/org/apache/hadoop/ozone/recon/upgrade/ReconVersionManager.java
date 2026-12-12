@@ -141,6 +141,21 @@ public class ReconVersionManager extends ComponentVersionManager {
   }
 
   @Override
+  public void finalizeUpgrade(ComponentVersion targetVersion) throws UpgradeException {
+    // The TASK_STATUS_STATISTICS action is skipped once the apparent version is past it, so check the table directly
+    // in case the stored version and the actual columns do not match.
+    if (isAllowed(ReconVersion.TASK_STATUS_STATISTICS)) {
+      try {
+        new ReconTaskStatusTableUpgradeAction().repairTaskStatusColumns(dataSource);
+      } catch (Exception e) {
+        logAndThrow(e, "Failed to repair the RECON_TASK_STATUS table.",
+            UpgradeException.ResultCodes.FINALIZE_UPGRADE_ACTION_FAILED);
+      }
+    }
+    super.finalizeUpgrade(targetVersion);
+  }
+
+  @Override
   protected void runUpgradeAction(ComponentVersion version) throws UpgradeException {
     ReconUpgradeAction action = upgradeActions.get(version);
     if (action == null) {
