@@ -1436,7 +1436,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
       reader.scanDirectoryTables(tablePrefix, deltaFiles, fromTable, toTable, stageProgress,
           estimatedDeltaKeys, estimatedFromTableKeys, estimatedToTableKeys);
     } else {
-      reader.scanFileTables(tablePrefix, deltaFiles, fromTable, stageProgress, estimatedDeltaKeys);
+      reader.scanFileTables(tablePrefix, deltaFiles, fromTable, toTable, stageProgress, estimatedDeltaKeys);
     }
   }
 
