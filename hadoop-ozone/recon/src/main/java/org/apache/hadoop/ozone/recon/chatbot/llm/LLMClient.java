@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.recon.chatbot.llm;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -162,11 +163,18 @@ public interface LLMClient {
     private final String name;
     private final String description;
     private final Map<String, Object> parametersSchema;
+    private final List<String> required;
 
     public ToolSpec(String name, String description, Map<String, Object> parametersSchema) {
+      this(name, description, parametersSchema, Collections.emptyList());
+    }
+
+    public ToolSpec(String name, String description, Map<String, Object> parametersSchema,
+                    List<String> required) {
       this.name = name;
       this.description = description;
       this.parametersSchema = parametersSchema;
+      this.required = required == null ? Collections.emptyList() : required;
     }
 
     public String getName() {
@@ -179,6 +187,10 @@ public interface LLMClient {
 
     public Map<String, Object> getParametersSchema() {
       return parametersSchema;
+    }
+
+    public List<String> getRequired() {
+      return required;
     }
   }
 

@@ -17,17 +17,18 @@
 
 package org.apache.hadoop.ozone.recon.chatbot.agent;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.inject.Inject;
 import com.google.inject.Singleton;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.ozone.recon.ReconConstants;
 import org.apache.hadoop.ozone.recon.chatbot.ChatbotConfigKeys;
 import org.apache.hadoop.ozone.recon.chatbot.ChatbotException;
 import org.apache.hadoop.ozone.recon.chatbot.llm.GenParams;
@@ -55,6 +56,10 @@ public class ChatbotAgent {
 
   // listKeys can return millions of rows, so validateToolCall requires a bucket-scoped prefix for it.
   private static final String LIST_KEYS_TOOL = "api_v1_keys_listKeys";
+  private static final String CONTAINER_KEYS_TOOL = "api_v1_containers_keys";
+  private static final String CONTAINER_REPLICA_HISTORY_TOOL = "api_v1_containers_replicaHistory";
+  private static final String PENDING_DELETION_TOOL = "api_v1_pendingDeletion";
+  private static final String DECOMMISSION_DATANODE_TOOL = "api_v1_datanodes_decommission_info_datanode";
 
   private final LLMClient llmClient;
   private final ReconQueryExecutor reconQueryExecutor;
@@ -363,14 +368,9 @@ public class ChatbotAgent {
   private ToolSelection parseNativeToolCall(LLMClient.ToolCallRequest req) {
     Map<String, String> params = new HashMap<>();
     try {
-      JsonNode args = MAPPER.readTree(req.getArgumentsJson());
-      if (args != null && args.isObject()) {
-        // Walk each key/value and copy into the params map as plain strings.
-        // e.g. {"startPrefix": "/vol1/bucket1", "limit": 50} → {"startPrefix":"\/vol1\/bucket1","limit":"50"}
-        args.fields().forEachRemaining(entry -> {
-          params.put(entry.getKey(), entry.getValue().asText());
-        });
-      }
+      // e.g. {"startPrefix": " /vol1/b1 ", "limit": 50, "uuid": null} → {startPrefix=/vol1/b1, limit=50}
+      params = ChatbotUtils.toToolParams(MAPPER.readTree(req.getArgumentsJson()));
+      canonicalizeEnumValues(req.getToolName(), params);
     } catch (Exception e) {
       // Malformed JSON from the model — degrade gracefully rather than abort.
       LOG.warn("Failed to parse native tool call arguments JSON: {}", req.getArgumentsJson(), e);
@@ -599,8 +599,118 @@ public class ChatbotAgent {
           "limit up to 1000 to narrow the sample.";
     }
 
+    // Layer 3: tool-specific rules with their own messages. These run before the generic spec check so the
+    // user gets the more helpful explanation.
+    if (PENDING_DELETION_TOOL.equals(toolName)) {
+      String component = parameters == null ? null : parameters.get(ReconConstants.RECON_QUERY_COMPONENT);
+      if (component != null && !"scm".equalsIgnoreCase(component.trim())) {
+        return "api_v1_pendingDeletion supports only component=scm. For OM delete backlog use "
+            + "api_v1_keys_deletePending_summary and api_v1_keys_deletePending_dirs_summary. "
+            + "Datanode-level pending deletion is not available.";
+      }
+    }
+
+    // Layer 4: generic check against the tool spec, so a call that omits a required parameter or uses a
+    // value outside its enum is rejected for every tool without per-tool code.
+    String specError = validateAgainstSpec(toolName, parameters);
+    if (specError != null) {
+      return specError;
+    }
+
+    if (CONTAINER_KEYS_TOOL.equals(toolName) || CONTAINER_REPLICA_HISTORY_TOOL.equals(toolName)) {
+      if (!hasPositiveContainerId(parameters)) {
+        return toolName + " needs containerId set to a positive container id.";
+      }
+    }
+
+    if (DECOMMISSION_DATANODE_TOOL.equals(toolName)) {
+      String uuid = parameters == null ? null : parameters.get(ReconConstants.RECON_QUERY_UUID);
+      String ipAddress = parameters == null ? null : parameters.get(ReconConstants.RECON_QUERY_IP_ADDRESS);
+      if (StringUtils.isBlank(uuid) && StringUtils.isBlank(ipAddress)) {
+        return "api_v1_datanodes_decommission_info_datanode needs at least one of uuid or ipAddress.";
+      }
+    }
+
     // All checks passed — null signals "allowed" to the caller in processQuery.
     return null;
+  }
+
+  private ToolSpec findToolSpec(String toolName) {
+    List<ToolSpec> specs = llmToolSpecFactory.getToolSpecs();
+    if (specs == null) {
+      return null;
+    }
+    for (ToolSpec spec : specs) {
+      if (spec.getName().equals(toolName)) {
+        return spec;
+      }
+    }
+    return null;
+  }
+
+  /** Allowed values of a parameter from the tool spec's schema, or an empty list when it has no enum. */
+  private static List<String> enumValues(ToolSpec spec, String paramName) {
+    Object property = spec.getParametersSchema() == null ? null : spec.getParametersSchema().get(paramName);
+    if (property instanceof Map && ((Map<?, ?>) property).get("enum") instanceof Collection) {
+      List<String> values = new ArrayList<>();
+      for (Object value : (Collection<?>) ((Map<?, ?>) property).get("enum")) {
+        values.add(String.valueOf(value));
+      }
+      return values;
+    }
+    return new ArrayList<>();
+  }
+
+  /**
+   * Replaces a parameter value with the spec's exact enum value when it matches ignoring case
+   * (for example {@code missing} becomes {@code MISSING}). Values that match nothing are left alone so
+   * {@link #validateAgainstSpec} rejects them.
+   */
+  private void canonicalizeEnumValues(String toolName, Map<String, String> params) {
+    ToolSpec spec = findToolSpec(toolName);
+    if (spec == null) {
+      return;
+    }
+    for (Map.Entry<String, String> param : params.entrySet()) {
+      for (String allowed : enumValues(spec, param.getKey())) {
+        if (allowed.equalsIgnoreCase(param.getValue())) {
+          param.setValue(allowed);
+          break;
+        }
+      }
+    }
+  }
+
+  /** Rejects a call that omits a required parameter or uses a value outside the parameter's enum. */
+  private String validateAgainstSpec(String toolName, Map<String, String> parameters) {
+    ToolSpec spec = findToolSpec(toolName);
+    if (spec == null) {
+      return null;
+    }
+    for (String required : spec.getRequired()) {
+      if (parameters == null || StringUtils.isBlank(parameters.get(required))) {
+        return toolName + " needs the parameter '" + required + "'.";
+      }
+    }
+    if (parameters != null) {
+      for (Map.Entry<String, String> param : parameters.entrySet()) {
+        List<String> allowed = enumValues(spec, param.getKey());
+        if (!allowed.isEmpty() && !allowed.contains(param.getValue())) {
+          return toolName + " parameter '" + param.getKey() + "' must be one of " + allowed
+              + " (got '" + param.getValue() + "').";
+        }
+      }
+    }
+    return null;
+  }
+
+  private static boolean hasPositiveContainerId(Map<String, String> parameters) {
+    String id = parameters == null ? null : parameters.get(ReconConstants.RECON_QUERY_CONTAINER_ID);
+    try {
+      return id != null && Long.parseLong(id.trim()) > 0;
+    } catch (NumberFormatException e) {
+      return false;
+    }
   }
 
   /**
