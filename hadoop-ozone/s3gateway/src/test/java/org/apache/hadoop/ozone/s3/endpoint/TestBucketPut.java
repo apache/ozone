@@ -21,20 +21,41 @@ import static java.net.HttpURLConnection.HTTP_OK;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_ALREADY_EXISTS;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_ALREADY_OWNED_BY_YOU;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_BUCKET;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import javax.ws.rs.core.Response;
+import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.BucketArgs;
+import org.apache.hadoop.ozone.client.ObjectStoreStub;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
+import org.apache.hadoop.ozone.client.OzoneVolume;
+import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.signature.SignatureInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 
 /**
  * This class test Create Bucket functionality.
@@ -43,6 +64,31 @@ public class TestBucketPut {
 
   private static final String BUCKET_OWNER = "my-s3-owner";
   private static final String OTHER_BUCKET_OWNER = "other-s3-owner";
+  private static final String DIRECTORY_BUCKET_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<Location><Type>AvailabilityZone</Type><Name>usw2-az1</Name></Location>"
+          + "<Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy><Type>Directory</Type></Bucket>"
+          + "</CreateBucketConfiguration>";
+  private static final String GENERAL_PURPOSE_BUCKET_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<LocationConstraint>us-west-2</LocationConstraint>"
+          + "</CreateBucketConfiguration>";
+  private static final String EMPTY_BUCKET_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<Bucket/>"
+          + "</CreateBucketConfiguration>";
+  private static final String UNKNOWN_BUCKET_TYPE_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<Bucket><Type>Unknown</Type></Bucket>"
+          + "</CreateBucketConfiguration>";
+  private static final String DUPLICATE_BUCKET_TYPE_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<Bucket><Type>Unknown</Type><Type>Directory</Type></Bucket>"
+          + "</CreateBucketConfiguration>";
+  private static final String DUPLICATE_BUCKET_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<Bucket/><Bucket><Type>Directory</Type></Bucket>"
+          + "</CreateBucketConfiguration>";
 
   private String bucketName = OzoneConsts.BUCKET;
   private BucketEndpoint bucketEndpoint;
@@ -93,6 +139,111 @@ public class TestBucketPut {
     Response response = bucketEndpoint.put(bucketName, null);
     assertEquals(HTTP_OK, response.getStatus());
     assertNotNull(response.getLocation());
+  }
+
+  @Test
+  public void testCreateDirectoryBucket() throws Exception {
+    Response response = bucketEndpoint.put(bucketName, toInputStream(DIRECTORY_BUCKET_CONFIGURATION));
+
+    assertEquals(HTTP_OK, response.getStatus());
+    assertEquals(BucketLayout.FILE_SYSTEM_OPTIMIZED,
+        clientStub.getObjectStore().getS3Bucket(bucketName).getBucketLayout());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", GENERAL_PURPOSE_BUCKET_CONFIGURATION, EMPTY_BUCKET_CONFIGURATION})
+  public void testCreateBucketWithoutBucketType(String body) throws Exception {
+    Response response = bucketEndpoint.put(bucketName, toInputStream(body));
+
+    assertEquals(HTTP_OK, response.getStatus());
+    assertEquals(BucketLayout.OBJECT_STORE,
+        clientStub.getObjectStore().getS3Bucket(bucketName).getBucketLayout());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", GENERAL_PURPOSE_BUCKET_CONFIGURATION})
+  public void testCreateBucketUsesConfiguredFsoDefaultLayout(String body) throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OzoneConfigKeys.OZONE_S3G_DEFAULT_BUCKET_LAYOUT_KEY, BucketLayout.FILE_SYSTEM_OPTIMIZED.name());
+    OzoneClient client = new OzoneClientStub(new ObjectStoreStub(conf, mock(ClientProtocol.class)));
+    BucketEndpoint endpoint = EndpointBuilder.newBucketEndpointBuilder()
+        .setConfig(conf)
+        .setClient(client)
+        .build();
+
+    Response response = endpoint.put(bucketName, toInputStream(body));
+
+    assertEquals(HTTP_OK, response.getStatus());
+    assertEquals(BucketLayout.FILE_SYSTEM_OPTIMIZED,
+        client.getObjectStore().getS3Bucket(bucketName).getBucketLayout());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "<CreateBucketConfiguration>",
+      UNKNOWN_BUCKET_TYPE_CONFIGURATION,
+      DUPLICATE_BUCKET_TYPE_CONFIGURATION,
+      DUPLICATE_BUCKET_CONFIGURATION
+  })
+  public void testCreateBucketWithInvalidConfiguration(String body) throws Exception {
+    assertErrorResponse(MALFORMED_XML, () -> bucketEndpoint.put(bucketName, toInputStream(body)));
+
+    assertErrorResponse(NO_SUCH_BUCKET, () -> bucketEndpoint.head(bucketName));
+  }
+
+  @Test
+  public void testCreateBucketAtMaxBodySize() throws Exception {
+    byte[] xml = DIRECTORY_BUCKET_CONFIGURATION.getBytes(StandardCharsets.UTF_8);
+    byte[] padded = Arrays.copyOf(xml, BucketCrudHandler.MAX_CREATE_BUCKET_BODY_SIZE);
+    Arrays.fill(padded, xml.length, padded.length, (byte) ' ');
+
+    Response response = bucketEndpoint.put(bucketName, new ByteArrayInputStream(padded));
+
+    assertEquals(HTTP_OK, response.getStatus());
+    assertEquals(BucketLayout.FILE_SYSTEM_OPTIMIZED,
+        clientStub.getObjectStore().getS3Bucket(bucketName).getBucketLayout());
+  }
+
+  @Test
+  public void testCreateBucketRejectsOversizedBody() throws Exception {
+    int limit = BucketCrudHandler.MAX_CREATE_BUCKET_BODY_SIZE;
+    ByteArrayInputStream oversized = new ByteArrayInputStream(new byte[limit + 2]);
+
+    assertErrorResponse(PAYLOAD_TOO_LARGE, () -> bucketEndpoint.put(bucketName, oversized));
+
+    assertEquals(1, oversized.available(), "body should be read only up to the limit");
+    assertErrorResponse(NO_SUCH_BUCKET, () -> bucketEndpoint.head(bucketName));
+  }
+
+  @Test
+  public void testCreateDirectoryBucketFailsPriorFinalization() throws Exception {
+    ObjectStoreStub preFinalizedStore = new ObjectStoreStub() {
+      @Override
+      public OzoneVolume getS3Volume() throws IOException {
+        OzoneVolume volume = Mockito.spy(super.getS3Volume());
+        Mockito.doAnswer(invocation -> {
+          BucketArgs args = invocation.getArgument(1);
+          if (args.getBucketLayout() != null && !args.getBucketLayout().isLegacy()) {
+            throw new OMException("Cluster is pre-finalized", ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
+          }
+          return invocation.callRealMethod();
+        }).when(volume).createBucket(Mockito.anyString(), Mockito.any(BucketArgs.class));
+        return volume;
+      }
+    };
+    OzoneClient client = new OzoneClientStub(preFinalizedStore);
+    BucketEndpoint endpoint = EndpointBuilder.newBucketEndpointBuilder()
+        .setClient(client)
+        .build();
+
+    OS3Exception ex = assertErrorResponse(NOT_IMPLEMENTED,
+        () -> endpoint.put(bucketName, toInputStream(DIRECTORY_BUCKET_CONFIGURATION)));
+    assertThat(ex.getErrorMessage()).contains("finalized");
+    assertErrorResponse(NO_SUCH_BUCKET, () -> endpoint.head(bucketName));
+  }
+
+  private static InputStream toInputStream(String body) {
+    return new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8));
   }
 
   private BucketEndpoint newBucketEndpointWithRequestOwner(String requestOwner) {
