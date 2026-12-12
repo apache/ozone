@@ -138,7 +138,7 @@ public class TestPermissionCheck {
   public void testCreateBucket() throws IOException {
     when(objectStore.getS3Volume()).thenReturn(volume);
     when(objectStore.getVolume(anyString())).thenReturn(volume);
-    doThrow(exception).when(objectStore).createS3Bucket(anyString());
+    doThrow(exception).when(objectStore).createS3Bucket(anyString(), anyMap());
     BucketEndpoint bucketEndpoint = EndpointBuilder.newBucketEndpointBuilder()
         .setClient(client)
         .build();
