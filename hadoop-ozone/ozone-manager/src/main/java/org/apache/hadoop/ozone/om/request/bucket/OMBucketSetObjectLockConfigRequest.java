@@ -19,7 +19,6 @@ package org.apache.hadoop.ozone.om.request.bucket;
 
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.BUCKET_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
-import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.WRITE;
@@ -52,6 +51,7 @@ import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.bucket.OMBucketSetPropertyResponse;
+import org.apache.hadoop.ozone.om.upgrade.DisallowedUntilOmVersion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketObjectLockConfigRequest;
@@ -70,14 +70,10 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
   }
 
   @Override
+  @DisallowedUntilOmVersion(OzoneManagerVersion.S3_OBJECT_LOCK)
   public OMRequest preExecute(OzoneManager ozoneManager) throws IOException {
     boolean userInfoCaptured = false;
     try {
-      if (!ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK)) {
-        throw new OMException("S3 Object Lock configuration is not supported before finalization",
-            NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
-      }
-
       final OMRequest omRequest = super.preExecute(ozoneManager);
       userInfoCaptured = true;
       return prepareObjectLockRequest(ozoneManager, omRequest);

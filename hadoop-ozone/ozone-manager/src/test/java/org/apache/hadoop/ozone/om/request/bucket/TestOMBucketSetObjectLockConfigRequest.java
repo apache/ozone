@@ -180,7 +180,6 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
 
     assertEquals(NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, error.getResult());
     assertFalse(getBucket().isObjectLockEnabled());
-    assertPreExecuteFailureAudit(request, error);
   }
 
   @ParameterizedTest
