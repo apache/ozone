@@ -38,6 +38,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 import javax.management.ObjectName;
 import org.apache.hadoop.hdds.HddsConfigKeys;
+import org.apache.hadoop.hdds.client.ChainedReplicationConfig;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.StandaloneReplicationConfig;
@@ -58,6 +59,7 @@ import org.apache.hadoop.hdds.scm.ha.SCMService.Event;
 import org.apache.hadoop.hdds.scm.ha.SCMServiceManager;
 import org.apache.hadoop.hdds.scm.node.DatanodeInfo;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
+import org.apache.hadoop.hdds.scm.server.upgrade.ScmVersionManager;
 import org.apache.hadoop.hdds.server.events.EventPublisher;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.db.CodecException;
@@ -133,7 +135,8 @@ public class PipelineManagerImpl implements PipelineManager {
       EventPublisher eventPublisher,
       SCMContext scmContext,
       SCMServiceManager serviceManager,
-      Clock clock) throws IOException {
+      Clock clock,
+      ScmVersionManager versionManager) throws IOException {
 
     // Create PipelineStateManagerImpl
     PipelineStateManager stateManager = PipelineStateManagerImpl
@@ -145,7 +148,7 @@ public class PipelineManagerImpl implements PipelineManager {
 
     // Create PipelineFactory
     PipelineFactory pipelineFactory = new PipelineFactory(
-        nodeManager, stateManager, conf, eventPublisher, scmContext);
+        nodeManager, stateManager, conf, eventPublisher, scmContext, versionManager);
 
     // Create PipelineManager
     PipelineManagerImpl pipelineManager = new PipelineManagerImpl(conf,
@@ -283,6 +286,8 @@ public class PipelineManagerImpl implements PipelineManager {
       return ((StandaloneReplicationConfig) replicationConfig)
           .getReplicationFactor()
           == ReplicationFactor.ONE;
+    } else if (replicationConfig.getReplicationType() == ReplicationType.CHAINED) {
+      return ((ChainedReplicationConfig) replicationConfig).getReplicationFactor() == ReplicationFactor.ONE;
     }
     return false;
   }
