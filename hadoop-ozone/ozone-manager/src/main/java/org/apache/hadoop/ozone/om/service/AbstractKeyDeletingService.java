@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.BackgroundService;
 import org.apache.hadoop.hdds.utils.BackgroundTask;
 import org.apache.hadoop.hdds.utils.BackgroundTaskQueue;
@@ -206,6 +207,7 @@ public abstract class AbstractKeyDeletingService extends BackgroundService
         .setCmdType(OzoneManagerProtocolProtos.Type.SetSnapshotProperty)
         .addAllSetSnapshotPropertyRequests(setSnapshotPropertyRequests)
         .setClientId(clientId.toString())
+        .setTraceID(TracingUtil.exportCurrentSpan())
         .build();
     try {
       submitRequest(omRequest);
