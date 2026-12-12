@@ -258,7 +258,12 @@ public enum S3ErrorTable {
   /** Converts result code of {@code OMException} to {@code S3ErrorTable}, which
    * should be thrown via {@link #newError(S3ErrorTable, String, Exception)}. */
   public static S3ErrorTable translateResultCode(OMException ex) {
-    switch (ex.getResult()) {
+    return translateResultCode(ex.getResult());
+  }
+
+  /** Translates per-key OM errors returned by DeleteKeys. */
+  public static S3ErrorTable translateResultCode(OMException.ResultCodes result) {
+    switch (result) {
     case ACCESS_DENIED:
     case INVALID_TOKEN:
     case PERMISSION_DENIED:

@@ -20,6 +20,8 @@ package org.apache.hadoop.ozone.om.request.key;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.ONE;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type.DeleteKeys;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
@@ -99,6 +101,21 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     OmKeysDeleteRequestWithFSO omKeysDeleteRequest =
         new OmKeysDeleteRequestWithFSO(omRequest, getBucketLayout());
     checkDeleteKeysResponse(omKeysDeleteRequest);
+  }
+
+  @Test
+  void testMixedDeletePreservesNonEmptyDirectory() throws Exception {
+    createPreRequisites();
+    OMRequest.Builder request = getOmRequest().toBuilder();
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addKeys("dir0/").addKeys("dir1/file1").addExpectedETags("").addExpectedETags("expected");
+    OmKeysDeleteRequestWithFSO delete = new OmKeysDeleteRequestWithFSO(request.build(), getBucketLayout());
+
+    OzoneManagerProtocolProtos.OMResponse response = delete.validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
+
+    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    assertEquals(2, response.getDeleteKeysResponse().getErrorsCount());
+    assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "dir0/file0"));
   }
 
   @Test

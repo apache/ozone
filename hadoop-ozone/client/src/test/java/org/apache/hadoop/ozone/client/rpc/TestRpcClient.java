@@ -82,6 +82,7 @@ import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerClientProtocol;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateKeyRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -1254,6 +1255,36 @@ public class TestRpcClient {
 
   @ParameterizedTest
   @EnumSource(value = OzoneManagerVersion.class,
+      names = {"CONDITIONAL_DELETE", "MULTIPART_PART_RENUMBERING", "CONDITIONAL_DELETE_KEYS"})
+  void testConditionalDeleteKeysOmVersion(OzoneManagerVersion version) throws IOException {
+    List<OMRequest> requests = new ArrayList<>();
+    List<String> keys = Arrays.asList("first", "second", "third");
+    List<String> eTags = Arrays.asList("etag", "", "*");
+    RpcClient client = createConditionalRequestClient(requests, version);
+    try {
+      assertThrows(IOException.class, () -> client.deleteKeys("vol", "bucket", keys, true));
+      assertThat(requests).hasSize(1);
+      assertThat(requests.get(0).getDeleteKeysRequest().getDeleteKeys().getExpectedETagsList()).isEmpty();
+      requests.clear();
+
+      IOException error = assertThrows(IOException.class, () -> client.deleteKeys("vol", "bucket", keys, true, eTags));
+      if (version == OzoneManagerVersion.CONDITIONAL_DELETE_KEYS) {
+        assertThat(error).hasMessage("request sent");
+        assertThat(requests).hasSize(1);
+        DeleteKeyArgs args = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
+        assertEquals(keys, args.getKeysList());
+        assertEquals(eTags, args.getExpectedETagsList());
+      } else {
+        assertThat(error).hasMessageContaining("does not support conditional batch deletion");
+        assertThat(requests).isEmpty();
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class,
       names = {"S3_LIST_MULTIPART_UPLOADS_PAGINATION", "ATOMIC_CREATE_IF_NOT_EXISTS"})
   public void testConditionalCompleteMpuOmVersion(OzoneManagerVersion version) throws IOException {
     List<OMRequest> requests = new ArrayList<>();
@@ -1298,7 +1329,8 @@ public class TestRpcClient {
               .setServiceListResponse(ServiceListResponse.newBuilder().addServiceInfo(om(version).getProtobuf()))
               .build();
         }
-        if (request.getCmdType() == Type.DeleteKey || request.getCmdType() == Type.CompleteMultiPartUpload) {
+        if (request.getCmdType() == Type.DeleteKey || request.getCmdType() == Type.DeleteKeys ||
+            request.getCmdType() == Type.CompleteMultiPartUpload) {
           requests.add(request);
           throw new IOException("request sent");
         }

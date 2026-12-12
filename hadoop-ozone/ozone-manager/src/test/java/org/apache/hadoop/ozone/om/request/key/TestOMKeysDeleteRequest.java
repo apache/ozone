@@ -20,9 +20,12 @@ package org.apache.hadoop.ozone.om.request.key;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.THREE;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type.DeleteKeys;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -39,12 +42,18 @@ import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
+import org.apache.hadoop.ozone.ClientVersion;
+import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLCExpiration;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
+import org.apache.hadoop.ozone.om.request.validation.RequestValidations;
+import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
@@ -230,6 +239,94 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
 
   protected long expectedNamespaceReleasedOnPartialDelete() {
     return KEY_COUNT;
+  }
+
+  @Test
+  void testConditionalDeleteKeys() throws Exception {
+    createPreRequisites();
+    // Another upgrade may be pending after conditional DeleteKeys has been finalized.
+    when(ozoneManager.getVersionManager().needsFinalization()).thenReturn(true);
+    String match = addKeyWithETag("match", "one");
+    String mismatch = addKeyWithETag("mismatch", "two");
+    String unconditional = addKeyWithETag("unconditional", null);
+    String noETag = addKeyWithETag("no-etag", null);
+    String wildcard = addKeyWithETag("wildcard", "three");
+    OMRequest.Builder request = omRequest.toBuilder();
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addAllKeys(Arrays.asList("match", "mismatch", "unconditional", "no-etag", "wildcard", "missing"))
+        .addAllExpectedETags(Arrays.asList("one", "wrong", "", "expected", "*", "*"));
+
+    OMClientResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(Status.PARTIAL_DELETE, response.getOMResponse().getStatus());
+    assertThat(response.getOMResponse().getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
+        .containsExactlyInAnyOrder(tuple("mismatch", "ETAG_MISMATCH"), tuple("no-etag", "ETAG_NOT_AVAILABLE"),
+            tuple("missing", "KEY_NOT_FOUND"));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(match));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(unconditional));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(wildcard));
+    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(mismatch));
+    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(noETag));
+    assertEquals(3, omMetrics.getNumKeyDeletes());
+    assertEquals(3, omMetrics.getNumKeyDeletesFails());
+  }
+
+  private String addKeyWithETag(String key, String eTag) throws Exception {
+    OmKeyInfo.Builder builder = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, key, replicationConfig);
+    if (eTag != null) {
+      builder.addMetadata(OzoneConsts.ETAG, eTag);
+    }
+    if (getBucketLayout().isFileSystemOptimized()) {
+      builder.setParentObjectID(omMetadataManager.getBucketId(volumeName, bucketName));
+      return OMRequestTestUtils.addFileToKeyTable(false, false, key, builder.build(), -1, 50L, omMetadataManager);
+    }
+    String dbKey = omMetadataManager.getOzoneKey(volumeName, bucketName, key);
+    omMetadataManager.getKeyTable(getBucketLayout()).put(dbKey, builder.build());
+    return dbKey;
+  }
+
+  @Test
+  void testExpectedETagCountMismatch() throws Exception {
+    createPreRequisites();
+    OMRequest.Builder request = omRequest.toBuilder();
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().addExpectedETags("*");
+    OMClientResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(Status.INVALID_REQUEST, response.getOMResponse().getStatus());
+    assertEquals(0, omMetrics.getNumKeyDeletes());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testConditionalDeleteKeysBeforeFinalization(boolean extraETag) throws Exception {
+    createPreRequisites();
+    String dbKey = addKeyWithETag("key", "current");
+    OMRequest.Builder request = omRequest.toBuilder().setVersion(ClientVersion.CURRENT.serialize());
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys().addKeys("key");
+    OMRequest unconditional = request.build();
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().addExpectedETags("stale");
+    if (extraETag) {
+      // Old leaders also ignore a mismatched count, so followers must skip the length check during replay.
+      request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().addExpectedETags("extra");
+    }
+    OMRequest conditional = request.build();
+
+    OMVersionManager versions = OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager();
+    when(ozoneManager.getVersionManager()).thenReturn(versions);
+    RequestValidations validations = new RequestValidations().fromPackage(OMKeysDeleteRequest.class.getPackageName())
+        .withinContext(ValidationContext.of(versions, omMetadataManager)).load();
+    assertEquals(unconditional, validations.validateRequest(unconditional));
+    OMException ex = assertThrows(OMException.class, () -> validations.validateRequest(conditional));
+    assertEquals(OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, ex.getResult());
+
+    // An old leader could have logged this request without recognizing the ETag.
+    OMClientResponse replay = getOmKeysDeleteRequest(conditional).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(Status.OK, replay.getOMResponse().getStatus());
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(dbKey));
+
+    // A later upgrade must not disable conditional deletes once this version is finalized.
+    when(versions.isAllowed(OzoneManagerVersion.CONDITIONAL_DELETE_KEYS)).thenReturn(true);
+    assertEquals(conditional, validations.validateRequest(conditional));
   }
 
   @ParameterizedTest

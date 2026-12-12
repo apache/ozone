@@ -889,6 +889,15 @@ public class OzoneBucket extends WithMetadata {
   }
 
   /**
+   * Like {@link #deleteKeys(List, boolean)}, with an expected ETag for each key in order.
+   * An empty string deletes that key unconditionally. An empty list deletes all keys unconditionally.
+   */
+  public Map<String, ErrorInfo> deleteKeys(List<String> keyList, boolean quiet, List<String> expectedETags)
+      throws IOException {
+    return proxy.deleteKeys(volumeName, name, keyList, quiet, expectedETags);
+  }
+
+  /**
    * Rename the keyname from fromKeyName to toKeyName.
    * @param fromKeyName The original key name.
    * @param toKeyName New key name.

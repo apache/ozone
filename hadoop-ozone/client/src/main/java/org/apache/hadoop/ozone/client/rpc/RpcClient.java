@@ -1915,11 +1915,21 @@ public class RpcClient implements ClientProtocol {
   public Map<String, ErrorInfo> deleteKeys(
       String volumeName, String bucketName, List<String> keyNameList, boolean quiet)
       throws IOException {
+    return deleteKeys(volumeName, bucketName, keyNameList, quiet, Collections.emptyList());
+  }
+
+  @Override
+  public Map<String, ErrorInfo> deleteKeys(String volumeName, String bucketName, List<String> keyNameList,
+      boolean quiet, List<String> expectedETags) throws IOException {
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     Objects.requireNonNull(keyNameList, "keyNameList == null");
-    OmDeleteKeys omDeleteKeys = new OmDeleteKeys(volumeName, bucketName,
-        keyNameList);
+    if (!expectedETags.isEmpty() && !OzoneManagerVersion.CONDITIONAL_DELETE_KEYS.isSupportedBy(getOmVersion())) {
+      // Older OMs would ignore the ETags and delete the keys unconditionally.
+      throw new OMException("OzoneManager does not support conditional batch deletion.",
+          OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
+    OmDeleteKeys omDeleteKeys = new OmDeleteKeys(volumeName, bucketName, keyNameList, expectedETags);
     return ozoneManagerClient.deleteKeys(omDeleteKeys, quiet);
   }
 

@@ -413,6 +413,12 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
+  public Map<String, ErrorInfo> deleteKeys(String volumeName, String bucketName, List<String> keyNameList,
+      boolean quiet, List<String> expectedETags) throws IOException {
+    return delegate.deleteKeys(volumeName, bucketName, keyNameList, quiet, expectedETags);
+  }
+
+  @Override
   public void renameKey(String volumeName, String bucketName, String fromKeyName, String toKeyName) throws IOException {
     delegate.renameKey(volumeName, bucketName, fromKeyName, toKeyName);
   }

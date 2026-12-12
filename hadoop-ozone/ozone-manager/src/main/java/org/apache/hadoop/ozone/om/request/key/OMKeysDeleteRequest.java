@@ -48,6 +48,7 @@ import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
@@ -62,6 +63,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleScanState;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
+import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
 import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
@@ -164,6 +166,13 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     try {
       long startNanosDeleteKeysResolveBucketLatency = Time.monotonicNowNanos();
 
+      // An older leader can log unknown fields. Ignore the ETag list entirely until this version is finalized.
+      boolean conditional = deleteKeyArgs.getExpectedETagsCount() > 0 &&
+          ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.CONDITIONAL_DELETE_KEYS);
+      if (conditional && deleteKeyArgs.getExpectedETagsCount() != length) {
+        throw new OMException("expectedETags count doesn't match the keys count", INVALID_REQUEST);
+      }
+
       List<Long> deleteKeyUpdateIDs = null;
       if (deleteKeyArgs.getUpdateIDsCount() > 0) {
         deleteKeyUpdateIDs = new ArrayList<>(deleteKeyArgs.getUpdateIDsList());
@@ -227,6 +236,25 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           perfMetrics.setDeleteKeysAclCheckLatencyNs(Time.monotonicNowNanos() - startNanosDeleteKeysAclCheckLatency);
           OzoneFileStatus fileStatus = getOzoneKeyStatus(
               ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
+          if (conditional) {
+            String expectedETag = deleteKeyArgs.getExpectedETags(indexFailed);
+            try {
+              if (!expectedETag.isEmpty()) {
+                validateIfMatchETag(expectedETag, omKeyInfo);
+              }
+              // Preserve non-recursive DeleteObject behavior for entries without an ETag in a mixed batch.
+              if (fileStatus != null && fileStatus.isDirectory() &&
+                  OMFileRequest.hasChildren(omKeyInfo, omMetadataManager)) {
+                throw new OMException("Directory is not empty", OMException.ResultCodes.DIRECTORY_NOT_EMPTY);
+              }
+            } catch (OMException ex) {
+              deleteStatus = false;
+              deleteKeys.remove(keyName);
+              unDeletedKeys.addKeys(keyName);
+              keyToError.put(keyName, new ErrorInfo(ex.getResult().name(), ex.getMessage()));
+              continue;
+            }
+          }
           // Different FSO path spellings can resolve to the same entry. Release its quota only once.
           if (!resolvedKeys.add(getBucketLayout().isFileSystemOptimized() ? omKeyInfo.getPath() : objectKey)) {
             deleteKeys.remove(keyName);
@@ -473,6 +501,18 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     auditMap.put(DELETED_KEYS_LIST, keys.toString());
     auditMap.put(UNDELETED_KEYS_LIST, String.join(",", unDeletedKeys));
     auditMap.put(DELETED_KEY_SOURCE_TYPE, String.valueOf(sourceType));
+  }
+
+  @RequestFeatureValidator(conditions = ValidationCondition.CLUSTER_NEEDS_FINALIZATION,
+      processingPhase = RequestProcessingPhase.PRE_PROCESS, requestType = Type.DeleteKeys)
+  public static OMRequest disallowConditionalDeleteKeysBeforeFinalization(OMRequest req, ValidationContext ctx)
+      throws OMException {
+    if (req.getDeleteKeysRequest().getDeleteKeys().getExpectedETagsCount() > 0 &&
+        !ctx.versionManager().isAllowed(OzoneManagerVersion.CONDITIONAL_DELETE_KEYS)) {
+      throw new OMException("Conditional DeleteKeys requires upgrade finalization.",
+          OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
+    }
+    return req;
   }
 
   /**
