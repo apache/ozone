@@ -451,7 +451,7 @@ public class TestSignedChunksInputStream {
           SignatureTestUtils.signatureInfo().getDateTime(), SignatureTestUtils.signatureInfo().getCredentialScope(),
           SignatureTestUtils.signatureInfo().getSignature(), KEY_PATH));
       OS3Exception error = assertThrows(OS3Exception.class, stream::verifyComplete);
-      assertThat(error.getCode()).isEqualTo(S3ErrorTable.MALFORMED_TRAILER_ERROR.getCode());
+      assertThat(error.getCode()).isEqualTo(S3ErrorTable.INVALID_REQUEST.getCode());
     }
   }
 

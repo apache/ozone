@@ -168,10 +168,6 @@ public class TestUnsignedChunkInputStream {
         "0\r\n\r\n",
         "0\r\nx-amz-checksum-sha1:HydN+w==\r\n\r\n",
         "0\r\nx-amz-checksum-crc32 HydN+w==\r\n\r\n",
-        "0\r\nx-amz-checksum-crc32:\r\n\r\n",
-        "0\r\nx-amz-checksum-crc32:not-base64\r\n\r\n",
-        "0\r\nx-amz-checksum-crc32:AAAA\r\n\r\n",
-        "0\r\nx-amz-checksum-crc32:AAAAAAAAAAA=\r\n\r\n",
         "0\r\nx-amz-checksum-crc32:AAAAAA==\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n",
         "0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\nextra",
         "0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n\r\n",
@@ -187,6 +183,10 @@ public class TestUnsignedChunkInputStream {
 
   static Stream<Arguments> malformedBodies() {
     return Stream.of(
+        "0\r\nx-amz-checksum-crc32:\r\n\r\n",
+        "0\r\nx-amz-checksum-crc32:not-base64\r\n\r\n",
+        "0\r\nx-amz-checksum-crc32:AAAA\r\n\r\n",
+        "0\r\nx-amz-checksum-crc32:AAAAAAAAAAA=\r\n\r\n",
         "1\r\naXX0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n",
         "1\r\na\rX0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n",
         "-1\r\n", "+1\r\n", "xyz\r\n", " 0\r\n", "0x0\r\n", "8000000000000000\r\n",
@@ -208,7 +208,7 @@ public class TestUnsignedChunkInputStream {
     try (UnsignedChunksInputStream stream = wrapContent("0\r\n" + header.getHeaderName() + ":" + value + "\r\n\r\n",
         header)) {
       OS3Exception error = assertThrows(OS3Exception.class, stream::verifyComplete);
-      assertThat(error.getCode()).isEqualTo(S3ErrorTable.MALFORMED_TRAILER_ERROR.getCode());
+      assertThat(error.getCode()).isEqualTo(S3ErrorTable.INVALID_REQUEST.getCode());
       assertThat(error.getErrorMessage()).contains(header.getHeaderName());
     }
   }

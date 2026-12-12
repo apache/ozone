@@ -1484,7 +1484,7 @@ class TestObjectPut {
     configureUnsignedTrailer(CONTENT.length(), false);
 
     assertErrorResponse(S3ErrorTable.MALFORMED_TRAILER_ERROR,
-        () -> putObject("a\r\n" + CONTENT + "\r\n0\r\nx-amz-checksum-crc32:not-base64\r\n\r\n"));
+        () -> putObject("a\r\n" + CONTENT + "\r\n0\r\nx-amz-checksum-crc32 AAAAAA==\r\n\r\n"));
     assertKeyWasNotCommitted();
   }
 
