@@ -39,12 +39,17 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.client.rpc.RpcClient;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
@@ -134,6 +139,28 @@ class TestS3ClientProtocol {
     assertThat(assertThrows(IOException.class, () -> versionedClient.deleteKey(null, "bucket", "key", false)))
         .isSameAs(failure);
     verify(delegate, never()).deleteKey(any(), anyString(), anyString(), anyBoolean());
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class, names = {"LIST_STATUS_REJECTS_OBS", "S3_VOLUME_CONTEXT_RESOLUTION"})
+  void resolvesBatchVolumeForOlderOm(OzoneManagerVersion version) throws Exception {
+    List<String> keys = Collections.singletonList("key");
+    Map<String, ErrorInfo> errors = new HashMap<>();
+    OzoneBucket bucket = mock(OzoneBucket.class);
+    when(bucket.deleteKeys(keys, true)).thenReturn(errors);
+    when(delegate.deleteKeys(null, "bucket", keys, true)).thenReturn(errors);
+    when(delegate.getS3VolumeContext()).thenReturn(volumeContext("tenant-volume"));
+    when(delegate.getBucketDetails("tenant-volume", "bucket")).thenReturn(bucket);
+    ClientProtocol versionedClient = createClient(version);
+
+    assertSame(errors, versionedClient.deleteKeys(null, "bucket", keys, true));
+
+    if (OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(version)) {
+      verify(delegate, never()).getS3VolumeContext();
+      verify(delegate, never()).getBucketDetails(any(), any());
+    } else {
+      verify(delegate, never()).deleteKeys(any(), anyString(), any(), anyBoolean());
+    }
   }
 
   @ParameterizedTest(name = "{0} [reverseBooleans={1}]")
