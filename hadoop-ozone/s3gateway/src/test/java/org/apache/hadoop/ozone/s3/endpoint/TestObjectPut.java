@@ -94,6 +94,7 @@ import javax.ws.rs.core.MultivaluedHashMap;
 import javax.ws.rs.core.MultivaluedMap;
 import javax.ws.rs.core.Response;
 import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
@@ -343,9 +344,8 @@ class TestObjectPut {
   void testPutObjectWithValidSignedChunksAndTrailer(String content) throws Exception {
     configureSignedChunksWithTrailer(content.length());
 
-    // The trailer value is covered by the HMAC; checksum calculation is outside this test.
     assertSucceeds(() -> putObject(signedChunkedBodyWithTrailer(
-        content, "x-amz-checksum-crc32c", "sOO8/Q==")));
+        content, "x-amz-checksum-crc32c", content.isEmpty() ? "AAAAAA==" : "KAwGng==")));
 
     assertThat(assertKeyContent(bucket, KEY_NAME, content).getDataSize()).isEqualTo(content.length());
   }
@@ -524,8 +524,6 @@ class TestObjectPut {
     return Stream.of(
         Arguments.of(STREAMING_AWS4_HMAC_SHA256_PAYLOAD, SignedChunksInputStream.class, false, true),
         Arguments.of(STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER, SignedChunksInputStream.class, false, true),
-        Arguments.of(STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD, SignedChunksInputStream.class, false, false),
-        Arguments.of(STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD_TRAILER, SignedChunksInputStream.class, false, false),
         Arguments.of(STREAMING_UNSIGNED_PAYLOAD_TRAILER, UnsignedChunksInputStream.class, false, false),
         Arguments.of("STREAMING-FUTURE-PAYLOAD", SignedChunksInputStream.class, false, false),
         Arguments.of("STREAMING", SignedChunksInputStream.class, false, false),
@@ -553,7 +551,6 @@ class TestObjectPut {
   void testPayloadClassification(String header, Class<? extends InputStream> streamType, boolean sha256,
       boolean hmacSignedStreaming) throws Exception {
     when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(header);
-    // ECDSA trailer mode keeps its existing behavior without a trailer declaration.
     if (STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER.equals(header)
         || STREAMING_UNSIGNED_PAYLOAD_TRAILER.equals(header)) {
       when(headers.getHeaderString(X_AMZ_TRAILER)).thenReturn("x-amz-checksum-crc32c");
@@ -574,6 +571,35 @@ class TestObjectPut {
           assertThat(stream.getMessageDigest(OzoneConsts.FILE_HASH) != null).isEqualTo(sha256);
           assertThat(info.isChunkSignatureVerificationRequired()).isEqualTo(headerAuth && hmacSignedStreaming);
         }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD,
+      STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD_TRAILER})
+  void testPutObjectRejectsEcdsaStreamingPayload(String header) throws Exception {
+    when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(header);
+    when(headers.getHeaderString(DECODED_CONTENT_LENGTH_HEADER)).thenReturn(String.valueOf(CONTENT.length()));
+
+    OS3Exception ex = assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED, () -> putObject(signedChunkedBody(CONTENT)));
+    assertThat(ex.getErrorMessage()).contains("ECDSA streaming payload signatures are not supported");
+    assertKeyWasNotCommitted();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD,
+      STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD_TRAILER})
+  void testEcdsaStreamingRejectedBeforeReadingBody(String header) {
+    when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(header);
+    for (boolean headerAuth : new boolean[]{true, false}) {
+      objectEndpoint.setSignatureInfo(signatureInfo(headerAuth));
+      for (boolean opensKey : new boolean[]{true, false}) {
+        ByteArrayInputStream body = new ByteArrayInputStream(new byte[]{1});
+        OS3Exception ex = assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED,
+            () -> objectEndpoint.getS3ChunkInputStreamInfo(body, 1, null, KEY_NAME, opensKey));
+        assertThat(ex.getErrorMessage()).contains("ECDSA streaming payload signatures are not supported");
+        assertThat(body.available()).isEqualTo(1);
       }
     }
   }
@@ -777,6 +803,30 @@ class TestObjectPut {
     assertErrorResponse(INVALID_REQUEST, () -> putObject(CONTENT));
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"", "COPY"})
+  void testCopyDoesNotRetainCompletedMultipartUploadMetadata(String directive) throws Exception {
+    Map<String, String> metadata = new HashMap<>();
+    metadata.put("ozone-s3-internal-multipart-upload-id", "upload-id");
+    metadata.put("ozone-s3-internal-multipart-parts", "parts-hash");
+    metadata.put(EndpointBase.ETAG_CUSTOM, "user-etag");
+    metadata.put("custom-key", "custom-value");
+    try (OutputStream out = bucket.createKey(KEY_NAME, CONTENT.length(),
+        RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE), metadata)) {
+      out.write(CONTENT.getBytes(StandardCharsets.UTF_8));
+    }
+    when(headers.getHeaderString(CUSTOM_METADATA_COPY_DIRECTIVE_HEADER)).thenReturn(directive);
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(BUCKET_NAME + "/" + urlEncode(KEY_NAME));
+
+    assertSucceeds(() -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
+
+    Map<String, String> copied = destBucket.getKey(DEST_KEY).getMetadata();
+    assertThat(copied).doesNotContainKeys("ozone-s3-internal-multipart-upload-id", "ozone-s3-internal-multipart-parts");
+    assertEquals("user-etag", copied.get(EndpointBase.ETAG_CUSTOM));
+    assertEquals("custom-value", copied.get("custom-key"));
+    assertThat(bucket.getKey(KEY_NAME).getMetadata()).containsAllEntriesOf(metadata);
+  }
+
   @Test
   void testContentTypeStoredAndCopied() throws Exception {
     // PUT with an explicit Content-Type (preserved by HeaderPreprocessor).
@@ -911,8 +961,8 @@ class TestObjectPut {
   void testStreamingCopyReusesDestinationBucket() throws Exception {
     assertSucceeds(() -> putObject(CONTENT));
     objectEndpoint.init();
-    OzoneVolume volume = spy(objectEndpoint.getVolume());
-    doReturn(volume).when(objectEndpoint).getVolume();
+    ClientProtocol protocol = spy(objectEndpoint.getClientProtocol());
+    doReturn(protocol).when(objectEndpoint).getClientProtocol();
     doReturn(true).when(objectEndpoint).isDatastreamEnabled();
     doReturn(0L).when(objectEndpoint).getDatastreamMinLength();
     when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(BUCKET_NAME + "/" + urlEncode(KEY_NAME));
@@ -923,7 +973,7 @@ class TestObjectPut {
     }
     assertKeyContent(destBucket, DEST_KEY, CONTENT);
     assertThat(destBucket.getKey(DEST_KEY).getMetadata().get(OzoneConsts.ETAG)).isEqualTo(contentMd5Hex());
-    verify(volume).getBucket(DEST_BUCKET_NAME);
+    verify(protocol).getBucketDetails(null, DEST_BUCKET_NAME);
   }
 
   @Test
@@ -1216,10 +1266,29 @@ class TestObjectPut {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void testDirectoryCreationWithUnsignedTrailer(boolean hasContentLength) throws Exception {
-    configureUnsignedTrailer(0, false);
-    String body = "0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n";
+  @ValueSource(strings = {STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD,
+      STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD_TRAILER})
+  void testDirectoryCreationRejectsEcdsaStreamingPayload(String header) {
+    when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(header);
+    when(headers.getHeaderString(DECODED_CONTENT_LENGTH_HEADER)).thenReturn("0");
+
+    assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED,
+        () -> put(objectEndpoint, FSO_BUCKET_NAME, "dir/", signedChunkedBody("")));
+    assertThatThrownBy(() -> fsoBucket.getKey("dir/")).isInstanceOf(IOException.class);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void testDirectoryCreationWithTrailer(boolean signed, boolean hasContentLength) throws Exception {
+    String body;
+    if (signed) {
+      configureSignedChunksWithTrailer(0);
+      when(headers.getHeaderString(X_AMZ_TRAILER)).thenReturn("x-amz-checksum-crc32");
+      body = signedChunkedBodyWithTrailer("", "x-amz-checksum-crc32", "AAAAAA==");
+    } else {
+      configureUnsignedTrailer(0, false);
+      body = "0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n";
+    }
     when(objectEndpoint.getContext().getMethod()).thenReturn(HttpMethod.PUT);
     when(headers.getHeaderString(HttpHeaders.CONTENT_LENGTH))
         .thenReturn(hasContentLength ? String.valueOf(body.length()) : null);
@@ -1227,6 +1296,24 @@ class TestObjectPut {
     try (InputStream input = new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8))) {
       assertSucceeds(() -> objectEndpoint.put(FSO_BUCKET_NAME, "dir/", input));
     }
+    assertThat(fsoBucket.getKey("dir/").isFile()).isFalse();
+  }
+
+  @Test
+  void testDirectoryCreationWithSignedTrailerOnOmWithoutDerivedKey() throws Exception {
+    objectEndpoint.getOzoneConfiguration().setBoolean(OzoneConfigKeys.OZONE_SECURITY_ENABLED_KEY, true);
+    configureSignedChunksWithTrailer(0);
+    when(headers.getHeaderString(X_AMZ_TRAILER)).thenReturn("x-amz-checksum-crc32");
+    OzoneClient client = spy(objectEndpoint.getClient());
+    ClientProtocol protocol = spy(client.getProxy());
+    when(protocol.getOmVersion()).thenReturn(OzoneManagerVersion.LOOKUP_FILE_REJECTS_OBS);
+    when(client.getProxy()).thenReturn(protocol);
+    objectEndpoint.setClient(client);
+    // Rebuild the handler chain to use the spied endpoint and client.
+    objectEndpoint.init();
+
+    assertSucceeds(() -> put(objectEndpoint, FSO_BUCKET_NAME, "dir/",
+        signedChunkedBodyWithTrailer("", "x-amz-checksum-crc32", "AAAAAA==")));
     assertThat(fsoBucket.getKey("dir/").isFile()).isFalse();
   }
 
@@ -1383,6 +1470,21 @@ class TestObjectPut {
     assertThat(ex.getErrorMessage()).contains(s3Error.getErrorMessage());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testPutObjectNotCommittedOnErrorAfterBodyCopy(boolean datastream) throws Exception {
+    assertSucceeds(() -> putObject("previous"));
+    doReturn(datastream).when(objectEndpoint).isDatastreamEnabled();
+    doReturn(0L).when(objectEndpoint).getDatastreamMinLength();
+    when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(DigestUtils.sha256Hex("other"));
+    // Content-MD5 is read after copying the body, before the digest checks are registered.
+    OutOfMemoryError failure = new OutOfMemoryError("after body copy");
+    when(headers.getHeaderString("Content-MD5")).thenThrow(failure);
+
+    assertThatThrownBy(() -> putObject(CONTENT)).isSameAs(failure);
+    assertKeyContent(bucket, KEY_NAME, "previous");
+  }
+
   private HttpHeaders newMockHttpHeaders() {
     HttpHeaders httpHeaders = mock(HttpHeaders.class);
     when(httpHeaders.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn("UNSIGNED-PAYLOAD");
@@ -1449,6 +1551,75 @@ class TestObjectPut {
     assertErrorResponse(S3ErrorTable.INVALID_ARGUMENT,
         () -> putObject("0\r\nx-amz-checksum-crc32:AAAAAA==\r\n\r\n"));
     assertKeyWasNotCommitted();
+  }
+
+  static Stream<Arguments> checksumTrailers() {
+    // Independent checksums of "123456789", computed with AWS CRT and Python hashlib.
+    return Stream.of(
+        Arguments.of("crc32", "y/Q5Jg=="),
+        Arguments.of("crc32c", "4waSgw=="),
+        Arguments.of("crc64nvme", "rosUhgp5mIg="),
+        Arguments.of("sha1", "98O8HYCOBHMq32eZZczDTKeuNEE="),
+        Arguments.of("sha256", "FeKw08M4keuw8e9gnsQZQgwg4yDOlMZfvIwzEkSOsiU="))
+        .flatMap(args -> Stream.of(false, true).flatMap(signed -> Stream.of(false, true)
+            .map(datastream -> Arguments.of(args.get()[0], args.get()[1], signed, datastream))));
+  }
+
+  @ParameterizedTest
+  @MethodSource("checksumTrailers")
+  void testPutObjectRejectsWrongTrailerChecksum(String algorithm, String checksum, boolean signed, boolean datastream)
+      throws Exception {
+    String header = "x-amz-checksum-" + algorithm;
+    configureUnsignedTrailer(CONTENT.length(), datastream);
+    if (signed) {
+      configureSignedChunksWithTrailer(CONTENT.length());
+    }
+    when(headers.getHeaderString(X_AMZ_TRAILER)).thenReturn(header);
+    String body = signed ? signedChunkedBodyWithTrailer(CONTENT, header, checksum)
+        : "a\r\n" + CONTENT + "\r\n0\r\n" + header + ":" + checksum + "\r\n\r\n";
+
+    assertErrorResponse(S3ErrorTable.BAD_DIGEST, () -> putObject(body));
+    assertKeyWasNotCommitted();
+
+    // A valid upload still succeeds, and a rejected overwrite preserves it.
+    when(headers.getHeaderString(DECODED_CONTENT_LENGTH_HEADER)).thenReturn("9");
+    String validBody = signed ? signedChunkedBodyWithTrailer("123456789", header, checksum)
+        : "9\r\n123456789\r\n0\r\n" + header + ":" + checksum + "\r\n\r\n";
+    assertSucceeds(() -> putObject(validBody));
+    assertKeyContent(bucket, KEY_NAME, "123456789");
+    when(headers.getHeaderString(DECODED_CONTENT_LENGTH_HEADER)).thenReturn(String.valueOf(CONTENT.length()));
+    assertErrorResponse(S3ErrorTable.BAD_DIGEST, () -> putObject(body));
+    assertKeyContent(bucket, KEY_NAME, "123456789");
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testPutEmptyObjectRejectsWrongTrailerChecksum(boolean signed) {
+    configureUnsignedTrailer(0, false);
+    if (signed) {
+      configureSignedChunksWithTrailer(0);
+    }
+    when(headers.getHeaderString(X_AMZ_TRAILER)).thenReturn("x-amz-checksum-crc32");
+    String body = signed ? signedChunkedBodyWithTrailer("", "x-amz-checksum-crc32", "y/Q5Jg==")
+        : "0\r\nx-amz-checksum-crc32:y/Q5Jg==\r\n\r\n";
+
+    assertErrorResponse(S3ErrorTable.BAD_DIGEST, () -> putObject(body));
+    assertKeyWasNotCommitted();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testDirectoryCreationRejectsWrongTrailerChecksum(boolean signed) {
+    configureUnsignedTrailer(0, false);
+    if (signed) {
+      configureSignedChunksWithTrailer(0);
+    }
+    when(headers.getHeaderString(X_AMZ_TRAILER)).thenReturn("x-amz-checksum-crc32");
+    String body = signed ? signedChunkedBodyWithTrailer("", "x-amz-checksum-crc32", "y/Q5Jg==")
+        : "0\r\nx-amz-checksum-crc32:y/Q5Jg==\r\n\r\n";
+
+    assertErrorResponse(S3ErrorTable.BAD_DIGEST, () -> put(objectEndpoint, FSO_BUCKET_NAME, "dir/", body));
+    assertThatThrownBy(() -> fsoBucket.getKey("dir/")).isInstanceOf(IOException.class);
   }
 
   private void configureUnsignedTrailer(long decodedLength, boolean datastream) {

@@ -75,6 +75,7 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.server.OzoneStorageContainerManager;
+import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.hdds.utils.db.RDBBatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
@@ -111,6 +112,7 @@ import org.apache.hadoop.ozone.recon.spi.ReconNamespaceSummaryManager;
 import org.apache.hadoop.ozone.recon.spi.StorageContainerServiceProvider;
 import org.apache.hadoop.ozone.recon.spi.impl.OzoneManagerServiceProviderImpl;
 import org.apache.hadoop.ozone.recon.spi.impl.ReconDBProvider;
+import org.apache.hadoop.ozone.recon.spi.impl.ReconReplicaHistoryDBProvider;
 import org.apache.hadoop.ozone.recon.spi.impl.StorageContainerServiceProviderImpl;
 import org.apache.hadoop.ozone.recon.tasks.ContainerKeyMapperHelper;
 import org.apache.hadoop.ozone.recon.tasks.ContainerKeyMapperTaskFSO;
@@ -119,6 +121,7 @@ import org.apache.hadoop.ozone.recon.tasks.NSSummaryTaskWithFSO;
 import org.apache.hadoop.ozone.recon.tasks.ReconOmTask;
 import org.apache.ozone.recon.schema.ContainerSchemaDefinition.UnHealthyContainerStates;
 import org.apache.ozone.test.tag.Flaky;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -143,9 +146,12 @@ public class TestContainerEndpoint {
   private ReconPipelineManager reconPipelineManager;
   private ReconContainerMetadataManager reconContainerMetadataManager;
   private ReconDBProvider reconDBProvider;
+  private ReconReplicaHistoryDBProvider replicaHistoryDBProvider;
+  private ReconStorageContainerManagerFacade reconScm;
   private ContainerEndpoint containerEndpoint;
   private boolean isSetupDone = false;
   private ContainerHealthSchemaManager containerHealthSchemaManager;
+  private OMMetadataManager omMetadataManager;
   private ReconOMMetadataManager reconOMMetadataManager;
   private OzoneConfiguration omConfiguration;
 
@@ -184,9 +190,9 @@ public class TestContainerEndpoint {
   private DatanodeID id4;
 
   private void initializeInjector() throws Exception {
-    reconOMMetadataManager = getTestReconOmMetadataManager(
-        initializeNewOmMetadataManager(Files.createDirectory(
-            temporaryFolder.resolve("JunitOmDBDir")).toFile()),
+    omMetadataManager =
+        initializeNewOmMetadataManager(Files.createDirectory(temporaryFolder.resolve("JunitOmDBDir")).toFile());
+    reconOMMetadataManager = getTestReconOmMetadataManager(omMetadataManager,
         Files.createDirectory(temporaryFolder.resolve("NewDir")).toFile());
 
     ReconTestInjector reconTestInjector =
@@ -207,6 +213,7 @@ public class TestContainerEndpoint {
 
     OzoneStorageContainerManager ozoneStorageContainerManager =
         reconTestInjector.getInstance(OzoneStorageContainerManager.class);
+    reconScm = (ReconStorageContainerManagerFacade) ozoneStorageContainerManager;
     reconContainerManager = (ReconContainerManager)
         ozoneStorageContainerManager.getContainerManager();
     reconPipelineManager = (ReconPipelineManager)
@@ -214,6 +221,7 @@ public class TestContainerEndpoint {
     reconContainerMetadataManager =
         reconTestInjector.getInstance(ReconContainerMetadataManager.class);
     reconDBProvider = reconTestInjector.getInstance(ReconDBProvider.class);
+    replicaHistoryDBProvider = reconTestInjector.getInstance(ReconReplicaHistoryDBProvider.class);
     containerEndpoint = reconTestInjector.getInstance(ContainerEndpoint.class);
     containerHealthSchemaManager =
         reconTestInjector.getInstance(ContainerHealthSchemaManager.class);
@@ -225,6 +233,14 @@ public class TestContainerEndpoint {
     reconPipelineManager.addPipeline(pipeline);
     containerStateManager = reconContainerManager
         .getContainerStateManager();
+  }
+
+  @AfterEach
+  public void tearDown() throws Exception {
+    if (reconScm != null) {
+      reconScm.stop();
+    }
+    IOUtils.closeQuietly(replicaHistoryDBProvider, reconDBProvider, reconOMMetadataManager, omMetadataManager);
   }
 
   @BeforeEach
@@ -1073,6 +1089,79 @@ public class TestContainerEndpoint {
     assertEquals(4L, records.get(0).getContainerID());
     assertEquals(5L, records.get(1).getContainerID());
     assertEquals(6L, records.get(2).getContainerID());
+  }
+
+  @Test
+  public void testUnhealthyContainersSkipsRowOfContainerNotInRecon() throws IOException, TimeoutException {
+    containerHealthSchemaManager.clearAllUnhealthyContainerRecords();
+    putContainerInfos(1);
+    id1 = newDatanode("host1", "127.0.0.1");
+    id2 = newDatanode("host2", "127.0.0.2");
+    id3 = newDatanode("host3", "127.0.0.3");
+    id4 = newDatanode("host4", "127.0.0.4");
+    // Container 100000 keeps a MISSING row but is no longer in Recon, as after an SCM snapshot replaced Recon's DB.
+    createUnhealthyRecord(1, UnHealthyContainerStates.MISSING.toString(), 3, 0, 3, null, false);
+    createUnhealthyRecord(100000, UnHealthyContainerStates.MISSING.toString(), 3, 0, 3, null, false);
+
+    UnhealthyContainersResponse all =
+        (UnhealthyContainersResponse) containerEndpoint.getUnhealthyContainers(1000, 0, 0).getEntity();
+    assertEquals(1, all.getContainers().size());
+    assertEquals(1L, all.getContainers().iterator().next().getContainerID());
+    assertEquals(1L, all.getFirstKey());
+    assertEquals(100000L, all.getLastKey());
+    // The summary counts every row of the table, so it still includes the skipped one.
+    assertEquals(2, all.getMissingCount());
+
+    // A page that holds only the skipped row still returns its key, so that paging goes on past it.
+    UnhealthyContainersResponse page = (UnhealthyContainersResponse) containerEndpoint.getUnhealthyContainers(
+        UnHealthyContainerStates.MISSING.toString(), 1, 0, 1).getEntity();
+    assertTrue(page.getContainers().isEmpty());
+    assertEquals(100000L, page.getLastKey());
+  }
+
+  @Test
+  public void testGetMissingContainersSkipsRowOfContainerNotInRecon() throws IOException, TimeoutException {
+    containerHealthSchemaManager.clearAllUnhealthyContainerRecords();
+    putContainerInfos(1);
+    id1 = newDatanode("host1", "127.0.0.1");
+    id2 = newDatanode("host2", "127.0.0.2");
+    id3 = newDatanode("host3", "127.0.0.3");
+    id4 = newDatanode("host4", "127.0.0.4");
+    createUnhealthyRecord(1, UnHealthyContainerStates.MISSING.toString(), 3, 0, 3, null, false);
+    createUnhealthyRecord(100000, UnHealthyContainerStates.MISSING.toString(), 3, 0, 3, null, false);
+
+    MissingContainersResponse response =
+        (MissingContainersResponse) containerEndpoint.getMissingContainers(1000).getEntity();
+    assertEquals(1, response.getTotalCount());
+    assertEquals(1L, response.getContainers().iterator().next().getContainerID());
+  }
+
+  @Test
+  public void testUnhealthyAndMissingContainersOfContainerWithoutPipelineId() throws IOException, TimeoutException {
+    containerHealthSchemaManager.clearAllUnhealthyContainerRecords();
+    final ContainerInfo info = new ContainerInfo.Builder()
+        .setContainerID(1)
+        .setReplicationConfig(RatisReplicationConfig.getInstance(ReplicationFactor.THREE))
+        .setState(HddsProtos.LifeCycleState.CLOSED)
+        .setOwner("owner1")
+        .setNumberOfKeys(keyCount)
+        .build();
+    reconContainerManager.addNewContainer(new ContainerWithPipeline(info, pipeline));
+    id1 = newDatanode("host1", "127.0.0.1");
+    id2 = newDatanode("host2", "127.0.0.2");
+    id3 = newDatanode("host3", "127.0.0.3");
+    id4 = newDatanode("host4", "127.0.0.4");
+    createUnhealthyRecord(1, UnHealthyContainerStates.MISSING.toString(), 3, 0, 3, null, false);
+
+    UnhealthyContainersResponse unhealthy =
+        (UnhealthyContainersResponse) containerEndpoint.getUnhealthyContainers(1000, 0, 0).getEntity();
+    assertEquals(1, unhealthy.getContainers().size());
+    assertNull(unhealthy.getContainers().iterator().next().getPipelineID());
+
+    MissingContainersResponse missing =
+        (MissingContainersResponse) containerEndpoint.getMissingContainers(1000).getEntity();
+    assertEquals(1, missing.getTotalCount());
+    assertNull(missing.getContainers().iterator().next().getPipelineID());
   }
 
   @Test

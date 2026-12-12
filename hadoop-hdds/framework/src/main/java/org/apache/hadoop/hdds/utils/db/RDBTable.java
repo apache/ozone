@@ -25,11 +25,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
-import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.hdds.utils.MetadataKeyFilters.KeyPrefixFilter;
 import org.apache.hadoop.hdds.utils.db.RocksDatabase.ColumnFamily;
-import org.apache.hadoop.hdds.utils.db.managed.ManagedReadOptions;
-import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksIterator;
 import org.apache.hadoop.util.Time;
 import org.rocksdb.ByteBufferGetStatus;
 import org.slf4j.Logger;
@@ -281,42 +278,37 @@ class RDBTable implements Table<byte[], byte[]> {
   @Override
   public KeyValueIterator<byte[], byte[]> iterator(byte[] prefix, IteratorType type)
       throws RocksDatabaseException {
-    final ManagedReadOptions readOptions =
-        RDBStoreAbstractIterator.newReadOptions(prefix, false);
-    ManagedRocksIterator rocksIterator = null;
-    try {
-      rocksIterator = db.newIterator(family, readOptions);
-      return new RDBStoreByteArrayIterator(rocksIterator, this, prefix, type,
-          readOptions);
-    } catch (RocksDatabaseException | RuntimeException e) {
-      IOUtils.closeAndSuppress(e, rocksIterator, readOptions);
-      throw e;
-    }
+    return new RDBStoreByteArrayIterator(db.newIterator(family, false, prefixUpperBound(prefix)), this, prefix, type);
   }
 
   KeyValueIterator<CodecBuffer, CodecBuffer> iterator(
       CodecBuffer prefix, IteratorType type) throws RocksDatabaseException {
-    final ManagedReadOptions readOptions =
-        RDBStoreAbstractIterator.newReadOptions(toByteArray(prefix), false);
-    ManagedRocksIterator rocksIterator = null;
-    try {
-      rocksIterator = db.newIterator(family, readOptions);
-      return new RDBStoreCodecBufferIterator(rocksIterator, this, prefix, type,
-          readOptions);
-    } catch (RocksDatabaseException | RuntimeException e) {
-      IOUtils.closeAndSuppress(e, rocksIterator, readOptions);
-      throw e;
-    }
+    final byte[] upperBound = prefix == null ? null : prefixUpperBound(toArray(prefix.asReadOnlyByteBuffer()));
+    return new RDBStoreCodecBufferIterator(db.newIterator(family, false, upperBound), this, prefix, type);
   }
 
-  private static byte[] toByteArray(CodecBuffer buffer) {
-    if (buffer == null || buffer.readableBytes() == 0) {
+  /**
+   * @return the smallest key greater than every key starting with the given prefix,
+   *         or null if there is no such key (null, empty or all 0xFF prefix).
+   */
+  static byte[] prefixUpperBound(byte[] prefix) {
+    if (prefix == null) {
       return null;
     }
-    final ByteBuffer byteBuffer = buffer.asReadOnlyByteBuffer();
-    final byte[] bytes = new byte[byteBuffer.remaining()];
-    byteBuffer.get(bytes);
-    return bytes;
+    for (int i = prefix.length - 1; i >= 0; i--) {
+      if (prefix[i] != (byte) 0xFF) {
+        final byte[] upperBound = Arrays.copyOf(prefix, i + 1);
+        upperBound[i]++;
+        return upperBound;
+      }
+    }
+    return null;
+  }
+
+  private static byte[] toArray(ByteBuffer buffer) {
+    final byte[] array = new byte[buffer.remaining()];
+    buffer.get(array);
+    return array;
   }
 
   boolean isClosed() {
