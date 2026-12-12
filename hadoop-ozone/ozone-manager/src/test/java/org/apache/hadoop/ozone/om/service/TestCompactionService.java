@@ -17,9 +17,12 @@
 
 package org.apache.hadoop.ozone.om.service;
 
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_BOTTOMMOSTLEVELCOMPACTION;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_ENABLED;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_RUN_INTERVAL;
+import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.BOTTOMMOST_LEVEL_COMPACTION;
+import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.COLUMN_FAMILIES;
+import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.ENABLED;
+import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.MIN_TOMBSTONE_COUNT;
+import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.RUN_INTERVAL;
+import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.TIMEOUT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -42,7 +45,6 @@ import org.apache.hadoop.hdds.server.ServerUtils;
 import org.apache.hadoop.hdds.utils.db.DBConfigFromFile;
 import org.apache.hadoop.hdds.utils.db.TypedTable;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedCompactRangeOptions;
-import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.ozone.test.GenericTestUtils;
@@ -69,8 +71,8 @@ class TestCompactionService {
     OzoneConfiguration conf = new OzoneConfiguration();
     System.setProperty(DBConfigFromFile.CONFIG_DIR, "/");
     ServerUtils.setOzoneMetaDirPath(conf, tempDir.toString());
-    conf.setBoolean(OZONE_OM_COMPACTION_SERVICE_ENABLED, true);
-    conf.setTimeDuration(OZONE_OM_COMPACTION_SERVICE_RUN_INTERVAL,
+    conf.setBoolean(ENABLED, true);
+    conf.setTimeDuration(RUN_INTERVAL,
         SERVICE_INTERVAL, TimeUnit.MILLISECONDS);
     conf.setQuietMode(false);
 
@@ -100,7 +102,7 @@ class TestCompactionService {
   public void testCompactSuccessfully() throws Exception {
 
     CompactionService compactionService = getCompactionService(Arrays.asList(
-        OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_COLUMNFAMILIES_DEFAULT.split(",")));
+        ozoneManager.getConfiguration().getObject(CompactionServiceConfig.class).getColumnFamilies().split(",")));
     compactionService.start();
 
     compactionService.suspend();
@@ -173,7 +175,7 @@ class TestCompactionService {
   @Test
   public void testConfiguredCompactionLevelKForce() {
     OzoneConfiguration conf = new OzoneConfiguration();
-    conf.set(OZONE_OM_COMPACTION_SERVICE_BOTTOMMOSTLEVELCOMPACTION, "kForce");
+    conf.set(BOTTOMMOST_LEVEL_COMPACTION, "kForce");
     when(ozoneManager.getConfiguration()).thenReturn(conf);
 
     CompactionService compactionService = getCompactionService(Arrays.asList("keyTable", "fileTable"));
@@ -184,7 +186,7 @@ class TestCompactionService {
   @Test
   public void testInvalidCompactionLevelFallsBackToDefault() {
     OzoneConfiguration conf = new OzoneConfiguration();
-    conf.set(OZONE_OM_COMPACTION_SERVICE_BOTTOMMOSTLEVELCOMPACTION, "kForceeeee");
+    conf.set(BOTTOMMOST_LEVEL_COMPACTION, "kForceeeee");
     when(ozoneManager.getConfiguration()).thenReturn(conf);
 
     CompactionService compactionService = getCompactionService(Arrays.asList("keyTable", "fileTable"));
@@ -192,13 +194,46 @@ class TestCompactionService {
         compactionService.getBottommostLevelCompaction());
   }
 
+  @Test
+  public void testCompactSkippedWhenTombstoneCountBelowThreshold() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration(ozoneManager.getConfiguration());
+    conf.setLong(MIN_TOMBSTONE_COUNT, 1000);
+    when(ozoneManager.getConfiguration()).thenReturn(conf);
+
+    // Report a tombstone count below the configured threshold so compaction is gated off.
+    CompactionService compactionService = getCompactionService(Arrays.asList("keyTable", "fileTable"), 999);
+    compactionService.start();
+
+    compactionService.suspend();
+    Thread.sleep(SERVICE_INTERVAL);
+    final long oldCount = compactionService.getNumCompactions();
+
+    compactionService.resume();
+    // Give the scheduled tasks time to run and confirm none triggered a compaction.
+    Thread.sleep(WAIT_TIME / 2);
+    assertEquals(oldCount, compactionService.getNumCompactions());
+  }
+
   private CompactionService getCompactionService(List<String> compactTables) {
-    CompactionService compactionService = new CompactionService(ozoneManager, TimeUnit.MILLISECONDS,
-        TimeUnit.SECONDS.toMillis(SERVICE_INTERVAL), TimeUnit.SECONDS.toMillis(60), compactTables) {
+    return getCompactionService(compactTables, Long.MAX_VALUE);
+  }
+
+  private CompactionService getCompactionService(List<String> compactTables, long tombstoneCount) {
+    OzoneConfiguration conf = new OzoneConfiguration(ozoneManager.getConfiguration());
+    conf.set(COLUMN_FAMILIES, String.join(",", compactTables));
+    conf.setTimeDuration(RUN_INTERVAL, SERVICE_INTERVAL, TimeUnit.SECONDS);
+    conf.setTimeDuration(TIMEOUT, 60, TimeUnit.SECONDS);
+    CompactionService compactionService = new CompactionService(ozoneManager,
+        conf.getObject(CompactionServiceConfig.class)) {
 
       @Override
       public void compactFully(String tableName) throws IOException {
         LOG.info("Compacting column family: {}", tableName);
+      }
+
+      @Override
+      protected long getTombstoneCount(String tableName) {
+        return tombstoneCount;
       }
     };
     return compactionService;

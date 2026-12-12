@@ -318,10 +318,16 @@ public class OzoneManagerLock implements IOzoneManagerLock {
   }
 
   @Override
+  public OMLockDetails acquireReadLock(Resource resource, String key1, String key2, String key3) {
+    return getResourceLocks(resource)
+        .acquireOne(resource, true, CompositeKey.combineThreeKeys(key1, key2, key3));
+  }
+
+  @Override
   public OMLockDetails acquireReadLock(Resource resource, String... keys) {
     Preconditions.assertTrue(keys.length > 2);
     return getResourceLocks(resource)
-        .acquireOne(resource, true, CompositeKey.combineMultiKeys(keys));
+        .acquireOne(resource, true, CompositeKey.combineKeys(keys));
   }
 
   @Override
@@ -343,9 +349,16 @@ public class OzoneManagerLock implements IOzoneManagerLock {
   }
 
   @Override
-  public OMLockDetails acquireWriteLock(Resource resource, String... keys) {
+  public OMLockDetails acquireWriteLock(Resource resource, String key1, String key2, String key3) {
     return getResourceLocks(resource)
-        .acquireOne(resource, false, CompositeKey.combineMultiKeys(keys));
+        .acquireOne(resource, false, CompositeKey.combineThreeKeys(key1, key2, key3));
+  }
+
+  @Override
+  public OMLockDetails acquireWriteLock(Resource resource, String... keys) {
+    Preconditions.assertTrue(keys.length > 2);
+    return getResourceLocks(resource)
+        .acquireOne(resource, false, CompositeKey.combineKeys(keys));
   }
 
   /**
@@ -461,9 +474,16 @@ public class OzoneManagerLock implements IOzoneManagerLock {
   }
 
   @Override
-  public OMLockDetails releaseWriteLock(Resource resource, String... keys) {
+  public OMLockDetails releaseWriteLock(Resource resource, String key1, String key2, String key3) {
     return getResourceLocks(resource)
-        .releaseOne(resource, false, CompositeKey.combineMultiKeys(keys));
+        .releaseOne(resource, false, CompositeKey.combineThreeKeys(key1, key2, key3));
+  }
+
+  @Override
+  public OMLockDetails releaseWriteLock(Resource resource, String... keys) {
+    Preconditions.assertTrue(keys.length > 2);
+    return getResourceLocks(resource)
+        .releaseOne(resource, false, CompositeKey.combineKeys(keys));
   }
 
   /**
@@ -504,9 +524,16 @@ public class OzoneManagerLock implements IOzoneManagerLock {
   }
 
   @Override
-  public OMLockDetails releaseReadLock(Resource resource, String... keys) {
+  public OMLockDetails releaseReadLock(Resource resource, String key1, String key2, String key3) {
     return getResourceLocks(resource)
-        .releaseOne(resource, true, CompositeKey.combineMultiKeys(keys));
+        .releaseOne(resource, true, CompositeKey.combineThreeKeys(key1, key2, key3));
+  }
+
+  @Override
+  public OMLockDetails releaseReadLock(Resource resource, String... keys) {
+    Preconditions.assertTrue(keys.length > 2);
+    return getResourceLocks(resource)
+        .releaseOne(resource, true, CompositeKey.combineKeys(keys));
   }
 
   /**

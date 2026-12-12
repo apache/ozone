@@ -336,10 +336,14 @@ public class OzoneClientConfig {
           tags = ConfigTag.CLIENT)
   private boolean enablePutblockPiggybacking = false;
 
-  @Config(key = "ozone.client.datastream.putblock.without.raft.enabled",
+  static final String OZONE_CLIENT_DATASTREAM_PUTBLOCK_WITHOUT_RAFT_ENABLED
+      = "ozone.client.datastream.putblock.without.raft.enabled";
+  @Config(key = OZONE_CLIENT_DATASTREAM_PUTBLOCK_WITHOUT_RAFT_ENABLED,
+      experimental = true,
       defaultValue = "false",
       type = ConfigType.BOOLEAN,
-      description = "When enabled, the PutBlock of a Ratis data stream is committed through the data stream " +
+      description = "WARNING: This is an experimental feature; use at your own risk. " +
+          "When enabled, the PutBlock of a Ratis data stream is committed through the data stream " +
           "instead of a separate WriteAsync PutBlock, so that it does not go through the Raft log: " +
           "StreamInitWithPutBlock is used so that datanodes commit PutBlock when the data stream closes, " +
           "and the PutBlock triggered by a flush in the middle of the stream is sent as a data stream command. " +
@@ -382,6 +386,24 @@ public class OzoneClientConfig {
       description = "Timeout for receiving streaming read responses.")
   private Duration streamReadTimeout = Duration.ofSeconds(10);
 
+  @Config(key = "ozone.client.stream.read.max-concurrent-streams",
+      defaultValue = "-1",
+      type = ConfigType.INT,
+      tags = {ConfigTag.CLIENT},
+      description = "Maximum number of concurrently open streaming read block streams per pipeline client. "
+          + "Each open block input stream holds one slot until it is closed; opening a stream beyond the limit "
+          + "waits up to ozone.client.stream.read.timeout for a slot; a wait that times out is retried under the "
+          + "read retry policy (ozone.client.read.max.retries) before the read fails. A positioned read and every "
+          + "block a key input stream has seeked into each hold a slot, so the limit must exceed the number of "
+          + "block streams one reader keeps open at once. Each open stream can buffer up to "
+          + "ozone.client.stream.read.pre-read-size bytes, so this limit also bounds client memory per pipeline. "
+          + "Any non-positive value (the default) makes the limit follow "
+          + "hdds.ratis.raft.client.async.outstanding-requests.max, preserving the capacity streaming reads "
+          + "had when they were counted against the request limit. Streaming reads no longer consume permits "
+          + "from hdds.ratis.raft.client.async.outstanding-requests.max; that limit now applies to unary "
+          + "requests only.")
+  private int streamReadMaxConcurrentStreams = -1;
+
   @Config(key = "ozone.client.netty.warmup.enabled",
       defaultValue = "true",
       type = ConfigType.BOOLEAN,
@@ -391,6 +413,19 @@ public class OzoneClientConfig {
           "about 0.1 s in a new JVM, so it matters for short-lived clients such as YARN containers and CLI " +
           "commands. It needs a spare CPU core to help.")
   private boolean nettyWarmUpEnabled = true;
+
+  @Config(key = "ozone.client.metrics.mode",
+      defaultValue = "AUTO",
+      type = ConfigType.STRING,
+      tags = {ConfigTag.CLIENT},
+      description = "When the client starts the Hadoop metrics system for its metrics. " +
+          "ALWAYS: when the first datanode client is created (the behavior before HDDS-17351). " +
+          "AUTO: only if a metrics sink is configured for the xceiverclientmetrics prefix in " +
+          "hadoop-metrics2-xceiverclientmetrics.properties or hadoop-metrics2.properties. " +
+          "NEVER: never. In all modes the client metrics are registered, so a process that starts the metrics " +
+          "system itself (any Ozone service) publishes them. Starting it takes about 100 ms, which matters for " +
+          "short-lived clients such as YARN containers and CLI commands.")
+  private String metricsMode = MetricsMode.AUTO.name();
 
   @PostConstruct
   public void validate() {
@@ -655,6 +690,19 @@ public class OzoneClientConfig {
     this.checksumCombineMode = checksumCombineMode;
   }
 
+  public MetricsMode getMetricsMode() {
+    try {
+      return MetricsMode.valueOf(metricsMode);
+    } catch (IllegalArgumentException iae) {
+      LOG.warn("Bad client metrics mode: {}, using {}.", metricsMode, MetricsMode.AUTO);
+      return MetricsMode.AUTO;
+    }
+  }
+
+  public void setMetricsMode(MetricsMode metricsMode) {
+    this.metricsMode = metricsMode.name();
+  }
+
   public void setEcReconstructStripeReadPoolLimit(int poolLimit) {
     this.ecReconstructStripeReadPoolLimit = poolLimit;
   }
@@ -773,6 +821,14 @@ public class OzoneClientConfig {
     this.streamReadTimeout = streamReadTimeout;
   }
 
+  public int getStreamReadMaxConcurrentStreams() {
+    return streamReadMaxConcurrentStreams;
+  }
+
+  public void setStreamReadMaxConcurrentStreams(int streamReadMaxConcurrentStreams) {
+    this.streamReadMaxConcurrentStreams = streamReadMaxConcurrentStreams;
+  }
+
   public boolean isDatastreamPutBlockWithoutRaftEnabled() {
     return datastreamPutBlockWithoutRaftEnabled;
   }
@@ -791,6 +847,15 @@ public class OzoneClientConfig {
   public enum ChecksumCombineMode {
     MD5MD5CRC,  // MD5 of block checksums, which are MD5 over chunk CRCs
     COMPOSITE_CRC  // Block/chunk-independent composite CRC
+  }
+
+  /**
+   * When the client starts the Hadoop metrics system, see ozone.client.metrics.mode.
+   */
+  public enum MetricsMode {
+    ALWAYS,
+    AUTO,
+    NEVER
   }
 
   /**

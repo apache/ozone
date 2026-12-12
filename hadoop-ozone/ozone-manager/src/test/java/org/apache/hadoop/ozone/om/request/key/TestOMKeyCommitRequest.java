@@ -43,6 +43,8 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
+import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
+import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
@@ -571,6 +573,36 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
     assertEquals(1, bucketInfo.getUsedNamespace());
   }
 
+  @Test
+  public void testOverwriteHsyncKeyWithoutOpenKey() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    List<KeyLocation> keyLocations = getKeyLocation(5);
+    dataSize = keyLocations.size() * 100;
+    List<OmKeyLocationInfo> allocatedBlockList = keyLocations.stream()
+        .map(OmKeyLocationInfo::getFromProtobuf)
+        .collect(Collectors.toList());
+
+    // the key is hsync'ed, then its writer's open key is removed by the open key cleanup
+    String hsyncOpenKey = addKeyToOpenKeyTable(allocatedBlockList);
+    OMClientResponse omClientResponse = getOmKeyCommitRequest(doPreExecute(createCommitKeyRequest(keyLocations, true)))
+        .validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OK, omClientResponse.getOMResponse().getStatus());
+    omMetadataManager.getOpenKeyTable(getBucketLayout()).delete(hsyncOpenKey);
+    omMetadataManager.getOpenKeyTable(getBucketLayout())
+        .addCacheEntry(new CacheKey<>(hsyncOpenKey), CacheValue.get(101L));
+
+    // another client overwrites the key
+    clientID = Time.now();
+    version += 1;
+    addKeyToOpenKeyTable(allocatedBlockList);
+    omClientResponse = getOmKeyCommitRequest(doPreExecute(createCommitKeyRequest(keyLocations, false)))
+        .validateAndUpdateCache(ozoneManager, 102L);
+
+    assertEquals(OK, omClientResponse.getOMResponse().getStatus());
+    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).get(getOzonePathKey()).getMetadata())
+        .doesNotContainKey(OzoneConsts.HSYNC_CLIENT_ID);
+  }
+
   private Map<String, RepeatedOmKeyInfo> doKeyCommit(boolean isHSync,
       List<KeyLocation> keyLocations) throws Exception {
     // allocated block list
@@ -883,7 +915,9 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
 
     OMKeyCommitRequest omKeyCommitRequest = getOmKeyCommitRequest(modifiedOmRequest);
 
-    addKeyToOpenKeyTable(allocatedBlockList);
+    // A non-zero object ID, to tell whether the pseudo key of the uncommitted blocks keeps it
+    addKeyToOpenKeyTable(allocatedBlockList, OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName,
+        replicationConfig, new OmKeyLocationInfoGroup(version, new ArrayList<>(), false)).setObjectID(100L));
 
     OMClientResponse omClientResponse =
         omKeyCommitRequest.validateAndUpdateCache(ozoneManager, 102L);
@@ -925,6 +959,8 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
     assertEquals(DEFAULT_COMMIT_BLOCK_SIZE, overwrittenKey.getLatestVersionLocations().createLocationList().size());
     assertEquals(allocatedKeyLocationList.size() - committedKeyLocationList.size(),
         uncommittedPseudoKey.getLatestVersionLocations().createLocationList().size());
+    // A snapshot's version of the key is matched by object ID
+    assertThat(uncommittedPseudoKey.getObjectID()).isNotZero().isEqualTo(omKeyInfo.getObjectID());
 
     // flush response content to db
     BatchOperation batchOperation = omMetadataManager.getStore().initBatchOperation();

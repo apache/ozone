@@ -53,19 +53,7 @@ public class ChatbotAgent {
 
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
-  // A specific Recon API endpoint we want to handle carefully because it can return millions of rows.
-
-  /**
-   * Allowlist of Recon API path prefixes the chatbot is permitted to call.
-   * <p>
-   * This is the primary defence against prompt injection: even if an attacker tricks
-   * the LLM into outputting an arbitrary endpoint, the Java layer will reject it here
-   * before ToolExecutor makes any network call. Only paths listed here can ever be
-   * executed. Paths are canonicalized (.. resolved) and matched with a boundary-aware
-   * prefix check so /api/v1/keys2 does not match /api/v1/keys.
-   */
-
-  // The connection to Gemini/OpenAI
+  // listKeys can return millions of rows, so validateToolCall requires a bucket-scoped prefix for it.
   private static final String LIST_KEYS_TOOL = "api_v1_keys_listKeys";
 
   private final LLMClient llmClient;
