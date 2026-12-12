@@ -129,6 +129,66 @@ public class TestPipeline {
     assertPerMemberVersions(expected, subject.getProtobufMessage(DEFAULT_VERSION, ALL_PORTS, overrides));
   }
 
+  @Test
+  void testWriteVersionIsLowestMemberVersion() throws IOException {
+    // Read path pipelines carry each member's own version, so the first member may be the newest.
+    DatanodeDetails upgraded = randomDatanodeDetails();
+    upgraded.setCurrentVersion(HDDSVersion.STREAM_PUTBLOCK_WITHOUT_RAFT);
+    DatanodeDetails old = randomDatanodeDetails();
+    old.setCurrentVersion(HDDSVersion.ZDU);
+
+    Pipeline subject = MockPipeline.createPipeline(Arrays.asList(upgraded, old, randomDatanodeDetails()));
+
+    assertEquals(HDDSVersion.ZDU.serialize(), subject.getWriteVersion());
+  }
+
+  @Test
+  void testWriteVersionFromWireIsLowestMemberVersion() throws IOException {
+    // Container lookups send each member's live version, while block allocation sends the minimum on every member.
+    // A client parsing either proto must derive the same write version, even when the newest member is first.
+    DatanodeDetails dn0 = randomDatanodeDetails();
+    DatanodeDetails dn1 = randomDatanodeDetails();
+    DatanodeDetails dn2 = randomDatanodeDetails();
+    Pipeline subject = MockPipeline.createPipeline(Arrays.asList(dn0, dn1, dn2));
+
+    Map<DatanodeID, ComponentVersion> lookupVersions = new HashMap<>();
+    lookupVersions.put(dn0.getID(), HDDSVersion.STREAM_PUTBLOCK_WITHOUT_RAFT);
+    lookupVersions.put(dn1.getID(), HDDSVersion.ZDU);
+    lookupVersions.put(dn2.getID(), HDDSVersion.ZDU);
+    Pipeline lookedUp = Pipeline.getFromProtobuf(
+        subject.getProtobufMessage(ClientVersion.CURRENT, ALL_PORTS, lookupVersions));
+    Pipeline allocated = Pipeline.getFromProtobuf(
+        subject.getProtobufMessage(ClientVersion.CURRENT, ALL_PORTS, HDDSVersion.ZDU));
+
+    assertEquals(HDDSVersion.STREAM_PUTBLOCK_WITHOUT_RAFT.serialize(),
+        lookedUp.getFirstNode().getSerializedCurrentVersion());
+    assertEquals(HDDSVersion.ZDU.serialize(), lookedUp.getWriteVersion());
+    assertEquals(allocated.getWriteVersion(), lookedUp.getWriteVersion());
+  }
+
+  @Test
+  void testWriteVersionTreatsUnknownMemberVersionsAsNewest() throws IOException {
+    // A newer version this component cannot deserialize keeps its positive value from the wire,
+    // while UNKNOWN_VERSION serializes to a negative value. Both are newer than any known version.
+    DatanodeDetails newer = DatanodeDetails.getFromProtoBuf(
+        randomDatanodeDetails().getProtoBufMessage().toBuilder().setCurrentVersion(Integer.MAX_VALUE).build());
+    DatanodeDetails unknown = randomDatanodeDetails();
+    unknown.setCurrentVersion(HDDSVersion.UNKNOWN_VERSION);
+    DatanodeDetails unknown2 = randomDatanodeDetails();
+    unknown2.setCurrentVersion(HDDSVersion.UNKNOWN_VERSION);
+    DatanodeDetails old = randomDatanodeDetails();
+    old.setCurrentVersion(HDDSVersion.ZDU);
+
+    assertEquals(HDDSVersion.ZDU.serialize(),
+        MockPipeline.createPipeline(Arrays.asList(unknown, newer, old)).getWriteVersion());
+    // An unknown member after known members must not replace the lowest known version.
+    assertEquals(HDDSVersion.ZDU.serialize(),
+        MockPipeline.createPipeline(Arrays.asList(old, newer, unknown)).getWriteVersion());
+    assertEquals(Integer.MAX_VALUE, MockPipeline.createPipeline(Arrays.asList(unknown, newer)).getWriteVersion());
+    assertEquals(HDDSVersion.UNKNOWN_VERSION.serialize(),
+        MockPipeline.createPipeline(Arrays.asList(unknown, unknown2)).getWriteVersion());
+  }
+
   private static void assertPerMemberVersions(Map<DatanodeID, Integer> expected, HddsProtos.Pipeline proto) {
     assertEquals(expected.size(), proto.getMembersCount());
     for (HddsProtos.DatanodeDetailsProto member : proto.getMembersList()) {
