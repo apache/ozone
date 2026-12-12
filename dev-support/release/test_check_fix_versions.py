@@ -105,6 +105,13 @@ class TestCollectGit(unittest.TestCase):
     self.assertEqual(info.since_keys, {"HDDS-1", "HDDS-2"})
     self.assertEqual(info.ref_sha, self.git("rev-parse", "--short", "main"))
 
+  def test_committed_again_after_revert(self):
+    # HDDS-17783: committed, reverted, then committed again under the same key.
+    self.build_history()
+    self.commit("HDDS-3. b again")
+    info = check_fix_versions.collect_git("rel-1.1", "main", "upstream", cwd=self.repo)
+    self.assertEqual(info.reverted, {})
+
   def test_other_branch_shas(self):
     self.build_history()
     self.git("checkout", "-q", "-b", "feature")
@@ -335,6 +342,14 @@ class TestClassify(unittest.TestCase):
     self.assert_section(report, "HDDS-4", "missing_unresolved")
     self.assert_section(report, "HDDS-5", "missing_resolution")
     self.assert_section(report, "HDDS-6", "missing_other_versions")
+
+  def test_status_before_since(self):
+    # HDDS-8873: an early commit (marking a test flaky) shipped in <since>, but the issue is not fixed yet.
+    git = git_info(committed=["HDDS-1", "HDDS-2"], since=["HDDS-1", "HDDS-2"])
+    report = self.classify(git, [issue("HDDS-1", status="Patch Available", resolution=None),
+                                 issue("HDDS-2", resolution="Cannot Reproduce")])
+    self.assert_section(report, "HDDS-1", "missing_unresolved")
+    self.assert_section(report, "HDDS-2", "missing_resolution")
 
   def test_bulk_excludes_counterexamples(self):
     git = git_info(committed=["HDDS-1", "HDDS-2", "HDDS-3", "HDDS-14977"], reverted={"HDDS-2": ["r1"]},

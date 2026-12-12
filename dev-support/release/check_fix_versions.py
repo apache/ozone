@@ -144,12 +144,13 @@ def collect_git(since: str, ref: str, remote: str, cwd: str | None = None) -> Gi
   committed: dict[str, list[str]] = {}
   reverted: dict[str, list[str]] = {}
   unkeyed = 0
-  for sha, subject in commits:
+  for sha, subject in commits:  # newest first
     key, reverted_keys = parse_subject(subject)
     if key:
       committed.setdefault(key, []).append(sha)
     for k in reverted_keys:
-      reverted.setdefault(k, []).append(sha)
+      if k not in committed:  # otherwise a later commit applied the change again
+        reverted.setdefault(k, []).append(sha)
     if not key and not reverted_keys:
       unkeyed += 1
 
@@ -307,12 +308,12 @@ def classify(git: GitInfo, issues: dict[str, Issue], version: str,
       return None
     if key in git.reverted:
       return "missing_reverted", reverts(key)
-    if key in git.since_keys:
-      return "missing_since", shas
     if unresolved(issue):
       return "missing_unresolved", issue.status
     if not_fixed(issue):
       return "missing_resolution", issue.resolution or ""
+    if key in git.since_keys:
+      return "missing_since", shas
     if issue.fix_versions:
       return "missing_other_versions", shas
     return "safe", ""
