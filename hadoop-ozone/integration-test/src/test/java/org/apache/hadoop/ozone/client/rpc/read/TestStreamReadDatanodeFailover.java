@@ -28,8 +28,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -237,6 +240,51 @@ class TestStreamReadDatanodeFailover {
         readRemaining(in, content, offset);
       }
     }
+  }
+
+  /**
+   * Positioned reads keep their stream open for the next one. When the datanode of such an idle stream stops, the
+   * next positioned reads still succeed: on a new stream, and from another replica.
+   */
+  @Test
+  void testPositionedReadsAfterDatanodeOfIdleStreamStopped() throws Exception {
+    OzoneConfiguration streamConf = streamReadConfig(cluster.getConf());
+    try (OzoneClient client = OzoneClientFactory.getRpcClient(streamConf)) {
+      BucketForTesting bucket = BucketForTesting.newBuilder(client).build();
+      String keyName = newKeyName();
+      byte[] content = bucket.writeRandomBytes(keyName, 32 * 1024);
+
+      try (KeyInputStream in = bucket.getKeyInputStream(keyName)) {
+        assertPositionedRead(in, content, 0, 1024);
+        StreamBlockInputStream blockStream = (StreamBlockInputStream) in.getPartStreams().get(0);
+        stopDatanode(getIdlePreadDatanode(blockStream));
+        for (int offset = 1024; offset < content.length; offset += 4096) {
+          assertPositionedRead(in, content, offset, 1024);
+        }
+      }
+    }
+  }
+
+  private static void assertPositionedRead(KeyInputStream in, byte[] expected, int offset, int length)
+      throws IOException {
+    ByteBuffer buffer = ByteBuffer.allocate(length);
+    in.readFully(offset, buffer);
+    assertArrayEquals(Arrays.copyOfRange(expected, offset, offset + length), buffer.array());
+  }
+
+  /** The datanode of the most recently used idle positioned-read stream. */
+  private static DatanodeDetails getIdlePreadDatanode(StreamBlockInputStream blockStream)
+      throws ReflectiveOperationException {
+    Field idleReadersField = StreamBlockInputStream.class.getDeclaredField("idlePreadReaders");
+    idleReadersField.setAccessible(true);
+    Object idle = ((Deque<?>) idleReadersField.get(blockStream)).peekFirst();
+    assertTrue(idle != null, "The positioned read should have left its stream idle");
+    Field readerField = idle.getClass().getDeclaredField("reader");
+    readerField.setAccessible(true);
+    Object reader = readerField.get(idle);
+    Method getResponse = reader.getClass().getDeclaredMethod("getResponse");
+    getResponse.setAccessible(true);
+    return ((StreamingReadResponse) getResponse.invoke(reader)).getDatanodeDetails();
   }
 
   private void stopDatanode(DatanodeDetails dn) throws IOException {
