@@ -67,6 +67,7 @@ import java.io.OutputStream;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.Optional;
 import java.util.stream.Stream;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MultivaluedHashMap;
@@ -78,7 +79,6 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
-import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.client.S3KeyReadResult;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
@@ -507,10 +507,8 @@ public class TestObjectHead {
   }
 
   private static String expirationHeader(Instant expiryTime, String ruleId) throws Exception {
-    OzoneKey key = new OzoneKey("s3v", "b1", "key1", 0, 0, 0, null, true, "owner");
     Response.ResponseBuilder responseBuilder = Response.ok();
-    ObjectEndpoint.addExpirationIfAny(responseBuilder,
-        new S3KeyReadResult<>(key, new LifecycleExpirationInfo(expiryTime, ruleId)));
+    ObjectEndpoint.addExpirationIfAny(responseBuilder, Optional.of(new LifecycleExpirationInfo(expiryTime, ruleId)));
     return responseBuilder.build().getHeaderString(EXPIRATION_HEADER);
   }
 
