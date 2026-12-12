@@ -132,7 +132,7 @@ public class OMSetSecretRequest extends OMClientRequest {
                     .setSecretKey(secretKey);
 
             return new OMSetSecretResponse(accessId, newS3SecretValue,
-                s3SecretManager,
+                ozoneManager.getS3SecretManager(),
                 omResponse.setSetS3SecretResponse(setSecretResponse).build());
           });
     } catch (IOException ex) {

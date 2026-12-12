@@ -28,8 +28,11 @@ import org.apache.hadoop.ipc_.ProtobufRpcEngine;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMultiTenantManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.S3SecretCache;
+import org.apache.hadoop.ozone.om.S3SecretManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.logging.log4j.util.Strings;
@@ -45,6 +48,23 @@ public final class S3SecretRequestHelper {
       LoggerFactory.getLogger(S3SecretRequestHelper.class);
 
   private S3SecretRequestHelper() {
+  }
+
+  /**
+   * Revokes a secret from a store without batch support when a revoke is flushed, unless a later transaction has
+   * already re-created it: S3GetSecretRequest writes such a store at apply time, before this revoke is flushed.
+   * The cache keeps the revoke's deleted entry until the revoke is flushed, unless a later transaction replaced it.
+   * The S3 secret lock keeps a re-create from running between the cache check and the revoke.
+   */
+  public static void revokeUnlessRecreated(S3SecretManager s3SecretManager, String accessId) throws IOException {
+    s3SecretManager.doUnderLock(accessId, manager -> {
+      final S3SecretCache cache = manager.cache();
+      final S3SecretValue cached = cache == null ? null : cache.get(accessId);
+      if (cached == null || cached.isDeleted()) {
+        manager.revokeSecret(accessId);
+      }
+      return null;
+    });
   }
 
   /** Records the attached cutoff without lowering an existing one; old log entries without a cutoff return null. */

@@ -87,6 +87,14 @@ public class S3SecretManagerImpl implements S3SecretManager {
   @Override
   public void storeSecret(String kerberosId, S3SecretValue secretValue)
       throws IOException {
+    // A response flushed after a later transaction (e.g. a revoke or a re-create) was applied must not replace it,
+    // neither in the cache nor in the store. Callers hold the S3 secret lock, so the check and the write are atomic.
+    final S3SecretValue cached = s3SecretCache == null ? null : s3SecretCache.get(kerberosId);
+    if (cached != null && cached.getTransactionLogIndex() > secretValue.getTransactionLogIndex()) {
+      LOG.debug("Skip storing secret for accessKey:{} at {}: superseded by transaction {}",
+          kerberosId, secretValue.getTransactionLogIndex(), cached.getTransactionLogIndex());
+      return;
+    }
     s3SecretStore.storeSecret(kerberosId, secretValue);
     updateCache(kerberosId, secretValue);
     if (LOG.isTraceEnabled()) {
