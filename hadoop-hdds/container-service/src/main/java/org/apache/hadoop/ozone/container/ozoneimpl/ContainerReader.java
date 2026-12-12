@@ -290,22 +290,33 @@ public class ContainerReader implements Runnable {
         return;
       }
 
+      // Reserve the space before the container becomes visible to the other
+      // volumes' readers, so a copy is reserved from the moment another reader
+      // can see it and swap it out. The finally releases this copy's own
+      // reservation when it is not the copy kept in the set.
+      containerData.commitSpace();
+      boolean kept = false;
       try {
-        containerSet.addContainer(kvContainer);
-        // this should be the last step of this block
-        containerData.commitSpace();
-      } catch (StorageContainerException e) {
-        if (e.getResult() != ContainerProtos.Result.CONTAINER_EXISTS) {
-          throw e;
-        }
-        if (shouldDelete) {
-          KeyValueContainer existing = (KeyValueContainer) containerSet.getContainer(
-              kvContainer.getContainerData().getContainerID());
-          boolean swapped = resolveDuplicate(existing, kvContainer);
-          if (swapped) {
-            existing.getContainerData().releaseCommitSpace();
-            kvContainer.getContainerData().commitSpace();
+        try {
+          containerSet.addContainer(kvContainer);
+          kept = true;
+        } catch (StorageContainerException e) {
+          if (e.getResult() != ContainerProtos.Result.CONTAINER_EXISTS) {
+            throw e;
           }
+          if (shouldDelete) {
+            KeyValueContainer existing = (KeyValueContainer) containerSet.getContainer(
+                kvContainer.getContainerData().getContainerID());
+            boolean swapped = resolveDuplicate(existing, kvContainer);
+            if (swapped) {
+              existing.getContainerData().releaseCommitSpace();
+              kept = true;
+            }
+          }
+        }
+      } finally {
+        if (!kept) {
+          containerData.releaseCommitSpace();
         }
       }
       break;
