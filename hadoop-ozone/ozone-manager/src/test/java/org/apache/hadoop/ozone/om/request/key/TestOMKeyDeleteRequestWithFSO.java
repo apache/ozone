@@ -68,6 +68,8 @@ public class TestOMKeyDeleteRequestWithFSO extends TestOMKeyDeleteRequest {
   private static final String PARENT_DIR = "c/d/e";
   private static final String FILE_NAME = "file1";
   private static final String FILE_KEY = PARENT_DIR + "/" + FILE_NAME;
+  // a time before any directory of these tests is created
+  private static final long OTHER_MODIFICATION_TIME = 1_700_000_000_000L;
 
   @Override
   protected OMKeyDeleteRequest getOmKeyDeleteRequest(
@@ -485,6 +487,37 @@ public class TestOMKeyDeleteRequestWithFSO extends TestOMKeyDeleteRequest {
     assertEquals(OzoneManagerProtocolProtos.Status.DIRECTORY_NOT_EMPTY, response.getOMResponse().getStatus());
     assertNotNull(omMetadataManager.getDirectoryTable().get(dirKey));
     assertEquals(usedNamespaceBefore, omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace());
+  }
+
+  @Test
+  public void testDeleteNonEmptyDirectoryWithExpectedModificationTimeInAnotherSecond() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    String parentDir = "parent";
+    OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, parentDir, omMetadataManager);
+    OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, parentDir + "/childDir", omMetadataManager);
+
+    OMRequest deleteRequest = doPreExecute(
+        withExpectedModificationTime(createDeleteKeyRequest(parentDir, false), OTHER_MODIFICATION_TIME));
+    OMClientResponse response = getOmKeyDeleteRequest(deleteRequest).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.DIRECTORY_NOT_EMPTY, response.getOMResponse().getStatus());
+  }
+
+  @Test
+  public void testDeleteEmptyDirectoryWithExpectedModificationTimeInAnotherSecond() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    String dir = "parent";
+    OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, dir, omMetadataManager);
+    long volumeId = omMetadataManager.getVolumeId(volumeName);
+    long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
+    String dirKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, bucketId, dir);
+
+    OMRequest deleteRequest = doPreExecute(
+        withExpectedModificationTime(createDeleteKeyRequest(dir, false), OTHER_MODIFICATION_TIME));
+    OMClientResponse response = getOmKeyDeleteRequest(deleteRequest).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.MODIFICATION_TIME_MISMATCH, response.getOMResponse().getStatus());
+    assertNotNull(omMetadataManager.getDirectoryTable().get(dirKey));
   }
 
   /**

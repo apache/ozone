@@ -38,6 +38,7 @@ import java.io.IOException;
 import java.lang.reflect.Array;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.stream.Stream;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -90,6 +91,17 @@ class TestS3ClientProtocol {
       verify(delegate).deleteKey(volume, "bucket", "key", false);
     }
     verify(delegate, times(resolveOnOm ? 0 : 1)).getS3VolumeContext();
+  }
+
+  @Test
+  void resolvesVolumeForDeleteWithExpectedModificationTime() throws Exception {
+    when(delegate.getS3VolumeContext()).thenReturn(volumeContext("tenant-volume"));
+    ClientProtocol versionedClient = createClient(OzoneManagerVersion.ZDU);
+    Instant modificationTime = Instant.ofEpochMilli(1_700_000_000_500L);
+
+    versionedClient.deleteKey(null, "bucket", "key", false, "etag", modificationTime);
+
+    verify(delegate).deleteKey("tenant-volume", "bucket", "key", false, "etag", modificationTime);
   }
 
   @ParameterizedTest

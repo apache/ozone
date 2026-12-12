@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
@@ -24,6 +25,10 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.parseETag;
 
 import java.text.ParseException;
 import java.time.Instant;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.time.temporal.ChronoUnit;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
@@ -40,6 +45,9 @@ import org.apache.hadoop.ozone.web.utils.OzoneUtils;
  * Shared parsing and evaluation for S3 conditional request headers.
  */
 final class S3ConditionalRequest {
+
+  private static final DateTimeFormatter HTTP_DATE =
+      DateTimeFormatter.RFC_1123_DATE_TIME.withResolverStyle(ResolverStyle.STRICT);
 
   private S3ConditionalRequest() {
   }
@@ -167,7 +175,18 @@ final class S3ConditionalRequest {
       ex.setErrorMessage("If-Match header cannot be empty.");
       throw ex;
     }
-    return new DeleteCondition(ifMatch);
+
+    String lastModifiedTime = headers.getHeaderString(S3Consts.IF_MATCH_LAST_MODIFIED_TIME_HEADER);
+    Instant expectedModificationTime = null;
+    if (lastModifiedTime != null) {
+      try {
+        expectedModificationTime = ZonedDateTime.parse(lastModifiedTime, HTTP_DATE).toInstant();
+      } catch (DateTimeParseException e) {
+        throw newError(INVALID_ARGUMENT, lastModifiedTime, e)
+            .withMessage(S3Consts.IF_MATCH_LAST_MODIFIED_TIME_HEADER + " header must be an HTTP date.");
+      }
+    }
+    return new DeleteCondition(ifMatch, expectedModificationTime);
   }
 
   private static Response buildNotModifiedResponse(OzoneKey key) {
@@ -260,9 +279,11 @@ final class S3ConditionalRequest {
 
   static final class DeleteCondition {
     private final String ifMatch;
+    private final Instant expectedModificationTime;
 
-    private DeleteCondition(String ifMatch) {
+    private DeleteCondition(String ifMatch, Instant expectedModificationTime) {
       this.ifMatch = ifMatch;
+      this.expectedModificationTime = expectedModificationTime;
     }
 
     boolean hasIfMatch() {
@@ -271,6 +292,10 @@ final class S3ConditionalRequest {
 
     String getExpectedETag() {
       return parseETag(ifMatch);
+    }
+
+    Instant getExpectedModificationTime() {
+      return expectedModificationTime;
     }
   }
 }

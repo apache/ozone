@@ -278,6 +278,7 @@ public enum S3ErrorTable {
     case ETAG_MISMATCH:
     case ETAG_NOT_AVAILABLE:
     case KEY_ALREADY_EXISTS:
+    case MODIFICATION_TIME_MISMATCH:
       return PRECOND_FAILED;
     case TOKEN_EXPIRED:
       return EXPIRED_TOKEN;

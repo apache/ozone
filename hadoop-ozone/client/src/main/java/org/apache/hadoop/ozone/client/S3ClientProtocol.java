@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.client;
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.net.URI;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -399,6 +400,13 @@ final class S3ClientProtocol implements ClientProtocol {
   public void deleteKey(String volumeName, String bucketName, String keyName, boolean recursive, String expectedETag)
       throws IOException {
     delegate.deleteKey(resolveVolumeName(volumeName), bucketName, keyName, recursive, expectedETag);
+  }
+
+  @Override
+  public void deleteKey(String volumeName, String bucketName, String keyName, boolean recursive, String expectedETag,
+      Instant expectedModificationTime) throws IOException {
+    delegate.deleteKey(resolveVolumeName(volumeName), bucketName, keyName, recursive, expectedETag,
+        expectedModificationTime);
   }
 
   @Override

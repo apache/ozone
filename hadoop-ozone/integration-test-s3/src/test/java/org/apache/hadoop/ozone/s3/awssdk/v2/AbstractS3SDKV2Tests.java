@@ -1019,6 +1019,26 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testDeleteObjectIfMatchLastModifiedTime() {
+    final String bucketName = getBucketName();
+    final String keyName = getKeyName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key(keyName), RequestBody.fromString("bar"));
+    Instant lastModified = s3Client.headObject(b -> b.bucket(bucketName).key(keyName)).lastModified();
+
+    S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.deleteObject(
+        b -> b.bucket(bucketName).key(keyName).ifMatchLastModifiedTime(lastModified.plusSeconds(1))));
+
+    assertEquals(412, exception.statusCode());
+    assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertEquals(lastModified, s3Client.headObject(b -> b.bucket(bucketName).key(keyName)).lastModified());
+
+    s3Client.deleteObject(b -> b.bucket(bucketName).key(keyName).ifMatchLastModifiedTime(lastModified));
+
+    assertThrows(NoSuchKeyException.class, () -> s3Client.headObject(b -> b.bucket(bucketName).key(keyName)));
+  }
+
+  @Test
   public void testDeleteObjectIfMatchWildcard() {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();

@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.client.protocol;
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.net.URI;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import org.apache.hadoop.crypto.key.KeyProvider;
@@ -727,6 +728,24 @@ public interface ClientProtocol {
   void deleteKey(String volumeName, String bucketName, String keyName,
                  boolean recursive, String expectedETag)
       throws IOException;
+
+  /**
+   * Deletes an existing key if it meets the given conditions.
+   * @param volumeName Name of the Volume, or null to resolve it from the S3 request context.
+   * @param bucketName Name of the Bucket
+   * @param keyName Name of the Key
+   * @param recursive recursive deletion of all sub path keys if true,
+   *                  otherwise non-recursive
+   * @param expectedETag expected ETag, or null for no ETag condition
+   * @param expectedModificationTime time the key must have been last modified at, compared with a precision of one
+   *                                 second, or null for no modification time condition
+   * @throws OMException with NOT_SUPPORTED_OPERATION if expectedModificationTime is set and OM is older than
+   *     OzoneManagerVersion.CONDITIONAL_DELETE_BY_MODIFICATION_TIME, or MODIFICATION_TIME_MISMATCH if the key was
+   *     last modified at another time
+   * @throws IOException
+   */
+  void deleteKey(String volumeName, String bucketName, String keyName, boolean recursive, String expectedETag,
+      Instant expectedModificationTime) throws IOException;
 
   /**
    * Deletes keys through the list.

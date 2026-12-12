@@ -811,7 +811,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       deleteCondition = S3ConditionalRequest.parseDeleteCondition(getHeaders(), keyPath);
 
       getClientProtocol().deleteKey(context.getCachedVolumeName(), context.getBucketName(), keyPath, false,
-          deleteCondition.getExpectedETag());
+          deleteCondition.getExpectedETag(), deleteCondition.getExpectedModificationTime());
 
       getMetrics().updateDeleteKeySuccessStats(startNanos);
       return Response.status(Status.NO_CONTENT).build();
