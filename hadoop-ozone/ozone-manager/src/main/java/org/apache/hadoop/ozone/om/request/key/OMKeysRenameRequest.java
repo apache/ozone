@@ -17,8 +17,10 @@
 
 package org.apache.hadoop.ozone.om.request.key;
 
+import static org.apache.hadoop.ozone.OzoneConsts.BUCKET;
 import static org.apache.hadoop.ozone.OzoneConsts.RENAMED_KEYS_MAP;
 import static org.apache.hadoop.ozone.OzoneConsts.UNRENAMED_KEYS_MAP;
+import static org.apache.hadoop.ozone.OzoneConsts.VOLUME;
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.OK;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.PARTIAL_RENAME;
@@ -26,6 +28,7 @@ import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -98,7 +101,65 @@ public class OMKeysRenameRequest extends OMKeyRequest {
       keyNames.add(fromKeyName);
       keyNames.add(toKeyName);
     }
-    return omRequest;
+
+    final RenameKeysArgs renameKeysArgs = omRequest.getRenameKeysRequest().getRenameKeysArgs();
+    final RenameKeysArgs checkedArgs;
+    try {
+      checkedArgs = resolveBucketAndCheckAcls(ozoneManager, renameKeysArgs);
+    } catch (IOException ex) {
+      final Map<String, String> auditMap = new LinkedHashMap<>();
+      auditMap.put(VOLUME, renameKeysArgs.getVolumeName());
+      auditMap.put(BUCKET, renameKeysArgs.getBucketName());
+      markForAudit(ozoneManager.getAuditLogger(), buildAuditMessage(OMAction.RENAME_KEYS,
+          buildAuditMap(auditMap, Collections.emptyMap(), renameKeysArgs.getRenameKeysMapList()), ex,
+          omRequest.getUserInfo()));
+      throw ex;
+    }
+    return omRequest.toBuilder()
+        .setRenameKeysRequest(RenameKeysRequest.newBuilder().setRenameKeysArgs(checkedArgs))
+        .build();
+  }
+
+  /**
+   * Change the request to the real bucket if it is for a bucket link, and to only the pairs that the user may rename.
+   * The other pairs are stored in the request separately, for validateAndUpdateCache to report them to the client.
+   */
+  private RenameKeysArgs resolveBucketAndCheckAcls(OzoneManager ozoneManager, RenameKeysArgs args)
+      throws IOException {
+    final ResolvedBucket bucket = ozoneManager.resolveBucketLink(
+        Pair.of(args.getVolumeName(), args.getBucketName()), this);
+    final String volumeName = bucket.realVolume();
+    final String bucketName = bucket.realBucket();
+    final RenameKeysArgs.Builder checkedArgs = args.toBuilder()
+        .setVolumeName(volumeName)
+        .setBucketName(bucketName);
+
+    if (ozoneManager.getAclsEnabled()) {
+      final String volumeOwner = getVolumeOwner(ozoneManager.getMetadataManager(), volumeName);
+      checkedArgs.clearRenameKeysMap();
+      for (RenameKeysMap pair : args.getRenameKeysMapList()) {
+        final String fromKeyName = pair.getFromKeyName();
+        final String toKeyName = pair.getToKeyName();
+        // A pair with an empty name is never applied, see validateAndUpdateCache
+        if (!fromKeyName.isEmpty() && !toKeyName.isEmpty()) {
+          try {
+            // check Acls to see if user has access to perform delete operation
+            // on old key and create operation on new key
+            checkKeyAcls(ozoneManager, volumeName, bucketName, fromKeyName,
+                IAccessAuthorizer.ACLType.DELETE, OzoneObj.ResourceType.KEY, volumeOwner);
+            checkKeyAcls(ozoneManager, volumeName, bucketName, toKeyName,
+                IAccessAuthorizer.ACLType.CREATE, OzoneObj.ResourceType.KEY, volumeOwner);
+          } catch (IOException | InvalidPathException ex) {
+            LOG.warn("ACL check failed for rename of {} to {} in {}/{}: {}",
+                fromKeyName, toKeyName, volumeName, bucketName, ex.getMessage());
+            checkedArgs.addAclDeniedRenameKeys(pair);
+            continue;
+          }
+        }
+        checkedArgs.addRenameKeysMap(pair);
+      }
+    }
+    return checkedArgs.build();
   }
 
   @Override
@@ -112,7 +173,7 @@ public class OMKeysRenameRequest extends OMKeyRequest {
     String bucketName = renameKeysArgs.getBucketName();
     OMClientResponse omClientResponse = null;
 
-    List<RenameKeysMap> unRenamedKeys = new ArrayList<>();
+    List<RenameKeysMap> unRenamedKeys = new ArrayList<>(renameKeysArgs.getAclDeniedRenameKeysList());
 
     // fromKeyName -> toKeyName
     Map<String, String> renamedKeys = new HashMap<>();
@@ -134,14 +195,11 @@ public class OMKeysRenameRequest extends OMKeyRequest {
     String fromKeyName = null;
     String toKeyName = null;
     boolean acquiredLock = false;
-    boolean renameStatus = true;
+    boolean renameStatus = unRenamedKeys.isEmpty();
 
     try {
-      ResolvedBucket bucket = ozoneManager.resolveBucketLink(
-          Pair.of(volumeName, bucketName), this);
-      bucket.audit(auditMap);
-      volumeName = bucket.realVolume();
-      bucketName = bucket.realBucket();
+      auditMap.put(VOLUME, volumeName);
+      auditMap.put(BUCKET, bucketName);
       mergeOmLockDetails(
           omMetadataManager.getLock().acquireWriteLock(BUCKET_LOCK, volumeName,
               bucketName));
@@ -149,7 +207,6 @@ public class OMKeysRenameRequest extends OMKeyRequest {
 
       // Validate bucket and volume exists or not.
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
-      String volumeOwner = getVolumeOwner(omMetadataManager, volumeName);
       for (RenameKeysMap renameKey : renameKeysArgs.getRenameKeysMapList()) {
 
         fromKeyName = renameKey.getFromKeyName();
@@ -163,25 +220,6 @@ public class OMKeysRenameRequest extends OMKeyRequest {
                   .build());
           LOG.error("Key name is empty fromKeyName {} toKeyName {}",
               fromKeyName, toKeyName);
-          continue;
-        }
-
-        try {
-          // check Acls to see if user has access to perform delete operation
-          // on old key and create operation on new key
-          checkKeyAcls(ozoneManager, volumeName, bucketName, fromKeyName,
-              IAccessAuthorizer.ACLType.DELETE, OzoneObj.ResourceType.KEY,
-              volumeOwner);
-          checkKeyAcls(ozoneManager, volumeName, bucketName, toKeyName,
-              IAccessAuthorizer.ACLType.CREATE, OzoneObj.ResourceType.KEY,
-              volumeOwner);
-        } catch (Exception ex) {
-          renameStatus = false;
-          unRenamedKeys.add(
-              unRenameKey.setFromKeyName(fromKeyName).setToKeyName(toKeyName)
-                  .build());
-          LOG.error("Acl check failed for fromKeyName {} toKeyName {}",
-              fromKeyName, toKeyName, ex);
           continue;
         }
 

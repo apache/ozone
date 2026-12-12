@@ -28,6 +28,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.UNDELETED_KEYS_LIST;
 import static org.apache.hadoop.ozone.OzoneConsts.VOLUME;
 import static org.apache.hadoop.ozone.audit.OMAction.DELETE_KEYS;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.OK;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.PARTIAL_DELETE;
@@ -36,6 +37,7 @@ import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -70,6 +72,7 @@ import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeysDeleteResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
@@ -113,7 +116,93 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       }
     }
 
-    return omRequest;
+    final DeleteKeysRequest checkedRequest;
+    try {
+      checkedRequest = resolveBucketAndCheckAcls(ozoneManager, deleteKeysRequest);
+    } catch (IOException ex) {
+      final DeleteKeyArgs deleteKeyArgs = deleteKeysRequest.getDeleteKeys();
+      final Map<String, String> auditMap = new LinkedHashMap<>();
+      auditMap.put(VOLUME, deleteKeyArgs.getVolumeName());
+      auditMap.put(BUCKET, deleteKeyArgs.getBucketName());
+      addDeletedKeys(auditMap, Collections.emptyList(), deleteKeyArgs.getKeysList(),
+          deleteKeysRequest.getSourceType());
+      markForAudit(ozoneManager.getAuditLogger(),
+          buildAuditMessage(DELETE_KEYS, auditMap, ex, omRequest.getUserInfo()));
+      throw ex;
+    }
+    return omRequest.toBuilder()
+        .setDeleteKeysRequest(checkedRequest)
+        .build();
+  }
+
+  /**
+   * Change the request to the real bucket if it is for a bucket link, and to only the keys that the user may delete.
+   * The other keys are stored in the request as errors, for validateAndUpdateCache to report them to the client.
+   */
+  private DeleteKeysRequest resolveBucketAndCheckAcls(OzoneManager ozoneManager, DeleteKeysRequest request)
+      throws IOException {
+    final DeleteKeyArgs args = request.getDeleteKeys();
+    final OMPerformanceMetrics perfMetrics = ozoneManager.getPerfMetrics();
+    validateUpdateIDCount(args);
+
+    final long startNanosResolveBucket = Time.monotonicNowNanos();
+    final ResolvedBucket bucket = ozoneManager.resolveBucketLink(
+        Pair.of(args.getVolumeName(), args.getBucketName()), this);
+    perfMetrics.setDeleteKeysResolveBucketLatencyNs(Time.monotonicNowNanos() - startNanosResolveBucket);
+
+    final String volumeName = bucket.realVolume();
+    final String bucketName = bucket.realBucket();
+    final DeleteKeyArgs.Builder checkedArgs = args.toBuilder()
+        .setVolumeName(volumeName)
+        .setBucketName(bucketName);
+    final DeleteKeysRequest.Builder checkedRequest = request.toBuilder();
+
+    if (ozoneManager.getAclsEnabled()) {
+      final String volumeOwner = getVolumeOwner(ozoneManager.getMetadataManager(), volumeName);
+      checkedArgs.clearKeys().clearUpdateIDs();
+      for (int i = 0; i < args.getKeysCount(); i++) {
+        final String keyName = args.getKeys(i);
+        try {
+          final long startNanosAclCheck = Time.monotonicNowNanos();
+          checkKeyAcls(ozoneManager, volumeName, bucketName, keyName,
+              IAccessAuthorizer.ACLType.DELETE, OzoneObj.ResourceType.KEY, volumeOwner);
+          perfMetrics.setDeleteKeysAclCheckLatencyNs(Time.monotonicNowNanos() - startNanosAclCheck);
+        } catch (IOException | InvalidPathException ex) {
+          LOG.warn("ACL check failed for key {}/{}/{}: {}", volumeName, bucketName, keyName, ex.getMessage());
+          checkedRequest.addAclCheckErrors(createAclCheckError(ozoneManager, volumeName, bucketName, keyName));
+          continue;
+        }
+        checkedArgs.addKeys(keyName);
+        if (args.getUpdateIDsCount() > 0) {
+          checkedArgs.addUpdateIDs(args.getUpdateIDs(i));
+        }
+      }
+    }
+    return checkedRequest.setDeleteKeys(checkedArgs).build();
+  }
+
+  /**
+   * A missing key is reported as such even if the user may not delete it, because S3 treats it as deleted.
+   */
+  private DeleteKeyError createAclCheckError(OzoneManager ozoneManager, String volumeName, String bucketName,
+      String keyName) {
+    boolean missing;
+    try {
+      missing = getOmKeyInfo(ozoneManager, ozoneManager.getMetadataManager(), volumeName, bucketName, keyName) == null;
+    } catch (IOException | InvalidPathException ex) {
+      missing = false;
+    }
+    return DeleteKeyError.newBuilder()
+        .setKey(keyName)
+        .setErrorCode(missing ? KEY_NOT_FOUND.name() : OMException.ResultCodes.ACCESS_DENIED.name())
+        .setErrorMsg(missing ? "Key does not exist" : "ACL check failed")
+        .build();
+  }
+
+  private static void validateUpdateIDCount(DeleteKeyArgs args) throws OMException {
+    if (args.getUpdateIDsCount() > 0 && args.getUpdateIDsCount() != args.getKeysCount()) {
+      throw new OMException("updateIDs count doesn't match the keys count", INVALID_REQUEST);
+    }
   }
 
   @Override @SuppressWarnings("methodlength")
@@ -159,33 +248,25 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         OzoneManagerProtocolProtos.DeleteKeyArgs.newBuilder()
             .setVolumeName(volumeName).setBucketName(bucketName);
 
-    boolean deleteStatus = true;
+    for (DeleteKeyError error : deleteKeyRequest.getAclCheckErrorsList()) {
+      unDeletedKeys.addKeys(error.getKey());
+      keyToError.put(error.getKey(), new ErrorInfo(error.getErrorCode(), error.getErrorMsg()));
+    }
+
+    boolean deleteStatus = deleteKeyRequest.getAclCheckErrorsCount() == 0;
     long startNanos = Time.monotonicNowNanos();
     try {
-      long startNanosDeleteKeysResolveBucketLatency = Time.monotonicNowNanos();
-
       List<Long> deleteKeyUpdateIDs = null;
       if (deleteKeyArgs.getUpdateIDsCount() > 0) {
+        validateUpdateIDCount(deleteKeyArgs);
         deleteKeyUpdateIDs = new ArrayList<>(deleteKeyArgs.getUpdateIDsList());
-        if (deleteKeyUpdateIDs.size() != deleteKeys.size()) {
-          throw new OMException("updateIDs count doesn't match the keys count",
-              INVALID_REQUEST);
-        }
       }
-
-      ResolvedBucket bucket = ozoneManager.resolveBucketLink(Pair.of(volumeName, bucketName), this);
-      perfMetrics.setDeleteKeysResolveBucketLatencyNs(
-              Time.monotonicNowNanos() - startNanosDeleteKeysResolveBucketLatency);
-      bucket.audit(auditMap);
-      volumeName = bucket.realVolume();
-      bucketName = bucket.realBucket();
 
       mergeOmLockDetails(omMetadataManager.getLock()
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
       // Validate bucket and volume exists or not.
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
-      String volumeOwner = getVolumeOwner(omMetadataManager, volumeName);
       Set<String> resolvedKeys = new HashSet<>();
 
       for (indexFailed = 0; indexFailed < length; indexFailed++) {
@@ -219,12 +300,6 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         }
 
         try {
-          // check Acl
-          long startNanosDeleteKeysAclCheckLatency = Time.monotonicNowNanos();
-          checkKeyAcls(ozoneManager, volumeName, bucketName, keyName,
-              IAccessAuthorizer.ACLType.DELETE, OzoneObj.ResourceType.KEY,
-              volumeOwner);
-          perfMetrics.setDeleteKeysAclCheckLatencyNs(Time.monotonicNowNanos() - startNanosDeleteKeysAclCheckLatency);
           OzoneFileStatus fileStatus = getOzoneKeyStatus(
               ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
           // Different FSO path spellings can resolve to the same entry. Release its quota only once.
@@ -237,10 +312,11 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           deleteKeysInfo.add(omKeyInfo);
         } catch (Exception ex) {
           deleteStatus = false;
-          LOG.error("Acl check failed for Key: {}", objectKey, ex);
+          LOG.error("Failed to get the status of Key: {}", objectKey, ex);
           deleteKeys.remove(keyName);
           unDeletedKeys.addKeys(keyName);
-          keyToError.put(keyName, new ErrorInfo(OMException.ResultCodes.ACCESS_DENIED.name(), "ACL check failed"));
+          keyToError.put(keyName,
+              new ErrorInfo(OMException.ResultCodes.INTERNAL_ERROR.name(), "Failed to get key status"));
         }
       }
 
