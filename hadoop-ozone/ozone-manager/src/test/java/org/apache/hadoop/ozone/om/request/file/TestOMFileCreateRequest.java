@@ -86,6 +86,25 @@ import org.junit.jupiter.params.provider.ValueSource;
  */
 public class TestOMFileCreateRequest extends OMKeyRequestTests {
 
+  /**
+   * ':' is rejected in buckets that use filesystem paths (HDDS-18117).
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testPreExecuteWithColon(boolean enableFileSystemPaths) throws Exception {
+    when(ozoneManager.getEnableFileSystemPaths()).thenReturn(enableFileSystemPaths);
+    OMFileCreateRequest request = getOMFileCreateRequest(createFileRequest(volumeName, bucketName, "a/b:c",
+        HddsProtos.ReplicationFactor.ONE, HddsProtos.ReplicationType.RATIS, false, true));
+
+    if (getBucketLayout().shouldNormalizePaths(enableFileSystemPaths)) {
+      OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+      assertEquals(OMException.ResultCodes.INVALID_KEY_NAME, e.getResult());
+      assertThat(e.getMessage()).contains("ozone repair om fix-colon-paths");
+    } else {
+      assertNotNull(request.preExecute(ozoneManager));
+    }
+  }
+
   @Test
   public void testPreExecute() throws Exception {
     OMRequest omRequest = createFileRequest(volumeName, bucketName, keyName,

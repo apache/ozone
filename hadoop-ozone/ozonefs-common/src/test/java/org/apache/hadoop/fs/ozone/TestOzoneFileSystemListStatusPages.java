@@ -47,7 +47,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * The ofs and o3fs listing loops (listStatus and listStatusIterator) stop after a page that OM reports as
- * complete, and keep listing until a page adds nothing when OM does not report it (HDDS-16943). Uses a mock
+ * complete, and keep listing until a page adds nothing when OM does not report it (HDDS-16943). Entries with a
+ * name that the file system rejects, like one containing ':', do not stop the listing (HDDS-18114). Uses a mock
  * adapter so no cluster is required.
  */
 public class TestOzoneFileSystemListStatusPages {
@@ -187,6 +188,46 @@ public class TestOzoneFileSystemListStatusPages {
     stubPages(ListStatusResult.unknown(entries("a", "b", "c")), ListStatusResult.unknown(entries("c")));
 
     assertThat(names(fs.listStatusIterator(new Path(DIR)))).containsExactly("a", "b", "c");
+    verifyListingCalls(2);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Fs.class)
+  public void listStatusWithColonInLastEntry(Fs type) throws IOException {
+    FileSystem fs = create(type);
+    stubPages(ListStatusResult.of(entries("a", "b:c"), false));
+
+    assertThat(names(fs.listStatus(new Path(DIR)))).containsExactly("a", "b:c");
+    verifyListingCalls(1);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Fs.class)
+  public void listStatusWithColonAtPageBoundary(Fs type) throws IOException {
+    FileSystem fs = create(type);
+    stubPages(ListStatusResult.of(entries("a", "b:c"), true), ListStatusResult.of(entries("b:c", "d"), false));
+
+    assertThat(names(fs.listStatus(new Path(DIR)))).containsExactly("a", "b:c", "d");
+    verifyListingCalls(2);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Fs.class)
+  public void listStatusIteratorWithColonInLastEntry(Fs type) throws IOException {
+    FileSystem fs = create(type);
+    stubPages(ListStatusResult.of(entries("a", "b:c"), false));
+
+    assertThat(names(fs.listStatusIterator(new Path(DIR)))).containsExactly("a", "b:c");
+    verifyListingCalls(1);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Fs.class)
+  public void listStatusIteratorWithColonAtPageBoundary(Fs type) throws IOException {
+    FileSystem fs = create(type);
+    stubPages(ListStatusResult.of(entries("a", "b:c"), true), ListStatusResult.of(entries("b:c", "d"), false));
+
+    assertThat(names(fs.listStatusIterator(new Path(DIR)))).containsExactly("a", "b:c", "d");
     verifyListingCalls(2);
   }
 }

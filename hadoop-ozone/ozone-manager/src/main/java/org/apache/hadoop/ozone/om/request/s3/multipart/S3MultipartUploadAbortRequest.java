@@ -86,8 +86,8 @@ public class S3MultipartUploadAbortRequest extends OMKeyRequest {
         .getAbortMultiPartUploadRequest().getKeyArgs();
     OMMultipartUploadUtils.validateUploadId(keyArgs.getMultipartUploadID());
     String keyPath = keyArgs.getKeyName();
-    keyPath = validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(),
-        keyPath, getBucketLayout());
+    // ':' is accepted, so that uploads started before such key names were rejected can still be aborted.
+    keyPath = validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(), keyPath, getBucketLayout(), true);
 
     KeyArgs newKeyArgs =
         keyArgs.toBuilder().setModificationTime(Time.now())

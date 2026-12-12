@@ -104,9 +104,10 @@ public final class OzoneFSUtils {
    *
    * @param path the path to validate
    * @param allowLeadingSlash whether leading slash is allowed (true) or invalid (false)
+   * @param allowColon whether ':' is allowed in path components
    * @return true if path components are valid, false otherwise
    */
-  private static boolean validateKeyPathComponents(String path, boolean allowLeadingSlash) {
+  private static boolean validateKeyPathComponents(String path, boolean allowLeadingSlash, boolean allowColon) {
     if (allowLeadingSlash) {
       if (!path.startsWith(Path.SEPARATOR)) {
         return false;
@@ -121,7 +122,7 @@ public final class OzoneFSUtils {
     for (int i = 0; i < components.length; i++) {
       String element = components[i];
       if (element.equals(".") ||
-          element.contains(":") ||
+          (!allowColon && element.contains(":")) ||
           element.contains("/") ||
           element.equals("..")) {
         return false;
@@ -217,7 +218,14 @@ public final class OzoneFSUtils {
    * names which contain a ":" or "//", or other non-canonical paths.
    */
   public static boolean isValidName(String path) {
-    return validateKeyPathComponents(path, true);
+    return isValidName(path, false);
+  }
+
+  /**
+   * Like {@link #isValidName(String)}, but optionally accepts ':' in the path.
+   */
+  public static boolean isValidName(String path, boolean allowColon) {
+    return validateKeyPathComponents(path, true, allowColon);
   }
 
   /**
@@ -231,6 +239,20 @@ public final class OzoneFSUtils {
    * @throws OMException if path is invalid
    */
   public static String isValidKeyPath(String path, boolean throwOnEmpty) throws OMException {
+    return isValidKeyPath(path, throwOnEmpty, false);
+  }
+
+  /**
+   * Like {@link #isValidKeyPath(String, boolean)}, but optionally accepts ':' in the path. Operations on existing keys
+   * use it, as keys with ':' in their name may exist from before such names were rejected.
+   *
+   * @param path the path to validate
+   * @param throwOnEmpty whether to throw exception if path is empty
+   * @param allowColon whether ':' is allowed in path components
+   * @return the path if valid
+   * @throws OMException if path is invalid
+   */
+  public static String isValidKeyPath(String path, boolean throwOnEmpty, boolean allowColon) throws OMException {
     if (path.isEmpty()) {
       if (throwOnEmpty) {
         throw new OMException("Invalid KeyPath, empty keyName",
@@ -239,11 +261,32 @@ public final class OzoneFSUtils {
       return path;
     }
 
-    if (!validateKeyPathComponents(path, false)) {
-      throw new OMException("Invalid KeyPath " + path, INVALID_KEY_NAME);
+    if (!validateKeyPathComponents(path, false, allowColon)) {
+      // ':' gets a message of its own, as paths with ':' may exist from before such names were rejected.
+      String message = !allowColon && validateKeyPathComponents(path, false, true)
+          ? colonNotSupportedMessage(path) : "Invalid KeyPath " + path;
+      throw new OMException(message, INVALID_KEY_NAME);
     }
 
     return path;
+  }
+
+  /**
+   * Rejects a path containing ':', which is not supported in the path names of FSO buckets and of LEGACY buckets with
+   * filesystem paths enabled.
+   *
+   * @throws OMException if the path contains ':'
+   */
+  public static void validateNoColon(String path) throws OMException {
+    if (path.contains(":")) {
+      throw new OMException(colonNotSupportedMessage(path), INVALID_KEY_NAME);
+    }
+  }
+
+  private static String colonNotSupportedMessage(String path) {
+    return "Invalid KeyPath " + path + ": ':' is not supported in the path names of FSO buckets and of LEGACY buckets"
+        + " with filesystem paths enabled. Rename or delete existing paths with ':', for example with"
+        + " 'ozone sh key rename', 'ozone sh key delete' or 'ozone repair om fix-colon-paths'.";
   }
 
   /**

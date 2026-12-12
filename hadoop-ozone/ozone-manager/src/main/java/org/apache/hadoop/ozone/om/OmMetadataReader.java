@@ -102,6 +102,8 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
   private final OzoneManager ozoneManager;
   private final boolean isAclEnabled;
   private final IAccessAuthorizer accessAuthorizer;
+  /** Whether key names with ':' can be read, see {@link #normalizeKeyArgs}. */
+  private final boolean allowColonInKeyNames;
   private final OmMetadataReaderMetrics metrics;
   private final Logger log;
   private final AuditLogger audit;
@@ -114,6 +116,18 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
                           AuditLogger audit,
                           OmMetadataReaderMetrics omMetadataReaderMetrics,
                           IAccessAuthorizer accessAuthorizer) {
+    this(keyManager, prefixManager, ozoneManager, log, audit, omMetadataReaderMetrics, accessAuthorizer, false);
+  }
+
+  /**
+   * @param allowColonInKeyNames whether keys with ':' in their name can be read. Such keys may exist from before these
+   *     names were rejected. The active namespace rejects them, so that users rename them, but a snapshot cannot be
+   *     changed, so it allows reading them.
+   */
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  public OmMetadataReader(KeyManager keyManager, PrefixManager prefixManager, OzoneManager ozoneManager, Logger log,
+      AuditLogger audit, OmMetadataReaderMetrics omMetadataReaderMetrics, IAccessAuthorizer accessAuthorizer,
+      boolean allowColonInKeyNames) {
     this.keyManager = keyManager;
     this.bucketManager = ozoneManager.getBucketManager();
     this.volumeManager = ozoneManager.getVolumeManager();
@@ -126,6 +140,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
     this.perfMetrics = ozoneManager.getPerfMetrics();
     this.accessAuthorizer = accessAuthorizer != null ? accessAuthorizer
         : OzoneAccessAuthorizer.get();
+    this.allowColonInKeyNames = allowColonInKeyNames;
   }
 
   /**
@@ -645,7 +660,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
       return args;
     }
     String normalized = OMClientRequest.validateAndNormalizeKey(
-        ozoneManager.getEnableFileSystemPaths(), keyName, bucket.bucketLayout());
+        ozoneManager.getEnableFileSystemPaths(), keyName, bucket.bucketLayout(), allowColonInKeyNames);
     if (normalized.equals(keyName)) {
       return args;
     }

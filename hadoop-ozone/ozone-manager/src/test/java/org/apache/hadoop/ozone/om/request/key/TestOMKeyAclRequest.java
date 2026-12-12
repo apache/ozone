@@ -20,12 +20,16 @@ package org.apache.hadoop.ozone.om.request.key;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.when;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.ozone.OzoneAcl;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.request.key.acl.OMKeyAclRequest;
@@ -42,6 +46,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetAclR
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.ozone.security.acl.OzoneObjInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Test Key ACL requests.
@@ -188,6 +194,29 @@ public class TestOMKeyAclRequest extends OMKeyRequestTests {
     OmKeyInfo newKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey);
     assertEquals(newKeyInfo.getAcls().get(0), acl);
     assertEquals(omKeyInfo.getKeyName(), newKeyInfo.getKeyName());
+  }
+
+  /**
+   * Key ACLs cannot be changed for a key with ':' in its name in a bucket that uses filesystem paths (HDDS-18115).
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testColonInKeyName(boolean enableFileSystemPaths) throws Exception {
+    when(ozoneManager.getEnableFileSystemPaths()).thenReturn(enableFileSystemPaths);
+    keyName = "dir/a:b";
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    OzoneAcl acl = OzoneAcl.parseAcl("user:bilbo:rw[ACCESS]");
+
+    List<OMKeyAclRequest> requests = Arrays.asList(getOmKeyAddAclRequest(createAddAclkeyRequest(acl)),
+        getOmKeyRemoveAclRequest(createRemoveAclKeyRequest(acl)), getOmKeySetAclRequest(createSetAclKeyRequest(acl)));
+    for (OMKeyAclRequest request : requests) {
+      if (getBucketLayout().shouldNormalizePaths(enableFileSystemPaths)) {
+        OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+        assertEquals(OMException.ResultCodes.INVALID_KEY_NAME, e.getResult());
+      } else {
+        assertNotNull(request.preExecute(ozoneManager));
+      }
+    }
   }
 
   /**

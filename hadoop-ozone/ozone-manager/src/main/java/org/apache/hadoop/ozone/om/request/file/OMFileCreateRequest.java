@@ -45,6 +45,7 @@ import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
+import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.request.key.OMKeyRequest;
 import org.apache.hadoop.ozone.om.request.util.OMMultipartUploadUtils;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
@@ -93,6 +94,9 @@ public class OMFileCreateRequest extends OMKeyRequest {
     OmUtils.verifyKeyNameWithSnapshotReservedWord(keyArgs.getKeyName());
     if (ozoneManager.getConfig().isKeyNameCharacterCheckEnabled()) {
       OmUtils.validateKeyName(keyArgs.getKeyName());
+    }
+    if (getBucketLayout().shouldNormalizePaths(ozoneManager.getEnableFileSystemPaths())) {
+      OzoneFSUtils.validateNoColon(keyArgs.getKeyName());
     }
 
     UserInfo userInfo = getUserInfo();

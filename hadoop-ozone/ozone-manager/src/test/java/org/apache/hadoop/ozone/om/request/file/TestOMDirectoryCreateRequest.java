@@ -21,6 +21,7 @@ import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.EC;
 import static org.apache.hadoop.ozone.OzoneConsts.OZONE_URI_DELIMITER;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.VOLUME_NOT_FOUND;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -140,6 +141,26 @@ public class TestOMDirectoryCreateRequest {
 
     // As in preExecute, we modify the original request.
     assertNotEquals(omRequest, modifiedOmRequest);
+  }
+
+  /**
+   * ':' is rejected in buckets that use filesystem paths (HDDS-18117).
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testPreExecuteWithColon(boolean enableFileSystemPaths) throws Exception {
+    when(ozoneManager.getEnableFileSystemPaths()).thenReturn(enableFileSystemPaths);
+    OMRequestTestUtils.addVolumeAndBucketToDB("vol1", "bucket1", omMetadataManager);
+    OMDirectoryCreateRequest request =
+        new OMDirectoryCreateRequest(createDirectoryRequest("vol1", "bucket1", "a/b:c"), getBucketLayout());
+
+    if (getBucketLayout().shouldNormalizePaths(enableFileSystemPaths)) {
+      OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+      assertEquals(OMException.ResultCodes.INVALID_KEY_NAME, e.getResult());
+      assertThat(e.getMessage()).contains("ozone repair om fix-colon-paths");
+    } else {
+      assertNotNull(request.preExecute(ozoneManager));
+    }
   }
 
   // Test verifies that .snapshot is not allowed as root dir name.
