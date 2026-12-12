@@ -19,6 +19,7 @@ package org.apache.hadoop.hdds.scm.storage;
 
 import static org.apache.ratis.thirdparty.io.grpc.Status.Code.CANCELLED;
 
+import io.opentelemetry.api.trace.SpanKind;
 import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -51,6 +52,7 @@ import org.apache.hadoop.hdds.scm.XceiverClientSpi;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenIdentifier;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.ConnectionFailureUtils;
 import org.apache.hadoop.io.retry.RetryPolicy;
 import org.apache.hadoop.ozone.common.Checksum;
@@ -215,7 +217,8 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
         // On failure initStreamRead releases its own permit, so the reader is closed only after it succeeds.
         client.initStreamRead(blockID, reader, failedStreamingDatanodes);
         try {
-          return preadOnce(client, reader, pipeline, blockOffset, length, dst);
+          return TracingUtil.executeInNewSpan("StreamBlockInputStream.readPositioned", SpanKind.CLIENT,
+              () -> preadOnce(client, reader, pipeline, blockOffset, length, dst));
         } finally {
           closeStream(reader);
         }
@@ -500,8 +503,9 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
     if (r == null) {
       throw new IOException("Uninitialized StreamingReadResponse: " + blockID);
     }
-    xceiverClient.streamRead(ContainerProtocolCalls.buildReadBlockCommandProto(
-        blockID, requestedLength, length, responseDataSize, verifyChecksum, tokenRef.get(), pipelineRef.get()), r);
+    TracingUtil.executeInNewSpan("StreamBlockInputStream.readBlockImpl", SpanKind.CLIENT, () ->
+        xceiverClient.streamRead(ContainerProtocolCalls.buildReadBlockCommandProto(
+            blockID, requestedLength, length, responseDataSize, verifyChecksum, tokenRef.get(), pipelineRef.get()), r));
   }
 
   /**
