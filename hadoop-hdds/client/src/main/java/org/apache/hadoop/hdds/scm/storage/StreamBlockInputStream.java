@@ -93,7 +93,6 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   private ReadBuffer readBuffer;
   private long position = 0;
   private long requestedLength = 0;
-  // The pre-read of the last request; 0 after open and after a seek.
   private long preReadSize;
   private StreamingReader streamingReader;
 
@@ -148,12 +147,11 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   @Override
   public synchronized int read() throws IOException {
     checkOpen();
-    final boolean preRead = true;
-    if (!dataAvailableToRead(1, preRead)) {
+    if (!dataAvailableToRead(1)) {
       return EOF;
     }
     final int value = Byte.toUnsignedInt(readBuffer.getByteBuffer().get());
-    advancePosition(1, preRead);
+    advancePosition(1);
     return value;
   }
 
@@ -165,14 +163,10 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
 
   @Override
   public synchronized int read(ByteBuffer targetBuf) throws IOException {
-    return readFully(targetBuf, true);
-  }
-
-  synchronized int readFully(ByteBuffer targetBuf, boolean preRead) throws IOException {
     checkOpen();
     int read = 0;
     while (targetBuf.hasRemaining()) {
-      if (!dataAvailableToRead(targetBuf.remaining(), preRead)) {
+      if (!dataAvailableToRead(targetBuf.remaining())) {
         break;
       }
 
@@ -182,7 +176,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
       tmpBuf.limit(tmpBuf.position() + toCopy);
       targetBuf.put(tmpBuf);
       buffer.position(tmpBuf.position());
-      advancePosition(toCopy, preRead);
+      advancePosition(toCopy);
       read += toCopy;
     }
     return read > 0 ? read : EOF;
@@ -279,7 +273,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
     LOG.warn("Refreshing block data to pread block {} due to {}", blockID, cause.getMessage());
   }
 
-  private synchronized boolean dataAvailableToRead(int length, boolean preRead) throws IOException {
+  private synchronized boolean dataAvailableToRead(int length) throws IOException {
     updateBlockLength();
     if (position >= blockLength) {
       return false;
@@ -289,7 +283,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
       try {
         initialize();
         if (!hasRemaining(readBuffer)) {
-          readBuffer = streamingReader.read(length, preRead);
+          readBuffer = streamingReader.read(length);
         }
         retries = 0;
         return hasRemaining(readBuffer);
@@ -299,10 +293,10 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
     }
   }
 
-  private synchronized void advancePosition(long delta, boolean preRead) {
+  private synchronized void advancePosition(long delta) {
     LOG.trace("{}: advance {} -> {}", getName(streamingReader), position, position + delta);
     position += delta;
-    if (preRead && position >= blockLength) {
+    if (position >= blockLength) {
       closeReader("advancePosition");
     }
   }
@@ -479,14 +473,14 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
     }
   }
 
-  synchronized void readBlock(int length, boolean preRead) throws IOException {
+  synchronized void readBlock(int length) throws IOException {
     final long outstanding = requestedLength - position;  // bytes requested from the datanode but not yet consumed
     final long required = length - outstanding;           // bytes required to fulfill this call
-    if (required <= 0 && outstanding >= getPreReadRefillThreshold(preRead ? preReadSize : 0)) {
+    if (required <= 0 && outstanding >= getPreReadRefillThreshold(preReadSize)) {
       // Safe to skip: already has the required bytes and exceeded the refill threshold
       return;
     }
-    final long preReadLength = preRead ? nextPreReadSize() : 0;
+    final long preReadLength = nextPreReadSize();
     // Clamp so requestedLength never exceeds blockLength: requesting past the end
     // produces an offset the DataNode cannot serve, causing a read timeout.
     final long readLength = Math.min(required + preReadLength, blockLength - requestedLength);
@@ -496,9 +490,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
           position, length, requestedLength, required, readLength, preReadLength);
       readBlockImpl(readLength);
       requestedLength += readLength;
-      if (preRead) {
-        preReadSize = preReadLength;
-      }
+      preReadSize = preReadLength;
     }
   }
 
@@ -702,7 +694,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
       }
     }
 
-    private ReadBuffer read(int length, boolean preRead) throws IOException {
+    private ReadBuffer read(int length) throws IOException {
       checkError();
       if (future.isDone()) {
         // Don't return null while items remain in the queue. onNext() may have delivered items just before
@@ -712,7 +704,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
         }
       } else {
         // send gRPC onNext(..)
-        readBlock(length, preRead);
+        readBlock(length);
       }
 
       // poll buffer from queue
@@ -724,7 +716,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
         final ByteBuffer buffer = getByteBuffer(proto, getPos());
         final ReadBuffer read = buffer != null ? new ReadBuffer(proto, buffer) : null;
         if (hasRemaining(read)) {
-          LOG.debug("{}: read(length={}, preRead={}) returns {}", name, length, preRead, read);
+          LOG.debug("{}: read(length={}) returns {}", name, length, read);
           return read;
         }
       }

@@ -1291,7 +1291,7 @@ public class TestStreamBlockInputStream {
       delayedResponse.start();
 
       ByteBuffer second = ByteBuffer.allocate(1);
-      assertEquals(1, sbis.readFully(second, false));
+      assertEquals(1, sbis.read(second));
       delayedResponse.join();
       assertEquals(1, streamReads.get(), "second read should use data from the existing request");
     }
