@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.om.helpers;
 
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -28,11 +29,17 @@ public class OmDeleteKeys {
   private String bucket;
 
   private List<String> keyNames;
+  private final List<String> expectedETags;
 
   public OmDeleteKeys(String volume, String bucket, List<String> keyNames) {
+    this(volume, bucket, keyNames, Collections.emptyList());
+  }
+
+  public OmDeleteKeys(String volume, String bucket, List<String> keyNames, List<String> expectedETags) {
     this.volume = volume;
     this.bucket = bucket;
     this.keyNames = keyNames;
+    this.expectedETags = expectedETags;
   }
 
   public String getVolume() {
@@ -45,5 +52,9 @@ public class OmDeleteKeys {
 
   public List< String > getKeyNames() {
     return keyNames;
+  }
+
+  public List<String> getExpectedETags() {
+    return expectedETags;
   }
 }

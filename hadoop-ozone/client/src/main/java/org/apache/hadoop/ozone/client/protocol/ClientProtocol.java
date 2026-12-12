@@ -753,6 +753,13 @@ public interface ClientProtocol {
       throws IOException;
 
   /**
+   * Like {@link #deleteKeys(String, String, List, boolean)}, with expected ETags in key order.
+   * An empty entry means the corresponding key has no precondition.
+   */
+  Map<String, ErrorInfo> deleteKeys(String volumeName, String bucketName, List<String> keyNameList, boolean quiet,
+      List<String> expectedETags) throws IOException;
+
+  /**
    * Renames an existing key within a bucket.
    * @param volumeName Name of the Volume
    * @param bucketName Name of the Bucket

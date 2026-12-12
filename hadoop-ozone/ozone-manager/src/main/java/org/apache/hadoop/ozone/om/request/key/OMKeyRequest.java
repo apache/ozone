@@ -1443,11 +1443,12 @@ public abstract class OMKeyRequest extends OMClientRequest {
    */
   protected void validateIfMatchETag(KeyArgs keyArgs, OmKeyInfo dbKeyInfo)
       throws OMException {
-    if (!keyArgs.hasExpectedETag()) {
-      return;
+    if (keyArgs.hasExpectedETag()) {
+      validateIfMatchETag(keyArgs.getExpectedETag(), dbKeyInfo);
     }
+  }
 
-    String expectedETag = keyArgs.getExpectedETag();
+  protected static void validateIfMatchETag(String expectedETag, OmKeyInfo dbKeyInfo) throws OMException {
     if (dbKeyInfo == null) {
       throw new OMException("Key not found for If-Match",
           OMException.ResultCodes.KEY_NOT_FOUND);

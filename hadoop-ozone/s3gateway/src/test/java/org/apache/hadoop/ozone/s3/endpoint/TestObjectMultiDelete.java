@@ -41,8 +41,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyString;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -71,7 +69,6 @@ import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
-import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.s3.endpoint.MultiDeleteRequest.DeleteObject;
@@ -294,6 +291,34 @@ public class TestObjectMultiDelete {
   }
 
   @Test
+  public void conditionalDeleteQuietReturnsOnlyFailedPreconditions() throws Exception {
+    OzoneClient client = new OzoneClientStub();
+    OzoneBucket bucket = initConditionalDeleteTestData(client);
+    bucket.createKey("no-etag", 0).close();
+    BucketEndpoint rest = EndpointBuilder.newBucketEndpointBuilder().setClient(client).build();
+    MultiDeleteRequest request = new MultiDeleteRequest();
+    request.setQuiet(true);
+    DeleteObject mismatch = new DeleteObject("key1", "wrong");
+    mismatch.setVersionId(NULL_VERSION_ID);
+    request.getObjects().add(mismatch);
+    request.getObjects().add(new DeleteObject("key2"));
+    request.getObjects().add(new DeleteObject("key3", "\"\""));
+    request.getObjects().add(new DeleteObject("no-etag", "expected"));
+    request.getObjects().add(new DeleteObject("missing", "*"));
+    request.getObjects().add(new DeleteObject("missing-unconditional"));
+
+    MultiDeleteResponse response = rest.multiDelete("b1", "", request);
+
+    assertThat(response.getDeletedObjects()).isEmpty();
+    assertThat(response.getErrors()).extracting(MultiDeleteResponse.Error::getKey)
+        .containsExactly("key1", "key3", "no-etag", "missing");
+    assertThat(response.getErrors()).extracting(MultiDeleteResponse.Error::getCode)
+        .containsOnly(PRECOND_FAILED.getCode());
+    assertEquals(NULL_VERSION_ID, response.getErrors().get(0).getVersionId());
+    assertThat(listKeyNames(bucket)).containsExactlyInAnyOrder("key1", "key3", "no-etag");
+  }
+
+  @Test
   public void multiDeleteAuditsOnlyFailedKeys() throws Exception {
     OzoneBucket bucket = mock(OzoneBucket.class);
     Map<String, ErrorInfo> undeletedKeys = new HashMap<>();
@@ -332,11 +357,14 @@ public class TestObjectMultiDelete {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   public void conditionalDeleteAuditsOnlyFailedKeys(boolean quiet) throws Exception {
-    ClientProtocol clientProtocol = mock(ClientProtocol.class);
-    failDeleteKey(clientProtocol, "key2", new OMException("Key does not have an ETag", ResultCodes.ETAG_NOT_AVAILABLE));
-    failDeleteKey(clientProtocol, "key3", new OMException("Key not found", ResultCodes.KEY_NOT_FOUND));
-    failDeleteKey(clientProtocol, "key4", new OMException("ACL check failed", ResultCodes.PERMISSION_DENIED));
-    failDeleteKey(clientProtocol, "key5", new OMException("Directory is not empty", ResultCodes.DIRECTORY_NOT_EMPTY));
+    OzoneBucket bucket = mock(OzoneBucket.class);
+    Map<String, ErrorInfo> errors = new HashMap<>();
+    errors.put("key2", new ErrorInfo(ResultCodes.ETAG_NOT_AVAILABLE.name(), "Key does not have an ETag"));
+    errors.put("key3", new ErrorInfo(ResultCodes.KEY_NOT_FOUND.name(), "Key not found"));
+    errors.put("key4", new ErrorInfo(ResultCodes.PERMISSION_DENIED.name(), "ACL check failed"));
+    errors.put("key5", new ErrorInfo(ResultCodes.DIRECTORY_NOT_EMPTY.name(), "Directory is not empty"));
+    when(bucket.deleteKeys(asList("key1", "key2", "key3", "key4", "key5"), true, asList("etag1", "etag2", "", "", "")))
+        .thenReturn(errors);
     MultiDeleteRequest mdr = new MultiDeleteRequest();
     mdr.setQuiet(quiet);
     mdr.getObjects().add(new DeleteObject("key1", "\"etag1\""));
@@ -346,8 +374,7 @@ public class TestObjectMultiDelete {
     mdr.getObjects().add(new DeleteObject("key5"));
 
     Map<String, String> auditParams = new HashMap<>();
-    MultiDeleteResponse response =
-        newEndpointFor(mock(OzoneBucket.class), clientProtocol, auditParams).multiDelete("b1", "", mdr);
+    MultiDeleteResponse response = newEndpointFor(bucket, auditParams).multiDelete("b1", "", mdr);
 
     // without an ETag, a missing key and a non-empty directory count as deleted
     assertThat(response.getDeletedObjects()).extracting(DeletedObject::getKey)
@@ -359,27 +386,23 @@ public class TestObjectMultiDelete {
   }
 
   @Test
-  public void conditionalDeleteAuditsOnlyUnprocessedKeysWhenDeleteFails() throws Exception {
+  public void conditionalDeleteAuditsAllKeysWhenBatchFails() throws Exception {
     ClientProtocol clientProtocol = mock(ClientProtocol.class);
-    failDeleteKey(clientProtocol, "key2", new OMException("ETag mismatch", ResultCodes.ETAG_MISMATCH));
-    failDeleteKey(clientProtocol, "key3", new IOException("Ozone Manager is unavailable"));
-    MultiDeleteRequest mdr = new MultiDeleteRequest();
-    mdr.getObjects().add(new DeleteObject("key1", "\"etag1\""));
-    mdr.getObjects().add(new DeleteObject("key2", "\"etag2\""));
-    mdr.getObjects().add(new DeleteObject("key3"));
-    mdr.getObjects().add(new DeleteObject("key4"));
+    OzoneBucket bucket = mock(OzoneBucket.class);
+    when(bucket.deleteKeys(asList("key1", "key2", "key3"), true, asList("etag1", "", "")))
+        .thenThrow(new IOException("Ozone Manager is unavailable"));
+    MultiDeleteRequest mdr = threeKeyRequest();
+    mdr.getObjects().get(0).setETag("etag1");
 
     Map<String, String> auditParams = new HashMap<>();
-    MultiDeleteResponse response =
-        newEndpointFor(mock(OzoneBucket.class), clientProtocol, auditParams).multiDelete("b1", "", mdr);
+    MultiDeleteResponse response = newEndpointFor(bucket, clientProtocol, auditParams).multiDelete("b1", "", mdr);
 
-    assertThat(response.getDeletedObjects()).extracting(DeletedObject::getKey).containsExactly("key1");
+    assertThat(response.getDeletedObjects()).isEmpty();
     assertThat(response.getErrors())
         .extracting(MultiDeleteResponse.Error::getKey, MultiDeleteResponse.Error::getCode)
-        .containsExactly(tuple("key2", PRECOND_FAILED.getCode()), tuple("ALL", "InternalError"));
-    // key1 was deleted and key2 already failed on its own; key4 was never tried
-    assertEquals("[key2, key3, key4]", auditParams.get("failedDeletes"));
-    verify(clientProtocol, never()).deleteKey(any(), anyString(), eq("key4"), anyBoolean(), any());
+        .containsExactly(tuple("ALL", "InternalError"));
+    assertEquals("[key1, key2, key3]", auditParams.get("failedDeletes"));
+    verify(clientProtocol, never()).deleteKey(any(), anyString(), anyString(), anyBoolean(), any());
   }
 
   @Test
@@ -520,10 +543,6 @@ public class TestObjectMultiDelete {
     mdr.getObjects().add(new DeleteObject("key2"));
     mdr.getObjects().add(new DeleteObject("key3"));
     return mdr;
-  }
-
-  private static void failDeleteKey(ClientProtocol clientProtocol, String key, IOException ex) throws IOException {
-    doThrow(ex).when(clientProtocol).deleteKey(any(), anyString(), eq(key), anyBoolean(), any());
   }
 
   private BucketEndpoint newEndpointFor(OzoneBucket bucket, Map<String, String> auditParams) throws IOException {

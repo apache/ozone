@@ -47,6 +47,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.DeleteObjectsResponse;
+import software.amazon.awssdk.services.s3.model.DeletedObject;
+import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 
 /** Verifies backend client metrics through real S3 HTTP requests. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -109,6 +112,29 @@ class TestS3ClientMetrics extends ClusterForTests<MiniOzoneCluster> {
       String jmx = adminResponse("/jmx?qry=Hadoop:service=*,name=OmClientMetrics");
       return jmx.contains("CommitKeyLatencyNsNumOps") && jmx.contains("GetKeyInfoLatencyNsNumOps");
     }, 100, 30_000);
+  }
+
+  @Test
+  void conditionalDeleteObjectsUsesOneBatch() {
+    String eTag = s3.putObject(b -> b.bucket(BUCKET).key("match"), RequestBody.fromString("one")).eTag();
+    s3.putObject(b -> b.bucket(BUCKET).key("unconditional"), RequestBody.fromString("two"));
+    s3.putObject(b -> b.bucket(BUCKET).key("keep"), RequestBody.fromString("three"));
+
+    long singles = count(Type.DeleteKey);
+    long batches = count(Type.DeleteKeys);
+    DeleteObjectsResponse response = s3.deleteObjects(b -> b.bucket(BUCKET).delete(d -> d.objects(
+        ObjectIdentifier.builder().key("match").eTag(eTag).build(),
+        ObjectIdentifier.builder().key("unconditional").build(),
+        ObjectIdentifier.builder().key("keep").eTag(eTag).build())));
+
+    assertThat(count(Type.DeleteKey)).isEqualTo(singles);
+    assertThat(count(Type.DeleteKeys)).isEqualTo(batches + 1);
+    assertThat(response.deleted()).extracting(DeletedObject::key).containsExactly("match", "unconditional");
+    assertThat(response.errors()).singleElement().satisfies(error -> {
+      assertThat(error.key()).isEqualTo("keep");
+      assertThat(error.code()).isEqualTo("PreconditionFailed");
+    });
+    assertThat(s3.getObjectAsBytes(b -> b.bucket(BUCKET).key("keep")).asUtf8String()).isEqualTo("three");
   }
 
   private void assertIncreased(Type type, long before) {

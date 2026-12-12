@@ -692,6 +692,22 @@ public final class OzoneBucketStub extends OzoneBucket {
   }
 
   @Override
+  public Map<String, ErrorInfo> deleteKeys(List<String> keyList, boolean quiet, List<String> expectedETags)
+      throws IOException {
+    Map<String, ErrorInfo> errors = new HashMap<>();
+    for (int i = 0; i < keyList.size(); i++) {
+      String key = keyList.get(i);
+      String eTag = expectedETags.isEmpty() ? "" : expectedETags.get(i);
+      try {
+        deleteKey(key, eTag.isEmpty() ? null : eTag);
+      } catch (OMException ex) {
+        errors.put(key, new ErrorInfo(ex.getResult().name(), ex.getMessage()));
+      }
+    }
+    return errors;
+  }
+
+  @Override
   public void renameKey(String fromKeyName, String toKeyName)
       throws IOException {
     throw new UnsupportedOperationException();
