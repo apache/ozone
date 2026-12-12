@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
@@ -57,6 +58,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
@@ -96,6 +98,7 @@ import org.mockito.ArgumentCaptor;
 public class TestStreamBlockInputStream {
 
   private static final Duration STREAM_READ_TIMEOUT = Duration.ofSeconds(5);
+  private static final int KB = 1 << 10;
   private static final Function<BlockID, BlockLocationInfo> NO_REFRESH = b -> null;
 
   @Test
@@ -211,7 +214,7 @@ public class TestStreamBlockInputStream {
         xceiverClientFactory, NO_REFRESH, clientConfig)) {
 
       // Assert: fields should match config values
-      assertEquals(64L << 20, sbis.getPreReadSize());
+      assertEquals(64L << 20, sbis.getMaxPreReadSize());
       assertEquals(2 << 20, sbis.getResponseDataSize());
       assertEquals(STREAM_READ_TIMEOUT, sbis.getReadTimeout());
     }
@@ -562,6 +565,11 @@ public class TestStreamBlockInputStream {
 
   private XceiverClientGrpc mockOffsetAwareStreamingReadClient(byte[] data,
       ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver) throws Exception {
+    return mockOffsetAwareStreamingReadClient(data, requestObserver, data.length);
+  }
+
+  private XceiverClientGrpc mockOffsetAwareStreamingReadClient(byte[] data,
+      ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver, int responseSize) throws Exception {
     XceiverClientGrpc xceiverClient = mock(XceiverClientGrpc.class);
     Map<StreamingReadResponse, StreamingReaderSpi> readersByResponse = new ConcurrentHashMap<>();
     doAnswer(invocation -> {
@@ -584,8 +592,9 @@ public class TestStreamBlockInputStream {
         reader.onCompleted();
         return null;
       }
-      byte[] slice = Arrays.copyOfRange(data, start, end);
-      reader.onNext(buildResponseProto(slice, offset));
+      for (int from = start; from < end; from += responseSize) {
+        reader.onNext(buildResponseProto(Arrays.copyOfRange(data, from, Math.min(from + responseSize, end)), from));
+      }
       if (end >= data.length) {
         reader.onCompleted();
       }
@@ -649,7 +658,7 @@ public class TestStreamBlockInputStream {
     try (StreamBlockInputStream sbis = new StreamBlockInputStream(
         newBlockInfo(blockID, blockLength), mockStandalonePipeline(), null, xceiverClientFactory,
         NO_REFRESH, clientConfig)) {
-      refillThreshold = StreamBlockInputStream.getPreReadRefillThreshold(sbis.getPreReadSize());
+      refillThreshold = StreamBlockInputStream.getPreReadRefillThreshold(sbis.getMaxPreReadSize());
       // Read one small buffer at a time, as KeyInputStream does, so every response reaches readBlock again.
       byte[] all = new byte[blockLength];
       for (int off = 0; off < blockLength; off += responseSize) {
@@ -669,6 +678,106 @@ public class TestStreamBlockInputStream {
     for (long requested : requestLengths) {
       assertThat(requested).isGreaterThanOrEqualTo(refillThreshold);
     }
+  }
+
+  /**
+   * The pre-read starts at the minimum. It is refilled once less than half of it is left, and each refill doubles it,
+   * so a long read reaches the maximum. The responses are smaller than the window, as from a datanode, so every read
+   * gets to decide about a refill.
+   */
+  @Test
+  public void testPreReadGrowsOnSequentialReads() throws Exception {
+    final byte[] data = sequentialBytes(4096 * KB);
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class), 64 * KB);
+
+    try (StreamBlockInputStream sbis = newStreamWithPreRead(client, data.length, 128 * KB, 1024 * KB)) {
+      final ByteBuffer all = ByteBuffer.allocate(data.length);
+      for (int end = 64 * KB; end <= data.length; end += 64 * KB) {
+        all.limit(end);
+        assertEquals(64 * KB, sbis.read(all));
+      }
+      assertArrayEquals(data, all.array());
+    }
+
+    assertEquals(Arrays.asList(
+        "0+192", "192+320", "512+512", "1024+896", "1920+640", "2560+640", "3200+640", "3840+256"),
+        requestedRangesInKb(client));
+  }
+
+  /**
+   * A seek within the buffered response keeps the pre-read size the sequential read has reached; a seek away from it
+   * starts again at the minimum.
+   */
+  @Test
+  public void testPreReadStartsAgainAfterSeek() throws Exception {
+    final byte[] data = sequentialBytes(4096 * KB);
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+
+    try (StreamBlockInputStream sbis = newStreamWithPreRead(client, data.length, 64 * KB, 1024 * KB)) {
+      final ByteBuffer buffer = ByteBuffer.allocate(64 * KB);
+      for (int i = 0; i < 4; i++) {
+        buffer.clear();
+        assertEquals(64 * KB, sbis.read(buffer));
+      }
+
+      sbis.seek(192 * KB);
+      for (int i = 0; i < 3; i++) {
+        buffer.clear();
+        assertEquals(64 * KB, sbis.read(buffer));
+      }
+
+      sbis.seek(2048 * KB);
+      for (int i = 0; i < 4; i++) {
+        buffer.clear();
+        assertEquals(64 * KB, sbis.read(buffer));
+      }
+      assertArrayEquals(Arrays.copyOfRange(data, 2240 * KB, 2304 * KB), buffer.array());
+    }
+
+    assertEquals(Arrays.asList("0+128", "128+192", "320+320", "2048+128", "2176+192"), requestedRangesInKb(client));
+  }
+
+  /** A single pre-read size is a window that does not grow, and 0 requests only the bytes of each read. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 32})
+  public void testSinglePreReadSizeDoesNotGrow(int preReadKb) throws Exception {
+    final byte[] data = sequentialBytes(1024 * KB);
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+    final int requestKb = 4 + preReadKb;
+
+    try (StreamBlockInputStream sbis = newStreamWithPreRead(client, data.length, preReadKb * KB, preReadKb * KB)) {
+      while (sbis.getPos() <= requestKb * KB) {
+        assertEquals(4 * KB, sbis.read(ByteBuffer.allocate(4 * KB)));
+      }
+    }
+
+    assertEquals(Arrays.asList("0+" + requestKb, requestKb + "+" + requestKb), requestedRangesInKb(client));
+  }
+
+  private static byte[] sequentialBytes(int length) {
+    final byte[] data = new byte[length];
+    for (int i = 0; i < data.length; i++) {
+      data[i] = (byte) i;
+    }
+    return data;
+  }
+
+  private StreamBlockInputStream newStreamWithPreRead(XceiverClientGrpc client, long blockLength, long minPreReadSize,
+      long maxPreReadSize) throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setStreamReadPreReadSize(minPreReadSize, maxPreReadSize);
+    XceiverClientFactory factory = mock(XceiverClientFactory.class);
+    when(factory.acquireClientForReadData(any(Pipeline.class))).thenReturn(client);
+    return new StreamBlockInputStream(newBlockInfo(new BlockID(1L, 18017L), blockLength), mockStandalonePipeline(),
+        null, factory, NO_REFRESH, clientConfig);
+  }
+
+  private static List<String> requestedRangesInKb(XceiverClientGrpc client) throws Exception {
+    ArgumentCaptor<ContainerCommandRequestProto> requests = ArgumentCaptor.forClass(ContainerCommandRequestProto.class);
+    verify(client, atLeastOnce()).streamRead(requests.capture(), any(StreamingReadResponse.class));
+    return requests.getAllValues().stream()
+        .map(request -> request.getReadBlock().getOffset() / KB + "+" + request.getReadBlock().getLength() / KB)
+        .collect(Collectors.toList());
   }
 
   /**
@@ -1182,7 +1291,7 @@ public class TestStreamBlockInputStream {
       delayedResponse.start();
 
       ByteBuffer second = ByteBuffer.allocate(1);
-      assertEquals(1, sbis.readFully(second, false));
+      assertEquals(1, sbis.read(second));
       delayedResponse.join();
       assertEquals(1, streamReads.get(), "second read should use data from the existing request");
     }
