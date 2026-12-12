@@ -173,10 +173,10 @@ final class S3ConditionalRequest {
   /**
    * Creates the condition for one object of a DeleteObjects request.
    *
-   * @param eTag the ETag given for the object, null or blank to delete it unconditionally
+   * @param eTag the ETag given for the object, null to delete it unconditionally
    */
   static DeleteCondition parseDeleteCondition(String eTag) {
-    return new DeleteCondition(StringUtils.isBlank(eTag) ? null : eTag);
+    return new DeleteCondition(eTag);
   }
 
   private static Response buildNotModifiedResponse(OzoneKey key) {

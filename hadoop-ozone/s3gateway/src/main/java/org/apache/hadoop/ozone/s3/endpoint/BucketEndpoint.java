@@ -396,6 +396,14 @@ public class BucketEndpoint extends BucketOperationHandler {
       throw newError(S3ErrorTable.NOT_IMPLEMENTED, bucketName);
     }
 
+    // A blank ETag cannot match any object; ignoring it would delete the object without the check the client wants.
+    if (request.getObjects() != null
+        && request.getObjects().stream().anyMatch(o -> o.getETag() != null && StringUtils.isBlank(o.getETag()))) {
+      OS3Exception ex = newError(S3ErrorTable.INVALID_REQUEST, bucketName);
+      ex.setErrorMessage("ETag cannot be empty.");
+      throw ex;
+    }
+
     final OzoneBucket bucket;
     try {
       bucket = context.getBucket(bucketName);
@@ -414,13 +422,14 @@ public class BucketEndpoint extends BucketOperationHandler {
         deleteKeys.add(keyToDelete.getKey());
       }
       long startNanos = context.getStartNanos();
+      int handledKeys = 0;
       try {
         S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
         if (request.hasDeletePrecondition()) {
           String volumeName = bucket.getVolumeName();
           for (DeleteObject keyToDelete : request.getObjects()) {
-            deleteSingleObject(volumeName, bucketName, keyToDelete, result, request.isQuiet(),
-                failedDeletes);
+            deleteSingleObject(volumeName, bucketName, keyToDelete, result, request.isQuiet(), failedDeletes);
+            handledKeys++;
           }
         } else {
           undeletedKeyResultMap = bucket.deleteKeys(deleteKeys, true);
@@ -446,8 +455,9 @@ public class BucketEndpoint extends BucketOperationHandler {
         getMetrics().updateDeleteKeySuccessStats(startNanos);
       } catch (IOException ex) {
         getMetrics().updateDeleteKeyFailureStats(startNanos);
-        // the batch delete failed as a whole, so no key is reported as deleted
-        failedDeletes.addAll(deleteKeys);
+        // Keys deleted one by one before the failure already have their own result. The rest were not deleted;
+        // that is every key when the batch delete fails as a whole.
+        failedDeletes.addAll(deleteKeys.subList(handledKeys, deleteKeys.size()));
         final OMException omEx = (OMException) HddsClientUtils.containsException(ex, OMException.class);
         if (omEx != null) {
           auditMultiDeleteFailure(context, failedDeletes, omEx);
@@ -497,7 +507,7 @@ public class BucketEndpoint extends BucketOperationHandler {
       }
       // As in DeleteObject, a missing key and a non-empty directory (PREFIX layout) are not errors.
       if (code != ResultCodes.KEY_NOT_FOUND && code != ResultCodes.DIRECTORY_NOT_EMPTY) {
-        addError(result, deleteObject, code.name(), ex.getMessage());
+        addError(result, deleteObject, S3ErrorTable.translateResultCode(ex).getCode(), ex.getMessage());
         failedDeletes.add(key);
         return;
       }

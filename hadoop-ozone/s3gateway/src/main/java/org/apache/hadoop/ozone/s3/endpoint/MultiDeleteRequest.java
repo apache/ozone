@@ -24,7 +24,6 @@ import javax.xml.bind.annotation.XmlAccessorType;
 import javax.xml.bind.annotation.XmlElement;
 import javax.xml.bind.annotation.XmlRootElement;
 import javax.xml.bind.annotation.XmlTransient;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 
@@ -128,7 +127,7 @@ public class MultiDeleteRequest {
     }
 
     public boolean hasDeletePrecondition() {
-      return StringUtils.isNotBlank(eTag);
+      return eTag != null;
     }
   }
 }
