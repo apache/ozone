@@ -135,6 +135,7 @@ import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.client.protocol.ListStatusLightOptions;
+import org.apache.hadoop.ozone.client.protocol.RenameObjectOptions;
 import org.apache.hadoop.ozone.conf.OMClientConfig;
 import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.OmConfig;
@@ -1945,6 +1946,38 @@ public class RpcClient implements ClientProtocol {
         .setRequireFileSystemOptimized(requireFileSystemOptimized)
         .build();
     ozoneManagerClient.renameKey(keyArgs, toKeyName);
+  }
+
+  @Override
+  public void renameObject(String volumeName, String bucketName, String fromKeyName, String toKeyName,
+      RenameObjectOptions options) throws IOException {
+    if (!OzoneManagerVersion.S3_RENAME_OBJECT.isSupportedBy(getOmVersion())) {
+      throw new OMException("OzoneManager does not support renameObject.",
+          OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
+    boolean assumeS3Context = volumeName == null;
+    if (assumeS3Context) {
+      volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
+    }
+    verifyVolumeName(volumeName);
+    verifyBucketName(bucketName);
+    if (checkKeyNameEnabled) {
+      HddsClientUtils.verifyKeyName(toKeyName);
+    }
+    HddsClientUtils.checkNotNull(fromKeyName, toKeyName);
+    OmKeyArgs.Builder keyArgs = new OmKeyArgs.Builder()
+        .setVolumeName(volumeName)
+        .setBucketName(bucketName)
+        .setKeyName(fromKeyName)
+        .setOwnerName(getRealUserInfo().getShortUserName())
+        .setAssumeS3Context(assumeS3Context);
+    if (options.getExpectedSourceETag() != null) {
+      keyArgs.setExpectedETag(options.getExpectedSourceETag());
+    }
+    if (options.getExpectedSourceGeneration() != null) {
+      keyArgs.setExpectedDataGeneration(options.getExpectedSourceGeneration());
+    }
+    ozoneManagerClient.renameObject(keyArgs.build(), toKeyName, options.getExpectedDestinationGeneration());
   }
 
   @Override

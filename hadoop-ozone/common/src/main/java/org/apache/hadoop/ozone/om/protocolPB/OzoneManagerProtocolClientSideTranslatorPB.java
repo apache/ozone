@@ -1037,6 +1037,38 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     handleError(submitRequest(omRequest));
   }
 
+  @Override
+  public void renameObject(OmKeyArgs args, String toKeyName, Long expectedToKeyGeneration) throws IOException {
+    KeyArgs.Builder keyArgs = KeyArgs.newBuilder()
+        .setVolumeName(args.getVolumeName())
+        .setBucketName(args.getBucketName())
+        .setKeyName(args.getKeyName());
+    if (args.getOwner() != null) {
+      keyArgs.setOwnerName(args.getOwner());
+    }
+    if (args.getExpectedETag() != null) {
+      keyArgs.setExpectedETag(args.getExpectedETag());
+    }
+    RenameKeyRequest.Builder req = RenameKeyRequest.newBuilder()
+        .setKeyArgs(keyArgs)
+        .setToKeyName(toKeyName)
+        .setObjectRename(true);
+    if (args.getExpectedDataGeneration() != null) {
+      req.setUpdateID(args.getExpectedDataGeneration());
+    }
+    if (expectedToKeyGeneration != null) {
+      req.setExpectedToKeyGeneration(expectedToKeyGeneration);
+    }
+
+    OMRequest.Builder omRequest = createOMRequest(Type.RenameKey)
+        .setRenameKeyRequest(req);
+    if (args.isAssumeS3Context()) {
+      omRequest.setAssumeS3Context(true);
+    }
+
+    handleError(submitRequest(omRequest.build()));
+  }
+
   /**
    * Deletes an existing key.
    *
