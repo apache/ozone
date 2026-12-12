@@ -907,7 +907,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
       ContainerCommandResponseProto responseProto = null;
       long containerID = msg.getContainerID();
       Container container = getContainer(containerID);
-      long startTime = Time.monotonicNow();
+      long startTime = Time.monotonicNowNanos();
 
       // Increment operation count metrics
       metrics.incContainerOpsMetrics(cmdType);
@@ -931,10 +931,10 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
         throw new StorageContainerException("Invalid " + "ContainerType " + containerType,
             ContainerProtos.Result.CONTAINER_INTERNAL_ERROR);
       }
-      perf.appendPreOpLatencyMs(Time.monotonicNow() - startTime);
+      perf.appendPreOpLatencyNano(Time.monotonicNowNanos() - startTime);
       responseProto = handler.readBlock(msg, container, readBlockContext, streamObserver);
-      long oPLatencyMS = Time.monotonicNow() - startTime;
-      metrics.incContainerOpsLatencies(cmdType, oPLatencyMS);
+      long opLatencyNs = Time.monotonicNowNanos() - startTime;
+      metrics.incContainerOpsLatencies(cmdType, opLatencyNs);
       if (responseProto == null) {
         audit(action, eventType, msg, dispatcherContext, AuditEventStatus.SUCCESS, null);
       } else {
@@ -943,8 +943,8 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
             new Exception(responseProto.getMessage()));
         streamObserver.onNext(responseProto);
       }
-      perf.appendOpLatencyMs(oPLatencyMS);
-      performanceAudit(action, msg, dispatcherContext, perf, oPLatencyMS);
+      perf.appendOpLatencyNanos(opLatencyNs);
+      performanceAudit(action, msg, dispatcherContext, perf, opLatencyNs);
 
     } catch (StatusRuntimeException sre) {
       // The client cancelled the call or its connection dropped: not a container failure.
