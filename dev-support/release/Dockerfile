@@ -33,7 +33,7 @@ RUN set -eux ; \
 ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk
 
 # Release branches before 2.3 have no Maven Wrapper.
-ARG MAVEN_VERSION=3.10.1
+ARG MAVEN_VERSION=3.10.3
 RUN set -eux ; \
     tarball="maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" ; \
     curl -fsSL -o /tmp/maven.tar.gz "https://www.apache.org/dyn/closer.lua/${tarball}?action=download" \

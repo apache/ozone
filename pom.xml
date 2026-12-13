@@ -2658,16 +2658,17 @@
         <artifactId>maven-site-plugin</artifactId>
         <version>${maven-site-plugin.version}</version>
       </plugin>
+      <!-- inherited=false per execution: on the plugin, children lose the ban-* rules -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-enforcer-plugin</artifactId>
-        <inherited>false</inherited>
         <executions>
           <execution>
             <id>enforce-property</id>
             <goals>
               <goal>enforce</goal>
             </goals>
+            <inherited>false</inherited>
             <configuration>
               <rules>
                 <requireProperty>
@@ -2864,6 +2865,7 @@
                   <goal>enforce</goal>
                 </goals>
                 <phase>package</phase>
+                <inherited>false</inherited>
               </execution>
             </executions>
           </plugin>
@@ -2985,6 +2987,7 @@
                 <goals>
                   <goal>enforce</goal>
                 </goals>
+                <inherited>false</inherited>
                 <configuration>
                   <rules>
                     <requireOS>
