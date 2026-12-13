@@ -544,7 +544,7 @@ public abstract class EndpointBase {
           || ServerSideEncryption.ALGORITHM_METADATA_KEY.equals(metadataKey)) {
         continue;
       }
-      if (entry.getValue().codePoints().anyMatch(character -> character != '\t' && Character.isISOControl(character))) {
+      if (entry.getValue().codePoints().anyMatch(ch -> ch <= 0x7F && !isSafeAsciiMetadataCharacter(ch))) {
         missingMetadataCount++;
         continue;
       }
