@@ -123,7 +123,11 @@ public class OzoneDataStreamOutput extends ByteBufferOutputStream
   /** @return what OM returned on commit, empty if the key is not committed yet or is a multipart upload part */
   public Optional<OmKeyCommitInfo> getCommitInfo() {
     final KeyDataStreamOutput keyDataStreamOutput = getKeyDataStreamOutput();
-    return keyDataStreamOutput != null ? keyDataStreamOutput.getCommitInfo() : Optional.empty();
+    if (keyDataStreamOutput != null) {
+      return keyDataStreamOutput.getCommitInfo();
+    }
+    return byteBufferStreamOutput instanceof OzoneOutputStream
+        ? ((OzoneOutputStream) byteBufferStreamOutput).getCommitInfo() : Optional.empty();
   }
 
   public KeyDataStreamOutput getKeyDataStreamOutput() {
