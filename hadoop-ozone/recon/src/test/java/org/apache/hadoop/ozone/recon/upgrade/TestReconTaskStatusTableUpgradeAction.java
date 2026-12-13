@@ -158,7 +158,8 @@ public class TestReconTaskStatusTableUpgradeAction
    * Finalization must add them even though the version-based upgrade action is skipped.
    */
   @ParameterizedTest
-  @EnumSource(value = ReconVersion.class, mode = EnumSource.Mode.EXCLUDE, names = {"INITIAL_VERSION", "UNKNOWN_VERSION"})
+  @EnumSource(value = ReconVersion.class, mode = EnumSource.Mode.EXCLUDE,
+      names = {"INITIAL_VERSION", "UNKNOWN_VERSION"})
   public void testFinalizeRepairsColumnsWhenVersionIsPastTaskStatus(ReconVersion storedVersion) throws Exception {
     setStoredSchemaVersion(storedVersion);
 
