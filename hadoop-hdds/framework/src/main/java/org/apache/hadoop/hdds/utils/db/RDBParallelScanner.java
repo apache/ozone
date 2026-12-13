@@ -116,8 +116,7 @@ public final class RDBParallelScanner {
     if (prefix == null || prefix.length == 0) {
       return new KeyRange(null, null);
     }
-    return new KeyRange(prefix,
-        RDBStoreAbstractIterator.getNextHigherPrefix(prefix));
+    return new KeyRange(prefix, RDBTable.prefixUpperBound(prefix));
   }
 
   /** Compute the split ranges for a scan, without scanning. */
