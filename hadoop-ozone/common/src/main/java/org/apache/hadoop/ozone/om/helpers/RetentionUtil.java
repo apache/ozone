@@ -17,9 +17,12 @@
 
 package org.apache.hadoop.ozone.om.helpers;
 
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
+
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit;
 
 /**
@@ -35,8 +38,9 @@ public final class RetentionUtil {
 
   /**
    * Validate bucket retention submitted by a write request at the given time in epoch milliseconds.
+   * @throws OMException if the default event hold exceeds the retention duration
    */
-  public static void validateBucketRetention(BucketRetention retention, long currentTime) {
+  public static void validateBucketRetention(BucketRetention retention, long currentTime) throws OMException {
     validateBucketRetention(retention);
     RetentionDuration duration = retention.getDuration();
     if (duration != null) {
@@ -46,8 +50,9 @@ public final class RetentionUtil {
 
   /**
    * Validate the bucket retention rules that do not depend on the request time.
+   * @throws OMException if the default event hold exceeds the retention duration
    */
-  public static void validateBucketRetention(BucketRetention retention) {
+  public static void validateBucketRetention(BucketRetention retention) throws OMException {
     RetentionDuration duration = retention.getDuration();
     RetentionDuration eventHold = retention.getDefaultEventHold();
     if (duration == null && eventHold == null) {
@@ -59,7 +64,7 @@ public final class RetentionUtil {
     if (eventHold != null) {
       validateEventHoldRule(eventHold);
       if (duration != null && exceedsDefaultDuration(eventHold, duration)) {
-        throw new EventHoldExceedsRetentionException();
+        throw new OMException("Event hold duration must not exceed default retention duration", INVALID_REQUEST);
       }
     }
   }
@@ -151,17 +156,6 @@ public final class RetentionUtil {
       }
     } catch (ArithmeticException | DateTimeException ex) {
       throw new IllegalArgumentException("Retention expiration time is out of range", ex);
-    }
-  }
-
-  /**
-   * The bucket's default event hold is longer than its fixed retention.
-   */
-  public static final class EventHoldExceedsRetentionException extends IllegalArgumentException {
-    private static final long serialVersionUID = 1L;
-
-    private EventHoldExceedsRetentionException() {
-      super("Event hold duration must not exceed default retention duration");
     }
   }
 

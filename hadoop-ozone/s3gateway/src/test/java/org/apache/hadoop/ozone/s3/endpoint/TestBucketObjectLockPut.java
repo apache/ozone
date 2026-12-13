@@ -36,6 +36,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEA
 import static org.apache.ozone.test.MetricsAsserts.assertCounter;
 import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
 import static org.apache.ozone.test.MetricsAsserts.getMetrics;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -58,6 +59,7 @@ import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
+import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -150,8 +152,9 @@ public class TestBucketObjectLockPut {
 
   @Test
   void rejectsDefaultEventHoldLongerThanRetention() throws Exception {
-    assertErrorResponse(INVALID_REQUEST, () -> put(configuration(ENABLED + defaultRetention(
+    OS3Exception error = assertErrorResponse(INVALID_REQUEST, () -> put(configuration(ENABLED + defaultRetention(
         "<Mode>COMPLIANCE</Mode><Days>30</Days><DefaultEventHold><Days>40</Days></DefaultEventHold>"))));
+    assertEquals("Event hold duration must not exceed default retention duration", error.getErrorMessage());
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
   }
 

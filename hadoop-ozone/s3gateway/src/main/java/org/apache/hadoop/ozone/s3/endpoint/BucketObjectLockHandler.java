@@ -18,7 +18,6 @@
 package org.apache.hadoop.ozone.s3.endpoint;
 
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
-import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
@@ -34,9 +33,9 @@ import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.ozone.audit.S3GAction;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.RetentionUtil;
-import org.apache.hadoop.ozone.om.helpers.RetentionUtil.EventHoldExceedsRetentionException;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import org.apache.hadoop.ozone.s3.util.S3Utils;
 import org.apache.ratis.util.MemoizedSupplier;
@@ -95,8 +94,8 @@ class BucketObjectLockHandler extends BucketOperationHandler {
     if (!defaultRetention.isEmpty()) {
       try {
         RetentionUtil.validateBucketRetention(defaultRetention);
-      } catch (EventHoldExceedsRetentionException e) {
-        throw newError(INVALID_REQUEST, bucketName, e).withMessage(e.getMessage());
+      } catch (OMException e) {
+        throw newError(bucketName, e).withMessage(e.getMessage());
       } catch (IllegalArgumentException e) {
         throw newError(INVALID_ARGUMENT, bucketName, e).withMessage(e.getMessage());
       }
