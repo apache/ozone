@@ -75,25 +75,9 @@ abstract class RDBStoreAbstractIterator<RAW>
         : Arrays.copyOf(prefix, prefix.length);
   }
 
-  static byte[] getNextHigherPrefix(byte[] prefix) {
-    if (prefix == null || prefix.length == 0) {
-      return null;
-    }
-    for (int i = prefix.length - 1; i >= 0; i--) {
-      if ((prefix[i] & 0xFF) != 0xFF) {
-        byte[] upperBound = Arrays.copyOf(prefix, i + 1);
-        upperBound[i]++;
-        return upperBound;
-      }
-    }
-    return null;
-  }
-
   static ManagedReadOptions newReadOptions(byte[] prefix, boolean fillCache) {
-    final byte[] lowerBound =
-        prefix == null || prefix.length == 0 ? null : prefix;
-    final ManagedReadOptions readOptions = new ManagedReadOptions(
-        lowerBound, getNextHigherPrefix(lowerBound));
+    final byte[] lowerBound = prefix == null || prefix.length == 0 ? null : prefix;
+    final ManagedReadOptions readOptions = new ManagedReadOptions(lowerBound, RDBTable.prefixUpperBound(lowerBound));
     try {
       readOptions.setFillCache(fillCache);
       return readOptions;

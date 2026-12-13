@@ -26,6 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -39,6 +41,8 @@ import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksIterator;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksObjectUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.rocksdb.RocksIterator;
 
 /**
@@ -49,32 +53,6 @@ public class TestRDBStoreAbstractIterator {
   @BeforeEach
   public void setup() {
     ManagedRocksObjectUtils.loadRocksDBLibrary();
-  }
-
-  @Test
-  public void testNextHigherPrefixForNullAndEmptyPrefix() {
-    assertNull(RDBStoreAbstractIterator.getNextHigherPrefix(null));
-    assertNull(RDBStoreAbstractIterator.getNextHigherPrefix(new byte[0]));
-  }
-
-  @Test
-  public void testNextHigherPrefixForNormalPrefix() {
-    assertArrayEquals(new byte[] {'a', 'b', 'd'},
-        RDBStoreAbstractIterator.getNextHigherPrefix(
-            new byte[] {'a', 'b', 'c'}));
-  }
-
-  @Test
-  public void testNextHigherPrefixForTrailingFF() {
-    assertArrayEquals(new byte[] {0x02},
-        RDBStoreAbstractIterator.getNextHigherPrefix(
-            new byte[] {0x01, (byte) 0xFF}));
-  }
-
-  @Test
-  public void testNextHigherPrefixForAllFF() {
-    assertNull(RDBStoreAbstractIterator.getNextHigherPrefix(
-        new byte[] {(byte) 0xFF, (byte) 0xFF}));
   }
 
   @Test
@@ -206,6 +184,31 @@ public class TestRDBStoreAbstractIterator {
       codecIterator.seek(below);
       verify(codecRocksIterator, times(1)).seek(ByteBuffer.wrap(prefix));
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testTableValueOnlyPrefixBounds(boolean useCodecBuffer) throws Exception {
+    final RocksDatabase db = mock(RocksDatabase.class);
+    final RocksDatabase.ColumnFamily family = mock(RocksDatabase.ColumnFamily.class);
+    final RDBTable table = new RDBTable(db, family, null);
+    final RocksIterator rocksIterator = mock(RocksIterator.class);
+    final byte[] prefix = {'p'};
+    when(rocksIterator.isValid()).thenReturn(true);
+    when(db.newIterator(eq(family), any(ManagedReadOptions.class))).thenAnswer(invocation -> {
+      ManagedReadOptions options = invocation.getArgument(1);
+      assertArrayEquals(prefix, options.getLowerBound());
+      assertArrayEquals(new byte[] {'q'}, options.getUpperBound());
+      return new ManagedRocksIterator(rocksIterator);
+    });
+
+    try (Table.KeyValueIterator<?, ?> iterator = useCodecBuffer
+        ? table.iterator(CodecBuffer.wrap(prefix), VALUE_ONLY) : table.iterator(prefix, VALUE_ONLY)) {
+      assertTrue(iterator.hasNext());
+      assertNull(iterator.next().getKey());
+    }
+    verify(rocksIterator, never()).key();
+    verify(rocksIterator, never()).key(any(ByteBuffer.class));
   }
 
   @Test
