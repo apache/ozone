@@ -335,6 +335,7 @@ public class TestObjectMultiDelete {
         .collect(Collectors.toList()));
     assertEquals(1, response.getErrors().size());
     assertEquals("key2", response.getErrors().get(0).getKey());
+    assertEquals(ACCESS_DENIED.getCode(), response.getErrors().get(0).getCode());
     assertEquals("[key2]", auditParams.get("failedDeletes"));
   }
 

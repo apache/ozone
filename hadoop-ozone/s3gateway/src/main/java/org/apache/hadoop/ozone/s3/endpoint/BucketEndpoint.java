@@ -452,11 +452,8 @@ public class BucketEndpoint extends BucketOperationHandler {
               ResultCodes.ETAG_NOT_AVAILABLE.name().equals(code)) {
             addError(result, object, PRECOND_FAILED.getCode(), PRECOND_FAILED.getErrorMessage());
           } else {
-            if (conditional) {
-              ResultCodes resultCode = EnumUtils.getEnum(ResultCodes.class, code, ResultCodes.INTERNAL_ERROR);
-              code = S3ErrorTable.translateResultCode(resultCode).getCode();
-            }
-            addError(result, object, code, error.getMessage());
+            ResultCodes resultCode = EnumUtils.getEnum(ResultCodes.class, code, ResultCodes.INTERNAL_ERROR);
+            addError(result, object, S3ErrorTable.translateResultCode(resultCode).getCode(), error.getMessage());
           }
         }
         getMetrics().updateDeleteKeySuccessStats(startNanos);
