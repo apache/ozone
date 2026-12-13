@@ -85,7 +85,7 @@ SECTIONS = [
   ("extra_other_branch", EXTRA, "only on other branches",
    "Remove {version}, unless the branch is merged before the release."),
   ("extra_no_commit", EXTRA, "no commit found",
-   "Remove {version}, unless the work was in another repo (site, helm, docker) or under another key."),
+   "Remove {version}. If the work was done under another key, resolve it as a duplicate."),
   ("extra_umbrella", EXTRA, "umbrella issue",
    "Keep {version} if subtasks are in git (see clue); otherwise move it to the next version."),
 ]

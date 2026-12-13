@@ -564,8 +564,8 @@ class TestRender(unittest.TestCase):
         "missing_unknown": [check_fix_versions.Entry("HDDS-1", None, "abc")],
         "extra_no_commit": [self.entry("HDDS-2", fix=["2.2.0", "2.3.0"])]})
     lines = self.render(report)
-    self.assertIn("No commit found (1). Remove 2.3.0, unless the work was in another repo (site, helm, docker) "
-                  "or under another key.", lines)
+    self.assertIn("No commit found (1). Remove 2.3.0. If the work was done under another key, "
+                  "resolve it as a duplicate.", lines)
     rows = [line.split() for line in lines if line.startswith("  HDDS-")]
     self.assertEqual(rows[0], ["HDDS-1", "-", "abc", "?"])
     self.assertEqual(rows[1][:2], ["HDDS-2", "2.2.0"])  # other fix versions, without 2.3.0
