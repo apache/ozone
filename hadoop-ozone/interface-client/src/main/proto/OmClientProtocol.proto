@@ -1699,6 +1699,8 @@ message CommitKeyResponse {
 
     // Modification time of the committed key, set by OM during preExecute.
     optional uint64 modificationTime = 1;
+    // Set by OM on commit when an enabled lifecycle Expiration rule of the bucket applies to the key.
+    optional LifecycleExpirationInfo lifecycleExpiration = 2;
 }
 
 message AllocateBlockRequest {
