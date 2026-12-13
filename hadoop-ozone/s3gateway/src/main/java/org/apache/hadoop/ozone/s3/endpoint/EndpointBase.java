@@ -447,43 +447,34 @@ public abstract class EndpointBase {
       return customMetadata;
     }
 
-    Set<String> customMetadataKeys = requestHeaders.keySet().stream()
-            .filter(k -> {
-              if (k.toLowerCase().startsWith(CUSTOM_METADATA_HEADER_PREFIX) &&
-                  !excludeMetadataFields.contains(
-                        k.substring(
-                          CUSTOM_METADATA_HEADER_PREFIX.length()))) {
-                return true;
-              }
-              return false;
-            })
-            .collect(Collectors.toSet());
-
     long sizeInBytes = 0;
-    if (!customMetadataKeys.isEmpty()) {
-      for (String key : customMetadataKeys) {
-        String mapKey =
-            key.substring(CUSTOM_METADATA_HEADER_PREFIX.length());
-        if (mapKey.regionMatches(true, 0, RESERVED_USER_METADATA_KEY_PREFIX, 0,
-            RESERVED_USER_METADATA_KEY_PREFIX.length())) {
-          OS3Exception ex = newError(INVALID_ARGUMENT, key);
-          ex.setErrorMessage("User metadata keys must not start with the reserved prefix "
-              + RESERVED_USER_METADATA_KEY_PREFIX);
-          throw ex;
-        }
-        List<String> values = requestHeaders.get(key);
-        String value = values.stream()
-            .map(EndpointBase::decodeRfc2047MetadataValue)
-            .collect(Collectors.joining(","));
-        sizeInBytes += mapKey.getBytes(UTF_8).length;
-        sizeInBytes += value.getBytes(UTF_8).length;
-
-        if (sizeInBytes >
-                OzoneConsts.S3_REQUEST_HEADER_METADATA_SIZE_LIMIT_KB * KB) {
-          throw newError(S3ErrorTable.METADATA_TOO_LARGE, key);
-        }
-        customMetadata.put(mapKey, value);
+    for (String key : requestHeaders.keySet()) {
+      if (!key.toLowerCase().startsWith(CUSTOM_METADATA_HEADER_PREFIX)) {
+        continue;
       }
+      String mapKey = key.substring(CUSTOM_METADATA_HEADER_PREFIX.length());
+      if (excludeMetadataFields.contains(mapKey)) {
+        continue;
+      }
+      if (mapKey.regionMatches(true, 0, RESERVED_USER_METADATA_KEY_PREFIX, 0,
+          RESERVED_USER_METADATA_KEY_PREFIX.length())) {
+        OS3Exception ex = newError(INVALID_ARGUMENT, key);
+        ex.setErrorMessage("User metadata keys must not start with the reserved prefix "
+            + RESERVED_USER_METADATA_KEY_PREFIX);
+        throw ex;
+      }
+      List<String> values = requestHeaders.get(key);
+      String value = values.stream()
+          .map(EndpointBase::decodeRfc2047MetadataValue)
+          .collect(Collectors.joining(","));
+      sizeInBytes += mapKey.getBytes(UTF_8).length;
+      sizeInBytes += value.getBytes(UTF_8).length;
+
+      if (sizeInBytes >
+              OzoneConsts.S3_REQUEST_HEADER_METADATA_SIZE_LIMIT_KB * KB) {
+        throw newError(S3ErrorTable.METADATA_TOO_LARGE, key);
+      }
+      customMetadata.put(mapKey, value);
     }
 
     // Remap user values that collide with a reserved system key.
@@ -539,9 +530,11 @@ public abstract class EndpointBase {
     int missingMetadataCount = 0;
     for (Map.Entry<String, String> entry : metadata.entrySet()) {
       String metadataKey = entry.getKey();
-      // System ETag / Content-Type are returned via their own response header, the SSE algorithm via the SSE header.
+      // System metadata is not user metadata; only remapped user values are rebuilt below.
       if (RESERVED_METADATA_KEYS.containsKey(metadataKey)
-          || ServerSideEncryption.ALGORITHM_METADATA_KEY.equals(metadataKey)) {
+          || ServerSideEncryption.ALGORITHM_METADATA_KEY.equals(metadataKey)
+          || (metadataKey.startsWith(RESERVED_USER_METADATA_KEY_PREFIX)
+              && !REBUILT_RESERVED_KEYS.containsKey(metadataKey))) {
         continue;
       }
       if (entry.getValue().codePoints().anyMatch(ch -> ch <= 0x7F && !isSafeAsciiMetadataCharacter(ch))) {
@@ -926,6 +919,10 @@ public abstract class EndpointBase {
       String amzDecodedLength, String keyPath, boolean opensKey) throws OS3Exception {
     final String amzContentSha256Header = validateSignatureHeader(getHeaders(), keyPath, signatureInfo.isSignPayload());
     final S3ContentSha256Type payloadType = S3ContentSha256Type.fromHeaderValue(amzContentSha256Header);
+    if (payloadType.isEcdsaSignedStreaming()) {
+      throw newError(S3ErrorTable.NOT_IMPLEMENTED, keyPath)
+          .withMessage("ECDSA streaming payload signatures are not supported.");
+    }
     final InputStream chunkInputStream;
     final long effectiveLength;
     if (payloadType.isStreaming()) {

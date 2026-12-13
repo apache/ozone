@@ -53,10 +53,10 @@ import javax.ws.rs.container.ContainerRequestContext;
 import javax.ws.rs.core.MultivaluedHashMap;
 import javax.ws.rs.core.MultivaluedMap;
 import javax.ws.rs.core.UriInfo;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.ozone.s3.signature.AWSSignatureProcessor;
 import org.apache.hadoop.ozone.s3.signature.SignatureInfo;
 import org.apache.hadoop.ozone.s3.signature.StringToSignProducer;
-import org.apache.kerby.util.Hex;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -290,7 +290,7 @@ public class TestAuthorizationFilter {
       String expectedStrToSign = "AWS4-HMAC-SHA256\n"
           + DATETIME + "\n"
           + CURDATE + "/us-east-1/s3/aws4_request\n"
-          + Hex.encode(md.digest()).toLowerCase();
+          + Hex.encodeHexString(md.digest());
 
       assertEquals(path,
           authorizationFilter.getSignatureInfo().getUnfilteredURI(),
