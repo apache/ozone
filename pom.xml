@@ -2661,13 +2661,13 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-enforcer-plugin</artifactId>
-        <inherited>false</inherited>
         <executions>
           <execution>
             <id>enforce-property</id>
             <goals>
               <goal>enforce</goal>
             </goals>
+            <inherited>false</inherited>
             <configuration>
               <rules>
                 <requireProperty>
@@ -2864,6 +2864,7 @@
                   <goal>enforce</goal>
                 </goals>
                 <phase>package</phase>
+                <inherited>false</inherited>
               </execution>
             </executions>
           </plugin>
@@ -2985,6 +2986,7 @@
                 <goals>
                   <goal>enforce</goal>
                 </goals>
+                <inherited>false</inherited>
                 <configuration>
                   <rules>
                     <requireOS>
