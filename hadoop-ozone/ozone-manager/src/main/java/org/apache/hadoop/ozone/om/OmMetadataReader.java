@@ -27,6 +27,8 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.util.MetricUtil.captureLatencyNs;
 
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -38,6 +40,7 @@ import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine;
 import org.apache.hadoop.ipc_.Server;
 import org.apache.hadoop.ozone.OzoneAcl;
@@ -835,19 +838,27 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
    */
   private boolean checkAccessIncludingDependentS3Actions(OzoneObj obj, RequestContext context)
       throws OMException {
-    if (!accessAuthorizer.checkAccess(obj, context)) {
-      return false;
-    }
-    final String s3Action = context.getS3Action();
-    if (s3Action == null || accessAuthorizer.isNative()) {
-      return true;
-    }
-    for (String dependentAction : DEPENDENT_S3_ACTIONS.getOrDefault(s3Action, Collections.emptyList())) {
-      if (!accessAuthorizer.checkAccess(obj, context.toBuilder().setS3Action(dependentAction).build())) {
+    final Span span = TracingUtil.createInternalSpan("OmMetadataReader.checkAccessIncludingDependentS3Actions");
+    try (Scope ignored = span.makeCurrent()) {
+      if (!accessAuthorizer.checkAccess(obj, context)) {
         return false;
       }
+      final String s3Action = context.getS3Action();
+      if (s3Action == null || accessAuthorizer.isNative()) {
+        return true;
+      }
+      for (String dependentAction : DEPENDENT_S3_ACTIONS.getOrDefault(s3Action, Collections.emptyList())) {
+        if (!accessAuthorizer.checkAccess(obj, context.toBuilder().setS3Action(dependentAction).build())) {
+          return false;
+        }
+      }
+      return true;
+    } catch (Exception e) {
+      TracingUtil.recordError(span, e);
+      throw e;
+    } finally {
+      span.end();
     }
-    return true;
   }
 
   /**
