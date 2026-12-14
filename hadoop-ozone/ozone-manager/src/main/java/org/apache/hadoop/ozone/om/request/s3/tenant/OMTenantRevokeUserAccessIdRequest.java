@@ -214,7 +214,10 @@ public class OMTenantRevokeUserAccessIdRequest extends OMClientRequest {
           CacheValue.get(transactionLogIndex));
 
       S3SecretManager s3SecretManager = ozoneManager.getS3SecretManager();
-      s3SecretManager.invalidateCacheEntry(accessId);
+      s3SecretManager.doUnderLock(accessId, manager -> {
+        manager.invalidateCacheEntry(accessId, transactionLogIndex);
+        return null;
+      });
       // Update tenant cache
       multiTenantManager.getCacheOp().revokeUserAccessId(accessId, tenantId);
 

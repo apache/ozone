@@ -18,8 +18,11 @@
 package org.apache.hadoop.hdds.scm.storage;
 
 import static java.util.concurrent.Executors.newFixedThreadPool;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.mock;
@@ -28,9 +31,20 @@ import static org.mockito.Mockito.when;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.commons.lang3.RandomUtils;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
@@ -54,11 +68,14 @@ import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.common.ChunkBuffer;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
+import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -70,6 +87,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 class TestBlockOutputStreamCorrectness {
 
   private static final int DATA_SIZE = 16 * (int) OzoneConsts.MB;
+  private static final int BUFFER_SIZE = 1024 * 1024 / 4;
+  private static final int FLUSH_SIZE = 1024 * 1024;
   private static final byte[] DATA = RandomUtils.secure().randomBytes(DATA_SIZE);
 
   @ParameterizedTest
@@ -90,6 +109,195 @@ class TestBlockOutputStreamCorrectness {
         }
       }
     }
+  }
+
+  @Test
+  void testInterruptedBufferAllocationKeepsInterruptFlag() throws IOException {
+    BlockOutputStream outputStream = createBlockOutputStream(new BufferPool(1024 * 1024 / 4, 32 / 4));
+    Thread.currentThread().interrupt();
+    try {
+      assertThrows(IOException.class, () -> outputStream.write(DATA, 0, 1));
+      assertThat(Thread.currentThread().isInterrupted()).as("interrupt flag").isTrue();
+    } finally {
+      Thread.interrupted();
+      outputStream.cleanup(false);
+    }
+  }
+
+  @Test
+  void testInterruptedWaitForAllPendingFlushesKeepsInterruptFlag() throws Exception {
+    ExecutorService executor = newFixedThreadPool(10);
+    try {
+      BlockOutputStream outputStream = createBlockOutputStreamWithPendingWatches(
+          new BufferPool(BUFFER_SIZE, 8), executor);
+      try {
+        // a full flush period sends a PutBlock whose watch for commit stays pending
+        outputStream.write(DATA, 0, 1024 * 1024);
+        assertInterruptedWaitKeepsInterruptFlag(outputStream::waitForAllPendingFlushes, () -> { });
+      } finally {
+        outputStream.cleanup(false);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void testInterruptedWriteOnRetryKeepsInterruptFlag() throws Exception {
+    BufferPool bufferPool = new BufferPool(1024 * 1024 / 4, 32 / 4);
+    ExecutorService executor = newFixedThreadPool(10);
+    try {
+      BlockOutputStream failedStream = createBlockOutputStreamWithPendingWatches(bufferPool, executor);
+      try {
+        // the data stays in the buffer pool since its watch for commit is pending
+        failedStream.write(DATA, 0, 1024 * 1024);
+        BlockOutputStream retryStream = createBlockOutputStreamWithPendingWatches(bufferPool, executor);
+        assertInterruptedWaitKeepsInterruptFlag(() -> retryStream.writeOnRetry(1024 * 1024),
+            () -> retryStream.cleanup(false));
+      } finally {
+        failedStream.cleanup(false);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  /**
+   * Runs the given call, which blocks on a pending watch for commit, in a new thread and interrupts it.
+   * The call must fail with an IOException and keep the interrupt flag of the thread.
+   */
+  private static void assertInterruptedWaitKeepsInterruptFlag(Executable call, Runnable cleanup) throws Exception {
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    AtomicBoolean interrupted = new AtomicBoolean();
+    Thread thread = new Thread(() -> {
+      try {
+        call.execute();
+      } catch (Throwable t) {
+        thrown.set(t);
+      } finally {
+        interrupted.set(Thread.currentThread().isInterrupted());
+        cleanup.run();
+      }
+    });
+    thread.setDaemon(true);
+    try {
+      thread.start();
+      GenericTestUtils.waitFor(() -> thread.getState() == Thread.State.WAITING, 10, 10_000);
+      thread.interrupt();
+      thread.join(10_000);
+
+      assertThat(thread.isAlive()).isFalse();
+      assertThat(thrown.get()).isInstanceOf(IOException.class);
+      assertThat(interrupted.get()).as("interrupt flag").isTrue();
+    } finally {
+      if (thread.isAlive()) {
+        thread.interrupt();
+        thread.join(10_000);
+      }
+    }
+  }
+
+  /**
+   * The reply handler of a later PutBlock runs before the one of an earlier PutBlock.
+   * The block must still end up with the bcsId of the latest PutBlock.
+   */
+  @Test
+  void testBcsIdOfLatestPutBlockWhenReplyHandlersRunLate() throws IOException {
+    final HeldExecutor executor = new HeldExecutor();
+    final MockXceiverClientSpi xceiverClient = new MockXceiverClientSpi(MockPipeline.createRatisPipeline());
+    try (BlockOutputStream outputStream = createBlockOutputStream(new BufferPool(BUFFER_SIZE, 16), xceiverClient,
+        executor)) {
+      outputStream.write(DATA, 0, 2 * FLUSH_SIZE);
+      executor.runDirectly();
+
+      assertThat(outputStream.getBlockID().getBlockCommitSequenceId())
+          .isEqualTo(xceiverClient.getLastPutBlockIndex());
+    }
+  }
+
+  /**
+   * The reply handler of a later PutBlock runs, then a later WriteChunk fails, then the reply handler of an earlier
+   * PutBlock runs. The buffers not acknowledged yet must hold exactly the data after the acknowledged length, since
+   * that is the data rewritten to a new block.
+   */
+  @Test
+  void testUnackedBuffersFollowAckedLengthWhenReplyHandlersRunLate() throws IOException {
+    final HeldExecutor executor = new HeldExecutor();
+    final MockXceiverClientSpi xceiverClient = new MockXceiverClientSpi(MockPipeline.createRatisPipeline());
+    final BufferPool bufferPool = new BufferPool(BUFFER_SIZE, 16);
+    final BlockOutputStream outputStream = createBlockOutputStream(bufferPool, xceiverClient, executor);
+    outputStream.write(DATA, 0, 2 * FLUSH_SIZE);
+    executor.runLatest();
+    xceiverClient.setReplyResult(Result.CLOSED_CONTAINER_IO);
+    outputStream.write(DATA, 2 * FLUSH_SIZE, BUFFER_SIZE);
+    executor.runLatest();
+    executor.runDirectly();
+    assertThat(outputStream.getIoException()).isNotNull();
+
+    final int acked = (int) outputStream.getTotalAckDataLength();
+    ByteString unacked = ByteString.EMPTY;
+    for (ChunkBuffer buffer : bufferPool.getAllocatedBuffers()) {
+      unacked = unacked.concat(buffer.duplicate(0, buffer.position()).toByteString(bufferPool.byteStringConversion()));
+    }
+    assertThat(unacked).as("unacknowledged data after %d acknowledged bytes", acked)
+        .isEqualTo(ByteString.copyFrom(DATA, acked, 2 * FLUSH_SIZE + BUFFER_SIZE - acked));
+
+    assertThatThrownBy(outputStream::close).isInstanceOf(IOException.class);
+  }
+
+  /**
+   * A failed WriteChunk reply must complete the returned future exceptionally.
+   * A later WriteChunk must also fail, with the earlier error, even if its own reply is successful.
+   */
+  @Test
+  void testFailedWriteChunkCompletesExceptionally() throws Exception {
+    final MockXceiverClientSpi xceiverClient = new MockXceiverClientSpi(MockPipeline.createRatisPipeline());
+    final BlockOutputStream outputStream = createBlockOutputStream(new BufferPool(BUFFER_SIZE, 16), xceiverClient,
+        newFixedThreadPool(2));
+    try {
+      xceiverClient.setReplyResult(Result.CLOSED_CONTAINER_IO);
+      assertFailed(outputStream.writeChunkToContainer(ChunkBuffer.wrap(ByteBuffer.wrap(DATA, 0, BUFFER_SIZE))));
+      final IOException ioe = outputStream.getIoException();
+      assertThat(ioe).isNotNull();
+
+      xceiverClient.setReplyResult(Result.SUCCESS);
+      assertFailed(outputStream.writeChunkToContainer(
+          ChunkBuffer.wrap(ByteBuffer.wrap(DATA, BUFFER_SIZE, BUFFER_SIZE).slice())));
+      assertThat(outputStream.getIoException()).isSameAs(ioe);
+    } finally {
+      outputStream.cleanup(false);
+    }
+  }
+
+  /**
+   * For EC, a failed WriteChunk reply must also complete the returned future exceptionally,
+   * and set the IOException checked by the EC key output stream.
+   */
+  @Test
+  void testFailedEcWriteChunkCompletesExceptionally() throws Exception {
+    final ECReplicationConfig replicationConfig = new ECReplicationConfig(3, 2);
+    final DatanodeDetails datanodeDetails = MockDatanodeDetails.randomDatanodeDetails();
+    final Pipeline pipeline = Pipeline.newBuilder()
+        .setId(datanodeDetails.getID())
+        .setReplicationConfig(replicationConfig)
+        .setNodes(ImmutableList.of(datanodeDetails))
+        .setState(Pipeline.PipelineState.CLOSED)
+        .setReplicaIndexes(ImmutableMap.of(datanodeDetails, 2))
+        .build();
+    final MockXceiverClientSpi xceiverClient = new MockXceiverClientSpi(pipeline);
+    xceiverClient.setReplyResult(Result.CLOSED_CONTAINER_IO);
+    final ECBlockOutputStream outputStream = createECBlockOutputStream(new OzoneClientConfig(), replicationConfig,
+        new BlockID(1, 1), xceiverClient, true);
+    try {
+      assertFailed(outputStream.write(ByteBuffer.wrap(DATA, 0, BUFFER_SIZE)));
+      assertThat(outputStream.getIoException()).isNotNull();
+    } finally {
+      outputStream.cleanup(false);
+    }
+  }
+
+  private static void assertFailed(CompletableFuture<ContainerCommandResponseProto> future) {
+    assertThatThrownBy(future::get).isInstanceOf(ExecutionException.class);
   }
 
   /**
@@ -192,20 +400,32 @@ class TestBlockOutputStreamCorrectness {
     return blockDataArray;
   }
 
+  private BlockOutputStream createBlockOutputStreamWithPendingWatches(BufferPool bufferPool, ExecutorService executor)
+      throws IOException {
+    return createBlockOutputStream(bufferPool, new MockXceiverClientSpi(MockPipeline.createRatisPipeline(), true),
+        executor);
+  }
+
   private BlockOutputStream createBlockOutputStream(BufferPool bufferPool)
       throws IOException {
+    return createBlockOutputStream(bufferPool, new MockXceiverClientSpi(MockPipeline.createRatisPipeline()),
+        newFixedThreadPool(10));
+  }
 
-    final Pipeline pipeline = MockPipeline.createRatisPipeline();
+  private BlockOutputStream createBlockOutputStream(BufferPool bufferPool, XceiverClientSpi xceiverClient,
+      ExecutorService responseExecutor) throws IOException {
+
+    final Pipeline pipeline = xceiverClient.getPipeline();
 
     final XceiverClientManager xcm = mock(XceiverClientManager.class);
     when(xcm.acquireClient(any()))
-        .thenReturn(new MockXceiverClientSpi(pipeline));
+        .thenReturn(xceiverClient);
 
     OzoneClientConfig config = new OzoneClientConfig();
-    config.setStreamBufferSize(1024 * 1024 / 4);
+    config.setStreamBufferSize(BUFFER_SIZE);
     config.setStreamBufferMaxSize(2 * 1024 * 1024);
     config.setStreamBufferFlushDelay(true);
-    config.setStreamBufferFlushSize(1024 * 1024);
+    config.setStreamBufferFlushSize(FLUSH_SIZE);
     config.setChecksumType(ChecksumType.NONE);
     config.setBytesPerChecksum(16 * 1024);
     StreamBufferArgs streamBufferArgs =
@@ -221,15 +441,23 @@ class TestBlockOutputStreamCorrectness {
         null,
         ContainerClientMetrics.acquire(),
         streamBufferArgs,
-        () -> newFixedThreadPool(10));
+        () -> responseExecutor);
   }
 
   private ECBlockOutputStream createECBlockOutputStream(OzoneClientConfig clientConfig,
       ECReplicationConfig repConfig, BlockID blockID, Pipeline pipeline,
       boolean containerAutoCreate) throws IOException {
+    return createECBlockOutputStream(clientConfig, repConfig, blockID, new MockXceiverClientSpi(pipeline),
+        containerAutoCreate);
+  }
+
+  private ECBlockOutputStream createECBlockOutputStream(OzoneClientConfig clientConfig,
+      ECReplicationConfig repConfig, BlockID blockID, XceiverClientSpi xceiverClient,
+      boolean containerAutoCreate) throws IOException {
+    final Pipeline pipeline = xceiverClient.getPipeline();
     final XceiverClientManager xcm = mock(XceiverClientManager.class);
     when(xcm.acquireClient(any()))
-        .thenReturn(new MockXceiverClientSpi(pipeline));
+        .thenReturn(xceiverClient);
 
     ContainerClientMetrics clientMetrics = ContainerClientMetrics.acquire();
     StreamBufferArgs streamBufferArgs =
@@ -253,10 +481,18 @@ class TestBlockOutputStreamCorrectness {
 
     private final AtomicInteger counter = new AtomicInteger();
     private int i;
+    private Result replyResult = Result.SUCCESS;
+    private long lastPutBlockIndex;
+    private final boolean pendingWatches;
 
     MockXceiverClientSpi(Pipeline pipeline) {
+      this(pipeline, false);
+    }
+
+    MockXceiverClientSpi(Pipeline pipeline, boolean pendingWatches) {
       super();
       this.pipeline = pipeline;
+      this.pendingWatches = pendingWatches;
     }
 
     @Override
@@ -281,18 +517,20 @@ class TestBlockOutputStreamCorrectness {
         request = ContainerCommandRequestProto.newBuilder(request)
             .setVersion(ClientVersion.CURRENT.serialize()).build();
       }
+      final long logIndex = counter.incrementAndGet();
       final ContainerCommandResponseProto.Builder builder =
           ContainerCommandResponseProto.newBuilder()
-              .setResult(Result.SUCCESS)
+              .setResult(replyResult)
               .setCmdType(request.getCmdType());
 
       switch (request.getCmdType()) {
       case PutBlock:
+        lastPutBlockIndex = logIndex;
         builder.setPutBlock(PutBlockResponseProto.newBuilder()
             .setCommittedBlockLength(
                 GetCommittedBlockLengthResponseProto.newBuilder()
-                    .setBlockID(
-                        request.getPutBlock().getBlockData().getBlockID())
+                    .setBlockID(request.getPutBlock().getBlockData().getBlockID().toBuilder()
+                        .setBlockCommitSequenceId(logIndex))
                     .setBlockLength(
                         request.getPutBlock().getBlockData().getSize())
                     .build())
@@ -311,9 +549,17 @@ class TestBlockOutputStreamCorrectness {
       }
       final XceiverClientReply result = new XceiverClientReply(
           CompletableFuture.completedFuture(builder.build()));
-      result.setLogIndex(counter.incrementAndGet());
+      result.setLogIndex(logIndex);
       return result;
 
+    }
+
+    void setReplyResult(Result replyResult) {
+      this.replyResult = replyResult;
+    }
+
+    long getLastPutBlockIndex() {
+      return lastPutBlockIndex;
     }
 
     @Override
@@ -330,7 +576,7 @@ class TestBlockOutputStreamCorrectness {
       final XceiverClientReply xceiverClientReply = new XceiverClientReply(
           CompletableFuture.completedFuture(builder.build()));
       xceiverClientReply.setLogIndex(index);
-      return CompletableFuture.completedFuture(xceiverClientReply);
+      return pendingWatches ? new CompletableFuture<>() : CompletableFuture.completedFuture(xceiverClientReply);
     }
 
     @Override
@@ -345,4 +591,61 @@ class TestBlockOutputStreamCorrectness {
     }
   }
 
+  /**
+   * Holds the submitted tasks until the test runs them, to control the order in which reply handlers run.
+   */
+  private static class HeldExecutor extends AbstractExecutorService {
+
+    private final Deque<Runnable> tasks = new ArrayDeque<>();
+    private boolean direct;
+
+    @Override
+    public void execute(Runnable task) {
+      if (direct) {
+        task.run();
+      } else {
+        tasks.addLast(task);
+      }
+    }
+
+    /** Run the most recently submitted task. */
+    void runLatest() {
+      tasks.removeLast().run();
+    }
+
+    /**
+     * Run the held tasks, the most recently submitted first, including those submitted meanwhile.
+     * Then run each new task when it is submitted.
+     */
+    void runDirectly() {
+      while (!tasks.isEmpty()) {
+        runLatest();
+      }
+      direct = true;
+    }
+
+    @Override
+    public void shutdown() {
+    }
+
+    @Override
+    public List<Runnable> shutdownNow() {
+      return Collections.emptyList();
+    }
+
+    @Override
+    public boolean isShutdown() {
+      return false;
+    }
+
+    @Override
+    public boolean isTerminated() {
+      return false;
+    }
+
+    @Override
+    public boolean awaitTermination(long timeout, TimeUnit unit) {
+      return true;
+    }
+  }
 }
