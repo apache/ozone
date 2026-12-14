@@ -20,10 +20,14 @@ package org.apache.hadoop.ozone.om;
 import static org.apache.hadoop.hdds.security.exception.OzoneSecurityException.ResultCodes.S3_SECRET_NOT_FOUND;
 
 import com.google.common.base.Preconditions;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.util.List;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.security.exception.OzoneSecurityException;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,7 +66,16 @@ public class S3SecretManagerImpl implements S3SecretManager {
       }
       return cacheValue;
     }
-    S3SecretValue result = s3SecretStore.getSecret(kerberosID);
+    final Span span = TracingUtil.createSpan("S3SecretStore.getSecret", SpanKind.CLIENT);
+    final S3SecretValue result;
+    try (Scope ignored = span.makeCurrent()) {
+      result = s3SecretStore.getSecret(kerberosID);
+    } catch (Exception e) {
+      TracingUtil.recordError(span, e);
+      throw e;
+    } finally {
+      span.end();
+    }
     if (result != null) {
       updateCache(kerberosID, result);
     }
@@ -87,7 +100,15 @@ public class S3SecretManagerImpl implements S3SecretManager {
   @Override
   public void storeSecret(String kerberosId, S3SecretValue secretValue)
       throws IOException {
-    s3SecretStore.storeSecret(kerberosId, secretValue);
+    final Span span = TracingUtil.createSpan("S3SecretStore.storeSecret", SpanKind.CLIENT);
+    try (Scope ignored = span.makeCurrent()) {
+      s3SecretStore.storeSecret(kerberosId, secretValue);
+    } catch (Exception e) {
+      TracingUtil.recordError(span, e);
+      throw e;
+    } finally {
+      span.end();
+    }
     updateCache(kerberosId, secretValue);
     if (LOG.isTraceEnabled()) {
       LOG.trace("Secret for accessKey:{} stored", kerberosId);
@@ -96,7 +117,15 @@ public class S3SecretManagerImpl implements S3SecretManager {
 
   @Override
   public void revokeSecret(String kerberosId) throws IOException {
-    s3SecretStore.revokeSecret(kerberosId);
+    final Span span = TracingUtil.createSpan("S3SecretStore.revokeSecret", SpanKind.CLIENT);
+    try (Scope ignored = span.makeCurrent()) {
+      s3SecretStore.revokeSecret(kerberosId);
+    } catch (Exception e) {
+      TracingUtil.recordError(span, e);
+      throw e;
+    } finally {
+      span.end();
+    }
   }
 
   @Override
