@@ -5551,7 +5551,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   }
 
   // TODO : The Pair overloads below are for callers not yet migrated to VolumeBucket.
-  //  Only intension here was to make changes small and reviewable, It will be taken care in another sub task.
   public ResolvedBucket resolveBucketLink(Pair<String, String> requested)
       throws IOException {
     return resolveBucketLink(toVolumeBucket(requested));
