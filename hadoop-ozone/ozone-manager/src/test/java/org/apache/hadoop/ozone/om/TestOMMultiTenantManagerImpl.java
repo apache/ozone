@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmDBAccessIdInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDBTenantState;
@@ -182,6 +183,23 @@ public class TestOMMultiTenantManagerImpl {
         "seed-accessId1");
     assertTrue(optionalTenant.isPresent());
     assertEquals(TENANT_ID, optionalTenant.get());
+  }
+
+  @Test
+  public void testAccessControllerCallsAreTraced() throws Exception {
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      OMMultiTenantManagerImpl tracedManager = new OMMultiTenantManagerImpl(ozoneManager, conf);
+      tracedManager.getAuthorizerLock().tryWriteLockInOMRequest();
+      try {
+        tracedManager.getAuthorizerOp().createTenant("tenant2", "tenant2-users", "tenant2-admins");
+      } finally {
+        tracedManager.getAuthorizerLock().unlockWriteInOMRequest();
+      }
+
+      // An admin role and a user role, then a volume policy and a bucket policy.
+      assertEquals(2, collector.named("InMemoryMultiTenantAccessController.createRole").size());
+      assertEquals(2, collector.named("InMemoryMultiTenantAccessController.createPolicy").size());
+    }
   }
 
   /**
