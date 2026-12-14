@@ -187,7 +187,7 @@
     <proto-backwards-compatibility.version>1.0.7</proto-backwards-compatibility.version>
     <protobuf-maven-plugin.version>5.1.11</protobuf-maven-plugin.version>
     <protobuf.version>3.25.9</protobuf.version>
-    <!-- Predictive Test Selection, opt-in with -DptsEnabled=true -->
+    <!-- Predictive Test Selection: opt-in with -DptsEnabled=true; check.yml enables it for pull request builds -->
     <ptsEnabled>false</ptsEnabled>
     <ranger.version>2.9.0</ranger.version>
     <!-- versions included in ratis-thirdparty, update in sync -->
