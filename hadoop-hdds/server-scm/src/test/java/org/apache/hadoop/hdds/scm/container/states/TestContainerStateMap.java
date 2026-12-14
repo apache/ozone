@@ -25,9 +25,12 @@ import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor
 import static org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting.HEALTHY;
 import static org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting.MISSING;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.StandaloneReplicationConfig;
@@ -103,6 +106,74 @@ class TestContainerStateMap {
   void testZeroCountReturnsEmptyList() {
     assertTrue(map.getContainerIDs(CLOSED, null, ContainerID.MIN, 0).isEmpty());
     assertTrue(map.getContainerIDs(null, MISSING, ContainerID.MIN, 0).isEmpty());
+  }
+
+  /** A bounded scan over the full map stops after {@code maxScanned} containers, matching or not. */
+  @Test
+  void testBoundedScanOfFullMapReportsWhereToResume() {
+    ContainerStateMap.ScanResult scan = map.getContainerIDs(null, MISSING, ContainerID.MIN, 10, 3);
+    assertEquals(Arrays.asList(1L, 2L), toIds(scan.getIds()));
+    assertEquals(4L, scan.getNext().getProtobuf().getId());
+
+    scan = map.getContainerIDs(null, MISSING, scan.getNext(), 10, 3);
+    assertEquals(Collections.singletonList(4L), toIds(scan.getIds()));
+    assertEquals(7L, scan.getNext().getProtobuf().getId());
+
+    scan = map.getContainerIDs(null, MISSING, scan.getNext(), 10, 3);
+    assertEquals(Collections.singletonList(8L), toIds(scan.getIds()));
+    assertEquals(10L, scan.getNext().getProtobuf().getId());
+
+    scan = map.getContainerIDs(null, MISSING, scan.getNext(), 10, 3);
+    assertTrue(scan.getIds().isEmpty());
+    assertNull(scan.getNext());
+  }
+
+  /** A bounded scan over a lifecycle index counts only the containers of that lifecycle state. */
+  @Test
+  void testBoundedScanOfLifecycleIndexReportsWhereToResume() {
+    ContainerStateMap.ScanResult scan = map.getContainerIDs(CLOSED, MISSING, ContainerID.MIN, 10, 1);
+    assertEquals(Collections.singletonList(2L), toIds(scan.getIds()));
+    assertEquals(7L, scan.getNext().getProtobuf().getId());
+
+    scan = map.getContainerIDs(CLOSED, MISSING, scan.getNext(), 10, 1);
+    assertTrue(scan.getIds().isEmpty());
+    assertEquals(8L, scan.getNext().getProtobuf().getId());
+  }
+
+  @Test
+  void testScanWithEnoughMatchesHasNothingToResume() {
+    final ContainerStateMap.ScanResult scan = map.getContainerIDs(CLOSED, null, ContainerID.MIN, 2, 10);
+    assertEquals(Arrays.asList(2L, 7L), toIds(scan.getIds()));
+    assertNull(scan.getNext());
+  }
+
+  @Test
+  void testBoundedScansTogetherFindWhatOneUnboundedScanFinds() {
+    for (int maxScanned = 1; maxScanned <= 11; maxScanned++) {
+      for (int count : new int[] {1, 2, 3, 10}) {
+        assertEquals(map.getContainerIDs(null, MISSING, ContainerID.MIN, count),
+            scanAll(null, MISSING, count, maxScanned));
+        assertEquals(map.getContainerIDs(CLOSED, null, ContainerID.MIN, count),
+            scanAll(CLOSED, null, count, maxScanned));
+        assertEquals(map.getContainerIDs(CLOSED, MISSING, ContainerID.MIN, count),
+            scanAll(CLOSED, MISSING, count, maxScanned));
+        assertEquals(map.getContainerIDs(null, null, ContainerID.MIN, count),
+            scanAll(null, null, count, maxScanned));
+      }
+    }
+  }
+
+  private static List<ContainerID> scanAll(HddsProtos.LifeCycleState lifeCycleState,
+      SimplifiedContainerHealthStateForReporting healthState, int count, int maxScanned) {
+    final List<ContainerID> result = new ArrayList<>();
+    ContainerID next = ContainerID.MIN;
+    while (next != null && result.size() < count) {
+      final ContainerStateMap.ScanResult scan =
+          map.getContainerIDs(lifeCycleState, healthState, next, count - result.size(), maxScanned);
+      result.addAll(scan.getIds());
+      next = scan.getNext();
+    }
+    return result;
   }
 
   private static List<Long> toIds(List<ContainerID> ids) {
