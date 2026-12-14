@@ -33,6 +33,7 @@ import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeState;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.DatanodeVersionProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.NodeReportProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.PipelineReportsProto;
@@ -509,7 +510,8 @@ public interface NodeManager extends StorageContainerNodeProtocol,
 
   int totalHealthyVolumeCount();
 
-  int pipelineLimit(DatanodeDetails dn);
+  /** @return the limit of the pipelines with the given type for the given datanode. */
+  int pipelineLimit(DatanodeDetails dn, ReplicationType type);
 
   /**
    * Gets the peers in all the pipelines for the particular datnode.

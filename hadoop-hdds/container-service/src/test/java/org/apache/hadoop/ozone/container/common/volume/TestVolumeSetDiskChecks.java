@@ -45,7 +45,6 @@ import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State;
-import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerAction;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
@@ -400,7 +399,7 @@ public class TestVolumeSetDiskChecks {
     long containerID = ContainerTestHelper.getTestContainerID();
     KeyValueContainerData data = new KeyValueContainerData(containerID, ContainerLayoutVersion.FILE_PER_CHUNK,
         ContainerTestHelper.CONTAINER_MAX_SIZE, UUID.randomUUID().toString(), datanodeId.toString(),
-        ReplicationType.RATIS, replicaIndex);
+        null, replicaIndex);
     data.setState(state);
     data.setSchemaVersion(OzoneConsts.SCHEMA_V3);
     KeyValueContainer container = new KeyValueContainer(data, conf);

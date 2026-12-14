@@ -71,6 +71,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmLCExpiration;
 import org.apache.hadoop.ozone.om.helpers.OmLCFilter;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -144,6 +145,13 @@ public class KeyLifecycleService extends BackgroundService {
     this.stateSaveIntervalMs = lifecycleConfig.getStateSaveIntervalMs();
     this.maxKeysProcessedPerState = lifecycleConfig.getMaxKeysProcessedPerState();
     LOG.info("stateSaveIntervalMs = {}, maxKeysProcessedPerState = {}", stateSaveIntervalMs, maxKeysProcessedPerState);
+    // Lifecycle configuration is validated in both S3 Gateway and OM, so the test mode must be set on both.
+    boolean testEnabled = conf.getBoolean(OmLCExpiration.TEST_ENABLED_KEY, false);
+    if (testEnabled) {
+      LOG.warn("{} is enabled, lifecycle expiration validation is relaxed. This is for testing only " +
+          "and must not be enabled in production.", OmLCExpiration.TEST_ENABLED_KEY);
+    }
+    OmLCExpiration.setTest(testEnabled);
     this.inFlight = new ConcurrentHashMap();
     this.omMetadataManager = ozoneManager.getMetadataManager();
     int limit = (int) conf.getStorageSize(

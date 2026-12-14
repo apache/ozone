@@ -26,11 +26,13 @@ import static org.apache.hadoop.ozone.OzoneConsts.MAX_SIZE;
 import static org.apache.hadoop.ozone.OzoneConsts.METADATA;
 import static org.apache.hadoop.ozone.OzoneConsts.ORIGIN_NODE_ID;
 import static org.apache.hadoop.ozone.OzoneConsts.ORIGIN_PIPELINE_ID;
+import static org.apache.hadoop.ozone.OzoneConsts.REPLICATION_TYPE;
 import static org.apache.hadoop.ozone.OzoneConsts.STATE;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.common.annotations.VisibleForTesting;
 import jakarta.annotation.Nullable;
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -48,6 +50,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerD
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerType;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto;
+import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
 import org.apache.hadoop.ozone.container.common.volume.HddsVolume;
 import org.apache.ratis.util.Preconditions;
@@ -77,6 +80,9 @@ public abstract class ContainerData {
 
   // Path to Physical file system where chunks are stored.
   private String chunksPath;
+
+  // Chunks directory resolved and validated once from chunksPath, cached for reads. Not serialized.
+  private transient volatile File chunksDirFile;
 
   // State of the Container
   private ContainerDataProto.State state;
@@ -127,6 +133,7 @@ public abstract class ContainerData {
       Collections.unmodifiableList(Arrays.asList(
       CONTAINER_TYPE,
       CONTAINER_ID,
+      REPLICATION_TYPE,
       LAYOUTVERSION,
       STATE,
       METADATA,
@@ -161,8 +168,16 @@ public abstract class ContainerData {
 
     this.originPipelineId = originPipelineId;
     this.originNodeId = originNodeId;
-    this.replicationType = Objects.requireNonNull(replicationType, "replicationType == null");
+
+    this.replicationType = replicationType != null ? replicationType : getDefaultReplicationType(replicaIndex);
     this.replicaIndex = replicaIndex;
+    if (replicaIndex > 0) {
+      Preconditions.assertSame(ReplicationType.EC, this.replicationType, "replicationType");
+    } else {
+      Preconditions.assertSame(0, this.replicaIndex, "replicaIndex");
+      Preconditions.assertTrue(this.replicationType != ReplicationType.EC, () -> "EC with replicaIndex 0");
+    }
+
     this.isEmpty = false;
     this.checksum = ZERO_CHECKSUM;
     this.dataChecksum = UNSET_DATA_CHECKSUM;
@@ -270,6 +285,24 @@ public abstract class ContainerData {
    */
   public void setChunksPath(String chunkPath) {
     this.chunksPath = chunkPath;
+    this.chunksDirFile = null;
+  }
+
+  /**
+   * Returns the chunks directory, validated by {@link ContainerUtils#getChunkDir(ContainerData)} on the first call
+   * and cached until {@link #setChunksPath(String)}.
+   *
+   * @return the resolved chunks directory
+   * @throws StorageContainerException if the chunks directory cannot be resolved
+   */
+  @JsonIgnore
+  public File getChunksDirForRead() throws StorageContainerException {
+    File dir = chunksDirFile;
+    if (dir == null) {
+      dir = ContainerUtils.getChunkDir(this);
+      chunksDirFile = dir;
+    }
+    return dir;
   }
 
   /**
@@ -517,6 +550,14 @@ public abstract class ContainerData {
   /** @return the {@link ReplicationType} of the origin pipeline of this container. */
   public ReplicationType getReplicationType() {
     return replicationType;
+  }
+
+  /**
+   * When the {@link ReplicationType} is unknown (i.e. null),
+   * the type is {@link ReplicationType#EC} if replicaIndex > 0; otherwise, {@link ReplicationType#RATIS}.
+   */
+  public static ReplicationType getDefaultReplicationType(int replicaIndex) {
+    return replicaIndex > 0 ? ReplicationType.EC : ReplicationType.RATIS;
   }
 
   /**

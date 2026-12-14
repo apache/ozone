@@ -741,9 +741,11 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     if (configurator.getScmNodeManager() != null) {
       scmNodeManager = configurator.getScmNodeManager();
     } else {
-      scmNodeManager = new SCMNodeManager(conf, scmStorageConfig, eventQueue,
+      final SCMNodeManager nodeManager = new SCMNodeManager(conf, scmStorageConfig, eventQueue,
           clusterMap, scmContext, versionManager,
           this::resolveNodeLocation);
+      reconfigurationHandler.register(nodeManager.getChainedPipelineConfig());
+      scmNodeManager = nodeManager;
     }
 
     placementMetrics = SCMContainerPlacementMetrics.create();

@@ -17,11 +17,13 @@
 
 package org.apache.hadoop.ozone.om.service;
 
+import com.google.common.base.Preconditions;
 import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.hdds.conf.Config;
 import org.apache.hadoop.hdds.conf.ConfigGroup;
 import org.apache.hadoop.hdds.conf.ConfigTag;
 import org.apache.hadoop.hdds.conf.ConfigType;
+import org.apache.hadoop.hdds.conf.PostConstruct;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedCompactRangeOptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,6 +83,24 @@ public class CompactionServiceConfig {
   )
   private String bottommostLevelCompaction;
 
+  @Config(key = Keys.MIN_TOMBSTONE_COUNT,
+      defaultValue = "0",
+      type = ConfigType.LONG,
+      tags = {ConfigTag.OZONE, ConfigTag.OM, ConfigTag.PERFORMANCE},
+      description = "Minimum number of point deletion entries (tombstones) that must exist in the SST files of a " +
+          "column family before the scheduled compaction service compacts it. Only tombstones in levels above the " +
+          "bottommost level are counted, because the kSkip bottommost-level compaction policy does not remove " +
+          "tombstones from the bottommost level. Scheduled compaction is skipped for a table when its tombstone " +
+          "count is below this threshold. Set to 0 to always compact regardless of tombstone count."
+  )
+  private long minTombstoneCount;
+
+  @PostConstruct
+  public void validate() {
+    Preconditions.checkArgument(minTombstoneCount >= 0,
+        Keys.MIN_TOMBSTONE_COUNT + " should not be negative. Set it to 0 to disable the tombstone gate.");
+  }
+
   public boolean isEnabled() {
     return Boolean.parseBoolean(enabled.trim());
   }
@@ -95,6 +115,10 @@ public class CompactionServiceConfig {
 
   public String getColumnFamilies() {
     return columnFamilies;
+  }
+
+  public long getMinTombstoneCount() {
+    return minTombstoneCount;
   }
 
   public ManagedCompactRangeOptions.BottommostLevelCompaction getBottommostLevelCompaction() {
@@ -115,5 +139,6 @@ public class CompactionServiceConfig {
     public static final String TIMEOUT = "ozone.om.compaction.service.timeout";
     public static final String COLUMN_FAMILIES = "ozone.om.compaction.service.columnfamilies";
     public static final String BOTTOMMOST_LEVEL_COMPACTION = "ozone.om.compaction.service.bottommost-level-compaction";
+    public static final String MIN_TOMBSTONE_COUNT = "ozone.om.compaction.service.min.tombstone.count";
   }
 }
