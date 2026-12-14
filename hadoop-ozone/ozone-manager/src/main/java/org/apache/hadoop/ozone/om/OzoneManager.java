@@ -125,6 +125,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.protobuf.BlockingService;
+import io.opentelemetry.api.trace.SpanKind;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.IOException;
@@ -220,6 +221,7 @@ import org.apache.hadoop.hdds.server.OzoneBlacklist;
 import org.apache.hadoop.hdds.server.ServiceRuntimeInfoImpl;
 import org.apache.hadoop.hdds.server.http.RatisDropwizardExports;
 import org.apache.hadoop.hdds.tracing.TracingConfig;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.FaultInjector;
 import org.apache.hadoop.hdds.utils.HAUtils;
 import org.apache.hadoop.hdds.utils.HddsServerUtil;
@@ -1096,8 +1098,8 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     try {
       store = storeProviderClass == DEFAULT_SECRET_STORAGE_TYPE
               ? metadataManagerImpl
-              : storeProviderClass
-                  .getConstructor().newInstance().get(configuration);
+              : TracingUtil.createProxy(storeProviderClass.getConstructor().newInstance().get(configuration),
+                  S3SecretStore.class, SpanKind.CLIENT);
     } catch (Exception e) {
       throw new IOException(e);
     }
