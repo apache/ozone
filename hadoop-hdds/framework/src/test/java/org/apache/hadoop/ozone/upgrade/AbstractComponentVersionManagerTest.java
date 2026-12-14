@@ -26,9 +26,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.hdds.ComponentVersion;
 import org.apache.hadoop.metrics2.MetricsRecordBuilder;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
+import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -49,6 +54,13 @@ public abstract class AbstractComponentVersionManagerTest {
    * disk with that apparent version.
    */
   protected abstract ComponentVersionManager createManager(int serializedApparentVersion) throws IOException;
+
+  /**
+   * Same as {@link #createManager(int)}, but the upgrade action of every version in {@link #allVersionsInOrder()}
+   * calls {@code action} with that version.
+   */
+  protected abstract ComponentVersionManager createManagerWithUpgradeAction(int serializedApparentVersion,
+      UpgradeAction<ComponentVersion> action) throws IOException;
 
   protected abstract List<ComponentVersion> allVersionsInOrder();
 
@@ -129,6 +141,50 @@ public abstract class AbstractComponentVersionManagerTest {
       assertEquals(apparentOnStorageBefore, versionManager.getPersistedApparentVersion(),
           "No-op finalize should not change the persisted apparent version");
     }
+  }
+
+  @Test
+  public void testConcurrentFinalizationWaitsAndDoesNotRepeatUpgradeActions() throws Exception {
+    List<ComponentVersion> allVersions = allVersionsInOrder();
+    List<ComponentVersion> executedVersions = new CopyOnWriteArrayList<>();
+    CountDownLatch actionStarted = new CountDownLatch(1);
+    CountDownLatch releaseActions = new CountDownLatch(1);
+    UpgradeAction<ComponentVersion> blockingAction = version -> {
+      executedVersions.add(version);
+      actionStarted.countDown();
+      releaseActions.await();
+    };
+
+    try (ComponentVersionManager versionManager =
+        createManagerWithUpgradeAction(allVersions.get(0).serialize(), blockingAction)) {
+      FutureTask<Void> firstFinalize = newFinalizeTask(versionManager);
+      new Thread(firstFinalize, "first-finalize").start();
+      assertTrue(actionStarted.await(30, TimeUnit.SECONDS), "First finalization should have started an upgrade action");
+
+      // The second caller must wait for the first to finish, not run the same upgrade action concurrently.
+      FutureTask<Void> secondFinalize = newFinalizeTask(versionManager);
+      Thread secondThread = new Thread(secondFinalize, "second-finalize");
+      secondThread.start();
+      GenericTestUtils.waitFor(() -> secondThread.getState() == Thread.State.BLOCKED, 10, 30000);
+      assertFalse(secondFinalize.isDone());
+
+      releaseActions.countDown();
+      firstFinalize.get(30, TimeUnit.SECONDS);
+      secondFinalize.get(30, TimeUnit.SECONDS);
+
+      assertEquals(allVersions.subList(1, allVersions.size()), executedVersions,
+          "Each version's upgrade action should run exactly once, in order");
+      assertApparentVersion(versionManager, expectedSoftwareVersion());
+      assertFalse(versionManager.needsFinalization());
+      assertEquals(expectedSoftwareVersion().serialize(), versionManager.getPersistedApparentVersion());
+    }
+  }
+
+  private static FutureTask<Void> newFinalizeTask(ComponentVersionManager versionManager) {
+    return new FutureTask<>(() -> {
+      versionManager.finalizeUpgrade();
+      return null;
+    });
   }
 
   private void assertApparentVersion(ComponentVersionManager versionManager, ComponentVersion apparentVersion) {
