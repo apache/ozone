@@ -216,6 +216,17 @@ public class TestTraceAllMethod {
     }
   }
 
+  @Test
+  public void testSkipTracingOnInterfaceMethod() throws Throwable {
+    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+      TraceAllMethod<SkippedOnInterface> subject = new TraceAllMethod<>(new SkippedOnInterfaceImpl(), SpanKind.CLIENT);
+      assertEquals("skipped", subject.invoke(null, SkippedOnInterface.class.getMethod("skipped"), null));
+      assertEquals("traced", subject.invoke(null, SkippedOnInterface.class.getMethod("traced"), null));
+      spans.assertKind("SkippedOnInterfaceImpl.traced", SpanKind.CLIENT);
+      spans.assertNoSpan("SkippedOnInterfaceImpl.skipped");
+    }
+  }
+
   /**
    * Example interface for testing {@link TraceAllMethod}.
    */
@@ -336,6 +347,31 @@ public class TestTraceAllMethod {
     @InternalSpanKind
     public String call(String name, int count) {
       return name + count;
+    }
+  }
+
+  /**
+   * Interface that skips a method, where the implementation does not.
+   */
+  public interface SkippedOnInterface {
+    @SkipTracing
+    String skipped();
+
+    String traced();
+  }
+
+  /**
+   * Implementation without annotations.
+   */
+  public static class SkippedOnInterfaceImpl implements SkippedOnInterface {
+    @Override
+    public String skipped() {
+      return "skipped";
+    }
+
+    @Override
+    public String traced() {
+      return "traced";
     }
   }
 }

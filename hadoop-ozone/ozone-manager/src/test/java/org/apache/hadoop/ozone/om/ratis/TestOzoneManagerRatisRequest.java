@@ -25,16 +25,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.protobuf.ServiceException;
+import io.opentelemetry.api.trace.SpanKind;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
 import org.apache.hadoop.hdds.utils.ProtocolMessageMetrics;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
@@ -43,10 +46,12 @@ import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.ScmClient;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.OMExecutionFlow;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
+import org.apache.hadoop.ozone.om.request.IOMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.request.upgrade.OMCompleteFinalizeUpgradeRequest;
 import org.apache.hadoop.ozone.om.request.upgrade.OMStartFinalizeUpgradeRequest;
@@ -247,5 +252,42 @@ public class TestOzoneManagerRatisRequest {
             .build();
 
     assertDoesNotThrow(() -> OzoneManagerRatisUtils.createClientRequest(omRequest, ozoneManager));
+  }
+
+  @Test
+  public void testPreExecuteIsTraced() throws IOException {
+    final OzoneManagerProtocolProtos.OMRequest omRequest =
+        OzoneManagerProtocolProtos.OMRequest.newBuilder()
+            .setCmdType(OzoneManagerProtocolProtos.Type.StartFinalizeUpgrade)
+            .setClientId("test-client-id")
+            .build();
+    final OzoneManager mockOm = mock(OzoneManager.class);
+    when(mockOm.getScmClient()).thenReturn(mock(ScmClient.class, RETURNS_DEEP_STUBS));
+
+    try (TestSpanCollector spans = TestSpanCollector.install("test-om")) {
+      final IOMClientRequest request = OzoneManagerRatisUtils.createClientRequest(omRequest, mockOm);
+      request.preExecute(mockOm);
+
+      spans.assertKind("OMStartFinalizeUpgradeRequest.preExecute", SpanKind.INTERNAL);
+    }
+  }
+
+  @Test
+  public void testOtherClientRequestCallsAreNotTraced() throws IOException {
+    final OzoneManagerProtocolProtos.OMRequest omRequest =
+        OzoneManagerProtocolProtos.OMRequest.newBuilder()
+            .setCmdType(OzoneManagerProtocolProtos.Type.StartFinalizeUpgrade)
+            .setClientId("test-client-id")
+            .build();
+    final OzoneManager mockOm = mock(OzoneManager.class);
+
+    try (TestSpanCollector spans = TestSpanCollector.install("test-om")) {
+      final IOMClientRequest request = OzoneManagerRatisUtils.createClientRequest(omRequest, mockOm);
+      assertEquals(omRequest, request.getOmRequest());
+      request.getAuditBuilder();
+      request.handleRequestFailure(mockOm);
+
+      assertThat(spans.getSpans()).isEmpty();
+    }
   }
 }

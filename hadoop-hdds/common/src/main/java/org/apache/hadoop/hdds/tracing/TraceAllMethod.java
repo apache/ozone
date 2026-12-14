@@ -108,8 +108,8 @@ public class TraceAllMethod<T> implements InvocationHandler {
     if (className.isEmpty() || delegateClass.isSynthetic() || Proxy.isProxyClass(delegateClass)) {
       className = method.getDeclaringClass().getSimpleName();
     }
-    return new DelegatedMethodInfo(computeSkip(delegateMethod), getAnnotatedSpanKind(delegateMethod),
-        className + "." + method.getName());
+    return new DelegatedMethodInfo(computeSkip(delegateMethod) || computeSkip(method),
+        getAnnotatedSpanKind(delegateMethod), className + "." + method.getName());
   }
 
   private static boolean computeSkip(Method method) {

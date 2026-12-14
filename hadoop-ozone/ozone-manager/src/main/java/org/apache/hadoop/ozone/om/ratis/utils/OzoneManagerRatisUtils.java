@@ -23,6 +23,7 @@ import static org.apache.hadoop.ozone.om.OzoneManagerUtils.getBucketLayout;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.protobuf.ServiceException;
+import io.opentelemetry.api.trace.SpanKind;
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -34,6 +35,7 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeType;
 import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.hdds.security.x509.certificate.client.CertificateClient;
 import org.apache.hadoop.hdds.server.ServerUtils;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.HAUtils;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
@@ -134,11 +136,17 @@ public final class OzoneManagerRatisUtils {
   /**
    * Create OMClientRequest which encapsulates the OMRequest.
    * @param omRequest
-   * @return OMClientRequest
+   * @return OMClientRequest, wrapped in a tracing proxy when tracing is enabled
    * @throws IOException
    */
-  @SuppressWarnings("checkstyle:methodlength")
   public static IOMClientRequest createClientRequest(OMRequest omRequest,
+      OzoneManager ozoneManager) throws IOException {
+    return TracingUtil.createProxy(createClientRequestImpl(omRequest, ozoneManager), IOMClientRequest.class,
+        SpanKind.INTERNAL);
+  }
+
+  @SuppressWarnings("checkstyle:methodlength")
+  private static OMClientRequest createClientRequestImpl(OMRequest omRequest,
       OzoneManager ozoneManager) throws IOException {
 
     // Handling of exception by createClientRequest(OMRequest, OzoneManger):

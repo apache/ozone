@@ -23,7 +23,8 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Annotation to mark methods that should be excluded from tracing.
+ * Annotation to mark methods that should be excluded from tracing. It can be placed on the method of the delegate class
+ * or on the method of the interface that the tracing proxy implements.
  */
 @Retention(RetentionPolicy.RUNTIME)
 @Target(ElementType.METHOD)

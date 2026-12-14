@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.om.request;
 
 import java.io.IOException;
+import org.apache.hadoop.hdds.tracing.SkipTracing;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.OMAuditLogger;
@@ -29,21 +30,28 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.UserInf
 /**
  * The OM client request operations used by callers outside the request class.
  * {@link org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils#createClientRequest} returns this type so that
- * the request can be wrapped in a tracing proxy. See {@link OMClientRequest} for the method contracts.
+ * the request can be wrapped in a tracing proxy, which traces {@code preExecute} only. See {@link OMClientRequest} for
+ * the method contracts.
  */
 public interface IOMClientRequest extends RequestAuditor {
 
   OMRequest preExecute(OzoneManager ozoneManager) throws IOException;
 
+  @SkipTracing
   void handleRequestFailure(OzoneManager ozoneManager);
 
+  @SkipTracing
   OMClientResponse validateAndUpdateCache(OzoneManager ozoneManager, ExecutionContext context);
 
+  @SkipTracing
   OMAuditLogger.Builder getAuditBuilder();
 
+  @SkipTracing
   OMRequest getOmRequest();
 
+  @SkipTracing
   UserInfo getUserInfo() throws IOException;
 
+  @SkipTracing
   OMResponse postExecute(OzoneManager ozoneManager, OMResponse omResponse) throws IOException;
 }
