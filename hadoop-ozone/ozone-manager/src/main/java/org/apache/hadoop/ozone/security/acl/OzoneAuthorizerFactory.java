@@ -22,8 +22,10 @@ import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ENABLE_OFS_SHARED
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ENABLE_OFS_SHARED_TMP_DIR_DEFAULT;
 import static org.apache.hadoop.util.ReflectionUtils.newInstance;
 
+import io.opentelemetry.api.trace.SpanKind;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.om.KeyManager;
 import org.apache.hadoop.ozone.om.OmSnapshot;
 import org.apache.hadoop.ozone.om.OzoneManager;
@@ -67,7 +69,7 @@ public final class OzoneAuthorizerFactory {
   private static IAccessAuthorizer create(OzoneManager om, KeyManager km, PrefixManager pm, String name) {
     final IAccessAuthorizer authorizer = createImpl(om, km, pm);
     LOG.info("{}: Authorizer for {} is {}", om.getOMNodeId(), name, authorizer.getClass());
-    return authorizer;
+    return TracingUtil.createProxy(authorizer, IAccessAuthorizer.class, SpanKind.INTERNAL);
   }
 
   private static IAccessAuthorizer createImpl(OzoneManager om, KeyManager km, PrefixManager pm) {

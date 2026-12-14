@@ -21,16 +21,21 @@ import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_ACL_AUTHORIZER_CLASS
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_ACL_ENABLED;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ENABLE_OFS_SHARED_TMP_DIR;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import io.opentelemetry.api.trace.SpanKind;
 import jakarta.annotation.Nonnull;
 import java.util.stream.Stream;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -115,6 +120,29 @@ class TestOzoneAuthorizerFactory {
     assertInstanceOf(expectedClazz, omAuth);
 
     assertSameInstanceForSnapshot(om, omAuth);
+  }
+
+  @Test
+  void testAuthorizerCheckAccessIsTraced() throws OMException {
+    OzoneManager om = enableAcls(MockThirdPartyAuthorizer.class);
+
+    try (TestSpanCollector spans = TestSpanCollector.install("om")) {
+      IAccessAuthorizer authorizer = OzoneAuthorizerFactory.forOM(om);
+      assertFalse(authorizer.checkAccess(null, null));
+
+      spans.assertKind("MockThirdPartyAuthorizer.checkAccess", SpanKind.INTERNAL);
+    }
+  }
+
+  @Test
+  void testAuthorizerIsNativeIsNotTraced() {
+    OzoneManager om = enableAcls(MockThirdPartyAuthorizer.class);
+
+    try (TestSpanCollector spans = TestSpanCollector.install("om")) {
+      assertFalse(OzoneAuthorizerFactory.forOM(om).isNative());
+
+      assertTrue(spans.getSpans().isEmpty());
+    }
   }
 
   private static void assertSameInstanceForSnapshot(
