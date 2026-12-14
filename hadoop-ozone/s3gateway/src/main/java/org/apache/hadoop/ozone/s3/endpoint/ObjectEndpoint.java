@@ -40,8 +40,6 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER_MATCH_PATTERN;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER_SUPPORTED_UNIT;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_UNSIGNED_PAYLOAD_TRAILER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_COUNT_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_DIRECTIVE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.normalizeContentEncoding;
@@ -103,6 +101,8 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartCommitUploadPartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
@@ -256,17 +256,18 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       String amzDecodedLength =
           getHeaders().getHeaderString(S3Consts.DECODED_CONTENT_LENGTH_HEADER);
       String amzContentSha256 = getHeaders().getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256);
-      boolean useDecodedLength = amzDecodedLength != null && amzContentSha256 != null &&
-          S3ContentSha256Type.fromHeaderValue(amzContentSha256).isStreaming();
+      S3ContentSha256Type payloadType = S3ContentSha256Type.fromHeaderValue(amzContentSha256);
+      boolean useDecodedLength = amzDecodedLength != null && payloadType.isStreaming();
       boolean isEmptyPayload = useDecodedLength ? Long.parseLong(amzDecodedLength) == 0 : length == 0;
       if (canCreateDirectory &&
           isEmptyPayload &&
           StringUtils.endsWith(keyPath, "/")
       ) {
         context.setAction(S3GAction.CREATE_DIRECTORY);
-        if (STREAMING_UNSIGNED_PAYLOAD_TRAILER.equals(amzContentSha256)
-            || STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER.equals(amzContentSha256)) {
-          // No key is opened for a directory: verify trailer framing and checksum without a chunk signing key.
+        if (payloadType == S3ContentSha256Type.STREAMING_UNSIGNED_PAYLOAD_TRAILER
+            || payloadType == S3ContentSha256Type.STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER
+            || payloadType.isEcdsaSignedStreaming()) {
+          // Reject unsupported payloads and verify trailer framing and checksum without a chunk signing key.
           S3ChunkInputStreamInfo info = getS3ChunkInputStreamInfo(body, length, amzDecodedLength, keyPath, false);
           multiDigestInputStream = info.getMultiDigestInputStream();
           validateContentLength(info.getEffectiveLength(), 0, keyPath).run();
@@ -299,25 +300,26 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       long putLength;
       final String md5Hash;
+      final Optional<LifecycleExpirationInfo> lifecycleExpiration;
       if (isDatastreamEnabled() && !enableEC && length > getDatastreamMinLength()) {
         perf.appendStreamMode();
-        Pair<String, Long> keyWriteResult = ObjectEndpointStreaming
+        PutResult keyWriteResult = ObjectEndpointStreaming
             .put(bucket, keyPath, length, replicationConfig, getChunkSize(),
                 customMetadata, tags, multiDigestInputStream, getHeaders(),
                 signatureInfo.isSignPayload(), perf, writeConditions,
                 wantDerivedKey,
                 derivedKey -> attachChunkValidator(chunkInputStreamInfo, keyPath, derivedKey));
-        md5Hash = keyWriteResult.getKey();
-        putLength = keyWriteResult.getValue();
+        md5Hash = keyWriteResult.getMd5Hash();
+        putLength = keyWriteResult.getSize();
+        lifecycleExpiration = keyWriteResult.getLifecycleExpiration();
       } else {
         final String amzContentSha256Header =
             validateSignatureHeader(getHeaders(), keyPath, signatureInfo.isSignPayload());
         final long expectedLength = length;
-        try (S3ObjectWriteGuard output =
-            new S3ObjectWriteGuard(openKeyForPut(
-                bucket.getVolumeName(), bucketName, keyPath, expectedLength,
-                replicationConfig, customMetadata, tags, writeConditions, wantDerivedKey),
-                expectedLength, keyPath)) {
+        final OzoneOutputStream keyOutput = openKeyForPut(
+            bucket.getVolumeName(), bucketName, keyPath, expectedLength,
+            replicationConfig, customMetadata, tags, writeConditions, wantDerivedKey);
+        try (S3ObjectWriteGuard output = new S3ObjectWriteGuard(keyOutput, expectedLength, keyPath)) {
           long metadataLatencyNs =
               getMetrics().updatePutKeyMetadataStats(startNanos);
           perf.appendMetaLatencyNanos(metadataLatencyNs);
@@ -338,15 +340,17 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           output.checkContentSha256(multiDigestInputStream, amzContentSha256Header);
           output.markTransferComplete();
         }
+        lifecycleExpiration = keyOutput.getCommitInfo().flatMap(OmKeyCommitInfo::getLifecycleExpiration);
       }
       getMetrics().incPutKeySuccessLength(putLength);
       perf.appendSizeBytes(putLength);
       long opLatencyNs = getMetrics().updateCreateKeySuccessStats(startNanos);
       perf.appendOpLatencyNanos(opLatencyNs);
-      return ServerSideEncryption.withHeaders(Response.ok()
+      ResponseBuilder responseBuilder = Response.ok()
           .header(HttpHeaders.ETAG, wrapInQuotes(md5Hash))
-          .status(HttpStatus.SC_OK)
-          .build(), sseHeaders);
+          .status(HttpStatus.SC_OK);
+      addExpirationIfAny(responseBuilder, lifecycleExpiration);
+      return ServerSideEncryption.withHeaders(responseBuilder.build(), sseHeaders);
     } catch (IOException | RuntimeException ex) {
       if (copyHeader != null) {
         getMetrics().updateCopyObjectFailureStats(startNanos);
@@ -492,7 +496,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       addStoredObjectHeaders(responseBuilder, keyDetails);
 
       addLastModifiedDate(responseBuilder, keyDetails);
-      addExpirationIfAny(responseBuilder, readResult);
+      addExpirationIfAny(responseBuilder, readResult.getLifecycleExpiration());
       addTagCountIfAny(responseBuilder, keyDetails);
       addCustomMetadataHeaders(responseBuilder, keyDetails);
       ServerSideEncryption.readHeaders(keyDetails).forEach(responseBuilder::header);
@@ -542,8 +546,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
    * As in AWS S3, the rule ID is URL-encoded. The header is omitted if the expiry year has more than four digits,
    * which the RFC 1123 date cannot represent.
    */
-  static void addExpirationIfAny(ResponseBuilder responseBuilder, S3KeyReadResult<?> readResult) {
-    readResult.getLifecycleExpiration()
+  static void addExpirationIfAny(ResponseBuilder responseBuilder, Optional<LifecycleExpirationInfo> expiration) {
+    expiration
         .flatMap(ObjectEndpoint::formatExpirationHeader)
         .ifPresent(value -> responseBuilder.header(EXPIRATION_HEADER, value));
   }
@@ -770,7 +774,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     addStoredObjectHeaders(response, key);
 
     addLastModifiedDate(response, key);
-    addExpirationIfAny(response, readResult);
+    addExpirationIfAny(response, readResult.getLifecycleExpiration());
     addTagCountIfAny(response, key);
     addCustomMetadataHeaders(response, key);
     ServerSideEncryption.readHeaders(key).forEach(response::header);
@@ -1348,6 +1352,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       if (StringUtils.isEmpty(metadataCopyDirective) || metadataCopyDirective.equals(CopyDirective.COPY.name())) {
         // The custom metadata will be copied from the source key
         customMetadata = new HashMap<>(sourceKeyDetails.getMetadata());
+        customMetadata.remove(OmKeyInfo.COMPLETED_UPLOAD_ID);
+        customMetadata.remove(OmKeyInfo.COMPLETED_UPLOAD_PARTS);
       } else if (metadataCopyDirective.equals(CopyDirective.REPLACE.name())) {
         // Replace the metadata with the metadata form the request headers
         customMetadata = getCustomMetadataFromHeaders(getHeaders().getRequestHeaders());

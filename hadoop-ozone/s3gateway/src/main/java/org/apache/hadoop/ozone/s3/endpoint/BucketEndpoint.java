@@ -396,6 +396,14 @@ public class BucketEndpoint extends BucketOperationHandler {
       throw newError(S3ErrorTable.NOT_IMPLEMENTED, bucketName);
     }
 
+    // A blank ETag cannot match any object; ignoring it would delete the object without the check the client wants.
+    if (request.getObjects() != null
+        && request.getObjects().stream().anyMatch(o -> o.getETag() != null && StringUtils.isBlank(o.getETag()))) {
+      OS3Exception ex = newError(S3ErrorTable.INVALID_REQUEST, bucketName);
+      ex.setErrorMessage("ETag cannot be empty.");
+      throw ex;
+    }
+
     final OzoneBucket bucket;
     try {
       bucket = context.getBucket(bucketName);
@@ -414,32 +422,42 @@ public class BucketEndpoint extends BucketOperationHandler {
         deleteKeys.add(keyToDelete.getKey());
       }
       long startNanos = context.getStartNanos();
+      int handledKeys = 0;
       try {
         S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
-        undeletedKeyResultMap = bucket.deleteKeys(deleteKeys, true);
-        for (DeleteObject d : request.getObjects()) {
-          ErrorInfo error = undeletedKeyResultMap.get(d.getKey());
-          boolean deleted = error == null ||
-              // if the key is not found, it is assumed to be successfully deleted
-              ResultCodes.KEY_NOT_FOUND.name().equals(error.getCode());
-          if (deleted) {
-            if (!request.isQuiet()) {
-              DeletedObject deletedObject = new DeletedObject(d.getKey());
-              deletedObject.setVersionId(d.getVersionId());
-              result.addDeleted(deletedObject);
+        if (request.hasDeletePrecondition()) {
+          String volumeName = bucket.getVolumeName();
+          for (DeleteObject keyToDelete : request.getObjects()) {
+            deleteSingleObject(volumeName, bucketName, keyToDelete, result, request.isQuiet(), failedDeletes);
+            handledKeys++;
+          }
+        } else {
+          undeletedKeyResultMap = bucket.deleteKeys(deleteKeys, true);
+          for (DeleteObject d : request.getObjects()) {
+            ErrorInfo error = undeletedKeyResultMap.get(d.getKey());
+            boolean deleted = error == null ||
+                // if the key is not found, it is assumed to be successfully deleted
+                ResultCodes.KEY_NOT_FOUND.name().equals(error.getCode());
+            if (deleted) {
+              if (!request.isQuiet()) {
+                DeletedObject deletedObject = new DeletedObject(d.getKey());
+                deletedObject.setVersionId(d.getVersionId());
+                result.addDeleted(deletedObject);
+              }
+            } else {
+              failedDeletes.add(d.getKey());
+              Error deleteError = new Error(d.getKey(), error.getCode(), error.getMessage());
+              deleteError.setVersionId(d.getVersionId());
+              result.addError(deleteError);
             }
-          } else {
-            failedDeletes.add(d.getKey());
-            Error deleteError = new Error(d.getKey(), error.getCode(), error.getMessage());
-            deleteError.setVersionId(d.getVersionId());
-            result.addError(deleteError);
           }
         }
         getMetrics().updateDeleteKeySuccessStats(startNanos);
       } catch (IOException ex) {
         getMetrics().updateDeleteKeyFailureStats(startNanos);
-        // the batch delete failed as a whole, so no key is reported as deleted
-        failedDeletes.addAll(deleteKeys);
+        // Keys deleted one by one before the failure already have their own result. The rest were not deleted;
+        // that is every key when the batch delete fails as a whole.
+        failedDeletes.addAll(deleteKeys.subList(handledKeys, deleteKeys.size()));
         final OMException omEx = (OMException) HddsClientUtils.containsException(ex, OMException.class);
         if (omEx != null) {
           auditMultiDeleteFailure(context, failedDeletes, omEx);
@@ -468,6 +486,43 @@ public class BucketEndpoint extends BucketOperationHandler {
     if (clientContentMD5 != null) {
       S3Utils.validateContentMD5(clientContentMD5, request.getBodyContentMD5(), bucketName);
     }
+  }
+
+  private void deleteSingleObject(String volumeName, String bucketName,
+      DeleteObject deleteObject, MultiDeleteResponse result, boolean quiet,
+      List<String> failedDeletes) throws IOException {
+    String key = deleteObject.getKey();
+    S3ConditionalRequest.DeleteCondition deleteCondition =
+        S3ConditionalRequest.parseDeleteCondition(deleteObject.getETag());
+    try {
+      getClientProtocol().deleteKey(volumeName, bucketName, key, false, deleteCondition.getExpectedETag());
+    } catch (OMException ex) {
+      ResultCodes code = ex.getResult();
+      if (code == ResultCodes.ETAG_MISMATCH || code == ResultCodes.ETAG_NOT_AVAILABLE
+          || (code == ResultCodes.KEY_NOT_FOUND && deleteCondition.hasIfMatch())) {
+        addError(result, deleteObject, S3ErrorTable.PRECOND_FAILED.getCode(),
+            S3ErrorTable.PRECOND_FAILED.getErrorMessage());
+        failedDeletes.add(key);
+        return;
+      }
+      // As in DeleteObject, a missing key and a non-empty directory (PREFIX layout) are not errors.
+      if (code != ResultCodes.KEY_NOT_FOUND && code != ResultCodes.DIRECTORY_NOT_EMPTY) {
+        addError(result, deleteObject, S3ErrorTable.translateResultCode(ex).getCode(), ex.getMessage());
+        failedDeletes.add(key);
+        return;
+      }
+    }
+    if (!quiet) {
+      DeletedObject deletedObject = new DeletedObject(key);
+      deletedObject.setVersionId(deleteObject.getVersionId());
+      result.addDeleted(deletedObject);
+    }
+  }
+
+  private static void addError(MultiDeleteResponse result, DeleteObject deleteObject, String code, String message) {
+    Error error = new Error(deleteObject.getKey(), code, message);
+    error.setVersionId(deleteObject.getVersionId());
+    result.addError(error);
   }
 
   void auditMultiDeleteFailure(S3RequestContext context, List<String> deleteKeys, Throwable ex) {
