@@ -4268,6 +4268,34 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertNull(s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key("data/a")).response().expiration());
   }
 
+  /**
+   * PutObject returns x-amz-expiration for a key that an enabled lifecycle Expiration rule applies to, computed by OM
+   * on commit the same way as for HeadObject.
+   */
+  @Test
+  public void testPutObjectExpirationHeader() {
+    final String bucketName = getBucketName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    LifecycleRule rule = LifecycleRule.builder()
+        .id("expire logs")
+        .prefix("logs/")
+        .status(ExpirationStatus.ENABLED)
+        .expiration(LifecycleExpiration.builder().days(30).build())
+        .build();
+    s3Client.putBucketLifecycleConfiguration(b -> b
+        .bucket(bucketName)
+        .lifecycleConfiguration(BucketLifecycleConfiguration.builder().rules(rule).build()));
+
+    PutObjectResponse put = s3Client.putObject(b -> b.bucket(bucketName).key("logs/a"), RequestBody.fromString("a"));
+    assertNotNull(put.expiration());
+    // As in AWS S3, the rule ID is URL-encoded.
+    assertThat(put.expiration()).endsWith("rule-id=\"expire%20logs\"");
+    assertEquals(s3Client.headObject(b -> b.bucket(bucketName).key("logs/a")).expiration(), put.expiration());
+
+    // No rule applies to a key outside the prefix.
+    assertNull(s3Client.putObject(b -> b.bucket(bucketName).key("data/a"), RequestBody.fromString("a")).expiration());
+  }
+
   @Test
   public void testS3LifecycleConfigurationGet() {
     final String bucketName = getBucketName();

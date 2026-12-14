@@ -711,9 +711,18 @@ public class SnapshotDefragService extends BackgroundService
     }
     LOG.info("Defragmenting snapshot: {} (ID: {})", snapshotInfo.getTableKey(), snapshotInfo.getSnapshotId());
     long start = Time.monotonicNow();
-    // Create a checkpoint of the previous snapshot or the current snapshot if it is the first snapshot in the chain.
-    SnapshotInfo checkpointSnapshotInfo = snapshotInfo.getPathPreviousSnapshotId() == null ? snapshotInfo :
-        SnapshotUtils.getSnapshotInfo(ozoneManager, chainManager, snapshotInfo.getPathPreviousSnapshotId());
+    // Use the nearest active path-previous snapshot. pathPreviousSnapshotId can still reference a deleted
+    // snapshot until purge rewrites the chain.
+    SnapshotInfo activePathPreviousSnapshot =
+        SnapshotUtils.getActivePathPreviousSnapshot(ozoneManager, chainManager, snapshotInfo);
+    if (activePathPreviousSnapshot != null
+        && !activePathPreviousSnapshot.getSnapshotId().equals(snapshotInfo.getPathPreviousSnapshotId())) {
+      LOG.info("Defragmenting {} using active path-previous {} (pathPreviousSnapshotId still points at a deleted "
+              + "snapshot until purge)",
+          snapshotInfo.getTableKey(), activePathPreviousSnapshot.getTableKey());
+    }
+    SnapshotInfo checkpointSnapshotInfo =
+        activePathPreviousSnapshot == null ? snapshotInfo : activePathPreviousSnapshot;
 
     OmMetadataManagerImpl checkpointMetadataManager = createCheckpoint(checkpointSnapshotInfo,
         COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT);
@@ -728,8 +737,8 @@ public class SnapshotDefragService extends BackgroundService
       }
       TablePrefixInfo prefixInfo = ozoneManager.getMetadataManager().getTableBucketPrefix(snapshotInfo.getVolumeName(),
           snapshotInfo.getBucketName());
-      // If first snapshot in the chain perform full defragmentation.
-      boolean isFullDefrag = snapshotInfo.getPathPreviousSnapshotId() == null;
+      // If there is no active path-previous snapshot, perform full defragmentation.
+      boolean isFullDefrag = activePathPreviousSnapshot == null;
       long defragStart = Time.monotonicNow();
       if (isFullDefrag) {
         LOG.info("Performing full defragmentation for snapshot: {} (ID: {})", snapshotInfo.getTableKey(),
