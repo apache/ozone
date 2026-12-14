@@ -289,6 +289,34 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     assertEquals(4, omMetrics.getNumKeyDeletesFails());
   }
 
+  @Test
+  void testDuplicateEntriesObservePriorSuccessfulDeletes() throws Exception {
+    createPreRequisites();
+    String dbKey = addKeyWithETag("key", "current");
+    String plainKey = addKeyWithETag("plain", "current");
+    OMRequest.Builder request = omRequest.toBuilder();
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("key").setExpectedETag("stale"))
+        .addEntries(KeyEntry.newBuilder().setKey("plain"))
+        .addEntries(KeyEntry.newBuilder().setKey("key").setExpectedETag("current"))
+        .addEntries(KeyEntry.newBuilder().setKey("key").setExpectedETag("current"))
+        .addEntries(KeyEntry.newBuilder().setKey("plain").setExpectedETag("*"))
+        .addEntries(KeyEntry.newBuilder().setKey("key"));
+
+    OMClientResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(Status.PARTIAL_DELETE, response.getOMResponse().getStatus());
+    List<DeleteKeyError> errors = response.getOMResponse().getDeleteKeysResponse().getErrorsList();
+    assertThat(errors).allMatch(DeleteKeyError::hasIndex);
+    assertThat(errors).extracting(DeleteKeyError::getIndex, DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
+        .containsExactly(tuple(0, "key", "ETAG_MISMATCH"), tuple(3, "key", "KEY_NOT_FOUND"),
+            tuple(4, "plain", "KEY_NOT_FOUND"));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(dbKey));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(plainKey));
+    assertEquals(2, omMetrics.getNumKeyDeletes());
+    assertEquals(3, omMetrics.getNumKeyDeletesFails());
+  }
+
   private String addKeyWithETag(String key, String eTag) throws Exception {
     OmKeyInfo.Builder builder = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, key, replicationConfig);
     if (eTag != null) {
@@ -508,6 +536,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
       List<DeleteKeyError> keyErrors = omClientResponse.getOMResponse().getDeleteKeysResponse()
           .getErrorsList();
       assertEquals(1, keyErrors.size());
+      assertFalse(keyErrors.get(0).hasIndex());
       assertEquals("dummy", unDeletedKeys.getKeys(0));
       switch (sourceType) {
       case USER:

@@ -83,6 +83,8 @@ import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerClientProtocol;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
@@ -565,6 +567,7 @@ public class TestRpcClient {
     private List<ServiceInfo> services;
     private OMRequest lastServiceInfoRequest;
     private OMRequest lastObjectTaggingRequest;
+    private DeleteKeyError.Builder deleteError;
 
     @Override
     public OMResponse submitRequest(OMRequest request) throws IOException {
@@ -599,6 +602,10 @@ public class TestRpcClient {
       if (request.getCmdType() == Type.GetObjectTagging) {
         lastObjectTaggingRequest = request;
         throw new IOException("Reached OM after version check");
+      }
+      if (request.getCmdType() == Type.DeleteKeys && deleteError != null) {
+        return OMResponse.newBuilder().setCmdType(Type.DeleteKeys).setStatus(Status.PARTIAL_DELETE).setSuccess(false)
+            .setDeleteKeysResponse(DeleteKeysResponse.newBuilder().setStatus(false).addErrors(deleteError)).build();
       }
       return super.submitRequest(request);
     }
@@ -1248,6 +1255,34 @@ public class TestRpcClient {
           assertThat(error).hasMessage("OzoneManager does not support conditional key deletion.");
           assertThat(requests).isEmpty();
         }
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class, names = {"MULTIPART_PART_RENUMBERING", "CONDITIONAL_DELETE_KEYS"})
+  void testDuplicateDeleteErrorsAcrossOmVersions(OzoneManagerVersion version) throws IOException {
+    boolean indexed = version == OzoneManagerVersion.CONDITIONAL_DELETE_KEYS;
+    VersionedOmTransport transport = new VersionedOmTransport();
+    transport.version = version;
+    transport.deleteError = DeleteKeyError.newBuilder().setKey("dup").setErrorCode("ACCESS_DENIED");
+    if (indexed) {
+      transport.deleteError.setIndex(2);
+    }
+    RpcClient client = createRpcClient(transport);
+    try {
+      KeyEntry dup = KeyEntry.newBuilder().setKey("dup").build();
+      List<KeyEntry> entries = Arrays.asList(dup, KeyEntry.newBuilder().setKey("other").build(), dup);
+      assertThat(client.deleteKeyEntries("vol", "bucket", entries, true).keySet())
+          .containsExactlyInAnyOrderElementsOf(indexed ? Collections.singletonList(2) : Arrays.asList(0, 2));
+      List<String> names = Arrays.asList("dup", "other", "dup");
+      assertThat(client.deleteKeys("vol", "bucket", names, true)).containsOnlyKeys("dup");
+      if (indexed) {
+        transport.deleteError.clearIndex();
+        assertThatThrownBy(() -> client.deleteKeyEntries("vol", "bucket", entries, true))
+            .isInstanceOf(IOException.class).hasMessageContaining("Invalid DeleteKeys error index");
       }
     } finally {
       client.close();

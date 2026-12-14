@@ -18,11 +18,14 @@
 package org.apache.hadoop.ozone.om.protocolPB;
 
 import java.io.IOException;
+import java.util.List;
+import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadList;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadListParts;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyHint;
 
 /**
@@ -30,6 +33,9 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadCon
  * when communicating with Ozone Manager.
  */
 public interface OzoneManagerClientProtocol extends OzoneManagerProtocol {
+  /** Returns the individual failures without merging entries that share a key name. */
+  List<DeleteKeyError> deleteKeyEntries(OmDeleteKeys deleteKeys, boolean quiet) throws IOException;
+
   /**
    * Lists the parts of a multipart upload.
    * @param assumeS3Context if true, OM resolves the S3 volume and ignores the given volume name.

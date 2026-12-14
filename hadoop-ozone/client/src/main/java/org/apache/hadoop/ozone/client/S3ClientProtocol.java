@@ -414,7 +414,7 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
-  public Map<String, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<KeyEntry> keys,
+  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<KeyEntry> keys,
       boolean quiet) throws IOException {
     return delegate.deleteKeyEntries(volumeName, bucketName, keys, quiet);
   }

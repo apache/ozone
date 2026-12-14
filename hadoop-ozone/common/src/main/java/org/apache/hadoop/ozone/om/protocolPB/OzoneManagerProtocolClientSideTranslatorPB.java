@@ -37,6 +37,7 @@ import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -133,6 +134,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DBUpdat
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteBucketRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteBucketTaggingRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteLifecycleConfigurationRequest;
@@ -1081,6 +1083,15 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
   @Override
   public Map<String, ErrorInfo> deleteKeys(OmDeleteKeys deleteKeys, boolean quiet)
       throws IOException {
+    Map<String, ErrorInfo> keyToErrors = new HashMap<>();
+    for (DeleteKeyError error : deleteKeyEntries(deleteKeys, quiet)) {
+      keyToErrors.put(error.getKey(), new ErrorInfo(error.getErrorCode(), error.getErrorMsg()));
+    }
+    return keyToErrors;
+  }
+
+  @Override
+  public List<DeleteKeyError> deleteKeyEntries(OmDeleteKeys deleteKeys, boolean quiet) throws IOException {
     DeleteKeysRequest.Builder req = DeleteKeysRequest.newBuilder();
     DeleteKeyArgs deletedKeys = DeleteKeyArgs.newBuilder()
         .setBucketName(deleteKeys.getBucket())
@@ -1092,20 +1103,11 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         .build();
     OMResponse omResponse = submitRequest(omRequest);
 
-    Map<String, ErrorInfo> keyToErrors = new HashMap<>();
     if (quiet && omResponse.getStatus() == PARTIAL_DELETE) {
-      // PARTIAL_DELETE means the batch was processed and only some keys failed; those are reported per key
-      // in the returned map. Any other non-OK status means the whole request failed.
-      List<OzoneManagerProtocolProtos.DeleteKeyError> errors =
-          omResponse.getDeleteKeysResponse().getErrorsList();
-      for (OzoneManagerProtocolProtos.DeleteKeyError deleteKeyError : errors) {
-        keyToErrors.put(deleteKeyError.getKey(),
-            new ErrorInfo(deleteKeyError.getErrorCode(), deleteKeyError.getErrorMsg()));
-      }
-    } else {
-      handleError(omResponse);
+      return omResponse.getDeleteKeysResponse().getErrorsList();
     }
-    return keyToErrors;
+    handleError(omResponse);
+    return Collections.emptyList();
   }
 
   /**

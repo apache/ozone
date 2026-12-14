@@ -426,7 +426,7 @@ public class BucketEndpoint extends BucketOperationHandler {
     }
 
     List<String> failedDeletes = new ArrayList<>();
-    Map<String, ErrorInfo> errors = Collections.emptyMap();
+    Map<Integer, ErrorInfo> errors = Collections.emptyMap();
     if (request.getObjects() != null) {
       long startNanos = context.getStartNanos();
       try {
@@ -448,8 +448,9 @@ public class BucketEndpoint extends BucketOperationHandler {
       }
     }
 
-    for (DeleteObject object : objects) {
-      ErrorInfo error = errors.get(object.getKey());
+    for (int i = 0; i < objects.size(); i++) {
+      DeleteObject object = objects.get(i);
+      ErrorInfo error = errors.get(i);
       ResultCodes code = error == null ? null
           : EnumUtils.getEnum(ResultCodes.class, error.getCode(), ResultCodes.INTERNAL_ERROR);
       boolean missing = code == ResultCodes.KEY_NOT_FOUND;

@@ -186,8 +186,8 @@ public class TestPermissionCheck {
   @Test
   public void testDeleteKeys() throws IOException, OS3Exception {
     when(objectStore.getVolume(anyString())).thenReturn(volume);
-    final Map<String, ErrorInfo> deleteErrors = Collections.singletonMap(
-        "deleteKeyName", new ErrorInfo("ACCESS_DENIED", "ACL check failed"));
+    final Map<Integer, ErrorInfo> deleteErrors = Collections.singletonMap(0, new ErrorInfo("ACCESS_DENIED",
+        "ACL check failed"));
     when(bucket.deleteKeyEntries(any(), anyBoolean())).thenReturn(deleteErrors);
 
     final BucketEndpoint bucketEndpoint = EndpointBuilder.newBucketEndpointBuilder()

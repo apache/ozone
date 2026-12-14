@@ -889,8 +889,8 @@ public class OzoneBucket extends WithMetadata {
     return proxy.deleteKeys(volumeName, name, keyList, quiet);
   }
 
-  /** Deletes a batch in which each key can have its own ETag precondition. */
-  public Map<String, ErrorInfo> deleteKeyEntries(List<KeyEntry> keys, boolean quiet) throws IOException {
+  /** Returns failures by zero-based request index, including for repeated key names. */
+  public Map<Integer, ErrorInfo> deleteKeyEntries(List<KeyEntry> keys, boolean quiet) throws IOException {
     return proxy.deleteKeyEntries(volumeName, name, keys, quiet);
   }
 

@@ -753,8 +753,8 @@ public interface ClientProtocol {
                                     List<String> keyNameList, boolean quiet)
       throws IOException;
 
-  /** Deletes a batch in which each key can have its own ETag precondition. */
-  Map<String, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<KeyEntry> keys,
+  /** Returns failures by zero-based request index, including for repeated key names. */
+  Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<KeyEntry> keys,
       boolean quiet) throws IOException;
 
   /**

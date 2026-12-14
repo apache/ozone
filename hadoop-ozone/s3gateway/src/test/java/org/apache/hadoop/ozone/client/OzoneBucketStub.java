@@ -693,13 +693,15 @@ public final class OzoneBucketStub extends OzoneBucket {
   }
 
   @Override
-  public Map<String, ErrorInfo> deleteKeyEntries(List<KeyEntry> keys, boolean quiet) throws IOException {
-    Map<String, ErrorInfo> errors = new HashMap<>();
-    for (KeyEntry key : keys) {
+  public Map<Integer, ErrorInfo> deleteKeyEntries(List<KeyEntry> keys, boolean quiet) throws IOException {
+    Map<Integer, ErrorInfo> errors = new HashMap<>();
+    // Apply the batch to the in-memory bucket in order so duplicate keys observe earlier deletes.
+    for (int i = 0; i < keys.size(); i++) {
+      KeyEntry key = keys.get(i);
       try {
         deleteKey(key.getKey(), key.hasExpectedETag() ? key.getExpectedETag() : null);
       } catch (OMException ex) {
-        errors.put(key.getKey(), new ErrorInfo(ex.getResult().name(), ex.getMessage()));
+        errors.put(i, new ErrorInfo(ex.getResult().name(), ex.getMessage()));
       }
     }
     return errors;
