@@ -21,6 +21,7 @@ import static org.apache.hadoop.security.UserGroupInformation.AuthenticationMeth
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -28,6 +29,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.protobuf.ServiceException;
 import java.lang.reflect.Modifier;
 import java.net.InetAddress;
 import java.util.HashSet;
@@ -36,6 +38,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.ipc_.RPC;
 import org.apache.hadoop.ipc_.Server;
@@ -225,6 +229,83 @@ class TestOMExecutionFlow {
 
     assertSame(cached, new OMExecutionFlow(ozoneManager).postExecute(request, cached));
     verify(ozoneManager, never()).getMetadataManager();
+  }
+
+  @Test
+  void testWriteRequestIsTraced() throws Exception {
+    OzoneManager ozoneManager = mock(OzoneManager.class);
+    OMPerformanceMetrics metrics = mock(OMPerformanceMetrics.class);
+    OzoneManagerRatisServer ratisServer = mock(OzoneManagerRatisServer.class);
+    when(ozoneManager.getPerfMetrics()).thenReturn(metrics);
+    when(metrics.getPreExecuteLatencyNs()).thenReturn(mock(ConcurrentMutableRate.class));
+    when(ozoneManager.getOmRatisServer()).thenReturn(ratisServer);
+    when(ratisServer.submitRequest(any(OMRequest.class), eq(true))).thenReturn(successResponse());
+
+    OMRequest request = OMRequest.newBuilder()
+        .setCmdType(Type.EchoRPC)
+        .setClientId("client-id")
+        .setUserInfo(UserInfo.newBuilder().setUserName("user").setRemoteAddress("127.0.0.1"))
+        .build();
+
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      TracingUtil.executeInNewSpan("request", () -> new OMExecutionFlow(ozoneManager).submit(request, true));
+
+      collector.assertParent("OMEchoRPCWriteRequest.preExecute", "request");
+      collector.assertParent("submitToRatis", "request");
+      collector.assertNotError("OMEchoRPCWriteRequest.preExecute");
+      collector.assertNotError("submitToRatis");
+    }
+  }
+
+  @Test
+  void testFailedResponseMarksSubmitToRatisSpanError() throws Exception {
+    OzoneManager ozoneManager = mock(OzoneManager.class);
+    OMPerformanceMetrics metrics = mock(OMPerformanceMetrics.class);
+    OzoneManagerRatisServer ratisServer = mock(OzoneManagerRatisServer.class);
+    when(ozoneManager.getPerfMetrics()).thenReturn(metrics);
+    when(metrics.getPreExecuteLatencyNs()).thenReturn(mock(ConcurrentMutableRate.class));
+    when(ozoneManager.getOmRatisServer()).thenReturn(ratisServer);
+    when(ratisServer.submitRequest(any(OMRequest.class), eq(true))).thenReturn(OMResponse.newBuilder()
+        .setCmdType(Type.EchoRPC)
+        .setSuccess(false)
+        .setStatus(Status.INTERNAL_ERROR)
+        .build());
+
+    OMRequest request = OMRequest.newBuilder()
+        .setCmdType(Type.EchoRPC)
+        .setClientId("client-id")
+        .setUserInfo(UserInfo.newBuilder().setUserName("user").setRemoteAddress("127.0.0.1"))
+        .build();
+
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      new OMExecutionFlow(ozoneManager).submit(request, true);
+
+      collector.assertError("submitToRatis", "");
+    }
+  }
+
+  @Test
+  void testSubmitToRatisFailureIsRecordedOnItsSpan() throws Exception {
+    OzoneManager ozoneManager = mock(OzoneManager.class);
+    OMPerformanceMetrics metrics = mock(OMPerformanceMetrics.class);
+    OzoneManagerRatisServer ratisServer = mock(OzoneManagerRatisServer.class);
+    when(ozoneManager.getPerfMetrics()).thenReturn(metrics);
+    when(metrics.getPreExecuteLatencyNs()).thenReturn(mock(ConcurrentMutableRate.class));
+    when(ozoneManager.getOmRatisServer()).thenReturn(ratisServer);
+    when(ratisServer.submitRequest(any(OMRequest.class), eq(true))).thenThrow(new ServiceException("ratis down"));
+
+    OMRequest request = OMRequest.newBuilder()
+        .setCmdType(Type.EchoRPC)
+        .setClientId("client-id")
+        .setUserInfo(UserInfo.newBuilder().setUserName("user").setRemoteAddress("127.0.0.1"))
+        .build();
+
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      assertThrows(ServiceException.class, () -> new OMExecutionFlow(ozoneManager).submit(request, true));
+
+      collector.assertError("submitToRatis", "ratis down");
+      collector.assertExceptionRecorded("submitToRatis", ServiceException.class);
+    }
   }
 
   private static boolean overridesPostExecute(Class<? extends OMClientRequest> requestClass) {
