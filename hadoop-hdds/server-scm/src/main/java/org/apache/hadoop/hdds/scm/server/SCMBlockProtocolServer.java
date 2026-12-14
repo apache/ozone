@@ -240,6 +240,9 @@ public class SCMBlockProtocolServer implements
           num, size, excludeList);
     }
     try {
+      // Two lookups of the same address with different uses. client is a topology node, used only to sort each
+      // pipeline's datanodes by distance; for a host that is not a datanode it is resolved through the DNS to switch
+      // mapping. localDatanode is the datanode registered at that address, used to prefer a pipeline on it.
       final Node client = sortDatanodes ? getClientNode(clientMachine) : null;
       final DatanodeDetails localDatanode = preferClientLocalPipeline ? getLocalDatanode(clientMachine) : null;
       for (int i = 0; i < num; i++) {
@@ -460,6 +463,8 @@ public class SCMBlockProtocolServer implements
       return null;
     }
     final DatanodeInfo datanode = (DatanodeInfo) datanodes.get(0);
+    // The block may go into an open container that already exists, but a datanode with no room for another container
+    // is nearly full, so stop steering this host's writes to it. The choose policy can still pick its pipelines.
     return nodeManager.hasAvailableSpace(datanode) ? datanode : null;
   }
 
