@@ -29,6 +29,7 @@ import static org.apache.ozone.rocksdb.util.RdbUtil.getLiveSSTFilesForCFs;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.graph.GraphBuilder;
 import com.google.common.graph.MutableGraph;
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -49,11 +50,15 @@ import java.util.Set;
 import java.util.Stack;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
-import org.apache.commons.lang3.tuple.Pair;
+import org.apache.commons.pool2.impl.GenericObjectPoolConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.Scheduler;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
@@ -70,9 +75,10 @@ import org.apache.hadoop.ozone.om.SnapshotChainManager;
 import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.lock.HierarchicalResourceLockManager;
 import org.apache.hadoop.ozone.om.lock.HierarchicalResourceLockManager.HierarchicalResourceLock;
-import org.apache.hadoop.ozone.om.upgrade.OMLayoutVersionManager;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
 import org.apache.hadoop.ozone.util.ObjectSerializer;
 import org.apache.hadoop.ozone.util.YamlSerializer;
+import org.apache.hadoop.util.Time;
 import org.apache.ratis.util.function.CheckedFunction;
 import org.apache.ratis.util.function.CheckedSupplier;
 import org.rocksdb.LiveFileMetaData;
@@ -119,7 +125,7 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
   private volatile boolean closed;
 
   public OmSnapshotLocalDataManager(OMMetadataManager omMetadataManager,
-      SnapshotChainManager snapshotChainManager, OMLayoutVersionManager omLayoutVersionManager,
+      SnapshotChainManager snapshotChainManager, OMVersionManager omVersionManager,
       CheckedFunction<SnapshotInfo, OmMetadataManagerImpl, IOException> defaultSnapProvider,
       OzoneConfiguration configuration) throws IOException {
     this.localDataGraph = GraphBuilder.directed().build();
@@ -134,7 +140,7 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
     };
     this.versionNodeMap = new ConcurrentHashMap<>();
     this.internalLock = new ReentrantReadWriteLock();
-    init(configuration, snapshotChainManager, omLayoutVersionManager, defaultSnapProvider);
+    init(configuration, snapshotChainManager, omVersionManager, defaultSnapProvider);
   }
 
   public Map<UUID, SnapshotVersionsMeta> getVersionNodeMapUnmodifiable() {
@@ -187,7 +193,7 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
                    long dbTxnSeqNumber = lfms.stream().mapToLong(LiveFileMetaData::largestSeqno).max().orElse(0L);
                    OmSnapshotLocalData localData = new OmSnapshotLocalData(snapshotInfo.getSnapshotId(),
                        lfms, snapshotInfo.getPathPreviousSnapshotId(), null, dbTxnSeqNumber);
-                   return Pair.of(localData, null);
+                   return new LoadedLocalData(localData, null);
                  })) {
       snapshotLocalData.commit();
     }
@@ -287,33 +293,98 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
   }
 
   void addVersionNodeWithDependents(OmSnapshotLocalData snapshotLocalData) throws IOException {
-    if (versionNodeMap.containsKey(snapshotLocalData.getSnapshotId())) {
-      return;
+    addVersionNodeWithDependents(snapshotLocalData.getSnapshotId(), new SnapshotVersionsMeta(snapshotLocalData),
+        Collections.emptyMap(), null);
+  }
+
+  /**
+   * Adds version nodes for the supplied snapshot local data and any unloaded previous snapshots it depends on.
+   * The graph must contain the previous snapshot's version node before the current snapshot's version node can be
+   * added. This method walks the previous-snapshot chain using persisted YAML metadata and processes the stack in
+   * dependency order.
+   *
+   * @param snapshotId id of the snapshot to add to the version graph
+   * @param versionsMeta version metadata of the snapshot to add to the version graph
+   * @param loadedVersions version metadata already parsed from YAML, used instead of reloading a previous snapshot
+   * @param failedFilePaths when non-null, a previous snapshot YAML that cannot be loaded or whose snapshotId does not
+   *     match its path is skipped instead of thrown, and its path is recorded here so it is not reloaded during
+   *     startup (a path recorded here is not logged again on subsequent lookups)
+   * @return true if the snapshot local data was added or was already present, false if skipped due to an unloadable or
+   *     mismatched previous snapshot
+   * @throws IOException if a required YAML load fails, or the loaded snapshotId does not match, when failedFilePaths is
+   *     null
+   */
+  private boolean addVersionNodeWithDependents(UUID snapshotId, SnapshotVersionsMeta versionsMeta,
+      Map<UUID, SnapshotVersionsMeta> loadedVersions, Set<String> failedFilePaths) throws IOException {
+    if (versionNodeMap.containsKey(snapshotId)) {
+      return true;
     }
     Set<UUID> visitedSnapshotIds = new HashSet<>();
-    Stack<Pair<UUID, SnapshotVersionsMeta>> stack = new Stack<>();
-    stack.push(Pair.of(snapshotLocalData.getSnapshotId(), new SnapshotVersionsMeta(snapshotLocalData)));
+    Stack<SnapshotIdVersionsMeta> stack = new Stack<>();
+    stack.push(new SnapshotIdVersionsMeta(snapshotId, versionsMeta));
     while (!stack.isEmpty()) {
-      Pair<UUID, SnapshotVersionsMeta> versionNodeToProcess = stack.peek();
-      UUID snapId = versionNodeToProcess.getLeft();
-      SnapshotVersionsMeta snapshotVersionsMeta = versionNodeToProcess.getRight();
+      SnapshotIdVersionsMeta versionNodeToProcess = stack.peek();
+      UUID snapId = versionNodeToProcess.snapshotId();
+      SnapshotVersionsMeta snapshotVersionsMeta = versionNodeToProcess.versionsMeta();
       if (visitedSnapshotIds.contains(snapId)) {
         addSnapshotVersionMeta(snapId, snapshotVersionsMeta);
         stack.pop();
       } else {
         UUID prevSnapId = snapshotVersionsMeta.getPreviousSnapshotId();
-        if (prevSnapId != null && !versionNodeMap.containsKey(prevSnapId)) {
+        SnapshotVersionsMeta loadedPrevVersionsMeta = prevSnapId == null ? null : loadedVersions.get(prevSnapId);
+        if (loadedPrevVersionsMeta != null && !versionNodeMap.containsKey(prevSnapId)) {
+          stack.push(new SnapshotIdVersionsMeta(prevSnapId, loadedPrevVersionsMeta));
+        } else if (prevSnapId != null && !versionNodeMap.containsKey(prevSnapId)) {
           File previousSnapshotLocalDataFile = new File(getSnapshotLocalPropertyYamlPath(prevSnapId));
-          OmSnapshotLocalData prevSnapshotLocalData = snapshotLocalDataSerializer.load(previousSnapshotLocalDataFile);
-          if (!prevSnapId.equals(prevSnapshotLocalData.getSnapshotId())) {
-            throw new IOException("SnapshotId mismatch: expected " + prevSnapId +
-                " but found " + prevSnapshotLocalData.getSnapshotId() +
-                " in file " + previousSnapshotLocalDataFile.getAbsolutePath());
+          OmSnapshotLocalData prevSnapshotLocalData;
+          if (failedFilePaths != null) {
+            Optional<OmSnapshotLocalData> loadedLocalData =
+                tryLoadSnapshotLocalData(previousSnapshotLocalDataFile, failedFilePaths);
+            if (!loadedLocalData.isPresent()) {
+              // tryLoadSnapshotLocalData recorded this path in failedFilePaths (logging the underlying failure the
+              // first time it was seen). Skip this snapshot so it is not added to the version graph.
+              return false;
+            }
+            prevSnapshotLocalData = loadedLocalData.get();
+          } else {
+            prevSnapshotLocalData = OmSnapshotLocalDataYaml.loadWithoutSstFiles(previousSnapshotLocalDataFile);
           }
-          stack.push(Pair.of(prevSnapshotLocalData.getSnapshotId(), new SnapshotVersionsMeta(prevSnapshotLocalData)));
+          if (!prevSnapId.equals(prevSnapshotLocalData.getSnapshotId())) {
+            String mismatch = "Expected SnapshotId " + prevSnapId +
+                " but found " + prevSnapshotLocalData.getSnapshotId() +
+                " in file " + previousSnapshotLocalDataFile.getAbsolutePath();
+            if (failedFilePaths != null) {
+              failedFilePaths.add(previousSnapshotLocalDataFile.getAbsolutePath());
+              LOG.error("Skipping snapshot local data for snapshot {} because previous snapshot local data yaml {} " +
+                  "has a mismatched snapshotId: {}", snapId, previousSnapshotLocalDataFile.getAbsolutePath(), mismatch);
+              return false;
+            }
+            throw new IOException(mismatch);
+          }
+          stack.push(new SnapshotIdVersionsMeta(prevSnapshotLocalData.getSnapshotId(),
+              new SnapshotVersionsMeta(prevSnapshotLocalData)));
         }
         visitedSnapshotIds.add(snapId);
       }
+    }
+    return true;
+  }
+
+  /**
+   * Loads the snapshot ids and versions of a local data YAML, without its SST file lists.
+   */
+  private Optional<OmSnapshotLocalData> tryLoadSnapshotLocalData(File localDataFile, Set<String> failedFilePaths) {
+    String path = localDataFile.getAbsolutePath();
+    if (failedFilePaths.contains(path)) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(OmSnapshotLocalDataYaml.loadWithoutSstFiles(localDataFile));
+    } catch (IOException e) {
+      failedFilePaths.add(path);
+      LOG.error("Skipping snapshot local data file {} because it could not be loaded. " +
+          "Snapshot defrag and snapshot diff may be unavailable for the affected snapshot.", path, e);
+      return Optional.empty();
     }
   }
 
@@ -342,14 +413,14 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
   }
 
   private void init(OzoneConfiguration configuration, SnapshotChainManager chainManager,
-      OMLayoutVersionManager layoutVersionManager,
+      OMVersionManager omVersionManager,
       CheckedFunction<SnapshotInfo, OmMetadataManagerImpl, IOException> defaultSnapProvider) throws IOException {
     this.locks = omMetadataManager.getHierarchicalLockManager();
     this.snapshotToBeCheckedForOrphans = new ConcurrentHashMap<>();
     RDBStore store = (RDBStore) omMetadataManager.getStore();
     String checkpointPrefix = store.getDbLocation().getName();
     File snapshotDir = new File(store.getSnapshotsParentDir());
-    boolean upgradeNeeded = !layoutVersionManager.isAllowed(SNAPSHOT_DEFRAG);
+    boolean upgradeNeeded = !omVersionManager.isAllowed(SNAPSHOT_DEFRAG);
     if (upgradeNeeded) {
       addMissingSnapshotYamlFiles(defaultSnapProvider);
     }
@@ -359,16 +430,18 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
       throw new IOException("Error while listing yaml files inside directory: " + snapshotDir.getAbsolutePath());
     }
     Arrays.sort(localDataFiles, Comparator.comparing(File::getName));
-    for (File localDataFile : localDataFiles) {
-      OmSnapshotLocalData snapshotLocalData = snapshotLocalDataSerializer.load(localDataFile);
-      File file = new File(getSnapshotLocalPropertyYamlPath(snapshotLocalData.getSnapshotId()));
-      String expectedPath = file.getAbsolutePath();
-      String actualPath = localDataFile.getAbsolutePath();
-      if (!expectedPath.equals(actualPath)) {
-        throw new IOException("Unexpected path for local data file with snapshotId:" + snapshotLocalData.getSnapshotId()
-            + " : " + actualPath + ". " + "Expected: " + expectedPath);
+    Set<String> failedFilePaths = ConcurrentHashMap.newKeySet();
+    List<SnapshotIdVersionsMeta> loadedFiles = loadVersionsMeta(localDataFiles, failedFilePaths);
+    Map<UUID, SnapshotVersionsMeta> loadedVersions = new HashMap<>();
+    loadedFiles.forEach(loaded -> loadedVersions.put(loaded.snapshotId(), loaded.versionsMeta()));
+    for (SnapshotIdVersionsMeta loaded : loadedFiles) {
+      if (!addVersionNodeWithDependents(loaded.snapshotId(), loaded.versionsMeta(), loadedVersions, failedFilePaths)) {
+        // A previous snapshot in the dependency chain could not be loaded, so this snapshot was not added to the
+        // version graph. Record its path as failed so later snapshots that depend on it short-circuit in
+        // tryLoadSnapshotLocalData instead of reparsing this YAML.
+        loadedVersions.remove(loaded.snapshotId());
+        failedFilePaths.add(new File(getSnapshotLocalPropertyYamlPath(loaded.snapshotId())).getAbsolutePath());
       }
-      addVersionNodeWithDependents(snapshotLocalData);
     }
     for (UUID snapshotId : versionNodeMap.keySet()) {
       incrementOrphanCheckCount(snapshotId);
@@ -391,12 +464,71 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
 
   }
 
-  private void checkOrphanSnapshotVersions(OMMetadataManager metadataManager, SnapshotChainManager chainManager)
+  /**
+   * Parses each YAML exactly once, in parallel, keeping only its version metadata. A YAML lists every SST file of its
+   * snapshot, so with many snapshots this parse dominates OM startup.
+   *
+   * @return snapshot id and version metadata of each loaded file, in the order of localDataFiles
+   */
+  private List<SnapshotIdVersionsMeta> loadVersionsMeta(File[] localDataFiles, Set<String> failedFilePaths)
       throws IOException {
+    // The serializer pools GenericObjectPoolConfig.DEFAULT_MAX_TOTAL Yaml instances, so more threads would only wait.
+    int threads = Math.min(Runtime.getRuntime().availableProcessors(), GenericObjectPoolConfig.DEFAULT_MAX_TOTAL);
+    ExecutorService executor = Executors.newFixedThreadPool(threads,
+        new ThreadFactoryBuilder().setNameFormat("SnapshotLocalDataLoader-%d").setDaemon(true).build());
+    try {
+      List<Future<SnapshotIdVersionsMeta>> futures = new ArrayList<>();
+      for (File localDataFile : localDataFiles) {
+        futures.add(executor.submit(() -> loadVersionsMeta(localDataFile, failedFilePaths)));
+      }
+      List<SnapshotIdVersionsMeta> loadedFiles = new ArrayList<>();
+      for (Future<SnapshotIdVersionsMeta> future : futures) {
+        SnapshotIdVersionsMeta loaded = future.get();
+        if (loaded != null) {
+          loadedFiles.add(loaded);
+        }
+      }
+      return loadedFiles;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IOException("Interrupted while loading snapshot local data files", e);
+    } catch (ExecutionException e) {
+      throw new IOException("Failed to load snapshot local data files", e.getCause());
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  private SnapshotIdVersionsMeta loadVersionsMeta(File localDataFile, Set<String> failedFilePaths) {
+    Optional<OmSnapshotLocalData> loadedLocalData = tryLoadSnapshotLocalData(localDataFile, failedFilePaths);
+    if (!loadedLocalData.isPresent()) {
+      return null;
+    }
+    OmSnapshotLocalData snapshotLocalData = loadedLocalData.get();
+    File file = new File(getSnapshotLocalPropertyYamlPath(snapshotLocalData.getSnapshotId()));
+    String expectedPath = file.getAbsolutePath();
+    String actualPath = localDataFile.getAbsolutePath();
+    if (!expectedPath.equals(actualPath)) {
+      failedFilePaths.add(actualPath);
+      LOG.error("Skipping snapshot local data file {} because its stored snapshotId {} does not match its path. " +
+          "Expected path: {}.", actualPath, snapshotLocalData.getSnapshotId(), expectedPath);
+      return null;
+    }
+    return new SnapshotIdVersionsMeta(snapshotLocalData.getSnapshotId(), new SnapshotVersionsMeta(snapshotLocalData));
+  }
+
+  @VisibleForTesting
+  void checkOrphanSnapshotVersions(OMMetadataManager metadataManager, SnapshotChainManager chainManager) {
     for (Map.Entry<UUID, Integer> entry : snapshotToBeCheckedForOrphans.entrySet()) {
       UUID snapshotId = entry.getKey();
       int countBeforeCheck = entry.getValue();
-      checkOrphanSnapshotVersions(metadataManager, chainManager, snapshotId);
+      try {
+        checkOrphanSnapshotVersions(metadataManager, chainManager, snapshotId);
+      } catch (IOException e) {
+        // Keep the count so the snapshot is retried in the next run.
+        LOG.error("Failed to check orphan versions for snapshot {}, will retry in the next run", snapshotId, e);
+        continue;
+      }
       decrementOrphanCheckCount(snapshotId, countBeforeCheck);
     }
   }
@@ -608,7 +740,7 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
     }
 
     protected ReadableOmSnapshotLocalDataProvider(UUID snapshotId, boolean readLock,
-        CheckedSupplier<Pair<OmSnapshotLocalData, File>, IOException> snapshotLocalDataSupplier,
+        CheckedSupplier<LoadedLocalData, IOException> snapshotLocalDataSupplier,
         UUID snapshotIdToBeResolved, boolean isSnapshotToBeResolvedNullable) throws IOException {
       this.snapshotId = snapshotId;
       LockDataProviderInitResult result = initialize(readLock, snapshotId, snapshotIdToBeResolved,
@@ -643,19 +775,19 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
      */
     private LockDataProviderInitResult initialize(
         boolean readLock, UUID snapId, UUID toResolveSnapshotId, boolean isSnapshotToBeResolvedNullable,
-        CheckedSupplier<Pair<OmSnapshotLocalData, File>, IOException> snapshotLocalDataSupplier) throws IOException {
+        CheckedSupplier<LoadedLocalData, IOException> snapshotLocalDataSupplier) throws IOException {
       HierarchicalResourceLock snapIdLock = null;
       HierarchicalResourceLock previousReadLockAcquired = null;
       try {
         snapIdLock = acquireLock(snapId, readLock);
         snapshotLocalDataSupplier = snapshotLocalDataSupplier == null ? () -> {
           File snapshotLocalDataFile = new File(getSnapshotLocalPropertyYamlPath(snapId));
-          return Pair.of(snapshotLocalDataSerializer.load(snapshotLocalDataFile), snapshotLocalDataFile);
+          return new LoadedLocalData(snapshotLocalDataSerializer.load(snapshotLocalDataFile), snapshotLocalDataFile);
         } : snapshotLocalDataSupplier;
-        Pair<OmSnapshotLocalData, File> pair = snapshotLocalDataSupplier.get();
-        OmSnapshotLocalData ssLocalData = pair.getKey();
+        LoadedLocalData loadedLocalData = snapshotLocalDataSupplier.get();
+        OmSnapshotLocalData ssLocalData = loadedLocalData.localData();
         if (!Objects.equals(ssLocalData.getSnapshotId(), snapId)) {
-          String loadPath = pair.getValue() == null ? null : pair.getValue().getAbsolutePath();
+          String loadPath = loadedLocalData.file() == null ? null : loadedLocalData.file().getAbsolutePath();
           throw new IOException("SnapshotId in path : " + loadPath + " contains snapshotLocalData corresponding " +
               "to snapshotId " + ssLocalData.getSnapshotId() + ". Expected snapshotId " + snapId);
         }
@@ -835,7 +967,7 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
     }
 
     private WritableOmSnapshotLocalDataProvider(UUID snapshotId,
-        CheckedSupplier<Pair<OmSnapshotLocalData, File>, IOException> snapshotLocalDataSupplier) throws IOException {
+        CheckedSupplier<LoadedLocalData, IOException> snapshotLocalDataSupplier) throws IOException {
       super(snapshotId, false, snapshotLocalDataSupplier, null, false);
     }
 
@@ -895,8 +1027,10 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
     }
 
     public synchronized void commit() throws IOException {
+      SnapshotVersionsMeta existingVersionsMeta = getVersionNodeMap().get(super.snapshotId);
       // Validate modification and commit the changes.
       SnapshotVersionsMeta localDataVersionNodes = validateModification(super.snapshotLocalData);
+      boolean persistLastDefragTime = shouldUpdateLastDefragTime(existingVersionsMeta, localDataVersionNodes);
       // Need to update the disk state if and only if the dirty bit is set.
       if (isDirty()) {
         String filePath = getSnapshotLocalPropertyYamlPath(super.snapshotId);
@@ -911,9 +1045,19 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
           if (tmpFileExists) {
             throw new IOException("Unable to delete tmp file " + tmpFilePath);
           }
-          snapshotLocalDataSerializer.save(new File(tmpFilePath), super.snapshotLocalData);
+          Long committedLastDefragTime = null;
+          OmSnapshotLocalData snapshotLocalDataToPersist = super.snapshotLocalData;
+          if (persistLastDefragTime) {
+            committedLastDefragTime = Time.now();
+            snapshotLocalDataToPersist = super.snapshotLocalData.copyObject();
+            snapshotLocalDataToPersist.setLastDefragTime(committedLastDefragTime);
+          }
+          snapshotLocalDataSerializer.save(new File(tmpFilePath), snapshotLocalDataToPersist);
           Files.move(tmpFile.toPath(), Paths.get(filePath), StandardCopyOption.ATOMIC_MOVE,
               StandardCopyOption.REPLACE_EXISTING);
+          if (committedLastDefragTime != null) {
+            super.snapshotLocalData.setLastDefragTime(committedLastDefragTime);
+          }
         } else if (snapshotLocalDataFile.exists()) {
           LOG.info("Deleting YAML file corresponding to snapshotId: {} in path : {}",
               super.snapshotId, snapshotLocalDataFile.getAbsolutePath());
@@ -927,6 +1071,16 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
         // Reset dirty bit
         resetDirty();
       }
+    }
+
+    private boolean shouldUpdateLastDefragTime(SnapshotVersionsMeta existingVersionsMeta,
+        SnapshotVersionsMeta currentVersionsMeta) {
+      if (currentVersionsMeta.getSnapshotVersions().isEmpty()) {
+        return false;
+      }
+      int currentVersion = currentVersionsMeta.getVersion();
+      return currentVersion > 0 &&
+          (existingVersionsMeta == null || currentVersion > existingVersionsMeta.getVersion());
     }
 
     private void checkForOphanVersionsAndIncrementCount(UUID snapshotId, SnapshotVersionsMeta previousVersionsMeta,
@@ -947,7 +1101,9 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
         // become an orphan. Otherwise if the version is updated it
         // could mean that there could be some orphan version present within the
         // same snapshot.
-        if (isPurgeTransactionSet || previousVersionsMeta.getVersion() != currentVersionMeta.getVersion()) {
+        // Do not increment for snapshotId when the YAML was just deleted (empty versions).
+        if (!currentVersionMeta.getSnapshotVersions().isEmpty() &&
+                (isPurgeTransactionSet || previousVersionsMeta.getVersion() != currentVersionMeta.getVersion())) {
           incrementOrphanCheckCount(snapshotId);
         }
       }
@@ -1089,5 +1245,19 @@ public class OmSnapshotLocalDataManager implements AutoCloseable {
     LocalDataVersionNode getVersionNode(int snapshotVersion) {
       return snapshotVersions.get(snapshotVersion);
     }
+  }
+
+  /**
+   * A snapshot id paired with the version metadata loaded from its local data,
+   * used to build the version graph and as the result of loading a local data file.
+   */
+  private record SnapshotIdVersionsMeta(UUID snapshotId, SnapshotVersionsMeta versionsMeta) {
+  }
+
+  /**
+   * A snapshot's local data paired with the file it was loaded from (null if not loaded from a file),
+   * used as the result of the supplier that provides local data to a local data provider.
+   */
+  record LoadedLocalData(OmSnapshotLocalData localData, File file) {
   }
 }

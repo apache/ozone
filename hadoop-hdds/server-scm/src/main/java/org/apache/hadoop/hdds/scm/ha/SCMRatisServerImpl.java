@@ -21,13 +21,18 @@ import static org.apache.hadoop.hdds.scm.ha.HASecurityUtils.createSCMRatisTLSCon
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.net.InetAddresses;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nullable;
+import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
+import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -36,13 +41,14 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
-import org.apache.hadoop.hdds.protocol.proto.SCMRatisProtocol.RequestType;
 import org.apache.hadoop.hdds.ratis.RatisHelper;
 import org.apache.hadoop.hdds.scm.AddSCMRequest;
 import org.apache.hadoop.hdds.scm.RemoveSCMRequest;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
+import org.apache.hadoop.hdds.scm.ha.invoker.ScmInvoker;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.security.SecurityConfig;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.util.Time;
 import org.apache.ratis.conf.Parameters;
@@ -66,7 +72,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * TODO.
+ * Default {@link SCMRatisServer} implementation backed by a Ratis
+ * {@link RaftServer} running the {@link SCMStateMachine}.
  */
 public class SCMRatisServerImpl implements SCMRatisServer {
   private static final Logger LOG =
@@ -98,6 +105,7 @@ public class SCMRatisServerImpl implements SCMRatisServer {
         "Ratis request timeout cannot be less than 1000ms.");
     
     final RaftGroupId groupId = buildRaftGroupId(scm.getClusterId());
+    verifyNoOtherRaftGroup(conf, groupId);
     LOG.info("starting Raft server for scm:{}", scm.getScmId());
     // During SCM startup, the bootstrapped node will be started just with
     // groupId information, so that it won't trigger any leader election
@@ -129,6 +137,7 @@ public class SCMRatisServerImpl implements SCMRatisServer {
   public static void initialize(String clusterId, String scmId,
       SCMNodeDetails details, OzoneConfiguration conf) throws IOException {
     final RaftGroup group = buildRaftGroup(details, scmId, clusterId);
+    verifyNoOtherRaftGroup(conf, group.getGroupId());
     RaftServer server = null;
     try {
       server = newRaftServer(scmId, conf).setGroup(group)
@@ -140,6 +149,36 @@ public class SCMRatisServerImpl implements SCMRatisServer {
     } finally {
       if (server != null) {
         server.close();
+      }
+    }
+  }
+
+  /**
+   * Fail if the SCM Ratis storage directory contains a Raft group directory other than the given one.
+   * SCM has a single Raft group derived from the cluster ID.
+   */
+  static void verifyNoOtherRaftGroup(ConfigurationSource conf, RaftGroupId groupId) throws IOException {
+    final File ratisDir = new File(SCMHAUtils.getSCMRatisDirectory(conf));
+    final File[] children = ratisDir.listFiles(File::isDirectory);
+    if (children == null) {
+      return;
+    }
+    for (File child : children) {
+      final RaftGroupId childGroupId;
+      try {
+        final UUID uuid = UUID.fromString(child.getName());
+        if (!uuid.toString().equals(child.getName())) {
+          continue;
+        }
+        childGroupId = RaftGroupId.valueOf(uuid);
+      } catch (IllegalArgumentException e) {
+        // not a Raft group directory, ignore
+        continue;
+      }
+      if (!childGroupId.equals(groupId)) {
+        throw new IOException("Found stale Raft group directory " + child + " in the SCM Ratis storage directory "
+            + ratisDir + ", expected only group " + groupId
+            + ". Remove it if it was left by a previous cluster and retry.");
       }
     }
   }
@@ -221,29 +260,40 @@ public class SCMRatisServerImpl implements SCMRatisServer {
   }
 
   @Override
-  public void registerStateMachineHandler(final RequestType handlerType,
-                                          final Object handler) {
-    stateMachine.registerHandler(handlerType, handler);
+  public void registerStateMachineHandler(final ScmInvoker<?> handler) {
+    stateMachine.registerInvoker(handler.getType(), handler);
   }
 
   @Override
   public SCMRatisResponse submitRequest(SCMRatisRequest request)
       throws IOException, ExecutionException, InterruptedException,
       TimeoutException {
-    final RaftClientRequest raftClientRequest = RaftClientRequest.newBuilder()
-        .setClientId(clientId)
-        .setServerId(getDivision().getId())
-        .setGroupId(getDivision().getGroup().getGroupId())
-        .setCallId(nextCallId())
-        .setMessage(request.encode())
-        .setType(RaftClientRequest.writeRequestType())
-        .build();
-    // any request submitted to
-    final RaftClientReply raftClientReply =
-        server.submitClientRequestAsync(raftClientRequest)
-            .get(requestTimeout, TimeUnit.MILLISECONDS);
-    LOG.debug("request {} Reply {}", raftClientRequest, raftClientReply);
-    return SCMRatisResponse.decode(raftClientReply);
+    final Span span = TracingUtil.createInternalSpan("SCMRatisServerImpl.submit." + request.getOperation());
+    try (Scope ignored = span.makeCurrent()) {
+      final RaftClientRequest raftClientRequest = RaftClientRequest.newBuilder()
+          .setClientId(clientId)
+          .setServerId(getDivision().getId())
+          .setGroupId(getDivision().getGroup().getGroupId())
+          .setCallId(nextCallId())
+          .setMessage(request.encode())
+          .setType(RaftClientRequest.writeRequestType())
+          .build();
+      // any request submitted to
+      final RaftClientReply raftClientReply =
+          server.submitClientRequestAsync(raftClientRequest)
+              .get(requestTimeout, TimeUnit.MILLISECONDS);
+      LOG.debug("request {} Reply {}", raftClientRequest, raftClientReply);
+      final SCMRatisResponse response = SCMRatisResponse.decode(raftClientReply);
+      if (!response.isSuccess()) {
+        TracingUtil.recordError(span, response.getException());
+      }
+      return response;
+    } catch (Exception e) {
+      TracingUtil.recordError(span, e);
+      throw e;
+    } finally {
+      span.end();
+    }
   }
 
   @Override
@@ -289,13 +339,28 @@ public class SCMRatisServerImpl implements SCMRatisServer {
         LOG.error("SCM Ratis PeerInetAddress {} is unresolvable",
             peer.getAddress());
       }
-      ratisRoles.add((peer.getAddress() == null ? "" :
-          peer.getAddress().concat(peer.equals(leader) ?
-                  ":".concat(RaftProtos.RaftPeerRole.LEADER.toString()) :
-                  ":".concat(RaftProtos.RaftPeerRole.FOLLOWER.toString()))
-                  .concat(":".concat(peer.getId().toString()))
-                  .concat(":".concat(peerInetAddress == null ? "" :
-                      peerInetAddress.getHostAddress()))));
+      if (peer.getAddress() == null) {
+        ratisRoles.add("");
+        continue;
+      }
+      String host = HddsUtils.getHostName(peer.getAddress()).orElse("");
+      OptionalInt portOpt = HddsUtils.getHostPort(peer.getAddress());
+      if (!portOpt.isPresent()) {
+        LOG.error("SCM Ratis peer address {} has no port, skipping",
+            peer.getAddress());
+        continue;
+      }
+      String normalizedAddress = HddsUtils.getHostPortString(host, portOpt.getAsInt());
+      String role = peer.equals(leader)
+          ? RaftProtos.RaftPeerRole.LEADER.toString()
+          : RaftProtos.RaftPeerRole.FOLLOWER.toString();
+      String hostIp = "";
+      if (peerInetAddress != null) {
+        hostIp = InetAddresses.toUriString(peerInetAddress);
+      }
+      String roleEntry = normalizedAddress + ":" + role + ":"
+          + peer.getId().toString() + ":" + hostIp;
+      ratisRoles.add(roleEntry);
     }
     return ratisRoles;
   }
@@ -339,7 +404,7 @@ public class SCMRatisServerImpl implements SCMRatisServer {
       if (raftClientReply.isSuccess()) {
         LOG.info("Successfully added new SCM: {}.", request.getScmId());
       } else {
-        LOG.error("Failed to add new SCM: {}. Ratis reply: {}" +
+        LOG.error("Failed to add new SCM: {}. Ratis reply: {}",
             request.getScmId(), raftClientReply);
         throw new IOException(raftClientReply.getException());
       }
@@ -375,7 +440,7 @@ public class SCMRatisServerImpl implements SCMRatisServer {
       if (raftClientReply.isSuccess()) {
         LOG.info("Successfully removed SCM: {}.", request.getScmId());
       } else {
-        LOG.error("Failed to remove SCM: {}. Ratis reply: {}" +
+        LOG.error("Failed to remove SCM: {}. Ratis reply: {}",
             request.getScmId(), raftClientReply);
         throw new IOException(raftClientReply.getException());
       }
@@ -397,8 +462,18 @@ public class SCMRatisServerImpl implements SCMRatisServer {
     final RaftGroupId groupId = buildRaftGroupId(clusterId);
     RaftPeerId selfPeerId = getSelfPeerId(scmId);
 
+    // Pass the configured host:port string through verbatim. The
+    // invariant is "do not pre-resolve" -- never construct an
+    // InetSocketAddress from the configured address and hand the
+    // resolved form to RaftPeer.setAddress, which would freeze the peer
+    // at one IP for the channel's lifetime. Ratis routes the string to
+    // gRPC's NettyChannelBuilder, whose default DnsNameResolver
+    // re-resolves hostname addresses on connection failure (peer pod
+    // restarts recover automatically in Kubernetes-style environments
+    // where DNS names are stable but IPs are not). IP-literal configs
+    // are still honored exactly as configured. See HDDS-15514
+    // (DNS-refresh-on-failure for all RPC paths).
     RaftPeer localRaftPeer = RaftPeer.newBuilder().setId(selfPeerId)
-        // TODO : Should we use IP instead of hostname??
         .setAddress(details.getRatisHostPortStr()).build();
 
     List<RaftPeer> raftPeers = new ArrayList<>();

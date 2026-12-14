@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.recon.tasks;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -377,6 +378,23 @@ public class TestNSSummaryUnifiedControl {
         100, 5000);
     assertEquals(RebuildState.IDLE, NSSummaryTask.getRebuildState(),
         "State should be IDLE after successful rebuild");
+  }
+
+  /**
+   * An Error on the rebuild thread, for example an OutOfMemoryError when no native thread can be created, must not
+   * leave the state RUNNING, or every later rebuild is skipped as already in progress.
+   */
+  @Test
+  void testRebuildAfterError() throws Exception {
+    doThrow(new OutOfMemoryError("unable to create native thread")).doNothing()
+        .when(mockNamespaceSummaryManager).clearNSSummaryTable();
+    NSSummaryTask task = createTestableNSSummaryTask();
+
+    assertThatThrownBy(() -> task.reprocess(mockReconOMMetadataManager)).isInstanceOf(OutOfMemoryError.class);
+    assertThat(NSSummaryTask.getRebuildState()).isEqualTo(RebuildState.FAILED);
+
+    assertThat(task.reprocess(mockReconOMMetadataManager).isTaskSuccess()).isTrue();
+    assertThat(NSSummaryTask.getRebuildState()).isEqualTo(RebuildState.IDLE);
   }
 
   /**

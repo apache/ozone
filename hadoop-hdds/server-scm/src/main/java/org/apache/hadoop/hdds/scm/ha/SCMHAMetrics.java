@@ -26,6 +26,7 @@ import org.apache.hadoop.metrics2.annotation.Metrics;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.Interns;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.util.MetricUtil;
 
 /**
  * SCM HA metrics.
@@ -34,83 +35,58 @@ import org.apache.hadoop.ozone.OzoneConsts;
 public final class SCMHAMetrics implements MetricsSource {
 
   private static final String SOURCE_NAME = SCMHAMetrics.class.getSimpleName();
-  private final SCMHAMetricsInfo scmHAMetricsInfo = new SCMHAMetricsInfo();
+  private static final MetricsInfo SCM_MANAGER_HA_LEADER_STATE =
+      Interns.info("SCMHALeaderState", "Leader active state of SCM node (1 leader, 0 follower)");
+  private static final MetricsInfo NODE_ID = Interns.info("NodeId", "SCM node Id");
+  private final String sourceName;
   private final String currNodeId;
-  private final String leaderId;
+  private final SCMContext scmContext;
 
-  private SCMHAMetrics(String currNodeId, String leaderId) {
+  private SCMHAMetrics(String sourceName, String currNodeId, SCMContext scmContext) {
+    this.sourceName = sourceName;
     this.currNodeId = currNodeId;
-    this.leaderId = leaderId;
+    this.scmContext = scmContext;
   }
 
   /**
    * Creates and returns SCMHAMetrics instance.
+   * @param nodeId ID of the current SCM, reported as the NodeId tag.
+   * @param scmContext checked for the current SCM's leadership each time the metrics are read.
    * @return SCMHAMetrics
    */
-  public static SCMHAMetrics create(String nodeId, String leaderId) {
-    SCMHAMetrics metrics = new SCMHAMetrics(nodeId, leaderId);
+  public static SCMHAMetrics create(String nodeId, SCMContext scmContext) {
+    String sourceName = MetricUtil.getMetricsSourceName(SOURCE_NAME, nodeId);
+    SCMHAMetrics metrics = new SCMHAMetrics(sourceName, nodeId, scmContext);
     return DefaultMetricsSystem.instance()
-        .register(SOURCE_NAME, "SCM HA metrics", metrics);
+        .register(sourceName, "SCM HA metrics", metrics);
   }
 
   /**
    * Unregisters the metrics instance.
    */
-  public static void unRegister() {
-    DefaultMetricsSystem.instance().unregisterSource(SOURCE_NAME);
+  public void unRegister() {
+    DefaultMetricsSystem.instance().unregisterSource(sourceName);
   }
 
   @Override
-  public synchronized void getMetrics(MetricsCollector collector, boolean all) {
-    // Check current node state (1 leader, 0 follower)
-    int state = currNodeId.equals(leaderId) ? 1 : 0;
-    scmHAMetricsInfo.setNodeId(currNodeId);
-    scmHAMetricsInfo.setScmHALeaderState(state);
-
+  public void getMetrics(MetricsCollector collector, boolean all) {
     MetricsRecordBuilder recordBuilder = collector.addRecord(SOURCE_NAME);
     recordBuilder
-        .tag(SCMHAMetricsInfo.NODE_ID, currNodeId)
-        .addGauge(SCMHAMetricsInfo.SCM_MANAGER_HA_LEADER_STATE, state);
+        .tag(NODE_ID, currNodeId)
+        .addGauge(SCM_MANAGER_HA_LEADER_STATE, getSCMHAMetricsInfoLeaderState());
     recordBuilder.endRecord();
   }
 
   @VisibleForTesting
   public String getSCMHAMetricsInfoNodeId() {
-    return scmHAMetricsInfo.getNodeId();
-  }
-
-  @VisibleForTesting
-  public int getSCMHAMetricsInfoLeaderState() {
-    return scmHAMetricsInfo.getScmHALeaderState();
+    return currNodeId;
   }
 
   /**
-   * Metrics value holder.
+   * @return the current node state (1 leader, 0 follower).
    */
-  private static final class SCMHAMetricsInfo {
-
-    private static final MetricsInfo SCM_MANAGER_HA_LEADER_STATE =
-        Interns.info("SCMHALeaderState", "Leader active " +
-            "state of SCM node (1 leader, 0 follower");
-    private static final MetricsInfo NODE_ID = Interns.info("NodeId",
-        "SCM node Id");
-    private int scmHALeaderState;
-    private String nodeId;
-
-    public int getScmHALeaderState() {
-      return scmHALeaderState;
-    }
-
-    public void setScmHALeaderState(int scmHALeaderState) {
-      this.scmHALeaderState = scmHALeaderState;
-    }
-
-    public String getNodeId() {
-      return nodeId;
-    }
-
-    public void setNodeId(String nodeId) {
-      this.nodeId = nodeId;
-    }
+  @VisibleForTesting
+  public int getSCMHAMetricsInfoLeaderState() {
+    return scmContext.isLeader() ? 1 : 0;
   }
 }

@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.hdds.scm.pipeline;
 
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.RATIS;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_DATANODE_RATIS_VOLUME_FREE_SPACE_MIN;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_PIPELINE_PLACEMENT_IMPL_KEY;
 import static org.apache.hadoop.hdds.scm.net.NetConstants.LEAF_SCHEMA;
@@ -27,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
@@ -103,7 +106,8 @@ public class TestPipelinePlacementFactory {
       cluster.add(datanodeDetails);
       DatanodeInfo datanodeInfo = new DatanodeInfo(
           datanodeDetails, NodeStatus.inServiceHealthy(),
-          UpgradeUtils.defaultLayoutVersionProto());
+          UpgradeUtils.defaultVersionProto(),
+          HddsTestUtils.ROLL_INTERVAL_MS_DEFAULT);
 
       StorageContainerDatanodeProtocolProtos.StorageReportProto storage1 =
           HddsTestUtils.createStorageReport(
@@ -127,6 +131,7 @@ public class TestPipelinePlacementFactory {
       when(nodeManager.getNode(dn.getID()))
           .thenReturn(dn);
     }
+    doReturn(true).when(nodeManager).hasAvailableSpace(any(DatanodeInfo.class));
 
     DBStore dbStore = DBStoreBuilder.createDBStore(conf, SCMDBDefinition.get());
     SCMHAManager scmhaManager = SCMHAManagerStub.getInstance(true);
@@ -142,7 +147,7 @@ public class TestPipelinePlacementFactory {
   @Test
   public void testDefaultPolicy() {
     PlacementPolicy policy = PipelinePlacementPolicyFactory
-        .getPolicy(null, null, conf);
+        .getPolicy(null, null, conf, RATIS);
     assertSame(PipelinePlacementPolicy.class, policy.getClass());
   }
 
@@ -154,7 +159,7 @@ public class TestPipelinePlacementFactory {
     // need a non-null NetworkTopologyMap within the nodeManager
     setupRacks(6, 3, false);
     PlacementPolicy policy = PipelinePlacementPolicyFactory
-        .getPolicy(nodeManager, stateManager, conf);
+        .getPolicy(nodeManager, stateManager, conf, RATIS);
     assertSame(SCMContainerPlacementRackScatter.class,
         policy.getClass());
   }
@@ -166,7 +171,7 @@ public class TestPipelinePlacementFactory {
   public void testDefaultPipelineProviderRackPlacement() throws Exception {
     setupRacks(6, 2, false);
     PlacementPolicy policy = PipelinePlacementPolicyFactory
-        .getPolicy(nodeManager, stateManager, conf);
+        .getPolicy(nodeManager, stateManager, conf, RATIS);
 
     int nodeNum = 3;
     List<DatanodeDetails> datanodeDetails =
@@ -189,7 +194,7 @@ public class TestPipelinePlacementFactory {
 
     setupRacks(6, 2, false);
     PlacementPolicy policy = PipelinePlacementPolicyFactory
-        .getPolicy(nodeManager, stateManager, conf);
+        .getPolicy(nodeManager, stateManager, conf, RATIS);
 
     int nodeNum = 3;
     List<DatanodeDetails> excludedNodes = new ArrayList<>();
@@ -216,7 +221,7 @@ public class TestPipelinePlacementFactory {
     setupRacks(6, 2, true);
 
     PlacementPolicy policy = PipelinePlacementPolicyFactory
-        .getPolicy(nodeManager, stateManager, conf);
+        .getPolicy(nodeManager, stateManager, conf, RATIS);
 
     int nodeNum = 3;
     List<DatanodeDetails> datanodeDetails =
@@ -241,7 +246,7 @@ public class TestPipelinePlacementFactory {
     setupRacks(9, 3, false);
 
     PlacementPolicy policy = PipelinePlacementPolicyFactory
-        .getPolicy(nodeManager, stateManager, conf);
+        .getPolicy(nodeManager, stateManager, conf, RATIS);
     List<DatanodeDetails> usedNodes = new ArrayList<>();
 
     // 1 Used node
@@ -298,7 +303,7 @@ public class TestPipelinePlacementFactory {
     setupRacks(8, 2, false);
 
     PlacementPolicy policy = PipelinePlacementPolicyFactory
-        .getPolicy(nodeManager, stateManager, conf);
+        .getPolicy(nodeManager, stateManager, conf, RATIS);
     List<DatanodeDetails> usedNodes = new ArrayList<>();
     List<DatanodeDetails> excludeNodes = new ArrayList<>();
 

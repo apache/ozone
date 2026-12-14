@@ -41,11 +41,13 @@ import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
+import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
@@ -62,6 +64,7 @@ import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeyCommitResponse;
 import org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLocation;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
@@ -87,13 +90,14 @@ public class OMKeyCommitRequest extends OMKeyRequest {
 
   @Override
   public OMRequest preExecute(OzoneManager ozoneManager) throws IOException {
-    OMRequest request = super.preExecute(ozoneManager);
+    final OMRequest request = super.preExecute(ozoneManager);
     CommitKeyRequest commitKeyRequest = request.getCommitKeyRequest();
     Objects.requireNonNull(commitKeyRequest, "commitKeyRequest == null");
 
     KeyArgs keyArgs = commitKeyRequest.getKeyArgs();
 
-    if (keyArgs.hasExpectedDataGeneration()) {
+    if (keyArgs.hasExpectedDataGeneration()
+        && keyArgs.getExpectedDataGeneration() != OzoneConsts.EXPECTED_GEN_CREATE_IF_ABSENT) {
       ozoneManager.checkFeatureEnabled(OzoneManagerVersion.ATOMIC_REWRITE_KEY);
     }
 
@@ -188,7 +192,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       bucketLockAcquired = getOmLockDetails().isLockAcquired();
 
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
-      omBucketInfo = getBucketInfo(omMetadataManager, volumeName, bucketName);
+      omBucketInfo = getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
 
       // Check for directory exists with same name, if it exists throw error.
       if (LOG.isDebugEnabled()) {
@@ -274,13 +278,18 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         dbOpenKeyToDeleteKey = omMetadataManager.getOpenKey(volumeName, bucketName,
             keyName, Long.parseLong(keyToDelete.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID)));
         openKeyToDelete = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenKeyToDeleteKey);
-        openKeyToDelete = openKeyToDelete.toBuilder()
-            .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
-            .setUpdateID(trxnLogIndex)
-            .build();
-        openKeyToDelete.setModificationTime(Time.now());
-        omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
-            dbOpenKeyToDeleteKey, openKeyToDelete, trxnLogIndex);
+        if (openKeyToDelete != null) {
+          openKeyToDelete = openKeyToDelete.toBuilder()
+              .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
+              .setUpdateID(trxnLogIndex)
+              .build();
+          openKeyToDelete.setModificationTime(Time.now());
+          omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
+              dbOpenKeyToDeleteKey, openKeyToDelete, trxnLogIndex);
+        } else {
+          LOG.warn("Potentially inconsistent DB state: open key not found with dbOpenKey '{}'",
+              dbOpenKeyToDeleteKey);
+        }
       }
 
       omKeyInfo.setModificationTime(commitKeyArgs.getModificationTime());
@@ -297,9 +306,6 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       }
 
       validateAtomicRewrite(keyToDelete, omKeyInfo, auditMap);
-      // Optimistic locking validation has passed. Now set the rewrite fields to null so they are
-      // not persisted in the key table.
-      // Combination
       // Set the UpdateID to current transactionLogIndex
       omKeyInfo = omKeyInfo.toBuilder()
           .setExpectedDataGeneration(null)
@@ -316,8 +322,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
 
       Map<String, RepeatedOmKeyInfo> oldKeyVersionsToDeleteMap = null;
       long correctedSpace = omKeyInfo.getReplicatedSize();
-      // if keyToDelete isn't null, usedNamespace needn't check and
-      // increase.
+      // Same-client hsync re-commit does not consume namespace.
       if (keyToDelete != null && (isSameHsyncKey)) {
         correctedSpace -= keyToDelete.getReplicatedSize();
         checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
@@ -364,12 +369,13 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         // Subtract the used namespace of empty overwritten keys.
         omBucketInfo.decrUsedNamespace(filteredUsedBlockCnt.getRight(), false);
         omBucketInfo.decrUsedBytes(totalSize, true);
+        omBucketInfo.incrUsedNamespace(1L);
       } else {
         checkBucketQuotaInNamespace(omBucketInfo, 1L);
         checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
             correctedSpace);
+        omBucketInfo.incrUsedNamespace(1L);
       }
-      omBucketInfo.incrUsedNamespace(1L);
       // let the uncommitted blocks pretend as key's old version blocks
       // which will be deleted as RepeatedOmKeyInfo
       final OmKeyInfo pseudoKeyInfo = isHSync ? null
@@ -403,6 +409,12 @@ public class OMKeyCommitRequest extends OMKeyRequest {
 
       omBucketInfo.incrUsedBytes(correctedSpace);
 
+      omMetadataManager.getBucketTable().addCacheEntry(
+          omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);
+
+      omResponse.setCommitKeyResponse(
+          getCommitKeyResponse(ozoneManager, commitKeyArgs, omKeyInfo, needsLifecycleExpiration(isHSync, isRecovery)));
+
       omClientResponse = new OMKeyCommitResponse(omResponse.build(),
           omKeyInfo, dbOzoneKey, dbOpenKey, omBucketInfo.copyObject(),
           oldKeyVersionsToDeleteMap, isHSync, newOpenKeyInfo, dbOpenKeyToDeleteKey, openKeyToDelete);
@@ -435,6 +447,44 @@ public class OMKeyCommitRequest extends OMKeyRequest {
     }
 
     return omClientResponse;
+  }
+
+  /**
+   * Builds the commit response. When an S3 write closes the key, the response also carries when the key expires under
+   * the bucket lifecycle configuration, for the S3 x-amz-expiration header of PutObject. As for HeadObject and
+   * GetObject, nothing is returned while the lifecycle service is disabled, since no key would be expired. A failed
+   * lookup only omits the expiration, it never fails the commit.
+   *
+   * @param omKeyInfo the committed key, with its modification time already set
+   * @param needsLifecycleExpiration whether the commit is an S3 write that closes the key, the only case that returns
+   *     the expiration to the client
+   */
+  protected static CommitKeyResponse getCommitKeyResponse(OzoneManager ozoneManager, KeyArgs commitKeyArgs,
+      OmKeyInfo omKeyInfo, boolean needsLifecycleExpiration) {
+    CommitKeyResponse.Builder response = CommitKeyResponse.newBuilder()
+        .setModificationTime(commitKeyArgs.getModificationTime());
+    if (!needsLifecycleExpiration) {
+      return response.build();
+    }
+    try {
+      LifecycleExpirationInfo expiration = OmMetadataReader.getLifecycleExpiration(ozoneManager,
+          commitKeyArgs.getVolumeName(), commitKeyArgs.getBucketName(), omKeyInfo, commitKeyArgs.getKeyName(), LOG);
+      if (expiration != null) {
+        response.setLifecycleExpiration(expiration.getProtobuf());
+      }
+    } catch (RuntimeException ex) {
+      LOG.debug("Failed to get lifecycle expiration of key {}/{}/{}", commitKeyArgs.getVolumeName(),
+          commitKeyArgs.getBucketName(), commitKeyArgs.getKeyName(), ex);
+    }
+    return response.build();
+  }
+
+  /**
+   * @return whether the commit is an S3 write that closes the key, so its response needs the lifecycle expiration.
+   *     S3 Gateway sets the S3 authentication on every request, other clients like ofs and o3fs never do.
+   */
+  protected boolean needsLifecycleExpiration(boolean isHSync, boolean isRecovery) {
+    return !isHSync && !isRecovery && getOmRequest().hasS3Authentication();
   }
 
   @Nonnull
@@ -616,14 +666,24 @@ public class OMKeyCommitRequest extends OMKeyRequest {
     if (toCommit.getExpectedDataGeneration() != null) {
       // These values are not passed in the request keyArgs, so add them into the auditMap if they are present
       // in the open key entry.
-      auditMap.put(OzoneConsts.REWRITE_GENERATION, String.valueOf(toCommit.getExpectedDataGeneration()));
-      if (existing == null) {
-        throw new OMException("Atomic rewrite is not allowed for a new key", KEY_NOT_FOUND);
-      }
-      if (!toCommit.getExpectedDataGeneration().equals(existing.getUpdateID())) {
-        throw new OMException("Cannot commit as current generation (" + existing.getUpdateID() +
-            ") does not match the expected generation to rewrite (" + toCommit.getExpectedDataGeneration() + ")",
-            KEY_NOT_FOUND);
+      Long expectedGen = toCommit.getExpectedDataGeneration();
+      auditMap.put(OzoneConsts.REWRITE_GENERATION, String.valueOf(expectedGen));
+
+      if (expectedGen == OzoneConsts.EXPECTED_GEN_CREATE_IF_ABSENT) {
+        if (existing != null) {
+          throw new OMException("Atomic create-if-not-exists conflicted with an existing key",
+              OMException.ResultCodes.ATOMIC_WRITE_CONFLICT);
+        }
+      } else {
+        if (existing == null) {
+          throw new OMException("Atomic rewrite conflicted because the key no longer exists",
+              OMException.ResultCodes.ATOMIC_WRITE_CONFLICT);
+        }
+        if (expectedGen != existing.getUpdateID()) {
+          throw new OMException("Cannot commit as current generation (" + existing.getUpdateID() +
+              ") does not match the expected generation to rewrite (" + expectedGen + ")",
+              OMException.ResultCodes.ATOMIC_WRITE_CONFLICT);
+        }
       }
     }
   }
