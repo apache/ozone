@@ -197,13 +197,17 @@ public class TestGrpcOMFailoverProxyProvider {
   }
 
   @Test
-  void testSslHandshakeFailureIsThrown() {
+  void testSslHandshakeFailureIsThrownAndNextReadUsesNextNode() throws Exception {
     failures.put(nodeIds.get(0), Status.UNAVAILABLE.withCause(new SSLHandshakeException("test")).asRuntimeException());
 
     final ServiceException e = assertThrows(ServiceException.class, () -> submit(newRequest(Type.ListVolume)));
     assertEquals(OMException.ResultCodes.SSL_CONNECTION_FAILURE,
         assertInstanceOf(OMException.class, e.getCause()).getResult());
     assertEquals(1, countNodeRequests());
+
+    submit(newRequest(Type.ListVolume));
+    assertEquals(1, nodeRequests.get(nodeIds.get(0)).size());
+    assertEquals(1, nodeRequests.get(nodeIds.get(1)).size());
   }
 
   private void submit(OMRequest request) throws ServiceException {

@@ -21,6 +21,7 @@ import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLeade
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getNotLeaderException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadIndexException;
+import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.isSslConnectionFailure;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.protobuf.RpcController;
@@ -241,7 +242,8 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
 
   /**
    * Select the OM node to send a follower read with the given consistency to.
-   * A {@link ReadConsistency#LOCAL_LEASE} read skips the leader known by the leader proxy.
+   * A {@link ReadConsistency#LOCAL_LEASE} read skips the known leader whether the caller sets the hint
+   * explicitly or the client uses its configured follower read default.
    *
    * @return the selected node, or null if no node other than the known leader is available.
    */
@@ -353,6 +355,10 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
             }
 
             if (!leaderProxy.shouldFailover(e)) {
+              if (isSslConnectionFailure(e.getCause())) {
+                // Fail this read immediately, but let the next read try another OM.
+                changeFollowerReadNodeId(nodeId);
+              }
               // We reuse the leader proxy provider failover since we want to ensure
               // if the follower read proxy decides that the exception should be failed,
               // the leader proxy provider failover retry policy (i.e. OMFailoverProxyProviderBase#getRetryPolicy)

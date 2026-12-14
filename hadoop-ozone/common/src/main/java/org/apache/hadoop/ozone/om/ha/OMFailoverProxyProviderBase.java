@@ -154,6 +154,11 @@ public abstract class OMFailoverProxyProviderBase<T> implements
     ).getProxy();
   }
 
+  static boolean isSslConnectionFailure(Throwable cause) {
+    return cause instanceof OMException
+        && ((OMException) cause).getResult() == OMException.ResultCodes.SSL_CONNECTION_FAILURE;
+  }
+
   protected synchronized boolean shouldFailover(Exception ex) {
     Throwable unwrappedException = HddsUtils.getUnwrappedException(ex);
     if (unwrappedException instanceof AccessControlException ||

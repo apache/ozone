@@ -134,7 +134,7 @@ public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<Ozo
                 srexp.getMessage());
         return false;
       }
-    } else if (cause instanceof OMException && ((OMException) cause).getResult() == SSL_CONNECTION_FAILURE) {
+    } else if (isSslConnectionFailure(cause)) {
       return false;
     }
     return super.shouldFailover(ex);

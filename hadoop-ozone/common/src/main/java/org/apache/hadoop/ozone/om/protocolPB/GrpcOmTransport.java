@@ -25,6 +25,8 @@ import com.google.common.net.HostAndPort;
 import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.lang.reflect.UndeclaredThrowableException;
 import java.net.InetAddress;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -190,6 +192,12 @@ public class GrpcOmTransport implements OmTransport {
       return rpcProxy.submitRequest(NULL_RPC_CONTROLLER, payload);
     } catch (ServiceException e) {
       throw toOMException(e);
+    } catch (UndeclaredThrowableException e) {
+      // The protocol proxy only declares ServiceException, so it wraps interruptions during the retry wait.
+      if (e.getCause() instanceof InterruptedIOException) {
+        throw (InterruptedIOException) e.getCause();
+      }
+      throw e;
     } finally {
       context.detach(previous);
     }
