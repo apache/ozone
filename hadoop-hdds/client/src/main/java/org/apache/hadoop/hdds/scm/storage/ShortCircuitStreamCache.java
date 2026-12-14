@@ -45,8 +45,8 @@ import org.slf4j.LoggerFactory;
  * Entries are keyed by container and local block ID only. A reader can only look up a block whose location it
  * received from OM, so the cache does not bypass OM authorization.
  * <p>
- * The datanode does not notify the client about deleted or repaired replicas, so entries expire a fixed time after
- * they were last accessed. A replica is closed only after it has been removed from the cache and released by every
+ * The datanode does not notify the client about deleted or repaired replicas, so entries expire a fixed time after they were added,
+ * even while still being read.. A replica is closed only after it has been removed from the cache and released by every
  * stream.
  */
 public class ShortCircuitStreamCache implements Closeable {
