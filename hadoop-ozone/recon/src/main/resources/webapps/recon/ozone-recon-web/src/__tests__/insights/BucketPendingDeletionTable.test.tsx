@@ -33,11 +33,8 @@ vi.mock('@/v2/components/select/singleSelect', () => ({
 const BUCKETS: BucketPendingDeletion[] = [{
   volumeName: 'vol1',
   bucketName: 'bucket1',
-  pendingDeletionKeys: 10,
-  pendingDeletionKeyBytes: 2048,
-  pendingDeletionDirs: 1,
-  pendingDeletionDirBytes: 1024,
-  totalPendingDeletionBytes: 3072
+  pendingDeletionBytes: 3072,
+  pendingDeletionNamespace: 11
 }];
 
 const QUEUED_JOB: SnapshotTrappedBytesJob = {
@@ -103,6 +100,7 @@ describe('BucketPendingDeletionTable', () => {
     expect(await screen.findByText('bucket1')).toBeInTheDocument();
     expect(screen.getByText('vol1')).toBeInTheDocument();
     expect(screen.getByText('3 KB')).toBeInTheDocument();
+    expect(screen.getByText('11')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Calculate' })).toBeInTheDocument();
   });
 
@@ -157,6 +155,9 @@ describe('BucketPendingDeletionTable', () => {
     }));
     renderTable();
     expect(await screen.findByText('bucket1')).toBeInTheDocument();
+    // The search is a volume/bucket prefix match, the placeholder tells users to start with the volume
+    expect(screen.getByTestId('search-input')).toHaveAttribute('placeholder',
+      'Search by volume/bucket prefix, e.g. vol1/buck');
 
     fireEvent.change(screen.getByTestId('search-input'), { target: { value: 'vol2/' } });
     await waitFor(() => expect(searchedPrefixes).toContain('vol2/'));

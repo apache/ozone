@@ -290,25 +290,28 @@ const BucketPendingDeletionTable: React.FC<BucketPendingDeletionTableProps> = ({
   },
   {
     title: (
-      <Tooltip title='Replicated size of the keys and directories pending deletion in the active OM DB'>
-        Total Pending Deletion
+      <Tooltip title={'Replicated size of the keys and directories of the bucket that are deleted but not yet'
+        + ' purged, as tracked by OM in the bucket (snapshotUsedBytes)'}>
+        Pending Deletion
       </Tooltip>
     ),
-    dataIndex: 'totalPendingDeletionBytes',
-    key: 'totalPendingDeletionBytes',
+    dataIndex: 'pendingDeletionBytes',
+    key: 'pendingDeletionBytes',
     defaultSortOrder: 'descend',
-    sorter: (a: BucketPendingDeletion, b: BucketPendingDeletion) =>
-      a.totalPendingDeletionBytes - b.totalPendingDeletionBytes,
-    render: (totalPendingDeletionBytes: number, record: BucketPendingDeletion) => (
-      <Tooltip title={
-        <>
-          <div>Keys: {record.pendingDeletionKeys} ({byteToSize(record.pendingDeletionKeyBytes, 1)})</div>
-          <div>Directories: {record.pendingDeletionDirs} ({byteToSize(record.pendingDeletionDirBytes, 1)})</div>
-        </>
-      }>
-        {byteToSize(totalPendingDeletionBytes, 1)}
+    sorter: (a: BucketPendingDeletion, b: BucketPendingDeletion) => a.pendingDeletionBytes - b.pendingDeletionBytes,
+    render: (pendingDeletionBytes: number) => byteToSize(pendingDeletionBytes, 1)
+  },
+  {
+    title: (
+      <Tooltip title={'Number of keys and directories of the bucket that are deleted but not yet purged,'
+        + ' as tracked by OM in the bucket (snapshotUsedNamespace)'}>
+        Pending Deletion Namespace
       </Tooltip>
-    )
+    ),
+    dataIndex: 'pendingDeletionNamespace',
+    key: 'pendingDeletionNamespace',
+    sorter: (a: BucketPendingDeletion, b: BucketPendingDeletion) =>
+      a.pendingDeletionNamespace - b.pendingDeletionNamespace
   },
   {
     title: (
@@ -364,6 +367,7 @@ const BucketPendingDeletionTable: React.FC<BucketPendingDeletionTableProps> = ({
       </div>
       <Search
         disabled={(data?.length ?? 0) < 1 && !searchTerm}
+        placeholder='Search by volume/bucket prefix, e.g. vol1/buck'
         searchInput={searchTerm}
         onSearchChange={
           (e: React.ChangeEvent<HTMLInputElement>) => setSearchTerm(e.target.value)

@@ -25,6 +25,7 @@ import { DownOutlined } from '@ant-design/icons';
 // ------------- Types -------------- //
 type SearchProps = {
   disabled?: boolean;
+  placeholder?: string;
   searchColumn?: string;
   searchInput: string;
   searchOptions?: Option[];
@@ -42,6 +43,7 @@ type SearchProps = {
 // ------------- Component -------------- //
 const Search: React.FC<SearchProps> = ({
   disabled = false,
+  placeholder = 'Enter Search text',
   searchColumn,
   searchInput = '',
   searchOptions = [],
@@ -62,7 +64,7 @@ const Search: React.FC<SearchProps> = ({
   return (
     <Input
       disabled={disabled}
-      placeholder='Enter Search text'
+      placeholder={placeholder}
       allowClear={true}
       value={searchInput}
       addonBefore={selectFilter}

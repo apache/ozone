@@ -213,11 +213,8 @@ export type DeletedDirReponse = {
 export type BucketPendingDeletion = {
   volumeName: string;
   bucketName: string;
-  pendingDeletionKeys: number;
-  pendingDeletionKeyBytes: number;
-  pendingDeletionDirs: number;
-  pendingDeletionDirBytes: number;
-  totalPendingDeletionBytes: number;
+  pendingDeletionBytes: number;
+  pendingDeletionNamespace: number;
 }
 
 export type SnapshotTrappedBytesJobStatus = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED';

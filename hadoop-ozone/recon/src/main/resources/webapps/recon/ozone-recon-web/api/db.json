@@ -8849,20 +8849,14 @@
     {
       "volumeName": "vol1",
       "bucketName": "bucket1",
-      "pendingDeletionKeys": 1200,
-      "pendingDeletionKeyBytes": 32212254720,
-      "pendingDeletionDirs": 4,
-      "pendingDeletionDirBytes": 3221225472,
-      "totalPendingDeletionBytes": 35433480192
+      "pendingDeletionBytes": 35433480192,
+      "pendingDeletionNamespace": 1204
     },
     {
       "volumeName": "vol1",
       "bucketName": "bucket2",
-      "pendingDeletionKeys": 35,
-      "pendingDeletionKeyBytes": 1073741824,
-      "pendingDeletionDirs": 0,
-      "pendingDeletionDirBytes": 0,
-      "totalPendingDeletionBytes": 1073741824
+      "pendingDeletionBytes": 1073741824,
+      "pendingDeletionNamespace": 35
     }
   ],
   "snapshotTrappedBytesJobs": [
