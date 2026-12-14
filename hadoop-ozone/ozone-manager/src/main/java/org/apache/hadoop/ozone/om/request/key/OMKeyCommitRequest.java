@@ -41,11 +41,13 @@ import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
+import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
@@ -410,9 +412,8 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       omMetadataManager.getBucketTable().addCacheEntry(
           omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);
 
-      omResponse.setCommitKeyResponse(CommitKeyResponse.newBuilder()
-          .setModificationTime(commitKeyArgs.getModificationTime())
-          .build());
+      omResponse.setCommitKeyResponse(
+          getCommitKeyResponse(ozoneManager, commitKeyArgs, omKeyInfo, needsLifecycleExpiration(isHSync, isRecovery)));
 
       omClientResponse = new OMKeyCommitResponse(omResponse.build(),
           omKeyInfo, dbOzoneKey, dbOpenKey, omBucketInfo.copyObject(),
@@ -446,6 +447,44 @@ public class OMKeyCommitRequest extends OMKeyRequest {
     }
 
     return omClientResponse;
+  }
+
+  /**
+   * Builds the commit response. When an S3 write closes the key, the response also carries when the key expires under
+   * the bucket lifecycle configuration, for the S3 x-amz-expiration header of PutObject. As for HeadObject and
+   * GetObject, nothing is returned while the lifecycle service is disabled, since no key would be expired. A failed
+   * lookup only omits the expiration, it never fails the commit.
+   *
+   * @param omKeyInfo the committed key, with its modification time already set
+   * @param needsLifecycleExpiration whether the commit is an S3 write that closes the key, the only case that returns
+   *     the expiration to the client
+   */
+  protected static CommitKeyResponse getCommitKeyResponse(OzoneManager ozoneManager, KeyArgs commitKeyArgs,
+      OmKeyInfo omKeyInfo, boolean needsLifecycleExpiration) {
+    CommitKeyResponse.Builder response = CommitKeyResponse.newBuilder()
+        .setModificationTime(commitKeyArgs.getModificationTime());
+    if (!needsLifecycleExpiration) {
+      return response.build();
+    }
+    try {
+      LifecycleExpirationInfo expiration = OmMetadataReader.getLifecycleExpiration(ozoneManager,
+          commitKeyArgs.getVolumeName(), commitKeyArgs.getBucketName(), omKeyInfo, commitKeyArgs.getKeyName(), LOG);
+      if (expiration != null) {
+        response.setLifecycleExpiration(expiration.getProtobuf());
+      }
+    } catch (RuntimeException ex) {
+      LOG.debug("Failed to get lifecycle expiration of key {}/{}/{}", commitKeyArgs.getVolumeName(),
+          commitKeyArgs.getBucketName(), commitKeyArgs.getKeyName(), ex);
+    }
+    return response.build();
+  }
+
+  /**
+   * @return whether the commit is an S3 write that closes the key, so its response needs the lifecycle expiration.
+   *     S3 Gateway sets the S3 authentication on every request, other clients like ofs and o3fs never do.
+   */
+  protected boolean needsLifecycleExpiration(boolean isHSync, boolean isRecovery) {
+    return !isHSync && !isRecovery && getOmRequest().hasS3Authentication();
   }
 
   @Nonnull

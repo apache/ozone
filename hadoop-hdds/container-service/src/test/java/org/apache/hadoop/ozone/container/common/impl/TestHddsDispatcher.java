@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -117,6 +118,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -1422,6 +1424,41 @@ public class TestHddsDispatcher {
 
     verify(streamObserver, never()).onNext(any());
     verify(containerSet, never()).scanContainer(anyLong(), any());
+  }
+
+  @Test
+  public void testStreamDataReadOnlyRecordsOpsLatencyInNanos() throws Exception {
+    final long containerId = 100L;
+    ContainerSet containerSet = mock(ContainerSet.class);
+    Container<?> container = mock(Container.class);
+    doReturn(container).when(containerSet).getContainer(containerId);
+    when(containerSet.getMissingContainerSet()).thenReturn(Collections.emptySet());
+    when(container.getContainerType()).thenReturn(ContainerType.KeyValueContainer);
+    Handler handler = mock(Handler.class);
+    when(handler.readBlock(any(), any(), any(), any())).thenAnswer(invocation -> {
+      Thread.sleep(2);
+      return null;
+    });
+    Map<ContainerType, Handler> handlers = Maps.newHashMap();
+    handlers.put(ContainerType.KeyValueContainer, handler);
+    ContainerMetrics metrics = mock(ContainerMetrics.class);
+    HddsDispatcher dispatcher = new HddsDispatcher(new OzoneConfiguration(), containerSet, null, handlers,
+        null, metrics, null);
+    @SuppressWarnings("unchecked")
+    StreamObserver<ContainerCommandResponseProto> streamObserver = mock(StreamObserver.class);
+    ContainerCommandRequestProto request = ContainerCommandRequestProto.newBuilder()
+        .setCmdType(ContainerProtos.Type.ReadBlock)
+        .setContainerID(containerId)
+        .setDatanodeUuid(UUID.randomUUID().toString())
+        .setReadBlock(ContainerProtos.ReadBlockRequestProto.newBuilder()
+            .setBlockID(new BlockID(containerId, 1L).getDatanodeBlockIDProtobuf()).setOffset(0).setLength(1024))
+        .build();
+
+    dispatcher.streamDataReadOnly(request, streamObserver, null, null);
+
+    ArgumentCaptor<Long> latencyNs = ArgumentCaptor.forClass(Long.class);
+    verify(metrics).incContainerOpsLatencies(eq(ContainerProtos.Type.ReadBlock), latencyNs.capture());
+    assertThat(latencyNs.getValue()).isGreaterThan(1_000_000L);
   }
 
   static DispatcherContext newContext(Op op) {

@@ -190,9 +190,9 @@
     <ranger.version>2.9.0</ranger.version>
     <!-- versions included in ratis-thirdparty, update in sync -->
     <ratis-thirdparty.grpc.version>1.82.4</ratis-thirdparty.grpc.version>
-    <ratis-thirdparty.netty.version>4.1.139.Final</ratis-thirdparty.netty.version>
+    <ratis-thirdparty.netty.version>4.1.141.Final</ratis-thirdparty.netty.version>
     <ratis-thirdparty.protobuf.version>3.25.9</ratis-thirdparty.protobuf.version>
-    <ratis.thirdparty.version>1.1.1</ratis.thirdparty.version>
+    <ratis.thirdparty.version>1.1.2</ratis.thirdparty.version>
     <ratis.version>3.3.1</ratis.version>
     <re2j.version>1.7</re2j.version>
     <reflections.version>0.10.2</reflections.version>
@@ -2658,16 +2658,17 @@
         <artifactId>maven-site-plugin</artifactId>
         <version>${maven-site-plugin.version}</version>
       </plugin>
+      <!-- inherited=false per execution: on the plugin, children lose the ban-* rules -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-enforcer-plugin</artifactId>
-        <inherited>false</inherited>
         <executions>
           <execution>
             <id>enforce-property</id>
             <goals>
               <goal>enforce</goal>
             </goals>
+            <inherited>false</inherited>
             <configuration>
               <rules>
                 <requireProperty>
@@ -2864,6 +2865,7 @@
                   <goal>enforce</goal>
                 </goals>
                 <phase>package</phase>
+                <inherited>false</inherited>
               </execution>
             </executions>
           </plugin>
@@ -2985,6 +2987,7 @@
                 <goals>
                   <goal>enforce</goal>
                 </goals>
+                <inherited>false</inherited>
                 <configuration>
                   <rules>
                     <requireOS>

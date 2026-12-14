@@ -334,7 +334,7 @@ jobs:
         exclude:
           - suite: xcompat/test-old.sh
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 9
 
   # acceptance (compat-old), split by old Ozone version
   compat-old:
@@ -363,7 +363,7 @@ jobs:
       matrix:
         version: ${{ fromJson(needs.build-info.outputs.acceptance-versions) }}
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 4
 
   kubernetes:
     needs:
