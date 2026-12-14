@@ -66,6 +66,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteK
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketDeletedBytesResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectTaggingResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLocation;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
@@ -582,6 +583,21 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
     assertThat(errors).hasSize(1).containsKey("key2");
     assertThat(errors.get("key2").getCode()).isEqualTo(ResultCodes.ACCESS_DENIED.name());
     assertThat(errors.get("key2").getMessage()).isEqualTo("ACL check failed");
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {-1, 0, 2})
+  void testDeleteKeysRejectsErrorForWrongEntry(int index) throws IOException {
+    List<KeyEntry> entries = Arrays.asList(KeyEntry.newBuilder().setKey("key1").build(),
+        KeyEntry.newBuilder().setKey("key2").build());
+    DeleteKeyError error = DeleteKeyError.newBuilder().setKey("key2").setIndex(index)
+        .setErrorCode(ResultCodes.ETAG_MISMATCH.name()).build();
+    when(omTransport.submitRequest(any(OMRequest.class))).thenReturn(
+        OMResponse.newBuilder().setCmdType(Type.DeleteKeys).setStatus(Status.PARTIAL_DELETE).setSuccess(false)
+            .setDeleteKeysResponse(DeleteKeysResponse.newBuilder().setStatus(false).addErrors(error)).build());
+
+    assertThatThrownBy(() -> pb.deleteKeys("vol", "bucket", true, entries))
+        .isInstanceOf(IOException.class).hasMessageContaining("Invalid DeleteKeys error index");
   }
 
   @Test

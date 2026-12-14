@@ -173,6 +173,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.InfoBuc
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.InfoVolumeRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.InfoVolumeResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleConfiguration;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ListBucketsRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ListBucketsResponse;
@@ -1083,23 +1084,35 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
   @Override
   public Map<String, ErrorInfo> deleteKeys(OmDeleteKeys deleteKeys, boolean quiet)
       throws IOException {
+    DeleteKeyArgs args = DeleteKeyArgs.newBuilder().setBucketName(deleteKeys.getBucket())
+        .setVolumeName(deleteKeys.getVolume()).addAllKeys(deleteKeys.getKeyNames()).build();
     Map<String, ErrorInfo> keyToErrors = new HashMap<>();
-    for (DeleteKeyError error : deleteKeyEntries(deleteKeys, quiet)) {
+    for (DeleteKeyError error : submitDeleteKeys(args, quiet)) {
       keyToErrors.put(error.getKey(), new ErrorInfo(error.getErrorCode(), error.getErrorMsg()));
     }
     return keyToErrors;
   }
 
   @Override
-  public List<DeleteKeyError> deleteKeyEntries(OmDeleteKeys deleteKeys, boolean quiet) throws IOException {
-    DeleteKeysRequest.Builder req = DeleteKeysRequest.newBuilder();
-    DeleteKeyArgs deletedKeys = DeleteKeyArgs.newBuilder()
-        .setBucketName(deleteKeys.getBucket())
-        .setVolumeName(deleteKeys.getVolume())
-        .addAllKeys(deleteKeys.getKeyNames()).addAllEntries(deleteKeys.getEntries()).build();
-    req.setDeleteKeys(deletedKeys);
+  public Map<Integer, ErrorInfo> deleteKeys(String volumeName, String bucketName, boolean quiet, List<KeyEntry> entries)
+      throws IOException {
+    DeleteKeyArgs args = DeleteKeyArgs.newBuilder().setBucketName(bucketName).setVolumeName(volumeName)
+        .addAllEntries(entries).build();
+    Map<Integer, ErrorInfo> errors = new HashMap<>();
+    for (DeleteKeyError error : submitDeleteKeys(args, quiet)) {
+      int index = error.getIndex();
+      if (!error.hasIndex() || index < 0 || index >= args.getEntriesCount() ||
+          !args.getEntries(index).getKey().equals(error.getKey())) {
+        throw new IOException("Invalid DeleteKeys error index for key " + error.getKey());
+      }
+      errors.put(index, new ErrorInfo(error.getErrorCode(), error.getErrorMsg()));
+    }
+    return errors;
+  }
+
+  private List<DeleteKeyError> submitDeleteKeys(DeleteKeyArgs args, boolean quiet) throws IOException {
     OMRequest omRequest = createOMRequest(Type.DeleteKeys)
-        .setDeleteKeysRequest(req)
+        .setDeleteKeysRequest(DeleteKeysRequest.newBuilder().setDeleteKeys(args))
         .build();
     OMResponse omResponse = submitRequest(omRequest);
 

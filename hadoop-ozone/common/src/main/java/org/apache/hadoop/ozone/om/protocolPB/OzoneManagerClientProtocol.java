@@ -19,13 +19,14 @@ package org.apache.hadoop.ozone.om.protocolPB;
 
 import java.io.IOException;
 import java.util.List;
-import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
+import java.util.Map;
+import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadList;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadListParts;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyHint;
 
 /**
@@ -33,8 +34,9 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadCon
  * when communicating with Ozone Manager.
  */
 public interface OzoneManagerClientProtocol extends OzoneManagerProtocol {
-  /** Returns the individual failures without merging entries that share a key name. */
-  List<DeleteKeyError> deleteKeyEntries(OmDeleteKeys deleteKeys, boolean quiet) throws IOException;
+  /** Returns failures by zero-based request index, including for repeated key names. */
+  Map<Integer, ErrorInfo> deleteKeys(String volumeName, String bucketName, boolean quiet, List<KeyEntry> entries)
+      throws IOException;
 
   /**
    * Lists the parts of a multipart upload.

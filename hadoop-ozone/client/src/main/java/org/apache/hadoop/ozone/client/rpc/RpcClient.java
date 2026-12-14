@@ -186,7 +186,6 @@ import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OmTransportFactory;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerClientProtocol;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolClientSideTranslatorPB;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRoleInfo;
 import org.apache.hadoop.ozone.security.GDPRSymmetricKey;
@@ -1927,18 +1926,8 @@ public class RpcClient implements ClientProtocol {
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     Objects.requireNonNull(entries, "entries == null");
-    Map<Integer, ErrorInfo> errors = new HashMap<>();
     if (OzoneManagerVersion.CONDITIONAL_DELETE_KEYS.isSupportedBy(getOmVersion())) {
-      OmDeleteKeys request = new OmDeleteKeys(volumeName, bucketName, Collections.emptyList(), entries);
-      for (DeleteKeyError error : ozoneManagerClient.deleteKeyEntries(request, quiet)) {
-        int index = error.getIndex();
-        if (!error.hasIndex() || index < 0 || index >= entries.size() ||
-            !entries.get(index).getKey().equals(error.getKey())) {
-          throw new IOException("Invalid DeleteKeys error index for key " + error.getKey());
-        }
-        errors.put(index, new ErrorInfo(error.getErrorCode(), error.getErrorMsg()));
-      }
-      return errors;
+      return ozoneManagerClient.deleteKeys(volumeName, bucketName, quiet, entries);
     }
 
     if (entries.stream().anyMatch(KeyEntry::hasExpectedETag)) {
@@ -1947,8 +1936,9 @@ public class RpcClient implements ClientProtocol {
     }
     // Older OMs report one error per key name, which applies to every occurrence in a plain batch.
     List<String> keys = entries.stream().map(KeyEntry::getKey).collect(Collectors.toList());
-    Map<String, ErrorInfo> legacyErrors = ozoneManagerClient.deleteKeys(new OmDeleteKeys(volumeName, bucketName, keys),
-        quiet);
+    OmDeleteKeys request = new OmDeleteKeys(volumeName, bucketName, keys);
+    Map<String, ErrorInfo> legacyErrors = ozoneManagerClient.deleteKeys(request, quiet);
+    Map<Integer, ErrorInfo> errors = new HashMap<>();
     for (int i = 0; i < keys.size(); i++) {
       ErrorInfo error = legacyErrors.get(keys.get(i));
       if (error != null) {

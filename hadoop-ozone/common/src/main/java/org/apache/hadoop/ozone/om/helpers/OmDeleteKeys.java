@@ -17,9 +17,7 @@
 
 package org.apache.hadoop.ozone.om.helpers;
 
-import java.util.Collections;
 import java.util.List;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 
 /**
  * Represent class which has info of Keys to be deleted from Client.
@@ -30,17 +28,11 @@ public class OmDeleteKeys {
   private String bucket;
 
   private List<String> keyNames;
-  private final List<KeyEntry> entries;
 
   public OmDeleteKeys(String volume, String bucket, List<String> keyNames) {
-    this(volume, bucket, keyNames, Collections.emptyList());
-  }
-
-  public OmDeleteKeys(String volume, String bucket, List<String> keyNames, List<KeyEntry> entries) {
     this.volume = volume;
     this.bucket = bucket;
     this.keyNames = keyNames;
-    this.entries = entries;
   }
 
   public String getVolume() {
@@ -53,9 +45,5 @@ public class OmDeleteKeys {
 
   public List< String > getKeyNames() {
     return keyNames;
-  }
-
-  public List<KeyEntry> getEntries() {
-    return entries;
   }
 }
