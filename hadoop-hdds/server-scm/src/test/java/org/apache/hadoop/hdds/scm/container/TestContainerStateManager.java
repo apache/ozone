@@ -531,7 +531,8 @@ public class TestContainerStateManager {
     CountDownLatch resume = new CountDownLatch(1);
     doAnswer(invocation -> {
       loading.countDown();
-      return resume.await(10, TimeUnit.SECONDS);
+      assertThat(resume.await(10, TimeUnit.SECONDS)).isTrue();
+      return null;
     }).when(pipelineManager).addContainerToPipelineSCMStart(pipeline.getId(), open.containerID());
     CompletableFuture<Void> reinitialize = CompletableFuture.runAsync(() -> {
       try {
