@@ -105,7 +105,11 @@ public enum OzoneManagerVersion implements ComponentVersion {
           + "so file system clients no longer need the client-side InfoBucket "
           + "layout check for rename"),
 
-  S3_MULTIPART_OBJECT_SIZE(107, "OzoneManager version that validates the expected multipart object size"),
+  MULTIPART_PART_RENUMBERING(107,
+      "OzoneManager version that numbers the parts of a completed multipart upload 1..N, "
+          + "regardless of the part numbers used to upload them"),
+
+  S3_MULTIPART_OBJECT_SIZE(108, "OzoneManager version that validates the expected multipart object size"),
 
   UNKNOWN_VERSION(-1, "Used when a version cannot be deserialized to any version recognized by this" +
       " component, which may indicate it came from a component in a newer version");

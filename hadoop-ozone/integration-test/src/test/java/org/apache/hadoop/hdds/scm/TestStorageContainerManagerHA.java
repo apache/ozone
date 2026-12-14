@@ -26,9 +26,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.commons.io.FileUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.scm.protocolPB.StorageContainerLocationProtocolClientSideTranslatorPB;
 import org.apache.hadoop.hdds.scm.server.SCMStorageConfig;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.ozone.MiniOzoneCluster;
@@ -131,7 +133,7 @@ public class TestStorageContainerManagerHA {
   }
 
   @Test
-  public void testSCMLeadershipMetric() throws IOException, InterruptedException {
+  public void testSCMLeadershipMetric() throws IOException, InterruptedException, TimeoutException {
     // GIVEN
     int scmInstancesCount = 3;
     OzoneConfiguration conf = new OzoneConfiguration();
@@ -170,14 +172,28 @@ public class TestStorageContainerManagerHA {
     assertEquals(0, failedSCMs.get());
 
     // THEN expect only one SCM node (leader) will have 'scmha_metrics_scmha_leader_state' metric set to 1
-    int leaderCount = 0;
-    for (StorageContainerManager scm : cluster.getStorageContainerManagersList()) {
-      if (scm.getScmHAMetrics() != null && scm.getScmHAMetrics().getSCMHAMetricsInfoLeaderState() == 1) {
-        leaderCount++;
-        break;
-      }
+    StorageContainerManager oldLeader = cluster.getScmLeader(true);
+    waitForOnlyLeaderMetric(oldLeader);
+
+    // WHEN leadership is transferred to another SCM
+    StorageContainerManager newLeader = cluster.getStorageContainerManagersList().stream()
+        .filter(scm -> scm != oldLeader)
+        .findFirst()
+        .orElseThrow(AssertionError::new);
+    try (StorageContainerLocationProtocolClientSideTranslatorPB scmClient =
+        cluster.getStorageContainerLocationClient()) {
+      scmClient.transferLeadership(newLeader.getScmId());
     }
-    assertEquals(1, leaderCount);
+    GenericTestUtils.waitFor(newLeader::checkLeader, 100, 30000);
+
+    // THEN the old leader's metric drops to 0 and only the new leader has it set to 1
+    waitForOnlyLeaderMetric(newLeader);
+  }
+
+  private void waitForOnlyLeaderMetric(StorageContainerManager leader) throws TimeoutException, InterruptedException {
+    GenericTestUtils.waitFor(() -> cluster.getStorageContainerManagersList().stream()
+        .allMatch(scm -> scm.getScmHAMetrics() != null
+            && scm.getScmHAMetrics().getSCMHAMetricsInfoLeaderState() == (scm == leader ? 1 : 0)), 100, 30000);
   }
 
 }

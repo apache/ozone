@@ -51,7 +51,6 @@ import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeyCommitResponseWithFSO;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyRequest;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -248,12 +247,17 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
           Long.parseLong(keyToDelete.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID)));
       OmKeyInfo openKeyToDelete = OMFileRequest.getOmKeyInfoFromFileTable(true,
           omMetadataManager, prepared.dbOpenKeyToDeleteKey, keyName);
-      openKeyToDelete = openKeyToDelete.toBuilder()
-          .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
-          .setUpdateID(trxnLogIndex)
-          .build();
-      openKeyToDelete.setModificationTime(Time.now());
-      prepared.openKeyToDelete = openKeyToDelete;
+      if (openKeyToDelete != null) {
+        openKeyToDelete = openKeyToDelete.toBuilder()
+            .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
+            .setUpdateID(trxnLogIndex)
+            .build();
+        openKeyToDelete.setModificationTime(Time.now());
+        prepared.openKeyToDelete = openKeyToDelete;
+      } else {
+        LOG.warn("Potentially inconsistent DB state: open key not found with dbOpenKey '{}'",
+            prepared.dbOpenKeyToDeleteKey);
+      }
       // The cache write for this overwritten open key is deferred to the Phase 2 mutation tail, so it
       // happens under the narrowed bucket write lock with the other mutations.
     }
@@ -340,7 +344,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     OmBucketInfo omBucketInfo = getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
 
     // Deferred from Phase 1: mark the overwritten hsync open key, under the lock with the rest.
-    if (prepared.isOverwrittenHsyncKey) {
+    if (prepared.openKeyToDelete != null) {
       OMFileRequest.addOpenFileTableCacheEntry(omMetadataManager,
           prepared.dbOpenKeyToDeleteKey, prepared.openKeyToDelete, keyName, trxnLogIndex);
     }
@@ -394,9 +398,8 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     omMetadataManager.getBucketTable().addCacheEntry(
         omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);
 
-    omResponse.setCommitKeyResponse(CommitKeyResponse.newBuilder()
-        .setModificationTime(commitKeyArgs.getModificationTime())
-        .build());
+    omResponse.setCommitKeyResponse(getCommitKeyResponse(ozoneManager, commitKeyArgs, prepared.omKeyInfo,
+        needsLifecycleExpiration(isHSync, isRecovery)));
 
     return new OMKeyCommitResponseWithFSO(omResponse.build(),
         prepared.omKeyInfo, prepared.dbFileKey, prepared.dbOpenFileKey, omBucketInfo.copyObject(),

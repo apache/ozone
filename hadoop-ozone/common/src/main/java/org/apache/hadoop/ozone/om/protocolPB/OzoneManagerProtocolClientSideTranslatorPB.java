@@ -59,6 +59,7 @@ import org.apache.hadoop.ipc_.CallerContext;
 import org.apache.hadoop.ipc_.RemoteException;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneAcl;
+import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
 import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
@@ -71,6 +72,7 @@ import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.ListKeysLightResult;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
 import org.apache.hadoop.ozone.om.helpers.ListOpenFilesResult;
@@ -79,6 +81,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -118,6 +121,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CancelP
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CancelPrepareResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CheckVolumeAccessRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateBucketRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateDirectoryRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateFileRequest;
@@ -275,6 +279,7 @@ import org.apache.hadoop.ozone.snapshot.SnapshotDiffResponse.JobStatus;
 import org.apache.hadoop.ozone.snapshot.SubmitSnapshotDiffResponse;
 import org.apache.hadoop.ozone.upgrade.UpgradeFinalization;
 import org.apache.hadoop.ozone.upgrade.UpgradeFinalization.StatusAndMessages;
+import org.apache.hadoop.ozone.util.MetricUtil;
 import org.apache.hadoop.ozone.util.ProtobufUtils;
 import org.apache.hadoop.security.token.Token;
 import org.apache.hadoop.util.Time;
@@ -289,6 +294,7 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
 
   private final String clientID;
   private OmTransport transport;
+  private OmClientMetrics omClientMetrics;
   private ThreadLocal<S3Auth> threadLocalS3Auth
       = new ThreadLocal<>();
   private ThreadLocal<ReadConsistencyHint> threadLocalReadConsistencyHint
@@ -313,6 +319,11 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     this.s3AuthCheck = false;
     this.blockAllocationRetryCount = retryCount;
     this.blockAllocationRetryWaitTimeMs = retryWaitTimeMs;
+  }
+
+  /** The owning RpcClient supplies the metrics after initialization and releases them on close. */
+  public void setOmClientMetrics(OmClientMetrics metrics) {
+    this.omClientMetrics = metrics;
   }
 
   /**
@@ -393,10 +404,13 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         CallerContext.setCurrent(callerContext);
       }
     }
-    OMResponse response =
-        transport.submitRequest(
-            builder.setTraceID(TracingUtil.exportCurrentSpan()).build());
-    return response;
+    OMRequest request = builder.setTraceID(TracingUtil.exportCurrentSpan()).build();
+    OmClientMetrics metrics = omClientMetrics;
+    if (metrics == null) {
+      return transport.submitRequest(request);
+    }
+    return MetricUtil.captureLatencyNs(latency -> metrics.addLatency(request.getCmdType(), latency),
+        () -> transport.submitRequest(request));
   }
 
   /**
@@ -879,9 +893,9 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
   }
 
   @Override
-  public long commitKey(OmKeyArgs args, long clientId)
+  public OmKeyCommitInfo commitKey(OmKeyArgs args, long clientId)
           throws IOException {
-    return updateKeyAndGetModificationTime(args, clientId, false, false);
+    return updateKeyAndGetCommitInfo(args, clientId, false, false);
   }
 
   @Override
@@ -906,10 +920,10 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
   private void updateKey(OmKeyArgs args, long clientId, boolean hsync, boolean recovery)
       throws IOException {
     // Preserve legacy behavior (ignore response payload).
-    updateKeyAndGetModificationTime(args, clientId, hsync, recovery);
+    updateKeyAndGetCommitInfo(args, clientId, hsync, recovery);
   }
 
-  private long updateKeyAndGetModificationTime(OmKeyArgs args, long clientId, boolean hsync, boolean recovery)
+  private OmKeyCommitInfo updateKeyAndGetCommitInfo(OmKeyArgs args, long clientId, boolean hsync, boolean recovery)
       throws IOException {
     CommitKeyRequest.Builder req = CommitKeyRequest.newBuilder();
     List<OmKeyLocationInfo> locationInfoList = args.getLocationInfoList();
@@ -935,11 +949,11 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         .setCommitKeyRequest(req)
         .build();
 
-    final OMResponse resp = handleError(submitRequest(omRequest));
-    if (resp.hasCommitKeyResponse() && resp.getCommitKeyResponse().hasModificationTime()) {
-      return resp.getCommitKeyResponse().getModificationTime();
-    }
-    return Time.now();
+    final CommitKeyResponse resp = handleError(submitRequest(omRequest)).getCommitKeyResponse();
+    final long modificationTime = resp.hasModificationTime() ? resp.getModificationTime() : Time.now();
+    final LifecycleExpirationInfo lifecycleExpiration = resp.hasLifecycleExpiration()
+        ? LifecycleExpirationInfo.getFromProtobuf(resp.getLifecycleExpiration()) : null;
+    return new OmKeyCommitInfo(modificationTime, lifecycleExpiration);
   }
 
   @Override

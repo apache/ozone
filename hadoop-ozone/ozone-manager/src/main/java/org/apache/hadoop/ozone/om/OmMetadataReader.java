@@ -27,6 +27,7 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.util.MetricUtil.captureLatencyNs;
 
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.util.Collections;
@@ -51,12 +52,14 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.ListKeysLightResult;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
 import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
@@ -219,6 +222,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
       s3VolumeContext.ifPresent(context -> {
         builder.setVolumeArgs(context.getOmVolumeArgs());
         builder.setUserPrincipal(context.getUserPrincipal());
+        builder.setLifecycleExpiration(getLifecycleExpiration(bucket, resolvedArgs.getKeyName(), keyInfo));
       });
       return builder.build();
     } catch (Exception ex) {
@@ -233,6 +237,45 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
             bucket.audit(resolvedVolumeArgs.toAuditMap())));
       }
       perfMetrics.addGetKeyInfoLatencyNs(Time.monotonicNowNanos() - start);
+    }
+  }
+
+  /**
+   * Returns when the key expires under the bucket lifecycle configuration, for the S3 x-amz-expiration header.
+   * Nothing is returned while the lifecycle service is disabled, since no key would be expired, nor for a key read
+   * from a snapshot. A failed lookup only omits the expiration.
+   */
+  @Nullable
+  private LifecycleExpirationInfo getLifecycleExpiration(ResolvedBucket bucket, String keyPath, OmKeyInfo keyInfo) {
+    if (keyManager.getMetadataManager() != ozoneManager.getMetadataManager()) {
+      return null;
+    }
+    return getLifecycleExpiration(ozoneManager, bucket.realVolume(), bucket.realBucket(), keyInfo, keyPath, log);
+  }
+
+  /**
+   * Returns when the key expires under the lifecycle configuration of its bucket, for the S3 x-amz-expiration header.
+   * Nothing is returned while the lifecycle service is disabled, since no key would be expired. A failed lookup only
+   * omits the expiration.
+   *
+   * @param volumeName volume of the key, with bucket links already resolved
+   * @param bucketName bucket of the key, with bucket links already resolved
+   * @param keyPath path include key name and all its parent, except bucket and volume
+   */
+  @Nullable
+  public static LifecycleExpirationInfo getLifecycleExpiration(OzoneManager ozoneManager, String volumeName,
+      String bucketName, OmKeyInfo keyInfo, String keyPath, Logger log) {
+    if (!ozoneManager.getKeyLifecycleServiceConfig().isEnabled()) {
+      return null;
+    }
+    OMMetadataManager metadataManager = ozoneManager.getMetadataManager();
+    try {
+      OmLifecycleConfiguration lifecycleConfiguration = metadataManager.getLifecycleConfigurationTable()
+          .get(metadataManager.getBucketKey(volumeName, bucketName));
+      return lifecycleConfiguration == null ? null : lifecycleConfiguration.getExpiration(keyInfo, keyPath);
+    } catch (IOException ex) {
+      log.debug("Failed to get lifecycle configuration of bucket {}/{}", volumeName, bucketName, ex);
+      return null;
     }
   }
 
@@ -938,7 +981,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
     if (keyName.startsWith(listPrefix)) {
       return true;
     }
-    return listPrefix.startsWith(keyName + "/");
+    return listPrefix.startsWith(OzoneFSUtils.addTrailingSlashIfNeeded(keyName));
   }
 
   private ResourceType getResourceType(OmKeyArgs args) {

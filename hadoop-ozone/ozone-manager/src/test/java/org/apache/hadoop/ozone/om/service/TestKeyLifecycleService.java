@@ -237,7 +237,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
     conf.setBoolean(ENABLE_FILESYSTEM_PATHS, false);
     conf.setLong(KeyLifecycleServiceConfig.Keys.STATE_SAVE_INTERVAL_MS, stateSaveInternal);
     conf.setLong(KeyLifecycleServiceConfig.Keys.STATE_SAVE_KEYS_PROCESSED, maxKeysProcessedPerState);
-    OmLCExpiration.setTest(true);
+    conf.setBoolean(OmLCExpiration.TEST_ENABLED_KEY, true);
     KeyLifecycleService.setTest(true);
   }
 

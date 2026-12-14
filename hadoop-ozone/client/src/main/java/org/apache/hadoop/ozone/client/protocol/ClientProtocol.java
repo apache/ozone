@@ -42,6 +42,7 @@ import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
 import org.apache.hadoop.ozone.client.OzoneSnapshot;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.S3HeadObjectAttributes;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
 import org.apache.hadoop.ozone.client.TenantArgs;
 import org.apache.hadoop.ozone.client.VolumeArgs;
 import org.apache.hadoop.ozone.client.io.OzoneDataStreamOutput;
@@ -180,6 +181,30 @@ public interface ClientProtocol {
       throws IOException;
 
   /**
+   * Same as {@link #headS3Object(String, String)}, also returning when the key expires under the bucket lifecycle
+   * configuration, from the same {@code GetKeyInfo} OM call.
+   *
+   * @param bucketName Name of the Bucket
+   * @param keyName Key name
+   * @return {@link OzoneKey} with its lifecycle expiration
+   * @throws IOException
+   */
+  S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName) throws IOException;
+
+  /**
+   * Same as {@link #headS3Object(String, String, int)}, also returning when the object expires under the bucket
+   * lifecycle configuration, from the same {@code GetKeyInfo} OM call.
+   *
+   * @param bucketName Name of the Bucket
+   * @param keyName Key name
+   * @param partNumber Multipart-upload part number
+   * @return {@link OzoneKey} for the requested part, with the lifecycle expiration of the object
+   * @throws IOException
+   */
+  S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName, int partNumber)
+      throws IOException;
+
+  /**
    * Returns S3 head metadata and completed multipart part sizes from a single
    * {@code GetKeyInfo} OM call.
    *
@@ -211,6 +236,31 @@ public interface ClientProtocol {
    */
   OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName,
                                   int partNumber)
+      throws IOException;
+
+  /**
+   * Same as {@link #getS3KeyDetails(String, String)}, also returning when the key expires under the bucket lifecycle
+   * configuration, from the same {@code GetKeyInfo} OM call.
+   *
+   * @param bucketName Name of the Bucket
+   * @param keyName Key name
+   * @return {@link OzoneKeyDetails} with the lifecycle expiration of the key
+   * @throws IOException
+   */
+  S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName)
+      throws IOException;
+
+  /**
+   * Same as {@link #getS3KeyDetails(String, String, int)}, also returning when the object expires under the bucket
+   * lifecycle configuration, from the same {@code GetKeyInfo} OM call.
+   *
+   * @param bucketName Name of the Bucket
+   * @param keyName Key name
+   * @param partNumber Multipart-upload part number
+   * @return {@link OzoneKeyDetails} for the requested part, with the lifecycle expiration of the object
+   * @throws IOException
+   */
+  S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName, int partNumber)
       throws IOException;
 
   OzoneVolume buildOzoneVolume(OmVolumeArgs volume);
