@@ -954,11 +954,13 @@ public class TestKeyValueContainer {
     // Leaving RECOVERING released the space, so the rollback must reserve it again.
     assertThat(keyValueContainerData.getState()).isEqualTo(ContainerProtos.ContainerDataProto.State.RECOVERING);
     assertThat(keyValueContainerData.isCommittedSpace()).isTrue();
-    assertThat(volume.getCommittedBytes()).isEqualTo(keyValueContainerData.getMaxSize());
+    assertThat(volume.getCommittedBytes())
+        .isEqualTo(keyValueContainerData.getMaxSize() - keyValueContainerData.getBytesUsed());
   }
 
   /**
-   * Creates a RECOVERING container, as an EC reconstruction target, holding its space reservation.
+   * Creates a partially written RECOVERING container, as an EC reconstruction target,
+   * holding the unwritten part of its space reservation.
    */
   private HddsVolume createRecoveringContainer(ContainerTestVersionInfo versionInfo) throws Exception {
     init(versionInfo);
@@ -968,6 +970,10 @@ public class TestKeyValueContainer {
     // Reserve the space as the volume choosing policy does on create.
     HddsVolume volume = keyValueContainerData.getVolume();
     volume.incCommittedBytes(keyValueContainerData.getMaxSize());
+    // Writes use up the reservation, as the reconstructed chunks do.
+    keyValueContainerData.updateWriteStats((long) StorageUnit.MB.toBytes(4), false);
+    assertThat(volume.getCommittedBytes())
+        .isEqualTo(keyValueContainerData.getMaxSize() - keyValueContainerData.getBytesUsed());
     return volume;
   }
 
