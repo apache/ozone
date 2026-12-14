@@ -1085,7 +1085,7 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     DeleteKeyArgs deletedKeys = DeleteKeyArgs.newBuilder()
         .setBucketName(deleteKeys.getBucket())
         .setVolumeName(deleteKeys.getVolume())
-        .addAllKeys(deleteKeys.getKeyNames()).addAllConditionalKeys(deleteKeys.getConditionalKeys()).build();
+        .addAllKeys(deleteKeys.getKeyNames()).addAllEntries(deleteKeys.getEntries()).build();
     req.setDeleteKeys(deletedKeys);
     OMRequest omRequest = createOMRequest(Type.DeleteKeys)
         .setDeleteKeysRequest(req)

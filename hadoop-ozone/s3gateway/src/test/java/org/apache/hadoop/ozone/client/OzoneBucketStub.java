@@ -66,7 +66,7 @@ import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyToDelete;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.apache.ratis.util.function.CheckedRunnable;
@@ -693,9 +693,9 @@ public final class OzoneBucketStub extends OzoneBucket {
   }
 
   @Override
-  public Map<String, ErrorInfo> deleteKeysWithConditions(List<KeyToDelete> keys, boolean quiet) throws IOException {
+  public Map<String, ErrorInfo> deleteKeyEntries(List<KeyEntry> keys, boolean quiet) throws IOException {
     Map<String, ErrorInfo> errors = new HashMap<>();
-    for (KeyToDelete key : keys) {
+    for (KeyEntry key : keys) {
       try {
         deleteKey(key.getKey(), key.hasExpectedETag() ? key.getExpectedETag() : null);
       } catch (OMException ex) {

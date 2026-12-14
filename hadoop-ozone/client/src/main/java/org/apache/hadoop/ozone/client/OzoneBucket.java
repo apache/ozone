@@ -63,7 +63,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.apache.hadoop.ozone.om.helpers.WithMetadata;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyToDelete;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.ozone.security.acl.OzoneObjInfo;
 
@@ -890,8 +890,8 @@ public class OzoneBucket extends WithMetadata {
   }
 
   /** Deletes a batch in which each key can have its own ETag precondition. */
-  public Map<String, ErrorInfo> deleteKeysWithConditions(List<KeyToDelete> keys, boolean quiet) throws IOException {
-    return proxy.deleteKeysWithConditions(volumeName, name, keys, quiet);
+  public Map<String, ErrorInfo> deleteKeyEntries(List<KeyEntry> keys, boolean quiet) throws IOException {
+    return proxy.deleteKeyEntries(volumeName, name, keys, quiet);
   }
 
   /**

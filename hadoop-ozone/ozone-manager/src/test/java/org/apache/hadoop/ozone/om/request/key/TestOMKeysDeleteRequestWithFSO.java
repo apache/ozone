@@ -34,7 +34,7 @@ import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyToDelete;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RequestSource;
 import org.junit.jupiter.api.Test;
@@ -109,8 +109,8 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     createPreRequisites();
     OMRequest.Builder request = getOmRequest().toBuilder();
     request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
-        .addConditionalKeys(KeyToDelete.newBuilder().setKey("dir0/"))
-        .addConditionalKeys(KeyToDelete.newBuilder().setKey("dir1/file1").setExpectedETag("expected"));
+        .addEntries(KeyEntry.newBuilder().setKey("dir0/"))
+        .addEntries(KeyEntry.newBuilder().setKey("dir1/file1").setExpectedETag("expected"));
     OmKeysDeleteRequestWithFSO delete = new OmKeysDeleteRequestWithFSO(request.build(), getBucketLayout());
 
     OzoneManagerProtocolProtos.OMResponse response = delete.validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
