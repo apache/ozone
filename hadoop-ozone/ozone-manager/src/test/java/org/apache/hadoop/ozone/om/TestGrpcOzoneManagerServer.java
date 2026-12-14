@@ -36,7 +36,6 @@ import static org.mockito.Mockito.when;
 import com.google.protobuf.ServiceException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -176,31 +175,14 @@ public class TestGrpcOzoneManagerServer {
     OzoneManagerServiceGrpc service = new OzoneManagerServiceGrpc(recordingTranslator(clientIds, calls), false);
     Context context = Context.current()
         .withValue(GrpcClientConstants.CLIENT_ID_CTX_KEY, clientId)
-        .withValue(GrpcClientConstants.CALL_ID_CTX_KEY, 5)
-        .withValue(GrpcClientConstants.RETRY_COUNT_CTX_KEY, 2);
+        .withValue(GrpcClientConstants.CALL_ID_CTX_KEY, 5);
 
     submitRequests(service, context, 2);
 
     UUID expected = UUID.nameUUIDFromBytes(clientId);
     assertEquals(Arrays.asList(expected, expected), clientIds);
-    assertEquals(Arrays.asList("Call#5 Retry#2", "Call#5 Retry#2"), calls);
+    assertEquals(Arrays.asList("Call#5 Retry#0", "Call#5 Retry#0"), calls);
     assertNull(Server.getCurCall().get());
-  }
-
-  @Test
-  public void testRetryCountDefaultsToZero() throws ServiceException {
-    byte[] clientId = UUIDUtil.randomUUIDBytes();
-    List<UUID> clientIds = new ArrayList<>();
-    List<String> calls = new ArrayList<>();
-    OzoneManagerServiceGrpc service = new OzoneManagerServiceGrpc(recordingTranslator(clientIds, calls), false);
-    Context context = Context.current()
-        .withValue(GrpcClientConstants.CLIENT_ID_CTX_KEY, clientId)
-        .withValue(GrpcClientConstants.CALL_ID_CTX_KEY, 5);
-
-    submitRequests(service, context, 1);
-
-    assertEquals(Collections.singletonList(UUID.nameUUIDFromBytes(clientId)), clientIds);
-    assertEquals(Collections.singletonList("Call#5 Retry#0"), calls);
   }
 
   @Test
@@ -211,27 +193,7 @@ public class TestGrpcOzoneManagerServer {
 
     submitRequests(service, Context.current(), 2);
 
-    assertLegacyCalls(clientIds, calls);
-  }
-
-  @Test
-  public void testRandomClientIdWithoutCallIdFromClient() throws ServiceException {
-    byte[] clientId = UUIDUtil.randomUUIDBytes();
-    List<UUID> clientIds = new ArrayList<>();
-    List<String> calls = new ArrayList<>();
-    OzoneManagerServiceGrpc service = new OzoneManagerServiceGrpc(recordingTranslator(clientIds, calls), false);
-    Context context = Context.current()
-        .withValue(GrpcClientConstants.CLIENT_ID_CTX_KEY, clientId)
-        .withValue(GrpcClientConstants.RETRY_COUNT_CTX_KEY, 2);
-
-    submitRequests(service, context, 2);
-
-    assertLegacyCalls(clientIds, calls);
-    assertFalse(clientIds.contains(UUID.nameUUIDFromBytes(clientId)));
-  }
-
-  /** Asserts each request got a new random client ID and the constant call ID and retry count used before. */
-  private static void assertLegacyCalls(List<UUID> clientIds, List<String> calls) {
+    // Each request gets a new random client ID and the constant call ID and retry count used before.
     assertEquals(2, clientIds.size());
     assertNotEquals(clientIds.get(0), clientIds.get(1));
     assertEquals(Arrays.asList("Call#1 Retry#1", "Call#1 Retry#1"), calls);

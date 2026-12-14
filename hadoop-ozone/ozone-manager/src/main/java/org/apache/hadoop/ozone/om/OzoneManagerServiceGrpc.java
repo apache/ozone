@@ -100,10 +100,8 @@ public class OzoneManagerServiceGrpc implements BindableService {
     // client ID, which makes each request unique to the retry cache.
     byte[] clientId = GrpcClientConstants.CLIENT_ID_CTX_KEY.get();
     Integer callId = GrpcClientConstants.CALL_ID_CTX_KEY.get();
-    Integer retryCount = GrpcClientConstants.RETRY_COUNT_CTX_KEY.get();
     Server.Call call = clientId != null && callId != null
-        ? new Server.Call(callId, retryCount != null ? retryCount : 0, null, null, RPC.RpcKind.RPC_PROTOCOL_BUFFER,
-            clientId)
+        ? new Server.Call(callId, 0, null, null, RPC.RpcKind.RPC_PROTOCOL_BUFFER, clientId)
         : new Server.Call(1, 1, null, null, RPC.RpcKind.RPC_PROTOCOL_BUFFER, getClientId());
     Server.getCurCall().set(call);
     // TODO: currently require setting the Server class for each request

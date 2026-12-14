@@ -27,6 +27,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.concurrent.atomic.AtomicReference;
+import org.apache.hadoop.ipc_.ClientId;
+import org.apache.hadoop.ozone.util.UUIDUtil;
 import org.apache.ratis.thirdparty.io.grpc.Metadata;
 import org.apache.ratis.thirdparty.io.grpc.ServerCall;
 import org.apache.ratis.thirdparty.io.grpc.ServerCallHandler;
@@ -38,19 +40,17 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 /**
- * Test OM GRPC server interceptor to retrieve the client ID, call ID and retry count.
+ * Test OM GRPC server interceptor to retrieve the client ID and call ID.
  */
 public class TestClientCallIdServerInterceptor {
-
-  private static final byte[] CLIENT_ID = new byte[GrpcClientConstants.CLIENT_ID_LENGTH];
 
   private final ClientCallIdServerInterceptor interceptor = new ClientCallIdServerInterceptor();
   private ServerCall<Object, Object> call;
   private ServerCallHandler<Object, Object> next;
   private Metadata headers;
+  private final byte[] clientId = UUIDUtil.randomUUIDBytes();
   private final AtomicReference<byte[]> clientIdInContext = new AtomicReference<>();
   private final AtomicReference<Integer> callIdInContext = new AtomicReference<>();
-  private final AtomicReference<Integer> retryCountInContext = new AtomicReference<>();
 
   @BeforeEach
   @SuppressWarnings("unchecked")
@@ -61,7 +61,6 @@ public class TestClientCallIdServerInterceptor {
     when(next.startCall(any(), any())).thenAnswer(invocation -> {
       clientIdInContext.set(GrpcClientConstants.CLIENT_ID_CTX_KEY.get());
       callIdInContext.set(GrpcClientConstants.CALL_ID_CTX_KEY.get());
-      retryCountInContext.set(GrpcClientConstants.RETRY_COUNT_CTX_KEY.get());
       return new ServerCall.Listener<Object>() { };
     });
   }
@@ -74,39 +73,35 @@ public class TestClientCallIdServerInterceptor {
     verify(call, never()).close(any(), any());
     assertNull(clientIdInContext.get());
     assertNull(callIdInContext.get());
-    assertNull(retryCountInContext.get());
   }
 
   @Test
   public void testMetadataIsPutInContext() {
-    headers.put(GrpcClientConstants.CLIENT_ID_METADATA_KEY, CLIENT_ID);
+    headers.put(GrpcClientConstants.CLIENT_ID_METADATA_KEY, clientId);
     headers.put(GrpcClientConstants.CALL_ID_METADATA_KEY, "42");
-    headers.put(GrpcClientConstants.RETRY_COUNT_METADATA_KEY, "3");
 
     interceptor.interceptCall(call, headers, next);
 
     verify(call, never()).close(any(), any());
-    assertArrayEquals(CLIENT_ID, clientIdInContext.get());
+    assertArrayEquals(clientId, clientIdInContext.get());
     assertEquals(42, callIdInContext.get());
-    assertEquals(3, retryCountInContext.get());
   }
 
   @Test
-  public void testRetryCountIsOptional() {
-    headers.put(GrpcClientConstants.CLIENT_ID_METADATA_KEY, CLIENT_ID);
+  public void testMaxCallIdIsAccepted() {
+    headers.put(GrpcClientConstants.CLIENT_ID_METADATA_KEY, clientId);
     headers.put(GrpcClientConstants.CALL_ID_METADATA_KEY, String.valueOf(Integer.MAX_VALUE));
 
     interceptor.interceptCall(call, headers, next);
 
     verify(call, never()).close(any(), any());
-    assertArrayEquals(CLIENT_ID, clientIdInContext.get());
+    assertArrayEquals(clientId, clientIdInContext.get());
     assertEquals(Integer.MAX_VALUE, callIdInContext.get());
-    assertNull(retryCountInContext.get());
   }
 
   @Test
   public void testClientIdWithoutCallIdIsRejected() {
-    headers.put(GrpcClientConstants.CLIENT_ID_METADATA_KEY, CLIENT_ID);
+    headers.put(GrpcClientConstants.CLIENT_ID_METADATA_KEY, clientId);
     assertRejected("Client ID and call ID must be sent together");
   }
 
@@ -116,35 +111,20 @@ public class TestClientCallIdServerInterceptor {
     assertRejected("Client ID and call ID must be sent together");
   }
 
-  @Test
-  public void testRetryCountAloneIsRejected() {
-    headers.put(GrpcClientConstants.RETRY_COUNT_METADATA_KEY, "0");
-    assertRejected("Client ID and call ID must be sent together");
-  }
-
   @ParameterizedTest
   @ValueSource(ints = {0, 15, 17})
   public void testClientIdOfWrongLengthIsRejected(int length) {
     headers.put(GrpcClientConstants.CLIENT_ID_METADATA_KEY, new byte[length]);
     headers.put(GrpcClientConstants.CALL_ID_METADATA_KEY, "1");
-    assertRejected("Client ID must be 16 bytes, but was " + length);
+    assertRejected("Client ID must be " + ClientId.BYTE_LENGTH + " bytes, but was " + length);
   }
 
   @ParameterizedTest
   @ValueSource(strings = {"0", "-1", "abc", "2147483648"})
   public void testInvalidCallIdIsRejected(String callId) {
-    headers.put(GrpcClientConstants.CLIENT_ID_METADATA_KEY, CLIENT_ID);
+    headers.put(GrpcClientConstants.CLIENT_ID_METADATA_KEY, clientId);
     headers.put(GrpcClientConstants.CALL_ID_METADATA_KEY, callId);
     assertRejected("Call ID must be a positive integer, but was " + callId);
-  }
-
-  @ParameterizedTest
-  @ValueSource(strings = {"-1", "abc"})
-  public void testInvalidRetryCountIsRejected(String retryCount) {
-    headers.put(GrpcClientConstants.CLIENT_ID_METADATA_KEY, CLIENT_ID);
-    headers.put(GrpcClientConstants.CALL_ID_METADATA_KEY, "1");
-    headers.put(GrpcClientConstants.RETRY_COUNT_METADATA_KEY, retryCount);
-    assertRejected("Retry count must be a non-negative integer, but was " + retryCount);
   }
 
   private void assertRejected(String expectedDescription) {

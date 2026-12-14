@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.om.protocolPB.grpc;
 
+import org.apache.hadoop.ipc_.ClientId;
 import org.apache.ratis.thirdparty.io.grpc.Context;
 import org.apache.ratis.thirdparty.io.grpc.Contexts;
 import org.apache.ratis.thirdparty.io.grpc.Metadata;
@@ -26,7 +27,7 @@ import org.apache.ratis.thirdparty.io.grpc.ServerInterceptor;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 
 /**
- * GRPC server side interceptor to retrieve the client ID, call ID and retry count of a request.
+ * GRPC server side interceptor to retrieve the client ID and call ID of a request.
  * A request without them is passed on unchanged; a request with an incomplete or malformed set
  * is rejected with {@link Status#INVALID_ARGUMENT}.
  */
@@ -36,27 +37,20 @@ public class ClientCallIdServerInterceptor implements ServerInterceptor {
       ServerCall<ReqT, RespT> call, Metadata headers, ServerCallHandler<ReqT, RespT> next) {
     byte[] clientId = headers.get(GrpcClientConstants.CLIENT_ID_METADATA_KEY);
     String callIdValue = headers.get(GrpcClientConstants.CALL_ID_METADATA_KEY);
-    String retryCountValue = headers.get(GrpcClientConstants.RETRY_COUNT_METADATA_KEY);
-    if (clientId == null && callIdValue == null && retryCountValue == null) {
+    if (clientId == null && callIdValue == null) {
       return next.startCall(call, headers);
     }
 
     String error = null;
     Integer callId = null;
-    Integer retryCount = null;
     if (clientId == null || callIdValue == null) {
       error = "Client ID and call ID must be sent together";
-    } else if (clientId.length != GrpcClientConstants.CLIENT_ID_LENGTH) {
-      error = "Client ID must be " + GrpcClientConstants.CLIENT_ID_LENGTH + " bytes, but was " + clientId.length;
+    } else if (clientId.length != ClientId.BYTE_LENGTH) {
+      error = "Client ID must be " + ClientId.BYTE_LENGTH + " bytes, but was " + clientId.length;
     } else {
       callId = parse(callIdValue);
       if (callId == null || callId <= 0) {
         error = "Call ID must be a positive integer, but was " + callIdValue;
-      } else if (retryCountValue != null) {
-        retryCount = parse(retryCountValue);
-        if (retryCount == null || retryCount < 0) {
-          error = "Retry count must be a non-negative integer, but was " + retryCountValue;
-        }
       }
     }
     if (error != null) {
@@ -66,8 +60,7 @@ public class ClientCallIdServerInterceptor implements ServerInterceptor {
 
     Context ctx = Context.current()
         .withValue(GrpcClientConstants.CLIENT_ID_CTX_KEY, clientId)
-        .withValue(GrpcClientConstants.CALL_ID_CTX_KEY, callId)
-        .withValue(GrpcClientConstants.RETRY_COUNT_CTX_KEY, retryCount);
+        .withValue(GrpcClientConstants.CALL_ID_CTX_KEY, callId);
     return Contexts.interceptCall(ctx, call, headers, next);
   }
 

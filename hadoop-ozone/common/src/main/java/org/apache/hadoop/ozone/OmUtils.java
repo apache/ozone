@@ -1199,4 +1199,21 @@ public final class OmUtils {
         && request.getReadConsistencyHint().hasReadConsistency()
         && request.getReadConsistencyHint().getReadConsistency() != READ_CONSISTENCY_UNSPECIFIED;
   }
+
+  /**
+   * @return true if {@code serviceInfos} has at least one OM, and every OM in it supports {@code version}.
+   */
+  public static boolean isSupportedByAllOms(OzoneManagerVersion version,
+      List<OzoneManagerProtocolProtos.ServiceInfo> serviceInfos) {
+    boolean found = false;
+    for (OzoneManagerProtocolProtos.ServiceInfo serviceInfo : serviceInfos) {
+      if (serviceInfo.getNodeType() == HddsProtos.NodeType.OM) {
+        if (!version.isSupportedBy(serviceInfo.getOMVersion())) {
+          return false;
+        }
+        found = true;
+      }
+    }
+    return found;
+  }
 }

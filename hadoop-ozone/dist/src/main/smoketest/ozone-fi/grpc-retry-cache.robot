@@ -35,7 +35,8 @@ Put object after reply of CommitKey is lost
                         Execute                    echo "Randomtext" > /tmp/grpc-lost-reply
                         Add Byteman Rule           s3g    ${RULE}
     # Without the retry cache, the resent CommitKey fails with KEY_NOT_FOUND, as the first one removed the open key.
-    ${result} =         Run Keyword And Return Status    Execute AWSS3APICli    put-object --bucket ${BUCKET} --key ${key} --body /tmp/grpc-lost-reply
+    # The AWS CLI must not repeat the PUT itself, so that only S3 Gateway resends the CommitKey.
+    ${result} =         Run Keyword And Return Status    Execute    AWS_MAX_ATTEMPTS=1 aws s3api --endpoint-url ${ENDPOINT_URL} put-object --bucket ${BUCKET} --key ${key} --body /tmp/grpc-lost-reply
                         Remove Byteman Rule        s3g    ${RULE}
                         Should Be True             ${result}
     ${lost} =           Get File                   ${LOST_REPLY_LOG}

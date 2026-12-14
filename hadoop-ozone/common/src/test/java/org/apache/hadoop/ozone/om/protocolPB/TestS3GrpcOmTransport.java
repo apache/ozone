@@ -26,6 +26,7 @@ import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_SERVICE_IDS_KEY;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.protobuf.ServiceException;
@@ -42,6 +43,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
+import org.apache.hadoop.ipc_.ClientId;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.ha.ConfUtils;
@@ -163,6 +165,9 @@ public class TestS3GrpcOmTransport {
 
   @AfterEach
   public void tearDown() throws InterruptedException {
+    if (client != null) {
+      client.shutdown();
+    }
     grpcServers.close();
   }
 
@@ -636,12 +641,58 @@ public class TestS3GrpcOmTransport {
     client.submitRequest(writeRequest());
     client.submitRequest(writeRequest());
 
-    // callId:retryCount, the second request gets a new call ID from the same client ID
-    assertEquals(Arrays.asList("om0 1:0", "om1 1:1", "om1 2:0"), calls);
+    // The resend keeps the call ID, and the second request gets a new call ID from the same client ID.
+    assertEquals(Arrays.asList("om0 1", "om1 1", "om1 2"), calls);
     for (byte[] clientId : clientIds) {
-      assertEquals(GrpcClientConstants.CLIENT_ID_LENGTH, clientId.length);
+      assertEquals(ClientId.BYTE_LENGTH, clientId.length);
       assertArrayEquals(clientIds.get(0), clientId);
     }
+  }
+
+  @Test
+  public void testTransportsSendDifferentClientIds() throws Exception {
+    List<byte[]> clientIds = new CopyOnWriteArrayList<>();
+    ServerCalls.UnaryMethod<OMRequest, OMResponse> handler = (request, responseObserver) -> {
+      recordCall("om0", new CopyOnWriteArrayList<>(), clientIds);
+      responseObserver.onNext(newSuccessResponse("om0", request));
+      responseObserver.onCompleted();
+    };
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+    client.startClient(startCallIdChannel(handler));
+    GrpcOmTransport otherClient = new GrpcOmTransport(conf, ugi, omServiceId);
+    try {
+      otherClient.startClient(startCallIdChannel(handler));
+
+      client.submitRequest(writeRequest());
+      otherClient.submitRequest(writeRequest());
+    } finally {
+      otherClient.shutdown();
+    }
+
+    assertEquals(2, clientIds.size());
+    assertEquals(ClientId.BYTE_LENGTH, clientIds.get(0).length);
+    assertEquals(ClientId.BYTE_LENGTH, clientIds.get(1).length);
+    assertFalse(Arrays.equals(clientIds.get(0), clientIds.get(1)));
+  }
+
+  /** Checks the channels made by {@link GrpcOmTransport#start()}, not by a test, send the client ID and call ID. */
+  @Test
+  public void testStartedChannelSendsClientIdAndCallId() throws Exception {
+    List<String> calls = new CopyOnWriteArrayList<>();
+    List<byte[]> clientIds = new CopyOnWriteArrayList<>();
+    int port = grpcServers.start((request, responseObserver) -> {
+      recordCall("om0", calls, clientIds);
+      responseObserver.onNext(newSuccessResponse("om0", request));
+      responseObserver.onCompleted();
+    }, new ClientCallIdServerInterceptor());
+    conf.set(OZONE_OM_ADDRESS_KEY, "localhost");
+    conf.setInt(OZONE_OM_GRPC_PORT_KEY, port);
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+
+    client.submitRequest(writeRequest());
+
+    assertEquals(Collections.singletonList("om0 1"), calls);
+    assertEquals(ClientId.BYTE_LENGTH, clientIds.get(0).length);
   }
 
   @Test
@@ -663,6 +714,8 @@ public class TestS3GrpcOmTransport {
     return Stream.of(
         CONNECTION_LOST,
         Status.DEADLINE_EXCEEDED.asRuntimeException(),
+        Status.INTERNAL.asRuntimeException(),
+        Status.INTERNAL.withDescription("failed").asRuntimeException(),
         OMGrpcError.toStatusRuntimeException(new IOException("failed")));
   }
 
@@ -675,6 +728,30 @@ public class TestS3GrpcOmTransport {
 
     assertEquals(1, om0RequestCount.get());
     assertEquals(0, om1RequestCount.get());
+  }
+
+  @Test
+  public void testNextRequestGoesToNextOmAfterWriteIsNotResent() throws Exception {
+    startOmsWithOm0Failing(CONNECTION_LOST, Collections.emptyList());
+    assertThrows(OMException.class, () -> client.submitRequest(writeRequest()));
+
+    client.submitRequest(writeRequest());
+
+    assertEquals(1, om0RequestCount.get());
+    assertEquals(1, om1RequestCount.get());
+  }
+
+  /** An OM before HDDS-17462 describes its error as "class name: message", which is the only way to tell not leader. */
+  @Test
+  public void testWriteIsResentOnNotLeaderOfOldOmBeforeOmSupportsClientRetryId() throws Exception {
+    OMNotLeaderException notLeaderException = new OMNotLeaderException(RaftPeerId.valueOf("om0"));
+    startOmsWithOm0Failing(Status.INTERNAL.withDescription(new IOException(notLeaderException).getMessage())
+        .asRuntimeException(), Collections.emptyList());
+
+    client.submitRequest(writeRequest());
+
+    assertEquals(1, om0RequestCount.get());
+    assertEquals(1, om1RequestCount.get());
   }
 
   /** OM versions of a ServiceList, null for an OM that sends no version, in which not every OM supports it. */
@@ -790,7 +867,7 @@ public class TestS3GrpcOmTransport {
 
     client.submitRequest(writeRequest());
 
-    assertEquals(Collections.singletonList("om1 1:1"), calls);
+    assertEquals(Collections.singletonList("om1 1"), calls);
   }
 
   /** @return a channel that sends the client ID and call ID to a server for {@code handler} that reads them. */
@@ -802,8 +879,7 @@ public class TestS3GrpcOmTransport {
   }
 
   private static void recordCall(String nodeId, List<String> calls, List<byte[]> clientIds) {
-    calls.add(nodeId + " " + GrpcClientConstants.CALL_ID_CTX_KEY.get() + ":"
-        + GrpcClientConstants.RETRY_COUNT_CTX_KEY.get());
+    calls.add(nodeId + " " + GrpcClientConstants.CALL_ID_CTX_KEY.get());
     clientIds.add(GrpcClientConstants.CLIENT_ID_CTX_KEY.get());
   }
 

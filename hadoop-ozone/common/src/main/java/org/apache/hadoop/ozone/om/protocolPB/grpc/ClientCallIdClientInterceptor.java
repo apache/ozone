@@ -26,7 +26,7 @@ import org.apache.ratis.thirdparty.io.grpc.Metadata;
 import org.apache.ratis.thirdparty.io.grpc.MethodDescriptor;
 
 /**
- * GRPC client side interceptor to send the client ID, call ID and retry count of a request,
+ * GRPC client side interceptor to send the client ID and call ID of a request,
  * so that OM can find a retried write in its retry cache.
  */
 public class ClientCallIdClientInterceptor implements ClientInterceptor {
@@ -42,10 +42,6 @@ public class ClientCallIdClientInterceptor implements ClientInterceptor {
         if (clientId != null && callId != null) {
           headers.put(GrpcClientConstants.CLIENT_ID_METADATA_KEY, clientId);
           headers.put(GrpcClientConstants.CALL_ID_METADATA_KEY, Integer.toString(callId));
-          Integer retryCount = GrpcClientConstants.RETRY_COUNT_CTX_KEY.get();
-          if (retryCount != null) {
-            headers.put(GrpcClientConstants.RETRY_COUNT_METADATA_KEY, Integer.toString(retryCount));
-          }
         }
         super.start(responseListener, headers);
       }

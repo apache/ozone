@@ -25,6 +25,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import org.apache.hadoop.ozone.util.UUIDUtil;
 import org.apache.ratis.thirdparty.io.grpc.CallOptions;
 import org.apache.ratis.thirdparty.io.grpc.Channel;
 import org.apache.ratis.thirdparty.io.grpc.ClientCall;
@@ -35,15 +36,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Test OM GRPC client interceptor to send the client ID, call ID and retry count.
+ * Test OM GRPC client interceptor to send the client ID and call ID.
  */
 public class TestClientCallIdClientInterceptor {
-
-  private static final byte[] CLIENT_ID = new byte[GrpcClientConstants.CLIENT_ID_LENGTH];
 
   private ClientCall<Object, Object> delegate;
   private ClientCall<Object, Object> call;
   private ClientCall.Listener<Object> listener;
+  private final byte[] clientId = UUIDUtil.randomUUIDBytes();
 
   @BeforeEach
   @SuppressWarnings("unchecked")
@@ -59,24 +59,19 @@ public class TestClientCallIdClientInterceptor {
   @Test
   public void testContextValuesAreSent() {
     Metadata headers = startInContext(Context.current()
-        .withValue(GrpcClientConstants.CLIENT_ID_CTX_KEY, CLIENT_ID)
-        .withValue(GrpcClientConstants.CALL_ID_CTX_KEY, 7)
-        .withValue(GrpcClientConstants.RETRY_COUNT_CTX_KEY, 2));
+        .withValue(GrpcClientConstants.CLIENT_ID_CTX_KEY, clientId)
+        .withValue(GrpcClientConstants.CALL_ID_CTX_KEY, 7));
 
-    assertArrayEquals(CLIENT_ID, headers.get(GrpcClientConstants.CLIENT_ID_METADATA_KEY));
+    assertArrayEquals(clientId, headers.get(GrpcClientConstants.CLIENT_ID_METADATA_KEY));
     assertEquals("7", headers.get(GrpcClientConstants.CALL_ID_METADATA_KEY));
-    assertEquals("2", headers.get(GrpcClientConstants.RETRY_COUNT_METADATA_KEY));
   }
 
   @Test
   public void testNothingIsSentWithoutClientIdAndCallId() {
-    Metadata headers = startInContext(Context.current()
-        .withValue(GrpcClientConstants.CALL_ID_CTX_KEY, 7)
-        .withValue(GrpcClientConstants.RETRY_COUNT_CTX_KEY, 2));
+    Metadata headers = startInContext(Context.current().withValue(GrpcClientConstants.CALL_ID_CTX_KEY, 7));
 
     assertFalse(headers.containsKey(GrpcClientConstants.CLIENT_ID_METADATA_KEY));
     assertFalse(headers.containsKey(GrpcClientConstants.CALL_ID_METADATA_KEY));
-    assertFalse(headers.containsKey(GrpcClientConstants.RETRY_COUNT_METADATA_KEY));
   }
 
   private Metadata startInContext(Context context) {
