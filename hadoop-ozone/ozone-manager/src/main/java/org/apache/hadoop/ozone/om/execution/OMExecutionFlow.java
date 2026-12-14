@@ -28,6 +28,7 @@ import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OMAuditLogger;
 import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
+import org.apache.hadoop.ozone.om.request.IOMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -72,12 +73,12 @@ public class OMExecutionFlow {
 
   private OMResponse submitExecutionToRatis(OMRequest request, boolean isWrite) throws ServiceException {
     // 1. create client request and preExecute
-    OMClientRequest omClientRequest = null;
+    IOMClientRequest omClientRequest = null;
     final OMRequest requestToSubmit;
     if (isWrite) {
       try {
         omClientRequest = createClientRequest(request);
-        final OMClientRequest finalOmClientRequest = omClientRequest;
+        final IOMClientRequest finalOmClientRequest = omClientRequest;
         OMRequest preExecuted = captureLatencyNs(perfMetrics.getPreExecuteLatencyNs(),
             () -> finalOmClientRequest.preExecute(ozoneManager));
         requestToSubmit = preExecuted.hasAssumeS3Context()
@@ -116,7 +117,7 @@ public class OMExecutionFlow {
     if (!hasPostExecute(request.getCmdType())) {
       return response;
     }
-    final OMClientRequest omClientRequest;
+    final IOMClientRequest omClientRequest;
     try {
       omClientRequest = createClientRequest(request);
     } catch (IOException ex) {
@@ -127,7 +128,7 @@ public class OMExecutionFlow {
     return postExecute(omClientRequest, request, response);
   }
 
-  private OMResponse postExecute(OMClientRequest omClientRequest, OMRequest request, OMResponse response) {
+  private OMResponse postExecute(IOMClientRequest omClientRequest, OMRequest request, OMResponse response) {
     try {
       return omClientRequest.postExecute(ozoneManager, response);
     } catch (IOException ex) {
@@ -139,12 +140,12 @@ public class OMExecutionFlow {
     return POST_EXECUTE_CMD_TYPES.contains(cmdType);
   }
 
-  private OMClientRequest createClientRequest(OMRequest request) throws IOException {
+  private IOMClientRequest createClientRequest(OMRequest request) throws IOException {
     if (INTERNAL_CMD_TYPES.contains(request.getCmdType())) {
       throw new OMException(
           request.getCmdType() + " requests are not accepted from clients.", OMException.ResultCodes.PERMISSION_DENIED);
     }
-    final OMClientRequest omClientRequest = OzoneManagerRatisUtils.createClientRequest(request, ozoneManager);
+    final IOMClientRequest omClientRequest = OzoneManagerRatisUtils.createClientRequest(request, ozoneManager);
     assert (omClientRequest != null);
     return omClientRequest;
   }
