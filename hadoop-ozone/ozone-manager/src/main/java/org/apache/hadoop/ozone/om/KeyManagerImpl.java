@@ -78,6 +78,9 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.Maps;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
@@ -122,6 +125,7 @@ import org.apache.hadoop.hdds.scm.net.NodeImpl;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.storage.BlockLocationInfo;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenSecretManager;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.BackgroundService;
 import org.apache.hadoop.hdds.utils.db.StringCodec;
 import org.apache.hadoop.hdds.utils.db.Table;
@@ -537,10 +541,18 @@ public class KeyManagerImpl implements KeyManager {
         new PrivilegedExceptionAction<EncryptedKeyVersion>() {
           @Override
           public EncryptedKeyVersion run() throws IOException {
-            try {
+            final Span span = TracingUtil.createSpan(
+                "KeyProviderCryptoExtension.generateEncryptedKey", SpanKind.CLIENT);
+            try (Scope ignored = span.makeCurrent()) {
               return getKMSProvider().generateEncryptedKey(ezKeyName);
             } catch (GeneralSecurityException e) {
+              TracingUtil.recordError(span, e);
               throw new IOException(e);
+            } catch (IOException e) {
+              TracingUtil.recordError(span, e);
+              throw e;
+            } finally {
+              span.end();
             }
           }
         });

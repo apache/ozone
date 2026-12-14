@@ -33,6 +33,9 @@ import static org.apache.hadoop.util.Time.monotonicNow;
 
 import com.google.common.base.Preconditions;
 import com.google.protobuf.ByteString;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
@@ -69,6 +72,7 @@ import org.apache.hadoop.hdds.scm.net.NetworkTopology;
 import org.apache.hadoop.hdds.scm.net.Node;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenIdentifier;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ipc_.Server;
@@ -372,11 +376,19 @@ public abstract class OMKeyRequest extends OMClientRequest {
         new PrivilegedExceptionAction<EncryptedKeyVersion >() {
           @Override
           public EncryptedKeyVersion run() throws IOException {
-            try {
+            final Span span = TracingUtil.createSpan(
+                "KeyProviderCryptoExtension.generateEncryptedKey", SpanKind.CLIENT);
+            try (Scope ignored = span.makeCurrent()) {
               return ozoneManager.getKmsProvider()
                   .generateEncryptedKey(ezKeyName);
             } catch (GeneralSecurityException e) {
+              TracingUtil.recordError(span, e);
               throw new IOException(e);
+            } catch (IOException e) {
+              TracingUtil.recordError(span, e);
+              throw e;
+            } finally {
+              span.end();
             }
           }
         });
