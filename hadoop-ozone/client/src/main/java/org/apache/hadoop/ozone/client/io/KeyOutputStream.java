@@ -28,6 +28,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.locks.Condition;
@@ -54,6 +55,7 @@ import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.io.retry.RetryPolicy;
 import org.apache.hadoop.io_.retry.RetryPolicies;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartCommitUploadPartInfo;
@@ -670,6 +672,10 @@ public class KeyOutputStream extends OutputStream
 
   public long getModificationTime() {
     return blockOutputStreamEntryPool.getModificationTime();
+  }
+
+  public Optional<OmKeyCommitInfo> getCommitInfo() {
+    return blockOutputStreamEntryPool.getCommitInfo();
   }
 
   @VisibleForTesting

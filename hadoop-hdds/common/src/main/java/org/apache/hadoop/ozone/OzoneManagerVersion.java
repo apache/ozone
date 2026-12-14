@@ -105,9 +105,14 @@ public enum OzoneManagerVersion implements ComponentVersion {
           + "so file system clients no longer need the client-side InfoBucket "
           + "layout check for rename"),
 
-  GRPC_CLIENT_RETRY_ID(107,
+  MULTIPART_PART_RENUMBERING(107,
+      "OzoneManager version that numbers the parts of a completed multipart upload 1..N, "
+          + "regardless of the part numbers used to upload them"),
+
+  GRPC_CLIENT_RETRY_ID(108,
       "OzoneManager version whose gRPC endpoint uses the client ID and call ID sent by the client "
           + "for the retry cache, so a retried write gets the cached reply"),
+
   UNKNOWN_VERSION(-1, "Used when a version cannot be deserialized to any version recognized by this" +
       " component, which may indicate it came from a component in a newer version");
 

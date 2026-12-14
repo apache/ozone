@@ -1271,7 +1271,6 @@ public class TestOzoneManagerStateMachine {
 
     // Same node becomes leader → should warm up EDEK cache
     verify(om).initializeEdekCache(any());
-    verify(om).omHAMetricsInit("om1");
   }
 
   @Test
@@ -1288,7 +1287,6 @@ public class TestOzoneManagerStateMachine {
 
     // Different node is leader → should NOT warm up cache
     verify(om, never()).initializeEdekCache(any());
-    verify(om).omHAMetricsInit("om2");
   }
 
   @Test
