@@ -752,8 +752,8 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
           scmInfo == null ? null : scmInfo.getScmId(),
           this::saveNewCertId, this::terminateOM);
 
-      SecretKeyProtocol secretKeyProtocol =
-          HddsServerUtil.getSecretKeyClientForOm(conf);
+      SecretKeyProtocol secretKeyProtocol = TracingUtil.createProxy(
+          HddsServerUtil.getSecretKeyClientForOm(conf), SecretKeyProtocol.class, SpanKind.CLIENT);
       secretKeyClient = DefaultSecretKeyClient.create(
           conf, secretKeyProtocol, omNodeDetails.threadNamePrefix());
     }
