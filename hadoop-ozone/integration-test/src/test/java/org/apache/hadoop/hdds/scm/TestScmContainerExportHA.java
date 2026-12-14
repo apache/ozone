@@ -19,13 +19,27 @@ package org.apache.hadoop.hdds.scm;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.LifeCycleState;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto.ExecutionState;
+import org.apache.hadoop.hdds.scm.container.ContainerID;
+import org.apache.hadoop.hdds.scm.container.ContainerManager;
+import org.apache.hadoop.hdds.scm.container.export.ContainerExportManager;
 import org.apache.hadoop.hdds.scm.ha.SCMNodeInfo;
 import org.apache.hadoop.hdds.scm.protocolPB.StorageContainerLocationProtocolClientSideTranslatorPB;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
@@ -88,6 +102,67 @@ public class TestScmContainerExportHA extends HACluster {
       assertEquals(ExecutionState.SUCCEEDED, newJob.getState(), newJob.getErrorMessage());
       assertEquals(newLeader.getSCMNodeId(), newJob.getScmNodeId());
       assertEquals(newLeader.getHostname(), newJob.getScmHostname());
+    }
+  }
+
+  /**
+   * The old leader is held in the middle of an export while a client polls it, then loses leadership. The poll
+   * moves to the new leader, which does not know the job, and the job on the old leader fails instead of finishing.
+   */
+  @Test
+  void testLeaderChangesWhileAnExportRunsAndIsPolled() throws Exception {
+    try (StorageContainerLocationProtocolClientSideTranslatorPB client =
+             getCluster().getStorageContainerLocationClient()) {
+      final StorageContainerManager oldLeader = getCluster().getScmLeader(true);
+      final StorageContainerManager newLeader = getCluster().getStorageContainerManagersList().stream()
+          .filter(scm -> !scm.getScmId().equals(oldLeader.getScmId()))
+          .findFirst().orElseThrow(() -> new AssertionError("The cluster has no follower SCM"));
+
+      // The old leader's export waits in its first listing, then gets one container ID so that it has more to do.
+      final ContainerExportManager exportManager = oldLeader.getContainerExportManager();
+      final ContainerManager realContainerManager = oldLeader.getContainerManager();
+      final ContainerManager heldContainerManager = spy(realContainerManager);
+      final CountDownLatch listing = new CountDownLatch(1);
+      final CountDownLatch release = new CountDownLatch(1);
+      final AtomicInteger listings = new AtomicInteger();
+      doAnswer(invocation -> {
+        if (listings.getAndIncrement() > 0) {
+          return Collections.emptyList();
+        }
+        listing.countDown();
+        release.await();
+        return Collections.singletonList(ContainerID.valueOf(1));
+      }).when(heldContainerManager).getContainerIDs(any(), anyInt(), any(), any());
+      FieldUtils.writeField(exportManager, "containerManager", heldContainerManager, true);
+      try {
+        final String jobId = client.submitContainerIdExport(null, LifeCycleState.CLOSED, null, 0, 0, 0, null);
+        assertTrue(listing.await(30, TimeUnit.SECONDS));
+        assertEquals(ExecutionState.RUNNING, client.getContainerIdExportStatus(jobId).getState());
+
+        client.transferLeadership(newLeader.getScmId());
+        GenericTestUtils.waitFor(newLeader::checkLeader, 500, 60_000);
+
+        // The same client keeps polling: it moves to the new leader, which has never heard of the job.
+        final IOException statusError = assertThrows(IOException.class,
+            () -> client.getContainerIdExportStatus(jobId));
+        assertThat(statusError.getMessage()).contains("Container ID export job not found: " + jobId);
+
+        // The old leader finds out when its export asks for more, and fails the job without leaving a TAR.
+        release.countDown();
+        GenericTestUtils.waitFor(() -> exportManager.getContainerExportStatus(jobId).getState()
+            != ExecutionState.RUNNING, 200, 60_000);
+        final GetContainerIdExportStatusResponseProto failed = exportManager.getContainerExportStatus(jobId);
+        assertEquals(ExecutionState.FAILED, failed.getState());
+        assertThat(failed.getErrorMessage()).contains("SCM lost leadership during");
+        assertFalse(failed.hasTarPath());
+
+        // The new leader exports normally.
+        final String newJobId = client.submitContainerIdExport(null, LifeCycleState.CLOSED, null, 0, 0, 0, null);
+        assertEquals(ExecutionState.SUCCEEDED, waitUntilDone(client, newJobId).getState());
+      } finally {
+        release.countDown();
+        FieldUtils.writeField(exportManager, "containerManager", realContainerManager, true);
+      }
     }
   }
 
