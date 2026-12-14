@@ -33,7 +33,7 @@ cd hadoop-ozone/dist/src/main/compose
 ALL_SUITES=$(find . -mindepth 2 -maxdepth 2 -name 'test*.sh' | cut -c3- \
   | grep -Fv -e 'testlib.sh' -e 'test-failures' \
   | sort)
-FIRST=$(echo "${SLOW_SUITES}" | grep -Fx -f <(echo "${ALL_SUITES}"))
+FIRST=$(echo "${SLOW_SUITES}" | grep -Fx -f <(echo "${ALL_SUITES}") || true)
 SUITES=$(echo "${ALL_SUITES}" | grep -Fxv -f <(echo "${FIRST}"))
 SUITES="${FIRST} ${SUITES}"
 # newer versions take longer
