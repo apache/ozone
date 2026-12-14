@@ -30,8 +30,13 @@ mkdir -p "${REPORT_DIR}"
 
 REPORT_FILE="${REPORT_DIR}/summary.txt"
 
-python3 -m unittest discover -v -s dev-support/ci -p 'test_*.py' 2>&1 \
-  | tee "${REPORT_DIR}/output.log"
+(
+  rc=0
+  for dir in dev-support/ci dev-support/release; do
+    python3 -m unittest discover -v -s "${dir}" -p 'test_*.py' || rc=1
+  done
+  exit ${rc}
+) 2>&1 | tee "${REPORT_DIR}/output.log"
 rc=$?
 
 grep '^\(FAIL\|ERROR\): ' "${REPORT_DIR}/output.log" > "${REPORT_FILE}"

@@ -246,6 +246,8 @@ class TestOzoneManagerLock {
       lock.acquireReadLock(resource, keys[0]);
     } else if (keys.length == 2) {
       lock.acquireReadLock(resource, keys[0], keys[1]);
+    } else if (keys.length == 3) {
+      lock.acquireReadLock(resource, keys[0], keys[1], keys[2]);
     } else {
       lock.acquireReadLock(resource, keys);
     }
@@ -256,6 +258,8 @@ class TestOzoneManagerLock {
       lock.acquireWriteLock(resource, keys[0]);
     } else if (keys.length == 2) {
       lock.acquireWriteLock(resource, keys[0], keys[1]);
+    } else if (keys.length == 3) {
+      lock.acquireWriteLock(resource, keys[0], keys[1], keys[2]);
     } else {
       lock.acquireWriteLock(resource, keys);
     }
@@ -266,6 +270,8 @@ class TestOzoneManagerLock {
       lock.releaseWriteLock(resource, keys[0]);
     } else if (keys.length == 2) {
       lock.releaseWriteLock(resource, keys[0], keys[1]);
+    } else if (keys.length == 3) {
+      lock.releaseWriteLock(resource, keys[0], keys[1], keys[2]);
     } else {
       lock.releaseWriteLock(resource, keys);
     }
@@ -276,6 +282,8 @@ class TestOzoneManagerLock {
       lock.releaseReadLock(resource, keys[0]);
     } else if (keys.length == 2) {
       lock.releaseReadLock(resource, keys[0], keys[1]);
+    } else if (keys.length == 3) {
+      lock.releaseReadLock(resource, keys[0], keys[1], keys[2]);
     } else {
       lock.releaseReadLock(resource, keys);
     }
