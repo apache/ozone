@@ -736,10 +736,10 @@ public final class OMConfigKeys {
       "ozone.om.upgrade.finalization.check.interval";
   public static final String OZONE_OM_UPGRADE_FINALIZATION_CHECK_INTERVAL_DEFAULT = "1m";
 
-  public static final String OZONE_OM_VERSIONING_VERSION_ID_GENERATOR =
-      "ozone.om.versioning.version-id-generator";
+  public static final String OZONE_VERSIONING_VERSION_ID_GENERATOR =
+      "ozone.versioning.version-id-generator";
   public static final Class<? extends VersionIdGenerator>
-      OZONE_OM_VERSIONING_VERSION_ID_GENERATOR_DEFAULT = UniqueIdVersionIdGenerator.class;
+      OZONE_VERSIONING_VERSION_ID_GENERATOR_DEFAULT = UniqueIdVersionIdGenerator.class;
 
   /**
    * Never constructed.

@@ -153,7 +153,7 @@ public class TestVersionIdAllocator {
   @Test
   void theAllocatorTakesItsGeneratorFromConfiguration() {
     OzoneConfiguration conf = new OzoneConfiguration();
-    conf.setClass(OMConfigKeys.OZONE_OM_VERSIONING_VERSION_ID_GENERATOR, FixedVersionIdGenerator.class,
+    conf.setClass(OMConfigKeys.OZONE_VERSIONING_VERSION_ID_GENERATOR, FixedVersionIdGenerator.class,
         VersionIdGenerator.class);
     VersionIdAllocator allocator = new VersionIdAllocator(conf);
     assertInstanceOf(FixedVersionIdGenerator.class, allocator.getGenerator());

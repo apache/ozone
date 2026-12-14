@@ -88,7 +88,7 @@ public class TestVersionIdGenerator {
 
   private static OzoneConfiguration configuredWith(String generatorClass) {
     OzoneConfiguration conf = new OzoneConfiguration();
-    conf.set(OMConfigKeys.OZONE_OM_VERSIONING_VERSION_ID_GENERATOR,
+    conf.set(OMConfigKeys.OZONE_VERSIONING_VERSION_ID_GENERATOR,
         generatorClass);
     return conf;
   }

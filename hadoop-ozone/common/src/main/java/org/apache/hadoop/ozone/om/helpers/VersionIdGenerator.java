@@ -33,7 +33,7 @@ import org.apache.hadoop.util.ReflectionUtils;
  *
  * <p>Implementations must be public with a public no-argument constructor, and
  * are selected cluster-wide by
- * {@link OMConfigKeys#OZONE_OM_VERSIONING_VERSION_ID_GENERATOR}.
+ * {@link OMConfigKeys#OZONE_VERSIONING_VERSION_ID_GENERATOR}.
  */
 public interface VersionIdGenerator {
 
@@ -63,8 +63,8 @@ public interface VersionIdGenerator {
    */
   static VersionIdGenerator fromConfiguration(ConfigurationSource conf) {
     Class<? extends VersionIdGenerator> generatorClass = conf.getClass(
-        OMConfigKeys.OZONE_OM_VERSIONING_VERSION_ID_GENERATOR,
-        OMConfigKeys.OZONE_OM_VERSIONING_VERSION_ID_GENERATOR_DEFAULT,
+        OMConfigKeys.OZONE_VERSIONING_VERSION_ID_GENERATOR,
+        OMConfigKeys.OZONE_VERSIONING_VERSION_ID_GENERATOR_DEFAULT,
         VersionIdGenerator.class);
     return ReflectionUtils.newInstance(generatorClass, null);
   }
