@@ -30,12 +30,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import io.opentelemetry.api.trace.SpanKind;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmDBAccessIdInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDBTenantState;
@@ -182,6 +184,39 @@ public class TestOMMultiTenantManagerImpl {
         "seed-accessId1");
     assertTrue(optionalTenant.isPresent());
     assertEquals(TENANT_ID, optionalTenant.get());
+  }
+
+  @Test
+  public void testAuthorizerOpCreateTenantIsTraced() throws Exception {
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      tenantManager.getAuthorizerLock().tryWriteLockInOMRequest();
+      try {
+        tenantManager.getAuthorizerOp().createTenant("tenant2", "tenant2-users", "tenant2-admins");
+      } finally {
+        tenantManager.getAuthorizerLock().unlockWriteInOMRequest();
+      }
+
+      collector.assertKind("AuthorizerOp.createTenant", SpanKind.CLIENT);
+      collector.assertNotError("AuthorizerOp.createTenant");
+    }
+  }
+
+  @Test
+  public void testAuthorizerOpFailureIsRecordedOnItsSpan() throws Exception {
+    tenantManager.getAuthorizerLock().tryWriteLockInOMRequest();
+    try {
+      tenantManager.getAuthorizerOp().createTenant("tenant2", "tenant2-users", "tenant2-admins");
+
+      try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+        // The roles already exist now, so the access controller fails.
+        assertThrows(OMException.class,
+            () -> tenantManager.getAuthorizerOp().createTenant("tenant2", "tenant2-users", "tenant2-admins"));
+
+        collector.assertExceptionRecorded("AuthorizerOp.createTenant", IOException.class);
+      }
+    } finally {
+      tenantManager.getAuthorizerLock().unlockWriteInOMRequest();
+    }
   }
 
   /**

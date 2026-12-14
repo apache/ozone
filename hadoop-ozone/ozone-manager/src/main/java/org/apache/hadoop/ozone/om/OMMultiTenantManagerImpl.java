@@ -28,6 +28,9 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.TENA
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -42,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.Table.KeyValue;
 import org.apache.hadoop.hdds.utils.db.TableIterator;
@@ -247,7 +251,8 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
 
       Tenant tenant = new OzoneTenant(tenantId);
 
-      try {
+      final Span span = TracingUtil.createSpan("AuthorizerOp.createTenant", SpanKind.CLIENT);
+      try (Scope ignored = span.makeCurrent()) {
         // Create empty admin role first
         Role adminRole = new Role.Builder()
             .setName(adminRoleName)
@@ -299,8 +304,11 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
         }
 
       } catch (IOException e) {
+        TracingUtil.recordError(span, e);
         // Expect the sync thread to restore the admin role later if op succeeds
         throw new OMException(e, TENANT_AUTHORIZER_ERROR);
+      } finally {
+        span.end();
       }
     }
 
@@ -311,7 +319,8 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
 
       LOG.info("Deleting tenant policies and roles from Ranger: {}", tenant);
 
-      try {
+      final Span span = TracingUtil.createSpan("AuthorizerOp.deleteTenant", SpanKind.CLIENT);
+      try (Scope ignored = span.makeCurrent()) {
         for (String policyName : tenant.getTenantAccessPolicies()) {
           accessController.deletePolicy(policyName);
         }
@@ -320,8 +329,11 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
           accessController.deleteRole(roleName);
         }
       } catch (IOException e) {
+        TracingUtil.recordError(span, e);
         // Expect the sync thread to restore the admin role later if op succeeds
         throw new OMException(e, TENANT_AUTHORIZER_ERROR);
+      } finally {
+        span.end();
       }
     }
 
@@ -362,7 +374,8 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
       checkAcquiredAuthorizerWriteLock();
 
       tenantCacheLock.readLock().lock();
-      try {
+      final Span span = TracingUtil.createSpan("AuthorizerOp.assignUserToTenant", SpanKind.CLIENT);
+      try (Scope ignored = span.makeCurrent()) {
         final CachedTenantState cachedTenantState = tenantCache.get(tenantId);
         Objects.requireNonNull(cachedTenantState,
             "Cache entry for tenant '" + tenantId + "' does not exist");
@@ -392,6 +405,7 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
         }
 
       } catch (IOException e) {
+        TracingUtil.recordError(span, e);
         // If the user name doesn't exist in Ranger, it throws 400 Bad Request
         // with message: user with name: USERNAME does not exist
 
@@ -399,6 +413,7 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
         throw new OMException(e, TENANT_AUTHORIZER_ERROR);
       } finally {
         tenantCacheLock.readLock().unlock();
+        span.end();
       }
     }
 
@@ -409,7 +424,8 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
       checkAcquiredAuthorizerWriteLock();
 
       tenantCacheLock.readLock().lock();
-      try {
+      final Span span = TracingUtil.createSpan("AuthorizerOp.revokeUserAccessId", SpanKind.CLIENT);
+      try (Scope ignored = span.makeCurrent()) {
         final OmDBAccessIdInfo omDBAccessIdInfo =
             omMetadataManager.getTenantAccessIdTable().get(accessId);
         if (omDBAccessIdInfo == null) {
@@ -446,10 +462,12 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
 
         // Does NOT update tenant cache here
       } catch (IOException e) {
+        TracingUtil.recordError(span, e);
         // Expect the sync thread to restore the user role later if op succeeds
         throw new OMException(e, TENANT_AUTHORIZER_ERROR);
       } finally {
         tenantCacheLock.readLock().unlock();
+        span.end();
       }
     }
 
@@ -460,7 +478,8 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
       checkAcquiredAuthorizerWriteLock();
 
       tenantCacheLock.readLock().lock();
-      try {
+      final Span span = TracingUtil.createSpan("AuthorizerOp.assignTenantAdmin", SpanKind.CLIENT);
+      try (Scope ignored = span.makeCurrent()) {
         // tenant name is needed to retrieve role name
         final String tenantId = getTenantForAccessIDThrowIfNotFound(accessId);
         final CachedTenantState cachedTenantState = tenantCache.get(tenantId);
@@ -492,10 +511,12 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
         }
 
       } catch (IOException e) {
+        TracingUtil.recordError(span, e);
         // Expect the sync thread to restore the admin role later if op succeeds
         throw new OMException(e, TENANT_AUTHORIZER_ERROR);
       } finally {
         tenantCacheLock.readLock().unlock();
+        span.end();
       }
     }
 
@@ -506,7 +527,8 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
       checkAcquiredAuthorizerWriteLock();
 
       tenantCacheLock.readLock().lock();
-      try {
+      final Span span = TracingUtil.createSpan("AuthorizerOp.revokeTenantAdmin", SpanKind.CLIENT);
+      try (Scope ignored = span.makeCurrent()) {
         // tenant name is needed to retrieve role name
         final String tenantId = getTenantForAccessIDThrowIfNotFound(accessId);
         final CachedTenantState cachedTenantState = tenantCache.get(tenantId);
@@ -538,10 +560,12 @@ public class OMMultiTenantManagerImpl implements OMMultiTenantManager {
         }
 
       } catch (IOException e) {
+        TracingUtil.recordError(span, e);
         // Expect the sync thread to restore the admin role later if op succeeds
         throw new OMException(e, TENANT_AUTHORIZER_ERROR);
       } finally {
         tenantCacheLock.readLock().unlock();
+        span.end();
       }
     }
 
