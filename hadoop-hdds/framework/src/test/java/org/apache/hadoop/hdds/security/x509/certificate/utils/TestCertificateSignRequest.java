@@ -134,6 +134,7 @@ public class TestCertificateSignRequest {
   public void testShortenCommonName() {
     String fits = StringUtils.repeat('a', MAX_COMMON_NAME_LENGTH);
     assertEquals(fits, shortenCommonName(fits));
+    assertEquals(MAX_COMMON_NAME_LENGTH, shortenCommonName(fits + "a").length());
 
     String longName = "dn@ozone-datanode-0.ozone-datanode-headless.ozone-namespace.svc.cluster.local";
     String shortened = shortenCommonName(longName);

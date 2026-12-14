@@ -122,7 +122,7 @@ public final class CertificateSignRequest {
   public static X500Name getDistinguishedNameWithSN(String subject,
       String scmID, String clusterID, String serialID) {
     return new X500Name(String.format(DISTINGUISHED_NAME_WITH_SN_FORMAT,
-        shortenCommonName(subject), scmID, clusterID, serialID));
+        subject, scmID, clusterID, serialID));
   }
 
   // used by client side DN generation

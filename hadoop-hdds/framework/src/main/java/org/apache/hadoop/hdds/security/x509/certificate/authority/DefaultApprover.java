@@ -17,6 +17,8 @@
 
 package org.apache.hadoop.hdds.security.x509.certificate.authority;
 
+import static org.apache.hadoop.hdds.security.exception.SCMSecurityException.ErrorCode.INVALID_CSR;
+import static org.apache.hadoop.hdds.security.x509.certificate.utils.CertificateSignRequest.MAX_COMMON_NAME_LENGTH;
 import static org.apache.hadoop.hdds.security.x509.certificate.utils.CertificateSignRequest.getDistinguishedNameWithSN;
 import static org.apache.hadoop.hdds.security.x509.certificate.utils.CertificateSignRequest.getPkcs9Extensions;
 
@@ -344,6 +346,16 @@ public class DefaultApprover implements CertificateApprover {
           LOG.error("Failed in verifying RDNs");
           response.completeExceptionally(new SCMSecurityException("Failed to " +
               "verify the RDNs. Please check the subject name."));
+          return response;
+        }
+      }
+      // A client of this version shortens a longer commonName, see CertificateSignRequest#shortenCommonName.
+      for (RDN rdn : csr.getSubject().getRDNs(BCStyle.CN)) {
+        int length = rdn.getFirst().getValue().toString().length();
+        if (length > MAX_COMMON_NAME_LENGTH) {
+          LOG.error("Rejected a CSR whose commonName has {} characters, more than {}.", length, MAX_COMMON_NAME_LENGTH);
+          response.completeExceptionally(new SCMSecurityException("The commonName in the CSR subject has " + length
+              + " characters, more than the RFC 5280 limit of " + MAX_COMMON_NAME_LENGTH + ".", INVALID_CSR));
           return response;
         }
       }
