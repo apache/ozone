@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.s3.util;
 
 import java.util.regex.Pattern;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 
 /**
  * Set of constants used for S3 implementation.
@@ -95,7 +96,7 @@ public final class S3Consts {
    * Prefix for internal metadata keys that store remapped user x-amz-meta values
    * colliding with system headers. Users must not set metadata keys with this prefix.
    */
-  public static final String RESERVED_USER_METADATA_KEY_PREFIX = "ozone-s3-internal-";
+  public static final String RESERVED_USER_METADATA_KEY_PREFIX = OmKeyInfo.RESERVED_USER_METADATA_KEY_PREFIX;
   public static final String CUSTOM_METADATA_COPY_DIRECTIVE_HEADER = "x-amz-metadata-directive";
   public static final String STORAGE_CONFIG_HEADER = "storage-config";
   public static final String READ_CONSISTENCY_HEADER =
@@ -111,6 +112,8 @@ public final class S3Consts {
   public static final String DECODED_CONTENT_LENGTH_HEADER =
       "x-amz-decoded-content-length";
 
+  public static final String EXPIRATION_HEADER = "x-amz-expiration";
+
   // Constants related to S3 tags
   public static final String TAG_HEADER = "x-amz-tagging";
   public static final String TAG_DIRECTIVE_HEADER = "x-amz-tagging-directive";
@@ -123,7 +126,7 @@ public final class S3Consts {
   public static final int TAG_VALUE_LENGTH_LIMIT = 256;
   // See https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_S3Tag.html
   // Also see https://docs.aws.amazon.com/directoryservice/latest/devguide/API_Tag.html for Java regex equivalent
-  public static final Pattern TAG_REGEX_PATTERN = Pattern.compile("^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-]*)$");
+  public static final Pattern TAG_REGEX_PATTERN = Pattern.compile("^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$");
   public static final String MP_PARTS_COUNT = "x-amz-mp-parts-count";
 
   /** AWS S3 maximum number of keys per DeleteObjects request. */

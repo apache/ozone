@@ -97,7 +97,6 @@ public class S3SecretManagerImpl implements S3SecretManager {
   @Override
   public void revokeSecret(String kerberosId) throws IOException {
     s3SecretStore.revokeSecret(kerberosId);
-    invalidateCacheEntry(kerberosId);
   }
 
   @Override

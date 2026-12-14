@@ -424,8 +424,7 @@ public interface KeyManager extends OzoneManagerFS, IOzoneAcl {
    * @param clientMachine client address (IP or hostname), must not be empty
    * @param client the node returned by {@link #resolveClientForWrite}, must not be null
    * @param clusterMap OM's cached cluster map used to resolve topology distance
-   * @return nodes sorted nearest-first, or null if a pipeline node is missing from the cluster map;
-   *     callers must preserve the pipeline's order in that case
+   * @return nodes sorted nearest-first
    */
   List<? extends DatanodeDetails> sortDatanodesForWrite(
       List<? extends DatanodeDetails> nodes, String clientMachine, Node client, NetworkTopology clusterMap);

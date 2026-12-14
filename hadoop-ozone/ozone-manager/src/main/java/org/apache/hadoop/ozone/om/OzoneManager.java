@@ -2055,6 +2055,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     startSecretManagerIfNecessary();
     // Start Ratis services
     if (omRatisServer != null) {
+      omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), omRatisServer);
       omRatisServer.start();
     }
 
@@ -2194,6 +2195,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     // Ratis must be initialized first so that upgrade actions (e.g. quota repair) can check leader status.
     versionManager.finalizeFromDBIfRequired(metadataManager.getMetaTable());
     if (omRatisServer != null) {
+      omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), omRatisServer);
       omRatisServer.start();
     }
 
@@ -2631,11 +2633,16 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       if (isOmGrpcServerEnabled) {
         omS3gGrpcServer.stop();
       }
+      if (omhaMetrics != null) {
+        // omhaMetrics uses the Ratis server to check leadership status. Stop the metrics before the server so there is
+        // no window to publish incorrect metrics.
+        omhaMetrics.unRegister();
+        omhaMetrics = null;
+      }
       // When ratis is not enabled, we need to call stop() to stop
       // OzoneManageDoubleBuffer in OM server protocol.
       if (omRatisServer != null) {
         omRatisServer.stop();
-        OMHAMetrics.unRegister();
       }
       isOmRpcServerRunning = false;
       if (isOmGrpcServerEnabled) {
@@ -2673,9 +2680,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
         certClient.close();
       }
 
-      if (omhaMetrics != null) {
-        OMHAMetrics.unRegister();
-      }
       omRatisServer = null;
 
       if (volumeUtilizationMetrics != null) {
@@ -3814,17 +3818,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
         localNodeId, localLeaderStatus);
   }
 
-  /**
-   * Create OMHAMetrics instance.
-   */
-  public void omHAMetricsInit(String leaderId) {
-    // unregister, in case metrics already exist
-    // so that the metrics will get updated.
-    OMHAMetrics.unRegister();
-    omhaMetrics = OMHAMetrics
-        .create(getOMNodeId(), leaderId);
-  }
-
   @VisibleForTesting
   public OMHAMetrics getOmhaMetrics() {
     return omhaMetrics;
@@ -4077,9 +4070,9 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     auditMap.put("newLeaderId", newLeaderId);
     try {
       final RaftServer.Division division = omRatisServer.getServerDivision();
+      final RaftPeerId curLeader = omRatisServer.getLeaderId();
       final RaftPeerId targetPeerId;
       if (newLeaderId.isEmpty()) {
-        final RaftPeerId curLeader = omRatisServer.getLeaderId();
         targetPeerId = division.getGroup().getPeers().stream()
             .map(RaftPeer::getId)
             .filter(id -> !id.equals(curLeader))
@@ -4087,6 +4080,11 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
             .orElseThrow(() -> new IOException("Cannot find a new leader to transfer leadership."));
       } else {
         targetPeerId = RaftPeerId.valueOf(newLeaderId);
+      }
+
+      if (targetPeerId.equals(curLeader)) {
+        LOG.info("Target {} is already the leader. Skipping leadership transfer.", targetPeerId);
+        return;
       }
 
       final GrpcTlsConfig tlsConfig =
