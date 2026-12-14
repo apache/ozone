@@ -349,7 +349,7 @@ public class TestObjectMultiDelete {
     Map<Integer, ErrorInfo> undeletedKeys = new HashMap<>();
     undeletedKeys.put(1, new ErrorInfo("ACCESS_DENIED", "ACL check failed"));
     undeletedKeys.put(2, new ErrorInfo(ResultCodes.KEY_NOT_FOUND.name(), "Key does not exist"));
-    when(bucket.deleteKeyEntries(any(), anyBoolean())).thenReturn(undeletedKeys);
+    when(bucket.deleteKeys(anyBoolean(), any())).thenReturn(undeletedKeys);
 
     Map<String, String> auditParams = new HashMap<>();
     MultiDeleteResponse response =
@@ -366,7 +366,7 @@ public class TestObjectMultiDelete {
   @Test
   public void multiDeleteAuditsAllKeysWhenDeleteFails() throws Exception {
     OzoneBucket bucket = mock(OzoneBucket.class);
-    when(bucket.deleteKeyEntries(any(), anyBoolean())).thenThrow(new IOException("Ozone Manager is unavailable"));
+    when(bucket.deleteKeys(anyBoolean(), any())).thenThrow(new IOException("Ozone Manager is unavailable"));
 
     Map<String, String> auditParams = new HashMap<>();
     MultiDeleteResponse response =
@@ -388,12 +388,12 @@ public class TestObjectMultiDelete {
     errors.put(2, new ErrorInfo(ResultCodes.KEY_NOT_FOUND.name(), "Key not found"));
     errors.put(3, new ErrorInfo(ResultCodes.PERMISSION_DENIED.name(), "ACL check failed"));
     errors.put(4, new ErrorInfo(ResultCodes.DIRECTORY_NOT_EMPTY.name(), "Directory is not empty"));
-    when(bucket.deleteKeyEntries(asList(
+    when(bucket.deleteKeys(true, asList(
         KeyEntry.newBuilder().setKey("key1").setExpectedETag("etag1").build(),
         KeyEntry.newBuilder().setKey("key2").setExpectedETag("etag2").build(),
         KeyEntry.newBuilder().setKey("key3").build(),
         KeyEntry.newBuilder().setKey("key4").build(),
-        KeyEntry.newBuilder().setKey("key5").build()), true))
+        KeyEntry.newBuilder().setKey("key5").build())))
         .thenReturn(errors);
     MultiDeleteRequest mdr = new MultiDeleteRequest();
     mdr.setQuiet(quiet);
@@ -419,8 +419,7 @@ public class TestObjectMultiDelete {
   public void conditionalDeleteAuditsAllKeysWhenBatchFails() throws Exception {
     ClientProtocol clientProtocol = mock(ClientProtocol.class);
     OzoneBucket bucket = mock(OzoneBucket.class);
-    when(bucket.deleteKeyEntries(any(), anyBoolean()))
-        .thenThrow(new IOException("Ozone Manager is unavailable"));
+    when(bucket.deleteKeys(anyBoolean(), any())).thenThrow(new IOException("Ozone Manager is unavailable"));
     MultiDeleteRequest mdr = threeKeyRequest();
     mdr.getObjects().get(0).setETag("etag1");
 
@@ -500,7 +499,7 @@ public class TestObjectMultiDelete {
   @Test
   public void multiDeleteReturnsVersionIdOfFailedKey() throws Exception {
     OzoneBucket bucket = mock(OzoneBucket.class);
-    when(bucket.deleteKeyEntries(any(), anyBoolean()))
+    when(bucket.deleteKeys(anyBoolean(), any()))
         .thenReturn(singletonMap(0, new ErrorInfo("ACCESS_DENIED", "ACL check failed")));
     final DeleteObject nullVersion = new DeleteObject("key1");
     nullVersion.setVersionId(NULL_VERSION_ID);

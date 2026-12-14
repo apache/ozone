@@ -1275,13 +1275,13 @@ public class TestRpcClient {
     try {
       KeyEntry dup = KeyEntry.newBuilder().setKey("dup").build();
       List<KeyEntry> entries = Arrays.asList(dup, KeyEntry.newBuilder().setKey("other").build(), dup);
-      assertThat(client.deleteKeyEntries("vol", "bucket", entries, true).keySet())
+      assertThat(client.deleteKeys("vol", "bucket", true, entries).keySet())
           .containsExactlyInAnyOrderElementsOf(indexed ? Collections.singletonList(2) : Arrays.asList(0, 2));
       List<String> names = Arrays.asList("dup", "other", "dup");
       assertThat(client.deleteKeys("vol", "bucket", names, true)).containsOnlyKeys("dup");
       if (indexed) {
         transport.deleteError.clearIndex();
-        assertThatThrownBy(() -> client.deleteKeyEntries("vol", "bucket", entries, true))
+        assertThatThrownBy(() -> client.deleteKeys("vol", "bucket", true, entries))
             .isInstanceOf(IOException.class).hasMessageContaining("Invalid DeleteKeys error index");
       }
     } finally {
@@ -1314,8 +1314,7 @@ public class TestRpcClient {
       }
       requests.clear();
 
-      IOException error = assertThrows(IOException.class,
-          () -> client.deleteKeyEntries("vol", "bucket", entries, true));
+      IOException error = assertThrows(IOException.class, () -> client.deleteKeys("vol", "bucket", true, entries));
       if (version != OzoneManagerVersion.CONDITIONAL_DELETE_KEYS) {
         assertThat(error).hasMessageContaining("does not support conditional batch deletion");
         assertThat(requests).isEmpty();

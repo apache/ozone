@@ -188,7 +188,7 @@ public class TestPermissionCheck {
     when(objectStore.getVolume(anyString())).thenReturn(volume);
     final Map<Integer, ErrorInfo> deleteErrors = Collections.singletonMap(0, new ErrorInfo("ACCESS_DENIED",
         "ACL check failed"));
-    when(bucket.deleteKeyEntries(any(), anyBoolean())).thenReturn(deleteErrors);
+    when(bucket.deleteKeys(anyBoolean(), any())).thenReturn(deleteErrors);
 
     final BucketEndpoint bucketEndpoint = EndpointBuilder.newBucketEndpointBuilder()
         .setClient(client)
@@ -206,7 +206,7 @@ public class TestPermissionCheck {
       throws IOException {
     when(objectStore.getVolume(anyString())).thenReturn(volume);
     doThrow(new IOException("DeleteObjects failed", new OMException("OM failure", resultCode)))
-        .when(bucket).deleteKeyEntries(any(), anyBoolean());
+        .when(bucket).deleteKeys(anyBoolean(), any());
 
     final BucketEndpoint bucketEndpoint = spy(new BucketEndpoint());
     EndpointBuilder.newBucketEndpointBuilder()

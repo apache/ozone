@@ -431,7 +431,7 @@ public class BucketEndpoint extends BucketOperationHandler {
       long startNanos = context.getStartNanos();
       try {
         S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
-        errors = bucket.deleteKeyEntries(entries, true);
+        errors = bucket.deleteKeys(true, entries);
         getMetrics().updateDeleteKeySuccessStats(startNanos);
       } catch (IOException ex) {
         getMetrics().updateDeleteKeyFailureStats(startNanos);

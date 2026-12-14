@@ -890,8 +890,8 @@ public class OzoneBucket extends WithMetadata {
   }
 
   /** Returns failures by zero-based request index, including for repeated key names. */
-  public Map<Integer, ErrorInfo> deleteKeyEntries(List<KeyEntry> keys, boolean quiet) throws IOException {
-    return proxy.deleteKeyEntries(volumeName, name, keys, quiet);
+  public Map<Integer, ErrorInfo> deleteKeys(boolean quiet, List<KeyEntry> entries) throws IOException {
+    return proxy.deleteKeys(volumeName, name, quiet, entries);
   }
 
   /**

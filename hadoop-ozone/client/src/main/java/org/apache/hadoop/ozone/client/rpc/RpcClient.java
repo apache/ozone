@@ -1916,14 +1916,14 @@ public class RpcClient implements ClientProtocol {
     List<KeyEntry> entries = keyNameList.stream().map(key -> KeyEntry.newBuilder().setKey(key).build())
         .collect(Collectors.toList());
     Map<String, ErrorInfo> keyToErrors = new HashMap<>();
-    deleteKeyEntries(volumeName, bucketName, entries, quiet)
+    deleteKeys(volumeName, bucketName, quiet, entries)
         .forEach((index, error) -> keyToErrors.put(keyNameList.get(index), error));
     return keyToErrors;
   }
 
   @Override
-  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<KeyEntry> entries,
-      boolean quiet) throws IOException {
+  public Map<Integer, ErrorInfo> deleteKeys(String volumeName, String bucketName, boolean quiet, List<KeyEntry> entries)
+      throws IOException {
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     Objects.requireNonNull(entries, "entries == null");

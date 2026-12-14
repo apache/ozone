@@ -443,9 +443,9 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
-  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<KeyEntry> keys,
-      boolean quiet) throws IOException {
-    return getBucket(volumeName, bucketName).deleteKeyEntries(keys, quiet);
+  public Map<Integer, ErrorInfo> deleteKeys(String volumeName, String bucketName, boolean quiet, List<KeyEntry> entries)
+      throws IOException {
+    return getBucket(volumeName, bucketName).deleteKeys(quiet, entries);
   }
 
   @Override

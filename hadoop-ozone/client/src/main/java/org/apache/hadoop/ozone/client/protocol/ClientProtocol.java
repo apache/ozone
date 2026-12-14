@@ -754,8 +754,8 @@ public interface ClientProtocol {
       throws IOException;
 
   /** Returns failures by zero-based request index, including for repeated key names. */
-  Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<KeyEntry> keys,
-      boolean quiet) throws IOException;
+  Map<Integer, ErrorInfo> deleteKeys(String volumeName, String bucketName, boolean quiet, List<KeyEntry> entries)
+      throws IOException;
 
   /**
    * Renames an existing key within a bucket.
