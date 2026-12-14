@@ -187,6 +187,8 @@
     <proto-backwards-compatibility.version>1.0.7</proto-backwards-compatibility.version>
     <protobuf-maven-plugin.version>5.1.11</protobuf-maven-plugin.version>
     <protobuf.version>3.25.9</protobuf.version>
+    <!-- Predictive Test Selection, opt-in with -DptsEnabled=true -->
+    <ptsEnabled>false</ptsEnabled>
     <ranger.version>2.9.0</ranger.version>
     <!-- versions included in ratis-thirdparty, update in sync -->
     <ratis-thirdparty.grpc.version>1.82.4</ratis-thirdparty.grpc.version>
@@ -2616,6 +2618,10 @@
               junit.jupiter.execution.parallel.mode.classes.default = same_thread
               junit.jupiter.execution.parallel.config.strategy = dynamic
               junit.jupiter.execution.parallel.config.dynamic.factor = 1</configurationParameters>
+            <predictiveSelection>
+              <enabled>${ptsEnabled}</enabled>
+              <fallbackToRegularExecutionOnMissingPrerequisites>true</fallbackToRegularExecutionOnMissingPrerequisites>
+            </predictiveSelection>
           </properties>
           <includes>
             <include>**/Test*.java</include>
