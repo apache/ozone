@@ -45,6 +45,8 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -557,6 +559,17 @@ public final class TracingUtil {
       String parentName, CheckedRunnable<E> runnable) throws E {
     Span span = TracingUtil.importAndCreateSpan(spanName, parentName);
     executeInSpan(span, runnable);
+  }
+
+  /** End {@code span} when {@code future} completes, recording its failure if any. Returns {@code future} itself. */
+  public static <T> CompletableFuture<T> endSpanOnCompletion(Span span, CompletableFuture<T> future) {
+    future.whenComplete((result, error) -> {
+      if (error != null) {
+        recordError(span, error instanceof CompletionException && error.getCause() != null ? error.getCause() : error);
+      }
+      span.end();
+    });
+    return future;
   }
 
   /**

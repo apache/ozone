@@ -60,6 +60,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.DBStore;
 import org.apache.hadoop.io.Text;
@@ -1816,5 +1818,70 @@ public class TestOzoneManagerStateMachine {
     assertTrue(metrics.getRatisEvents().contains("New peers [] added at term index "));
 
     metrics.unRegister();
+  }
+
+  @Test
+  public void testApplyTransactionIsTraced() throws Exception {
+    OMClientResponse clientResponse = mock(OMClientResponse.class);
+    when(clientResponse.getOMResponse()).thenReturn(OMResponse.newBuilder()
+        .setCmdType(Type.CreateKey)
+        .setStatus(Status.OK)
+        .setSuccess(true)
+        .build());
+    when(handler.handleWriteRequest(any(), any(), eq(doubleBuffer))).thenAnswer(invocation -> {
+      // The write audit log adds the audit params to the current span.
+      TracingUtil.addAttributesToCurrentSpan("volume", "vol");
+      return clientResponse;
+    });
+
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
+      OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
+
+      sm.applyTransaction(mockTrx(request, 1, 5)).get();
+      // The span ends when the future completes, which can be just after get() returns.
+      waitFor(() -> !collector.named("OzoneManagerStateMachine.applyTransaction").isEmpty(), 10, 5000);
+
+      collector.assertParent("OzoneManagerStateMachine.applyTransaction", "request");
+      collector.assertAttribute("OzoneManagerStateMachine.applyTransaction", "volume", "vol");
+      collector.assertNotError("OzoneManagerStateMachine.applyTransaction");
+    }
+  }
+
+  @Test
+  public void testApplyTransactionWithoutTraceIDCreatesNoSpan() throws Exception {
+    OMClientResponse clientResponse = mock(OMClientResponse.class);
+    when(clientResponse.getOMResponse()).thenReturn(OMResponse.newBuilder()
+        .setCmdType(Type.CreateKey)
+        .setStatus(Status.OK)
+        .setSuccess(true)
+        .build());
+    when(handler.handleWriteRequest(any(), any(), eq(doubleBuffer))).thenReturn(clientResponse);
+
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      sm.applyTransaction(mockTrx(sampleWriteRequest(), 1, 5)).get();
+
+      collector.assertNoSpan("OzoneManagerStateMachine.applyTransaction");
+    }
+  }
+
+  @Test
+  public void testApplyTransactionExecutorRejectEndsSpan() throws Exception {
+    ExecutorService rejectedExecutor = Executors.newSingleThreadExecutor();
+    rejectedExecutor.shutdownNow();
+    OzoneManagerStateMachine testSm = new OzoneManagerStateMachine(
+        om, doubleBuffer, handler, rejectedExecutor, null);
+
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
+      OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
+
+      assertThrows(ExecutionException.class, () -> testSm.applyTransaction(mockTrx(request, 1, 5)).get());
+
+      collector.assertExceptionRecorded("OzoneManagerStateMachine.applyTransaction",
+          RejectedExecutionException.class);
+    } finally {
+      testSm.stop();
+    }
   }
 }

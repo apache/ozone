@@ -23,6 +23,8 @@ import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -35,6 +37,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.NettyMetrics;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.ozone.audit.AuditLogger;
@@ -456,9 +459,11 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       }
 
       final CompletableFuture<OMResponse> runFuture;
+      final Span span = request.getTraceID().isEmpty() ? Span.getInvalid()
+          : TracingUtil.importAndCreateSpan("OzoneManagerStateMachine.applyTransaction", request.getTraceID());
       try {
         runFuture = CompletableFuture.supplyAsync(() -> {
-          try {
+          try (Scope ignored = span.makeCurrent()) {
             return runCommand(request, termIndex);
           } finally {
             exitApplyTransaction();
@@ -467,10 +472,12 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       } catch (RuntimeException ex) {
         ozoneManagerDoubleBuffer.releaseUnFlushedTransactions(1);
         exitApplyTransaction();
+        TracingUtil.recordError(span, ex);
+        span.end();
         throw ex;
       }
 
-      return runFuture.thenApply(this::processResponse);
+      return TracingUtil.endSpanOnCompletion(span, runFuture.thenApply(this::processResponse));
     } catch (Exception e) {
       if (e instanceof InterruptedException) {
         Thread.currentThread().interrupt();
