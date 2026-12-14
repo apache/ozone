@@ -552,6 +552,7 @@ public final class TracingUtil {
    * For internal work: without a current span and with {@code ozone.tracing.internal.enabled=false},
    * marks the context so that spans started inside it (nested spans, tracing proxies) do not start new traces.
    */
+  @SuppressWarnings("MustBeClosedChecker")
   public static Scope suppressRootSpansIfInternalDisabled() {
     if (!tracingEnabled || Span.current().getSpanContext().isValid() || canStartInternalRootSpan()) {
       return Scope.noop();
