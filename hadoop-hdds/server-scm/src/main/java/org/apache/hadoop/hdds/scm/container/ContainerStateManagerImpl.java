@@ -34,6 +34,7 @@ import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CONTAINER_LOCK_
 
 import com.google.common.util.concurrent.Striped;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
@@ -42,6 +43,7 @@ import java.util.NavigableSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.apache.hadoop.conf.Configuration;
@@ -155,7 +157,6 @@ public final class ContainerStateManagerImpl
     this.containerStore = containerStore;
     this.stateMachine = newStateMachine();
     this.containerSize = getConfiguredContainerSize(conf);
-    this.containers = new ContainerStateMap();
     this.lastUsedMap = new ConcurrentHashMap<>();
     this.containerStateChangeActions = getContainerStateChangeActions();
     this.transactionBuffer = buffer;
@@ -163,7 +164,7 @@ public final class ContainerStateManagerImpl
         OZONE_SCM_CONTAINER_LOCK_STRIPE_SIZE,
         OZONE_SCM_CONTAINER_LOCK_STRIPE_SIZE_DEFAULT));
     this.containerReplicaPendingOps = pendingOps;
-    initialize();
+    this.containers = loadContainers(containerStore);
   }
 
   /**
@@ -229,17 +230,19 @@ public final class ContainerStateManagerImpl
   }
 
   /**
-   * Loads the containers from container store into memory.
+   * Loads the containers from the given container store into a new map.
    *
+   * @return the loaded containers
    * @throws IOException in case of error while loading the containers
    */
-  private void initialize() throws IOException {
-    try (TableIterator<ContainerID, ContainerInfo> iterator = containerStore.valueIterator()) {
+  private ContainerStateMap loadContainers(Table<ContainerID, ContainerInfo> store) throws IOException {
+    final ContainerStateMap map = new ContainerStateMap();
+    try (TableIterator<ContainerID, ContainerInfo> iterator = store.valueIterator()) {
 
       while (iterator.hasNext()) {
         final ContainerInfo container = iterator.next();
         Objects.requireNonNull(container, "container == null");
-        containers.addContainer(container);
+        map.addContainer(container);
         if (container.getState() == LifeCycleState.OPEN) {
           if (container.getPipelineID() == null) {
             // This can happen in Recon when SCM returns an OPEN container after
@@ -265,6 +268,7 @@ public final class ContainerStateManagerImpl
         }
       }
     }
+    return map;
   }
 
   private Map<LifeCycleEvent, CheckedConsumer<ContainerInfo, IOException>>
@@ -601,10 +605,23 @@ public final class ContainerStateManagerImpl
   public void reinitialize(
       Table<ContainerID, ContainerInfo> store) throws IOException {
     try (AutoCloseableLock ignored = writeLock()) {
-      this.containerStore = store;
-      this.containers = new ContainerStateMap();
-      this.lastUsedMap = new ConcurrentHashMap<>();
-      initialize();
+      final ContainerStateMap newContainers = loadContainers(store);
+      // Replica updates take only their stripe lock, so hold all of them while the map is replaced.
+      final List<Lock> stripeLocks = writeLockAllStripes();
+      try {
+        // Replicas come from datanode reports and are not in the DB, so keep those of the containers still present.
+        for (ContainerInfo info : newContainers.getContainerInfos(ContainerID.MIN, Integer.MAX_VALUE)) {
+          final Set<ContainerReplica> replicas = containers.getContainerReplicas(info.containerID());
+          if (replicas != null) {
+            replicas.forEach(newContainers::updateContainerReplica);
+          }
+        }
+        this.containerStore = store;
+        this.containers = newContainers;
+        this.lastUsedMap = new ConcurrentHashMap<>();
+      } finally {
+        stripeLocks.forEach(Lock::unlock);
+      }
     }
   }
 
@@ -640,6 +657,16 @@ public final class ContainerStateManagerImpl
 
   private AutoCloseableLock writeLock(ContainerID id) {
     return AutoCloseableLock.acquire(stripedLock.get(id).writeLock());
+  }
+
+  private List<Lock> writeLockAllStripes() {
+    final List<Lock> locks = new ArrayList<>(stripedLock.size());
+    for (int i = 0; i < stripedLock.size(); i++) {
+      final Lock stripeLock = stripedLock.getAt(i).writeLock();
+      stripeLock.lock();
+      locks.add(stripeLock);
+    }
+    return locks;
   }
 
   public static Builder newBuilder() {
