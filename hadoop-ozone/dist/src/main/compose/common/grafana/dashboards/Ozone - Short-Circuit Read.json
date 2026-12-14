@@ -53,7 +53,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "GetBlock requests received over the UNIX domain socket (numLocalGetBlock) in the selected time range. Each one is a short-circuit read of a block; the client then reads the block data directly from local disk.",
+      "description": "GetBlock requests received over the UNIX domain socket (numLocalGetBlock) in the selected time range. This counts every request on the socket, including requests that fail without short-circuit access (for example, when the block is not yet committed on this datanode), after which the client retries over gRPC.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -516,7 +516,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "storage_container_metrics_local_latency_ns_get_block_avg_time{instance=~\"$datanode\"} / 1e6",
+          "expr": "(storage_container_metrics_local_latency_ns_get_block_avg_time{instance=~\"$datanode\"} > 0) / 1e6",
           "legendFormat": "{{instance}} total",
           "range": true,
           "refId": "A"
@@ -526,7 +526,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "storage_container_metrics_local_in_queue_latency_ns_get_block_avg_time{instance=~\"$datanode\"} / 1e6",
+          "expr": "(storage_container_metrics_local_in_queue_latency_ns_get_block_avg_time{instance=~\"$datanode\"} > 0) / 1e6",
           "legendFormat": "{{instance}} queue wait",
           "range": true,
           "refId": "B"
@@ -540,7 +540,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Average dispatcher handling time for GetBlock over the last metrics interval, including both gRPC and domain socket requests.",
+      "description": "Average dispatcher handling time for GetBlock over the last metrics interval, including both gRPC and domain socket requests. Intervals with no requests are exported as 0 and are hidden.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -586,7 +586,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "storage_container_metrics_latency_ns_get_block_avg_time{instance=~\"$datanode\"} / 1e6",
+          "expr": "(storage_container_metrics_latency_ns_get_block_avg_time{instance=~\"$datanode\"} > 0) / 1e6",
           "legendFormat": "{{instance}} GetBlock (all paths)",
           "range": true,
           "refId": "A"
