@@ -102,7 +102,7 @@ public class S3RevokeSecretRequest extends OMClientRequest {
               final Long stsRevocationCutoff = S3SecretRequestHelper.updateStsRevocationCutoff(
                   ozoneManager.getMetadataManager(), getOmRequest(), kerberosID, context.getIndex());
               // Invalid entry in table cache immediately
-              s3SecretManager.invalidateCacheEntry(kerberosID);
+              s3SecretManager.invalidateCacheEntry(kerberosID, context.getIndex());
               return new S3RevokeSecretResponse(kerberosID, stsRevocationCutoff, s3SecretManager,
                   omResponse.setStatus(Status.OK).build());
             } else {

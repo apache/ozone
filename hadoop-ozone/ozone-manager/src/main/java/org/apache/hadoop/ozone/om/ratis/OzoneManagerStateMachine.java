@@ -232,8 +232,6 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
 
     // Update the previous leader for next time
     previousLeaderId = newLeaderId;
-    // Initialize OMHAMetrics
-    ozoneManager.omHAMetricsInit(newLeaderId.toString());
     // Notify OM service of leader change
     ozoneManager.getOMServiceManager().notifyStatusChanged();
 

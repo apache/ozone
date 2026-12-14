@@ -139,6 +139,41 @@ public class TestReconQueryExecutor {
     assertFalse(outcome.isTruncated());
   }
 
+  @Test
+  public void testContainerKeysIsPartialWhenFewerKeysThanTotalCount() throws Exception {
+    ReconEndpointRouter router = mock(ReconEndpointRouter.class);
+    when(router.route(anyString(), any())).thenReturn(Response.ok(containerKeysBody(10, 3)).build());
+
+    ReconQueryResult outcome = new ReconQueryExecutor(router).execute("api_v1_containers_keys", Collections.emptyMap());
+
+    // Only the 3 keys count; the block ids nested inside each key are not records.
+    assertEquals(3, outcome.getRecordsProcessed());
+    assertTrue(outcome.isTruncated());
+  }
+
+  @Test
+  public void testContainerKeysIsCompleteWhenAllKeysReturned() throws Exception {
+    ReconEndpointRouter router = mock(ReconEndpointRouter.class);
+    when(router.route(anyString(), any())).thenReturn(Response.ok(containerKeysBody(3, 3)).build());
+
+    ReconQueryResult outcome = new ReconQueryExecutor(router).execute("api_v1_containers_keys", Collections.emptyMap());
+
+    assertEquals(3, outcome.getRecordsProcessed());
+    assertFalse(outcome.isTruncated());
+  }
+
+  private static Map<String, Object> containerKeysBody(long totalCount, int returned) {
+    Map<String, Object> key = new HashMap<>();
+    key.put("completePath", "/v1/b1/k");
+    key.put("blockIds", Collections.singletonMap("0",
+        Collections.nCopies(4, Collections.singletonMap("containerID", 5L))));
+    Map<String, Object> body = new HashMap<>();
+    body.put("totalCount", totalCount);
+    body.put("lastKey", "/v1/b1/k");
+    body.put("keys", Collections.nCopies(returned, key));
+    return body;
+  }
+
   private static Map<String, Object> dataObjectArrayBody(int count) {
     Map<String, Object> entity = new HashMap<>();
     entity.put("data", Collections.nCopies(count, Collections.singletonMap("hostname", "host1")));

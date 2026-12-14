@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.om.service;
 import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.BOTTOMMOST_LEVEL_COMPACTION;
 import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.COLUMN_FAMILIES;
 import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.ENABLED;
+import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.MIN_TOMBSTONE_COUNT;
 import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.RUN_INTERVAL;
 import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.TIMEOUT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -193,7 +194,31 @@ class TestCompactionService {
         compactionService.getBottommostLevelCompaction());
   }
 
+  @Test
+  public void testCompactSkippedWhenTombstoneCountBelowThreshold() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration(ozoneManager.getConfiguration());
+    conf.setLong(MIN_TOMBSTONE_COUNT, 1000);
+    when(ozoneManager.getConfiguration()).thenReturn(conf);
+
+    // Report a tombstone count below the configured threshold so compaction is gated off.
+    CompactionService compactionService = getCompactionService(Arrays.asList("keyTable", "fileTable"), 999);
+    compactionService.start();
+
+    compactionService.suspend();
+    Thread.sleep(SERVICE_INTERVAL);
+    final long oldCount = compactionService.getNumCompactions();
+
+    compactionService.resume();
+    // Give the scheduled tasks time to run and confirm none triggered a compaction.
+    Thread.sleep(WAIT_TIME / 2);
+    assertEquals(oldCount, compactionService.getNumCompactions());
+  }
+
   private CompactionService getCompactionService(List<String> compactTables) {
+    return getCompactionService(compactTables, Long.MAX_VALUE);
+  }
+
+  private CompactionService getCompactionService(List<String> compactTables, long tombstoneCount) {
     OzoneConfiguration conf = new OzoneConfiguration(ozoneManager.getConfiguration());
     conf.set(COLUMN_FAMILIES, String.join(",", compactTables));
     conf.setTimeDuration(RUN_INTERVAL, SERVICE_INTERVAL, TimeUnit.SECONDS);
@@ -204,6 +229,11 @@ class TestCompactionService {
       @Override
       public void compactFully(String tableName) throws IOException {
         LOG.info("Compacting column family: {}", tableName);
+      }
+
+      @Override
+      protected long getTombstoneCount(String tableName) {
+        return tombstoneCount;
       }
     };
     return compactionService;
