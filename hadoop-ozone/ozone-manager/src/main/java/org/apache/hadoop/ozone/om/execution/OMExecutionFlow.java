@@ -20,6 +20,8 @@ package org.apache.hadoop.ozone.om.execution;
 import static org.apache.hadoop.ozone.util.MetricUtil.captureLatencyNs;
 
 import com.google.protobuf.ServiceException;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.util.EnumSet;
 import java.util.Set;
@@ -99,15 +101,24 @@ public class OMExecutionFlow {
     }
 
     // 2. submit request to ratis
-    OMResponse response = ozoneManager.getOmRatisServer().submitRequest(requestToSubmit, isWrite);
-    if (omClientRequest != null) {
-      if (!response.getSuccess()) {
-        omClientRequest.handleRequestFailure(ozoneManager);
-      } else {
-        return postExecute(omClientRequest, request, response);
+    final Span span = TracingUtil.createInternalSpan("submitToRatis");
+    try (Scope ignored = span.makeCurrent()) {
+      OMResponse response = ozoneManager.getOmRatisServer().submitRequest(requestToSubmit, isWrite);
+      if (omClientRequest != null) {
+        if (!response.getSuccess()) {
+          TracingUtil.recordError(span, null);
+          omClientRequest.handleRequestFailure(ozoneManager);
+        } else {
+          return postExecute(omClientRequest, request, response);
+        }
       }
+      return response;
+    } catch (Exception e) {
+      TracingUtil.recordError(span, e);
+      throw e;
+    } finally {
+      span.end();
     }
-    return response;
   }
 
   /**
