@@ -1161,7 +1161,7 @@ message GetBucketObjectLockConfigRequest {
 }
 
 message GetBucketObjectLockConfigResponse {
-    optional BucketRetention defaultRetention = 2;
+    optional BucketRetention defaultRetention = 1;
 }
 
 message DeleteBucketRequest {

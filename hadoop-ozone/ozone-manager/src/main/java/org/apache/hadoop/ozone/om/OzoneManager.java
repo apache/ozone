@@ -3685,11 +3685,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     auditMap.put(OzoneConsts.BUCKET, bucketName);
     BucketRetention retention;
     try {
-      if (!getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK)) {
-        throw new OMException("S3 Object Lock configuration is not supported before finalization",
-            ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
-      }
-
       ResolvedBucket resolved = resolveBucketLink(Pair.of(volumeName, bucketName));
       String sourceVolume = resolved.realVolume();
       String sourceBucket = resolved.realBucket();

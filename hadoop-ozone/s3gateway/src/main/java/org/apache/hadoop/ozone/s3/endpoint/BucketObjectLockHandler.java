@@ -81,10 +81,20 @@ class BucketObjectLockHandler extends BucketOperationHandler {
       return null;
     }
     context.setAction(S3GAction.GET_BUCKET_OBJECT_LOCK_CONFIGURATION);
-    verifyExpectedBucketOwner(context, bucketName, getHeaders());
-    BucketRetention retention =
-        getClientProtocol().getBucketObjectLockConfiguration(context.getVolumeName(), bucketName);
-    return Response.ok(ObjectLockConfiguration.fromBucketRetention(retention), MediaType.APPLICATION_XML_TYPE).build();
+
+    Response response;
+    try {
+      verifyExpectedBucketOwner(context, bucketName, getHeaders());
+      BucketRetention retention =
+          getClientProtocol().getBucketObjectLockConfiguration(context.getVolumeName(), bucketName);
+      response = Response.ok(ObjectLockConfiguration.fromBucketRetention(retention), MediaType.APPLICATION_XML_TYPE)
+          .build();
+    } catch (IOException | RuntimeException e) {
+      getMetrics().updateGetBucketObjectLockConfigurationFailureStats(context.getStartNanos());
+      throw e;
+    }
+    getMetrics().updateGetBucketObjectLockConfigurationSuccessStats(context.getStartNanos());
+    return response;
   }
 
   @Override

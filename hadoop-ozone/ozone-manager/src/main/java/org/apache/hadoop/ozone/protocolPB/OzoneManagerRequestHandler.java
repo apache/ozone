@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.protocolPB;
 
+import static org.apache.hadoop.ozone.OzoneManagerVersion.S3_OBJECT_LOCK;
 import static org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature.FILESYSTEM_SNAPSHOT;
 import static org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature.HBASE_SUPPORT;
 import static org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature.MULTITENANCY_SCHEMA;
@@ -107,6 +108,7 @@ import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
 import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.upgrade.DisallowedUntilLayoutVersion;
+import org.apache.hadoop.ozone.om.upgrade.DisallowedUntilOmVersion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CancelPrepareResponse;
@@ -1570,6 +1572,7 @@ public class OzoneManagerRequestHandler implements RequestHandler {
     return CancelPrepareResponse.newBuilder().build();
   }
 
+  @DisallowedUntilOmVersion(S3_OBJECT_LOCK)
   private GetBucketObjectLockConfigResponse getBucketObjectLockConfiguration(
       GetBucketObjectLockConfigRequest request) throws IOException {
     BucketRetention retention = impl.getBucketObjectLockConfiguration(request.getVolumeName(), request.getBucketName());

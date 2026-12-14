@@ -139,10 +139,11 @@ public class TestOzoneManagerBucketObjectLockConfiguration {
   }
 
   @Test
-  void rejectsGetBeforeFinalization() {
+  void rejectsGetBeforeFinalization() throws Exception {
     when(versionManager.isAllowed(S3_OBJECT_LOCK)).thenReturn(false);
 
-    assertEquals(Status.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, read(VOLUME, "missing-bucket").getStatus());
+    assertEquals(Status.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, read(VOLUME, SOURCE).getStatus());
+    verify(om, never()).getBucketObjectLockConfiguration(VOLUME, SOURCE);
   }
 
   @Test

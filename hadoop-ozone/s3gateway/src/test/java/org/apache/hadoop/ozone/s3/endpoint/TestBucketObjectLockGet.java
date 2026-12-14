@@ -24,6 +24,9 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorR
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_OWNER_MISMATCH;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.S3_XML_NAMESPACE;
+import static org.apache.ozone.test.MetricsAsserts.assertCounter;
+import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
+import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
@@ -41,6 +44,7 @@ import javax.ws.rs.core.Response;
 import javax.xml.bind.JAXBContext;
 import javax.xml.bind.JAXBException;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.metrics2.MetricsRecordBuilder;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
@@ -76,6 +80,7 @@ public class TestBucketObjectLockGet {
 
   @Test
   void returnsEnabledWithoutARule() throws Exception {
+    MetricsRecordBuilder before = getMetrics(endpoint.getMetrics());
     when(proxy.getBucketObjectLockConfiguration(volume, BUCKET)).thenReturn(BucketRetention.empty());
 
     try (Response response = endpoint.get(BUCKET)) {
@@ -85,6 +90,7 @@ public class TestBucketObjectLockGet {
           .doesNotContain("<Rule>");
     }
     verify(proxy, never()).getBucketDetails(any(), any());
+    assertGetMetricsIncremented("GetBucketObjectLockConfigurationSuccess", before);
   }
 
   @Test
@@ -120,9 +126,18 @@ public class TestBucketObjectLockGet {
       }
       verify(proxy).getBucketObjectLockConfiguration(volume, BUCKET);
     } else {
+      MetricsRecordBuilder before = getMetrics(endpoint.getMetrics());
       assertErrorResponse(BUCKET_OWNER_MISMATCH, () -> endpoint.get(BUCKET));
       verify(proxy, never()).getBucketObjectLockConfiguration(any(), any());
+      assertGetMetricsIncremented("GetBucketObjectLockConfigurationFailure", before);
     }
+  }
+
+  private void assertGetMetricsIncremented(String counter, MetricsRecordBuilder before) {
+    MetricsRecordBuilder after = getMetrics(endpoint.getMetrics());
+    String latencySamples = counter + "LatencyNsNumOps";
+    assertCounter(counter, getLongCounter(counter, before) + 1, after);
+    assertCounter(latencySamples, getLongCounter(latencySamples, before) + 1, after);
   }
 
   private static String xml(Object response) throws JAXBException {
