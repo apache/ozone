@@ -36,6 +36,7 @@ import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -56,6 +57,7 @@ import org.apache.hadoop.ozone.om.OMPerformanceMetrics;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
@@ -74,6 +76,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyToDelete;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RequestSource;
@@ -93,6 +96,9 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
 
   private static final Logger LOG =
       LoggerFactory.getLogger(OMKeysDeleteRequest.class);
+
+  private static final Set<ResultCodes> CONDITIONAL_DELETE_ERRORS = EnumSet.of(
+      ResultCodes.ETAG_MISMATCH, ResultCodes.ETAG_NOT_AVAILABLE, ResultCodes.DIRECTORY_NOT_EMPTY);
 
   public OMKeysDeleteRequest(OMRequest omRequest, BucketLayout bucketLayout) {
     super(omRequest, bucketLayout);
@@ -128,7 +134,6 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     OMResponse.Builder omResponse =
         OmResponseUtil.getOMResponseBuilder(getOmRequest());
 
-    List<String> deleteKeys = new ArrayList<>(deleteKeyArgs.getKeysList());
     RequestSource sourceType = deleteKeyRequest.getSourceType();
     List<OmKeyInfo> deleteKeysInfo = new ArrayList<>();
 
@@ -156,30 +161,25 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     boolean acquiredLock = false;
 
     int indexFailed = 0;
-    int length = deleteKeys.size();
+    // During replay, an older leader acted only on the legacy keys field.
+    boolean conditional = deleteKeyArgs.getConditionalKeysCount() > 0 &&
+        ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.CONDITIONAL_DELETE_KEYS);
+    int length = conditional ? deleteKeyArgs.getConditionalKeysCount() : deleteKeyArgs.getKeysCount();
     OzoneManagerProtocolProtos.DeleteKeyArgs.Builder unDeletedKeys =
         OzoneManagerProtocolProtos.DeleteKeyArgs.newBuilder()
             .setVolumeName(volumeName).setBucketName(bucketName);
 
-    boolean deleteStatus = true;
     long startNanos = Time.monotonicNowNanos();
     try {
       long startNanosDeleteKeysResolveBucketLatency = Time.monotonicNowNanos();
 
-      // An older leader can log unknown fields. Ignore the ETag list entirely until this version is finalized.
-      boolean conditional = deleteKeyArgs.getExpectedETagsCount() > 0 &&
-          ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.CONDITIONAL_DELETE_KEYS);
-      if (conditional && deleteKeyArgs.getExpectedETagsCount() != length) {
-        throw new OMException("expectedETags count doesn't match the keys count", INVALID_REQUEST);
+      if (conditional && (deleteKeyArgs.getKeysCount() != 0 || deleteKeyArgs.getUpdateIDsCount() != 0)) {
+        throw new OMException("conditionalKeys cannot be combined with keys or updateIDs", INVALID_REQUEST);
       }
 
-      List<Long> deleteKeyUpdateIDs = null;
-      if (deleteKeyArgs.getUpdateIDsCount() > 0) {
-        deleteKeyUpdateIDs = new ArrayList<>(deleteKeyArgs.getUpdateIDsList());
-        if (deleteKeyUpdateIDs.size() != deleteKeys.size()) {
-          throw new OMException("updateIDs count doesn't match the keys count",
-              INVALID_REQUEST);
-        }
+      boolean hasUpdateIDs = deleteKeyArgs.getUpdateIDsCount() > 0;
+      if (hasUpdateIDs && deleteKeyArgs.getUpdateIDsCount() != length) {
+        throw new OMException("updateIDs count doesn't match the keys count", INVALID_REQUEST);
       }
 
       ResolvedBucket bucket = ozoneManager.resolveBucketLink(Pair.of(volumeName, bucketName), this);
@@ -198,33 +198,25 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       Set<String> resolvedKeys = new HashSet<>();
 
       for (indexFailed = 0; indexFailed < length; indexFailed++) {
-        String keyName = deleteKeyArgs.getKeys(indexFailed);
+        KeyToDelete entry = conditional ? deleteKeyArgs.getConditionalKeys(indexFailed) : null;
+        String keyName = entry == null ? deleteKeyArgs.getKeys(indexFailed) : entry.getKey();
         String objectKey =
             omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
         OmKeyInfo omKeyInfo = getOmKeyInfo(ozoneManager, omMetadataManager,
             volumeName, bucketName, keyName);
 
         if (omKeyInfo == null) {
-          deleteStatus = false;
           LOG.error("Received a request to delete a Key does not exist {}",
               objectKey);
-          deleteKeys.remove(keyName);
           unDeletedKeys.addKeys(keyName);
-          keyToError.put(keyName, new ErrorInfo(OMException.ResultCodes.KEY_NOT_FOUND.name(), "Key does not exist"));
+          keyToError.put(keyName, new ErrorInfo(ResultCodes.KEY_NOT_FOUND.name(), "Key does not exist"));
           continue;
-        } else {
-          if (deleteKeyUpdateIDs != null) {
-            Long updateID = deleteKeyUpdateIDs.get(indexFailed);
-            if (updateID == null || updateID != omKeyInfo.getUpdateID()) {
-              deleteStatus = false;
-              LOG.warn("Received a request to delete a Key {} whose updateID not match or null", objectKey);
-              deleteKeys.remove(keyName);
-              unDeletedKeys.addKeys(keyName);
-              keyToError.put(keyName,
-                  new ErrorInfo(OMException.ResultCodes.UPDATE_ID_NOT_MATCH.name(), "UpdateID not match or null"));
-              continue;
-            }
-          }
+        }
+        if (hasUpdateIDs && deleteKeyArgs.getUpdateIDs(indexFailed) != omKeyInfo.getUpdateID()) {
+          LOG.warn("Received a request to delete a Key {} whose updateID not match or null", objectKey);
+          unDeletedKeys.addKeys(keyName);
+          keyToError.put(keyName, new ErrorInfo(ResultCodes.UPDATE_ID_NOT_MATCH.name(), "UpdateID not match or null"));
+          continue;
         }
 
         try {
@@ -236,39 +228,29 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           perfMetrics.setDeleteKeysAclCheckLatencyNs(Time.monotonicNowNanos() - startNanosDeleteKeysAclCheckLatency);
           OzoneFileStatus fileStatus = getOzoneKeyStatus(
               ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
-          if (conditional) {
-            String expectedETag = deleteKeyArgs.getExpectedETags(indexFailed);
-            try {
-              if (!expectedETag.isEmpty()) {
-                validateIfMatchETag(expectedETag, omKeyInfo);
-              }
-              // Preserve non-recursive DeleteObject behavior for entries without an ETag in a mixed batch.
-              if (fileStatus != null && fileStatus.isDirectory() &&
-                  OMFileRequest.hasChildren(omKeyInfo, omMetadataManager)) {
-                throw new OMException("Directory is not empty", OMException.ResultCodes.DIRECTORY_NOT_EMPTY);
-              }
-            } catch (OMException ex) {
-              deleteStatus = false;
-              deleteKeys.remove(keyName);
-              unDeletedKeys.addKeys(keyName);
-              keyToError.put(keyName, new ErrorInfo(ex.getResult().name(), ex.getMessage()));
-              continue;
-            }
+          if (entry != null && entry.hasExpectedETag()) {
+            validateIfMatchETag(entry.getExpectedETag(), omKeyInfo);
+          }
+          // Preserve non-recursive DeleteObject behavior even for entries without an ETag in a mixed batch.
+          if (conditional && fileStatus != null && fileStatus.isDirectory() &&
+              OMFileRequest.hasChildren(omKeyInfo, omMetadataManager)) {
+            throw new OMException("Directory is not empty", ResultCodes.DIRECTORY_NOT_EMPTY);
           }
           // Different FSO path spellings can resolve to the same entry. Release its quota only once.
           if (!resolvedKeys.add(getBucketLayout().isFileSystemOptimized() ? omKeyInfo.getPath() : objectKey)) {
-            deleteKeys.remove(keyName);
             continue;
           }
           addKeyToAppropriateList(omKeyInfoList, omKeyInfo, dirList,
               fileStatus);
           deleteKeysInfo.add(omKeyInfo);
         } catch (Exception ex) {
-          deleteStatus = false;
-          LOG.error("Acl check failed for Key: {}", objectKey, ex);
-          deleteKeys.remove(keyName);
           unDeletedKeys.addKeys(keyName);
-          keyToError.put(keyName, new ErrorInfo(OMException.ResultCodes.ACCESS_DENIED.name(), "ACL check failed"));
+          if (conditional && ex instanceof OMException oe && CONDITIONAL_DELETE_ERRORS.contains(oe.getResult())) {
+            keyToError.put(keyName, new ErrorInfo(oe.getResult().name(), oe.getMessage()));
+            continue;
+          }
+          LOG.error("Acl check failed for Key: {}", objectKey, ex);
+          keyToError.put(keyName, new ErrorInfo(ResultCodes.ACCESS_DENIED.name(), "ACL check failed"));
         }
       }
 
@@ -308,7 +290,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
 
       omClientResponse =
           getOmClientResponse(ozoneManager, omKeyInfoList, dirList, omResponse,
-              unDeletedKeys, keyToError, deleteStatus, omBucketInfo, volumeId, openKeyInfoMap, state);
+              unDeletedKeys, keyToError, keyToError.isEmpty(), omBucketInfo, volumeId, openKeyInfoMap, state);
 
       result = Result.SUCCESS;
       long endNanosDeleteKeySuccessLatencyNs = Time.monotonicNowNanos();
@@ -319,13 +301,12 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       createErrorOMResponse(omResponse, exception);
 
       // reset deleteKeys as request failed.
-      deleteKeys = new ArrayList<>();
       deleteKeysInfo.clear();
       // Add all keys which are failed due to any other exception .
       for (int i = indexFailed; i < length; i++) {
-        unDeletedKeys.addKeys(deleteKeyArgs.getKeys(i));
-        keyToError.put(deleteKeyArgs.getKeys(i), new ErrorInfo(OMException.ResultCodes.INTERNAL_ERROR.name(),
-            ex.getMessage()));
+        String key = conditional ? deleteKeyArgs.getConditionalKeys(i).getKey() : deleteKeyArgs.getKeys(i);
+        unDeletedKeys.addKeys(key);
+        keyToError.put(key, new ErrorInfo(ResultCodes.INTERNAL_ERROR.name(), ex.getMessage()));
       }
 
       omResponse.setDeleteKeysResponse(
@@ -354,19 +335,19 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     case SUCCESS:
       switch (sourceType) {
       case LIFECYCLE:
-        omMetrics.incNumKeyLifecycleDeletes(deleteKeys.size());
+        omMetrics.incNumKeyLifecycleDeletes(deleteKeysInfo.size());
         omMetrics.incNumKeyLifecycleDeleteFails(unDeletedKeys.getKeysList().size());
         break;
       case TRASH:
-        omMetrics.incNumKeyTrashDeletes(deleteKeys.size());
+        omMetrics.incNumKeyTrashDeletes(deleteKeysInfo.size());
         omMetrics.incNumKeyTrashDeleteFails(unDeletedKeys.getKeysList().size());
         break;
       default:
         break;
       }
-      omMetrics.incNumKeyDeletes(deleteKeys.size());
+      omMetrics.incNumKeyDeletes(deleteKeysInfo.size());
       omMetrics.incNumKeyDeleteFails(unDeletedKeys.getKeysList().size());
-      omMetrics.decNumKeys(deleteKeys.size());
+      omMetrics.decNumKeys(deleteKeysInfo.size());
       if (LOG.isDebugEnabled()) {
         LOG.debug("Keys delete success. Volume:{}, Bucket:{}, Keys:{}, sourceType:{}",
             volumeName, bucketName, auditMap.get(DELETED_KEYS_LIST), sourceType);
@@ -507,7 +488,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       processingPhase = RequestProcessingPhase.PRE_PROCESS, requestType = Type.DeleteKeys)
   public static OMRequest disallowConditionalDeleteKeysBeforeFinalization(OMRequest req, ValidationContext ctx)
       throws OMException {
-    if (req.getDeleteKeysRequest().getDeleteKeys().getExpectedETagsCount() > 0 &&
+    if (req.getDeleteKeysRequest().getDeleteKeys().getConditionalKeysCount() > 0 &&
         !ctx.versionManager().isAllowed(OzoneManagerVersion.CONDITIONAL_DELETE_KEYS)) {
       throw new OMException("Conditional DeleteKeys requires upgrade finalization.",
           OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);

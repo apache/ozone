@@ -186,6 +186,7 @@ import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OmTransportFactory;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerClientProtocol;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolClientSideTranslatorPB;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyToDelete;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRoleInfo;
 import org.apache.hadoop.ozone.security.GDPRSymmetricKey;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
@@ -1915,21 +1916,25 @@ public class RpcClient implements ClientProtocol {
   public Map<String, ErrorInfo> deleteKeys(
       String volumeName, String bucketName, List<String> keyNameList, boolean quiet)
       throws IOException {
-    return deleteKeys(volumeName, bucketName, keyNameList, quiet, Collections.emptyList());
-  }
-
-  @Override
-  public Map<String, ErrorInfo> deleteKeys(String volumeName, String bucketName, List<String> keyNameList,
-      boolean quiet, List<String> expectedETags) throws IOException {
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     Objects.requireNonNull(keyNameList, "keyNameList == null");
-    if (!expectedETags.isEmpty() && !OzoneManagerVersion.CONDITIONAL_DELETE_KEYS.isSupportedBy(getOmVersion())) {
-      // Older OMs would ignore the ETags and delete the keys unconditionally.
+    OmDeleteKeys omDeleteKeys = new OmDeleteKeys(volumeName, bucketName,
+        keyNameList);
+    return ozoneManagerClient.deleteKeys(omDeleteKeys, quiet);
+  }
+
+  @Override
+  public Map<String, ErrorInfo> deleteKeysWithConditions(String volumeName, String bucketName, List<KeyToDelete> keys,
+      boolean quiet) throws IOException {
+    verifyVolumeName(volumeName);
+    verifyBucketName(bucketName);
+    Objects.requireNonNull(keys, "keys == null");
+    if (!OzoneManagerVersion.CONDITIONAL_DELETE_KEYS.isSupportedBy(getOmVersion())) {
       throw new OMException("OzoneManager does not support conditional batch deletion.",
           OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
     }
-    OmDeleteKeys omDeleteKeys = new OmDeleteKeys(volumeName, bucketName, keyNameList, expectedETags);
+    OmDeleteKeys omDeleteKeys = new OmDeleteKeys(volumeName, bucketName, Collections.emptyList(), keys);
     return ozoneManagerClient.deleteKeys(omDeleteKeys, quiet);
   }
 

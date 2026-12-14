@@ -63,6 +63,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.apache.hadoop.ozone.om.helpers.WithMetadata;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyToDelete;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.ozone.security.acl.OzoneObjInfo;
 
@@ -888,13 +889,9 @@ public class OzoneBucket extends WithMetadata {
     return proxy.deleteKeys(volumeName, name, keyList, quiet);
   }
 
-  /**
-   * Like {@link #deleteKeys(List, boolean)}, with an expected ETag for each key in order.
-   * An empty string deletes that key unconditionally. An empty list deletes all keys unconditionally.
-   */
-  public Map<String, ErrorInfo> deleteKeys(List<String> keyList, boolean quiet, List<String> expectedETags)
-      throws IOException {
-    return proxy.deleteKeys(volumeName, name, keyList, quiet, expectedETags);
+  /** Deletes a batch in which each key can have its own ETag precondition. */
+  public Map<String, ErrorInfo> deleteKeysWithConditions(List<KeyToDelete> keys, boolean quiet) throws IOException {
+    return proxy.deleteKeysWithConditions(volumeName, name, keys, quiet);
   }
 
   /**

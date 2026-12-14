@@ -1050,7 +1050,7 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @ParameterizedTest
-  @EnumSource(value = BucketLayout.class, names = {"OBJECT_STORE", "FILE_SYSTEM_OPTIMIZED"})
+  @EnumSource(BucketLayout.class)
   public void testDeleteObjectsWithMixedETags(BucketLayout layout) throws Exception {
     final String bucketName = getBucketName();
     try (OzoneClient client = cluster.newClient()) {

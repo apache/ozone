@@ -61,6 +61,7 @@ import org.apache.hadoop.ozone.om.helpers.TenantUserInfoValue;
 import org.apache.hadoop.ozone.om.helpers.TenantUserList;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyToDelete;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRoleInfo;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
@@ -413,9 +414,9 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
-  public Map<String, ErrorInfo> deleteKeys(String volumeName, String bucketName, List<String> keyNameList,
-      boolean quiet, List<String> expectedETags) throws IOException {
-    return delegate.deleteKeys(volumeName, bucketName, keyNameList, quiet, expectedETags);
+  public Map<String, ErrorInfo> deleteKeysWithConditions(String volumeName, String bucketName, List<KeyToDelete> keys,
+      boolean quiet) throws IOException {
+    return delegate.deleteKeysWithConditions(volumeName, bucketName, keys, quiet);
   }
 
   @Override

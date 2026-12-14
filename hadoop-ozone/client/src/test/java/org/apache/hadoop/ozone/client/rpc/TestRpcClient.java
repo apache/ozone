@@ -84,6 +84,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyToDelete;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListResponse;
@@ -1259,25 +1260,31 @@ public class TestRpcClient {
   void testConditionalDeleteKeysOmVersion(OzoneManagerVersion version) throws IOException {
     List<OMRequest> requests = new ArrayList<>();
     List<String> keys = Arrays.asList("first", "second", "third");
-    List<String> eTags = Arrays.asList("etag", "", "*");
+    List<KeyToDelete> entries = Arrays.asList(
+        KeyToDelete.newBuilder().setKey("first").setExpectedETag("etag").build(),
+        KeyToDelete.newBuilder().setKey("second").build(),
+        KeyToDelete.newBuilder().setKey("third").setExpectedETag("*").build());
     RpcClient client = createConditionalRequestClient(requests, version);
     try {
       assertThrows(IOException.class, () -> client.deleteKeys("vol", "bucket", keys, true));
       assertThat(requests).hasSize(1);
-      assertThat(requests.get(0).getDeleteKeysRequest().getDeleteKeys().getExpectedETagsList()).isEmpty();
+      DeleteKeyArgs plain = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
+      assertEquals(keys, plain.getKeysList());
+      assertThat(plain.getConditionalKeysList()).isEmpty();
       requests.clear();
 
-      IOException error = assertThrows(IOException.class, () -> client.deleteKeys("vol", "bucket", keys, true, eTags));
-      if (version == OzoneManagerVersion.CONDITIONAL_DELETE_KEYS) {
-        assertThat(error).hasMessage("request sent");
-        assertThat(requests).hasSize(1);
-        DeleteKeyArgs args = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
-        assertEquals(keys, args.getKeysList());
-        assertEquals(eTags, args.getExpectedETagsList());
-      } else {
+      IOException error = assertThrows(IOException.class,
+          () -> client.deleteKeysWithConditions("vol", "bucket", entries, true));
+      if (version != OzoneManagerVersion.CONDITIONAL_DELETE_KEYS) {
         assertThat(error).hasMessageContaining("does not support conditional batch deletion");
         assertThat(requests).isEmpty();
+        return;
       }
+      assertThat(error).hasMessage("request sent");
+      assertThat(requests).hasSize(1);
+      DeleteKeyArgs args = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
+      assertThat(args.getKeysList()).isEmpty();
+      assertEquals(entries, args.getConditionalKeysList());
     } finally {
       client.close();
     }

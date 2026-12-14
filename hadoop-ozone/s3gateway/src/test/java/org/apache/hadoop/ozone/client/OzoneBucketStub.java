@@ -66,6 +66,7 @@ import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyToDelete;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.apache.ratis.util.function.CheckedRunnable;
@@ -692,16 +693,13 @@ public final class OzoneBucketStub extends OzoneBucket {
   }
 
   @Override
-  public Map<String, ErrorInfo> deleteKeys(List<String> keyList, boolean quiet, List<String> expectedETags)
-      throws IOException {
+  public Map<String, ErrorInfo> deleteKeysWithConditions(List<KeyToDelete> keys, boolean quiet) throws IOException {
     Map<String, ErrorInfo> errors = new HashMap<>();
-    for (int i = 0; i < keyList.size(); i++) {
-      String key = keyList.get(i);
-      String eTag = expectedETags.isEmpty() ? "" : expectedETags.get(i);
+    for (KeyToDelete key : keys) {
       try {
-        deleteKey(key, eTag.isEmpty() ? null : eTag);
+        deleteKey(key.getKey(), key.hasExpectedETag() ? key.getExpectedETag() : null);
       } catch (OMException ex) {
-        errors.put(key, new ErrorInfo(ex.getResult().name(), ex.getMessage()));
+        errors.put(key.getKey(), new ErrorInfo(ex.getResult().name(), ex.getMessage()));
       }
     }
     return errors;

@@ -1522,8 +1522,12 @@ message DeleteKeyArgs {
     required string bucketName = 2;
     repeated string keys = 3;
     repeated uint64 updateIDs = 4; // each key's update ID when key is identified for deletion
-    // If present, one entry per key in the same order. An empty string means unconditional deletion.
-    repeated string expectedETags = 5;
+    repeated KeyToDelete conditionalKeys = 5;
+}
+
+message KeyToDelete {
+    required string key = 1;
+    optional string expectedETag = 2;
 }
 
 message DeleteKeyError {

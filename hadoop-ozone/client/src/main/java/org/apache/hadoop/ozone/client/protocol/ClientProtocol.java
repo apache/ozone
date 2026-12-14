@@ -73,6 +73,7 @@ import org.apache.hadoop.ozone.om.helpers.TenantUserInfoValue;
 import org.apache.hadoop.ozone.om.helpers.TenantUserList;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyToDelete;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRoleInfo;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
@@ -752,12 +753,9 @@ public interface ClientProtocol {
                                     List<String> keyNameList, boolean quiet)
       throws IOException;
 
-  /**
-   * Like {@link #deleteKeys(String, String, List, boolean)}, with expected ETags in key order.
-   * An empty entry means the corresponding key has no precondition.
-   */
-  Map<String, ErrorInfo> deleteKeys(String volumeName, String bucketName, List<String> keyNameList, boolean quiet,
-      List<String> expectedETags) throws IOException;
+  /** Deletes a batch in which each key can have its own ETag precondition. */
+  Map<String, ErrorInfo> deleteKeysWithConditions(String volumeName, String bucketName, List<KeyToDelete> keys,
+      boolean quiet) throws IOException;
 
   /**
    * Renames an existing key within a bucket.
