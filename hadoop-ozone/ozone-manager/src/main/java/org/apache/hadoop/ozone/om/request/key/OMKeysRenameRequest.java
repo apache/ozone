@@ -116,7 +116,7 @@ public class OMKeysRenameRequest extends OMKeyRequest {
       throw ex;
     }
     return omRequest.toBuilder()
-        .setRenameKeysRequest(RenameKeysRequest.newBuilder().setRenameKeysArgs(checkedArgs))
+        .setRenameKeysRequest(omRequest.getRenameKeysRequest().toBuilder().setRenameKeysArgs(checkedArgs))
         .build();
   }
 
