@@ -216,7 +216,7 @@ public class TestReconEndpointRouter {
   @Test
   public void testRouteDeletePendingBucketsPassesLimit() throws Exception {
     router.route("api_v1_keys_deletePending_buckets", params("limit", "50"));
-    verify(omdbInsightEndpoint).getBucketPendingDeletion(50);
+    verify(omdbInsightEndpoint).getBucketPendingDeletion(50, "");
   }
 
   @Test
