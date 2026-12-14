@@ -38,11 +38,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
-import org.apache.hadoop.hdds.scm.server.SCMStorageConfig;
 import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.hdds.security.x509.certificate.authority.CAType;
 import org.apache.hadoop.hdds.security.x509.certificate.client.SCMCertificateClient;
 import org.apache.hadoop.hdds.security.x509.certificate.utils.CertificateCodec;
+import org.apache.hadoop.hdds.security.x509.certificate.utils.CertificateSignRequest;
 import org.apache.hadoop.hdds.utils.db.DBColumnFamilyDefinition;
 import org.apache.hadoop.hdds.utils.db.DBDefinition;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksDB;
@@ -104,17 +104,21 @@ public class RecoverSCMCertificate extends RepairTool {
         info("All Certs in DB : %s", allCerts.keySet());
         String hostName = InetAddress.getLocalHost().getHostName();
         info("Host: %s", hostName);
-        // A commonName longer than 64 characters is <prefix>@<SCM ID> instead of <prefix>@<host name>.
-        String scmId = getScmId();
-        info("SCM ID: %s", scmId);
 
-        X509Certificate subCertificate = getSubCertificate(allCerts, hostName, scmId);
+        X509Certificate subCertificate = getSubCertificate(allCerts, hostName);
         X509Certificate rootCertificate = getRootCertificate(allCerts);
 
         info("Sub cert serialID for this host: %s", subCertificate.getSerialNumber());
         info("Root cert serialID: %s", rootCertificate.getSerialNumber());
 
-        storeCerts(subCertificate, rootCertificate, isRootCA(rootCertificate, hostName, scmId), securityConfig);
+        boolean isRootCA = false;
+
+        String caPrincipal = rootCertificate.getSubjectDN().getName();
+        if (caPrincipal.contains(hostName) || caPrincipal.contains(
+            CertificateSignRequest.shortenCommonName(OzoneConsts.SCM_ROOT_CA_PREFIX + hostName))) {
+          isRootCA = true;
+        }
+        storeCerts(subCertificate, rootCertificate, isRootCA, securityConfig);
       }
     } catch (RocksDBException | CertificateException exception) {
       error("Failed to recover scm cert");
@@ -147,30 +151,13 @@ public class RecoverSCMCertificate extends RepairTool {
     return cert.get();
   }
 
-  /** This SCM's ID, or null if its storage cannot be read: then certificates are only matched by host name. */
-  private String getScmId() {
-    try {
-      return new SCMStorageConfig(getOzoneConf()).getScmId();
-    } catch (IOException e) {
-      error("Failed to read the SCM ID, matching certificates by host name only: %s", e.getMessage());
-      return null;
-    }
-  }
-
-  /** Whether this SCM issued {@code rootCertificate}: its subject has this host name or, if longer, this SCM ID. */
-  static boolean isRootCA(X509Certificate rootCertificate, String hostName, String scmId) {
-    String caPrincipal = rootCertificate.getSubjectDN().getName();
-    return caPrincipal.contains(hostName)
-        || (scmId != null && caPrincipal.contains(OzoneConsts.SCM_ROOT_CA_PREFIX + scmId));
-  }
-
-  static X509Certificate getSubCertificate(
-      Map<BigInteger, X509Certificate> allCerts, String hostName, String scmId) throws Exception {
+  private static X509Certificate getSubCertificate(
+      Map<BigInteger, X509Certificate> allCerts, String hostName) throws Exception {
     Optional<X509Certificate> cert = allCerts.values().stream().filter(
         c -> c.getSubjectDN().getName()
-            .contains(OzoneConsts.SCM_SUB_CA_PREFIX) && (c.getSubjectDN()
-            .getName().contains(hostName) || (scmId != null && c.getSubjectDN().getName()
-            .contains(OzoneConsts.SCM_SUB_CA_PREFIX + scmId)))).findFirst();
+            .contains(OzoneConsts.SCM_SUB_CA_PREFIX) && (c.getSubjectDN().getName().contains(hostName)
+            || c.getSubjectDN().getName().contains(
+                CertificateSignRequest.shortenCommonName(OzoneConsts.SCM_SUB_CA_PREFIX + hostName)))).findFirst();
     if (!cert.isPresent()) {
       throw new Exception("Sub CA Cert not found in the DB for this host, Certs in the DB : " + allCerts.keySet());
     }

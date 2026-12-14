@@ -18,7 +18,6 @@
 package org.apache.hadoop.hdds.security.x509.certificate.utils;
 
 import static org.apache.hadoop.hdds.HddsConfigKeys.OZONE_METADATA_DIRS;
-import static org.apache.hadoop.hdds.security.x509.certificate.utils.CommonNameTestUtil.getCommonName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -48,8 +47,6 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.hdds.security.exception.SCMSecurityException;
 import org.apache.hadoop.hdds.security.x509.keys.HDDSKeyGenerator;
-import org.bouncycastle.asn1.x500.X500Name;
-import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -120,24 +117,22 @@ public class TestRootCertificate {
 
   @Test
   public void testLongSubject() throws Exception {
-    ZonedDateTime notBefore = ZonedDateTime.now();
-    String subject = TestCertificateSignRequest.LONG_SUBJECT;
+    String subject = "scm@ozone-scm-0.ozone-scm-headless.ozone-namespace.svc.cluster.local";
     KeyPair keyPair = new HDDSKeyGenerator(securityConfig).generateKey();
 
     X509Certificate certificate = SelfSignedCertificate.newBuilder()
-        .setBeginDate(notBefore)
-        .setEndDate(notBefore.plusYears(1))
+        .setBeginDate(ZonedDateTime.now())
+        .setEndDate(ZonedDateTime.now().plusYears(1))
         .setClusterID(UUID.randomUUID().toString())
         .setScmID(UUID.randomUUID().toString())
         .setSubject(subject)
         .setKey(keyPair)
         .setConfiguration(securityConfig)
+        .makeCA()
         .build();
 
-    X500Name name = X500Name.getInstance(certificate.getSubjectX500Principal().getEncoded());
-    assertEquals(subject, getCommonName(certificate));
-    assertEquals(certificate.getSerialNumber().toString(),
-        name.getRDNs(BCStyle.SERIALNUMBER)[0].getFirst().getValue().toString());
+    String subjectDN = certificate.getSubjectDN().toString();
+    assertTrue(subjectDN.endsWith("CN=" + CertificateSignRequest.shortenCommonName(subject)), subjectDN);
     certificate.verify(keyPair.getPublic());
   }
 

@@ -211,14 +211,6 @@ public class DefaultCAServer implements CertificateServer {
       PKCS10CertificationRequest csr,
       CertificateApprover.ApprovalType approverType, NodeType role,
       String certSerialId) {
-    return requestCertificate(csr, approverType, role, certSerialId, null);
-  }
-
-  @Override
-  public Future<CertPath> requestCertificate(
-      PKCS10CertificationRequest csr,
-      CertificateApprover.ApprovalType approverType, NodeType role,
-      String certSerialId, String commonNameIfTooLong) {
     Duration certDuration = getDuration(role);
 
     CompletableFuture<Void> csrInspection = getApprover(role).inspectCSR(csr);
@@ -249,8 +241,7 @@ public class DefaultCAServer implements CertificateServer {
         break;
       case KERBEROS_TRUSTED:
       case TESTING_AUTOMATIC:
-        X509Certificate signedCertificate =
-            signAndStoreCertificate(certDuration, csr, role, certSerialId, commonNameIfTooLong);
+        X509Certificate signedCertificate = signAndStoreCertificate(certDuration, csr, role, certSerialId);
         CertificateCodec codec = new CertificateCodec(config, componentName);
         CertPath certPath = codec.getCertPath();
         CertPath updatedCertPath = codec.prependCertToCertPath(signedCertificate, certPath);
@@ -283,7 +274,7 @@ public class DefaultCAServer implements CertificateServer {
   }
 
   private X509Certificate signAndStoreCertificate(
-      Duration duration, PKCS10CertificationRequest csr, NodeType role, String certSerialId, String commonNameIfTooLong
+      Duration duration, PKCS10CertificationRequest csr, NodeType role, String certSerialId
   ) throws IOException, OperatorCreationException, CertificateException {
 
     ZonedDateTime beginDate = ZonedDateTime.now();
@@ -298,7 +289,7 @@ public class DefaultCAServer implements CertificateServer {
           getCACertificate(),
           Date.from(beginDate.toInstant()),
           Date.from(endDate.toInstant()),
-          csr, scmID, clusterID, certSerialId, commonNameIfTooLong);
+          csr, scmID, clusterID, certSerialId);
       if (store != null) {
         store.checkValidCertID(xcert.getSerialNumber());
         store.storeValidCertificate(xcert.getSerialNumber(), xcert, role);

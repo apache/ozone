@@ -66,9 +66,8 @@ public class ReconCertificateClient  extends DefaultCertificateClient {
     try {
       CertificateSignRequest.Builder builder = super.configureCSRBuilder();
       String hostname = InetAddress.getLocalHost().getCanonicalHostName();
-      String subject = CertificateSignRequest.commonName(UserGroupInformation.getCurrentUser()
-          .getShortUserName() + "@" + hostname, CertificateSignRequest.commonNamePrefix(HddsProtos.NodeType.RECON),
-          reconID);
+      String subject = UserGroupInformation.getCurrentUser()
+          .getShortUserName() + "@" + hostname;
 
       builder.setCA(false)
           .setKey(new KeyPair(getPublicKey(), getPrivateKey()))
