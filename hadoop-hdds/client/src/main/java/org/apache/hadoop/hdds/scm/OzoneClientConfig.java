@@ -77,7 +77,7 @@ public class OzoneClientConfig {
   @Config(key = SHORT_CIRCUIT_PREFIX + "streams.cache.expiry",
       defaultValue = "5m",
       type = ConfigType.TIME,
-      description = "Time after its last access when a local block replica is removed from the short-circuit " +
+      description = "Time after it has been cached when a local block replica is removed from the short-circuit " +
           "block cache. Set to 0 will disable the stream cache. Only used when short-circuit read is enabled.",
       tags = { ConfigTag.CLIENT })
   private Duration shortCircuitBlockCacheExpiry = Duration.ofMinutes(5);
