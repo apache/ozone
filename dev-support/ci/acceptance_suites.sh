@@ -19,12 +19,26 @@
 # shellcheck source=dev-support/ci/lib/_script_init.sh
 . dev-support/ci/lib/_script_init.sh
 
+# Longest suites first, since only a limited number of splits run at a time
+SLOW_SUITES="
+xcompat/test-new.sh
+upgrade/test.sh
+ozone/test.sh
+ozonesecure/test-ec.sh
+ozonesecure-ha/test-s3a.sh
+ozonesecure/test.sh
+"
+
 cd hadoop-ozone/dist/src/main/compose
-SUITES=$(find . -mindepth 2 -maxdepth 2 -name 'test*.sh' | cut -c3- \
+ALL_SUITES=$(find . -mindepth 2 -maxdepth 2 -name 'test*.sh' | cut -c3- \
   | grep -Fv -e 'testlib.sh' -e 'test-failures' \
   | sort)
+FIRST=$(echo "${SLOW_SUITES}" | grep -Fx -f <(echo "${ALL_SUITES}") || true)
+SUITES=$(echo "${ALL_SUITES}" | grep -Fxv -f <(echo "${FIRST}"))
+SUITES="${FIRST} ${SUITES}"
+# newer versions take longer
 VERSIONS=$(grep '^old_versions=' xcompat/init.sh \
-  | cut -f2 -d'"')
+  | cut -f2 -d'"' | tr ' ' '\n' | sort -rV)
 
 initialization::ga_output suites \
     "$(initialization::parameters_to_json ${SUITES})"
