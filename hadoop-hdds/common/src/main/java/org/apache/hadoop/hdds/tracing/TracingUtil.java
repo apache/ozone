@@ -25,11 +25,10 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
-import io.opentelemetry.api.trace.TraceFlags;
-import io.opentelemetry.api.trace.TraceState;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Context;
+import io.opentelemetry.context.ContextKey;
 import io.opentelemetry.context.ContextStorage;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.context.propagation.ContextPropagators;
@@ -37,7 +36,6 @@ import io.opentelemetry.context.propagation.TextMapGetter;
 import io.opentelemetry.exporter.otlp.trace.OtlpGrpcSpanExporter;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.resources.Resource;
-import io.opentelemetry.sdk.trace.IdGenerator;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
@@ -73,15 +71,11 @@ public final class TracingUtil {
   private static BatchSpanProcessor batchSpanProcessor;
   private static boolean mdcContextStorageInstalled;
   public static final String GLOBAL_TRACER_NAME = "ozone";
-  private static final IdGenerator NON_SAMPLED_ID_GENERATOR = IdGenerator.random();
+
+  /** Set while internal work runs with internal tracing disabled, so nothing inside it starts a new trace. */
+  private static final ContextKey<Boolean> SUPPRESS_ROOT_SPANS = ContextKey.named("ozone-suppress-spans");
 
   private TracingUtil() {
-  }
-
-  /** OTel no-op span with a valid, non-sampled context: nested and remote spans inherit "not sampled". */
-  private static Span nonSampledSpan() {
-    return Span.wrap(SpanContext.create(NON_SAMPLED_ID_GENERATOR.generateTraceId(),
-        NON_SAMPLED_ID_GENERATOR.generateSpanId(), TraceFlags.getDefault(), TraceState.getDefault()));
   }
 
   /**
@@ -328,7 +322,7 @@ public final class TracingUtil {
   }
 
   private static boolean canStartSpanWithoutParent() {
-    return tracingEnabled;
+    return tracingEnabled && Context.current().get(SUPPRESS_ROOT_SPANS) == null;
   }
 
   public static boolean isCurrentSpanSampled() {
@@ -387,10 +381,6 @@ public final class TracingUtil {
 
     W3CTraceContextPropagator propagator = W3CTraceContextPropagator.getInstance();
     Context extract = propagator.extract(Context.current(), encodedParent, TextExtractor.INSTANCE);
-    SpanContext remote = Span.fromContext(extract).getSpanContext();
-    if (remote.isValid() && !remote.isSampled()) {
-      return Span.wrap(remote);
-    }
     return tracer.spanBuilder(name)
         .setParent(extract)
         .setSpanKind(spanKind)
@@ -541,12 +531,32 @@ public final class TracingUtil {
 
   /**
    * Execute timer-driven internal work in a span gated by {@code ozone.tracing.internal.enabled}.
-   * If no root may be started, runs under a non-sampled (no-op) context, so nested and remote spans are not
-   * recorded.
+   * Without a current span and with internal tracing disabled, runs under {@link Span#getInvalid()}.
    */
   public static <E extends Exception> void executeInternalSpan(String spanName,
       CheckedRunnable<E> runnable) throws E {
-    executeInSpan(buildInternalSpan(spanName), runnable);
+    try (Scope ignored = suppressRootSpansIfInternalDisabled()) {
+      executeInSpan(buildInternalSpan(spanName), runnable);
+    }
+  }
+
+  /** Same as {@link #executeInternalSpan(String, CheckedRunnable)}, returning the value of {@code supplier}. */
+  public static <R, E extends Exception> R executeInternalSpan(String spanName,
+      CheckedSupplier<R, E> supplier) throws E {
+    try (Scope ignored = suppressRootSpansIfInternalDisabled()) {
+      return executeInSpan(buildInternalSpan(spanName), supplier);
+    }
+  }
+
+  /**
+   * For internal work: without a current span and with {@code ozone.tracing.internal.enabled=false},
+   * marks the context so that spans started inside it (nested spans, tracing proxies) do not start new traces.
+   */
+  public static Scope suppressRootSpansIfInternalDisabled() {
+    if (!tracingEnabled || Span.current().getSpanContext().isValid() || canStartInternalRootSpan()) {
+      return Scope.noop();
+    }
+    return Context.current().with(SUPPRESS_ROOT_SPANS, true).makeCurrent();
   }
 
   /**
@@ -750,18 +760,12 @@ public final class TracingUtil {
    * Creates a new span, using the current context as a parent if valid;
    * Otherwise starts a root span only when {@code ozone.tracing.enabled=true};
    * if not, returns an invalid span so application-aware mode never starts a new trace.
-   * A valid but non-sampled parent yields a non-recording span carrying that context, so the decision
-   * not to sample propagates to nested and remote spans.
    */
   private static Span buildSpan(String spanName, SpanKind spanKind) {
     Context currentContext = Context.current();
     Span parentSpan = Span.fromContext(currentContext);
-    SpanContext parentContext = parentSpan.getSpanContext();
 
-    if (parentContext.isValid()) {
-      if (!parentContext.isSampled()) {
-        return Span.wrap(parentContext);
-      }
+    if (parentSpan.getSpanContext().isValid()) {
       return tracer.spanBuilder(spanName)
           .setParent(currentContext)
           .setSpanKind(spanKind)
@@ -776,11 +780,15 @@ public final class TracingUtil {
         .startSpan();
   }
 
+  /**
+   * Creates a span for timer-driven internal work: a child of the current span if valid; otherwise a root span
+   * only when {@code ozone.tracing.internal.enabled=true}, else {@link Span#getInvalid()}.
+   */
   private static Span buildInternalSpan(String spanName) {
     if (!Span.current().getSpanContext().isValid() && !canStartInternalRootSpan()) {
-      return tracingEnabled ? nonSampledSpan() : Span.getInvalid();
+      return Span.getInvalid();
     }
-    return buildSpan(spanName, SpanKind.INTERNAL);
+    return tracer.spanBuilder(spanName).setSpanKind(SpanKind.INTERNAL).startSpan();
   }
 
   /**

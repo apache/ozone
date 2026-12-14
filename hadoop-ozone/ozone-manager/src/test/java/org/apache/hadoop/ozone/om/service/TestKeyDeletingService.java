@@ -1653,11 +1653,12 @@ class TestKeyDeletingService extends OzoneTestBase {
     }
 
     @Test
-    void testPurgeRequestCarriesUnsampledTraceIdWhenInternalTracingOff() throws Exception {
+    void testPurgeRequestHasNoTraceIdWhenInternalTracingOff() throws Exception {
       try (TestSpanCollector collector = TestSpanCollector.install("OzoneManager", tracingConf(false))) {
-        assertThat(capturePurgeRequestTraceId()).matches("traceparent=00-\\p{XDigit}{32}-\\p{XDigit}{16}-00;");
+        assertEquals("", capturePurgeRequestTraceId());
         assertThat(collector.named("KeyDeletingService")).isEmpty();
         assertThat(collector.named("deleteKeyBlocks")).isEmpty();
+        assertThat(collector.named("ScmBlockLocationProtocol.deleteKeyBlocks")).isEmpty();
       }
     }
 

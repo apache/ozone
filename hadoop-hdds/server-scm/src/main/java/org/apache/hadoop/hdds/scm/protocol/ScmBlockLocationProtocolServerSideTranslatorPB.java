@@ -63,6 +63,7 @@ import org.apache.hadoop.hdds.scm.protocolPB.StorageContainerLocationProtocolPB;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.scm.server.upgrade.ScmVersionManager;
 import org.apache.hadoop.hdds.server.OzoneProtocolMessageDispatcher;
+import io.opentelemetry.context.Scope;
 import org.apache.hadoop.hdds.tracing.OzoneTracingAttributes;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.upgrade.HDDSLayoutFeature;
@@ -126,11 +127,16 @@ public final class ScmBlockLocationProtocolServerSideTranslatorPB
           scm.getScmHAManager().getRatisServer().triggerNotLeaderException(),
           scm.getBlockProtocolRpcPort(), scm.getScmId(), scm.getHostname(), ROLE_TYPE);
     }
-    return dispatcher.processRequest(
-        request,
-        this::processMessage,
-        request.getCmdType(),
-        request.getTraceID());
+    // DeleteScmKeyBlocks is sent only by OM KeyDeletingService; without a trace ID it is internal work.
+    boolean internal = request.getCmdType() == ScmBlockLocationProtocolProtos.Type.DeleteScmKeyBlocks
+        && request.getTraceID().isEmpty();
+    try (Scope ignored = internal ? TracingUtil.suppressRootSpansIfInternalDisabled() : Scope.noop()) {
+      return dispatcher.processRequest(
+          request,
+          this::processMessage,
+          request.getCmdType(),
+          request.getTraceID());
+    }
   }
 
   private SCMBlockLocationResponse processMessage(

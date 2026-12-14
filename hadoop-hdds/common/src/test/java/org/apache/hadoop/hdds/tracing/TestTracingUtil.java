@@ -19,7 +19,6 @@ package org.apache.hadoop.hdds.tracing;
 
 import static org.apache.hadoop.hdds.tracing.TracingUtil.MdcContextStorage.MDC_SPAN_ID;
 import static org.apache.hadoop.hdds.tracing.TracingUtil.MdcContextStorage.MDC_TRACE_ID;
-import static org.apache.hadoop.hdds.tracing.TracingUtil.createClientProxy;
 import static org.apache.hadoop.hdds.tracing.TracingUtil.createProxy;
 import static org.apache.hadoop.hdds.tracing.TracingUtil.exportCurrentSpan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -644,39 +643,21 @@ public class TestTracingUtil {
   }
 
   @Test
-  public void testExecuteInternalSpanSuppressesNestedWhenInternalTracingOff() {
+  public void testExecuteInternalSpanNotRecordedWhenInternalTracingOff() throws Exception {
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.setBoolean("ozone.tracing.enabled", true);
     conf.setBoolean("ozone.tracing.internal.enabled", false);
     try (TestSpanCollector collector = TestSpanCollector.install("test", conf)) {
       TracingUtil.executeInternalSpan("root", () -> {
-        SpanContext ctx = Span.current().getSpanContext();
-        assertTrue(ctx.isValid());
-        assertFalse(ctx.isSampled());
-        assertTrue(exportCurrentSpan().endsWith("-00;"));
-        TracingUtil.executeInNewSpan("child", () -> { });
-        Service proxy = createClientProxy(new ServiceImpl(), Service.class, conf);
-        proxy.normalMethod();
-        TracingUtil.executeAsChildSpan("db", exportCurrentSpan(), () -> { });
+        assertEquals("", exportCurrentSpan());
+        TracingUtil.executeInternalSpan("child", () -> { });
+        TracingUtil.executeInNewSpan("nested", () -> { });
+        createProxy(new ServiceImpl(), Service.class, SpanKind.CLIENT).normalMethod();
+        TracingUtil.importAndCreateSpan("server", "", SpanKind.SERVER).end();
       });
       assertTrue(collector.getSpans().isEmpty());
-    }
-  }
-
-  @Test
-  public void testImportAndCreateSpanSuppressedCarrier() throws Exception {
-    OzoneConfiguration conf = new OzoneConfiguration();
-    conf.setBoolean("ozone.tracing.enabled", true);
-    try (TestSpanCollector collector = TestSpanCollector.install("scm", conf)) {
-      String nonSampledCarrier =
-          "traceparent=00-11111111111111111111111111111111-2222222222222222-00;";
-      Span server = TracingUtil.importAndCreateSpan(
-          "DeleteScmKeyBlocks", nonSampledCarrier, SpanKind.SERVER);
-      try (Scope ignored = server.makeCurrent()) {
-        assertFalse(server.isRecording());
-        TracingUtil.executeInNewSpan("DeletedBlockLog.addTransactions", () -> { });
-      }
-      assertTrue(collector.getSpans().isEmpty());
+      TracingUtil.executeInNewSpan("afterInternal", () -> { });
+      collector.onlySpan("afterInternal");
     }
   }
 
@@ -687,7 +668,7 @@ public class TestTracingUtil {
     conf.setBoolean("ozone.tracing.internal.enabled", true);
     try (TestSpanCollector collector = TestSpanCollector.install("test", conf)) {
       TracingUtil.executeInternalSpan("root", () -> {
-        TracingUtil.executeInNewSpan("child", () -> { });
+        TracingUtil.executeInternalSpan("child", () -> { });
         TracingUtil.executeAsChildSpan("db", exportCurrentSpan(), () -> { });
       });
       collector.assertParent("child", "root");
