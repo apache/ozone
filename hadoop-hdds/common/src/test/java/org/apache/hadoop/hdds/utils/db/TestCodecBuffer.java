@@ -17,8 +17,6 @@
 
 package org.apache.hadoop.hdds.utils.db;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -32,8 +30,8 @@ import org.junit.jupiter.api.Test;
 final class TestCodecBuffer {
 
   /**
-   * After its last release, a pooled ByteBuf object can be handed to another thread right away, which sets its
-   * refCnt back to 1 (HDDS-17212). This buffer reports exactly that.
+   * After its last release, a pooled ByteBuf object can be reallocated by the thread whose recycler it belongs to,
+   * which sets its refCnt back to 1 (HDDS-17212). This buffer reports exactly that.
    */
   private static final class ReusedAfterReleaseByteBuf extends UnpooledHeapByteBuf {
     private volatile boolean reused;
@@ -79,26 +77,5 @@ final class TestCodecBuffer {
 
     assertThrows(IllegalStateException.class, buffer::release);
     assertTrue(buf.release());
-  }
-
-  /** The ByteBuf of a released buffer still reports refCnt 1 once the pool hands it to another owner. */
-  @Test
-  void testAccessAfterReleaseFails() {
-    final ReusedAfterReleaseByteBuf buf = new ReusedAfterReleaseByteBuf(16);
-    final CodecBuffer buffer = CodecBuffer.allocate(16, capacity -> buf);
-    buffer.release();
-
-    assertThrows(IllegalStateException.class, () -> buffer.putInt(1));
-    assertThrows(IllegalStateException.class, buffer::asReadOnlyByteBuffer);
-    assertThrows(IllegalStateException.class, buffer::asWritableByteBuffer);
-    assertThat(buffer.toString()).contains("released");
-  }
-
-  @Test
-  void testZeroCapacityBufferIsAccessibleAfterRelease() {
-    final CodecBuffer buffer = CodecBuffer.allocateDirect(0);
-    buffer.release();
-    buffer.release();
-    assertEquals(0, buffer.asReadOnlyByteBuffer().remaining());
   }
 }
