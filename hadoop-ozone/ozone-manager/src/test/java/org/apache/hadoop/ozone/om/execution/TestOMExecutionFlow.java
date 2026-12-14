@@ -36,6 +36,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.ipc_.RPC;
 import org.apache.hadoop.ipc_.Server;
@@ -225,6 +227,30 @@ class TestOMExecutionFlow {
 
     assertSame(cached, new OMExecutionFlow(ozoneManager).postExecute(request, cached));
     verify(ozoneManager, never()).getMetadataManager();
+  }
+
+  @Test
+  void testWriteRequestIsTraced() throws Exception {
+    OzoneManager ozoneManager = mock(OzoneManager.class);
+    OMPerformanceMetrics metrics = mock(OMPerformanceMetrics.class);
+    OzoneManagerRatisServer ratisServer = mock(OzoneManagerRatisServer.class);
+    when(ozoneManager.getPerfMetrics()).thenReturn(metrics);
+    when(metrics.getPreExecuteLatencyNs()).thenReturn(mock(ConcurrentMutableRate.class));
+    when(ozoneManager.getOmRatisServer()).thenReturn(ratisServer);
+    when(ratisServer.submitRequest(any(OMRequest.class), eq(true))).thenReturn(successResponse());
+
+    OMRequest request = OMRequest.newBuilder()
+        .setCmdType(Type.EchoRPC)
+        .setClientId("client-id")
+        .setUserInfo(UserInfo.newBuilder().setUserName("user").setRemoteAddress("127.0.0.1"))
+        .build();
+
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      TracingUtil.executeInNewSpan("request", () -> new OMExecutionFlow(ozoneManager).submit(request, true));
+
+      collector.assertParent("preExecute", "request");
+      collector.assertNotError("preExecute");
+    }
   }
 
   private static boolean overridesPostExecute(Class<? extends OMClientRequest> requestClass) {

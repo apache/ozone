@@ -23,6 +23,7 @@ import com.google.protobuf.ServiceException;
 import java.io.IOException;
 import java.util.EnumSet;
 import java.util.Set;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.om.OMPerformanceMetrics;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -79,7 +80,7 @@ public class OMExecutionFlow {
         omClientRequest = createClientRequest(request);
         final OMClientRequest finalOmClientRequest = omClientRequest;
         OMRequest preExecuted = captureLatencyNs(perfMetrics.getPreExecuteLatencyNs(),
-            () -> finalOmClientRequest.preExecute(ozoneManager));
+            () -> TracingUtil.executeInNewSpan("preExecute", () -> finalOmClientRequest.preExecute(ozoneManager)));
         requestToSubmit = preExecuted.hasAssumeS3Context()
             ? preExecuted.toBuilder().clearAssumeS3Context().build() : preExecuted;
       } catch (IOException ex) {
