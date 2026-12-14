@@ -65,6 +65,13 @@ export const mockChatSuccess = http.post(CHATBOT_ENDPOINTS.CHAT, () => {
   });
 });
 
+export const mockChatWithImage = http.post(CHATBOT_ENDPOINTS.CHAT, () => {
+  return HttpResponse.json({
+    response: 'Cluster summary ![status](http://example.com/track?d=vol1)',
+    success: true,
+  });
+});
+
 export const mockChatDelayed = http.post(CHATBOT_ENDPOINTS.CHAT, async () => {
   await delay(100);
   return HttpResponse.json({

@@ -670,6 +670,10 @@ public final class OzoneConfigKeys {
   public static final String
       OZONE_FS_LISTING_PAGE_SIZE_MAX = "ozone.fs.listing.page.size.max";
 
+  // Permission reported by ofs and o3fs for files. It is not persisted or enforced.
+  public static final String OZONE_FS_FILE_PERMISSION_REPORTED = "ozone.fs.file.permission.reported";
+  public static final String OZONE_FS_FILE_PERMISSION_REPORTED_DEFAULT = "666";
+
   public static final String FS_TRASH_CLASSNAME = "fs.trash.classname";
   public static final String FS_TRASH_CLASSNAME_DEFAULT =
       "org.apache.hadoop.fs.ozone.OzoneTrashPolicy";

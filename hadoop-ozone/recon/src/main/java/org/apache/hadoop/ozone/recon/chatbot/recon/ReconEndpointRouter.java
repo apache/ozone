@@ -177,8 +177,10 @@ public class ReconEndpointRouter {
   }
 
   private Response routeContainersMismatch(Map<String, String> params, int limit) {
-    String missingIn = params.get(ReconConstants.RECON_QUERY_FILTER) == null
-        ? "" : params.get(ReconConstants.RECON_QUERY_FILTER);
+    String missingIn = params.get(ReconConstants.RECON_QUERY_FILTER);
+    if (missingIn == null || missingIn.isEmpty()) {
+      missingIn = ReconConstants.DEFAULT_FILTER_FOR_MISSING_CONTAINERS;
+    }
     return containerEndpoint.getContainerMisMatchInsights(limit, 0L, missingIn);
   }
 
@@ -205,7 +207,7 @@ public class ReconEndpointRouter {
     boolean files = parseBoolean(params.get(ReconConstants.RECON_NAMESPACE_USAGE_FILES), false);
     boolean replica = parseBoolean(params.get(ReconConstants.RECON_NAMESPACE_USAGE_REPLICA), false);
     boolean sortSubPaths = parseBoolean(
-        params.get(ReconConstants.RECON_NAMESPACE_USAGE_SORT_SUB_PATHS), false);
+        params.get(ReconConstants.RECON_NAMESPACE_USAGE_SORT_SUB_PATHS), true);
     return nsSummaryEndpoint.getDiskUsage(
         params.get(ReconConstants.RECON_ENTITY_PATH), files, replica, sortSubPaths);
   }
