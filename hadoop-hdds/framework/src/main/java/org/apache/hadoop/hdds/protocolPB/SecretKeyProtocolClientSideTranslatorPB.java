@@ -20,6 +20,9 @@ package org.apache.hadoop.hdds.protocolPB;
 import com.google.common.base.Preconditions;
 import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.context.Scope;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.List;
@@ -75,8 +78,9 @@ public class SecretKeyProtocolClientSideTranslatorPB implements
   private SCMSecretKeyResponse submitRequest(
       Type type,
       Consumer<Builder> builderConsumer) throws IOException {
+    final Span span = TracingUtil.createSpan(getClass().getSimpleName() + "." + type, SpanKind.CLIENT);
     final SCMSecretKeyResponse response;
-    try {
+    try (Scope ignored = span.makeCurrent()) {
 
       Builder builder = SCMSecretKeyRequest.newBuilder()
           .setCmdType(type)
@@ -89,7 +93,14 @@ public class SecretKeyProtocolClientSideTranslatorPB implements
       handleError(response);
 
     } catch (ServiceException ex) {
-      throw ProtobufHelper.getRemoteException(ex);
+      final IOException e = ProtobufHelper.getRemoteException(ex);
+      TracingUtil.recordError(span, e);
+      throw e;
+    } catch (IOException e) {
+      TracingUtil.recordError(span, e);
+      throw e;
+    } finally {
+      span.end();
     }
     return response;
   }
