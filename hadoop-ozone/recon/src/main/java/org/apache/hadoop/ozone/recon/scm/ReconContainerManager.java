@@ -152,7 +152,7 @@ public class ReconContainerManager extends ContainerManagerImpl {
     if (null != noExistContainers) {
       List<ContainerWithPipeline> verifiedContainerPipeline =
           scmClient.getExistContainerWithPipelinesInBatch(noExistContainers);
-      LOG.debug("{} new containers have been verified by SCM , " +
+      LOG.info("{} new containers have been verified by SCM , " +
               "{} containers not found at SCM",
           verifiedContainerPipeline.size(),
           noExistContainers.size() - verifiedContainerPipeline.size());
@@ -275,7 +275,7 @@ public class ReconContainerManager extends ContainerManagerImpl {
           // Update open container count on all datanodes on this pipeline.
           pipelineToOpenContainer.put(pipelineID,
               pipelineToOpenContainer.getOrDefault(pipelineID, 0) + 1);
-          LOG.info("Successfully added OPEN container {} with pipeline {} to Recon.",
+          LOG.debug("Successfully added OPEN container {} with pipeline {} to Recon.",
               containerInfo.containerID(), pipelineID);
         } else {
           // Pipeline not available (cleaned up in SCM). Record the container
@@ -288,7 +288,7 @@ public class ReconContainerManager extends ContainerManagerImpl {
         }
       } else {
         getContainerStateManager().addContainer(containerInfo.getProtobuf());
-        LOG.info("Successfully added container {} in state {} to Recon.",
+        LOG.debug("Successfully added container {} in state {} to Recon.",
             containerInfo.containerID(), containerInfo.getState());
       }
     } catch (IOException ex) {
