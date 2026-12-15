@@ -17,8 +17,11 @@
 
 package org.apache.hadoop.ozone.om;
 
+import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.S3_SECRET_TABLE;
+
 import java.io.IOException;
 import java.util.List;
+import org.apache.hadoop.hdds.utils.db.cache.TableCacheUpdateTracker;
 import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -102,13 +105,15 @@ public interface S3SecretManager {
     if (cache != null) {
       LOG.info("Updating cache for accessId/user: {}.", accessId);
       cache.put(accessId, secret);
+      TableCacheUpdateTracker.recordCacheUpdate(S3_SECRET_TABLE);
     }
   }
 
-  default void invalidateCacheEntry(String id) {
+  default void invalidateCacheEntry(String id, long transactionLogIndex) {
     S3SecretCache cache = cache();
     if (cache != null) {
-      cache.invalidate(id);
+      cache.invalidate(id, transactionLogIndex);
+      TableCacheUpdateTracker.recordCacheUpdate(S3_SECRET_TABLE);
     }
   }
 

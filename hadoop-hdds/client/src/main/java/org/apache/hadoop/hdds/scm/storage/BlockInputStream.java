@@ -23,7 +23,10 @@ import java.io.EOFException;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.ClosedChannelException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -34,15 +37,12 @@ import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.BlockData;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ChunkInfo;
-import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandResponseProto;
-import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.DatanodeBlockID;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.GetBlockRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.GetBlockResponseProto;
 import org.apache.hadoop.hdds.scm.OzoneClientConfig;
 import org.apache.hadoop.hdds.scm.XceiverClientFactory;
 import org.apache.hadoop.hdds.scm.XceiverClientShortCircuit;
 import org.apache.hadoop.hdds.scm.XceiverClientSpi;
-import org.apache.hadoop.hdds.scm.XceiverClientSpi.Validator;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.security.exception.SCMSecurityException;
@@ -62,9 +62,6 @@ public class BlockInputStream extends BlockExtendedInputStream {
 
   public static final Logger LOG = LoggerFactory.getLogger(BlockInputStream.class);
 
-  private static final List<Validator> VALIDATORS =
-      ContainerProtocolCalls.toValidatorList((request, response) -> validate(response));
-
   private final BlockID blockID;
   private long length;
   private final BlockLocationInfo blockInfo;
@@ -78,6 +75,8 @@ public class BlockInputStream extends BlockExtendedInputStream {
   private XceiverClientShortCircuit xceiverClientShortCircuit;
   private final AtomicBoolean fallbackToGrpc = new AtomicBoolean(false);
   private volatile FileInputStream blockFileInputStream;
+  // Set when blockFileInputStream is owned by the short-circuit block cache instead of this stream.
+  private ShortCircuitStreamCache.Replica cachedReplica;
   private volatile boolean initialized = false;
   // TODO: do we need to change retrypolicy based on exception.
   private final RetryPolicy retryPolicy;
@@ -135,16 +134,6 @@ public class BlockInputStream extends BlockExtendedInputStream {
     this.retryPolicy = getReadRetryPolicy(config);
   }
 
-  // only for unit tests
-  public BlockInputStream(BlockID blockId, long blockLen, Pipeline pipeline,
-                          Token<OzoneBlockTokenIdentifier> token,
-                          XceiverClientFactory xceiverClientFactory,
-                          OzoneClientConfig config
-  ) throws IOException {
-    this(new BlockLocationInfo(new BlockLocationInfo.Builder().setBlockID(blockId).setLength(blockLen)),
-        pipeline, token, xceiverClientFactory, null, config);
-  }
-
   /**
    * Initialize the BlockInputStream. Get the BlockData (list of chunks) from
    * the Container and create the ChunkInputStreams for each Chunk in the Block.
@@ -155,6 +144,8 @@ public class BlockInputStream extends BlockExtendedInputStream {
     if (initialized) {
       return;
     }
+    // A closed stream has no client to get the block with.
+    checkOpen();
 
     List<ChunkInfo> chunks = null;
     IOException catchEx = null;
@@ -162,7 +153,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
       try {
         blockData = getBlockData();
         chunks = blockData.getChunksList();
-        if (blockInfo != null && blockInfo.isUnderConstruction()) {
+        if (blockInfo.isUnderConstruction()) {
           // use the block length from DN if block is under construction.
           length = blockData.getSize();
           LOG.debug("Updated block length to {} for block {}", length, blockID);
@@ -217,7 +208,17 @@ public class BlockInputStream extends BlockExtendedInputStream {
     }
   }
 
-  private void refreshBlockInfo(IOException cause) throws IOException {
+  /**
+   * Use the block length from the datanode if the block is under construction,
+   * since the length from OM may be stale (e.g. the last block of an hsync-ed file).
+   */
+  public synchronized void updateBlockLength() throws IOException {
+    if (blockInfo.isUnderConstruction()) {
+      initialize();
+    }
+  }
+
+  private synchronized void refreshBlockInfo(IOException cause) throws IOException {
     refreshBlockInfo(cause, blockID, pipelineRef, tokenRef, refreshFunction);
   }
 
@@ -226,11 +227,47 @@ public class BlockInputStream extends BlockExtendedInputStream {
    * @return BlockData.
    */
   protected BlockData getBlockData() throws IOException {
+    releaseCachedReplica();
+    final ShortCircuitStreamCache cache = getShortCircuitStreamCache();
+    if (cache != null) {
+      final ShortCircuitStreamCache.Replica replica = cache.acquire(blockID, length);
+      if (replica != null) {
+        cachedReplica = replica;
+        blockFileInputStream = replica.getStream();
+        return replica.getBlockData();
+      }
+    }
     acquireClient();
     try {
-      return getBlockDataUsingClient();
+      final BlockData data = getBlockDataUsingClient();
+      if (cache != null && blockFileInputStream != null && data.getSize() >= length) {
+        cachedReplica = cache.put(blockID, data, blockFileInputStream);
+      }
+      return data;
     } finally {
       releaseClient();
+    }
+  }
+
+  /** @return the short-circuit stream cache if this block may be served from or added to it, otherwise null. */
+  private ShortCircuitStreamCache getShortCircuitStreamCache() {
+    if (xceiverClientFactory == null || fallbackToGrpc.get() || blockInfo == null || blockInfo.isUnderConstruction()) {
+      return null;
+    }
+    return xceiverClientFactory.getShortCircuitStreamCache();
+  }
+
+  private synchronized void invalidateCachedReplica() {
+    if (cachedReplica != null && xceiverClientFactory != null) {
+      xceiverClientFactory.getShortCircuitStreamCache().invalidate(cachedReplica);
+    }
+  }
+
+  private synchronized void releaseCachedReplica() {
+    if (cachedReplica != null) {
+      xceiverClientFactory.getShortCircuitStreamCache().release(cachedReplica);
+      cachedReplica = null;
+      blockFileInputStream = null;
     }
   }
 
@@ -258,7 +295,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
         acquireClient();
       }
     }
-    return getBlockDataUsingGRPCClient();
+    return getBlockDataUsingGRPCClient(xceiverClientGrpc, pipelineRef.get(), tokenRef.get());
   }
 
   @VisibleForTesting
@@ -298,48 +335,10 @@ public class BlockInputStream extends BlockExtendedInputStream {
     return response.getBlockData();
   }
 
-  @VisibleForTesting
-  protected BlockData getBlockDataUsingGRPCClient() throws IOException {
-    final Pipeline pipeline = pipelineRef.get();
-
-    if (LOG.isDebugEnabled()) {
-      LOG.debug("Initializing BlockInputStream for get key to access block {}",
-          blockID);
-    }
-
-    GetBlockResponseProto response = ContainerProtocolCalls.getBlock(
-        xceiverClientGrpc, VALIDATORS, blockID, tokenRef.get(), pipeline);
-    return response.getBlockData();
-  }
-
-  private static void validate(ContainerCommandResponseProto response)
-      throws IOException {
-    if (!response.hasGetBlock()) {
-      throw new IllegalArgumentException("Not GetBlock: response=" + response);
-    }
-    final GetBlockResponseProto b = response.getGetBlock();
-    final long blockLength = b.getBlockData().getSize();
-    final List<ChunkInfo> chunks = b.getBlockData().getChunksList();
-    for (int i = 0; i < chunks.size(); i++) {
-      final ChunkInfo c = chunks.get(i);
-      // HDDS-10682 caused an empty chunk to get written to the end of some EC blocks. Due to this
-      // validation, these blocks will not be readable. In the EC case, the empty chunk is always
-      // the last chunk and the offset is the block length. We can safely ignore this case and not fail.
-      if (c.getLen() <= 0 && i == chunks.size() - 1 && c.getOffset() == blockLength) {
-        DatanodeBlockID blockID = b.getBlockData().getBlockID();
-        LOG.warn("The last chunk is empty for container/block {}/{} with an offset of the block length. " +
-            "Likely due to HDDS-10682. This is safe to ignore.", blockID.getContainerID(), blockID.getLocalID());
-      } else if (c.getLen() <= 0) {
-        throw new IOException("Failed to get chunkInfo["
-            + i + "]: len == " + c.getLen());
-      }
-    }
-  }
-
   private void acquireClient() throws IOException {
     final Pipeline pipeline = pipelineRef.get();
     // xceiverClientGrpc not-null indicates there is fall back to GRPC reads
-    if (xceiverClientFactory != null && xceiverClientFactory.isShortCircuitEnabled() && !fallbackToGrpc.get()
+    if (xceiverClientFactory != null && xceiverClientFactory.isShortCircuitReady() && !fallbackToGrpc.get()
         && xceiverClientShortCircuit == null) {
       try {
         XceiverClientSpi newClient = xceiverClientFactory.acquireClientForReadData(pipeline, true);
@@ -383,8 +382,8 @@ public class BlockInputStream extends BlockExtendedInputStream {
   protected ChunkInputStream createChunkInputStream(ChunkInfo chunkInfo) {
     if (blockFileInputStream != null) {
       // a non-empty blockFileInputStream means we have a direct local block replica to read from
-      return new LocalChunkInputStream(chunkInfo, blockID, xceiverClientFactory,
-          pipelineRef::get, verifyChecksum, tokenRef::get, xceiverClientShortCircuit, blockFileInputStream);
+      return new LocalChunkInputStream(chunkInfo, blockID, xceiverClientFactory, pipelineRef::get,
+          verifyChecksum, tokenRef::get, xceiverClientShortCircuit, blockFileInputStream.getChannel());
     } else {
       return new ChunkInputStream(chunkInfo, blockID,
           xceiverClientFactory, pipelineRef::get, verifyChecksum, tokenRef::get);
@@ -425,6 +424,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
       } catch (SCMSecurityException ex) {
         throw ex;
       } catch (StorageContainerException e) {
+        invalidateCachedReplica();
         if (shouldRetryRead(e, retryPolicy, ++retries)) {
           handleReadError(e);
           continue;
@@ -432,8 +432,12 @@ public class BlockInputStream extends BlockExtendedInputStream {
           throw e;
         }
       } catch (IOException ex) {
+        invalidateCachedReplica();
+        checkInterrupted(ex);
         if (shouldRetryRead(ex, retryPolicy, ++retries)) {
-          if (isConnectivityIssue(ex)) {
+          if (isNonInterruptedChannelClose(ex) && cachedReplica != null) {
+            resetAllShortCircuitStream();
+          } else if (isConnectivityIssue(ex)) {
             handleReadError(ex);
           } else {
             current.releaseClient();
@@ -468,12 +472,15 @@ public class BlockInputStream extends BlockExtendedInputStream {
    * {@code dst.remaining()} bytes starting from {@code blockRelativePosition}
    * without mutating this stream's cursor ({@code chunkIndex},
    * {@code blockPosition}) or the sequential chunk streams' buffered state.
-   * Each covering chunk is read through an ephemeral {@link ChunkInputStream}
-   * closed as soon as its bytes have been copied.
+   * Reuses each chunk's range reader, whose buffers and client references belong to the request.
    *
    * @return bytes copied into {@code dst}, or {@link #EOF} at EOF
    */
-  int readPositioned(long blockRelativePosition, ByteBuffer dst) throws IOException {
+  @Override
+  public int readPositioned(long blockRelativePosition, ByteBuffer dst) throws IOException {
+    if (!dst.hasRemaining()) {
+      return 0;
+    }
     if (blockRelativePosition < 0) {
       return EOF;
     }
@@ -482,7 +489,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
       initialize();
     }
     final long[] offsets;
-    final BlockData currentBlockData;
+    final List<ChunkInputStream> streams;
     final long blockLength;
     synchronized (this) {
       checkOpen();
@@ -490,22 +497,21 @@ public class BlockInputStream extends BlockExtendedInputStream {
         return EOF;
       }
 
-      offsets = Arrays.copyOf(chunkOffsets, chunkOffsets.length);
-      currentBlockData = blockData;
+      offsets = chunkOffsets;
+      streams = chunkStreams;
       blockLength = length;
     }
 
-    final List<ChunkInfo> chunkInfos = currentBlockData.getChunksList();
     int index = MultipartInputStream.binarySearchOffsetIndex(offsets, blockRelativePosition);
 
     long pos = blockRelativePosition;
     int totalReadLen = 0;
-    while (dst.hasRemaining() && pos < blockLength && index < chunkInfos.size()) {
-      final ChunkInfo chunkInfo = chunkInfos.get(index);
+    while (dst.hasRemaining() && pos < blockLength && index < streams.size()) {
+      final ChunkInputStream chunk = streams.get(index);
       final long chunkOffset = pos - offsets[index];
-      final long readLength = Math.min(Math.min(dst.remaining(), chunkInfo.getLen() - chunkOffset), blockLength - pos);
+      final long readLength = Math.min(Math.min(dst.remaining(), chunk.getLength() - chunkOffset), blockLength - pos);
       if (readLength > 0) {
-        final int numBytesRead = readChunkAt(chunkInfo, chunkOffset, (int) readLength, dst);
+        final int numBytesRead = readChunkAt(index, chunk, chunkOffset, (int) readLength, dst);
         totalReadLen += numBytesRead;
         pos += numBytesRead;
       }
@@ -514,56 +520,47 @@ public class BlockInputStream extends BlockExtendedInputStream {
     return totalReadLen == 0 ? EOF : totalReadLen;
   }
 
-  /**
-   * Read {@code readLength} bytes starting at {@code chunkOffset} of the given chunk into {@code dst}
-   * through an ephemeral {@link ChunkInputStream}, retrying like {@link #readWithStrategy(ByteReaderStrategy)}
-   * but with a retry counter local to this call.
-   */
-  private int readChunkAt(ChunkInfo chunkInfo, long chunkOffset, int readLength, ByteBuffer dst) throws IOException {
-    final int startPosition = dst.position();
+  /** Read a chunk range with a request-local retry counter and buffer position. */
+  private int readChunkAt(int index, ChunkInputStream chunkStream, long chunkOffset, int readLength, ByteBuffer dst)
+      throws IOException {
+    ChunkInputStream chunk = chunkStream;
     int preadRetries = 0;
     while (true) {
-      final ChunkInputStream chunkStream;
-      synchronized (this) {
-        checkOpen();
-        chunkStream = createChunkInputStream(chunkInfo);
-      }
+      checkOpen();
+      final ByteBuffer target = dst.duplicate();
+      target.limit(target.position() + readLength);
       final int numBytesRead;
       try {
-        final int oldLimit = dst.limit();
-        try {
-          dst.limit(startPosition + readLength);
-          numBytesRead = chunkStream.readPositioned(chunkOffset, dst);
-        } finally {
-          dst.limit(oldLimit);
-        }
+        numBytesRead = chunk.readPositioned(chunkOffset, target);
       } catch (SCMSecurityException ex) {
         throw ex;
       } catch (StorageContainerException ex) {
+        invalidateCachedReplica();
         if (!shouldRetryRead(ex, retryPolicy, ++preadRetries)) {
           throw ex;
         }
-        handleReadError(ex);
-        dst.position(startPosition);
+        refreshBlockInfo(ex);
         continue;
       } catch (IOException ex) {
+        invalidateCachedReplica();
+        checkInterrupted(ex);
         if (!shouldRetryRead(ex, retryPolicy, ++preadRetries)) {
           throw ex;
         }
-        if (isConnectivityIssue(ex)) {
-          handleReadError(ex);
+        if (isNonInterruptedChannelClose(ex) && cachedReplica != null) {
+          chunk = resetShortCircuitStream(index, chunk);
+        } else if (isConnectivityIssue(ex)) {
+          refreshBlockInfo(ex);
         }
-        dst.position(startPosition);
         continue;
-      } finally {
-        chunkStream.close();
       }
 
       if (numBytesRead != readLength) {
         throw new IOException(String.format(
             "Inconsistent read for chunkName=%s length=%d readLength=%d numBytesRead=%d",
-            chunkInfo.getChunkName(), chunkInfo.getLen(), readLength, numBytesRead));
+            chunk.getChunkName(), chunk.getLength(), readLength, numBytesRead));
       }
+      dst.position(target.position());
       return numBytesRead;
     }
   }
@@ -657,6 +654,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
   @Override
   public synchronized void close() {
     releaseClient();
+    releaseCachedReplica();
     xceiverClientFactory = null;
 
     final List<ChunkInputStream> inputStreams = this.chunkStreams;
@@ -756,4 +754,44 @@ public class BlockInputStream extends BlockExtendedInputStream {
     return blockData;
   }
 
+  private synchronized void resetAllShortCircuitStream() throws IOException {
+    // initialize() seeks back to blockPosition, so keep the sequential read position across the reset.
+    storePosition();
+    releaseCachedReplica();
+    if (chunkStreams != null) {
+      for (ChunkInputStream stream : chunkStreams) {
+        stream.close();
+      }
+      chunkStreams = null;
+    }
+    initialized = false;
+    initialize();
+  }
+
+  /**
+   * Rebuild the local chunk streams if {@code failed} is still the current stream at {@code index}, so that
+   * concurrent positioned readers failing on the same closed channel reset only once.
+   * @return the current chunk stream at {@code index}
+   */
+  private synchronized ChunkInputStream resetShortCircuitStream(int index, ChunkInputStream failed)
+      throws IOException {
+    if (blockFileInputStream != null && chunkStreams != null && chunkStreams.get(index) == failed) {
+      resetAllShortCircuitStream();
+    }
+    checkOpen();
+    return chunkStreams.get(index);
+  }
+
+  private void checkInterrupted(IOException e) throws IOException {
+    if (Thread.currentThread().isInterrupted() &&
+        (e instanceof ClosedByInterruptException ||
+            e instanceof InterruptedIOException)) {
+      LOG.debug("The reading thread has been interrupted.", e);
+      throw e;
+    }
+  }
+
+  private static boolean isNonInterruptedChannelClose(IOException ex) {
+    return ex instanceof ClosedChannelException && !Thread.currentThread().isInterrupted();
+  }
 }

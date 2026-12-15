@@ -18,10 +18,14 @@
 package org.apache.hadoop.hdds.scm.cli;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Optional;
 import org.apache.hadoop.hdds.cli.HddsVersionProvider;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.DatanodeUsageInfoProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.StartContainerBalancerResponseProto;
 import org.apache.hadoop.hdds.scm.client.ScmClient;
+import org.apache.hadoop.hdds.scm.container.balancer.ContainerBalancerRecommendation;
+import picocli.CommandLine;
 import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
@@ -30,17 +34,25 @@ import picocli.CommandLine.Option;
  */
 @Command(
     name = "start",
-    description = "Start ContainerBalancer",
+    description = "Start ContainerBalancer. With --auto-config, recommends configuration from "
+        + "current cluster imbalance (profile MEDIUM by default), applying any explicit balancer "
+        + "flags during recommendation, and starts with the recommended values.",
     mixinStandardHelpOptions = true,
     versionProvider = HddsVersionProvider.class)
 public class ContainerBalancerStartSubcommand extends ScmSubcommand {
 
-  @Option(names = {"-t", "--threshold"},
-      description = "Percentage deviation from average utilization of " +
-          "the cluster after which a datanode will be rebalanced. The value " +
-          "should be in the range [0.0, 100.0), with a default of 10 " +
-          "(specify '10' for 10%%).")
-  private Optional<Double> threshold;
+  @CommandLine.Mixin
+  private ContainerBalancerConfigOptions configOptions;
+
+  @Option(names = {"--auto-config"},
+      description = "Recommend configuration from current cluster imbalance and start with those "
+          + "values. Uses profile MEDIUM by default; override with --profile. "
+          + "Use \"ozone admin containerbalancer status --verbose\" to see the configuration in use. Default false.")
+  private boolean autoConfig;
+
+  @Option(names = {"--profile"},
+      description = "Throttling profile for --auto-config: SLOW, MEDIUM, or FAST. Default MEDIUM.")
+  private Optional<String> profileName;
 
   @Option(names = {"-i", "--iterations"},
       description = "Maximum consecutive iterations that " +
@@ -48,72 +60,11 @@ public class ContainerBalancerStartSubcommand extends ScmSubcommand {
           "or -1, with a default of 10 (specify '10' for 10 iterations).")
   private Optional<Integer> iterations;
 
-  @Option(names = {"-d", "--max-datanodes-percentage-to-involve-per-iteration"},
-      description = "Max percentage of healthy, in service datanodes " +
-          "that can be involved in balancing in one iteration. The value " +
-          "should be in the range [0,100], with a default of 20 (specify " +
-          "'20' for 20%%).")
-  private Optional<Integer> maxDatanodesPercentageToInvolvePerIteration;
-
-  @Option(names = {"-s", "--max-size-to-move-per-iteration-in-gb"},
-      description = "Maximum size that can be moved per iteration of " +
-          "balancing. The value should be positive, with a default of 500 " +
-          "(specify '500' for 500GB).")
-  private Optional<Long> maxSizeToMovePerIterationInGB;
-
-  @Option(names = {"-e", "--max-size-entering-target-in-gb"},
-      description = "Maximum size that can enter a target datanode while " +
-          "balancing. This is the sum of data from multiple sources. The value " +
-          "should be positive, with a default of 26 (specify '26' for 26GB).")
-  private Optional<Long> maxSizeEnteringTargetInGB;
-
-  @Option(names = {"-l", "--max-size-leaving-source-in-gb"},
-      description = "Maximum size that can leave a source datanode while " +
-          "balancing. This is the sum of data moving to multiple targets. " +
-          "The value should be positive, with a default of 26 " +
-          "(specify '26' for 26GB).")
-  private Optional<Long> maxSizeLeavingSourceInGB;
-
-  @Option(names = {"--balancing-iteration-interval-minutes"},
-      description = "The interval period in minutes between each iteration of Container Balancer. " +
-          "The value should be positive, with a default of 70 (specify '70' for 70 minutes).")
-  private Optional<Integer> balancingInterval;
-
-  @Option(names = {"--move-timeout-minutes"},
-      description = "The amount of time in minutes to allow a single container to move " +
-          "from source to target. The value should be positive, with a default of 65 " +
-          "(specify '65' for 65 minutes).")
-  private Optional<Integer> moveTimeout;
-
-  @Option(names = {"--move-replication-timeout-minutes"},
-      description = "The " +
-          "amount of time in minutes to allow a single container's replication from source " +
-          "to target as part of container move. The value should be positive, with " +
-          "a default of 50. For example, if \"hdds.container" +
-          ".balancer.move.timeout\" is 65 minutes, then out of those 65 minutes " +
-          "50 minutes will be the deadline for replication to complete (specify " +
-          "'50' for 50 minutes).")
-  private Optional<Integer> moveReplicationTimeout;
-
   @Option(names = {"--move-network-topology-enable"},
       description = "Whether to take network topology into account when " +
           "selecting a target for a source. " +
           "This configuration is false by default.")
   private Optional<Boolean> networkTopologyEnable;
-
-  @Option(names = {"--include-datanodes"},
-      description = "A list of Datanode " +
-          "hostnames or ip addresses separated by commas. Only the Datanodes " +
-          "specified in this list are balanced. This configuration is empty by " +
-          "default and is applicable only if it is non-empty (specify \"hostname1,hostname2,hostname3\").")
-  private Optional<String> includeNodes;
-
-  @Option(names = {"--exclude-datanodes"},
-      description =  "A list of Datanode " +
-          "hostnames or ip addresses separated by commas. The Datanodes specified " +
-          "in this list are excluded from balancing. This configuration is empty " +
-          "by default (specify \"hostname1,hostname2,hostname3\").")
-  private Optional<String> excludeNodes;
 
   @Option(names = {"--exclude-containers"},
       description = "A list of container IDs separated by commas. " +
@@ -132,13 +83,65 @@ public class ContainerBalancerStartSubcommand extends ScmSubcommand {
 
   @Override
   public void execute(ScmClient scmClient) throws IOException {
-    StartContainerBalancerResponseProto response = scmClient.
-        startContainerBalancer(threshold, iterations,
-        maxDatanodesPercentageToInvolvePerIteration,
-        maxSizeToMovePerIterationInGB, maxSizeEnteringTargetInGB,
-        maxSizeLeavingSourceInGB, balancingInterval, moveTimeout,
-        moveReplicationTimeout, networkTopologyEnable, includeNodes,
-        excludeNodes, excludeContainers, includeContainers);
+    if (!autoConfig && profileName.isPresent()) {
+      throw new IOException("--profile requires --auto-config.");
+    }
+
+    Optional<Double> threshold = configOptions.getThreshold();
+    Optional<Integer> effectiveIterations = iterations;
+    Optional<Integer> maxDatanodesPercentage = configOptions.getMaxDatanodesPercentageToInvolvePerIteration();
+    Optional<Long> maxSizeToMovePerIterationInGB = configOptions.getMaxSizeToMovePerIterationInGB();
+    Optional<Long> maxSizeEnteringTargetInGB = configOptions.getMaxSizeEnteringTargetInGB();
+    Optional<Long> maxSizeLeavingSourceInGB = configOptions.getMaxSizeLeavingSourceInGB();
+    Optional<Integer> balancingIntervalMinutes = configOptions.getBalancingIntervalMinutes();
+    Optional<Integer> moveTimeoutMinutes = configOptions.getMoveTimeoutMinutes();
+    Optional<Integer> moveReplicationTimeoutMinutes = configOptions.getMoveReplicationTimeoutMinutes();
+
+    if (autoConfig) {
+      List<DatanodeUsageInfoProto> nodes = scmClient.getDatanodeUsageInfo(true, Integer.MAX_VALUE);
+      if (nodes == null || nodes.isEmpty()) {
+        throw new IOException("No datanode usage information available from SCM.");
+      }
+      
+      ContainerBalancerRecommendation recommendation = ContainerBalancerCliHelper.recommendForAutoConfig(
+          getOzoneConf(), nodes, configOptions, profileName);
+      if (recommendation.isClusterBalanced()) {
+        out().println("Cluster is already balanced within the configured threshold. "
+            + "No balancing recommended.");
+        return;
+      }
+      
+      ContainerBalancerCliHelper.EffectiveStartParameters effective =
+          ContainerBalancerCliHelper.startParametersFromRecommendation(recommendation, iterations, configOptions);
+      threshold = effective.getThreshold();
+      effectiveIterations = effective.getIterations();
+      maxDatanodesPercentage = effective.getMaxDatanodesPercentageToInvolvePerIteration();
+      maxSizeToMovePerIterationInGB = effective.getMaxSizeToMovePerIterationInGB();
+      maxSizeEnteringTargetInGB = effective.getMaxSizeEnteringTargetInGB();
+      maxSizeLeavingSourceInGB = effective.getMaxSizeLeavingSourceInGB();
+      balancingIntervalMinutes = effective.getBalancingIntervalMinutes();
+      moveTimeoutMinutes = effective.getMoveTimeoutMinutes();
+      moveReplicationTimeoutMinutes = effective.getMoveReplicationTimeoutMinutes();
+      out().printf("Starting with auto-configured parameters (profile: %s).%n",
+          recommendation.getProfile().name());
+      out().println("Use \"ozone admin containerbalancer status --verbose\" to see the configuration in use.");
+    }
+
+    StartContainerBalancerResponseProto response = scmClient.startContainerBalancer(
+        threshold,
+        effectiveIterations,
+        maxDatanodesPercentage,
+        maxSizeToMovePerIterationInGB,
+        maxSizeEnteringTargetInGB,
+        maxSizeLeavingSourceInGB,
+        balancingIntervalMinutes,
+        moveTimeoutMinutes,
+        moveReplicationTimeoutMinutes,
+        networkTopologyEnable,
+        configOptions.getIncludeNodes(),
+        configOptions.getExcludeNodes(),
+        excludeContainers,
+        includeContainers);
     if (response.getStart()) {
       System.out.println("Container Balancer started successfully.");
     } else {

@@ -22,8 +22,12 @@ import static org.apache.hadoop.hdds.protocol.MockDatanodeDetails.randomDatanode
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State.CLOSED;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State.QUASI_CLOSED;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State.UNHEALTHY;
+import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_INTERNAL_ERROR;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.RATIS;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.HDDS_DATANODE_DIR_KEY;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CONTAINER_LAYOUT_KEY;
+import static org.apache.hadoop.hdds.scm.protocolPB.ContainerCommandResponseBuilders.MAX_ECHO_PAYLOAD_SIZE;
+import static org.apache.hadoop.hdds.scm.protocolPB.ContainerCommandResponseBuilders.MAX_ECHO_SLEEP_MS;
 import static org.apache.hadoop.ozone.OzoneConsts.GB;
 import static org.apache.hadoop.ozone.container.checksum.ContainerMerkleTreeTestUtils.assertTreesSortedAndMatch;
 import static org.apache.hadoop.ozone.container.checksum.ContainerMerkleTreeTestUtils.buildTestTree;
@@ -33,12 +37,16 @@ import static org.apache.hadoop.ozone.container.common.impl.ContainerImplTestUti
 import static org.apache.ozone.test.MetricsAsserts.assertCounter;
 import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assumptions.assumeThat;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -47,6 +55,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.atMostOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
@@ -57,10 +67,16 @@ import static org.mockito.Mockito.when;
 import com.google.common.collect.Sets;
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -70,27 +86,35 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.commons.io.FileUtils;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.fs.FileUtil;
+import org.apache.hadoop.hdds.HDDSVersion;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
+import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.protocol.MockDatanodeDetails;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandResponseProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerType;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
+import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
+import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.security.token.TokenVerifier;
-import org.apache.hadoop.hdds.utils.io.RandomAccessFileChannel;
+import org.apache.hadoop.hdds.utils.db.InMemoryTestTable;
+import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.metrics2.MetricsRecordBuilder;
+import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.common.Checksum;
 import org.apache.hadoop.ozone.common.ChecksumData;
 import org.apache.hadoop.ozone.common.ChunkBuffer;
@@ -102,6 +126,8 @@ import org.apache.hadoop.ozone.container.common.ContainerTestUtils;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerMetrics;
+import org.apache.hadoop.ozone.container.common.helpers.ReadBlockContext;
+import org.apache.hadoop.ozone.container.common.impl.ContainerDataYaml;
 import org.apache.hadoop.ozone.container.common.impl.ContainerImplTestUtils;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.impl.ContainerSet;
@@ -111,6 +137,7 @@ import org.apache.hadoop.ozone.container.common.interfaces.Handler;
 import org.apache.hadoop.ozone.container.common.report.IncrementalReportSender;
 import org.apache.hadoop.ozone.container.common.statemachine.DatanodeConfiguration;
 import org.apache.hadoop.ozone.container.common.statemachine.StateContext;
+import org.apache.hadoop.ozone.container.common.transport.server.XceiverServerSpi;
 import org.apache.hadoop.ozone.container.common.transport.server.ratis.DispatcherContext;
 import org.apache.hadoop.ozone.container.common.utils.StorageVolumeUtil;
 import org.apache.hadoop.ozone.container.common.volume.HddsVolume;
@@ -118,12 +145,21 @@ import org.apache.hadoop.ozone.container.common.volume.MutableVolumeSet;
 import org.apache.hadoop.ozone.container.common.volume.RoundRobinVolumeChoosingPolicy;
 import org.apache.hadoop.ozone.container.common.volume.StorageVolume;
 import org.apache.hadoop.ozone.container.common.volume.VolumeSet;
+import org.apache.hadoop.ozone.container.keyvalue.helpers.KeyValueContainerLocationUtil;
+import org.apache.hadoop.ozone.container.keyvalue.interfaces.BlockManager;
+import org.apache.hadoop.ozone.container.keyvalue.interfaces.ChunkManager;
+import org.apache.hadoop.ozone.container.keyvalue.statemachine.background.StaleRecoveringContainerScrubbingService;
+import org.apache.hadoop.ozone.container.metadata.ContainerCreateInfo;
+import org.apache.hadoop.ozone.container.metadata.WitnessedContainerMetadataStore;
 import org.apache.hadoop.ozone.container.ozoneimpl.ContainerController;
 import org.apache.hadoop.ozone.container.ozoneimpl.ContainerScannerConfiguration;
 import org.apache.hadoop.ozone.container.ozoneimpl.OnDemandContainerScanner;
+import org.apache.hadoop.ozone.container.ozoneimpl.OzoneContainer;
 import org.apache.hadoop.util.Time;
 import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ozone.test.GenericTestUtils.LogCapturer;
+import org.apache.ozone.test.MockClock;
+import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
@@ -131,7 +167,13 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import org.mockito.stubbing.Answer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -156,12 +198,16 @@ public class TestKeyValueHandler {
   // Deliberately not a multiple of BYTES_PER_CHECKSUM, so an offset past the end of the block can still have its
   // checksum aligned floor inside the block.
   private static final int BLOCK_SIZE = 1000;
+  private static final int GET_BLOCK_TEST_CHUNK_LEN = 1024;
 
   private HddsDispatcher dispatcher;
   private KeyValueHandler handler;
   private OzoneConfiguration conf;
   private ContainerSet mockContainerSet;
   private long maxContainerSize;
+  private InMemoryTestTable<ContainerID, ContainerCreateInfo> witnessTable;
+  private final AtomicBoolean failWitnessGet = new AtomicBoolean();
+  private final AtomicBoolean failWitnessPut = new AtomicBoolean();
 
   @BeforeEach
   public void setup() throws IOException {
@@ -274,7 +320,7 @@ public class TestKeyValueHandler {
     KeyValueHandler
         .dispatchRequest(handler, getBlockRequest, container, null);
     verify(handler, times(1)).handleGetBlock(
-        any(ContainerCommandRequestProto.class), any());
+        any(ContainerCommandRequestProto.class), any(), any());
 
     // Block Deletion is handled by BlockDeletingService and need not be
     // tested here.
@@ -339,6 +385,50 @@ public class TestKeyValueHandler {
   }
 
   @Test
+  public void testEchoSleepIsClamped() throws Exception {
+    KeyValueHandler kvHandler = createKeyValueHandler(tempDir).getHandler();
+
+    ContainerCommandResponseProto quick = KeyValueHandler.dispatchRequest(kvHandler, echoRequest(1, 1), null, null);
+    assertThat(quick.getResult()).isEqualTo(ContainerProtos.Result.SUCCESS);
+
+    final int wellAboveCap = MAX_ECHO_SLEEP_MS + 10_000;
+    long start = System.nanoTime();
+    ContainerCommandResponseProto clamped =
+        KeyValueHandler.dispatchRequest(kvHandler, echoRequest(wellAboveCap, 1), null, null);
+    long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+    assertThat(clamped.getResult()).isEqualTo(ContainerProtos.Result.SUCCESS);
+    assertThat(elapsedMs).isLessThan(wellAboveCap - MAX_ECHO_SLEEP_MS);
+  }
+
+  @Test
+  public void testEchoPayloadIsClamped() throws Exception {
+    KeyValueHandler kvHandler = createKeyValueHandler(tempDir).getHandler();
+
+    ContainerCommandResponseProto small = KeyValueHandler.dispatchRequest(kvHandler, echoRequest(0, 1), null, null);
+    assertThat(small.getResult()).isEqualTo(ContainerProtos.Result.SUCCESS);
+    assertThat(small.getEcho().getPayload().size()).isEqualTo(1);
+
+    ContainerCommandResponseProto clamped =
+        KeyValueHandler.dispatchRequest(kvHandler, echoRequest(0, MAX_ECHO_PAYLOAD_SIZE + 1), null, null);
+    assertThat(clamped.getResult()).isEqualTo(ContainerProtos.Result.SUCCESS);
+    assertThat(clamped.getEcho().getPayload().size()).isEqualTo(MAX_ECHO_PAYLOAD_SIZE);
+
+    ContainerCommandResponseProto negative = KeyValueHandler.dispatchRequest(kvHandler, echoRequest(0, -1), null, null);
+    assertThat(negative.getResult()).isEqualTo(ContainerProtos.Result.SUCCESS);
+    assertThat(negative.getEcho().getPayload().size()).isZero();
+  }
+
+  private static ContainerCommandRequestProto echoRequest(int sleepTimeMs, int payloadSizeResp) {
+    return ContainerCommandRequestProto.newBuilder()
+        .setCmdType(ContainerProtos.Type.Echo)
+        .setContainerID(DUMMY_CONTAINER_ID)
+        .setDatanodeUuid(DATANODE_UUID)
+        .setEcho(ContainerProtos.EchoRequestProto.newBuilder().setSleepTimeMs(sleepTimeMs)
+            .setPayloadSizeResp(payloadSizeResp))
+        .build();
+  }
+
+  @Test
   public void testVolumeSetInKeyValueHandler() throws Exception {
     File datanodeDir =
         Files.createDirectory(tempDir.resolve("datanodeDir")).toFile();
@@ -391,7 +481,7 @@ public class TestKeyValueHandler {
     long containerId = DUMMY_CONTAINER_ID + layoutVersion.getVersion();
     ContainerCommandRequestProto createContainerRequest =
         createContainerRequest(DATANODE_UUID, containerId);
-    keyValueHandler.handleCreateContainer(createContainerRequest, null);
+    keyValueHandler.handleCreateContainer(createContainerRequest, null, RATIS);
 
     KeyValueContainer container =
         (KeyValueContainer) containerSet.getContainer(containerId);
@@ -437,7 +527,7 @@ public class TestKeyValueHandler {
     KeyValueContainer container = new KeyValueContainer(kvData, conf);
     ContainerCommandRequestProto createContainerRequest =
         createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID);
-    keyValueHandler.handleCreateContainer(createContainerRequest, container);
+    keyValueHandler.handleCreateContainer(createContainerRequest, container, RATIS);
 
     // Make the container state as invalid.
     kvData.setState(State.RECOVERING);
@@ -505,7 +595,7 @@ public class TestKeyValueHandler {
 
     semaphore.acquire();
     CompletableFuture.runAsync(() ->
-        kvHandler.handleCreateContainer(createContainer, null)
+        kvHandler.handleCreateContainer(createContainer, null, RATIS)
     );
 
     // commit bytes has been allocated by volumeChoosingPolicy which is called in KeyValueContainer#create
@@ -560,7 +650,7 @@ public class TestKeyValueHandler {
       final ContainerCommandRequestProto createContainer =
           createContainerRequest(datanodeId, containerID);
 
-      kvHandler.handleCreateContainer(createContainer, null);
+      kvHandler.handleCreateContainer(createContainer, null, RATIS);
       assertEquals(1, icrReceived.get());
       assertNotNull(containerSet.getContainer(containerID));
 
@@ -581,7 +671,7 @@ public class TestKeyValueHandler {
       final ContainerCommandRequestProto createContainer2 =
           createContainerRequest(datanodeId, container2ID);
 
-      kvHandler.handleCreateContainer(createContainer2, null);
+      kvHandler.handleCreateContainer(createContainer2, null, RATIS);
 
       assertEquals(3, icrReceived.get());
       Container<?> container = containerSet.getContainer(container2ID);
@@ -593,7 +683,7 @@ public class TestKeyValueHandler {
       try {
         kvHandler.deleteContainer(container, true);
       } catch (StorageContainerException sce) {
-        assertThat(sce.getMessage()).contains("Failed to move container");
+        assertThat(sce.getMessage()).contains("Failed to delete container");
       }
       verify(volumeSet).checkVolumeAsync(hddsVolume);
       // cleanup
@@ -612,6 +702,290 @@ public class TestKeyValueHandler {
     } finally {
       FileUtils.deleteDirectory(new File(testDir));
     }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = ReplicationType.class, names = {"RATIS", "CHAINED"})
+  public void testCreateContainerWithReplicationType(ReplicationType type) throws IOException {
+    HandlerWithVolumeSet handlerCtx = createKeyValueHandler(tempDir);
+    KeyValueHandler keyValueHandler = handlerCtx.getHandler();
+    try {
+      final DispatcherContext context = DispatcherContext.newBuilder(DispatcherContext.Op.APPLY_TRANSACTION)
+          .setReplicationType(type)
+          .build();
+      assertThat(KeyValueHandler.dispatchRequest(keyValueHandler,
+          createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID), null, context).getResult())
+          .isEqualTo(ContainerProtos.Result.SUCCESS);
+      final Container<?> container = handlerCtx.getContainerSet().getContainer(DUMMY_CONTAINER_ID);
+      assertEquals(type, container.getContainerData().getReplicationType());
+      // the type is persisted in the .container file
+      assertEquals(type, ContainerDataYaml.readContainerFile(container.getContainerFile()).getReplicationType());
+    } finally {
+      keyValueHandler.stop();
+      handlerCtx.getVolumeSet().getVolumesList().forEach(StorageVolume::shutdown);
+    }
+  }
+
+  /** A request not sent through Ratis, e.g. EC, has no DispatcherContext. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 3})
+  public void testCreateContainerWithoutDispatcherContext(int replicaIndex) throws IOException {
+    HandlerWithVolumeSet handlerCtx = createKeyValueHandler(tempDir);
+    KeyValueHandler keyValueHandler = handlerCtx.getHandler();
+    try {
+      final ContainerCommandRequestProto.Builder request = createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID)
+          .toBuilder();
+      request.getCreateContainerBuilder().setReplicaIndex(replicaIndex);
+      assertThat(KeyValueHandler.dispatchRequest(keyValueHandler, request.build(), null, null).getResult())
+          .isEqualTo(ContainerProtos.Result.SUCCESS);
+
+      final ReplicationType expected = replicaIndex > 0 ? ReplicationType.EC : RATIS;
+      final Container<?> container = handlerCtx.getContainerSet().getContainer(DUMMY_CONTAINER_ID);
+      assertEquals(expected, container.getContainerData().getReplicationType());
+      // RATIS and EC are not persisted but are restored from the replicaIndex
+      assertThat(FileUtils.readFileToString(container.getContainerFile(), StandardCharsets.UTF_8))
+          .doesNotContain(OzoneConsts.REPLICATION_TYPE);
+      assertEquals(expected, ContainerDataYaml.readContainerFile(container.getContainerFile()).getReplicationType());
+    } finally {
+      keyValueHandler.stop();
+      handlerCtx.getVolumeSet().getVolumesList().forEach(StorageVolume::shutdown);
+    }
+  }
+
+  @Test
+  public void testDeleteRecoveringContainer() throws IOException {
+    HandlerWithVolumeSet handlerCtx = createKeyValueHandler(tempDir);
+    KeyValueHandler keyValueHandler = handlerCtx.getHandler();
+    ContainerSet containerSet = handlerCtx.getContainerSet();
+    try {
+      ContainerCommandRequestProto.Builder request = createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID)
+          .toBuilder();
+      request.getCreateContainerBuilder().setState(State.RECOVERING);
+      assertThat(keyValueHandler.handleCreateContainer(request.build(), null, RATIS).getResult())
+          .isEqualTo(ContainerProtos.Result.SUCCESS);
+      Container<?> container = containerSet.getContainer(DUMMY_CONTAINER_ID);
+      assertThat(container).isNotNull();
+      assertThat(container.getContainerState()).isEqualTo(State.RECOVERING);
+      assertThat(containerSet.getRecoveringContainerMap()).containsKey(DUMMY_CONTAINER_ID);
+
+      keyValueHandler.deleteContainer(container, true);
+
+      assertThat(containerSet.getContainer(DUMMY_CONTAINER_ID)).isNull();
+      assertThat(containerSet.getRecoveringContainerMap()).doesNotContainKey(DUMMY_CONTAINER_ID);
+    } finally {
+      keyValueHandler.stop();
+      handlerCtx.getVolumeSet().getVolumesList().forEach(StorageVolume::shutdown);
+    }
+  }
+
+  @Test
+  public void testFailedCloseKeepsRecoveringContainerTracked() throws IOException {
+    HandlerWithVolumeSet handlerCtx = createKeyValueHandler(tempDir);
+    KeyValueHandler keyValueHandler = handlerCtx.getHandler();
+    ContainerSet containerSet = handlerCtx.getContainerSet();
+    try {
+      ContainerCommandRequestProto.Builder request = createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID)
+          .toBuilder();
+      request.getCreateContainerBuilder().setState(State.RECOVERING);
+      assertThat(keyValueHandler.handleCreateContainer(request.build(), null, RATIS).getResult())
+          .isEqualTo(ContainerProtos.Result.SUCCESS);
+      KeyValueContainer container = (KeyValueContainer) containerSet.getContainer(DUMMY_CONTAINER_ID);
+      assertThat(container).isNotNull();
+      assertThat(container.getContainerState()).isEqualTo(State.RECOVERING);
+      assertThat(containerSet.getRecoveringContainerMap()).containsKey(DUMMY_CONTAINER_ID);
+
+      File metadataDir = new File(container.getContainerData().getMetadataPath());
+      assumeThat(metadataDir.setWritable(false)).isTrue();
+      assumeThat(Files.isWritable(metadataDir.toPath())).isFalse();
+      try {
+        StorageContainerException ex = assertThrows(StorageContainerException.class,
+            () -> keyValueHandler.markContainerForClose(container));
+        assertEquals(ContainerProtos.Result.CONTAINER_FILES_CREATE_ERROR, ex.getResult());
+      } finally {
+        assertThat(metadataDir.setWritable(true)).isTrue();
+      }
+      assertThat(container.getContainerState()).isEqualTo(State.RECOVERING);
+      assertThat(containerSet.getRecoveringContainerMap()).containsKey(DUMMY_CONTAINER_ID);
+
+      keyValueHandler.markContainerForClose(container);
+      assertThat(container.getContainerState()).isEqualTo(State.CLOSING);
+      assertThat(containerSet.getRecoveringContainerMap()).doesNotContainKey(DUMMY_CONTAINER_ID);
+    } finally {
+      keyValueHandler.stop();
+      handlerCtx.getVolumeSet().getVolumesList().forEach(StorageVolume::shutdown);
+    }
+  }
+
+  @Test
+  public void testFailedCloseRecoveringContainerScrubbedToUnhealthy() throws Exception {
+    MockClock testClock = new MockClock(Instant.now(), ZoneOffset.UTC);
+    HandlerWithVolumeSet handlerCtx = createKeyValueHandler(tempDir, newContainerSet(1000, testClock));
+    KeyValueHandler keyValueHandler = handlerCtx.getHandler();
+    ContainerSet containerSet = handlerCtx.getContainerSet();
+    try {
+      ContainerCommandRequestProto.Builder request = createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID)
+          .toBuilder();
+      request.getCreateContainerBuilder().setState(State.RECOVERING);
+      assertThat(keyValueHandler.handleCreateContainer(request.build(), null, RATIS).getResult())
+          .isEqualTo(ContainerProtos.Result.SUCCESS);
+      KeyValueContainer container = (KeyValueContainer) containerSet.getContainer(DUMMY_CONTAINER_ID);
+      assertThat(containerSet.getRecoveringContainerMap()).containsKey(DUMMY_CONTAINER_ID);
+
+      File metadataDir = new File(container.getContainerData().getMetadataPath());
+      assumeThat(metadataDir.setWritable(false)).isTrue();
+      assumeThat(Files.isWritable(metadataDir.toPath())).isFalse();
+      try {
+        assertThrows(StorageContainerException.class,
+            () -> keyValueHandler.markContainerForClose(container));
+      } finally {
+        assertThat(metadataDir.setWritable(true)).isTrue();
+      }
+      assertThat(container.getContainerState()).isEqualTo(State.RECOVERING);
+      assertThat(containerSet.getRecoveringContainerMap()).containsKey(DUMMY_CONTAINER_ID);
+
+      testClock.fastForward(1000L);
+      StaleRecoveringContainerScrubbingService scrubbingService =
+          new StaleRecoveringContainerScrubbingService(
+              50, TimeUnit.MILLISECONDS, 10,
+              Duration.ofSeconds(300).toMillis(),
+              containerSet);
+      scrubbingService.runPeriodicalTaskNow();
+      assertThat(container.getContainerState()).isEqualTo(UNHEALTHY);
+    } finally {
+      keyValueHandler.stop();
+      handlerCtx.getVolumeSet().getVolumesList().forEach(StorageVolume::shutdown);
+    }
+  }
+
+  /**
+   * An ordinary create is refused for an ID that has a witnessed entry, whatever the entry holds.
+   */
+  @ParameterizedTest
+  @CsvSource({"OPEN,0", "CLOSED,2", "RECOVERING,4", "DELETED,-1"})
+  public void testCreateIsRefusedForWitnessedEntry(State entryState, int entryReplicaIndex) throws Exception {
+    final long containerID = 1L;
+    HandlerWithVolumeSet handlerWithVolume = createHandlerWithWitnessTable();
+    witnessTable.put(ContainerID.valueOf(containerID), ContainerCreateInfo.valueOf(entryState, entryReplicaIndex));
+    KeyValueHandler kvHandler = handlerWithVolume.getHandler();
+
+    assertEquals(ContainerProtos.Result.CLOSED_CONTAINER_IO, kvHandler.handleCreateContainer(
+        createContainerRequest(kvHandler.getDatanodeId(), containerID), null, RATIS).getResult());
+    assertNull(handlerWithVolume.getContainerSet().getContainer(containerID));
+    assertFalse(containerDirExists(handlerWithVolume, containerID));
+    assertWitnessEntry(containerID, entryState, entryReplicaIndex);
+  }
+
+  /**
+   * A RECOVERING create is not subject to the witnessed entry: it re-adds a deleted container with its replica index,
+   * and deleting it again leaves a DELETED entry.
+   */
+  @Test
+  public void testRecoveringCreateAfterDeleteIsAllowed() throws Exception {
+    final long containerID = 1L;
+    HandlerWithVolumeSet handlerWithVolume = createHandlerWithWitnessTable();
+    KeyValueHandler kvHandler = handlerWithVolume.getHandler();
+    ContainerSet containerSet = handlerWithVolume.getContainerSet();
+    ContainerCommandRequestProto createRequest = createContainerRequest(kvHandler.getDatanodeId(), containerID);
+    assertEquals(ContainerProtos.Result.SUCCESS,
+        kvHandler.handleCreateContainer(createRequest, null, RATIS).getResult());
+    kvHandler.deleteContainer(containerSet.getContainer(containerID), true);
+
+    ContainerCommandRequestProto.Builder recoveringRequest = createRequest.toBuilder();
+    recoveringRequest.getCreateContainerBuilder().setState(State.RECOVERING).setReplicaIndex(4);
+    assertEquals(ContainerProtos.Result.SUCCESS,
+        kvHandler.handleCreateContainer(recoveringRequest.build(), null, ReplicationType.EC).getResult());
+    Container<?> container = containerSet.getContainer(containerID);
+    assertNotNull(container);
+    assertTrue(containerDirExists(handlerWithVolume, containerID));
+    assertEquals(4, container.getContainerData().getReplicaIndex());
+    assertEquals(4, witnessTable.get(ContainerID.valueOf(containerID)).getReplicaIndex());
+
+    kvHandler.deleteContainer(container, true);
+    assertNull(containerSet.getContainer(containerID));
+    assertWitnessEntry(containerID, State.DELETED, -1);
+  }
+
+  /**
+   * An ordinary create is refused, and leaves nothing behind, when the witnessed entry cannot be read.
+   */
+  @Test
+  public void testCreateIsRefusedWhenWitnessedEntryCannotBeRead() throws Exception {
+    final long containerID = 1L;
+    HandlerWithVolumeSet handlerWithVolume = createHandlerWithWitnessTable();
+    KeyValueHandler kvHandler = handlerWithVolume.getHandler();
+    failWitnessGet.set(true);
+
+    assertEquals(ContainerProtos.Result.IO_EXCEPTION, kvHandler.handleCreateContainer(
+        createContainerRequest(kvHandler.getDatanodeId(), containerID), null, RATIS).getResult());
+    assertNull(handlerWithVolume.getContainerSet().getContainer(containerID));
+    assertFalse(containerDirExists(handlerWithVolume, containerID));
+  }
+
+  /**
+   * A delete whose DELETED entry cannot be written fails, and the cause names the witnessed container DB. The replica
+   * stays in the container set, marked deleted on disk. The delete succeeds when it is sent again.
+   */
+  @Test
+  public void testDeleteFailsWhenWitnessedEntryCannotBeWritten() throws Exception {
+    final long containerID = 1L;
+    HandlerWithVolumeSet handlerWithVolume = createHandlerWithWitnessTable();
+    KeyValueHandler kvHandler = handlerWithVolume.getHandler();
+    ContainerSet containerSet = handlerWithVolume.getContainerSet();
+    assertEquals(ContainerProtos.Result.SUCCESS, kvHandler.handleCreateContainer(
+        createContainerRequest(kvHandler.getDatanodeId(), containerID), null, RATIS).getResult());
+    Container<?> container = containerSet.getContainer(containerID);
+    assertNotNull(container);
+
+    failWitnessPut.set(true);
+    StorageContainerException e = assertThrows(StorageContainerException.class,
+        () -> kvHandler.deleteContainer(container, true));
+    assertEquals(ContainerProtos.Result.CONTAINER_INTERNAL_ERROR, e.getResult());
+    assertThat(e.getMessage()).contains("Failed to delete container");
+    assertThat(e.getCause()).hasMessageContaining("witnessed container DB");
+    assertSame(container, containerSet.getContainer(containerID));
+    assertEquals(State.DELETED, container.getContainerState());
+    assertTrue(containerDirExists(handlerWithVolume, containerID));
+
+    failWitnessPut.set(false);
+    kvHandler.deleteContainer(container, true);
+    assertNull(containerSet.getContainer(containerID));
+    assertWitnessEntry(containerID, State.DELETED, -1);
+  }
+
+  private static Answer<Object> failWhen(AtomicBoolean fail) {
+    return invocation -> {
+      if (fail.get()) {
+        throw new RocksDatabaseException("injected");
+      }
+      return invocation.callRealMethod();
+    };
+  }
+
+  /**
+   * Creates a handler over a real volume whose witnessed container table is {@link #witnessTable}. Reads and writes of
+   * the table fail while {@link #failWitnessGet} or {@link #failWitnessPut} is set.
+   */
+  private HandlerWithVolumeSet createHandlerWithWitnessTable() throws IOException {
+    witnessTable = spy(new InMemoryTestTable<ContainerID, ContainerCreateInfo>());
+    doAnswer(failWhen(failWitnessGet)).when(witnessTable).get(any());
+    doAnswer(failWhen(failWitnessPut)).when(witnessTable).put(any(), any());
+    WitnessedContainerMetadataStore store = mock(WitnessedContainerMetadataStore.class);
+    when(store.getContainerCreateInfoTable()).thenReturn(witnessTable);
+    return createKeyValueHandlerWithVolumeSet(tempDir, null, newContainerSet(1000, store));
+  }
+
+  private void assertWitnessEntry(long containerID, State state, int replicaIndex) {
+    ContainerCreateInfo entry = witnessTable.get(ContainerID.valueOf(containerID));
+    assertNotNull(entry, "no witnessed entry for container " + containerID);
+    assertEquals(state, entry.getState());
+    assertEquals(replicaIndex, entry.getReplicaIndex());
+  }
+
+  private static boolean containerDirExists(HandlerWithVolumeSet handlerWithVolume, long containerID) {
+    return handlerWithVolume.getVolumeSet().getVolumesList().stream()
+        .map(volume -> ((HddsVolume) volume).getHddsRootDir().toString())
+        .anyMatch(root -> new File(KeyValueContainerLocationUtil.getBaseContainerLocation(
+            root, CLUSTER_ID, containerID)).exists());
   }
 
   /**
@@ -712,6 +1086,30 @@ public class TestKeyValueHandler {
     Mockito.verify(mockDnClient, atMostOnce()).getContainerChecksumInfo(anyLong(), eq(peer2));
     Mockito.verify(mockDnClient, atMostOnce()).getContainerChecksumInfo(anyLong(), eq(peer3));
     Assertions.assertEquals(1, icrCount.get());
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = ContainerLayoutVersion.class, names = {"FILE_PER_CHUNK", "FILE_PER_BLOCK"})
+  public void testDeleteUnreferencedPreservesOtherBlocks(ContainerLayoutVersion layoutVersion) throws Exception {
+    KeyValueHandler keyValueHandler = new KeyValueHandler(conf,
+        DATANODE_UUID, newContainerSet(), mock(MutableVolumeSet.class),
+        mock(ContainerMetrics.class), c -> { },
+        new ContainerChecksumTreeManager(conf));
+    Path chunkDir = Files.createDirectory(tempDir.resolve("chunks"));
+    Path target = Files.createFile(chunkDir.resolve(getUnreferencedChunkName(layoutVersion, 1L)));
+    String otherFileName = layoutVersion == ContainerLayoutVersion.FILE_PER_BLOCK
+        ? "1.block.extra" : getUnreferencedChunkName(layoutVersion, 2L);
+    Path other = Files.createFile(chunkDir.resolve(otherFileName));
+    KeyValueContainer container = createContainerWithChunksPath(layoutVersion, chunkDir);
+
+    keyValueHandler.deleteUnreferenced(container, 1L);
+
+    assertFalse(Files.exists(target));
+    assertTrue(Files.exists(other));
+
+    keyValueHandler.deleteUnreferenced(container, 1L);
+
+    assertTrue(Files.exists(other));
   }
 
   @ContainerLayoutTestInfo.ContainerTest
@@ -874,7 +1272,7 @@ public class TestKeyValueHandler {
 
     final ContainerCommandRequestProto createContainer =
         createContainerRequest(datanodeId, containerID);
-    kvHandler.handleCreateContainer(createContainer, null);
+    kvHandler.handleCreateContainer(createContainer, null, RATIS);
     assertEquals(1, icrReceived.get());
     assertNotNull(containerSet.getContainer(containerID));
 
@@ -965,6 +1363,48 @@ public class TestKeyValueHandler {
     }
   }
 
+  @Test
+  public void testCreateContainerReleasesSpaceOnUncheckedFailure() throws Exception {
+    final long containerID = 1L;
+    HandlerWithVolumeSet handlerWithVolume = createKeyValueHandlerWithVolumeSet(tempDir);
+    HddsVolume hddsVolume = (HddsVolume) handlerWithVolume.getVolumeSet().getVolumesList().get(0);
+    hddsVolume.setDbParentDir(null);
+    String datanodeId = handlerWithVolume.getHandler().getDatanodeId();
+
+    ContainerCommandResponseProto response = handlerWithVolume.getHandler().handle(
+        createContainerRequest(datanodeId, containerID), null, null);
+
+    assertEquals(CONTAINER_INTERNAL_ERROR, response.getResult());
+    assertThat(response.getMessage()).contains("dbParentDir == null");
+    assertEquals(0, hddsVolume.getCommittedBytes());
+    assertNull(handlerWithVolume.getContainerSet().getContainer(containerID));
+  }
+
+  @Test
+  public void testCreateContainerKeepsSpaceOfCreatedContainer() throws Exception {
+    final long containerID = 1L;
+    HandlerWithVolumeSet handlerWithVolume = createKeyValueHandlerWithVolumeSet(tempDir);
+    HddsVolume hddsVolume = (HddsVolume) handlerWithVolume.getVolumeSet().getVolumesList().get(0);
+    String datanodeId = handlerWithVolume.getHandler().getDatanodeId();
+    KeyValueHandler kvHandler = handlerWithVolume.getHandler();
+
+    ContainerCommandResponseProto response =
+        kvHandler.handleCreateContainer(createContainerRequest(datanodeId, containerID), null, RATIS);
+    assertEquals(ContainerProtos.Result.SUCCESS, response.getResult());
+    KeyValueContainer container =
+        (KeyValueContainer) handlerWithVolume.getContainerSet().getContainer(containerID);
+    assertNotNull(container);
+    assertEquals(maxContainerSize, hddsVolume.getCommittedBytes());
+    assertTrue(container.getContainerData().isCommittedSpace());
+
+    long committedAfterFirst = hddsVolume.getCommittedBytes();
+    ContainerCommandResponseProto response2 =
+        kvHandler.handleCreateContainer(createContainerRequest(datanodeId, containerID), null, RATIS);
+    assertEquals(ContainerProtos.Result.SUCCESS, response2.getResult());
+    assertEquals(committedAfterFirst, hddsVolume.getCommittedBytes());
+    assertTrue(container.getContainerData().isCommittedSpace());
+  }
+
   private static ContainerCommandRequestProto createContainerRequest(
       String datanodeId, long containerID) {
     return ContainerCommandRequestProto.newBuilder()
@@ -977,7 +1417,10 @@ public class TestKeyValueHandler {
   }
 
   private HandlerWithVolumeSet createKeyValueHandler(Path path) throws IOException {
-    final ContainerSet containerSet = newContainerSet();
+    return createKeyValueHandler(path, newContainerSet());
+  }
+
+  private HandlerWithVolumeSet createKeyValueHandler(Path path, ContainerSet containerSet) throws IOException {
     final MutableVolumeSet volumeSet = mock(MutableVolumeSet.class);
 
     HddsVolume hddsVolume = new HddsVolume.Builder(path.toString()).conf(conf)
@@ -1006,15 +1449,101 @@ public class TestKeyValueHandler {
     return new HandlerWithVolumeSet(kvHandler, volumeSet, containerSet);
   }
 
+  /**
+   * EC/standalone writes reach the datanode with a null DispatcherContext, so KeyValueHandler
+   * fabricates one. Verify the client-supplied write pipeline version is carried onto that
+   * context for WriteChunk.
+   */
+  @Test
+  public void testWriteChunkCarriesWritePipelineVersionForEc() throws Exception {
+    Path testDir = Files.createTempDirectory("testWriteChunkEcVersion");
+    conf.set(OZONE_SCM_CONTAINER_LAYOUT_KEY, ContainerLayoutVersion.FILE_PER_BLOCK.name());
+    HandlerWithVolumeSet handlerWithVolume = createKeyValueHandlerWithVolumeSet(testDir);
+    KeyValueHandler kvHandler = handlerWithVolume.getHandler();
+
+    long containerID = ContainerTestHelper.getTestContainerID();
+    KeyValueContainer container = createOpenContainer(containerID,
+        handlerWithVolume.getVolumeSet(), handlerWithVolume.getContainerSet());
+    ChunkManager spyChunkManager = spyChunkManager(kvHandler);
+
+    BlockID blockID = ContainerTestHelper.getTestBlockID(containerID);
+    ContainerCommandRequestProto request = ContainerTestHelper
+        .getWriteChunkRequest(MockPipeline.createSingleNodePipeline(), blockID, 1024)
+        .toBuilder()
+        .setWritePipelineVersion(HDDSVersion.ZDU.serialize())
+        .build();
+
+    kvHandler.handleWriteChunk(request, container, null);
+
+    ArgumentCaptor<DispatcherContext> captor = ArgumentCaptor.forClass(DispatcherContext.class);
+    verify(spyChunkManager).writeChunk(eq(container), any(), any(), any(ChunkBuffer.class), captor.capture());
+    assertEquals(HDDSVersion.ZDU, captor.getValue().getWriteVersion());
+  }
+
+  /**
+   * Same as {@link #testWriteChunkCarriesWritePipelineVersionForEc()} but for PutSmallFile.
+   */
+  @Test
+  public void testPutSmallFileCarriesWritePipelineVersionForEc() throws Exception {
+    Path testDir = Files.createTempDirectory("testPutSmallFileEcVersion");
+    conf.set(OZONE_SCM_CONTAINER_LAYOUT_KEY, ContainerLayoutVersion.FILE_PER_BLOCK.name());
+    HandlerWithVolumeSet handlerWithVolume = createKeyValueHandlerWithVolumeSet(testDir);
+    KeyValueHandler kvHandler = handlerWithVolume.getHandler();
+
+    long containerID = ContainerTestHelper.getTestContainerID();
+    KeyValueContainer container = createOpenContainer(containerID,
+        handlerWithVolume.getVolumeSet(), handlerWithVolume.getContainerSet());
+    ChunkManager spyChunkManager = spyChunkManager(kvHandler);
+
+    BlockID blockID = ContainerTestHelper.getTestBlockID(containerID);
+    ContainerCommandRequestProto request = ContainerTestHelper
+        .getWriteSmallFileRequest(MockPipeline.createSingleNodePipeline(), blockID, 1024)
+        .toBuilder()
+        .setWritePipelineVersion(HDDSVersion.ZDU.serialize())
+        .build();
+
+    kvHandler.handlePutSmallFile(request, container, null);
+
+    ArgumentCaptor<DispatcherContext> captor = ArgumentCaptor.forClass(DispatcherContext.class);
+    verify(spyChunkManager).writeChunk(eq(container), any(), any(), any(ChunkBuffer.class), captor.capture());
+    assertEquals(HDDSVersion.ZDU, captor.getValue().getWriteVersion());
+  }
+
+  private static ChunkManager spyChunkManager(KeyValueHandler kvHandler) throws Exception {
+    Field field = KeyValueHandler.class.getDeclaredField("chunkManager");
+    field.setAccessible(true);
+    ChunkManager spy = spy((ChunkManager) field.get(kvHandler));
+    field.set(kvHandler, spy);
+    return spy;
+  }
+
+  private KeyValueContainer createOpenContainer(long containerID,
+      MutableVolumeSet volumeSet, ContainerSet containerSet) throws IOException {
+    KeyValueContainerData containerData = new KeyValueContainerData(
+        containerID, ContainerLayoutVersion.FILE_PER_BLOCK,
+        (long) StorageUnit.GB.toBytes(1), UUID.randomUUID().toString(), DATANODE_UUID);
+    KeyValueContainer container = new KeyValueContainer(containerData, conf);
+    container.create(volumeSet, new RoundRobinVolumeChoosingPolicy(), CLUSTER_ID);
+    containerSet.addContainer(container);
+    return container;
+  }
+
   private static class HandlerWithVolumeSet {
     private final KeyValueHandler handler;
     private final MutableVolumeSet volumeSet;
     private final ContainerSet containerSet;
+    private final ContainerMetrics containerMetrics;
 
     HandlerWithVolumeSet(KeyValueHandler handler, MutableVolumeSet volumeSet, ContainerSet containerSet) {
+      this(handler, volumeSet, containerSet, null);
+    }
+
+    HandlerWithVolumeSet(KeyValueHandler handler, MutableVolumeSet volumeSet,
+        ContainerSet containerSet, ContainerMetrics containerMetrics) {
       this.handler = handler;
       this.volumeSet = volumeSet;
       this.containerSet = containerSet;
+      this.containerMetrics = containerMetrics;
     }
 
     KeyValueHandler getHandler() {
@@ -1028,12 +1557,26 @@ public class TestKeyValueHandler {
     ContainerSet getContainerSet() {
       return containerSet;
     }
+
+    ContainerMetrics getContainerMetrics() {
+      return containerMetrics;
+    }
   }
 
   private HandlerWithVolumeSet createKeyValueHandlerWithVolumeSet(Path path) throws IOException {
+    return createKeyValueHandlerWithVolumeSet(path, null);
+  }
+
+  private HandlerWithVolumeSet createKeyValueHandlerWithVolumeSet(Path path, OzoneContainer ozoneContainer)
+      throws IOException {
+    return createKeyValueHandlerWithVolumeSet(path, ozoneContainer, newContainerSet());
+  }
+
+  private HandlerWithVolumeSet createKeyValueHandlerWithVolumeSet(
+      Path path, OzoneContainer ozoneContainer, ContainerSet containerSet) throws IOException {
     ContainerMetrics.remove();
-    final ContainerSet containerSet = newContainerSet();
     final MutableVolumeSet volumeSet = mock(MutableVolumeSet.class);
+    final ContainerMetrics containerMetrics = ContainerMetrics.create(conf);
 
     HddsVolume hddsVolume = new HddsVolume.Builder(path.toString()).conf(conf)
         .clusterID(CLUSTER_ID).datanodeUuid(DATANODE_UUID)
@@ -1045,7 +1588,8 @@ public class TestKeyValueHandler {
     when(volumeSet.getVolumesList()).thenReturn(Collections.singletonList(hddsVolume));
 
     final KeyValueHandler kvHandler = ContainerTestUtils.getKeyValueHandler(conf,
-        DATANODE_UUID, containerSet, volumeSet);
+        DATANODE_UUID, containerSet, volumeSet, containerMetrics,
+        new ContainerChecksumTreeManager(conf), ozoneContainer);
     kvHandler.setClusterID(CLUSTER_ID);
     hddsVolume.getVolumeInfoStats().unregister();
     hddsVolume.getVolumeIOStats().unregister();
@@ -1056,13 +1600,175 @@ public class TestKeyValueHandler {
         conf.getObject(ContainerScannerConfiguration.class), controller);
     containerSet.registerOnDemandScanner(onDemandScanner);
 
-    return new HandlerWithVolumeSet(kvHandler, volumeSet, containerSet);
+    return new HandlerWithVolumeSet(kvHandler, volumeSet, containerSet, containerMetrics);
+  }
+
+  private HddsDispatcher createGetBlockDispatcher(HandlerWithVolumeSet handlerWithVolume) throws IOException {
+    DatanodeDetails datanodeDetails =
+        MockDatanodeDetails.createDatanodeDetails(DatanodeID.fromUuidString(DATANODE_UUID));
+    StateContext context = ContainerTestUtils.getMockContext(datanodeDetails, conf);
+    HashMap<ContainerType, Handler> handlers = new HashMap<>();
+    handlers.put(ContainerType.KeyValueContainer, handlerWithVolume.getHandler());
+    return new HddsDispatcher(conf, handlerWithVolume.getContainerSet(), handlerWithVolume.getVolumeSet(), handlers,
+        context, handlerWithVolume.getContainerMetrics(), null);
+  }
+
+  private void writeTestBlockForGetBlock(
+      KeyValueHandler kvHandler, KeyValueContainer container, BlockID blockID) throws IOException {
+    BlockData blockData = new BlockData(blockID);
+    ChunkInfo chunkInfo = new ChunkInfo("chunk1", 0, GET_BLOCK_TEST_CHUNK_LEN);
+    blockData.addChunk(chunkInfo.getProtoBufMessage());
+    kvHandler.getBlockManager().putBlock(container, blockData);
+    ChunkBuffer data = ChunkBuffer.wrap(ByteBuffer.allocate(GET_BLOCK_TEST_CHUNK_LEN));
+    kvHandler.getChunkManager().writeChunk(container, blockID, chunkInfo, data,
+        DispatcherContext.getHandleWriteChunk());
+  }
+
+  private static ContainerCommandRequestProto newGetBlockRequest(
+      long containerID, BlockID blockID, boolean requestShortCircuitAccess) {
+    ContainerProtos.GetBlockRequestProto.Builder getBlock = ContainerProtos.GetBlockRequestProto.newBuilder()
+        .setBlockID(blockID.getDatanodeBlockIDProtobuf());
+    if (requestShortCircuitAccess) {
+      getBlock.setRequestShortCircuitAccess(true);
+    }
+    return ContainerCommandRequestProto.newBuilder()
+        .setCmdType(ContainerProtos.Type.GetBlock)
+        .setContainerID(containerID)
+        .setDatanodeUuid(DATANODE_UUID)
+        .setGetBlock(getBlock)
+        .build();
+  }
+
+  private static OzoneContainer mockOzoneContainerWithSCDomainSocket() {
+    OzoneContainer ozoneContainer = mock(OzoneContainer.class);
+    XceiverServerSpi domainSocketServer = mock(XceiverServerSpi.class);
+    when(ozoneContainer.getReadDomainSocketChannel()).thenReturn(domainSocketServer);
+    when(domainSocketServer.isStarted()).thenReturn(true);
+    return ozoneContainer;
+  }
+
+  @Test
+  public void testGetBlockMetrics() throws Exception {
+    Path testDir = Files.createTempDirectory("testGetBlockMetrics");
+    try {
+      conf.set(OZONE_SCM_CONTAINER_LAYOUT_KEY, ContainerLayoutVersion.FILE_PER_BLOCK.name());
+      HandlerWithVolumeSet handlerWithVolume = createKeyValueHandlerWithVolumeSet(testDir,
+          mockOzoneContainerWithSCDomainSocket());
+      KeyValueHandler kvHandler = handlerWithVolume.getHandler();
+      HddsDispatcher getBlockDispatcher = createGetBlockDispatcher(handlerWithVolume);
+
+      long containerID = ContainerTestHelper.getTestContainerID();
+      KeyValueContainer container = createOpenContainer(containerID, handlerWithVolume.getVolumeSet(),
+          handlerWithVolume.getContainerSet());
+      BlockID blockID = ContainerTestHelper.getTestBlockID(containerID);
+      writeTestBlockForGetBlock(kvHandler, container, blockID);
+
+      ContainerCommandResponseProto response = getBlockDispatcher.dispatch(
+          newGetBlockRequest(containerID, blockID, false), null);
+      assertEquals(ContainerProtos.Result.SUCCESS, response.getResult());
+      long blockMetadataBytes = response.getGetBlock().getBlockData().getSerializedSize();
+
+      MetricsRecordBuilder containerMetrics = getMetrics(
+          ContainerMetrics.STORAGE_CONTAINER_METRICS);
+      assertCounter("numGetBlock", 1L, containerMetrics);
+      assertCounter("bytesGetBlock", blockMetadataBytes, containerMetrics);
+      assertCounter("localBytesGetBlock", 0L, containerMetrics);
+
+      ContainerCommandRequestProto shortCircuitRequest = newGetBlockRequest(containerID, blockID, true);
+      DispatcherContext shortCircuitContext = newShortCircuitContext();
+      response = getBlockDispatcher.dispatch(shortCircuitRequest, shortCircuitContext);
+      assertEquals(ContainerProtos.Result.SUCCESS, response.getResult());
+      assertTrue(response.getGetBlock().getShortCircuitAccessGranted());
+      try (RandomAccessFile blockFile = shortCircuitContext.getShortCircuitBlockFile()) {
+        assertNotNull(blockFile);
+      }
+
+      containerMetrics = getMetrics(ContainerMetrics.STORAGE_CONTAINER_METRICS);
+      assertCounter("numGetBlock", 2L, containerMetrics);
+      assertCounter("bytesGetBlock", 2 * blockMetadataBytes, containerMetrics);
+      assertCounter("localBytesGetBlock", blockMetadataBytes, containerMetrics);
+    } finally {
+      FileUtils.deleteDirectory(testDir.toFile());
+      ContainerMetrics.remove();
+    }
+  }
+
+  @Test
+  public void testShortCircuitGetBlockHandsFileToOwnContext() throws Exception {
+    Path testDir = Files.createTempDirectory("testShortCircuitGetBlockHandsFileToOwnContext");
+    try {
+      conf.set(OZONE_SCM_CONTAINER_LAYOUT_KEY, ContainerLayoutVersion.FILE_PER_BLOCK.name());
+      HandlerWithVolumeSet handlerWithVolume = createKeyValueHandlerWithVolumeSet(testDir,
+          mockOzoneContainerWithSCDomainSocket());
+      HddsDispatcher getBlockDispatcher = createGetBlockDispatcher(handlerWithVolume);
+      long containerID = ContainerTestHelper.getTestContainerID();
+      KeyValueContainer container = createOpenContainer(containerID, handlerWithVolume.getVolumeSet(),
+          handlerWithVolume.getContainerSet());
+      BlockID blockID = ContainerTestHelper.getTestBlockID(containerID);
+      writeTestBlockForGetBlock(handlerWithVolume.getHandler(), container, blockID);
+      ContainerCommandRequestProto shortCircuitRequest = newGetBlockRequest(containerID, blockID, true);
+
+      // Without a short-circuit context (gRPC) only the block data is returned.
+      ContainerCommandResponseProto response = getBlockDispatcher.dispatch(shortCircuitRequest, null);
+      assertThat(response.getResult()).isEqualTo(ContainerProtos.Result.SUCCESS);
+      assertThat(response.getGetBlock().getShortCircuitAccessGranted()).isFalse();
+      assertCounter("localBytesGetBlock", 0L, getMetrics(ContainerMetrics.STORAGE_CONTAINER_METRICS));
+
+      // A short-circuit context without the access flag gets no file either.
+      DispatcherContext withoutFlag = newShortCircuitContext();
+      response = getBlockDispatcher.dispatch(newGetBlockRequest(containerID, blockID, false), withoutFlag);
+      assertThat(response.getResult()).isEqualTo(ContainerProtos.Result.SUCCESS);
+      assertThat(response.getGetBlock().getShortCircuitAccessGranted()).isFalse();
+      assertThat(withoutFlag.getShortCircuitBlockFile()).isNull();
+
+      // Requests with identical ids each get their own file in their own context.
+      DispatcherContext first = newShortCircuitContext();
+      DispatcherContext second = newShortCircuitContext();
+      ContainerCommandResponseProto firstResponse = getBlockDispatcher.dispatch(shortCircuitRequest, first);
+      ContainerCommandResponseProto secondResponse = getBlockDispatcher.dispatch(shortCircuitRequest, second);
+      assertThat(firstResponse.getGetBlock().getShortCircuitAccessGranted()).isTrue();
+      assertThat(secondResponse.getGetBlock().getShortCircuitAccessGranted()).isTrue();
+      try (RandomAccessFile firstFile = first.getShortCircuitBlockFile();
+           RandomAccessFile secondFile = second.getShortCircuitBlockFile()) {
+        assertThat(firstFile).isNotNull().isNotSameAs(secondFile);
+        assertThat(secondFile).isNotNull();
+        assertThat(firstFile.getFD().valid()).isTrue();
+        assertThat(secondFile.getFD().valid()).isTrue();
+      }
+    } finally {
+      FileUtils.deleteDirectory(testDir.toFile());
+      ContainerMetrics.remove();
+    }
+  }
+
+  private static DispatcherContext newShortCircuitContext() {
+    return DispatcherContext.newBuilder(DispatcherContext.Op.HANDLE_SHORT_CIRCUIT_READ).build();
+  }
+
+  @Test
+  public void testReadBlockCancellationIsNotAContainerFailure() throws Exception {
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, 1024);
+      ContainerCommandRequestProto request = ContainerCommandRequestProto.newBuilder()
+          .setCmdType(ContainerProtos.Type.ReadBlock)
+          .setContainerID(fixture.container.getContainerData().getContainerID())
+          .setDatanodeUuid(DATANODE_UUID)
+          .setReadBlock(ContainerProtos.ReadBlockRequestProto.newBuilder()
+              .setBlockID(fixture.blockID.getDatanodeBlockIDProtobuf()).setOffset(0).setLength(1024))
+          .build();
+      @SuppressWarnings("unchecked")
+      StreamObserver<ContainerCommandResponseProto> observer = mock(StreamObserver.class);
+      doThrow(Status.CANCELLED.asRuntimeException()).when(observer).onNext(any());
+
+      assertThrows(StatusRuntimeException.class,
+          () -> fixture.kvHandler.readBlock(request, fixture.container, fixture.readBlockContext, observer));
+    }
   }
 
   @Test
   public void testReadBlockMetrics() throws Exception {
     Path testDir = Files.createTempDirectory("testReadBlockMetrics");
-    RandomAccessFileChannel blockFile = null;
+    ReadBlockContext readBlockContext = null;
     try {
       conf.set(OZONE_SCM_CONTAINER_LAYOUT_KEY, ContainerLayoutVersion.FILE_PER_BLOCK.name());
       HandlerWithVolumeSet handlerWithVolume = createKeyValueHandlerWithVolumeSet(testDir);
@@ -1121,9 +1827,9 @@ public class TestKeyValueHandler {
             }
           };
 
-      blockFile = new RandomAccessFileChannel();
+      readBlockContext = new ReadBlockContext();
       ContainerCommandResponseProto response = kvHandler.readBlock(
-          readBlockRequest, container, blockFile, streamObserver, false);
+          readBlockRequest, container, readBlockContext, streamObserver);
 
       assertNull(response, "ReadBlock should return null on success");
       assertTrue(responseCount.get() > 0, "Should receive at least one response");
@@ -1132,8 +1838,8 @@ public class TestKeyValueHandler {
           ContainerMetrics.STORAGE_CONTAINER_METRICS);
       assertCounter("bytesReadBlock", 1024L, containerMetrics);
     } finally {
-      if (blockFile != null) {
-        blockFile.close();
+      if (readBlockContext != null) {
+        readBlockContext.close();
       }
       FileUtils.deleteDirectory(testDir.toFile());
       ContainerMetrics.remove();
@@ -1178,12 +1884,8 @@ public class TestKeyValueHandler {
   @Test
   public void testReadBlockOutOfRangeLastByteInRange() throws Exception {
     ReadBlockResult result = readBlock(BLOCK_SIZE, BLOCK_SIZE - 1, 1024);
-    assertNull(result.getResponse(), "ReadBlock should return null on success");
-    assertThat(result.getErrors()).isEmpty();
-    assertThat(result.getDataResponses()).isNotEmpty();
-    for (ContainerCommandResponseProto response : result.getDataResponses()) {
-      assertEquals(ContainerProtos.Result.SUCCESS, response.getResult());
-    }
+    // The offset is aligned down to the checksum boundary, so the whole block is streamed.
+    assertResponses(result, 0, BLOCK_SIZE);
   }
 
   private void assertOutOfRange(ReadBlockResult result, long offset) {
@@ -1200,61 +1902,312 @@ public class TestKeyValueHandler {
         .contains(String.valueOf(BLOCK_SIZE));
   }
 
+  /** A request rejected on the stream ends the call from the datanode side, so the block file must be closed there. */
+  @Test
+  public void testReadBlockErrorOnTheStreamClosesTheBlockFile() throws Exception {
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, BLOCK_SIZE);
+      assertResponses(fixture.read(0, BLOCK_SIZE), 0, BLOCK_SIZE);
+      assertTrue(fixture.readBlockContext.getBlockFile().isOpen(),
+          "block file stays open on the stream after a successful read");
+      assertOutOfRange(fixture.read(BLOCK_SIZE, 1024), BLOCK_SIZE);
+      assertFalse(fixture.readBlockContext.getBlockFile().isOpen(), "block file closed after OUT_OF_RANGE");
+
+      assertInvalidArgument(fixture.read(-1, 1024));
+      assertFalse(fixture.readBlockContext.getBlockFile().isOpen(), "block file closed after INVALID_ARGUMENT");
+
+      assertInvalidArgument(fixture.read(0, -1));
+      assertFalse(fixture.readBlockContext.getBlockFile().isOpen(), "block file closed after negative length");
+    }
+  }
+
+  private static void assertInvalidArgument(ReadBlockResult result) {
+    assertNull(result.getResponse());
+    assertThat(result.getDataResponses()).isEmpty();
+    StatusRuntimeException sre = assertInstanceOf(StatusRuntimeException.class, result.getErrors().get(0));
+    assertEquals(Status.Code.INVALID_ARGUMENT, sre.getStatus().getCode());
+  }
+
+  /** The read buffer is sized by what the request needs, not by the client's response size. */
+  @Test
+  public void testReadBlockReadBufferIsSizedByTheRequest() throws Exception {
+    final int chunkSize = 4 * (int) BYTES_PER_CHECKSUM;
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, chunkSize);
+      assertResponses(fixture.read(0, 1, Integer.MAX_VALUE), 0, BYTES_PER_CHECKSUM);
+      verify(fixture.readBlockContext).getReadBuffer((int) BYTES_PER_CHECKSUM);
+      assertResponses(fixture.read(0, chunkSize, Integer.MAX_VALUE), 0, chunkSize);
+      verify(fixture.readBlockContext).getReadBuffer(chunkSize);
+    }
+  }
+
+  /** A length past the end of the block is clamped before rounding, so it cannot overflow. */
+  @Test
+  public void testReadBlockLengthBeyondTheBlockIsClamped() throws Exception {
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, BLOCK_SIZE);
+      assertResponses(fixture.read(0, Long.MAX_VALUE), 0, BLOCK_SIZE);
+      // a misaligned offset adds the alignment to the length before rounding
+      assertResponses(fixture.read(1, Long.MAX_VALUE), 0, BLOCK_SIZE);
+    }
+  }
+
+  @Test
+  public void testReadBlockCachedBlockDataIsReusedWithinTheBlock() throws Exception {
+    final int chunkSize = 4 * (int) BYTES_PER_CHECKSUM;
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, chunkSize);
+      assertResponses(fixture.read(0, BYTES_PER_CHECKSUM), 0, BYTES_PER_CHECKSUM);
+      assertResponses(fixture.read(BYTES_PER_CHECKSUM, BYTES_PER_CHECKSUM), BYTES_PER_CHECKSUM, BYTES_PER_CHECKSUM);
+      verify(fixture.blockManager, times(1)).getBlock(any(), any());
+    }
+  }
+
+  /** A request reaching the end of the cached BlockData must see a block that grew under the open stream. */
+  @Test
+  public void testReadBlockCachedBlockDataIsRefreshedWhenTheBlockGrows() throws Exception {
+    final int chunkSize = 2 * (int) BYTES_PER_CHECKSUM;
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, chunkSize);
+      assertResponses(fixture.read(0, chunkSize), 0, chunkSize);
+
+      fixture.appendChunk("chunk2", chunkSize, chunkSize);
+      // straddles the cached size: a stale cache would cap it at chunkSize - BYTES_PER_CHECKSUM bytes
+      assertResponses(fixture.read(BYTES_PER_CHECKSUM, chunkSize), BYTES_PER_CHECKSUM, chunkSize);
+    }
+  }
+
+  /** A request inside the cached size after the block grew must not read past the cached BlockData. */
+  @Test
+  public void testReadBlockCachedBlockDataBoundsTheReadWhenTheBlockGrows() throws Exception {
+    final int chunkSize = 3 * (int) BYTES_PER_CHECKSUM;
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, chunkSize);
+      assertResponses(fixture.read(0, BYTES_PER_CHECKSUM), 0, BYTES_PER_CHECKSUM);
+
+      fixture.appendChunk("chunk2", chunkSize, chunkSize);
+      // rounds up to the cached size and needs two responses: the second must stop at the cached size, not fill
+      // the response buffer from the grown file
+      assertResponses(fixture.read(0, 2 * BYTES_PER_CHECKSUM + 1, 2 * (int) BYTES_PER_CHECKSUM), 0, chunkSize);
+    }
+  }
+
+  @Test
+  void testReadBlockResponseSize() throws Exception {
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, BLOCK_SIZE);
+      for (int responseSize : new int[] {0, 64 * 1024 * 1024}) {
+        assertResponses(fixture.read(0, BLOCK_SIZE, responseSize), 0, BLOCK_SIZE);
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testReadBlockWithoutResponseChecksums(boolean validateChecksums) throws Exception {
+    DatanodeConfiguration datanodeConfig = conf.getObject(DatanodeConfiguration.class);
+    datanodeConfig.setChunkDataValidationCheck(validateChecksums);
+    conf.setFromObject(datanodeConfig);
+    try (StreamFixture fixture = new StreamFixture()) {
+      long offset = 0;
+      for (int length : new int[] {3, 9}) {
+        ChunkInfo chunk = new ChunkInfo("chunk-" + offset, offset, length);
+        chunk.setChecksumData(new Checksum(ContainerProtos.ChecksumType.CRC32, 4)
+            .computeChecksum(ByteBuffer.wrap(writtenBytes(offset, length))));
+        fixture.appendChunk(chunk);
+        offset += length;
+      }
+      ContainerProtos.ReadBlockRequestProto.Builder request = ContainerProtos.ReadBlockRequestProto.newBuilder()
+          .setOffset(4).setLength(8).setResponseDataSize(4);
+      ReadBlockResult withChecksums = fixture.read(request);
+      assertResponses(withChecksums, 3, 9);
+      assertResponses(fixture.read(request.setIncludeChecksums(true)), 3, 9);
+      ReadBlockResult withoutChecksums = fixture.read(request.setIncludeChecksums(false));
+      assertNull(withoutChecksums.getResponse());
+      assertThat(withoutChecksums.getErrors()).isEmpty();
+      assertEquals(withChecksums.getDataResponses().size(), withoutChecksums.getDataResponses().size());
+      for (int i = 0; i < withChecksums.getDataResponses().size(); i++) {
+        ContainerProtos.ReadBlockResponseProto expected = withChecksums.getDataResponses().get(i).getReadBlock();
+        assertEquals(expected.toBuilder().clearChunkInfoList().build(),
+            withoutChecksums.getDataResponses().get(i).getReadBlock());
+      }
+
+      File file = ContainerLayoutVersion.FILE_PER_BLOCK.getChunkFile(
+          fixture.container.getContainerData(), fixture.blockID, "unused");
+      try (java.io.RandomAccessFile corrupt = new java.io.RandomAccessFile(file, "rw")) {
+        corrupt.seek(3);
+        corrupt.write(255);
+      }
+      ReadBlockResult corrupt = fixture.read(request);
+      if (validateChecksums) {
+        assertEquals(ContainerProtos.Result.IO_EXCEPTION, corrupt.getResponse().getResult());
+        assertThat(corrupt.getDataResponses()).isEmpty();
+      } else {
+        assertNull(corrupt.getResponse());
+        assertThat(corrupt.getErrors()).isEmpty();
+        assertEquals((byte) 255, corrupt.getDataResponses().get(0).getReadBlock().getData().byteAt(0));
+      }
+    }
+  }
+
+  /**
+   * A chunk boundary inside the response window that is not checksum aligned makes a response shorter than
+   * responseDataSize; the next response must continue from where the short one stopped.
+   */
+  @Test
+  public void testReadBlockResponseShorterThanResponseDataSize() throws Exception {
+    final int unit = (int) BYTES_PER_CHECKSUM;
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, unit);
+      fixture.appendChunk("chunk2", unit, 20);
+      fixture.appendChunk("chunk3", unit + 20, unit);
+      final long blockSize = 2L * unit + 20;
+      ReadBlockResult result = fixture.read(0, blockSize, 2 * unit);
+      assertResponses(result, 0, blockSize);
+      assertEquals(unit + 20, result.getDataResponses().get(0).getReadBlock().getData().size());
+    }
+  }
+
+  @Test
+  public void testReadBlockResponseDataSizeIsBounded() throws Exception {
+    final int defaultSize = 1 << 20;
+    assertEquals(defaultSize, KeyValueHandler.boundResponseDataSize(0));
+    // uint32 values above Integer.MAX_VALUE arrive negative
+    assertEquals(defaultSize, KeyValueHandler.boundResponseDataSize(-1));
+    assertEquals(1024, KeyValueHandler.boundResponseDataSize(1024));
+    assertEquals(KeyValueHandler.MAX_READ_BLOCK_RESPONSE_DATA_SIZE,
+        KeyValueHandler.boundResponseDataSize(KeyValueHandler.MAX_READ_BLOCK_RESPONSE_DATA_SIZE));
+    assertEquals(KeyValueHandler.MAX_READ_BLOCK_RESPONSE_DATA_SIZE,
+        KeyValueHandler.boundResponseDataSize(Integer.MAX_VALUE));
+    assertThat(KeyValueHandler.MAX_READ_BLOCK_RESPONSE_DATA_SIZE).isLessThan(OzoneConsts.OZONE_SCM_CHUNK_MAX_SIZE);
+
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, BLOCK_SIZE);
+      assertResponses(fixture.read(0, BLOCK_SIZE, 0), 0, BLOCK_SIZE);
+      assertResponses(fixture.read(0, BLOCK_SIZE, -1), 0, BLOCK_SIZE);
+      assertResponses(fixture.read(0, BLOCK_SIZE, Integer.MAX_VALUE), 0, BLOCK_SIZE);
+    }
+  }
+
+  /** Each byte of the block is the low byte of its position. */
+  private static byte[] writtenBytes(long offset, int length) {
+    final byte[] bytes = new byte[length];
+    for (int i = 0; i < length; i++) {
+      bytes[i] = (byte) (offset + i);
+    }
+    return bytes;
+  }
+
+  /** Asserts a successful read of {@code totalLength} contiguous bytes from {@code firstOffset}. */
+  private static void assertResponses(ReadBlockResult result, long firstOffset, long totalLength) throws Exception {
+    assertNull(result.getResponse());
+    assertThat(result.getErrors()).isEmpty();
+    long offset = firstOffset;
+    for (ContainerCommandResponseProto response : result.getDataResponses()) {
+      assertEquals(ContainerProtos.Result.SUCCESS, response.getResult());
+      assertEquals(offset, response.getReadBlock().getOffset());
+      final ByteString data = response.getReadBlock().getData();
+      assertArrayEquals(writtenBytes(offset, data.size()), data.toByteArray());
+      Checksum.validateChecksums(data.asReadOnlyByteBuffer(), offset, 0,
+          response.getReadBlock().getChunkInfoListList());
+      offset += data.size();
+    }
+    assertEquals(totalLength, offset - firstOffset, "total bytes delivered");
+  }
+
+  /**
+   * A real FILE_PER_BLOCK container with one block and one {@link ReadBlockContext} standing in for the
+   * per-stream state of GrpcXceiverService. The block manager is spied to count block table lookups.
+   */
+  private final class StreamFixture implements AutoCloseable {
+    private final Path testDir = Files.createTempDirectory("testReadBlock");
+    private final KeyValueHandler kvHandler;
+    private final BlockManager blockManager;
+    private final KeyValueContainer container;
+    private final BlockID blockID;
+    private final BlockData blockData;
+    private final ReadBlockContext readBlockContext = spy(new ReadBlockContext());
+
+    StreamFixture() throws Exception {
+      try {
+        conf.set(OZONE_SCM_CONTAINER_LAYOUT_KEY, ContainerLayoutVersion.FILE_PER_BLOCK.name());
+        HandlerWithVolumeSet handlerWithVolume = createKeyValueHandlerWithVolumeSet(testDir);
+        KeyValueHandler realHandler = handlerWithVolume.getHandler();
+        blockManager = spy(realHandler.getBlockManager());
+        kvHandler = spy(realHandler);
+        doReturn(blockManager).when(kvHandler).getBlockManager();
+        MutableVolumeSet volumeSet = handlerWithVolume.getVolumeSet();
+        ContainerSet containerSet = handlerWithVolume.getContainerSet();
+
+        long containerID = ContainerTestHelper.getTestContainerID();
+        KeyValueContainerData containerData = new KeyValueContainerData(
+            containerID, ContainerLayoutVersion.FILE_PER_BLOCK,
+            (long) StorageUnit.GB.toBytes(1), UUID.randomUUID().toString(),
+            DATANODE_UUID);
+        container = new KeyValueContainer(containerData, conf);
+        container.create(volumeSet, new RoundRobinVolumeChoosingPolicy(), CLUSTER_ID);
+        containerSet.addContainer(container);
+
+        blockID = ContainerTestHelper.getTestBlockID(containerID);
+        blockData = new BlockData(blockID);
+      } catch (Exception e) {
+        close();
+        throw e;
+      }
+    }
+
+    /** Write one more chunk and re-put the block with it. */
+    void appendChunk(String name, long offset, int length) throws Exception {
+      appendChunk(new ChunkInfo(name, offset, length));
+    }
+
+    void appendChunk(ChunkInfo chunkInfo) throws Exception {
+      blockData.addChunk(chunkInfo.getProtoBufMessage());
+      ChunkBuffer data = ChunkBuffer.wrap(ByteBuffer.wrap(
+          writtenBytes(chunkInfo.getOffset(), (int) chunkInfo.getLen())));
+      kvHandler.getChunkManager().writeChunk(container, blockID, chunkInfo, data,
+          DispatcherContext.getHandleWriteChunk());
+      kvHandler.getBlockManager().putBlock(container, blockData);
+    }
+
+    /** Read with one checksum unit per response. */
+    ReadBlockResult read(long offset, long length) {
+      return read(offset, length, (int) BYTES_PER_CHECKSUM);
+    }
+
+    ReadBlockResult read(long offset, long length, int responseDataSize) {
+      return read(ContainerProtos.ReadBlockRequestProto.newBuilder()
+          .setOffset(offset).setLength(length).setResponseDataSize(responseDataSize));
+    }
+
+    ReadBlockResult read(ContainerProtos.ReadBlockRequestProto.Builder readBlock) {
+      ContainerCommandRequestProto request = ContainerCommandRequestProto.newBuilder()
+          .setCmdType(ContainerProtos.Type.ReadBlock)
+          .setContainerID(container.getContainerData().getContainerID())
+          .setDatanodeUuid(DATANODE_UUID)
+          .setReadBlock(readBlock.setBlockID(blockID.getDatanodeBlockIDProtobuf()))
+          .build();
+      ReadBlockResult result = new ReadBlockResult(blockID);
+      result.setResponse(kvHandler.readBlock(request, container, readBlockContext, result));
+      return result;
+    }
+
+    @Override
+    public void close() throws IOException {
+      readBlockContext.close();
+      FileUtils.deleteDirectory(testDir.toFile());
+      ContainerMetrics.remove();
+    }
+  }
+
   /**
    * Reads a block of {@code blockSize} bytes from a real container through {@link Handler#readBlock},
    * collecting the streamed responses and errors.
    */
   private ReadBlockResult readBlock(int blockSize, long offset, long length) throws Exception {
-    Path testDir = Files.createTempDirectory("testReadBlockOutOfRange");
-    RandomAccessFileChannel blockFile = null;
-    try {
-      conf.set(OZONE_SCM_CONTAINER_LAYOUT_KEY, ContainerLayoutVersion.FILE_PER_BLOCK.name());
-      HandlerWithVolumeSet handlerWithVolume = createKeyValueHandlerWithVolumeSet(testDir);
-      KeyValueHandler kvHandler = handlerWithVolume.getHandler();
-      MutableVolumeSet volumeSet = handlerWithVolume.getVolumeSet();
-      ContainerSet containerSet = handlerWithVolume.getContainerSet();
-
-      long containerID = ContainerTestHelper.getTestContainerID();
-      KeyValueContainerData containerData = new KeyValueContainerData(
-          containerID, ContainerLayoutVersion.FILE_PER_BLOCK,
-          (long) StorageUnit.GB.toBytes(1), UUID.randomUUID().toString(),
-          DATANODE_UUID);
-      KeyValueContainer container = new KeyValueContainer(containerData, conf);
-      container.create(volumeSet, new RoundRobinVolumeChoosingPolicy(), CLUSTER_ID);
-      containerSet.addContainer(container);
-
-      BlockID blockID = ContainerTestHelper.getTestBlockID(containerID);
-      BlockData blockData = new BlockData(blockID);
-      ChunkInfo chunkInfo = new ChunkInfo("chunk1", 0, blockSize);
-      blockData.addChunk(chunkInfo.getProtoBufMessage());
-      kvHandler.getBlockManager().putBlock(container, blockData);
-
-      ChunkBuffer data = ChunkBuffer.wrap(ByteBuffer.allocate(blockSize));
-      kvHandler.getChunkManager().writeChunk(container, blockID, chunkInfo, data,
-          DispatcherContext.getHandleWriteChunk());
-
-      ContainerCommandRequestProto readBlockRequest =
-          ContainerCommandRequestProto.newBuilder()
-              .setCmdType(ContainerProtos.Type.ReadBlock)
-              .setContainerID(containerID)
-              .setDatanodeUuid(DATANODE_UUID)
-              .setReadBlock(ContainerProtos.ReadBlockRequestProto.newBuilder()
-                  .setBlockID(blockID.getDatanodeBlockIDProtobuf())
-                  .setOffset(offset)
-                  .setLength(length)
-                  .build())
-              .build();
-
-      ReadBlockResult result = new ReadBlockResult(blockID);
-      blockFile = new RandomAccessFileChannel();
-      result.setResponse(kvHandler.readBlock(readBlockRequest, container, blockFile, result, false));
-      return result;
-    } finally {
-      if (blockFile != null) {
-        blockFile.close();
-      }
-      FileUtils.deleteDirectory(testDir.toFile());
-      ContainerMetrics.remove();
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, blockSize);
+      return fixture.read(offset, length);
     }
   }
 
@@ -1274,7 +2227,11 @@ public class TestKeyValueHandler {
 
     @Override
     public void onNext(ContainerCommandResponseProto dataResponse) {
-      dataResponses.add(dataResponse);
+      // The payload may wrap the stream's read buffer, so keep a copy.
+      final ContainerProtos.ReadBlockResponseProto readBlock = dataResponse.getReadBlock();
+      dataResponses.add(dataResponse.toBuilder()
+          .setReadBlock(readBlock.toBuilder().setData(ByteString.copyFrom(readBlock.getData().asReadOnlyByteBuffer())))
+          .build());
     }
 
     @Override
@@ -1361,7 +2318,7 @@ public class TestKeyValueHandler {
       }
 
       byte[] rawData = new byte[totalLen];
-      ThreadLocalRandom.current().nextBytes(rawData);
+      new java.util.Random(16258).nextBytes(rawData);
       writeBlock(handlerWithVolume, container, blockID, chunkLens, rawData);
       readBlockAndVerify(handlerWithVolume, container, blockID, rawData, 2, 2, 2, 2);
     } finally {
@@ -1389,7 +2346,7 @@ public class TestKeyValueHandler {
       }
 
       byte[] rawData = new byte[totalLen];
-      ThreadLocalRandom.current().nextBytes(rawData);
+      new java.util.Random(16258).nextBytes(rawData);
       writeBlock(handlerWithVolume, container, blockID, chunkLens, rawData);
       readBlockAndVerify(handlerWithVolume, container, blockID, rawData, 2048, 2048, 1044, 3072);
     } finally {
@@ -1398,8 +2355,12 @@ public class TestKeyValueHandler {
     }
   }
 
-  @Test
-  public void testReadBlockMultipleResponse() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testReadBlockMultipleResponse(boolean validateChecksums) throws Exception {
+    DatanodeConfiguration datanodeConfig = conf.getObject(DatanodeConfiguration.class);
+    datanodeConfig.setChunkDataValidationCheck(validateChecksums);
+    conf.setFromObject(datanodeConfig);
     int[] chunkLens = {(1 << 20) + 10, 20, 4096};
     Path testDir = Files.createTempDirectory("testReadBlock");
     try {
@@ -1417,7 +2378,7 @@ public class TestKeyValueHandler {
       }
 
       byte[] rawData = new byte[totalLen];
-      ThreadLocalRandom.current().nextBytes(rawData);
+      new java.util.Random(16258).nextBytes(rawData);
       writeBlock(handlerWithVolume, container, blockID, chunkLens, rawData);
       readBlockAndVerify(handlerWithVolume, container, blockID, rawData, 20, (1 << 20) + 20, 0, (1 << 20) + 30 + 1024);
     } finally {
@@ -1474,7 +2435,8 @@ public class TestKeyValueHandler {
    */
   @SuppressWarnings("checkstyle:ParameterNumber")
   private void readBlockAndVerify(HandlerWithVolumeSet handlerWithVolume, KeyValueContainer container,
-      BlockID blockID, byte[] rawData, long readOffset, long length, long readBackOffset, long readBackLength) {
+      BlockID blockID, byte[] rawData, long readOffset, long length, long readBackOffset, long readBackLength)
+      throws Exception {
     ContainerCommandRequestProto readBlockRequest =
         ContainerCommandRequestProto.newBuilder()
             .setCmdType(ContainerProtos.Type.ReadBlock)
@@ -1491,13 +2453,18 @@ public class TestKeyValueHandler {
     StreamObserver<ContainerCommandResponseProto> streamObserver = mock(StreamObserver.class);
     List<ContainerCommandResponseProto> capturedResponses = new java.util.ArrayList<>();
     doAnswer(invocation -> {
-      capturedResponses.add(invocation.getArgument(0));
+      // The payload may wrap the stream's read buffer, so keep a copy.
+      final ContainerCommandResponseProto dataResponse = invocation.getArgument(0);
+      final ContainerProtos.ReadBlockResponseProto readBlock = dataResponse.getReadBlock();
+      capturedResponses.add(dataResponse.toBuilder()
+          .setReadBlock(readBlock.toBuilder().setData(ByteString.copyFrom(readBlock.getData().asReadOnlyByteBuffer())))
+          .build());
       return null;
     }).when(streamObserver).onNext(any(ContainerCommandResponseProto.class));
 
-    try (RandomAccessFileChannel blockFile = new RandomAccessFileChannel()) {
+    try (ReadBlockContext readBlockContext = new ReadBlockContext()) {
       ContainerCommandResponseProto response = handlerWithVolume.getHandler().readBlock(
-          readBlockRequest, container, blockFile, streamObserver, true);
+          readBlockRequest, container, readBlockContext, streamObserver);
 
       assertNull(response, "ReadBlock should return null on success");
     }
@@ -1509,12 +2476,22 @@ public class TestKeyValueHandler {
     for (ContainerCommandResponseProto resp : capturedResponses) {
       returnedDataLen += resp.getReadBlock().getData().size();
     }
+    List<ContainerProtos.ChunkInfo> storedChunks = handlerWithVolume.getHandler().getBlockManager()
+        .getBlock(container, blockID).getChunks();
     ByteBuffer allData = ByteBuffer.allocate(returnedDataLen);
     long firstResponseOffset = capturedResponses.get(0).getReadBlock().getOffset();
 
     for (ContainerCommandResponseProto resp : capturedResponses) {
       assertEquals(ContainerProtos.Result.SUCCESS, resp.getResult());
       assertTrue(resp.hasReadBlock());
+      long responseOffset = resp.getReadBlock().getOffset();
+      long responseEnd = responseOffset + resp.getReadBlock().getData().size();
+      List<ContainerProtos.ChunkInfo> overlapping = storedChunks.stream()
+          .filter(chunk -> chunk.getOffset() < responseEnd && chunk.getOffset() + chunk.getLen() > responseOffset)
+          .collect(java.util.stream.Collectors.toList());
+      assertEquals(overlapping, resp.getReadBlock().getChunkInfoListList());
+      Checksum.validateChecksums(resp.getReadBlock().getData().asReadOnlyByteBuffer(),
+          resp.getReadBlock().getOffset(), 0, resp.getReadBlock().getChunkInfoListList());
       allData.put(resp.getReadBlock().getData().asReadOnlyByteBuffer());
     }
 
@@ -1528,6 +2505,30 @@ public class TestKeyValueHandler {
     for (int i = 0; i < readBack.length; i++) {
       assertEquals(rawData[(int) firstResponseOffset + i], readBack[i],
           "Data mismatch at returned byte index " + i);
+    }
+  }
+
+  @Test
+  void testReadBlockZeroLengthAndOversizedRange() throws Exception {
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, BLOCK_SIZE);
+      assertResponses(fixture.read(1, 0), 1, 0);
+      assertResponses(fixture.read(1, Long.MAX_VALUE), 0, BLOCK_SIZE);
+    }
+  }
+
+  @Test
+  void testReadBlockUnexpectedEof() throws Exception {
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, BLOCK_SIZE);
+      File file = ContainerLayoutVersion.FILE_PER_BLOCK.getChunkFile(
+          fixture.container.getContainerData(), fixture.blockID, "unused");
+      try (java.io.RandomAccessFile truncated = new java.io.RandomAccessFile(file, "rw")) {
+        truncated.setLength(BLOCK_SIZE - 1);
+      }
+      ReadBlockResult result = fixture.read(0, BLOCK_SIZE);
+      assertEquals(ContainerProtos.Result.IO_EXCEPTION, result.getResponse().getResult());
+      assertThat(result.getDataResponses()).isEmpty();
     }
   }
 

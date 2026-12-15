@@ -66,6 +66,11 @@ public enum S3ErrorTable {
       "AuthorizationHeaderMalformed", "The authorization header you provided " +
       "is invalid.", HTTP_BAD_REQUEST),
 
+  MALFORMED_CREDENTIAL_DATE(
+      "AuthorizationHeaderMalformed", "The authorization header is malformed; "
+      + "Invalid credential date. Date is not the same as X-Amz-Date.",
+      HTTP_BAD_REQUEST),
+
   NO_SUCH_KEY(
       "NoSuchKey", "The specified key does not exist", HTTP_NOT_FOUND),
 
@@ -110,6 +115,10 @@ public enum S3ErrorTable {
   ACCESS_DENIED(
       "AccessDenied", "User doesn't have the right to access this " +
       "resource.", HTTP_FORBIDDEN),
+
+  REQUEST_TIME_TOO_SKEWED(
+      "RequestTimeTooSkewed", "The difference between the request time and " +
+      "the server's time is too large.", HTTP_FORBIDDEN),
 
   SIGNATURE_DOES_NOT_MATCH(
       "SignatureDoesNotMatch", "The request signature we calculated does not " +
@@ -189,6 +198,13 @@ public enum S3ErrorTable {
 
   INVALID_DIGEST(
       "InvalidDigest", "The Content-MD5 you specified is not valid.", HTTP_BAD_REQUEST),
+
+  INCOMPLETE_BODY(
+      "IncompleteBody", "You did not provide the number of bytes specified by the Content-Length HTTP header.",
+      HTTP_BAD_REQUEST),
+
+  MALFORMED_TRAILER_ERROR(
+      "MalformedTrailerError", "The request contained malformed trailing data.", HTTP_BAD_REQUEST),
 
   /** STS: Code {@code ValidationError}; message is usually overridden via {@link OS3Exception#withMessage}. */
   STS_VALIDATION_ERROR(
@@ -281,6 +297,7 @@ public enum S3ErrorTable {
     case INVALID_PART_ORDER:
       return INVALID_PART_ORDER;
     case INVALID_REQUEST:
+    case NOT_A_FILE:
       return INVALID_REQUEST;
     case KEY_NOT_FOUND:
       return NO_SUCH_KEY;

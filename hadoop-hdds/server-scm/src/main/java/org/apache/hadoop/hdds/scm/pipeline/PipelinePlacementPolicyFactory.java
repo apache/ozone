@@ -20,6 +20,7 @@ package org.apache.hadoop.hdds.scm.pipeline;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_PIPELINE_PLACEMENT_IMPL_KEY;
 
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.PlacementPolicy;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
@@ -34,11 +35,18 @@ public final class PipelinePlacementPolicyFactory {
   private PipelinePlacementPolicyFactory() {
   }
 
-  public static PlacementPolicy getPolicy(NodeManager nodeManager,
-      PipelineStateManager stateManager, ConfigurationSource conf) {
+  /**
+   * @param replicationType The default {@link PipelinePlacementPolicy} only counts the pipelines with this type
+   *                        for the pipeline limit.
+   */
+  public static PlacementPolicy getPolicy(NodeManager nodeManager, PipelineStateManager stateManager,
+      ConfigurationSource conf, ReplicationType replicationType) {
     final Class<? extends PlacementPolicy> clazz
         = conf.getClass(OZONE_SCM_PIPELINE_PLACEMENT_IMPL_KEY,
         PipelinePlacementPolicy.class, PlacementPolicy.class);
+    if (clazz == PipelinePlacementPolicy.class) {
+      return new PipelinePlacementPolicy(nodeManager, stateManager, conf, replicationType);
+    }
 
     try {
       return clazz.getDeclaredConstructor(NodeManager.class,
