@@ -104,7 +104,6 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension.EncryptedKeyVersion;
@@ -161,6 +160,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
@@ -1349,7 +1349,7 @@ public class KeyManagerImpl implements KeyManager {
   public List<OzoneAcl> getAcl(OzoneObj obj) throws IOException {
     validateOzoneObj(obj);
     ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-        Pair.of(obj.getVolumeName(), obj.getBucketName()));
+        new VolumeBucket(obj.getVolumeName(), obj.getBucketName()));
     String volume = resolvedBucket.realVolume();
     String bucket = resolvedBucket.realBucket();
     String keyName = obj.getKeyName();
@@ -1397,7 +1397,7 @@ public class KeyManagerImpl implements KeyManager {
     ResolvedBucket resolvedBucket;
     try {
       resolvedBucket = ozoneManager.resolveBucketLink(
-          Pair.of(ozObject.getVolumeName(), ozObject.getBucketName()));
+          new VolumeBucket(ozObject.getVolumeName(), ozObject.getBucketName()));
     } catch (IOException e) {
       throw new OMException("Failed to resolveBucketLink:", e, INTERNAL_ERROR);
     }

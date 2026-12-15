@@ -36,7 +36,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine;
 import org.apache.hadoop.ipc_.Server;
@@ -64,6 +63,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
@@ -451,7 +451,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
     ResolvedBucket bucket = captureLatencyNs(
         perfMetrics.getListKeysResolveBucketLatencyNs(),
         () -> ozoneManager.resolveBucketLink(
-            Pair.of(volumeName, bucketName)));
+            new VolumeBucket(volumeName, bucketName)));
 
     boolean auditSuccess = true;
     Map<String, String> auditMap = bucket.audit();
@@ -525,8 +525,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
     String bucketName = obj.getBucketName();
     String keyName = obj.getKeyName();
     if (obj.getResourceType() == ResourceType.KEY || obj.getResourceType() == ResourceType.PREFIX) {
-      ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-          Pair.of(volumeName, bucketName));
+      ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(new VolumeBucket(volumeName, bucketName));
       volumeName = resolvedBucket.realVolume();
       bucketName = resolvedBucket.realBucket();
     }
@@ -610,7 +609,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
 
     ResolvedBucket bucket = captureLatencyNs(
         perfMetrics.getGetBucketTaggingResolveBucketLatencyNs(),
-        () -> ozoneManager.resolveBucketLink(Pair.of(
+        () -> ozoneManager.resolveBucketLink(new VolumeBucket(
             args.getVolumeName(), args.getBucketName())));
 
     boolean auditSuccess = true;

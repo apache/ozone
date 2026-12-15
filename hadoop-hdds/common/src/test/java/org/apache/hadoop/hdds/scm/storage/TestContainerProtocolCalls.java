@@ -147,16 +147,15 @@ public class TestContainerProtocolCalls {
   void writeVersionPreservesOriginalSerializedValueFromWire() throws IOException {
     // A datanode current version this (older) client cannot deserialize: it becomes
     // UNKNOWN_VERSION locally, but the original serialized int must still be forwarded.
-    DatanodeDetails dn = DatanodeDetails.getFromProtoBuf(
-        randomDatanodeDetails().getProtoBufMessage().toBuilder()
-            .setCurrentVersion(Integer.MAX_VALUE).build());
+    DatanodeDetails dn = datanodeWithSerializedVersion(Integer.MAX_VALUE);
     assertEquals(HDDSVersion.UNKNOWN_VERSION, dn.getCurrentVersion());
 
     Pipeline pipeline = Pipeline.newBuilder()
         .setId(PipelineID.randomId())
         .setState(Pipeline.PipelineState.OPEN)
         .setReplicationConfig(RatisReplicationConfig.getInstance(THREE))
-        .setNodes(Arrays.asList(dn, randomDatanodeDetails(), randomDatanodeDetails()))
+        .setNodes(Arrays.asList(dn, datanodeWithSerializedVersion(Integer.MAX_VALUE),
+            datanodeWithSerializedVersion(Integer.MAX_VALUE)))
         .build();
     BlockData blockData = BlockData.newBuilder()
         .setBlockID(DatanodeBlockID.newBuilder()
@@ -167,6 +166,11 @@ public class TestContainerProtocolCalls {
         ContainerProtocolCalls.getPutBlockRequest(pipeline, blockData, false, true, null);
 
     assertEquals(Integer.MAX_VALUE, request.getWritePipelineVersion());
+  }
+
+  private static DatanodeDetails datanodeWithSerializedVersion(int version) {
+    return DatanodeDetails.getFromProtoBuf(
+        randomDatanodeDetails().getProtoBufMessage().toBuilder().setCurrentVersion(version).build());
   }
 
   private static ContainerCommandResponseProto response(Type type) {
