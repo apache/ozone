@@ -201,13 +201,11 @@ public abstract class TestOzoneDebugScmContainerExport implements ClusterForTest
   private static final class Result {
     private final int exitCode;
     private final String out;
-    private final String err;
     private final String output;
 
     private Result(int exitCode, String out, String err) {
       this.exitCode = exitCode;
       this.out = out;
-      this.err = err;
       this.output = "stdout:\n" + out + "\nstderr:\n" + err;
     }
   }
