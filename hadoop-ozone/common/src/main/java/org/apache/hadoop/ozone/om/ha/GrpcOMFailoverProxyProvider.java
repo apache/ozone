@@ -120,6 +120,10 @@ public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<Ozo
     return omProxyInfo;
   }
 
+  public void setChannelForTesting(String nodeId, Channel channel) {
+    getOMProxyMap().get(nodeId).createProxyIfNeeded(address -> new GrpcOMProxy(() -> channel));
+  }
+
   @Override
   protected synchronized boolean shouldFailover(Exception ex) {
     final Throwable cause = ex instanceof ServiceException ? ex.getCause() : ex;

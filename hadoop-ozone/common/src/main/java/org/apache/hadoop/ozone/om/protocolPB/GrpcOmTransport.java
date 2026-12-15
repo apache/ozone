@@ -85,7 +85,6 @@ public class GrpcOmTransport implements OmTransport {
   // gRPC specific
   private static List<X509Certificate> caCerts = null;
 
-  private final Map<String, Channel> clients;
   private final Map<String, ManagedChannel> channels;
   private final int maxSize;
   private final SecurityConfig secConfig;
@@ -103,7 +102,6 @@ public class GrpcOmTransport implements OmTransport {
       throws IOException {
 
     this.channels = new HashMap<>();
-    this.clients = new HashMap<>();
 
     secConfig = new SecurityConfig(conf);
     maxSize = conf.getInt(OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH,
@@ -113,7 +111,7 @@ public class GrpcOmTransport implements OmTransport {
         conf,
         ugi,
         omServiceId,
-        clients::get);
+        channels::get);
 
     boolean defaultFollowerReadEnabled = conf.getBoolean(
         OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY,
@@ -148,7 +146,6 @@ public class GrpcOmTransport implements OmTransport {
     for (OMProxyInfo<OzoneManagerProtocolPB> proxyInfo : omFailoverProxyProvider.getOMProxies()) {
       ManagedChannel channel = createChannel(proxyInfo.getAddressString());
       channels.put(proxyInfo.getNodeId(), channel);
-      clients.put(proxyInfo.getNodeId(), channel);
     }
     LOG.info("{}: started", CLIENT_NAME);
   }
@@ -288,15 +285,13 @@ public class GrpcOmTransport implements OmTransport {
   @VisibleForTesting
   public void startClient(Channel testChannel) {
     for (String nodeId : omFailoverProxyProvider.getOMProxyMap().getNodeIds()) {
-      clients.put(nodeId, testChannel);
+      startClient(nodeId, testChannel);
     }
-    LOG.info("{}: started", CLIENT_NAME);
   }
 
   @VisibleForTesting
   public void startClient(String nodeId, Channel testChannel) {
-    clients.put(nodeId, testChannel);
-    LOG.info("{}: started test client for {}", CLIENT_NAME, nodeId);
+    omFailoverProxyProvider.setChannelForTesting(nodeId, testChannel);
   }
 
   @VisibleForTesting
