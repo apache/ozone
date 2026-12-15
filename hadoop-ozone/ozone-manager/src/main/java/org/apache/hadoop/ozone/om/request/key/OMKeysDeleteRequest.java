@@ -237,7 +237,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           }
           // Preserve non-recursive DeleteObject behavior even for entries without an ETag in a mixed batch.
           if (conditional && fileStatus != null && fileStatus.isDirectory() &&
-              OMFileRequest.hasChildren(omKeyInfo, omMetadataManager)) {
+              OMFileRequest.hasChildren(omKeyInfo, omMetadataManager, resolvedKeys)) {
             throw new OMException("Directory is not empty", ResultCodes.DIRECTORY_NOT_EMPTY);
           }
           // Different FSO path spellings can resolve to the same entry. Release its quota only once.
