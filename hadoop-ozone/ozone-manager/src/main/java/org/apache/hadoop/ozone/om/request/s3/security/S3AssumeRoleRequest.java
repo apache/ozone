@@ -53,6 +53,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.AwsRoleArnValidator;
 import org.apache.hadoop.ozone.om.helpers.S3STSUtils;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
@@ -537,9 +538,9 @@ public class S3AssumeRoleRequest extends OMClientRequest {
     }
 
     final Set<String> chainVolumes = new LinkedHashSet<>();
-    for (Pair<String, String> link : resolved.linkChain()) {
-      linkFollowObjects.add(newResourceObj(OzoneObj.ResourceType.BUCKET, link.getLeft(), link.getRight()));
-      chainVolumes.add(link.getLeft());
+    for (VolumeBucket link : resolved.linkChain()) {
+      linkFollowObjects.add(newResourceObj(OzoneObj.ResourceType.BUCKET, link.getVolumeName(), link.getBucketName()));
+      chainVolumes.add(link.getVolumeName());
     }
     chainVolumes.add(resolved.realVolume());
     chainVolumes.remove(volumeName);
