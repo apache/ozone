@@ -43,6 +43,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -62,6 +63,7 @@ import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.DBStore;
+import org.apache.hadoop.hdds.utils.db.LongCodec;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.ipc_.RPC;
 import org.apache.hadoop.ipc_.Server;
@@ -76,6 +78,7 @@ import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OmSnapshotManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.codec.OMDBDefinition;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.ha.OMServiceManager;
 import org.apache.hadoop.ozone.om.helpers.OMRatisHelper;
@@ -1325,6 +1328,23 @@ public class TestOzoneManagerStateMachine {
         doubleBuffer, handler, executor, null);
 
     // the replies are only a cache, so one that cannot be read must not stop the OM from starting
+    testSm.loadSnapshotInfoFromDB();
+    assertNull(testSm.getPersistedReply(invocationId, TimeDuration.valueOf(1, TimeUnit.HOURS)));
+  }
+
+  @Test
+  public void testUnreadablePersistedEntryIgnored(@TempDir Path tmpDir) throws Exception {
+    final ClientInvocationId invocationId = ClientInvocationId.valueOf(ClientId.randomId(), 7);
+    final OMResponse reply = OMResponse.newBuilder()
+        .setCmdType(Type.RenameKey).setStatus(OzoneManagerProtocolProtos.Status.OK).build();
+    final OzoneManager realishOm =
+        newOmWithPersistedReply(tmpDir, new OzoneConfiguration(), invocationId, reply.toByteString());
+    realishOm.getMetadataManager().getStore().getTable(OMDBDefinition.RETRY_CACHE_TABLE)
+        .put(LongCodec.get().toPersistedFormat(2L), "not an entry".getBytes(StandardCharsets.UTF_8));
+    final OzoneManagerStateMachine testSm = new OzoneManagerStateMachine(realishOm, doubleBuffer, handler, executor,
+        null);
+
+    // the replies are only a cache, so an entry that cannot be read must not stop the OM from starting
     testSm.loadSnapshotInfoFromDB();
     assertNull(testSm.getPersistedReply(invocationId, TimeDuration.valueOf(1, TimeUnit.HOURS)));
   }

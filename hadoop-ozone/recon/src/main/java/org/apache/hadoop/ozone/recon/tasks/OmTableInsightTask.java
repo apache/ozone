@@ -22,6 +22,7 @@ import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.MULTIPART_INFO_TAB
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.MULTIPART_PARTS_TABLE;
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.OPEN_FILE_TABLE;
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.OPEN_KEY_TABLE;
+import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.RETRY_CACHE_TABLE;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Iterators;
@@ -238,7 +239,10 @@ public class OmTableInsightTask implements ReconOmTask {
   }
 
   public Collection<String> getTaskTables() {
-    return new ArrayList<>(reconOMMetadataManager.listTableNames());
+    final Collection<String> taskTables = new ArrayList<>(reconOMMetadataManager.listTableNames());
+    // OM's retry cache is internal, and OM trims it by range deletes, which Recon does not see.
+    taskTables.remove(RETRY_CACHE_TABLE);
+    return taskTables;
   }
 
   /**

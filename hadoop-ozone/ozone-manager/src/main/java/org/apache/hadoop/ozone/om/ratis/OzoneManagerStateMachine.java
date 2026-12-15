@@ -134,11 +134,12 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   private static final class PersistedReplies {
     private static final PersistedReplies EMPTY = new PersistedReplies(Collections.emptyMap());
 
-    private final Map<ClientInvocationId, OMResponse> replies;
+    /** The serialized replies, parsed only when a retry looks one up. */
+    private final Map<ClientInvocationId, com.google.protobuf.ByteString> replies;
     /** From {@link Time#monotonicNow()} when the expiry started, or {@link Long#MIN_VALUE} before it. */
     private final AtomicLong expiryStartTime = new AtomicLong(Long.MIN_VALUE);
 
-    private PersistedReplies(Map<ClientInvocationId, OMResponse> replies) {
+    private PersistedReplies(Map<ClientInvocationId, com.google.protobuf.ByteString> replies) {
       this.replies = replies;
     }
 
@@ -828,14 +829,14 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       persistedReplies.set(PersistedReplies.EMPTY);
       return;
     }
-    final Map<ClientInvocationId, OMResponse> replies = new HashMap<>();
+    final Map<ClientInvocationId, com.google.protobuf.ByteString> replies = new HashMap<>();
     try (Table.KeyValueIterator<Long, PersistedRetryCacheEntry> iterator = table.iterator()) {
       while (iterator.hasNext()) {
         final PersistedRetryCacheEntry entry = iterator.next().getValue();
         final ClientId clientId = ClientId.valueOf(ByteString.copyFrom(entry.getClientId().toByteArray()));
-        replies.put(ClientInvocationId.valueOf(clientId, entry.getCallId()), OMResponse.parseFrom(entry.getResponse()));
+        replies.put(ClientInvocationId.valueOf(clientId, entry.getCallId()), entry.getResponse());
       }
-    } catch (IOException e) {
+    } catch (IOException | RuntimeException e) {
       // The replies are only a cache: without them a retry is applied again, as it was before they were kept.
       LOG.warn("Failed to load the persisted replies from OM DB, continuing without them", e);
       persistedReplies.set(PersistedReplies.EMPTY);
@@ -865,7 +866,17 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       persistedReplies.compareAndSet(current, PersistedReplies.EMPTY);
       return null;
     }
-    return current.replies.get(invocationId);
+    final com.google.protobuf.ByteString reply = current.replies.get(invocationId);
+    if (reply == null) {
+      return null;
+    }
+    try {
+      return OMResponse.parseFrom(reply);
+    } catch (IOException e) {
+      // The replies are only a cache: without this one the retry is applied again, as it was before they were kept.
+      LOG.warn("Failed to parse the persisted reply to {}, continuing without it", invocationId, e);
+      return null;
+    }
   }
 
   /**
