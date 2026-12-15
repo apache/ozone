@@ -49,6 +49,13 @@ import picocli.CommandLine.Option;
  * concurrent load, including in time-based (--duration) runs where paths are
  * reused.
  * <p>
+ * By default every operation writes a file and then reads one back.
+ * --read-percent tunes the mix instead: every operation of the run independently
+ * draws whether to write a file or to read one back, so a run can be made
+ * read-heavy or write-heavy without changing what any one read validates. -n
+ * then counts operations of both kinds rather than writes alone, and the split
+ * holds on average rather than exactly.
+ * <p>
  * CRC32 keeps the validation off the critical path of the measured throughput.
  * Successive writes of a path differ in the marker only, and markers less than
  * 2^32 apart never share a CRC32, so a stale read is always detected.
@@ -89,6 +96,15 @@ public class HadoopFsReadWriteValidator extends HadoopBaseFreonGenerator
       defaultValue = "10000")
   private int maxFilesPerThread;
 
+  @Option(names = {"--read-percent"},
+      description = "Percentage of the operations that read a file back and validate it instead of writing one. "
+          + "0 only writes, 50 pairs a read with every write on average, and 90 makes the run read-heavy. Every "
+          + "operation draws on its own, so the split holds over a run rather than on any particular pair of "
+          + "operations, and -n counts reads and writes together. A read validates a file the thread wrote, picked "
+          + "at random; a thread that has written nothing yet has nothing to read and writes instead. If not set, "
+          + "every operation writes a file and then reads one back.")
+  private Double readPercent;
+
   private ContentGenerator contentGenerator;
 
   private Timer writeTimer;
@@ -113,6 +129,10 @@ public class HadoopFsReadWriteValidator extends HadoopBaseFreonGenerator
       throw new IllegalArgumentException(
           "--max-files-per-thread must be positive");
     }
+    // negated so that NaN, which fails every comparison, is rejected too
+    if (readPercent != null && !(readPercent >= 0 && readPercent <= 100)) {
+      throw new IllegalArgumentException("--read-percent must be between 0 and 100");
+    }
 
     super.init();
 
@@ -129,7 +149,7 @@ public class HadoopFsReadWriteValidator extends HadoopBaseFreonGenerator
       writeTimer = getMetrics().timer("file-write");
       readTimer = getMetrics().timer("file-read-validate");
 
-      runTests(this::writeAndValidate);
+      runTests(readPercent == null ? this::writeAndValidate : this::readOrWrite);
     } finally {
       org.apache.hadoop.hdds.utils.IOUtils.closeQuietly(fileSystem);
     }
@@ -139,6 +159,29 @@ public class HadoopFsReadWriteValidator extends HadoopBaseFreonGenerator
 
   private void writeAndValidate(long counter) throws Exception {
     ThreadHistory history = threadHistory.get();
+    writeAndRecord(history, counter);
+    validateRandomFile(history);
+  }
+
+  /**
+   * One operation of the run, a read or a write, drawn per --read-percent. A
+   * thread that has written nothing yet has nothing to read back and writes.
+   */
+  private void readOrWrite(long counter) throws Exception {
+    ThreadHistory history = threadHistory.get();
+    if (history.isEmpty() || !readsNext()) {
+      writeAndRecord(history, counter);
+    } else {
+      validateRandomFile(history);
+    }
+  }
+
+  /** Draws whether this operation reads, see --read-percent. */
+  private boolean readsNext() {
+    return ThreadLocalRandom.current().nextDouble(100) < readPercent;
+  }
+
+  private void writeAndRecord(ThreadHistory history, long counter) throws Exception {
     long fileId = counter % maxFilesPerThread;
     Path file = objectPath(fileId);
     long marker = history.nextMarker();
@@ -154,7 +197,14 @@ public class HadoopFsReadWriteValidator extends HadoopBaseFreonGenerator
       throw e;
     }
     history.record(fileId, checksum);
+  }
 
+  /**
+   * Read back one of the files this thread wrote, picked at random, and verify
+   * that its content still matches the checksum of the latest write of that
+   * path.
+   */
+  private void validateRandomFile(ThreadHistory history) throws Exception {
     long readId = history.randomFileId();
     Path target = objectPath(readId);
     long expected = history.checksumOf(readId);
@@ -250,6 +300,11 @@ public class HadoopFsReadWriteValidator extends HadoopBaseFreonGenerator
       if (checksums.remove(key) != null) {
         fileIds.remove(key);           // error path, so the scan is affordable
       }
+    }
+
+    /** Whether the thread has written anything it could read back yet. */
+    private boolean isEmpty() {
+      return fileIds.isEmpty();
     }
 
     private long randomFileId() {
