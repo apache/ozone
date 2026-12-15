@@ -61,6 +61,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.rocksdb.ColumnFamilyDescriptor;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.RocksDBException;
@@ -149,6 +151,97 @@ class TestDagDiffSequentialReader {
       assertTableFormatResourcesOpen(callerTableConfig, callerBlockCache, callerBloomFilter);
     } finally {
       closeDeeply(callerFamilyOptions);
+    }
+  }
+
+  /**.
+   * <ol>
+   *   <li>{@code key1}: put in native, pruned lists key; absent in to, present in from → DELETE</li>
+   *   <li>{@code key2}: tombstone in native, pruned lists key; present in to, absent in from → CREATE</li>
+   *   <li>{@code key3}: put in native, pruned lists key; present in both → MODIFY (pruned overwrites native)</li>
+   *   <li>{@code key4}: tombstone in native, pruned lists key; absent in to, present in from → DELETE</li>
+   *   <li>{@code key5}: put in native and pruned; both tables; to differs from native value → pruned wins</li>
+   * </ol>
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testPrunedSSTHydration(boolean isDir) throws Exception {
+    byte[] key1 = userKey("key1");
+    byte[] key2 = userKey("key2");
+    byte[] key3 = userKey("key3");
+    byte[] key4 = userKey("key4");
+    byte[] key5 = userKey("key5");
+
+    byte[] key1From = isDir ? dirBytes("key1", 1L, BUCKET_OBJECT_ID) :
+        keyBytes("key1", 1L, 0L, 100L);
+    byte[] key2To = isDir ? dirBytes("key2", 2L, BUCKET_OBJECT_ID) :
+        keyBytes("key2", 2L, 0L, 200L);
+    byte[] key3From = isDir ? dirBytes("key3", 3L, BUCKET_OBJECT_ID) :
+        keyBytes("key3", 3L, 0L, 300L);
+    byte[] key3To = isDir ? dirBytes("key3", 3L, BUCKET_OBJECT_ID) :
+        keyBytes("key3", 3L, 0L, 330L);
+    byte[] key4From = isDir ? dirBytes("key4", 4L, BUCKET_OBJECT_ID) :
+        keyBytes("key4", 4L, 0L, 400L);
+    byte[] key5From = isDir ? dirBytes("key5", 5L, BUCKET_OBJECT_ID, metadata("ver", "from")) :
+        keyBytes("key5", 5L, 0L, 550L);
+    byte[] key5To = isDir ? dirBytes("key5", 5L, BUCKET_OBJECT_ID, metadata("ver", "from")) :
+        keyBytes("key5", 5L, 0L, 505L);
+
+    byte[] key1NativeValue = isDir ? dirBytes("key1", 101L, BUCKET_OBJECT_ID) :
+        keyBytes("key1", 101L, 0L, 11L);
+    byte[] key3NativeValue = isDir ? dirBytes("key3", 3L, BUCKET_OBJECT_ID) :
+        keyBytes("key3", 3L, 0L, 30L);
+    byte[] key5NativeValue = isDir ? dirBytes("key5", 5L, BUCKET_OBJECT_ID, metadata("ver", "native")) :
+        keyBytes("key5", 5L, 0L, 50L);
+
+    Table<byte[], byte[]> fromTable;
+    Table<byte[], byte[]> toTable;
+
+    if (isDir) {
+      fromTable = rawDirectoryTable(key1, key1From, key3, key3From, key4, key4From, key5, key5From);
+      toTable = rawDirectoryTable(key2, key2To, key3, key3To, key5, key5To);
+    } else {
+      fromTable = rawFileTable(key1, key1From, key3, key3From, key4, key4From, key5, key5From);
+      toTable = rawFileTable(key2, key2To, key3, key3To, key5, key5To);
+    }
+
+    List<MergedKeyValue> nativeDelta = Arrays.asList(
+        toMergedKV(key1, 70L, LatestVersionedKWayMergeIterator.ROCKS_TYPE_VALUE, key1NativeValue),
+        toMergedKV(key2, 71L, 0, null),
+        toMergedKV(key3, 72L, LatestVersionedKWayMergeIterator.ROCKS_TYPE_VALUE, key3NativeValue),
+        toMergedKV(key4, 73L, 0, null),
+        toMergedKV(key5, 74L, LatestVersionedKWayMergeIterator.ROCKS_TYPE_VALUE, key5NativeValue));
+
+    try (SnapDiffJobStore store = newStore(true);
+         ClosableIterator<MergedKeyValue> nativeKeys = mergeIterator(nativeDelta, 50L);
+         ClosableIterator<byte[]> prunedKeys = byteKeyIterator(key1, key2, key3, key4, key5)) {
+      DagDiffSequentialReader reader = new DagDiffSequentialReader(store, 50L);
+      if (isDir) {
+        reader.scanDirectoryTablesFromDelta(nativeKeys, prunedKeys, null, fromTable, toTable);
+      } else {
+        reader.scanFileTablesFromDelta(nativeKeys, prunedKeys, fromTable, toTable);
+      }
+
+      assertNull(store.getNewList(101L));
+      assertNull(store.getNewList(1L));
+      assertListSignature(key1From, store.getOldList(1L), "key1", isDir);
+      assertListSignature(key2To, store.getNewList(2L), "key2", isDir);
+      assertNull(store.getOldList(2L));
+      assertListSignature(key3To, store.getNewList(3L), "key3", isDir);
+      assertListSignature(key3From, store.getOldList(3L), "key3", isDir);
+      assertNull(store.getNewList(4L));
+      assertListSignature(key4From, store.getOldList(4L), "key4", isDir);
+      assertListSignature(key5To, store.getNewList(5L), "key5", isDir);
+      assertListSignature(key5From, store.getOldList(5L), "key5", isDir);
+      if (isDir) {
+        assertFalse(Arrays.equals(
+            SnapshotDiffValueParser.computeDirectoryInfoCompareSignature(key5NativeValue),
+            EntryValue.fromBytes(store.getNewList(5L)).getSignature()));
+      } else {
+        assertFalse(Arrays.equals(
+            SnapshotDiffValueParser.computeKeyInfoCompareSignature(key5NativeValue),
+            EntryValue.fromBytes(store.getNewList(5L)).getSignature()));
+      }
     }
   }
 
@@ -352,12 +445,33 @@ class TestDagDiffSequentialReader {
       DirectoryTables directoryTables) throws Exception {
     DagDiffSequentialReader reader = new DagDiffSequentialReader(store, gate);
     if (!fileDelta.isEmpty()) {
-      reader.scanFileTablesFromDelta(mergeIterator(fileDelta, gate), fromFileTable);
+      reader.scanFileTablesFromDelta(mergeIterator(fileDelta, gate), null, fromFileTable, rawFileTable());
     }
     if (fso && !dirDelta.isEmpty()) {
-      reader.scanDirectoryTablesFromDelta(mergeIterator(dirDelta, gate), null,
+      reader.scanDirectoryTablesFromDelta(mergeIterator(dirDelta, gate), null, null,
           directoryTables.fromTable, directoryTables.toTable);
     }
+  }
+
+  private static ClosableIterator<byte[]> byteKeyIterator(byte[]... keys) {
+    return new ClosableIterator<byte[]>() {
+      private final Iterator<byte[]> delegate = List.of(keys).iterator();
+
+      @Override
+      public boolean hasNext() {
+        return delegate.hasNext();
+      }
+
+      @Override
+      public byte[] next() {
+        return delegate.next();
+      }
+
+      @Override
+      public void close() {
+        // no-op
+      }
+    };
   }
 
   private static LatestVersionedKWayMergeIterator mergeIterator(List<MergedKeyValue> entries, long gate) {
@@ -409,6 +523,16 @@ class TestDagDiffSequentialReader {
 
   private static byte[] userKey(String name) {
     return name.getBytes(StandardCharsets.UTF_8);
+  }
+
+  private static void assertListSignature(byte[] infoBytes, byte[] listBytes,
+      String name, boolean isDir) throws Exception {
+    assertNotNull(listBytes);
+    EntryValue entry = EntryValue.fromBytes(listBytes);
+    assertEquals(name, entry.getName());
+    byte[] expectedSignature = isDir ? SnapshotDiffValueParser.computeDirectoryInfoCompareSignature(infoBytes) :
+        SnapshotDiffValueParser.computeKeyInfoCompareSignature(infoBytes);
+    assertArrayEquals(expectedSignature, entry.getSignature());
   }
 
   private static byte[] keyBytes(String keyName, long objectId, long parentId, long dataSize) throws Exception {

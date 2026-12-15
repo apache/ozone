@@ -152,7 +152,7 @@
     <maven-source-plugin.version>3.4.0</maven-source-plugin.version>
     <maven-surefire-plugin.argLine>-Xmx8192m -XX:+HeapDumpOnOutOfMemoryError -XX:+IgnoreUnrecognizedVMOptions -XX:+EnableDynamicAgentLoading</maven-surefire-plugin.argLine>
     <maven-surefire-plugin.argLineAccessArgs />
-    <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
+    <maven-surefire-plugin.version>3.5.6</maven-surefire-plugin.version>
     <maven-surefire-report-plugin.version>${maven-surefire-plugin.version}</maven-surefire-report-plugin.version>
     <maven.compiler.createMissingPackageInfoClass>false</maven.compiler.createMissingPackageInfoClass>
     <maven.compiler.release>${ozone.java.version.server}</maven.compiler.release>
@@ -2372,6 +2372,8 @@
                       <exclusion>org.apache.hadoop.hdds.scm.storage.LocalChunkInputStream</exclusion>
                       <exclusion>org.apache.hadoop.hdds.scm.XceiverClientShortCircuit</exclusion>
                       <exclusion>org.apache.hadoop.hdds.scm.storage.BlockInputStream</exclusion>
+                      <exclusion>org.apache.hadoop.hdds.scm.storage.ShortCircuitStreamCache</exclusion>
+                      <exclusion>org.apache.hadoop.hdds.scm.storage.TestShortCircuitStreamCache</exclusion>
                       <exclusion>org.apache.hadoop.hdds.TestXceiverServerDomainSocket</exclusion>
                     </exclusions>
                   </restrictImports>
