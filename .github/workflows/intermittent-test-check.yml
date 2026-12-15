@@ -60,7 +60,7 @@ env:
   # JAVA_VERSION, MAVEN_ARGS and MAVEN_OPTS are duplicated in several workflows, please keep in sync
   JAVA_VERSION: 25
   MAVEN_ARGS: --batch-mode --settings ${{ github.workspace }}/dev-support/ci/maven-settings.xml -Ddevelocity.user.config=${{ github.workspace }}/.mvn/develocity-asf.xml
-  MAVEN_OPTS: -Daether.transport.http.connectionMaxTtl=25 -Daether.transport.http.retryHandler.count=5 -Daether.transport.http.retryHandler.intervalMax=30000 -Daether.transport.http.retryHandler.serviceUnavailable="502,503,504"
+  MAVEN_OPTS: -Daether.transport.http.connectionMaxTtl=25 -Daether.transport.http.retryHandler.count=5 -Daether.transport.http.retryHandler.intervalMax=30000 -Daether.transport.http.retryHandler.serviceUnavailable=502,503,504
   TEST_CLASS: ${{ github.event.inputs.test-class}}
   TEST_METHOD: ${{ github.event.inputs.test-name }}
   ITERATIONS: ${{ github.event.inputs.iterations }}
