@@ -30,8 +30,6 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.ACCEPT_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CONTENT_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_HEADER;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_COPY_DIRECTIVE_HEADER;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.CopyDirective;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.DECODED_CONTENT_LENGTH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPIRATION_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.MP_PARTS_COUNT;
@@ -39,7 +37,6 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER_SUPPORTED_UNIT;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_COUNT_HEADER;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_DIRECTIVE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.normalizeContentEncoding;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.stripQuotes;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
@@ -49,12 +46,8 @@ import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UnsupportedEncodingException;
-import java.security.DigestInputStream;
-import java.security.MessageDigest;
-import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,7 +71,6 @@ import javax.ws.rs.core.StreamingOutput;
 import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.fs.StreamCapabilities;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -97,7 +89,6 @@ import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
-import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
 import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
@@ -112,7 +103,6 @@ import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import org.apache.hadoop.ozone.s3.util.S3ContentSha256Type;
 import org.apache.hadoop.ozone.s3.util.S3StorageType;
 import org.apache.hadoop.ozone.s3.util.S3Utils;
-import org.apache.hadoop.util.Time;
 import org.apache.http.HttpStatus;
 import org.apache.ratis.util.function.CheckedRunnable;
 import org.slf4j.Logger;
@@ -224,9 +214,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       if (copyHeader != null) {
         // Copy object, as copy source available.
         context.setAction(S3GAction.COPY_OBJECT);
-        CopyObjectResponse copyObjectResponse = copyObject(bucket, keyPath, replicationConfig, sseHeaders, perf);
-        return ServerSideEncryption.withHeaders(Response.status(Status.OK).entity(copyObjectResponse).header(
-            "Connection", "close").build(), sseHeaders);
+        return ServerSideEncryption.withHeaders(
+            ObjectCopy.copyObject(this, bucket, keyPath, replicationConfig, sseHeaders, perf), sseHeaders);
       }
 
       String amzDecodedLength = getHeaders().getHeaderString(DECODED_CONTENT_LENGTH_HEADER);
@@ -998,206 +987,6 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       auditWriteFailure(context.getAction(), ex);
       getMetrics().updateCompleteMultipartUploadFailureStats(startNanos);
       throw ex;
-    }
-  }
-
-  /**
-   * Writes the source object content to the destination key. When {@code reusedETag} is null the
-   * MD5 digest {@code src} computes during the copy becomes the destination ETag; otherwise
-   * {@code reusedETag} is stored as-is and {@code src} has digesting switched off, so the content
-   * is not re-hashed.
-   */
-  @SuppressWarnings("checkstyle:ParameterNumber")
-  CopyResult copy(DigestInputStream src, String reusedETag, long srcKeyLen,
-      String destKey, OzoneBucket destBucket,
-      ReplicationConfig replication,
-      Map<String, String> metadata,
-      PerformanceStringBuilder perf, long startNanos,
-      Map<String, String> tags,
-      S3ConditionalRequest.WriteConditions writeConditions)
-      throws IOException {
-    long copyLength;
-    final String eTag;
-    final long modificationTime;
-    if (isDatastreamEnabled() && !(replication != null &&
-        replication.getReplicationType() == EC) &&
-        srcKeyLen > getDatastreamMinLength()) {
-      perf.appendStreamMode();
-      final CopyResult copyResult = ObjectEndpointStreaming
-          .copyKeyWithStream(destBucket, destKey, srcKeyLen,
-              getChunkSize(), replication, metadata, src, reusedETag, perf, startNanos, tags,
-              writeConditions);
-      eTag = copyResult.getETag();
-      copyLength = copyResult.getSize();
-      modificationTime = copyResult.getModificationTime();
-    } else {
-      final long expectedLength = srcKeyLen;
-      final OzoneOutputStream destStream = openKeyForPut(
-          destBucket.getVolumeName(), destBucket.getName(), destKey, expectedLength,
-          replication, metadata, tags, writeConditions, false);
-      try (S3ObjectWriteGuard dest = new S3ObjectWriteGuard(destStream, expectedLength, destKey)) {
-        long metadataLatencyNs =
-            getMetrics().updateCopyKeyMetadataStats(startNanos);
-        perf.appendMetaLatencyNanos(metadataLatencyNs);
-        copyLength = dest.copyFrom(src, getIOBufferSize(expectedLength));
-        eTag = reusedETag != null ? reusedETag
-            : Hex.encodeHexString(src.getMessageDigest().digest());
-        dest.getMetadata().put(OzoneConsts.ETAG, eTag);
-        dest.markTransferComplete();
-      }
-      modificationTime = destStream.getModificationTime();
-    }
-    getMetrics().incCopyObjectSuccessLength(copyLength);
-    perf.appendSizeBytes(copyLength);
-    return new CopyResult(eTag, copyLength, modificationTime);
-  }
-
-  private CopyObjectResponse copyObject(OzoneBucket destinationBucket, String destkey,
-      ReplicationConfig replicationConfig, Map<String, String> sseHeaders,
-      PerformanceStringBuilder perf)
-      throws OS3Exception, IOException {
-    String destBucket = destinationBucket.getName();
-    String copyHeader = getHeaders().getHeaderString(COPY_SOURCE_HEADER);
-    String storageType = getHeaders().getHeaderString(STORAGE_CLASS_HEADER);
-    boolean storageTypeDefault = StringUtils.isEmpty(storageType);
-
-    long startNanos = Time.monotonicNowNanos();
-    Pair<String, String> result = parseSourceHeader(copyHeader);
-
-    String sourceBucket = result.getLeft();
-    String sourceKey = result.getRight();
-    String keyForError = sourceKey;
-    final MessageDigest md5Digest = getMD5DigestInstance();
-
-    if (S3Owner.hasBucketOwnershipVerificationConditions(getHeaders())) {
-      final String sourceBucketOwner = runWithS3ActionString(
-          "GetObject", () -> getClientProtocol().getBucketDetails(destinationBucket.getVolumeName(), sourceBucket)
-              .getOwner());
-      // The destBucket owner has already been checked in the caller method
-      S3Owner.verifyBucketOwnerConditionOnCopyOperation(getHeaders(), sourceBucket, sourceBucketOwner, null, null);
-    }
-    try {
-      final String volumeName = destinationBucket.getVolumeName();
-      final OzoneKeyDetails sourceKeyDetails = runWithS3ActionString(
-          "GetObject", () -> getClientProtocol().getKeyDetails(volumeName, sourceBucket, sourceKey));
-      // Metadata directive is read up front: a self-copy is legal when metadata
-      // is being replaced (x-amz-metadata-directive: REPLACE).
-      final String metadataCopyDirective = getHeaders().getHeaderString(CUSTOM_METADATA_COPY_DIRECTIVE_HEADER);
-      final boolean replacingMetadata = CopyDirective.REPLACE.name().equals(metadataCopyDirective);
-
-      // Checking whether we trying to copying to it self.
-      if (sourceBucket.equals(destBucket) && sourceKey.equals(destkey)
-          && !replacingMetadata) {
-        // Self-copy without a metadata replacement. AWS still allows it
-        // when a storage class is provided (aws cli passes storage type), so
-        // only the default-storage-type case is rejected.
-        if (storageTypeDefault) {
-          OS3Exception ex = newError(S3ErrorTable.INVALID_REQUEST, copyHeader);
-          ex.setErrorMessage("This copy request is illegal because it is " +
-              "trying to copy an object to it self itself without changing " +
-              "the object's metadata, storage class, website redirect " +
-              "location or encryption attributes.");
-          throw ex;
-        } else {
-          // TODO: Actually here we should change storage type, as ozone
-          // still does not support this just returning dummy response
-          // for now
-          CopyObjectResponse copyObjectResponse = new CopyObjectResponse();
-          copyObjectResponse.setETag(wrapInQuotes(sourceKeyDetails.getMetadata().get(OzoneConsts.ETAG)));
-          copyObjectResponse.setLastModified(Instant.ofEpochMilli(
-              Time.now()));
-          return copyObjectResponse;
-        }
-      }
-
-      String sourceKeyPath = sourceBucket + "/" + sourceKey;
-      S3ConditionalRequest.evaluatePreconditions(getHeaders(), sourceKeyPath,
-          sourceKeyDetails, S3ConditionalRequest.PreconditionContext.COPY_SOURCE);
-
-      S3ConditionalRequest.WriteConditions writeConditions =
-          S3ConditionalRequest.parseWriteConditions(getHeaders(), destkey);
-
-      long sourceKeyLen = sourceKeyDetails.getDataSize();
-
-      // Object tagging in copyObject with tagging directive
-      Map<String, String> tags;
-      String tagCopyDirective = getHeaders().getHeaderString(TAG_DIRECTIVE_HEADER);
-      if (StringUtils.isEmpty(tagCopyDirective) || tagCopyDirective.equals(CopyDirective.COPY.name())) {
-        // Tag-set will be copied from the source directly
-        tags = sourceKeyDetails.getTags();
-      } else if (tagCopyDirective.equals(CopyDirective.REPLACE.name())) {
-        // Replace the tags with the tags from the request headers
-        tags = getTaggingFromHeaders(getHeaders());
-      } else {
-        OS3Exception ex = newError(INVALID_ARGUMENT, tagCopyDirective);
-        ex.setErrorMessage("An error occurred (InvalidArgument) " +
-            "when calling the CopyObject operation: " +
-            "The tagging copy directive specified is invalid. Valid values are COPY or REPLACE.");
-        throw ex;
-      }
-
-      // Custom metadata in copyObject with metadata directive
-      Map<String, String> customMetadata;
-      if (StringUtils.isEmpty(metadataCopyDirective) || metadataCopyDirective.equals(CopyDirective.COPY.name())) {
-        // The custom metadata will be copied from the source key
-        customMetadata = new HashMap<>(sourceKeyDetails.getMetadata());
-        customMetadata.remove(OmKeyInfo.COMPLETED_UPLOAD_ID);
-        customMetadata.remove(OmKeyInfo.COMPLETED_UPLOAD_PARTS);
-      } else if (metadataCopyDirective.equals(CopyDirective.REPLACE.name())) {
-        // Replace the metadata with the metadata from the request headers
-        customMetadata = getObjectMetadataFromRequest();
-      } else {
-        OS3Exception ex = newError(INVALID_ARGUMENT, metadataCopyDirective);
-        ex.setErrorMessage("An error occurred (InvalidArgument) " +
-            "when calling the CopyObject operation: " +
-            "The metadata copy directive specified is invalid. Valid values are COPY or REPLACE.");
-        throw ex;
-      }
-      ServerSideEncryption.putAlgorithm(customMetadata, sseHeaders);
-
-      // A whole-object copy writes byte-identical content, so a plain (non-multipart) MD5 ETag
-      // stored on the source is also the correct content MD5 for the destination and the data does
-      // not need to be re-hashed during the copy. An aggregate "-N" ETag of an MPU-created source
-      // is not a content MD5, so a fresh digest is still computed for it.
-      final String sourceETag = sourceKeyDetails.getMetadata().get(OzoneConsts.ETAG);
-      final String reusedETag = StringUtils.isNotEmpty(sourceETag) && !sourceETag.contains("-")
-          ? stripQuotes(sourceETag) : null;
-
-      try (OzoneInputStream src = runWithS3ActionString(
-              "GetObject", sourceKeyDetails::getContent);
-           DigestInputStream sourceDigestInputStream = new DigestInputStream(src, md5Digest)) {
-        getMetrics().updateCopyKeyMetadataStats(startNanos);
-        if (reusedETag != null) {
-          // Nothing reads the digest in this case, so do not hash the copied bytes at all.
-          sourceDigestInputStream.on(false);
-        }
-        keyForError = destkey;
-        final CopyResult copyResult = runWithS3ActionString("PutObject", () ->
-            copy(sourceDigestInputStream, reusedETag, sourceKeyLen, destkey, destinationBucket,
-              replicationConfig, customMetadata, perf, startNanos, tags, writeConditions));
-
-        getMetrics().updateCopyObjectSuccessStats(startNanos);
-        CopyObjectResponse copyObjectResponse = new CopyObjectResponse();
-        copyObjectResponse.setETag(wrapInQuotes(copyResult.getETag()));
-        copyObjectResponse.setLastModified(Instant.ofEpochMilli(copyResult.getModificationTime()));
-        return copyObjectResponse;
-      }
-    } catch (OMException ex) {
-      if (ex.getResult() == ResultCodes.KEY_NOT_FOUND) {
-        throw newError(S3ErrorTable.NO_SUCH_KEY, keyForError, ex);
-      } else if (ex.getResult() == ResultCodes.BUCKET_NOT_FOUND) {
-        throw newError(S3ErrorTable.NO_SUCH_BUCKET, sourceBucket, ex);
-      } else if (ex.getResult() == ResultCodes.ATOMIC_WRITE_CONFLICT
-          || ex.getResult() == ResultCodes.KEY_ALREADY_EXISTS
-          || ex.getResult() == ResultCodes.ETAG_MISMATCH
-          || ex.getResult() == ResultCodes.ETAG_NOT_AVAILABLE) {
-        throw newError(PRECOND_FAILED, destkey, ex);
-      }
-      throw newError(destBucket + "/" + destkey, ex);
-    } finally {
-      // Reset the thread-local message digest instance in case of exception
-      // and MessageDigest#digest is never called
-      md5Digest.reset();
     }
   }
 
