@@ -172,6 +172,11 @@ public abstract class OMFailoverProxyProviderBase<T> implements
     ).getProxy();
   }
 
+  static boolean isSslConnectionFailure(Throwable cause) {
+    return cause instanceof OMException
+        && ((OMException) cause).getResult() == OMException.ResultCodes.SSL_CONNECTION_FAILURE;
+  }
+
   protected synchronized boolean shouldFailover(Exception ex) {
     Throwable unwrappedException = HddsUtils.getUnwrappedException(ex);
     if (unwrappedException instanceof AccessControlException ||
@@ -327,6 +332,25 @@ public abstract class OMFailoverProxyProviderBase<T> implements
     };
 
     return retryPolicy;
+  }
+
+  /**
+   * Get the proxy object which should be used until the next failover event
+   * occurs. RPC proxy object is initialized lazily.
+   * @return the OM proxy object to invoke methods upon
+   */
+  @Override
+  public OMProxyInfo<T> getProxy() {
+    return createOMProxyIfNeeded(getCurrentOMProxyInfo());
+  }
+
+  protected OMProxyInfo<T> createOMProxyIfNeeded(String nodeId) {
+    return createOMProxyIfNeeded(getOMProxyMap().get(nodeId));
+  }
+
+  OMProxyInfo<T> createOMProxyIfNeeded(OMProxyInfo<T> omProxyInfo) {
+    omProxyInfo.createProxyIfNeeded(this::createOMProxy);
+    return omProxyInfo;
   }
 
   @Override

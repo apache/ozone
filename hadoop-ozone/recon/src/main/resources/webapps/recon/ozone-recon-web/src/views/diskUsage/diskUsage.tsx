@@ -57,6 +57,7 @@ interface IPlotData {
   name: string;
   size: string;
   percentage: string;
+  navigationPath?: string;
 }
 
 interface IDUState {
@@ -76,6 +77,12 @@ let cancelSummarySignal: AbortController
 let cancelQuotaSignal: AbortController;
 let cancelKeyMetadataSignal: AbortController;
 let valuesWithMinBlockSize: number[] = [];
+
+// Drop trailing slashes so joining parent and child never produces '//'.
+const trimTrailingSlashes = (path: string): string => path.replace(/\/+$/, '') || '/';
+
+const getParentPath = (path: string): string =>
+  trimTrailingSlashes(trimTrailingSlashes(path).split('/').slice(0, -1).join('/'));
 
 export class DiskUsage extends React.Component<Record<string, object>, IDUState> {
   constructor(props = {}) {
@@ -128,18 +135,12 @@ export class DiskUsage extends React.Component<Record<string, object>, IDUState>
       return;
     }
 
-    const arr = path.split('/');
-    let parentPath = arr.slice(0, -1).join('/');
-    if (parentPath.length === 0) {
-      parentPath = '/';
-    }
-
-    this.updatePieChart(parentPath, DEFAULT_DISPLAY_LIMIT);
+    this.updatePieChart(getParentPath(path), DEFAULT_DISPLAY_LIMIT, true);
   };
 
   // Take the request path, make a DU request, inject response
   // into the pie chart
-  updatePieChart = (path: string, limit: number) => {
+  updatePieChart = (path: string, limit: number, walkUpIfNotFound = false) => {
     this.setState({
       isLoading: true
     });
@@ -150,6 +151,10 @@ export class DiskUsage extends React.Component<Record<string, object>, IDUState>
       const duResponse: IDUResponse[] = response.data;
       const status = duResponse.status;
       if (status === 'PATH_NOT_FOUND') {
+        if (walkUpIfNotFound && path !== '/') {
+          this.updatePieChart(getParentPath(path), limit, true);
+          return;
+        }
         this.setState({ isLoading: false });
         showDataFetchError(`Invalid Path: ${path}`);
         return;
@@ -178,6 +183,11 @@ export class DiskUsage extends React.Component<Record<string, object>, IDUState>
         }
       }
 
+      // OBS and flat LEGACY buckets list bare key names; other entities list full paths.
+      const parentPath = trimTrailingSlashes(duResponse.path);
+      const childPrefix = (parentPath === '/') ? '/' : `${parentPath}/`;
+      const isKeyName = (subpath: string) => !subpath.startsWith(childPrefix);
+
       let pathLabels, values: number[] = [], percentage, sizeStr, pieces, subpathName;
 
       if (duResponse.subPathCount === 0 || subpaths.length === 0) {
@@ -191,11 +201,9 @@ export class DiskUsage extends React.Component<Record<string, object>, IDUState>
       }
       else {
         pathLabels = subpaths.map(subpath => {
-          // The return subPath must be normalized in a format with
-          // a leading slash and without trailing slash
           pieces = subpath.path.split('/');
-          subpathName = pieces[pieces.length - 1];
           // Differentiate key without trailing slash
+          subpathName = isKeyName(subpath.path) ? subpath.path : pieces[pieces.length - 1];
           return (subpath.isKey || subpathName === OTHER_PATH_NAME) ? subpathName : subpathName + '/';
         });
 
@@ -229,11 +237,16 @@ export class DiskUsage extends React.Component<Record<string, object>, IDUState>
         displayLimit: limit,
         duResponse,
         plotData: valuesWithMinBlockSize.map((key, idx) => {
+          const subpath = subpaths[idx]?.path;
+          const navigationPath = (!subpath || subpath === OTHER_PATH_NAME)
+            ? undefined
+            : isKeyName(subpath) ? childPrefix + subpath : subpath;
           return {
             value: key,
             name: pathLabels[idx],
             size: sizeStr[idx],
-            percentage: percentage[idx]
+            percentage: percentage[idx],
+            navigationPath
           } as IPlotData
         })
       });
@@ -262,13 +275,11 @@ export class DiskUsage extends React.Component<Record<string, object>, IDUState>
     ]);
   }
 
-  clickPieSection(e, curPath: string): void {
-    const subPath: string = e.name;
-    if (subPath === OTHER_PATH_NAME) {
+  clickPieSection(e): void {
+    const path: string | undefined = e.data?.navigationPath;
+    if (!path) {
       return;
     }
-
-    const path = (curPath === '/') ? `${curPath}${subPath}` : `${curPath}/${subPath}`;
 
     // Reset to default everytime
     this.updatePieChart(path, DEFAULT_DISPLAY_LIMIT);
@@ -583,7 +594,8 @@ export class DiskUsage extends React.Component<Record<string, object>, IDUState>
           data: plotData.map((value) => {
             return {
               value: value.value,
-              name: value.name
+              name: value.name,
+              navigationPath: value.navigationPath
             }
           }),
           emphasis: {
@@ -665,7 +677,7 @@ export class DiskUsage extends React.Component<Record<string, object>, IDUState>
                       onClick={
                         (duResponse.subPathCount === 0)
                           ? undefined
-                          : e => this.clickPieSection(e, returnPath)
+                          : e => this.clickPieSection(e)
                       } />
                   </div>
                   :

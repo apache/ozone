@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.om.ha;
 
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -34,6 +36,8 @@ import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,9 +46,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * Tests for {@link FollowerReadFailoverProxyProviderBase}.
+ * Tests for {@link OMFollowerReadFailoverProxyProvider}.
  */
-public class TestFollowerReadFailoverProxyProviderBase {
+public class TestOMFollowerReadFailoverProxyProvider {
   private static final String OM_SERVICE_ID = "om-service-test1";
 
   private HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy;
@@ -59,16 +63,16 @@ public class TestFollowerReadFailoverProxyProviderBase {
 
   @Test
   void testRejectInvalidReadConsistency() {
-    assertThrows(IllegalStateException.class, () -> new FollowerReadProvider(leaderProxy,
+    assertThrows(IllegalStateException.class, () -> new OMFollowerReadFailoverProxyProvider(leaderProxy,
         ReadConsistency.LINEARIZABLE_LEADER_ONLY, ReadConsistency.DEFAULT, true));
-    assertThrows(IllegalStateException.class, () -> new FollowerReadProvider(leaderProxy,
+    assertThrows(IllegalStateException.class, () -> new OMFollowerReadFailoverProxyProvider(leaderProxy,
         ReadConsistency.LOCAL_LEASE, ReadConsistency.LOCAL_LEASE, true));
   }
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void testReadWithoutHintUsesFollowerReadDefault(boolean defaultFollowerReadEnabled) {
-    final FollowerReadProvider provider = newProvider(defaultFollowerReadEnabled);
+    final OMFollowerReadFailoverProxyProvider provider = newProvider(defaultFollowerReadEnabled);
 
     assertEquals(defaultFollowerReadEnabled, provider.shouldUseFollowerRead(newRequest(Type.ListVolume)));
     assertFalse(provider.shouldUseFollowerRead(newRequest(Type.CreateVolume)));
@@ -76,18 +80,18 @@ public class TestFollowerReadFailoverProxyProviderBase {
 
   @Test
   void testReadConsistencyHintOverridesFollowerReadDefault() {
-    final FollowerReadProvider disabledByDefault = newProvider(false);
+    final OMFollowerReadFailoverProxyProvider disabledByDefault = newProvider(false);
     assertTrue(disabledByDefault.shouldUseFollowerRead(newReadRequest(ReadConsistency.LOCAL_LEASE)));
     assertTrue(disabledByDefault.shouldUseFollowerRead(newReadRequest(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER)));
 
-    final FollowerReadProvider enabledByDefault = newProvider(true);
+    final OMFollowerReadFailoverProxyProvider enabledByDefault = newProvider(true);
     assertFalse(enabledByDefault.shouldUseFollowerRead(newReadRequest(ReadConsistency.LINEARIZABLE_LEADER_ONLY)));
     assertFalse(enabledByDefault.shouldUseFollowerRead(newReadRequest(ReadConsistency.DEFAULT)));
   }
 
   @Test
   void testNoFollowerReadAfterFollowerReadIsDisabled() {
-    final FollowerReadProvider provider = newProvider(true);
+    final OMFollowerReadFailoverProxyProvider provider = newProvider(true);
     assertTrue(provider.isOmServiceSupportsFollowerRead());
 
     provider.disableFollowerRead();
@@ -99,7 +103,7 @@ public class TestFollowerReadFailoverProxyProviderBase {
 
   @Test
   void testAddReadConsistencyHint() {
-    final FollowerReadProvider provider = newProvider(true);
+    final OMFollowerReadFailoverProxyProvider provider = newProvider(true);
 
     final OMRequest withoutHint = newRequest(Type.ListVolume);
     assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(),
@@ -115,7 +119,7 @@ public class TestFollowerReadFailoverProxyProviderBase {
 
   @Test
   void testChangeFollowerReadNode() {
-    final FollowerReadProvider provider = newProvider(true);
+    final OMFollowerReadFailoverProxyProvider provider = newProvider(true);
     assertEquals(nodeIds.get(0), provider.getCurrentFollowerReadNodeId());
 
     provider.changeFollowerReadNodeId(nodeIds.get(0));
@@ -136,7 +140,7 @@ public class TestFollowerReadFailoverProxyProviderBase {
 
   @Test
   void testOnlyLocalLeaseReadSkipsLeader() {
-    final FollowerReadProvider provider = newProvider(true);
+    final OMFollowerReadFailoverProxyProvider provider = newProvider(true);
     changeLeader(nodeIds.get(0));
 
     assertEquals(nodeIds.get(0), provider.selectFollowerReadNodeId(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER));
@@ -146,10 +150,59 @@ public class TestFollowerReadFailoverProxyProviderBase {
 
   @Test
   void testLocalLeaseReadWithoutFollower() throws Exception {
-    final FollowerReadProvider provider = new FollowerReadProvider(newLeaderProxy("om1"),
-        ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true);
+    final OMFollowerReadFailoverProxyProvider provider = new OMFollowerReadFailoverProxyProvider(
+        newLeaderProxy("om1"), ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true);
 
     assertNull(provider.selectFollowerReadNodeId(ReadConsistency.LOCAL_LEASE));
+  }
+
+  /**
+   * The selected OM node is removed by a concurrent OM list refresh before its proxy is looked up.
+   * The read goes to another OM node instead of failing.
+   */
+  @Test
+  void testSelectedNodeRemovedByRefresh() throws Exception {
+    final OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(ConfUtils.addKeySuffixes(OZONE_OM_NODES_KEY, OM_SERVICE_ID), "om1,om2,om3");
+    for (int i = 1; i <= 3; i++) {
+      conf.set(ConfUtils.addKeySuffixes(OZONE_OM_ADDRESS_KEY, OM_SERVICE_ID, "om" + i), "localhost");
+      conf.setInt(ConfUtils.addKeySuffixes(OZONE_OM_GRPC_PORT_KEY, OM_SERVICE_ID, "om" + i), 19880 + i);
+    }
+    final List<Integer> requestedPorts = new ArrayList<>();
+    final List<OMRequest> requests = new ArrayList<>();
+    final GrpcOMFailoverProxyProvider grpcLeaderProxy = new GrpcOMFailoverProxyProvider(
+        conf, UserGroupInformation.getCurrentUser(), OM_SERVICE_ID, address -> null) {
+      @Override
+      protected OzoneManagerProtocolPB createOMProxy(InetSocketAddress omAddress) {
+        return (controller, request) -> {
+          requestedPorts.add(omAddress.getPort());
+          requests.add(request);
+          return OMResponse.newBuilder().setCmdType(request.getCmdType()).setStatus(Status.OK).build();
+        };
+      }
+    };
+    final String firstNodeId = grpcLeaderProxy.getOMProxyMap().getNodeId(0);
+    final OMFollowerReadFailoverProxyProvider provider = new OMFollowerReadFailoverProxyProvider(grpcLeaderProxy,
+        ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true) {
+      private boolean removedNodeSelected;
+
+      @Override
+      synchronized String selectFollowerReadNodeId(ReadConsistency readConsistency) {
+        if (!removedNodeSelected) {
+          removedNodeSelected = true;
+          return "removedOm";
+        }
+        return super.selectFollowerReadNodeId(readConsistency);
+      }
+    };
+
+    provider.getProxy().proxy.submitRequest(null, newRequest(Type.ListVolume));
+
+    // Only one follower read, no fallback to the leader.
+    assertEquals(1, requests.size());
+    assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(), requests.get(0).getReadConsistencyHint());
+    assertEquals(grpcLeaderProxy.getOMProxyMap().get(firstNodeId).getAddress().getPort(),
+        requestedPorts.get(0));
   }
 
   private static HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> newLeaderProxy(String... omNodeIds)
@@ -163,8 +216,8 @@ public class TestFollowerReadFailoverProxyProviderBase {
         OM_SERVICE_ID, OzoneManagerProtocolPB.class);
   }
 
-  private FollowerReadProvider newProvider(boolean defaultFollowerReadEnabled) {
-    return new FollowerReadProvider(leaderProxy, ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER,
+  private OMFollowerReadFailoverProxyProvider newProvider(boolean defaultFollowerReadEnabled) {
+    return new OMFollowerReadFailoverProxyProvider(leaderProxy, ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER,
         ReadConsistency.DEFAULT, defaultFollowerReadEnabled);
   }
 
@@ -184,22 +237,5 @@ public class TestFollowerReadFailoverProxyProviderBase {
     return newRequest(Type.ListVolume).toBuilder()
         .setReadConsistencyHint(readConsistency.getHint())
         .build();
-  }
-
-  /** A provider with only the base class logic. */
-  private static final class FollowerReadProvider extends FollowerReadFailoverProxyProviderBase {
-    private final HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy;
-
-    FollowerReadProvider(HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy,
-        ReadConsistency followerReadConsistency, ReadConsistency leaderReadConsistency,
-        boolean defaultFollowerReadEnabled) {
-      super(followerReadConsistency, leaderReadConsistency, defaultFollowerReadEnabled);
-      this.leaderProxy = leaderProxy;
-    }
-
-    @Override
-    protected HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> getLeaderProxy() {
-      return leaderProxy;
-    }
   }
 }

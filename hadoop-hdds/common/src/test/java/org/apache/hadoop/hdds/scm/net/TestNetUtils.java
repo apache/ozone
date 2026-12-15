@@ -65,6 +65,40 @@ public class TestNetUtils {
     assertEquals(1, NetUtils.locationToDepth("///"));
   }
 
+  @Test
+  public void testCountCommonComponents() {
+    assertCommonComponents(0, null, null);
+    assertCommonComponents(0, "", "/a");
+    assertCommonComponents(0, "/", "/");
+    assertCommonComponents(0, "/", "/a");
+    assertCommonComponents(1, "/a", "/a");
+    assertCommonComponents(0, "/a", "/b");
+    assertCommonComponents(1, "/a/b", "/a/c");
+    assertCommonComponents(2, "/a/b", "/a/b");
+    assertCommonComponents(0, "/a/b", "/c/b");
+
+    // a prefix of a component is not a shared component
+    assertCommonComponents(0, "/a", "/a0");
+    assertCommonComponents(1, "/a/b", "/a/b0");
+
+    // different depths
+    assertCommonComponents(1, "/a", "/a/b");
+    assertCommonComponents(2, "/a/b", "/a/b/c");
+
+    // trailing '/'
+    assertCommonComponents(1, "/a/", "/a/");
+    assertCommonComponents(1, "/a//", "/a");
+    assertCommonComponents(0, "//", "/a");
+
+    assertThrows(IllegalArgumentException.class, () -> NetUtils.countCommonComponents("x", "/a"));
+    assertThrows(IllegalArgumentException.class, () -> NetUtils.countCommonComponents("/a", "x"));
+  }
+
+  static void assertCommonComponents(int expected, String location1, String location2) {
+    assertEquals(expected, NetUtils.countCommonComponents(location1, location2));
+    assertEquals(expected, NetUtils.countCommonComponents(location2, location1));
+  }
+
   static void assertLocationToDepth(String location) {
     assertEquals(oldLocationToDepth(location), NetUtils.locationToDepth(location));
   }

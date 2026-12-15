@@ -17,110 +17,39 @@
 
 package org.apache.hadoop.ozone.om.ha;
 
-import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLeaderNotReadyException;
-import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getNotLeaderException;
-import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadException;
-import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadIndexException;
-
-import com.google.common.annotations.VisibleForTesting;
 import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
 import java.io.IOException;
-import java.io.InterruptedIOException;
-import java.util.List;
-import org.apache.hadoop.io.retry.FailoverProxyProvider;
-import org.apache.hadoop.io.retry.RetryPolicy;
-import org.apache.hadoop.io_.retry.RetryProxy;
 import org.apache.hadoop.ipc_.Client.ConnectionId;
 import org.apache.hadoop.ipc_.RPC;
 import org.apache.hadoop.ipc_.RpcNoSuchProtocolException;
 import org.apache.hadoop.ipc_.RpcProxy;
-import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
-import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
-import org.apache.ratis.protocol.exceptions.ReadException;
-import org.apache.ratis.protocol.exceptions.ReadIndexException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
- * A {@link org.apache.hadoop.io.retry.FailoverProxyProvider} implementation
- * that supports reading from follower OM(s) (i.e. non-leader OMs also includes
- * OM listeners).
- * <p>
- * This constructs a wrapper proxy might send the read request to follower
- * OM(s), if follower read is enabled. It will try to send read requests
- * to the first OM node. If RPC failed, it will try to failover to the next OM node.
- * It will fail back to the leader OM after it has exhausted all the OMs.
- * TODO: Currently the logic does not prioritize forwarding to followers since
- *  it requires an extra RPC latency to check the OM role info.
- *  In the future, we can try to try to pick the followers before forwarding
- *  the request to the leader (similar to ObserverReadProxyProvider).
- * <p>
- * Read and write requests will still be sent to leader OM if reading from
- * follower is disabled.
+ * Hadoop RPC {@link OMFollowerReadFailoverProxyProvider} that implements {@link RpcProxy}
+ * and applies the default read consistency hint once before retries.
  */
-public class HadoopRpcOMFollowerReadFailoverProxyProvider extends FollowerReadFailoverProxyProviderBase
-    implements FailoverProxyProvider<OzoneManagerProtocolPB> {
-  private static final Logger LOG = LoggerFactory.getLogger(HadoopRpcOMFollowerReadFailoverProxyProvider.class);
+public class HadoopRpcOMFollowerReadFailoverProxyProvider extends OMFollowerReadFailoverProxyProvider {
 
-  /** The inner proxy provider used for leader-based failover. */
-  private final HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy;
-
-  /** The combined proxy which redirects to other proxies as necessary. */
+  /** The combined Hadoop RPC proxy which redirects to other proxies as necessary. */
   private final ProxyInfo<OzoneManagerProtocolPB> combinedProxy;
-
-  /** The last proxy that has been used. Only used for testing. */
-  private volatile OMProxyInfo<OzoneManagerProtocolPB> lastProxy = null;
 
   public HadoopRpcOMFollowerReadFailoverProxyProvider(
       HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy,
       ReadConsistency followerReadConsistencyType,
       ReadConsistency leaderReadConsistencyType,
       boolean defaultFollowerReadEnabled) {
-    super(followerReadConsistencyType, leaderReadConsistencyType, defaultFollowerReadEnabled);
-    this.leaderProxy = leaderProxy;
-    // Create a wrapped proxy containing all the proxies. Since this combined
-    // proxy is just redirecting to other proxies, all invocations can share it.
-    final String combinedInfo = "[" + leaderProxy.getOMProxies().stream()
-        .map(a -> a.proxyInfo)
-        .reduce((a, b) -> a + ", " + b).orElse("") + "]";
-    combinedProxy = new ProxyInfo<>(new FollowerReadProxy(), combinedInfo);
-  }
-
-  @Override
-  protected HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> getLeaderProxy() {
-    return leaderProxy;
-  }
-
-  @Override
-  public Class<OzoneManagerProtocolPB> getInterface() {
-    return OzoneManagerProtocolPB.class;
+    super(leaderProxy, followerReadConsistencyType, leaderReadConsistencyType, defaultFollowerReadEnabled);
+    this.combinedProxy = new ProxyInfo<>(new HadoopRpcFollowerReadProxy(), super.getProxy().proxyInfo);
   }
 
   @Override
   public ProxyInfo<OzoneManagerProtocolPB> getProxy() {
     return combinedProxy;
-  }
-
-  @Override
-  public void performFailover(OzoneManagerProtocolPB currProxy) {
-    // Since FollowerReadProxy might use or fall back to leader-based failover logic,
-    // we should delegate the failover logic to the leader's failover.
-    leaderProxy.performFailover(currProxy);
-  }
-
-  public RetryPolicy getRetryPolicy(int maxFailovers) {
-    // We use the OMFailoverProxyProviderBase's RetryPolicy instead of using our own retry policy
-    // for a few reasons
-    // 1. We want to ensure that the retry policy behavior remains the same when we use the leader proxy
-    //    (when follower read is disabled or using write request)
-    // 2. The FollowerReadProxy is also written so that the thrown exception is handled by the
-    //    OMFailoverProxyProviderbase's RetryPolicy
-    return leaderProxy.getRetryPolicy(maxFailovers);
   }
 
   /**
@@ -131,14 +60,24 @@ public class HadoopRpcOMFollowerReadFailoverProxyProvider extends FollowerReadFa
    * ReadConsistencyProxy
    * └── RetryProxy
    *     └── HadoopRpcOMFollowerReadFailoverProxyProvider
-   *         ├── FollowerReadProxy
+   *         ├── HadoopRpcFollowerReadProxy
    *         └── HadoopRpcOMFailoverProxyProvider (leaderProxy)
    * }</pre>
    */
+  @Override
   public OzoneManagerProtocolPB newProxy(int maxFailovers) {
-    OzoneManagerProtocolPB retryProxy = (OzoneManagerProtocolPB) RetryProxy.create(
-        OzoneManagerProtocolPB.class, this, getRetryPolicy(maxFailovers));
-    return new ReadConsistencyProxy(retryProxy);
+    return new ReadConsistencyProxy(super.newProxy(maxFailovers));
+  }
+
+  private class HadoopRpcFollowerReadProxy extends FollowerReadProxy implements RpcProxy {
+    @Override
+    public ConnectionId getConnectionId() {
+      // Read the proxy through the synchronized accessor instead of the inherited public field.
+      // With DNS-refresh-on-failure, OMProxyInfo mutates the proxy field under its monitor, so a direct
+      // unsynchronized field read can return a stale reference after a refresh swaps the proxy.
+      return RPC.getConnectionIdForProxy(isOmServiceSupportsFollowerRead()
+          ? getCurrentProxy().getProxy() : getLeaderProxy().getProxy().getProxy());
+    }
   }
 
   private class ReadConsistencyProxy implements OzoneManagerProtocolPB, RpcProxy {
@@ -171,203 +110,4 @@ public class HadoopRpcOMFollowerReadFailoverProxyProvider extends FollowerReadFa
       HadoopRpcOMFollowerReadFailoverProxyProvider.this.close();
     }
   }
-
-  @VisibleForTesting
-  public ProxyInfo<OzoneManagerProtocolPB> getLastProxy() {
-    return lastProxy;
-  }
-
-  /**
-   * Return the proxy of the OM node currently used for follower read.
-   */
-  @VisibleForTesting
-  public OMProxyInfo<OzoneManagerProtocolPB> getCurrentProxy() {
-    return leaderProxy.createOMProxyIfNeeded(getCurrentFollowerReadNodeId());
-  }
-
-  /**
-   * A protocol implementation that redirects incoming requests to followers.
-   * <p>
-   * If follower reads are enabled, attempt to send read operations to the
-   * current proxy which can be either a leader or follower. If the current
-   * proxy's OM node fails, adjust the current proxy and return on the next one.
-   * <p>
-   * Write requests are always forwarded to the leader.
-   */
-  private class FollowerReadProxy implements OzoneManagerProtocolPB, RpcProxy {
-
-    @Override
-    public OMResponse submitRequest(RpcController controller, OMRequest omRequest) throws ServiceException {
-      lastProxy = null;
-      ReadConsistency readConsistency = getReadConsistency(omRequest);
-      if (shouldUseFollowerRead(omRequest)) {
-        int failedCount = 0;
-        for (int i = 0; i < getOMNodeCount(); i++) {
-          final String nodeId = selectFollowerReadNodeId(readConsistency);
-          if (nodeId == null) {
-            break;
-          }
-          final OMProxyInfo<OzoneManagerProtocolPB> selected = leaderProxy.getOMProxyMap().get(nodeId);
-          if (selected == null) {
-            // Removed by a concurrent OM list refresh; select again from the refreshed OM nodes.
-            continue;
-          }
-          final OMProxyInfo<OzoneManagerProtocolPB> current = leaderProxy.createOMProxyIfNeeded(selected);
-          LOG.debug("Attempting to service submitRequest with cmdType {} using proxy {}",
-              omRequest.getCmdType(), current.proxyInfo);
-          try {
-            final OMResponse response = current.getProxy().submitRequest(controller, omRequest);
-            lastProxy = current;
-            LOG.debug("Invocation of submitRequest with cmdType {} using {} was successful",
-                omRequest.getCmdType(), current.proxyInfo);
-            return response;
-          } catch (Throwable failure) {
-            LOG.debug("Invocation of submitRequest with cmdType {} using proxy {} failed",
-                omRequest.getCmdType(), current.proxyInfo, failure);
-            if (!(failure instanceof Exception)) {
-              throw toServiceException(failure);
-            }
-            Exception e = (Exception) failure;
-            if (e instanceof InterruptedIOException ||
-                e instanceof InterruptedException) {
-              // If interrupted, do not retry.
-              LOG.warn("Invocation returned interrupted exception on [{}];",
-                  current.proxyInfo, e);
-              throw toServiceException(e);
-            }
-
-            if (e instanceof ServiceException) {
-              OMNotLeaderException notLeaderException =
-                  getNotLeaderException(e);
-              if (notLeaderException != null) {
-                // We should disable follower read here since this means
-                // the OM follower does not support / disable follower read or something is misconfigured
-                LOG.debug("Encountered OMNotLeaderException from {}. " +
-                    "Disable OM follower read and retry OM leader directly.", current.proxyInfo);
-                disableFollowerRead();
-                // Break here instead of throwing exception so that it is not counted
-                // as a failover
-                break;
-              }
-
-              OMLeaderNotReadyException leaderNotReadyException =
-                  getLeaderNotReadyException(e);
-              if (leaderNotReadyException != null) {
-                LOG.debug("Encountered OMLeaderNotReadyException from {}. " +
-                    "Directly throw the exception to trigger retry", current.proxyInfo);
-                // Throw here to trigger retry since we already communicate to the leader
-                // If we break here instead, we will retry the same leader again without waiting
-                throw toServiceException(e);
-              }
-
-              ReadIndexException readIndexException = getReadIndexException(e);
-              if (readIndexException != null) {
-                // This should trigger failover in the following shouldFailover
-                LOG.debug("Encountered ReadIndexException from {}. ", current.proxyInfo);
-              }
-
-              ReadException readException = getReadException(e);
-              if (readException != null) {
-                // This should trigger failover in the following shouldFailover
-                LOG.debug("Encountered ReadException from {}. ", current.proxyInfo);
-              }
-            }
-
-            if (!leaderProxy.shouldFailover(e)) {
-              // We reuse the leader proxy provider failover since we want to ensure
-              // if the follower read proxy decides that the exception should be failed,
-              // the leader proxy provider failover retry policy (i.e. OMFailoverProxyProviderBase#getRetryPolicy)
-              // should also fail the call.
-              // Otherwise, if the follower read proxy decides the exception should be failed, but
-              // the leader decides to failover to the its next proxy, the follower read proxy remains
-              // unchanged and the next read calls might query the same failing OM node and
-              // fail indefinitely.
-              LOG.debug("Invocation with cmdType {} returned exception on [{}] that cannot be retried; " +
-                      "{} failure(s) so far",
-                  omRequest.getCmdType(), current.proxyInfo, failedCount, e);
-              throw toServiceException(e);
-            } else {
-              failedCount++;
-              LOG.warn(
-                  "Invocation with cmdType {} returned exception on [{}]; {} failure(s) so far",
-                  omRequest.getCmdType(), current.proxyInfo, failedCount, e);
-              changeFollowerReadNodeId(nodeId);
-            }
-          }
-        }
-
-        // Only log message if there are actual follower failures.
-        // Getting here with failedCount = 0 could
-        // be that there is simply no Follower node running at all.
-        if (failedCount > 0) {
-          // If we get here, it means all followers have failed.
-          LOG.warn("{} nodes have failed for submitRequest with cmdType {}."
-                  + " Falling back to leader.", failedCount,
-              omRequest.getCmdType());
-        } else {
-          if (LOG.isDebugEnabled()) {
-            LOG.debug("Read falling back to leader without follower read "
-                + "fail, is there no follower node running?");
-          }
-        }
-      }
-
-      // Either all followers have failed, follower reads are disabled,
-      // or this is a write request. In any case, forward the request to
-      // the leader OM.
-      LOG.debug("Using leader-based failoverProxy to service submitRequest");
-      final OMProxyInfo<OzoneManagerProtocolPB> currentLeaderProxy = leaderProxy.getProxy();
-      try {
-        OMResponse response = currentLeaderProxy.getProxy().submitRequest(controller, omRequest);
-        lastProxy = currentLeaderProxy;
-        return response;
-      } catch (Throwable e) {
-        LOG.debug("Exception thrown from leader-based failoverProxy", e);
-        // This exception will be handled by the OMFailoverProxyProviderBase#getRetryPolicy
-        // (see getRetryPolicy). This ensures that the leader-only failover should still work.
-        throw toServiceException(e);
-      }
-    }
-
-    @Override
-    public void close() throws IOException {
-      // The provider owns the underlying OM proxies.
-    }
-
-    @Override
-    public ConnectionId getConnectionId() {
-      // Read the proxy through the synchronized accessor instead of the
-      // inherited public field. With DNS-refresh-on-failure, OMProxyInfo
-      // mutates the proxy field under its monitor, so a direct
-      // unsynchronized field read can return a stale reference long
-      // after the refresh has installed the replacement (no happens-
-      // before edge between the writer's swap and an unsynchronized
-      // reader). Reference reads are atomic per JLS so this is a
-      // visibility hazard, not a tearing one -- but the outcome is the
-      // same: a stale proxy whose underlying connection has been
-      // stopped is dialed instead of the live replacement.
-      return RPC.getConnectionIdForProxy(isOmServiceSupportsFollowerRead()
-          ? getCurrentProxy().getProxy() : leaderProxy.getProxy().getProxy());
-    }
-  }
-
-  @Override
-  public synchronized void close() throws IOException {
-    // All the proxies are stored in the underlying leaderProxy
-    // so we invoke close on the underlying leaderProxy
-    leaderProxy.close();
-  }
-
-  @VisibleForTesting
-  public List<OMProxyInfo<OzoneManagerProtocolPB>> getOMProxies() {
-    return leaderProxy.getOMProxies();
-  }
-
-  /**
-   * Preserve ServiceException instances and wrap other failures in the protocol's declared exception type.
-   */
-  private static ServiceException toServiceException(Throwable e) {
-    return e instanceof ServiceException ? (ServiceException) e : new ServiceException(e);
-  }
-
 }

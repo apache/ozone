@@ -48,7 +48,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.StringUtils;
 import org.apache.hadoop.hdds.utils.db.CodecRegistry;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedColumnFamilyOptions;
@@ -212,7 +211,7 @@ class TestMergeJoinSnapDiffWriter {
       }).when(store).multiGetFromEdgeValues(any());
 
       long reportIndex = writeReport(mockManagerWithRealDeleteRetention(), store,
-          BUCKET_OBJECT_ID, true, false, null).getKey();
+          BUCKET_OBJECT_ID, true, false, null).entryCount();
 
       assertEquals(2, multiGetCalls.get());
       assertEquals(1001, reportIndex);
@@ -368,11 +367,11 @@ class TestMergeJoinSnapDiffWriter {
       store.flushWrites();
 
       AtomicReference<Double> progress = new AtomicReference<>(0.0);
-      Pair<Long, String> reportMeta = writeReport(mockManagerPassthroughDeletes(), store,
+      ReportWriteResult reportMeta = writeReport(mockManagerPassthroughDeletes(), store,
           BUCKET_OBJECT_ID, true, true, progress::set);
       assertEquals(1.0, progress.get());
       // Successful write with unordered outcome is what SnapshotDiffManager marks DONE with.
-      assertEquals(2L, reportMeta.getKey().longValue());
+      assertEquals(2L, reportMeta.entryCount());
       assertFalse(store.isReportDependencyOrdered());
 
       List<DiffReportEntry> entries = store.readReportEntriesForTest();

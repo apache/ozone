@@ -741,9 +741,11 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     if (configurator.getScmNodeManager() != null) {
       scmNodeManager = configurator.getScmNodeManager();
     } else {
-      scmNodeManager = new SCMNodeManager(conf, scmStorageConfig, eventQueue,
+      final SCMNodeManager nodeManager = new SCMNodeManager(conf, scmStorageConfig, eventQueue,
           clusterMap, scmContext, versionManager,
           this::resolveNodeLocation);
+      reconfigurationHandler.register(nodeManager.getChainedPipelineConfig());
+      scmNodeManager = nodeManager;
     }
 
     placementMetrics = SCMContainerPlacementMetrics.create();
@@ -1276,7 +1278,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     if (state != StorageState.INITIALIZED) {
       try {
         if (clusterId != null && !clusterId.isEmpty()) {
-          // clusterId must be an UUID
+          // clusterId must be a UUID
           Objects.requireNonNull(UUID.fromString(clusterId), "clusterId UUID == null");
           scmStorageConfig.setClusterId(clusterId);
         }
@@ -1545,6 +1547,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
           getClientRpcAddress()));
     }
 
+    scmHAMetrics = SCMHAMetrics.create(getScmId(), scmContext);
     scmHAManager.start();
 
     ms = HddsServerUtil
@@ -1591,9 +1594,6 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     }
 
     setStartTime();
-
-    RaftPeerId leaderId = getScmHAManager().getRatisServer().getLeaderId();
-    scmHAMetricsUpdate(Objects.toString(leaderId, null));
 
     if (scmCertificateClient != null) {
       // In case root CA certificate is rotated during this SCM is offline
@@ -1749,7 +1749,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     }
 
     if (scmHAMetrics != null) {
-      SCMHAMetrics.unRegister();
+      scmHAMetrics.unRegister();
     }
 
     IOUtils.cleanupWithLogger(LOG, pipelineManager);
@@ -2348,13 +2348,6 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     }
     return getScmHAManager().getRatisServer().getDivision()
         .getGroup().getPeer(RaftPeerId.valueOf(scmId)) != null;
-  }
-
-  public void scmHAMetricsUpdate(String leaderId) {
-    // unregister, in case metrics already exist
-    // so that the metric tags will get updated.
-    SCMHAMetrics.unRegister();
-    scmHAMetrics = SCMHAMetrics.create(getScmId(), leaderId);
   }
 
   @Override

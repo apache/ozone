@@ -1821,8 +1821,10 @@ public class SCMClientProtocolServer implements
       // Jobs are kept in memory by the SCM leader that started them, so after a leader change the new leader does
       // not know them either.
       final IOException ex = new NonRetriableException("Container ID export job not found: " + jobId
-          + ". It may have been evicted, or this SCM may have restarted or taken over as leader after the SCM that"
-          + " started the job, since only that SCM knows the job. Submit the export again.");
+          + ". Only the SCM that ran a job knows it, so the job may have been evicted, or this SCM may have restarted"
+          + " or taken over as leader since. A finished export may still be on the SCM that ran it: before submitting"
+          + " the export again, look for a file named *_job" + jobId + ".tar.gz in the exports directory under the"
+          + " SCM DB directory of each SCM.");
       AUDIT.logReadFailure(buildAuditMessageForFailure(SCMAction.GET_CONTAINER_ID_EXPORT_STATUS, auditMap, ex));
       throw ex;
     }
@@ -1830,6 +1832,9 @@ public class SCMClientProtocolServer implements
     final GetContainerIdExportStatusResponseProto.Builder status = jobStatus.toBuilder();
     if (scm.getHostname() != null) {
       status.setScmHostname(scm.getHostname());
+    }
+    if (scm.getSCMNodeId() != null) {
+      status.setScmNodeId(scm.getSCMNodeId());
     }
     return status.build();
   }

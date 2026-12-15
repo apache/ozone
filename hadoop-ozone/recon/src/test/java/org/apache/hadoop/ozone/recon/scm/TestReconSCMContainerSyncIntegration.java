@@ -59,12 +59,16 @@ import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolPro
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerReplica;
+import org.apache.hadoop.hdds.scm.container.ContainerStateManagerImpl;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline;
 import org.apache.hadoop.hdds.scm.ha.SCMHADBTransactionBuffer;
 import org.apache.hadoop.ozone.recon.ReconServerConfigKeys;
 import org.apache.hadoop.ozone.recon.metrics.ReconScmContainerSyncMetrics;
 import org.apache.hadoop.ozone.recon.spi.StorageContainerServiceProvider;
+import org.apache.ozone.test.GenericTestUtils;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -72,6 +76,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.event.Level;
 
 /**
  * Integration tests for {@link ReconStorageContainerSyncHelper} and
@@ -1056,6 +1061,21 @@ public class TestReconSCMContainerSyncIntegration
   class LargeScaleTests {
 
     private static final int LARGE_COUNT = 100_000;
+
+    @BeforeAll
+    static void quietPerContainerLogs() {
+      GenericTestUtils.setLogLevel(ReconContainerManager.class, Level.ERROR);
+      GenericTestUtils.setLogLevel(ContainerStateManagerImpl.class, Level.ERROR);
+      // WARN keeps the reasons for failed state transitions
+      GenericTestUtils.setLogLevel(ReconStorageContainerSyncHelper.class, Level.WARN);
+    }
+
+    @AfterAll
+    static void restorePerContainerLogs() {
+      GenericTestUtils.setLogLevel(ReconContainerManager.class, Level.INFO);
+      GenericTestUtils.setLogLevel(ContainerStateManagerImpl.class, Level.INFO);
+      GenericTestUtils.setLogLevel(ReconStorageContainerSyncHelper.class, Level.INFO);
+    }
 
     @BeforeEach
     void configLargeBatchSize() throws IOException {

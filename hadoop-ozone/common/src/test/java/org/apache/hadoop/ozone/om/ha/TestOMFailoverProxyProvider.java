@@ -680,13 +680,13 @@ public class TestOMFailoverProxyProvider {
     }
   }
 
-  private static class GrpcServiceListProvider extends GrpcOMFailoverProxyProvider<OzoneManagerProtocolPB> {
+  private static class GrpcServiceListProvider extends GrpcOMFailoverProxyProvider {
     private final List<String> requestedNodeIds = new ArrayList<>();
     private OMResponse response;
     private IOException exception;
 
     GrpcServiceListProvider(OzoneConfiguration conf) throws IOException {
-      super(conf, UserGroupInformation.getCurrentUser(), OM_SERVICE_ID, OzoneManagerProtocolPB.class);
+      super(conf, UserGroupInformation.getCurrentUser(), OM_SERVICE_ID, address -> null);
     }
 
     @Override

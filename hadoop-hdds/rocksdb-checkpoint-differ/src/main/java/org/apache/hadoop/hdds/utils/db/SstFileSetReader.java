@@ -19,10 +19,12 @@ package org.apache.hadoop.hdds.utils.db;
 
 import static org.apache.hadoop.hdds.utils.db.IteratorType.KEY_ONLY;
 
+import com.google.common.primitives.UnsignedBytes;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -44,12 +46,32 @@ import org.rocksdb.RocksDBException;
  */
 public class SstFileSetReader {
 
+  /**
+   * Table property set by RocksDB {@link org.rocksdb.SstFileWriter} on externally written SSTs.
+   * Regular flush/compaction SSTs do not carry it.
+   */
+  public static final String EXTERNAL_SST_FILE_VERSION_PROPERTY = "rocksdb.external_sst_file.version";
+
   private final Collection<Path> sstFiles;
 
   private volatile long estimatedTotalKeys = -1;
 
   public SstFileSetReader(final Collection<Path> sstFiles) {
     this.sstFiles = sstFiles;
+  }
+
+  /**
+   * {@code true} when {@code sstFile} was produced by an external SST writer (pruned backup or ingest).
+   */
+  public static boolean hasExternalSstFile(Path sstFile) throws RocksDatabaseException {
+    try (ManagedOptions options = new ManagedOptions();
+         ManagedSstFileReader fileReader = new ManagedSstFileReader(options)) {
+      fileReader.open(sstFile.toAbsolutePath().normalize().toString());
+      Map<String, String> userProps = fileReader.getTableProperties().getUserCollectedProperties();
+      return userProps != null && userProps.containsKey(EXTERNAL_SST_FILE_VERSION_PROPERTY);
+    } catch (RocksDBException e) {
+      throw new RocksDatabaseException("Failed to read SST table properties: " + sstFile, e);
+    }
   }
 
   public long getEstimatedTotalKeys() throws RocksDatabaseException {
@@ -128,6 +150,38 @@ public class SstFileSetReader {
     return itr;
   }
 
+  public ClosableIterator<byte[]> getKeyStreamWithTombstone(byte[] lowerBound, byte[] upperBound) {
+    return new MultipleSstFileByteIterator(sstFiles) {
+      private ManagedOptions options;
+      private ManagedSlice lowerBoundSlice;
+      private ManagedSlice upperBoundSlice;
+
+      @Override
+      protected void init() {
+        this.options = new ManagedOptions();
+        if (lowerBound != null && lowerBound.length > 0) {
+          this.lowerBoundSlice = new ManagedSlice(lowerBound);
+        }
+        if (upperBound != null && upperBound.length > 0) {
+          this.upperBoundSlice = new ManagedSlice(upperBound);
+        }
+      }
+
+      @Override
+      protected ClosableIterator<byte[]> getKeyIteratorForFile(String file) {
+        return new ManagedRawSstFileIterator<>(file, options, lowerBoundSlice, upperBoundSlice,
+            keyValue -> keyValue.getKey().getArray(), KEY_ONLY);
+      }
+
+      @Override
+      public void close() throws UncheckedIOException {
+        super.close();
+        options.close();
+        IOUtils.closeQuietly(lowerBoundSlice, upperBoundSlice);
+      }
+    };
+  }
+
   public ClosableIterator<String> getKeyStreamWithTombstone(String lowerBound, String upperBound)
       throws CodecException {
     final MultipleSstFileIterator<String> itr = new MultipleSstFileIterator<String>(sstFiles) {
@@ -151,7 +205,7 @@ public class SstFileSetReader {
 
       @Override
       protected ClosableIterator<String> getKeyIteratorForFile(String file) {
-        return new ManagedRawSstFileIterator(file, options, lowerBoundSlice, upperBoundSlice,
+        return new ManagedRawSstFileIterator<>(file, options, lowerBoundSlice, upperBoundSlice,
             keyValue -> StringCodec.get().fromCodecBuffer(keyValue.getKey()), KEY_ONLY);
       }
 
@@ -165,13 +219,13 @@ public class SstFileSetReader {
     return itr;
   }
 
-  private static class ManagedRawSstFileIterator implements ClosableIterator<String> {
+  private static class ManagedRawSstFileIterator<T> implements ClosableIterator<T> {
     private final ManagedRawSSTFileReader fileReader;
-    private final ManagedRawSSTFileIterator<String> fileReaderIterator;
+    private final ManagedRawSSTFileIterator<T> fileReaderIterator;
     private static final int READ_AHEAD_SIZE = 2 * 1024 * 1024;
 
     ManagedRawSstFileIterator(String path, ManagedOptions options, ManagedSlice lowerBound, ManagedSlice upperBound,
-                              Function<KeyValue, String> keyValueFunction, IteratorType type) {
+                              Function<KeyValue, T> keyValueFunction, IteratorType type) {
       this.fileReader = new ManagedRawSSTFileReader(options, path, READ_AHEAD_SIZE);
       this.fileReaderIterator = fileReader.newIterator(keyValueFunction, lowerBound, upperBound, type);
     }
@@ -188,7 +242,7 @@ public class SstFileSetReader {
     }
 
     @Override
-    public String next() {
+    public T next() {
       return fileReaderIterator.next();
     }
   }
@@ -226,4 +280,30 @@ public class SstFileSetReader {
     }
   }
 
+  private abstract static class MultipleSstFileByteIterator
+      extends MinHeapMergeIterator<byte[], ClosableIterator<byte[]>, byte[]> {
+    private static final Comparator<byte[]> BYTE_COMPARATOR = UnsignedBytes.lexicographicalComparator();
+    private final List<Path> sstFiles;
+
+    private MultipleSstFileByteIterator(Collection<Path> sstFiles) {
+      super(sstFiles.size(), BYTE_COMPARATOR);
+      init();
+      this.sstFiles = sstFiles.stream().map(Path::toAbsolutePath).collect(Collectors.toList());
+    }
+
+    protected abstract void init();
+
+    protected abstract ClosableIterator<byte[]> getKeyIteratorForFile(String file) throws IOException;
+
+    @Override
+    protected ClosableIterator<byte[]> getIterator(int idx) throws IOException {
+      return getKeyIteratorForFile(sstFiles.get(idx).toString());
+    }
+
+    @Override
+    protected byte[] merge(Map<Integer, byte[]> keys) {
+      return keys.values().stream().findAny()
+          .orElseThrow(() -> new NoSuchElementException("All values are null from all iterators."));
+    }
+  }
 }
