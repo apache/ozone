@@ -59,11 +59,13 @@ import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolPro
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerReplica;
+import org.apache.hadoop.hdds.scm.container.ContainerStateManagerImpl;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline;
 import org.apache.hadoop.hdds.scm.ha.SCMHADBTransactionBuffer;
 import org.apache.hadoop.ozone.recon.ReconServerConfigKeys;
 import org.apache.hadoop.ozone.recon.metrics.ReconScmContainerSyncMetrics;
 import org.apache.hadoop.ozone.recon.spi.StorageContainerServiceProvider;
+import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -72,6 +74,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.event.Level;
 
 /**
  * Integration tests for {@link ReconStorageContainerSyncHelper} and
@@ -1056,6 +1059,22 @@ public class TestReconSCMContainerSyncIntegration
   class LargeScaleTests {
 
     private static final int LARGE_COUNT = 100_000;
+
+    @BeforeEach
+    void quietPerContainerLogs() {
+      setPerContainerLogLevel(Level.ERROR);
+    }
+
+    @AfterEach
+    void restorePerContainerLogs() {
+      setPerContainerLogLevel(Level.INFO);
+    }
+
+    private void setPerContainerLogLevel(Level level) {
+      GenericTestUtils.setLogLevel(ReconContainerManager.class, level);
+      GenericTestUtils.setLogLevel(ReconStorageContainerSyncHelper.class, level);
+      GenericTestUtils.setLogLevel(ContainerStateManagerImpl.class, level);
+    }
 
     @BeforeEach
     void configLargeBatchSize() throws IOException {
