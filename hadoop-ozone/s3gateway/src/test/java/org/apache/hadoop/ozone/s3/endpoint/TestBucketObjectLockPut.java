@@ -28,10 +28,15 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BAD_DIGEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_OWNER_MISMATCH;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_DIGEST;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CHECKSUM_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEADER;
+import static org.apache.ozone.test.MetricsAsserts.assertCounter;
+import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
+import static org.apache.ozone.test.MetricsAsserts.getMetrics;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -47,12 +52,14 @@ import javax.ws.rs.HttpMethod;
 import javax.ws.rs.core.Response;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.metrics2.MetricsRecordBuilder;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
+import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -83,9 +90,12 @@ public class TestBucketObjectLockPut {
 
   @Test
   void enablesObjectLockWithoutDefaultRetention() throws Exception {
+    MetricsRecordBuilder before = getMetrics(endpoint.getMetrics());
+
     assertSucceeds(() -> put(configuration(ENABLED)));
     verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, BucketRetention.empty());
     verify(proxy, never()).getBucketDetails(any(), any());
+    assertPutMetricsIncremented("PutBucketObjectLockConfigurationSuccess", before);
   }
 
   @Test
@@ -97,31 +107,54 @@ public class TestBucketObjectLockPut {
   }
 
   @Test
+  void forwardsDurationForOmDateValidation() throws Exception {
+    String rule = "<Mode>COMPLIANCE</Mode><Days>" + Long.MAX_VALUE + "</Days>";
+
+    assertSucceeds(() -> put(configuration(ENABLED + defaultRetention(rule))));
+    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET,
+        new BucketRetention(COMPLIANCE, new RetentionDuration(DAYS, Long.MAX_VALUE), null));
+  }
+
+  @Test
   void rejectsMalformedXml() throws Exception {
+    MetricsRecordBuilder before = getMetrics(endpoint.getMetrics());
+
     assertErrorResponse(MALFORMED_XML, () -> put("<ObjectLockConfiguration>"));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
+    assertPutMetricsIncremented("PutBucketObjectLockConfigurationFailure", before);
   }
 
   @Test
-  void rejectsDisablingAndAmbiguousDurations() throws Exception {
-    assertErrorResponse(INVALID_ARGUMENT,
-        () -> put(configuration("<ObjectLockEnabled>Disabled</ObjectLockEnabled>")));
-    assertErrorResponse(INVALID_ARGUMENT, () -> put(configuration(ENABLED +
+  void rejectsMalformedRetentionFields() throws Exception {
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration("")));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration("<ObjectLockEnabled>Disabled</ObjectLockEnabled>")));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED + "<Rule/>")));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED + defaultRetention("<Days>7</Days>"))));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED +
+        defaultRetention("<Mode>COMPLIANCE</Mode><DefaultEventHold/>"))));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED +
+        defaultRetention("<Mode>UNKNOWN</Mode><Days>7</Days>"))));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED +
         defaultRetention("<Mode>GOVERNANCE</Mode><Days>7</Days><Years>1</Years>"))));
+    assertErrorResponse(MALFORMED_XML, () -> put(configuration(ENABLED +
+        defaultRetention("<Mode>COMPLIANCE</Mode><Days>abc</Days>"))));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
   }
 
   @Test
-  void rejectsDefaultRetentionWithoutDurationOrEventHold() throws Exception {
+  void rejectsMissingOrNonPositiveRetentionDuration() throws Exception {
     assertErrorResponse(INVALID_ARGUMENT,
         () -> put(configuration(ENABLED + defaultRetention("<Mode>COMPLIANCE</Mode>"))));
+    assertErrorResponse(INVALID_ARGUMENT,
+        () -> put(configuration(ENABLED + defaultRetention("<Mode>COMPLIANCE</Mode><Days>0</Days>"))));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
   }
 
   @Test
   void rejectsDefaultEventHoldLongerThanRetention() throws Exception {
-    assertErrorResponse(INVALID_ARGUMENT, () -> put(configuration(ENABLED + defaultRetention(
+    OS3Exception error = assertErrorResponse(INVALID_REQUEST, () -> put(configuration(ENABLED + defaultRetention(
         "<Mode>COMPLIANCE</Mode><Days>30</Days><DefaultEventHold><Days>40</Days></DefaultEventHold>"))));
+    assertEquals("Event hold duration must not exceed default retention duration", error.getErrorMessage());
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
   }
 
@@ -190,6 +223,13 @@ public class TestBucketObjectLockPut {
   void rejectsXmlOverBodySizeLimit() throws Exception {
     assertErrorResponse(PAYLOAD_TOO_LARGE, () -> put(configurationWithSize(MAX_BODY_BYTES + 1)));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
+  }
+
+  private void assertPutMetricsIncremented(String counter, MetricsRecordBuilder before) {
+    MetricsRecordBuilder after = getMetrics(endpoint.getMetrics());
+    String latencySamples = counter + "LatencyNsNumOps";
+    assertCounter(counter, getLongCounter(counter, before) + 1, after);
+    assertCounter(latencySamples, getLongCounter(latencySamples, before) + 1, after);
   }
 
   private void stubLinkedBucket() throws IOException {
