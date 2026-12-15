@@ -23,7 +23,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
@@ -100,10 +99,10 @@ public class ResolvedBucket {
     return Collections.unmodifiableList(new ArrayList<>(linkChain));
   }
 
-  public ResolvedBucket(Pair<String, String> requested,
-      Pair<String, String> real, String owner, BucketLayout bucketLayout) {
-    this(requested.getLeft(), requested.getRight(),
-        real.getLeft(), real.getRight(),
+  public ResolvedBucket(VolumeBucket requested, VolumeBucket real,
+      String owner, BucketLayout bucketLayout) {
+    this(requested.getVolumeName(), requested.getBucketName(),
+        real.getVolumeName(), real.getBucketName(),
         owner, bucketLayout);
   }
 

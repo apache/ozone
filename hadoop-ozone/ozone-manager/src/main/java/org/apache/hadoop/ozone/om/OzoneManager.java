@@ -168,7 +168,6 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.management.ObjectName;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.crypto.key.KeyProvider;
@@ -5548,34 +5547,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       resolved = resolveBucketLink(requested, linkChain, null, null, null, allowDanglingBuckets, aclEnabled);
     }
     return new ResolvedBucket(requested.getVolumeName(), requested.getBucketName(), resolved, linkChain);
-  }
-
-  // TODO : The Pair overloads below are for callers not yet migrated to VolumeBucket.
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested)
-      throws IOException {
-    return resolveBucketLink(toVolumeBucket(requested));
-  }
-
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-      OMClientRequest omClientRequest)
-      throws IOException {
-    return resolveBucketLink(toVolumeBucket(requested), omClientRequest);
-  }
-
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-                                          boolean allowDanglingBuckets) throws IOException {
-    return resolveBucketLink(toVolumeBucket(requested), allowDanglingBuckets);
-  }
-
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-                                          boolean allowDanglingBuckets,
-                                          boolean aclEnabled)
-      throws IOException {
-    return resolveBucketLink(toVolumeBucket(requested), allowDanglingBuckets, aclEnabled);
-  }
-
-  private static VolumeBucket toVolumeBucket(Pair<String, String> volumeAndBucket) {
-    return new VolumeBucket(volumeAndBucket.getLeft(), volumeAndBucket.getRight());
   }
 
   private OmBucketInfo resolveBucketLink(
