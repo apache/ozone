@@ -40,6 +40,23 @@ final class ObjectLockConfiguration {
   @XmlElement(name = "Rule")
   private Rule rule;
 
+  static ObjectLockConfiguration fromBucketRetention(BucketRetention retention) {
+    ObjectLockConfiguration configuration = new ObjectLockConfiguration();
+    configuration.enabled = "Enabled";
+    if (!retention.isEmpty()) {
+      DefaultRetention defaultRetention = new DefaultRetention();
+      defaultRetention.mode = retention.getRetentionMode().name();
+      defaultRetention.setDuration(retention.getDuration());
+      if (retention.getDefaultEventHold() != null) {
+        defaultRetention.eventHold = new Duration();
+        defaultRetention.eventHold.setDuration(retention.getDefaultEventHold());
+      }
+      configuration.rule = new Rule();
+      configuration.rule.defaultRetention = defaultRetention;
+    }
+    return configuration;
+  }
+
   BucketRetention toBucketRetention(String bucketName) {
     if (!"Enabled".equals(enabled)) {
       throw newError(MALFORMED_XML, bucketName).withMessage("ObjectLockEnabled must be Enabled");
@@ -87,6 +104,17 @@ final class ObjectLockConfiguration {
     private String days;
     @XmlElement(name = "Years")
     private String years;
+
+    void setDuration(RetentionDuration duration) {
+      if (duration != null) {
+        String value = Long.toString(duration.getDuration());
+        if (duration.getTimeUnit() == RetentionTimeUnit.DAYS) {
+          days = value;
+        } else {
+          years = value;
+        }
+      }
+    }
 
     RetentionDuration toDuration(String bucketName) {
       if (days == null && years == null) {

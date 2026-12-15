@@ -81,14 +81,21 @@ public class TestOmKeyInfo {
     OmKeyInfo legacy = OmKeyInfo.getFromProtobuf(proto.toBuilder()
         .clearRetention().clearLegalHold().build());
     assertNull(legacy.getRetention());
-    assertFalse(legacy.getLegalHold());
+    assertNull(legacy.getLegalHold());
     OzoneManagerProtocolProtos.KeyInfo legacyProto = legacy.getProtobuf(ClientVersion.CURRENT);
     assertFalse(legacyProto.hasRetention());
     assertFalse(legacyProto.hasLegalHold());
+
+    // OFF is stored, so it is not the same as a legal hold that was never set.
     OmKeyInfo holdOff = legacy.toBuilder().setLegalHold(false).build();
+    assertNotEquals(legacy, holdOff);
     OzoneManagerProtocolProtos.KeyInfo holdOffProto = holdOff.getProtobuf(ClientVersion.CURRENT);
-    assertEquals(legacyProto, holdOffProto);
-    assertFalse(OmKeyInfo.getFromProtobuf(holdOffProto.toBuilder().setLegalHold(false).build()).getLegalHold());
+    assertNotEquals(legacyProto, holdOffProto);
+    assertTrue(holdOffProto.hasLegalHold());
+    assertFalse(holdOffProto.getLegalHold());
+    OmKeyInfo holdOffAfterSerialization = OmKeyInfo.getFromProtobuf(holdOffProto);
+    assertEquals(holdOff, holdOffAfterSerialization);
+    assertEquals(Boolean.FALSE, holdOffAfterSerialization.getLegalHold());
     assertFalse(key.isHsync());
     key = key.withMetadataMutations(
         metadata -> metadata.put(OzoneConsts.HSYNC_CLIENT_ID, "clientid"));
@@ -101,11 +108,48 @@ public class TestOmKeyInfo {
     OmKeyInfo original = createOmKeyInfo(RatisReplicationConfig.getInstance(THREE));
     OmKeyInfo withRetention = original.toBuilder().setRetention(RETENTION).build();
     OmKeyInfo withLegalHold = original.toBuilder().setLegalHold(true).build();
+    OmKeyInfo withLegalHoldOff = original.toBuilder().setLegalHold(false).build();
 
     assertNotEquals(original, withRetention);
     assertNotEquals(original, withLegalHold);
+    assertNotEquals(original, withLegalHoldOff);
     assertTrue(original.isKeyInfoSame(withRetention, false, false, false, false, true));
     assertTrue(original.isKeyInfoSame(withLegalHold, false, false, false, false, true));
+    assertTrue(original.isKeyInfoSame(withLegalHoldOff, false, false, false, false, true));
+  }
+
+  @Test
+  void legalHoldStates() throws IOException {
+    OmKeyInfo notSet = createOmKeyInfo(RatisReplicationConfig.getInstance(THREE));
+    OmKeyInfo off = notSet.toBuilder().setLegalHold(false).build();
+    OmKeyInfo on = notSet.toBuilder().setLegalHold(true).build();
+
+    assertLegalHold(notSet, null);
+    assertLegalHold(off, false);
+    assertLegalHold(on, true);
+    assertNotEquals(notSet, off);
+    assertNotEquals(off, on);
+
+    for (OmKeyInfo key : Arrays.asList(notSet, off, on)) {
+      OzoneManagerProtocolProtos.KeyInfo proto = key.getProtobuf(ClientVersion.CURRENT);
+      OmKeyInfo afterSerialization = OmKeyInfo.getFromProtobuf(proto);
+      assertEquals(key, afterSerialization);
+      assertLegalHold(afterSerialization, key.getLegalHold());
+      assertEquals(key.getLegalHold() != null,
+          OzoneManagerProtocolProtos.KeyInfoProtoLight.parseFrom(proto.toByteArray()).hasLegalHold());
+
+      assertLegalHold(key.copyObject(), key.getLegalHold());
+      assertLegalHold(key.toBuilder().build(), key.getLegalHold());
+
+      OmKeyInfo cleared = key.toBuilder().setLegalHold(null).build();
+      assertLegalHold(cleared, null);
+      assertEquals(notSet, cleared);
+    }
+  }
+
+  private static void assertLegalHold(OmKeyInfo key, Boolean expected) {
+    assertEquals(expected, key.getLegalHold());
+    assertEquals(expected != null, key.getProtobuf(ClientVersion.CURRENT).hasLegalHold());
   }
 
   @Test

@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.protocolPB;
 
+import static org.apache.hadoop.ozone.OzoneManagerVersion.S3_OBJECT_LOCK;
 import static org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature.FILESYSTEM_SNAPSHOT;
 import static org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature.HBASE_SUPPORT;
 import static org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature.MULTITENANCY_SCHEMA;
@@ -71,6 +72,7 @@ import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketDeletedBytes;
 import org.apache.hadoop.ozone.om.helpers.BucketInfoWithS3Context;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.DBUpdates;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
@@ -106,6 +108,7 @@ import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
 import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.upgrade.DisallowedUntilLayoutVersion;
+import org.apache.hadoop.ozone.om.upgrade.DisallowedUntilOmVersion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CancelPrepareResponse;
@@ -119,6 +122,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Finaliz
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.FinalizeUpgradeProgressResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketDeletedBytesRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketDeletedBytesResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketObjectLockConfigRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketObjectLockConfigResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketTaggingRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBucketTaggingResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetCallerIdentityResponse;
@@ -444,6 +449,10 @@ public class OzoneManagerRequestHandler implements RequestHandler {
             getObjectTagging(request.getGetObjectTaggingRequest(),
                 request.getAssumeS3Context());
         responseBuilder.setGetObjectTaggingResponse(getObjectTaggingResponse);
+        break;
+      case GetBucketObjectLockConfig:
+        responseBuilder.setGetBucketObjectLockConfigResponse(
+            getBucketObjectLockConfiguration(request.getGetBucketObjectLockConfigRequest()));
         break;
       case GetObjectRetention:
         GetObjectRetentionResponse getObjectRetentionResponse =
@@ -1561,6 +1570,17 @@ public class OzoneManagerRequestHandler implements RequestHandler {
     impl.checkAdminUserPrivilege("cancel prepare");
 
     return CancelPrepareResponse.newBuilder().build();
+  }
+
+  @DisallowedUntilOmVersion(S3_OBJECT_LOCK)
+  private GetBucketObjectLockConfigResponse getBucketObjectLockConfiguration(
+      GetBucketObjectLockConfigRequest request) throws IOException {
+    BucketRetention retention = impl.getBucketObjectLockConfiguration(request.getVolumeName(), request.getBucketName());
+    GetBucketObjectLockConfigResponse.Builder response = GetBucketObjectLockConfigResponse.newBuilder();
+    if (!retention.isEmpty()) {
+      response.setDefaultRetention(retention.toProto());
+    }
+    return response.build();
   }
 
   private GetLifecycleConfigurationResponse infoLifecycleConfiguration(

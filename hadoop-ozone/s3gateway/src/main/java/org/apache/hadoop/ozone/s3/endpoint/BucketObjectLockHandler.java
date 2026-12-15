@@ -30,6 +30,7 @@ import java.io.InputStream;
 import java.util.function.Supplier;
 import javax.ws.rs.WebApplicationException;
 import javax.ws.rs.core.HttpHeaders;
+import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.hadoop.ozone.audit.S3GAction;
@@ -41,7 +42,7 @@ import org.apache.hadoop.ozone.s3.util.S3Utils;
 import org.apache.ratis.util.MemoizedSupplier;
 
 /**
- * Handles PUT requests for the bucket Object Lock subresource.
+ * Handles GET and PUT requests for the bucket Object Lock subresource.
  */
 class BucketObjectLockHandler extends BucketOperationHandler {
 
@@ -54,6 +55,28 @@ class BucketObjectLockHandler extends BucketOperationHandler {
           return new ObjectLockNamespaceFilter();
         }
       });
+
+  @Override
+  Response handleGetRequest(S3RequestContext context, String bucketName) throws IOException {
+    if (!queryParams().containsKey(QueryParams.OBJECT_LOCK)) {
+      return null;
+    }
+    context.setAction(S3GAction.GET_BUCKET_OBJECT_LOCK_CONFIGURATION);
+
+    Response response;
+    try {
+      verifyExpectedBucketOwner(context, bucketName, getHeaders());
+      BucketRetention retention =
+          getClientProtocol().getBucketObjectLockConfiguration(context.getVolumeName(), bucketName);
+      response = Response.ok(ObjectLockConfiguration.fromBucketRetention(retention), MediaType.APPLICATION_XML_TYPE)
+          .build();
+    } catch (IOException | RuntimeException e) {
+      getMetrics().updateGetBucketObjectLockConfigurationFailureStats(context.getStartNanos());
+      throw e;
+    }
+    getMetrics().updateGetBucketObjectLockConfigurationSuccessStats(context.getStartNanos());
+    return response;
+  }
 
   @Override
   Response handlePutRequest(S3RequestContext context, String bucketName, InputStream body) throws IOException {
@@ -101,10 +124,15 @@ class BucketObjectLockHandler extends BucketOperationHandler {
       }
     }
 
+    verifyExpectedBucketOwner(context, bucketName, headers);
+    getClientProtocol().setBucketObjectLockConfiguration(context.getVolumeName(), bucketName, defaultRetention);
+  }
+
+  private void verifyExpectedBucketOwner(S3RequestContext context, String bucketName, HttpHeaders headers)
+      throws IOException {
     String expectedBucketOwner = headers == null ? null : headers.getHeaderString(EXPECTED_BUCKET_OWNER_HEADER);
     if (expectedBucketOwner != null && !expectedBucketOwner.isEmpty()) {
       S3Owner.verifyBucketOwnerCondition(headers, bucketName, context.getBucket(bucketName).getOwner());
     }
-    getClientProtocol().setBucketObjectLockConfiguration(context.getVolumeName(), bucketName, defaultRetention);
   }
 }

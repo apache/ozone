@@ -126,7 +126,8 @@ public final class OmKeyInfo extends WithParentObjectId
   private final Long expectedDataGeneration;
 
   private final ObjectRetention retention;
-  private final boolean legalHold;
+  // ON (true), OFF (false), or null if a legal hold was never set.
+  private final Boolean legalHold;
 
   // IV of a multipart upload part in an encrypted bucket, set on the part's key.
   private final byte[] partIv;
@@ -158,7 +159,11 @@ public final class OmKeyInfo extends WithParentObjectId
     return retention;
   }
 
-  public boolean getLegalHold() {
+  /**
+   * Returns the legal hold of this key: {@code true} for ON, {@code false} for OFF,
+   * or {@code null} if a legal hold was never set.
+   */
+  public Boolean getLegalHold() {
     return legalHold;
   }
 
@@ -546,7 +551,7 @@ public final class OmKeyInfo extends WithParentObjectId
     private final MapBuilder<String, String> tags;
     private Long expectedDataGeneration = null;
     private ObjectRetention retention;
-    private boolean legalHold;
+    private Boolean legalHold;
     private byte[] partIv;
 
     public Builder() {
@@ -600,7 +605,11 @@ public final class OmKeyInfo extends WithParentObjectId
       return this;
     }
 
-    public Builder setLegalHold(boolean legalHold) {
+    /**
+     * Sets the legal hold to ON ({@code true}) or OFF ({@code false}); both are stored.
+     * {@code null} removes it, as if it was never set.
+     */
+    public Builder setLegalHold(Boolean legalHold) {
       this.legalHold = legalHold;
       return this;
     }
@@ -916,7 +925,7 @@ public final class OmKeyInfo extends WithParentObjectId
     if (retention != null) {
       kb.setRetention(retention.toProto());
     }
-    if (legalHold) {
+    if (legalHold != null) {
       kb.setLegalHold(legalHold);
     }
     return kb.build();
@@ -952,7 +961,9 @@ public final class OmKeyInfo extends WithParentObjectId
     if (keyInfo.hasRetention()) {
       builder.setRetention(ObjectRetention.fromProto(keyInfo.getRetention()));
     }
-    builder.setLegalHold(keyInfo.getLegalHold());
+    if (keyInfo.hasLegalHold()) {
+      builder.setLegalHold(keyInfo.getLegalHold());
+    }
     if (keyInfo.hasObjectID()) {
       builder.setObjectID(keyInfo.getObjectID());
     }
@@ -1054,7 +1065,7 @@ public final class OmKeyInfo extends WithParentObjectId
       return false;
     }
     OmKeyInfo that = (OmKeyInfo) o;
-    return legalHold == that.legalHold && Objects.equals(retention, that.retention)
+    return Objects.equals(legalHold, that.legalHold) && Objects.equals(retention, that.retention)
         && isKeyInfoSame(that, true, true, true, true, true);
   }
 
