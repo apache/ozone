@@ -33,6 +33,8 @@ import org.junit.jupiter.api.Test;
 class TestSCMHAMetrics {
 
   private static final String LEADER_STATE = "SCMHALeaderState";
+  private static final String LAST_TXN_INFO_INDEX = "SCMHALastTransactionInfoIndex";
+  private static final String LAST_FLUSH_TIME_MS = "SCMHALastFlushTimeMs";
   private static final String NODE_ID =
       "scm" + RandomStringUtils.secure().nextNumeric(5);
 
@@ -94,6 +96,8 @@ class TestSCMHAMetrics {
     getMetrics(scmhaMetrics);
 
     // THEN
+    assertGauge(LAST_TXN_INFO_INDEX, 123L, getMetrics(scmhaMetrics));
+    assertGauge(LAST_FLUSH_TIME_MS, 456L, getMetrics(scmhaMetrics));
     assertEquals(123L, scmhaMetrics.getSCMHAMetricsInfoLastTransactionInfoIndex());
     assertEquals(456L, scmhaMetrics.getSCMHAMetricsInfoLastFlushTimeMs());
   }

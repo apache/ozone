@@ -742,59 +742,68 @@
       {
         "current": {
           "selected": false,
-          "text": "scm-0:9883",
-          "value": "scm-0:9883"
+          "text": "",
+          "value": ""
+        },
+        "datasource": {
+          "type": "prometheus"
         },
         "hide": 0,
+        "includeAll": false,
         "multi": false,
         "name": "leader_instance",
-        "options": [
-          {
-            "selected": true,
-            "text": "scm-0:9883",
-            "value": "scm-0:9883"
-          }
-        ],
-        "query": "scm-0:9883",
-        "type": "textbox"
+        "options": [],
+        "query": {
+          "query": "label_values(jvm_metrics_mem_heap_used_m{processname=\"StorageContainerManager\"}, instance)",
+          "refId": "PrometheusVariableQueryEditor-1"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
       },
       {
         "current": {
           "selected": false,
-          "text": "scm-1:9883",
-          "value": "scm-1:9883"
+          "text": "",
+          "value": ""
+        },
+        "datasource": {
+          "type": "prometheus"
         },
         "hide": 0,
+        "includeAll": false,
         "multi": false,
         "name": "follower1_instance",
-        "options": [
-          {
-            "selected": true,
-            "text": "scm-1:9883",
-            "value": "scm-1:9883"
-          }
-        ],
-        "query": "scm-1:9883",
-        "type": "textbox"
+        "options": [],
+        "query": {
+          "query": "label_values(jvm_metrics_mem_heap_used_m{processname=\"StorageContainerManager\"}, instance)",
+          "refId": "PrometheusVariableQueryEditor-2"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
       },
       {
         "current": {
           "selected": false,
-          "text": "scm-2:9883",
-          "value": "scm-2:9883"
+          "text": "",
+          "value": ""
+        },
+        "datasource": {
+          "type": "prometheus"
         },
         "hide": 0,
+        "includeAll": false,
         "multi": false,
         "name": "follower2_instance",
-        "options": [
-          {
-            "selected": true,
-            "text": "scm-2:9883",
-            "value": "scm-2:9883"
-          }
-        ],
-        "query": "scm-2:9883",
-        "type": "textbox"
+        "options": [],
+        "query": {
+          "query": "label_values(jvm_metrics_mem_heap_used_m{processname=\"StorageContainerManager\"}, instance)",
+          "refId": "PrometheusVariableQueryEditor-3"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "type": "query"
       },
       {
         "current": {
@@ -863,6 +872,6 @@
   "timezone": "",
   "title": "Ozone - SCM HA Catchup",
   "uid": "ozone-scm-ha-catchup",
-  "version": 8,
+  "version": 9,
   "weekStart": ""
 }

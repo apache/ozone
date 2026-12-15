@@ -43,7 +43,7 @@ public final class SCMHAMetrics implements MetricsSource {
           "Latest flushed transactionInfo index in SCM DB");
   private static final MetricsInfo SCM_MANAGER_HA_LAST_FLUSH_TIME_MS =
       Interns.info("SCMHALastFlushTimeMs",
-          "Last SCM DB flush timestamp in milliseconds");
+          "Last SCM DB flush timestamp in milliseconds since process start");
   private final String sourceName;
   private final String currNodeId;
   private final SCMContext scmContext;
