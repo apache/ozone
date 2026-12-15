@@ -416,8 +416,13 @@ public class BucketEndpoint extends BucketOperationHandler {
     }
     MultiDeleteResponse result = new MultiDeleteResponse();
     boolean conditional = request.hasDeletePrecondition();
-    List<KeyEntry> entries = new ArrayList<>(objects.size());
+    List<String> keyNames = new ArrayList<>();
+    List<KeyEntry> entries = new ArrayList<>();
     for (DeleteObject object : objects) {
+      if (!conditional) {
+        keyNames.add(object.getKey());
+        continue;
+      }
       KeyEntry.Builder key = KeyEntry.newBuilder().setKey(object.getKey());
       if (object.hasDeletePrecondition()) {
         key.setExpectedETag(S3ConditionalRequest.parseDeleteCondition(object.getETag()).getExpectedETag());
@@ -426,12 +431,12 @@ public class BucketEndpoint extends BucketOperationHandler {
     }
 
     List<String> failedDeletes = new ArrayList<>();
-    Map<Integer, ErrorInfo> errors = Collections.emptyMap();
+    Map<?, ErrorInfo> errors = Collections.emptyMap();
     if (request.getObjects() != null) {
       long startNanos = context.getStartNanos();
       try {
         S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
-        errors = bucket.deleteKeys(true, entries);
+        errors = conditional ? bucket.deleteKeys(true, entries) : bucket.deleteKeys(keyNames, true);
         getMetrics().updateDeleteKeySuccessStats(startNanos);
       } catch (IOException ex) {
         getMetrics().updateDeleteKeyFailureStats(startNanos);
@@ -450,7 +455,7 @@ public class BucketEndpoint extends BucketOperationHandler {
 
     for (int i = 0; i < objects.size(); i++) {
       DeleteObject object = objects.get(i);
-      ErrorInfo error = errors.get(i);
+      ErrorInfo error = errors.get(conditional ? i : object.getKey());
       ResultCodes code = error == null ? null
           : EnumUtils.getEnum(ResultCodes.class, error.getCode(), ResultCodes.INTERNAL_ERROR);
       boolean missing = code == ResultCodes.KEY_NOT_FOUND;

@@ -162,7 +162,6 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     boolean acquiredLock = false;
 
     int indexFailed = 0;
-    // During replay, an older leader acted only on the legacy keys field.
     boolean useEntries = deleteKeyArgs.getEntriesCount() > 0 &&
         ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.CONDITIONAL_DELETE_KEYS);
     boolean conditional = useEntries && deleteKeyArgs.getEntriesList().stream().anyMatch(KeyEntry::hasExpectedETag);

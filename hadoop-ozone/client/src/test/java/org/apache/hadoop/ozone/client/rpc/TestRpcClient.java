@@ -1273,17 +1273,19 @@ public class TestRpcClient {
     }
     RpcClient client = createRpcClient(transport);
     try {
-      KeyEntry dup = KeyEntry.newBuilder().setKey("dup").build();
-      List<KeyEntry> entries = Arrays.asList(dup, KeyEntry.newBuilder().setKey("other").build(), dup);
-      assertThat(client.deleteKeys("vol", "bucket", true, entries).keySet())
-          .containsExactlyInAnyOrderElementsOf(indexed ? Collections.singletonList(2) : Arrays.asList(0, 2));
       List<String> names = Arrays.asList("dup", "other", "dup");
       assertThat(client.deleteKeys("vol", "bucket", names, true)).containsOnlyKeys("dup");
-      if (indexed) {
-        transport.deleteError.clearIndex();
-        assertThatThrownBy(() -> client.deleteKeys("vol", "bucket", true, entries))
-            .isInstanceOf(IOException.class).hasMessageContaining("Invalid DeleteKeys error index");
+      KeyEntry dup = KeyEntry.newBuilder().setKey("dup").build();
+      List<KeyEntry> entries = Arrays.asList(dup, KeyEntry.newBuilder().setKey("other").build(), dup);
+      if (!indexed) {
+        OMException ex = assertThrows(OMException.class, () -> client.deleteKeys("vol", "bucket", true, entries));
+        assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, ex.getResult());
+        return;
       }
+      assertThat(client.deleteKeys("vol", "bucket", true, entries)).containsOnlyKeys(2);
+      transport.deleteError.clearIndex();
+      assertThatThrownBy(() -> client.deleteKeys("vol", "bucket", true, entries))
+          .isInstanceOf(IOException.class).hasMessageContaining("Invalid DeleteKeys error index");
     } finally {
       client.close();
     }
@@ -1317,6 +1319,8 @@ public class TestRpcClient {
       IOException error = assertThrows(IOException.class, () -> client.deleteKeys("vol", "bucket", true, entries));
       if (version != OzoneManagerVersion.CONDITIONAL_DELETE_KEYS) {
         assertThat(error).hasMessageContaining("does not support conditional batch deletion");
+        OMException unsupported = assertThrows(OMException.class, () -> client.deleteKeys(null, null, true, null));
+        assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, unsupported.getResult());
         assertThat(requests).isEmpty();
         return;
       }

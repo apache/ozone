@@ -1534,7 +1534,7 @@ message DeleteKeyError {
     optional string key = 1;
     optional string errorCode = 2;
     optional string errorMsg = 3;
-    optional uint32 index = 4; // Zero-based position in DeleteKeyArgs.entries.
+    optional uint32 index = 4;
 }
 
 message DeleteKeysResponse {
