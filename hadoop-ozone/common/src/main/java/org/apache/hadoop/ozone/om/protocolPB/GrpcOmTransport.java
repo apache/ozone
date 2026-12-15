@@ -21,21 +21,15 @@ import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESP
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH_DEFAULT;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.net.HostAndPort;
 import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.lang.reflect.UndeclaredThrowableException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.security.cert.X509Certificate;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.conf.Config;
 import org.apache.hadoop.hdds.conf.ConfigGroup;
 import org.apache.hadoop.hdds.conf.ConfigTag;
@@ -47,7 +41,6 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.ha.GrpcOMFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.OMFollowerReadFailoverProxyProvider;
-import org.apache.hadoop.ozone.om.ha.OMProxyInfo;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.ClientAddressClientInterceptor;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
@@ -77,15 +70,9 @@ public class GrpcOmTransport implements OmTransport {
    */
   private static final RpcController NULL_RPC_CONTROLLER = null;
 
-  private static final String CLIENT_NAME = "GrpcOmTransport";
-  private static final int SHUTDOWN_WAIT_INTERVAL = 100;
-  private static final int SHUTDOWN_MAX_WAIT_SECONDS = 5;
-  private final AtomicBoolean isRunning = new AtomicBoolean(false);
-
   // gRPC specific
   private static List<X509Certificate> caCerts = null;
 
-  private final Map<String, ManagedChannel> channels;
   private final int maxSize;
   private final SecurityConfig secConfig;
 
@@ -101,17 +88,11 @@ public class GrpcOmTransport implements OmTransport {
                           UserGroupInformation ugi, String omServiceId)
       throws IOException {
 
-    this.channels = new HashMap<>();
-
     secConfig = new SecurityConfig(conf);
     maxSize = conf.getInt(OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH,
         OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH_DEFAULT);
 
-    omFailoverProxyProvider = new GrpcOMFailoverProxyProvider(
-        conf,
-        ugi,
-        omServiceId,
-        channels::get);
+    omFailoverProxyProvider = new GrpcOMFailoverProxyProvider(conf, ugi, omServiceId, this::createChannel);
 
     boolean defaultFollowerReadEnabled = conf.getBoolean(
         OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY,
@@ -133,28 +114,11 @@ public class GrpcOmTransport implements OmTransport {
         OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY,
         OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_DEFAULT);
     this.rpcProxy = OzoneManagerProtocolPB.newProxy(followerReadFailoverProxyProvider, maxFailovers);
-
-    start();
   }
 
-  public void start() throws IOException {
-    if (!isRunning.compareAndSet(false, true)) {
-      LOG.info("Ignore. already started.");
-      return;
-    }
-
-    for (OMProxyInfo<OzoneManagerProtocolPB> proxyInfo : omFailoverProxyProvider.getOMProxies()) {
-      ManagedChannel channel = createChannel(proxyInfo.getAddressString());
-      channels.put(proxyInfo.getNodeId(), channel);
-    }
-    LOG.info("{}: started", CLIENT_NAME);
-  }
-
-  private ManagedChannel createChannel(String hostaddr) {
-    HostAndPort hp = HostAndPort.fromString(hostaddr);
-
+  private ManagedChannel createChannel(InetSocketAddress address) {
     NettyChannelBuilder channelBuilder =
-        NettyChannelBuilder.forAddress(hp.getHost(), hp.getPort())
+        NettyChannelBuilder.forAddress(address.getHostString(), address.getPort())
             .proxyDetector(uri -> null)
             .maxInboundMessageSize(maxSize);
 
@@ -223,37 +187,7 @@ public class GrpcOmTransport implements OmTransport {
   }
 
   public void shutdown() {
-    for (ManagedChannel channel : channels.values()) {
-      channel.shutdown();
-    }
-
-    final long maxWaitNanos = TimeUnit.SECONDS.toNanos(SHUTDOWN_MAX_WAIT_SECONDS);
-    long deadline = System.nanoTime() + maxWaitNanos;
-    List<ManagedChannel> nonTerminated = new ArrayList<>(channels.values());
-
-    while (!nonTerminated.isEmpty() && System.nanoTime() < deadline) {
-      nonTerminated.removeIf(ManagedChannel::isTerminated);
-      if (nonTerminated.isEmpty()) {
-        break;
-      }
-      try {
-        Thread.sleep(SHUTDOWN_WAIT_INTERVAL);
-      } catch (InterruptedException e) {
-        LOG.error("Interrupted while waiting for channels to terminate", e);
-        Thread.currentThread().interrupt();
-        break;
-      }
-    }
-
-    if (!nonTerminated.isEmpty()) {
-      List<String> failedChannels = channels.entrySet().stream()
-          .filter(e -> !e.getValue().isTerminated())
-          .map(Map.Entry::getKey)
-          .collect(Collectors.toList());
-      LOG.warn("Channels {} did not terminate within timeout.", failedChannels);
-    }
-
-    LOG.info("{}: stopped", CLIENT_NAME);
+    omFailoverProxyProvider.close();
   }
 
   @Override

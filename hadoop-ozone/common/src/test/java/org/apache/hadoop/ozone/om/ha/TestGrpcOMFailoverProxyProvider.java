@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.protobuf.ServiceException;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -40,6 +41,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
+import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -51,10 +53,12 @@ import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.thirdparty.io.grpc.CallOptions;
 import org.apache.ratis.thirdparty.io.grpc.Channel;
 import org.apache.ratis.thirdparty.io.grpc.ClientCall;
+import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
 import org.apache.ratis.thirdparty.io.grpc.Metadata;
 import org.apache.ratis.thirdparty.io.grpc.MethodDescriptor;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
+import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -66,7 +70,9 @@ import org.junit.jupiter.params.provider.MethodSource;
  */
 public class TestGrpcOMFailoverProxyProvider {
   private static final String OM_SERVICE_ID = "om-service-test1";
+  private static final int BASE_PORT = 19880;
 
+  private final OzoneConfiguration conf = new OzoneConfiguration();
   private OMFollowerReadFailoverProxyProvider provider;
   /** The OM nodes in the order used for follower read. */
   private List<String> nodeIds;
@@ -80,25 +86,59 @@ public class TestGrpcOMFailoverProxyProvider {
 
   @BeforeEach
   void setUp() throws IOException {
-    final OzoneConfiguration conf = new OzoneConfiguration();
     conf.set(ConfUtils.addKeySuffixes(OZONE_OM_NODES_KEY, OM_SERVICE_ID), "om1,om2,om3");
     for (int i = 1; i <= 3; i++) {
       conf.set(ConfUtils.addKeySuffixes(OZONE_OM_ADDRESS_KEY, OM_SERVICE_ID, "om" + i), "localhost");
-      conf.setInt(ConfUtils.addKeySuffixes(OZONE_OM_GRPC_PORT_KEY, OM_SERVICE_ID, "om" + i), 19880 + i);
+      conf.setInt(ConfUtils.addKeySuffixes(OZONE_OM_GRPC_PORT_KEY, OM_SERVICE_ID, "om" + i), BASE_PORT + i);
     }
-    final Map<String, Channel> channels = new HashMap<>();
     final GrpcOMFailoverProxyProvider leaderProxy = new GrpcOMFailoverProxyProvider(
-        conf, UserGroupInformation.getCurrentUser(), OM_SERVICE_ID, channels::get);
+        conf, UserGroupInformation.getCurrentUser(), OM_SERVICE_ID,
+        address -> newNodeChannel("om" + (address.getPort() - BASE_PORT)));
     nodeIds = new ArrayList<>(leaderProxy.getOMProxyMap().getNodeIds());
     for (String nodeId : nodeIds) {
       nodeRequests.put(nodeId, new ArrayList<>());
-      channels.put(nodeId, newNodeChannel(nodeId));
     }
     leaderNodeId = nodeIds.get(2);
     leaderProxy.setNextOmProxy(leaderNodeId);
     leaderProxy.performFailover(null);
     provider = new OMFollowerReadFailoverProxyProvider(leaderProxy,
         ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true);
+  }
+
+  /**
+   * The provider creates a channel on the first proxy lookup for an OM and reuses it on subsequent lookups.
+   * When the cached OM address changes, the provider shuts down the old channel and creates a replacement on demand.
+   * Closing the provider terminates existing channels and prevents new channels from being created.
+   */
+  @Test
+  void testChannelLifecycle() throws IOException {
+    List<ManagedChannel> channels = new ArrayList<>();
+    GrpcOMFailoverProxyProvider leaderProxy = new GrpcOMFailoverProxyProvider(
+        conf, UserGroupInformation.getCurrentUser(), OM_SERVICE_ID, address -> {
+          ManagedChannel channel = NettyChannelBuilder.forAddress(address).usePlaintext().build();
+          channels.add(channel);
+          return channel;
+        });
+    try {
+      assertTrue(channels.isEmpty());
+      OMProxyInfo<OzoneManagerProtocolPB> current = leaderProxy.getProxy();
+      leaderProxy.getProxy();
+      assertEquals(1, channels.size());
+
+      current.setCachedAddressForTest(new InetSocketAddress("127.0.0.99", current.getAddress().getPort()));
+      assertTrue(current.refreshAddressIfChanged());
+      assertTrue(channels.get(0).isShutdown());
+      leaderProxy.getProxy();
+      assertEquals(2, channels.size());
+      assertFalse(channels.get(1).isShutdown());
+    } finally {
+      leaderProxy.close();
+    }
+    assertTrue(channels.get(1).isTerminated());
+    leaderProxy.selectNextOmProxy();
+    leaderProxy.performFailover(null);
+    assertThrows(IllegalStateException.class, leaderProxy::getProxy);
+    assertEquals(2, channels.size());
   }
 
   @Test

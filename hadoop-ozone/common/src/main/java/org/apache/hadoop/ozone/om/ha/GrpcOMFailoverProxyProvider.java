@@ -25,14 +25,15 @@ import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
 import java.io.Closeable;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import javax.net.ssl.SSLHandshakeException;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationException;
@@ -49,6 +50,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ratis.thirdparty.io.grpc.Channel;
+import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
@@ -65,15 +67,16 @@ public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<Ozo
   private static final Logger LOG =
       LoggerFactory.getLogger(GrpcOMFailoverProxyProvider.class);
 
-  /** The gRPC channel of the OM for a given node ID. */
-  private final Function<String, Channel> channels;
+  private static final int SHUTDOWN_MAX_WAIT_SECONDS = 5;
+  private final Function<InetSocketAddress, Channel> channelFactory;
+  private volatile boolean closed;
 
   public GrpcOMFailoverProxyProvider(ConfigurationSource configuration,
                                      UserGroupInformation ugi,
                                      String omServiceId,
-                                     Function<String, Channel> channels) throws IOException {
+                                     Function<InetSocketAddress, Channel> channelFactory) throws IOException {
     super(configuration, ugi, omServiceId, OzoneManagerProtocolPB.class);
-    this.channels = channels;
+    this.channelFactory = channelFactory;
   }
 
   @Override
@@ -96,7 +99,6 @@ public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<Ozo
         int port = hostport
             .orElse(config.getObject(GrpcOmTransport.GrpcOmTransportConfig.class).getPort());
         String rpcAddrStr = HddsUtils.getHostPortString(hostAddr.get(), port);
-        // The proxy is created lazily since channels are not initialized yet.
         omProxies.add(OMProxyInfo.newInstance(null, omSvcId, nodeId, rpcAddrStr));
       } else {
         LOG.error("expected host address not defined for: {}", rpcAddrKey);
@@ -114,14 +116,15 @@ public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<Ozo
   }
 
   @Override
-  protected OMProxyInfo<OzoneManagerProtocolPB> createOMProxyIfNeeded(String nodeId) {
-    final OMProxyInfo<OzoneManagerProtocolPB> omProxyInfo = getOMProxyMap().get(nodeId);
-    omProxyInfo.createProxyIfNeeded(address -> new GrpcOMProxy(() -> channels.apply(nodeId)));
-    return omProxyInfo;
+  protected OzoneManagerProtocolPB createOMProxy(InetSocketAddress omAddress) {
+    if (closed) {
+      throw new IllegalStateException("The gRPC OM failover proxy provider is closed");
+    }
+    return new GrpcOMProxy(channelFactory.apply(omAddress));
   }
 
   public void setChannelForTesting(String nodeId, Channel channel) {
-    getOMProxyMap().get(nodeId).createProxyIfNeeded(address -> new GrpcOMProxy(() -> channel));
+    getOMProxyMap().get(nodeId).createProxyIfNeeded(address -> new GrpcOMProxy(channel));
   }
 
   @Override
@@ -145,7 +148,33 @@ public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<Ozo
   }
 
   @Override
-  public synchronized void close() throws IOException { }
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    for (OMProxyInfo<OzoneManagerProtocolPB> info : getOMProxies()) {
+      final GrpcOMProxy proxy = (GrpcOMProxy) info.getProxy();
+      if (proxy != null) {
+        proxy.close();
+      }
+    }
+
+    // All channels share one shutdown deadline, regardless of the number of OMs.
+    final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SHUTDOWN_MAX_WAIT_SECONDS);
+    for (OMProxyInfo<OzoneManagerProtocolPB> info : getOMProxies()) {
+      final GrpcOMProxy proxy = (GrpcOMProxy) info.getProxy();
+      try {
+        if (proxy != null && !proxy.awaitTermination(deadline - System.nanoTime())) {
+          LOG.warn("Channel for OM {} did not terminate within timeout.", info.getNodeId());
+        }
+      } catch (InterruptedException e) {
+        LOG.error("Interrupted while waiting for channels to terminate", e);
+        Thread.currentThread().interrupt();
+        break;
+      }
+    }
+  }
 
   /**
    * An {@link OzoneManagerProtocolPB} over the gRPC channel of an OM.
@@ -153,16 +182,16 @@ public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<Ozo
    * whose cause is the OM exception if the failure comes from OM.
    */
   private static final class GrpcOMProxy implements OzoneManagerProtocolPB, Closeable {
-    private final Supplier<Channel> channelSupplier;
+    private final Channel channel;
 
-    private GrpcOMProxy(Supplier<Channel> channelSupplier) {
-      this.channelSupplier = channelSupplier;
+    private GrpcOMProxy(Channel channel) {
+      this.channel = channel;
     }
 
     @Override
     public OMResponse submitRequest(RpcController controller, OMRequest request) throws ServiceException {
       try {
-        return OzoneManagerServiceGrpcBinding.submitRequest(channelSupplier.get(), request);
+        return OzoneManagerServiceGrpcBinding.submitRequest(channel, request);
       } catch (StatusRuntimeException e) {
         throw toServiceException(e);
       }
@@ -182,7 +211,14 @@ public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<Ozo
 
     @Override
     public void close() {
-      // GrpcOmTransport owns the gRPC channels.
+      if (channel instanceof ManagedChannel) {
+        ((ManagedChannel) channel).shutdown();
+      }
+    }
+
+    private boolean awaitTermination(long timeoutNanos) throws InterruptedException {
+      return !(channel instanceof ManagedChannel)
+          || ((ManagedChannel) channel).awaitTermination(timeoutNanos, TimeUnit.NANOSECONDS);
     }
   }
 }
