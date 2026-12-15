@@ -66,7 +66,9 @@ import org.apache.hadoop.ozone.recon.ReconServerConfigKeys;
 import org.apache.hadoop.ozone.recon.metrics.ReconScmContainerSyncMetrics;
 import org.apache.hadoop.ozone.recon.spi.StorageContainerServiceProvider;
 import org.apache.ozone.test.GenericTestUtils;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -1060,17 +1062,17 @@ public class TestReconSCMContainerSyncIntegration
 
     private static final int LARGE_COUNT = 100_000;
 
-    @BeforeEach
-    void quietPerContainerLogs() {
+    @BeforeAll
+    static void quietPerContainerLogs() {
       setPerContainerLogLevel(Level.ERROR);
     }
 
-    @AfterEach
-    void restorePerContainerLogs() {
+    @AfterAll
+    static void restorePerContainerLogs() {
       setPerContainerLogLevel(Level.INFO);
     }
 
-    private void setPerContainerLogLevel(Level level) {
+    private static void setPerContainerLogLevel(Level level) {
       GenericTestUtils.setLogLevel(ReconContainerManager.class, level);
       GenericTestUtils.setLogLevel(ReconStorageContainerSyncHelper.class, level);
       GenericTestUtils.setLogLevel(ContainerStateManagerImpl.class, level);
