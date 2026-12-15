@@ -103,7 +103,6 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   private @Metric MutableCounterLong deleteObjectTaggingFailure;
   private @Metric MutableCounterLong getObjectRetentionSuccess;
   private @Metric MutableCounterLong getObjectRetentionFailure;
-<<<<<<< HEAD
   private @Metric MutableCounterLong putObjectLegalHoldSuccess;
   private @Metric MutableCounterLong putObjectLegalHoldFailure;
   private @Metric MutableCounterLong getObjectLegalHoldSuccess;
@@ -297,7 +296,6 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   @Metric(about = "Latency for failing to get object retention of a key in nanoseconds")
   private PerformanceMetrics getObjectRetentionFailureLatencyNs;
 
-<<<<<<< HEAD
   @Metric(about = "Latency for successful put object legal hold of a key in nanoseconds")
   private PerformanceMetrics putObjectLegalHoldSuccessLatencyNs;
 
@@ -505,7 +503,6 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     getObjectRetentionSuccessLatencyNs.snapshot(recordBuilder, true);
     getObjectRetentionFailure.snapshot(recordBuilder, true);
     getObjectRetentionFailureLatencyNs.snapshot(recordBuilder, true);
-<<<<<<< HEAD
     putObjectLegalHoldSuccess.snapshot(recordBuilder, true);
     putObjectLegalHoldSuccessLatencyNs.snapshot(recordBuilder, true);
     putObjectLegalHoldFailure.snapshot(recordBuilder, true);
@@ -803,7 +800,6 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     this.getObjectRetentionFailureLatencyNs.add(Time.monotonicNowNanos() - startNanos);
   }
 
-<<<<<<< HEAD
   public void updatePutObjectLegalHoldSuccessStats(long startNanos) {
     this.putObjectLegalHoldSuccess.incr();
     this.putObjectLegalHoldSuccessLatencyNs.add(Time.monotonicNowNanos() - startNanos);
