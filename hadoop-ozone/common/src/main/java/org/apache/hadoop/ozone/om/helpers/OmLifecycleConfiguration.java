@@ -154,10 +154,6 @@ public final class OmLifecycleConfiguration extends WithObjectID
       if (!rule.isEnabled() || abort == null) {
         continue;
       }
-      String prefix = rule.getEffectivePrefix();
-      if (prefix != null && !keyName.startsWith(prefix)) {
-        continue;
-      }
       // The time OmLCAbortIncompleteMultipartUpload#shouldAbort compares with: a day is 24 hours, without rounding.
       long ruleAbortTime = uploadCreationTime + abort.getDaysInMilli();
       if (abortRule != null && ruleAbortTime >= abortTime) {
@@ -168,13 +164,14 @@ public final class OmLifecycleConfiguration extends WithObjectID
           openKey = openKeyInfo.get();
           openKeyRead = true;
         }
-        OmLCFilter filter = rule.getFilter();
-        if (openKey == null || (filter != null && !filter.match(openKey, keyName))) {
+        if (openKey == null) {
           continue;
         }
       }
-      abortRule = rule;
-      abortTime = ruleAbortTime;
+      if (rule.matchPrefixOrFilter(openKey, keyName)) {
+        abortRule = rule;
+        abortTime = ruleAbortTime;
+      }
     }
     return abortRule == null ? null : new LifecycleAbortInfo(Instant.ofEpochMilli(abortTime), abortRule.getId());
   }

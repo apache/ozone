@@ -334,10 +334,12 @@ public class TestOmLifeCycleConfiguration {
     OmLifecycleConfiguration config = configurationWithRules(
         abortRule("abort-dev-2d", true, null, getOmLCFilterBuilder(null, new Tag("env", "dev"), null).build(), 2),
         abortRule("abort-team-1d", true, null, getOmLCFilterBuilder(null, new Tag("team", "x"), null).build(), 1),
+        abortRule("abort-tmp-dev-1d", true, null, getOmLCFilterBuilder(null, null,
+            getOmLCAndOperatorBuilder("tmp/", ImmutableMap.of("env", "dev")).build()).build(), 1),
         abortRule("abort-7d", true, "logs/", null, 7));
     AtomicInteger openKeyReads = new AtomicInteger();
 
-    // The tags match the first rule only; the open key is read once for both rules with a tag filter.
+    // Only the first rule matches: the second has another tag, the third another prefix. The open key is read once.
     LifecycleAbortInfo abortInfo = config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> {
       openKeyReads.incrementAndGet();
       return keyInfo("logs/a.bin", Collections.singletonMap("env", "dev"), MPU_CREATION_TIME);
@@ -345,6 +347,10 @@ public class TestOmLifeCycleConfiguration {
     assertEquals(Instant.parse("2026-11-28T01:26:16Z"), abortInfo.getAbortTime());
     assertEquals("abort-dev-2d", abortInfo.getRuleId());
     assertEquals(1, openKeyReads.get());
+
+    // A rule with an And filter matches a multipart upload that has both its prefix and its tag.
+    assertEquals("abort-tmp-dev-1d", config.getAbortInfo("tmp/a.bin", MPU_CREATION_TIME,
+        () -> keyInfo("tmp/a.bin", Collections.singletonMap("env", "dev"), MPU_CREATION_TIME)).getRuleId());
 
     // A multipart upload without an open key matches no rule with a tag filter; the read is still not repeated.
     openKeyReads.set(0);
