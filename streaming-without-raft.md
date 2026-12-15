@@ -2,10 +2,10 @@
 
 | Field   | Value                                     |
 |---------|-------------------------------------------|
-| Status  | Draft 2026-11-18                          |
+| Status  | Draft 2026-12-14                          |
 | Author  | Tsz-Wo Nicholas Sze, Rui Wang             |
 | AI      | Claude                                    |
-| Related | HDDS-15757, HDDS-16008, HDDS-16746, HDDS-16910, HDDS-17093, HDDS-17543, HDDS-17809, HDDS-17845 |
+| Related | HDDS-15757, HDDS-16008, HDDS-16746, HDDS-16910, HDDS-17093, HDDS-17543, HDDS-17567, HDDS-17568, HDDS-17682, HDDS-17809, HDDS-17845, HDDS-17933, HDDS-17971 |
 
 ---
 
@@ -50,6 +50,7 @@ Branch `master` already has the datanode/client mechanism,
 the **PutBlock-without-Raft** stream path (HDDS-15757/16008/16746/16910/17093).
 This RFC turns it into a first-class replication type,
 with SCM, OM and ReplicationManager support.
+See §10 for what is already implemented and what is still missing.
 
 ### 1.3 Functional Goals
 
@@ -80,7 +81,7 @@ with SCM, OM and ReplicationManager support.
 | Leader CPU | No per-block work on the Raft leader. Work is spread along the chain. |
 | RocksDB writes | No more than V2 (one PutBlock per flush/close per replica) |
 | Durability | Ack only after data + PutBlock are synced on all replicas (HDDS-17093) |
-| Compatibility | No change to RATIS/EC data paths or wire formats. One new datanode column family (§5.1). |
+| Compatibility | No change to RATIS/EC data paths or wire formats. One new optional field in the datanode `.container` file (§5.1). |
 | Availability | One failed or slow datanode fails the in-flight block. The client retries on another pipeline (§4.1.3). |
 
 ---
@@ -185,23 +186,32 @@ Client                    Primary DN               DN2                 DN3      
 - **Selecting V3.** Users choose V3 through the bucket or key replication config:
   - `ozone sh bucket create --type CHAINED --replication THREE /vol/bucket`
   - or a key-level `ReplicationConfig`
-- **`ChainedReplicationConfig`** (new, in `hadoop-hdds/common`):
-  - Implements `ReplicatedReplicationConfig` and reuses `ReplicationFactor`, like `RatisReplicationConfig`.
+- **`ChainedReplicationConfig`** (in `hadoop-hdds/common`, HDDS-17567):
+  - Extends `NCopyReplicationConfig`, shared with `RatisReplicationConfig`,
+    so it implements `ReplicatedReplicationConfig` and reuses `ReplicationFactor`.
+  - Wired into `ReplicationConfig.fromProto`, `fromProtoTypeAndFactor`, `fromTypeAndFactor`, `parse` and `getDefault`.
   - Valid instances: `CHAINED/ONE` and `CHAINED/THREE`.
-  - Wired into `ReplicationConfig.fromProto`, `fromProtoTypeAndFactor`, `parse` and `getDefault`.
+    **Change:** `NCopyReplicationConfig` creates an instance for every `ReplicationFactor`,
+    so the other factors must be rejected (for example, by the default `ozone.replication.allowed-configs`).
 - **Other client wiring.**
-  - Remove `@Deprecated` from `ReplicationType.CHAINED`.
-  - The shell's `ReplicationOptions` stops rejecting CHAINED.
+  - `ReplicationType.CHAINED` is no longer `@Deprecated`.
+  - **Change:** the default `ozone.replication.allowed-configs` regex (`ReplicationConfigValidator`) accepts
+    `CHAINED/ONE` and `CHAINED/THREE`.
+  - **Change:** the shell's `ReplicationOptions` stops rejecting CHAINED.
 
 #### 4.1.2 Stream output
 - **`RpcClient#createDataStreamOutput` / `KeyDataStreamOutput`.**
-  A CHAINED key always uses the stream path, with `putBlockWithoutRaft = true`.
+  **Change:** a CHAINED key always uses the stream path, with `putBlockWithoutRaft = true`.
+  Today `RpcClient` uses `KeyDataStreamOutput` only for RATIS (also in the multipart stream path),
+  and falls back to `KeyOutputStream`, whose `hsync` rejects non-RATIS keys.
   - `ozone.client.datastream.putblock.without.raft.enabled` (HDDS-16008) is unreleased and only for V3.
     It doesn't apply to RATIS keys: `BlockDataStreamOutput` commits PutBlock without Raft only on CHAINED pipelines,
     and a RATIS state machine doesn't accept stream commands.
   - Since a CHAINED key always commits PutBlock through the stream, V3 doesn't need the flag either (open question 9).
-- **`XceiverClientCreator`.** `case CHAINED` returns `XceiverClientRatis`,
-  which provides the DataStream API for the pipeline.
+  - **Change:** today `BlockDataStreamOutput#isPutBlockWithoutRaft` is the flag and
+    `allDatanodesSupportStreamPutBlock`; it does not look at the pipeline type.
+- **`XceiverClientCreator`.** **Change:** `case CHAINED` returns `XceiverClientRatis`,
+  which provides the DataStream API for the pipeline. Today `case CHAINED` throws "not implemented".
 - **`BlockDataStreamOutput`:**
   - The header uses `Type.StreamInitWithPutBlock` with `WriteChunkRequestProto` (block ID, checksum) and `writePipelineVersion`.
   - Flush and hsync send `PutBlock` with `DataStreamOutput#commandAsync`.
@@ -219,9 +229,7 @@ Client                    Primary DN               DN2                 DN3      
   - Rewrite the buffered, unacked data (`ozone.client.datastream.window.size`).
 - **The abandoned block** keeps the length of its last all-acked PutBlock, if there was one;
   otherwise it is dropped from the key. Data beyond that length is never committed (§5.4).
-- **Known issue (prerequisite fix).** In `BlockDataStreamOutput#executePutBlock`,
-  a failed CLOSE reply re-calls `executePutBlock` on a stream that is already closed.
-  This can recurse without bound. It must be fixed before CHAINED is GA.
+- **Fixed.** A failed CLOSE reply no longer re-calls `BlockDataStreamOutput#executePutBlock` on a closed stream (HDDS-17682).
 
 ### 4.2 Datanode
 
@@ -232,60 +240,62 @@ and the type is fixed for the group's lifetime (HDDS-17809).
 | Area | Behavior for CHAINED |
 |---|---|
 | State machine type | **Change (HDDS-17809):** `ContainerStateMachine` takes a `ReplicationType`, RATIS or CHAINED, and keeps it in a final field. `XceiverServerRatis#getStateMachine(gid)` (the Ratis `StateMachine.Registry`) picks the type as described below. |
-| Raft transactions | **Change (HDDS-17543):** a CHAINED state machine rejects both `startTransaction(RaftClientRequest)` (appending a client request to the Raft log) and `applyTransaction` with `UNSUPPORTED_REQUEST`. So no write can enter or be applied from a CHAINED group's Raft log. A path that still tries, such as a V2-style stream link, `CloseContainer` through Raft or `FinalizeBlock` (§5.3), fails fast instead of writing a log entry. Ratis itself adds no entry for a stream CLOSE: the datastream server only closes the channel and replies (`DataStreamManagement#readImpl`). |
-| Stream init | `ContainerStateMachine#stream` → `HddsDispatcher` (op `STREAM_INIT`) validates the block token. Auto-creating the container works as for V2. **Change:** a CHAINED state machine does not pass `container2BCSIDMap` to the dispatcher, so CHAINED containers are never added to it. |
+| Raft transactions | **Done (HDDS-17543):** a CHAINED state machine rejects `startTransaction(RaftClientRequest)` (leader, appending a client request to the Raft log), `startTransaction(LogEntryProto, role)` (follower) and `applyTransaction` with `UNSUPPORTED_REQUEST`. Conversely, a RATIS state machine rejects `streamCommand`. So no write can enter or be applied from a CHAINED group's Raft log. A path that still tries, such as a V2-style stream link, `CloseContainer` through Raft or `FinalizeBlock` (§5.3), fails fast instead of writing a log entry. Ratis itself adds no entry for a stream CLOSE: the datastream server only closes the channel and replies (`DataStreamManagement#readImpl`). |
+| Stream init | `ContainerStateMachine#stream` → `HddsDispatcher` (op `STREAM_INIT`) validates the block token. Auto-creating the container works as for V2. **Change:** a CHAINED state machine does not pass `container2BCSIDMap` to the dispatcher, so CHAINED containers are never added to it. Today `ContainerStateMachine#newBuilder` passes it for both types, and `HddsDispatcher` adds the container when it is created. |
+| Container type | **Done (HDDS-17933):** `ContainerStateMachine#newBuilder` sets the state machine's type in the `DispatcherContext`. An auto-created container gets that type (`HddsDispatcher#createContainer` → `KeyValueHandler#handleCreateContainer`), and it is persisted as `replicationType` in the container's `.container` file. Only CHAINED is written, so RATIS and EC `.container` files are unchanged; a missing field means EC if `replicaIndex > 0`, otherwise RATIS (`ContainerData#getDefaultReplicationType`). |
 | Data | `KeyValueStreamDataChannel` writes packets to the FILE_PER_BLOCK block file. |
 | Flush/hsync | `ContainerStateMachine#streamCommand` persists the PutBlock (`ContainerStateMachine#streamPutBlock`) and syncs it before replying. |
 | Close | `KeyValueStreamDataChannel#closeWithStreamPutBlock` parses the tail, writes the remaining data, persists the PutBlock with bcsId 0 (`BlockManagerImpl#persistPutBlock`), and syncs data and metadata before replying (HDDS-17093). |
-| Container close | **Change:** `CloseContainerCommandHandler` closes CHAINED containers directly (`controller.closeContainer`) even if the pipeline's Raft group exists, choosing by the group's type (`XceiverServerRatis#getReplicationType`). Submitting CloseContainer through Raft would be rejected (see Raft transactions). CHAINED containers are never quasi-closed. If the group no longer exists, `force=true` (sent by SCM for every non-RATIS container) closes the container directly, as today. |
-| Pipeline creation | **Change (HDDS-17809):** `CreatePipelineCommandHandler` calls `XceiverServerRatis#addGroup(pipelineID, type, peers, priorities)` with `CreatePipelineCommandProto.type`. For CHAINED, the handler does **not** fan out `getGroupManagementApi(peer).add(group)` to the other datanodes; every datanode adds the group from its own command. |
-| Pipeline close | **Change (HDDS-17809):** `ClosePipelineCommandHandler` calls `XceiverServerRatis#removeGroup(groupId, tlsConfig)`. For RATIS it first sends the group remove to the peers (as today); for CHAINED it removes the group locally only. |
-| Raft group removal | `ContainerStateMachine#notifyGroupRemove` only goes through `container2BCSIDMap`. CHAINED containers are not in it, so they are never quasi-closed. |
+| Container close | **Change:** today `CloseContainerCommandHandler` submits CloseContainer through Raft whenever the pipeline's Raft group exists, which a CHAINED state machine now rejects. It must close CHAINED containers directly (`controller.closeContainer`) even if the pipeline's Raft group exists, choosing by the group's type (`XceiverServerRatis#getReplicationType`). Submitting CloseContainer through Raft would be rejected (see Raft transactions). CHAINED containers are never quasi-closed. If the group no longer exists, `force=true` (sent by SCM for every non-RATIS container) closes the container directly, as today. |
+| Pipeline creation | **Done (HDDS-17809):** `CreatePipelineCommandHandler` calls `XceiverServerRatis#addGroup(pipelineID, type, peers, priorities)` with `CreatePipelineCommandProto.type`. For CHAINED, the handler does **not** fan out `getGroupManagementApi(peer).add(group)` to the other datanodes; every datanode adds the group from its own command. **Done (HDDS-17845):** `addGroup` rejects CHAINED unless the datanode is finalized to `HDDSVersion.STREAM_PUTBLOCK_WITHOUT_RAFT`, since an older datanode cannot verify a `.container` file with `replicationType` (§8.3). |
+| Pipeline close | **Done (HDDS-17809):** `ClosePipelineCommandHandler` calls `XceiverServerRatis#removeGroup(groupId, tlsConfig)`. For RATIS it first sends the group remove to the peers (as today); for CHAINED it removes the group locally only. |
+| Raft group removal | `ContainerStateMachine#notifyGroupRemove` quasi-closes the containers in `container2BCSIDMap`. Once CHAINED containers are not in it (see Stream init), they are never quasi-closed. Until then, removing a CHAINED group before its container is closed quasi-closes the container. |
 | Threads | **Change:** today each `ContainerStateMachine` creates its own executor of `hdds.container.ratis.num.container.op.executors` (10) threads. CHAINED pipelines are short-lived and numerous, so all CHAINED state machines share **one** executor pool owned by `XceiverServerRatis`. RATIS state machines keep their own executors. The chunk executors are already shared by all groups. |
-| Restart | **Change (HDDS-17845):** the type of every CHAINED group is persisted in the datanode's `PipelineCreateInfoTable`, so a restarted datanode rebuilds its CHAINED groups as CHAINED. See "Restart" below. `ContainerSet#buildMissingContainerSetAndValidate` checks containers against the Raft snapshot's bcsId map; CHAINED containers are not in it, so they are not marked UNHEALTHY. |
+| Restart | **Done (HDDS-17845):** a restarted datanode rebuilds a CHAINED group as CHAINED from the `replicationType` of its containers' `.container` files, and then closes every reloaded CHAINED pipeline. See "Restart" below. `ContainerSet#buildMissingContainerSetAndValidate` checks containers against the Raft snapshot's bcsId map; CHAINED containers are not in it, so they are not marked UNHEALTHY. |
 
 **How the type reaches the state machine.** Ratis creates a group's state machine through the registry,
 which only gets the `RaftGroupId`. `getStateMachine(gid)` looks the type up in this order:
 1. **Adding a group.** `XceiverServerRatis#addGroup` puts `groupId → type` into an in-memory `addingGroups` map
    before `server.groupManagement(add)` and removes it afterwards.
    `groupManagement` calls the registry before it returns, so the type is always found.
-2. **Reloading a group on restart.** `PipelineCreateInfoTable` (HDDS-17845).
-3. **Otherwise RATIS.** This covers RATIS groups reloaded on restart and RATIS groups added by a peer's fan-out.
+2. **Reloading a group on restart.** A container loaded from disk whose `originPipelineId` is the group's pipeline
+   and whose `replicationType` is not RATIS (`XceiverServerRatis#getReplicationTypeForNewGroup`, HDDS-17845).
+3. **Otherwise RATIS.** This covers RATIS groups reloaded on restart, RATIS groups added by a peer's fan-out,
+   and, as a known gap, CHAINED groups reloaded without a container (see "Restart" below).
 
 **Why CHAINED does not fan out.**
 - **Add.** A Ratis group add (`GroupManagementRequest.newAdd`) carries only the `RaftGroup` (group ID and peers),
   not the type. A peer that received the group through the fan-out would build it as RATIS and would not record it.
   SCM already sends `CreatePipelineCommand` to every datanode of the pipeline (`RatisPipelineProvider#create`),
   so the fan-out is only a speed-up, and CHAINED does without it.
-- **Remove.** A remote group remove would bypass the peer's own `removeGroup`, which also deletes the peer's
-  `PipelineCreateInfoTable` entry. SCM sends `ClosePipelineCommand` to every datanode when it deletes the pipeline,
+- **Remove.** CHAINED also removes the group locally only, to keep add and remove symmetric.
+  SCM sends `ClosePipelineCommand` to every datanode when it deletes the pipeline,
   and a datanode that misses it gets one later when it reports the unknown pipeline (`PipelineReportHandler`).
 
 **Restart (HDDS-17845).** Without a persisted type, a restarted datanode would rebuild every group as RATIS.
-After a short restart (shorter than `ozone.scm.stale.node.interval`), SCM keeps using the pipeline,
-so its CHAINED writes would be rejected.
-- **Where the type is stored.** `PipelineCreateInfoTable` is a new column family in the datanode-level
-  `WitnessedContainerMetadataStore`, next to `ContainerCreateInfoTable`.
-  - Key: `PipelineID`.
-  - Value: `PipelineCreateInfoProto { PipelineID id; ReplicationType replicationType }`,
-    defined in `hdds.proto` and stored with `Proto2Codec`.
-  - Only CHAINED pipelines are stored.
-    A pipeline that is not in the table is RATIS, so existing groups need no migration.
-- **Why it is available in time.** The store is opened in the `OzoneContainer` constructor.
-  Ratis reloads the groups later, in `writeChannel.start()` (`RaftServerProxy#initGroups`),
+- **Where the type is stored (HDDS-17933).** In each container's `.container` file, as the optional
+  `replicationType` field next to `originPipelineId`.
+  - Only CHAINED is written (`ContainerDataYaml`), so existing `.container` files need no migration.
+  - No new column family or protobuf message is needed.
+  - The field moves with the container: a replica copied by ReplicationManager keeps its type.
+- **Why it is available in time.** Containers are loaded from disk before the Ratis server starts.
+  Ratis reloads the groups in `writeChannel.start()` (`RaftServerProxy#initGroups`),
   which calls the registry before any log is replayed.
-- **Why per pipeline.** Recording the type per pipeline also covers an empty CHAINED pipeline.
-  A per-container marker would miss a pipeline that has no container yet.
-- **Write.** `addGroup` writes the entry for CHAINED **before** `server.groupManagement(add)`,
-  so a group never exists without its entry.
-- **Delete.** `removeGroup(groupId, tlsConfig)` deletes the entry after the group is removed locally.
-  A failed add does not delete the entry: the failure may be `AlreadyExistsException` for a running CHAINED group.
-- **Cleanup.** After `server.start()`, `XceiverServerRatis` deletes the entries whose group was not reloaded,
-  for example after a crash between writing the entry and adding the group.
-  Pipeline IDs are random UUIDs and never reused, so such an entry is harmless until then.
-- **Read errors.** If the table cannot be read, the registry fails the group,
-  instead of silently building a CHAINED group as RATIS.
+- **CHAINED pipelines are closed after restart.** After `server.start()`, `XceiverServerRatis#closeChainedPipelines`
+  sends a close pipeline action (`ClosePipelineInfo.Reason.DATANODE_RESTARTED`) for every reloaded CHAINED group,
+  and SCM closes the pipeline (`PipelineActionHandler`).
+  - Unlike RATIS, a CHAINED pipeline has no Raft log to replay,
+    so the restarted datanode cannot catch up with the writes it missed while it was down.
+  - The restored type still matters: the pipeline's containers are closed directly,
+    and the group is removed locally, as for any CHAINED pipeline.
+- **Known gap: a CHAINED pipeline without a container.** Its type cannot be found, so it is rebuilt as RATIS
+  and is not closed (`TestXceiverServerRatisReplicationType#testRestart`).
+  SCM still sees an OPEN CHAINED pipeline, and spare pipelines (§4.3.2) have no container by design.
+  The fix is open (open question 10).
 - **Alternatives rejected.**
+  - *A per-pipeline `PipelineCreateInfoTable` in the datanode's witnessed container DB.*
+    It needs a new column family and a new protobuf message, plus write-before-add, delete-after-remove and
+    cleanup rules. The `.container` field is simpler, but misses an empty pipeline (above).
   - *Ask SCM after restart.* It needs a protobuf change, a state machine type that can be set after it is built,
     and a window after restart in which the type is unknown.
   - *bcsId == 0 as a CHAINED marker.* RATIS containers also have bcsId 0 before their first Raft PutBlock,
@@ -299,8 +309,8 @@ so its CHAINED writes would be rejected.
   - `RatisPipelineProvider` extends `PipelineProvider<RatisReplicationConfig>`
     and hardcodes `RatisReplicationConfig.getInstance(factor)` in `newPipelineBuilder`,
     so it can only build RATIS pipelines.
-- **What it reuses.** It extends `PipelineProvider<ChainedReplicationConfig>`
-  and reuses the Raft-group logic pulled out of `RatisPipelineProvider` rather than copied:
+- **What it reuses.** It extends `NCopyPipelineProvider<ChainedReplicationConfig>`, the Raft-group logic
+  already pulled out of `RatisPipelineProvider` (HDDS-17971). A first version is HDDS-17568 (not merged yet):
   - datanode choice: `pickNodesNotUsed` for ONE, `PipelinePlacementPolicy` for THREE;
   - `LeaderChoosePolicy`;
   - `CreatePipelineCommand(id, CHAINED, factor, dns, suggestedLeader)` to each datanode;
@@ -318,9 +328,11 @@ so its CHAINED writes would be rejected.
       (`WritableECContainerProvider#getMaximumPipelines`).
     - Each CHAINED pipeline holds one container, and containers go to disks,
       so the CHAINED limit is volume-based. Per datanode, it is
-      `max(ozone.scm.chained.pipeline.per.volume.factor × healthy volumes, ozone.scm.chained.pipeline.minimum)`
-      (names and defaults TBD, open question 8).
-    - Only non-closed CHAINED pipelines count, as for RATIS (`PipelinePlacementPolicy#isNonClosedRatisThreePipeline`).
+      `max(ozone.scm.datanode.chained.pipeline.per.volume.factor × healthy volumes, ozone.scm.datanode.chained.pipeline.minimum)`
+      (`SCMNodeManager.ChainedPipelineConfig`, HDDS-17971; §8.1).
+    - Only non-closed pipelines of the same type count (`PipelinePlacementPolicy#currentPipelineCount`).
+    - **Done (HDDS-17971):** `NodeManager#pipelineLimit(dn, type)`, and a `ReplicationType` in
+      `NCopyPipelineProvider` and `PipelinePlacementPolicy`. Nothing passes CHAINED yet, since `ChainedPipelineProvider` is missing.
   - **Health without a leader.** `Pipeline#isHealthy` requires every datanode to have reported the pipeline,
     **and** a known leader (`leaderId != null`).
     A pipeline moves from ALLOCATED to OPEN only when it is healthy.
@@ -337,6 +349,7 @@ so its CHAINED writes would be rejected.
   So SCM keeps a pool of OPEN CHAINED pipelines **without** a container,
   `ozone.scm.chained.pipeline.spare.count` per CHAINED config (name and default TBD, open question 8).
   - `BackgroundPipelineCreator#getReplicationConfigs` also creates CHAINED pipelines
+    (today `skipCreation` skips every type other than RATIS and STAND_ALONE)
     when CHAINED is in `ozone.replication.allowed-configs`: THREE always; ONE under the existing
     `ozone.scm.pipeline.creation.auto.factor.one` rule.
   - It refills the pool up to the spare count, within the CHAINED limit (§4.3.1).
@@ -352,16 +365,17 @@ so its CHAINED writes would be rejected.
   | `ozone.scm.pipeline.destroy.timeout` (300s) | `ozone.scm.chained.pipeline.destroy.timeout` | The RATIS delay leaves time for containers to close through Raft before the group is removed. CHAINED containers close directly (§4.2), so a CLOSED CHAINED pipeline can be deleted, and its Raft groups removed, soon after. |
   | `ozone.scm.pipeline.scrub.interval` (150s) | used for CHAINED too, or a shorter `ozone.scm.chained.pipeline.scrub.interval` | The scrubber is what applies the two timeouts above. |
 - **`PipelineManagerImpl`:**
-  - `closePipelinesMissingDataStreamPort` includes CHAINED.
-  - `factorOne` handles CHAINED.
-  - Remove `case CHAINED: // Not supported`.
-- **Datanode restart.** No SCM change. A restarted datanode rebuilds its CHAINED groups as CHAINED
-  from its `PipelineCreateInfoTable` (§4.2), so SCM keeps using its CHAINED pipelines, as for RATIS.
+  - `closePipelinesMissingDataStreamPort` includes CHAINED (it skips every non-RATIS pipeline today).
+  - `factorOne` handles CHAINED (today only RATIS/ONE and STAND_ALONE/ONE).
+  - Remove `case CHAINED: // Not supported` in `recordMetricsForPipeline`.
+- **Datanode restart.** A restarted datanode asks SCM to close its CHAINED pipelines
+  (`ClosePipelineInfo.Reason.DATANODE_RESTARTED`, §4.2). `PipelineActionHandler` closes them as for any pipeline action,
+  so no SCM change is needed, except for the empty-pipeline gap (open question 10).
   As today, a datanode that stays down longer than `ozone.scm.stale.node.interval`
   has its pipelines closed by `StaleNodeHandler`.
 - **`PipelineReportHandler#setPipelineLeaderId`.** A CHAINED/ONE pipeline has no leader flag, the same as RATIS/ONE.
 - **Safe mode.** The pipeline rules count RATIS/THREE only, so safe mode is unchanged.
-- **Admin CLI.** `CreatePipelineSubcommand` accepts CHAINED.
+- **Admin CLI.** `CreatePipelineSubcommand` accepts CHAINED (it throws "CHAINED is not supported yet" today).
 
 #### 4.3.3 Containers
 - **One container per pipeline.** Today SCM keeps many open containers on each RATIS pipeline:
@@ -387,14 +401,18 @@ so its CHAINED writes would be rejected.
     and a pipeline close (for example, a stale datanode) closes its one container.
   - `CloseContainerEventHandler` already sets `force=true` for any non-RATIS type,
     and each datanode closes the container directly (§4.2).
-- **All replicas unhealthy.** No change. `ClosingContainerHandler` quasi-closes only RATIS containers, so CHAINED goes to CLOSED.
+- **All replicas unhealthy.** **Change:** `ClosingContainerHandler` moves a CLOSING container with only unhealthy replicas
+  to QUASI_CLOSED unless it is EC. CHAINED must go to CLOSED, as EC does.
 - **ReplicationManager.** Most `ReplicationType.RATIS` checks need an audit; there are about 41 in 34 main source files.
   - **Treat CHAINED like RATIS (must change).** Without these changes CHAINED containers get no replication handling:
-    - `RatisReplicationCheckHandler`
-    - `RatisContainerReplicaCount`
-    - the Ratis under-, over- and mis-replication handlers
+    - `RatisReplicationCheckHandler`, `RatisUnhealthyReplicationCheckHandler`
+    - `RatisContainerReplicaCount` (already used, since `ReplicationManager#isEC` is false for CHAINED)
+    - the Ratis under-, over- and mis-replication handlers (`RatisMisReplicationHandler`)
     - `ReconciliationEligibilityHandler`
-  - **Treat CHAINED like EC (already correct):** forced close, no QUASI_CLOSED, CLOSED when every replica is unhealthy.
+    - `EmptyContainerHandler`, `MismatchedReplicasHandler`, `VulnerableUnhealthyReplicasHandler`
+    - `AbstractContainerReportHandler`
+  - **Treat CHAINED like EC:** forced close (already correct: `CloseContainerEventHandler`, `ClosingContainerHandler#forceClose`);
+    CLOSED when every replica is unhealthy (needs the change above).
   - **Not applicable:** `QuasiClosedContainerHandler` and `QuasiClosedStuckReplicationCheck` stay RATIS-only.
 - **Replica selection.** bcsId-based choices compare equal at 0. Any healthy CLOSED replica is a valid source.
 
@@ -418,7 +436,8 @@ so its CHAINED writes would be rejected.
 | Container close (SCM → DN) | heartbeat command | existing `CloseContainerCommandProto { containerID, pipelineID, force=true }` | container report (`CLOSED`) |
 
 **No wire-format changes.** CHAINED (=3) already exists in `ReplicationType`. Every message above uses existing fields.
-The only new protobuf message, `PipelineCreateInfoProto`, is stored on the datanode and never sent over RPC (§5.1).
+The only protobuf change is a new enum value, `ClosePipelineInfo.Reason.DATANODE_RESTARTED = 4`,
+which a datanode sends only for CHAINED pipelines, so only after finalization (§4.2).
 
 ---
 
@@ -434,9 +453,9 @@ The only new protobuf message, `PipelineCreateInfoProto`, is stored on the datan
 | `KeyInfo`, `BucketInfo` (OM DB) | `type=CHAINED`. Existing fields. |
 | `BlockData` (datanode RocksDB) | Unchanged. `blockCommitSequenceId = 0`. |
 | Container bcsId (datanode RocksDB, `ContainerInfoProto.sequenceId`, `ContainerReplicaProto.blockCommitSequenceId`) | Always `0` for CHAINED |
-| `PipelineCreateInfoProto` (`hdds.proto`) | **New.** `{ id, replicationType }`, stored only in the datanode. |
-| `PipelineCreateInfoTable` (datanode witnessed DB) | **New column family.** CHAINED pipelines only (§4.2). |
-| Other RocksDB layouts / column families | Unchanged |
+| `.container` file (datanode) | **New optional field** `replicationType`, written only for CHAINED (HDDS-17933, §4.2). |
+| `ClosePipelineInfo.Reason` (`ScmServerDatanodeHeartbeatProtocol.proto`) | **New value** `DATANODE_RESTARTED = 4` (HDDS-17845). |
+| RocksDB layouts / column families | Unchanged |
 
 ### 5.2 Lifecycles
 
@@ -488,8 +507,8 @@ The container and its pipeline close together (§4.3.3).
 1. `BackgroundPipelineCreator` (at its interval, or triggered when a spare pipeline is taken) or the admin CLI
    calls `ChainedPipelineProvider#create`, within the CHAINED limit (§4.3.1).
 2. `CreatePipelineCommand(type=CHAINED)` is sent to each datanode.
-3. Each datanode writes the pipeline to its `PipelineCreateInfoTable`,
-   then adds the Raft group with a CHAINED state machine.
+3. Each datanode adds the Raft group with a CHAINED state machine.
+   The type is persisted later, in the `.container` file of the container the group creates (§4.2).
    It does not add the group on its peers; each peer adds it from its own command (§4.2).
 4. When every datanode has reported the pipeline, it moves to OPEN without waiting for a Raft leader (§4.3.1),
    and joins the spare pool.
@@ -499,18 +518,19 @@ The container and its pipeline close together (§4.3.3).
 1. SCM closes the pipeline and force-closes its container; each datanode closes it directly (§4.2).
 2. After `ozone.scm.chained.pipeline.destroy.timeout`, SCM deletes the pipeline
    and sends `ClosePipelineCommand` to each datanode.
-3. Each datanode removes the Raft group locally and deletes the `PipelineCreateInfoTable` entry.
-   `notifyGroupRemove` quasi-closes nothing, because no CHAINED container is in `container2BCSIDMap`.
+3. Each datanode removes the Raft group locally.
+   `notifyGroupRemove` quasi-closes nothing once no CHAINED container is in `container2BCSIDMap` (§4.2).
 
 **Datanode restart.**
-1. The `OzoneContainer` constructor opens the witnessed container DB, which holds `PipelineCreateInfoTable`.
-2. Ratis reloads the Raft groups from Ratis storage. For each group, the registry finds CHAINED in the table,
-   or uses RATIS when the group is not in it, so every CHAINED group gets a CHAINED state machine again (§4.2).
-3. Entries whose group was not reloaded are deleted.
-4. The datanode registers again. Its CHAINED pipelines stay OPEN in SCM and keep serving writes.
+1. The datanode loads its containers, including the `replicationType` in each `.container` file.
+2. Ratis reloads the Raft groups from Ratis storage. For each group, the registry finds CHAINED
+   from a container of that pipeline, or uses RATIS otherwise (§4.2).
+3. For each reloaded CHAINED group, the datanode sends a close pipeline action (`DATANODE_RESTARTED`),
+   and SCM closes the pipeline and force-closes its container. The pipeline close flow above removes the groups.
+4. Writes in flight on those pipelines fail and are retried on another pipeline (§4.1.3).
+5. A CHAINED pipeline without a container is rebuilt as RATIS and is not closed (open question 10).
    If the datanode was down longer than `ozone.scm.stale.node.interval`,
-   SCM has already closed its pipelines, as for RATIS,
-   and the pipeline close flow above removes the groups and their entries.
+   SCM has already closed its pipelines, as for RATIS.
 
 **Lease recovery of an hsync'd CHAINED key.**
 1. OM `recoverLease` runs; `LeaseRecoveryClientDNHandler` finalizes the last block.
@@ -521,6 +541,9 @@ The container and its pipeline close together (§4.3.3).
    - `FinalizeBlock` is a Raft write today (`HddsUtils#isReadOnly` returns false),
      which a CHAINED state machine rejects (§4.2).
      So CHAINED needs a non-Raft path: a stream command, or a direct call to each replica.
+   - Today `finalizeBlock` in the OFS/O3FS client adapters cannot get a client for a CHAINED pipeline (§4.1.2).
+     It logs the error and reads the committed block length from one replica through a STANDALONE pipeline,
+     which is the single-replica length this change must replace.
 
 ### 5.4 Replica Consistency
 
@@ -641,7 +664,7 @@ and data and metadata are synced before the reply. Therefore:
 | Key | Default | Notes |
 |---|---|---|
 | `ozone.replication.allowed-configs` | existing | Must include `CHAINED/ONE` and/or `CHAINED/THREE` to enable them. |
-| `ozone.client.datastream.putblock.without.raft.enabled` | `false` | Unreleased, V3 only (§4.1.2). |
+| `ozone.client.datastream.putblock.without.raft.enabled` | `false` | Experimental, unreleased, V3 only (§4.1.2). |
 | `ozone.client.datastream.pipeline.mode` | `true` | Chain routing from the closest node. |
 | `ozone.client.datastream.window.size` | `64MB` | Client retry buffer for unacked data. |
 | `ozone.client.datastream.buffer.flush.size` | `16MB` | PutBlock (stream command) boundary. |
@@ -650,8 +673,8 @@ and data and metadata are synced before the reply. Therefore:
 | `ozone.scm.datanode.pipeline.limit` | existing | RATIS/THREE only. CHAINED has its own limit. |
 | `ozone.scm.pipeline.creation.auto.factor.one` | existing | Also controls whether CHAINED/ONE pipelines are created automatically. |
 | `ozone.scm.pipeline.owner.container.count` | existing | RATIS only. A CHAINED pipeline holds one container. |
-| `ozone.scm.chained.pipeline.per.volume.factor` | TBD | **New.** CHAINED pipeline limit (§4.3.1). |
-| `ozone.scm.chained.pipeline.minimum` | TBD | **New.** CHAINED pipeline limit (§4.3.1). |
+| `ozone.scm.datanode.chained.pipeline.per.volume.factor` | `1.0` | **New (HDDS-17971).** CHAINED pipeline limit per healthy volume; `0` disables the volume-based part (§4.3.1). |
+| `ozone.scm.datanode.chained.pipeline.minimum` | `2` | **New (HDDS-17971).** Minimum CHAINED pipeline limit per datanode (§4.3.1). |
 | `ozone.scm.chained.pipeline.spare.count` | TBD | **New.** Spare CHAINED pipelines, per CHAINED config (§4.3.2). |
 | `ozone.scm.chained.pipeline.allocated.timeout` | TBD (< 5m) | **New.** Shorter than the RATIS one (§4.3.2). |
 | `ozone.scm.chained.pipeline.destroy.timeout` | TBD (< 300s) | **New.** Shorter than the RATIS one (§4.3.2). |
@@ -678,10 +701,10 @@ and data and metadata are synced before the reply. Therefore:
    - new `HDDSVersion` / `OzoneManagerVersion` entries;
    - a new layout feature on SCM and OM (name TBD);
    - the existing `STREAM_PUTBLOCK_WITHOUT_RAFT(101)` covers the datanode.
-   - The datanode's new `PipelineCreateInfoTable` needs no layout feature. It is a new column family;
-     existing tables and value formats don't change. Released datanodes (2.0.0 and later) open column families
-     they don't define (`RocksDatabase#getExtraColumnFamilies`). Entries are written only for CHAINED pipelines,
-     which SCM creates only after finalization.
+     A datanode refuses to add a CHAINED group until it is finalized to that version (`XceiverServerRatis#addGroup`, HDDS-17845).
+   - The `replicationType` field in the `.container` file is written only for CHAINED containers,
+     so only after finalization. An older datanode cannot verify a `.container` file that has it,
+     which is why the gate is needed.
 2. **Finalize** SCM and OM. Before finalization, CHAINED configs are rejected.
 3. **Enable** `CHAINED/THREE` in `ozone.replication.allowed-configs`.
    SCM's background creator starts creating CHAINED pipelines.
@@ -692,7 +715,7 @@ and data and metadata are synced before the reply. Therefore:
 ### 8.4 Rollback
 - **Before finalization:** fully reversible. CHAINED is not usable yet.
 - **After CHAINED data exists:** **no downgrade.** Older components throw `UnsupportedOperationException`
-  for CHAINED in `ReplicationConfig.fromProto`.
+  for CHAINED in `ReplicationConfig.fromProto`, and older datanodes cannot load CHAINED `.container` files.
 - **Mitigation:**
   - Stop new CHAINED writes by removing CHAINED from `allowed-configs` and changing bucket defaults back to RATIS.
   - Existing CHAINED keys stay readable.
@@ -709,7 +732,8 @@ and data and metadata are synced before the reply. Therefore:
 - **Memory.** Each CHAINED Raft group has an idle log and its state machine, but no write traffic.
 
 ### 8.6 Gotchas
-- **Prerequisite fix.** The close-retry recursion in `BlockDataStreamOutput#executePutBlock` (§4.1.3).
+- **Datanode restart.** Restarting a datanode closes all of its CHAINED pipelines (§4.2),
+  so a rolling restart closes many CHAINED containers. The spare pool must absorb the burst.
 - **Slow datanodes.** Chain latency is the sum of hop latencies. One slow datanode slows or fails every block on that pipeline,
   so watch the client-exclusion metrics.
 - **Held-back tail.** The last ≤ 1 MB PutBlock plus data is held back for the CLOSE packet, which adds memory per open stream.
@@ -729,13 +753,65 @@ and data and metadata are synced before the reply. Therefore:
 2. **Partial ack.** Is all-ack acceptable for availability, given that one slow or failed datanode fails the in-flight block,
    or is a degraded mode needed later?
 3. **Orphan blocks.** Should CHAINED share the EC orphan-block cleanup, or get its own?
-4. **Known bugs.** Must the `executePutBlock` close-retry recursion be fixed before CHAINED ships?
+4. ~~**Known bugs.** Must the `executePutBlock` close-retry recursion be fixed before CHAINED ships?~~
+   Resolved: fixed by HDDS-17682.
 5. **hsync reads.** Document the non-all-acked visibility, or limit under-construction reads to the OM hsync length?
 6. **Lease recovery.** Use the minimum length across replicas, or the OM-recorded hsync length?
    And which non-Raft path should replace `FinalizeBlock` for CHAINED?
 7. **Layout feature.** The name and number for the SCM/OM layout feature that gates CHAINED.
-8. **CHAINED pipeline settings.** Names and defaults for the CHAINED pipeline limit, spare count,
-   allocated timeout and destroy timeout (§4.3.1, §4.3.2, §8.1). Should the destroy timeout be close to 0,
+8. **CHAINED pipeline settings.** Names and defaults for the spare count,
+   allocated timeout and destroy timeout (§4.3.2, §8.1). The pipeline limit is settled by HDDS-17971 (§4.3.1). Should the destroy timeout be close to 0,
    since CHAINED containers close directly? And should the spare count depend on cluster size or write rate?
 9. **`ozone.client.datastream.putblock.without.raft.enabled`.** It is unreleased, and CHAINED keys always commit
    PutBlock through the stream. Remove it, or keep it only as a test switch (§4.1.2)?
+10. **Empty CHAINED pipeline after restart.** A CHAINED pipeline without a container is rebuilt as RATIS
+    and is not closed (§4.2). Options:
+    - SCM closes the CHAINED pipelines of a datanode that has restarted (for example, on re-registration), or
+    - the datanode records the type of an empty CHAINED group somewhere other than a `.container` file.
+11. **Factors.** `ChainedReplicationConfig` accepts every `ReplicationFactor` (§4.1.1).
+    Restrict it in the class, or only through `ozone.replication.allowed-configs`?
+
+---
+
+## 10. Implementation Status
+
+As of 2026-12-14 (branch `master`). "Missing" items are the **Change** items in §4.
+
+### 10.1 Done
+
+| Area | What | JIRA |
+|---|---|---|
+| Client | Stream PutBlock without Raft in `BlockDataStreamOutput`: `StreamInitWithPutBlock` header, `commandAsync` flush/hsync, close tail, 1 MB limit, version gate | HDDS-15757, HDDS-16008, HDDS-16746, HDDS-16910, HDDS-17093 |
+| Client | No recursive `executePutBlock` on a failed CLOSE | HDDS-17682 |
+| Common | `ChainedReplicationConfig` and `ReplicationConfig` wiring | HDDS-17567 |
+| Datanode | `ContainerStateMachine` with a `ReplicationType`; no fan-out add/remove for CHAINED | HDDS-17809 |
+| Datanode | CHAINED rejects Raft transactions; RATIS rejects stream commands | HDDS-17543 |
+| Datanode | `replicationType` in the `.container` file, from the state machine's type | HDDS-17933 |
+| Datanode | Restore the type on restart; close CHAINED pipelines after restart; finalization gate | HDDS-17845 |
+| SCM | Per-type pipeline limit, `ozone.scm.datanode.chained.pipeline.*` | HDDS-17971 |
+| SCM | Forced close for non-RATIS containers (`CloseContainerEventHandler`, `ClosingContainerHandler`) | existing |
+| Client | Reads, through `Pipeline#copyForRead` (STANDALONE) | existing |
+
+### 10.2 Missing
+
+| Area | What | Section |
+|---|---|---|
+| Datanode | Do not add CHAINED containers to `container2BCSIDMap` (else `notifyGroupRemove` quasi-closes them) | §4.2 |
+| Datanode | `CloseContainerCommandHandler`: close CHAINED containers directly even when the group exists | §4.2 |
+| Datanode | One executor pool shared by CHAINED state machines | §4.2 |
+| Datanode/SCM | Empty CHAINED pipeline after restart | §4.2, Q10 |
+| SCM | `ChainedPipelineProvider` (HDDS-17568, not merged) and `PipelineFactory` registration | §4.3.1 |
+| SCM | `Pipeline#isHealthy` without a leader for CHAINED | §4.3.1 |
+| SCM | `WritableContainerFactory` `case CHAINED` and `WritableChainedContainerProvider` (one container per pipeline) | §4.3.3 |
+| SCM | Spare pipeline pool; `BackgroundPipelineCreator` for CHAINED; CHAINED timeouts | §4.3.2 |
+| SCM | `PipelineManagerImpl`: `factorOne`, `closePipelinesMissingDataStreamPort`, metrics | §4.3.2 |
+| SCM | ReplicationManager handlers for CHAINED; `ClosingContainerHandler` to CLOSED when all replicas are unhealthy | §4.3.3 |
+| SCM | Layout feature gate; `CreatePipelineSubcommand` | §4.3.2, §8.3 |
+| Client | `XceiverClientCreator` `case CHAINED` | §4.1.2 |
+| Client | `RpcClient` routes CHAINED keys (and multipart parts) to `KeyDataStreamOutput` | §4.1.2 |
+| Client | Decide PutBlock without Raft by pipeline type, not only by the flag | §4.1.2 |
+| Client | Shell `ReplicationOptions`; default `ozone.replication.allowed-configs`; ONE/THREE only | §4.1.1 |
+| OM | Layout feature and `OzoneManagerVersion`; validate CHAINED also in `OMBucketSetPropertyRequest` | §4.4 |
+| OM/Client | Lease recovery with the all-acked length; non-Raft `FinalizeBlock` | §5.3 |
+| Client | hsync read bound (open question 5) | §5.4 |
+| All | Metrics | §8.2 |
