@@ -215,9 +215,7 @@ final class ObjectEndpointStreaming {
             headers.getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
         putLength = writeGuard.getWrittenLength();
         writeGuard.addPreCommit(() -> MultipartUploadPart.requirePartETag(writeGuard.getMetadata()));
-        METRICS.incPutKeySuccessLength(putLength);
         perf.appendMetaLatencyNanos(metadataLatencyNs);
-        perf.appendSizeBytes(putLength);
         writeGuard.markTransferComplete();
       }
     } catch (OMException ex) {

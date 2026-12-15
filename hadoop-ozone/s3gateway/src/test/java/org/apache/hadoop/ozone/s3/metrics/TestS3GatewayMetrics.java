@@ -447,11 +447,27 @@ public class TestS3GatewayMetrics {
   @Test
   public void testCreateMultipartKeyFailure() {
     long oriMetric = metrics.getCreateMultipartKeyFailure();
+    long oriCreateKeyFailure = metrics.getCreateKeyFailure();
 
     assertErrorResponse(S3ErrorTable.NO_SUCH_UPLOAD, () -> put(keyEndpoint, bucketName, keyName, 1, "random", CONTENT));
 
     long curMetric = metrics.getCreateMultipartKeyFailure();
     assertEquals(1L, curMetric - oriMetric);
+    assertEquals(0L, metrics.getCreateKeyFailure() - oriCreateKeyFailure);
+  }
+
+  @Test
+  public void testUploadPartCopyFailureMetrics() throws Exception {
+    long oriCopyFailure = metrics.getCopyObjectFailure();
+    long oriCreateKeyFailure = metrics.getCreateKeyFailure();
+    long oriMpuFailure = metrics.getCreateMultipartKeyFailure();
+
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(bucketName + "/" + urlEncode(keyName));
+    assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> put(keyEndpoint, bucketName, "dest", 1, "random", ""));
+
+    assertEquals(1L, metrics.getCopyObjectFailure() - oriCopyFailure);
+    assertEquals(0L, metrics.getCreateKeyFailure() - oriCreateKeyFailure);
+    assertEquals(0L, metrics.getCreateMultipartKeyFailure() - oriMpuFailure);
   }
 
   @Test
