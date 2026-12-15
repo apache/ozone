@@ -450,34 +450,32 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       if (!tryEnterApplyTransaction(termIndex.getIndex())) {
         return completeExceptionally(new IOException("Cannot apply transaction while state machine is paused."));
       }
+      final Span span = request.getTraceID().isEmpty() ? Span.getInvalid()
+          : TracingUtil.importAndCreateSpan("OzoneManagerStateMachine.applyTransaction", request.getTraceID());
       try {
         //if there are too many pending requests, wait for doubleBuffer flushing
         ozoneManagerDoubleBuffer.acquireUnFlushedTransactions(1);
       } catch (Exception ex) {
-        exitApplyTransaction();
+        exitApplyTransaction(span, ex);
         throw ex;
       }
 
       final CompletableFuture<OMResponse> runFuture;
-      final Span span = request.getTraceID().isEmpty() ? Span.getInvalid()
-          : TracingUtil.importAndCreateSpan("OzoneManagerStateMachine.applyTransaction", request.getTraceID());
       try {
         runFuture = CompletableFuture.supplyAsync(() -> {
           try (Scope ignored = span.makeCurrent()) {
             return runCommand(request, termIndex);
           } finally {
-            exitApplyTransaction();
+            exitApplyTransaction(span, null);
           }
         }, executorService);
       } catch (RuntimeException ex) {
         ozoneManagerDoubleBuffer.releaseUnFlushedTransactions(1);
-        exitApplyTransaction();
-        TracingUtil.recordError(span, ex);
-        span.end();
+        exitApplyTransaction(span, ex);
         throw ex;
       }
 
-      return TracingUtil.endSpanOnCompletion(span, runFuture.thenApply(this::processResponse));
+      return runFuture.thenApply(this::processResponse);
     } catch (Exception e) {
       if (e instanceof InterruptedException) {
         Thread.currentThread().interrupt();
@@ -890,12 +888,16 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
     }
   }
 
-  private void exitApplyTransaction() {
+  private void exitApplyTransaction(Span span, Throwable error) {
+    if (error != null) {
+      TracingUtil.recordError(span, error);
+    }
     synchronized (applyTransactionMonitor) {
       inFlightApplyTransactions--;
       if (inFlightApplyTransactions == 0) {
         applyTransactionMonitor.notifyAll();
       }
     }
+    span.end();
   }
 }

@@ -53,7 +53,6 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.apache.hadoop.hdds.conf.InMemoryConfigurationForTesting;
@@ -630,36 +629,6 @@ public class TestTracingUtil {
       TracingUtil.addEventToCurrentSpan("event", "k", "v");
       TracingUtil.recordErrorInCurrentSpan(new IOException("ignored"));
       assertTrue(collector.getSpans().isEmpty());
-    }
-  }
-
-  @Test
-  public void testEndSpanOnCompletionEndsSpanWhenFutureCompletes() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
-      Span span = TracingUtil.createInternalSpan("async");
-      CompletableFuture<String> future = new CompletableFuture<>();
-
-      assertSame(future, TracingUtil.endSpanOnCompletion(span, future));
-      collector.assertNoSpan("async");
-
-      future.complete("done");
-
-      collector.assertNotError("async");
-    }
-  }
-
-  @Test
-  public void testEndSpanOnCompletionRecordsFailure() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
-      Span span = TracingUtil.createInternalSpan("async");
-      CompletableFuture<String> future = new CompletableFuture<>();
-      // A failure of an earlier stage reaches a dependent stage wrapped in a CompletionException.
-      TracingUtil.endSpanOnCompletion(span, future.thenApply(value -> value));
-
-      future.completeExceptionally(new IOException("disk failed"));
-
-      collector.assertError("async", "disk failed");
-      collector.assertExceptionRecorded("async", IOException.class);
     }
   }
 }

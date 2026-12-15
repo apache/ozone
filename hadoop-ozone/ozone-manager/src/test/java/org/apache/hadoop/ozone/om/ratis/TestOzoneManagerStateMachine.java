@@ -1839,8 +1839,6 @@ public class TestOzoneManagerStateMachine {
       OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
 
       sm.applyTransaction(mockTrx(request, 1, 5)).get();
-      // The span ends when the future completes, which can be just after get() returns.
-      waitFor(() -> !collector.named("OzoneManagerStateMachine.applyTransaction").isEmpty(), 10, 5000);
 
       collector.assertParent("OzoneManagerStateMachine.applyTransaction", "request");
       collector.assertAttribute("OzoneManagerStateMachine.applyTransaction", "volume", "vol");
@@ -1882,6 +1880,21 @@ public class TestOzoneManagerStateMachine {
           RejectedExecutionException.class);
     } finally {
       testSm.stop();
+    }
+  }
+
+  @Test
+  public void testApplyTransactionAcquireFailureEndsSpan() throws Exception {
+    doThrow(new IllegalStateException("buffer full")).when(doubleBuffer).acquireUnFlushedTransactions(1);
+
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
+      OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
+
+      assertThrows(ExecutionException.class, () -> sm.applyTransaction(mockTrx(request, 1, 5)).get());
+
+      collector.assertError("OzoneManagerStateMachine.applyTransaction", "buffer full");
+      collector.assertExceptionRecorded("OzoneManagerStateMachine.applyTransaction", IllegalStateException.class);
     }
   }
 }
