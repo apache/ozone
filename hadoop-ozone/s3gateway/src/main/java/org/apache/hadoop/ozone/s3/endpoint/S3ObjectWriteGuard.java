@@ -26,12 +26,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import javax.ws.rs.core.HttpHeaders;
 import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.s3.AwsChunkedInputStream;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
+import org.apache.hadoop.ozone.s3.util.S3Consts;
+import org.apache.hadoop.ozone.s3.util.S3Utils;
 import org.apache.ratis.util.function.CheckedRunnable;
 
 /**
@@ -90,6 +93,13 @@ class S3ObjectWriteGuard implements AutoCloseable {
     transferComplete = true;
   }
 
+  void checkContentMd5(HttpHeaders headers, String md5Hash) {
+    String clientContentMD5 = headers.getHeaderString(S3Consts.CHECKSUM_HEADER);
+    if (clientContentMD5 != null) {
+      addPreCommit(() -> S3Utils.validateContentMD5(clientContentMD5, md5Hash, keyPath));
+    }
+  }
+
   void checkContentSha256(MultiDigestInputStream body, String expectedSha256) {
     // A digest is present only when x-amz-content-sha256 contains a payload hash.
     MessageDigest sha256Digest = body.getMessageDigest(OzoneConsts.FILE_HASH);
@@ -101,6 +111,25 @@ class S3ObjectWriteGuard implements AutoCloseable {
         }
       });
     }
+  }
+
+  /**
+   * Copies the request body, stamps its MD5 ETag in metadata, and registers Content-MD5 and
+   * x-amz-content-sha256 pre-commit validations. Callers still invoke {@link #markTransferComplete()}
+   * after registering any additional pre-commit hooks.
+   */
+  String copyFromWithDigests(MultiDigestInputStream body, int bufferSize,
+      HttpHeaders headers, String expectedSha256) throws IOException {
+    copyFrom(body, bufferSize);
+    String md5Hash = Hex.encodeHexString(body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
+    getMetadata().put(OzoneConsts.ETAG, md5Hash);
+    checkContentMd5(headers, md5Hash);
+    checkContentSha256(body, expectedSha256);
+    return md5Hash;
+  }
+
+  long getWrittenLength() {
+    return writtenLength;
   }
 
   void onKeyOpened(Consumer<ByteBuffer> action) {

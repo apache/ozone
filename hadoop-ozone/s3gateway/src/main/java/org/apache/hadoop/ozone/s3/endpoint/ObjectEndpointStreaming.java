@@ -21,7 +21,6 @@ import static org.apache.hadoop.ozone.audit.AuditLogger.PerformanceStringBuilder
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_UPLOAD;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
-import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -29,7 +28,6 @@ import java.security.DigestInputStream;
 import java.util.Map;
 import java.util.function.Consumer;
 import javax.ws.rs.core.HttpHeaders;
-import javax.ws.rs.core.Response;
 import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -43,9 +41,7 @@ import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.metrics.S3GatewayMetrics;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
-import org.apache.hadoop.ozone.s3.util.S3Utils;
 import org.apache.hadoop.util.Time;
-import org.apache.ratis.util.function.CheckedRunnable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -129,20 +125,9 @@ final class ObjectEndpointStreaming {
         new S3ObjectStreamingWriteGuard(streamOutput, length, keyPath)) {
       long metadataLatencyNs = METRICS.updatePutKeyMetadataStats(startNanos);
       writeGuard.onKeyOpened(onKeyOpened);
-      writeLen = writeGuard.copyFrom(body, bufferSize);
-      md5Hash = Hex.encodeHexString(body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
+      md5Hash = writeGuard.copyFromWithDigests(body, bufferSize, headers, amzContentSha256Header);
+      writeLen = writeGuard.getWrittenLength();
       perf.appendMetaLatencyNanos(metadataLatencyNs);
-      writeGuard.getMetadata().put(OzoneConsts.ETAG, md5Hash);
-
-      String clientContentMD5 = headers.getHeaderString(S3Consts.CHECKSUM_HEADER);
-      if (clientContentMD5 != null) {
-        CheckedRunnable<IOException> checkContentMD5Hook = () -> {
-          S3Utils.validateContentMD5(clientContentMD5, md5Hash, keyPath);
-        };
-        writeGuard.addPreCommit(checkContentMD5Hook);
-      }
-
-      writeGuard.checkContentSha256(body, amzContentSha256Header);
       writeGuard.markTransferComplete();
     }
     return new PutResult(md5Hash, writeLen,
@@ -211,13 +196,14 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static Response createMultipartKey(OzoneBucket ozoneBucket, String key,
+  public static PartResult createMultipartKey(OzoneBucket ozoneBucket, String key,
       long length, int partNumber, String uploadID, int chunkSize,
       MultiDigestInputStream body, PerformanceStringBuilder perf, HttpHeaders headers,
       boolean derivedKeyPiggyBacking, Consumer<ByteBuffer> onKeyOpened)
       throws IOException, OS3Exception {
     long startNanos = Time.monotonicNowNanos();
     String eTag;
+    long putLength;
     try {
       // Only signed multi-chunk uploads ask OM to piggyback the derived key.
       try (S3ObjectStreamingWriteGuard writeGuard = new S3ObjectStreamingWriteGuard(
@@ -225,18 +211,10 @@ final class ObjectEndpointStreaming {
           length, key)) {
         long metadataLatencyNs = METRICS.updatePutKeyMetadataStats(startNanos);
         writeGuard.onKeyOpened(onKeyOpened);
-        long putLength = writeGuard.copyFrom(body, chunkSize);
-        eTag = Hex.encodeHexString(
-            body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
-        String clientContentMD5 = headers.getHeaderString(S3Consts.CHECKSUM_HEADER);
-        if (clientContentMD5 != null) {
-          CheckedRunnable<IOException> checkContentMD5Hook = () -> {
-            S3Utils.validateContentMD5(clientContentMD5, eTag, key);
-          };
-          writeGuard.addPreCommit(checkContentMD5Hook);
-        }
-        writeGuard.checkContentSha256(body, headers.getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
-        writeGuard.getMetadata().put(OzoneConsts.ETAG, eTag);
+        eTag = writeGuard.copyFromWithDigests(body, chunkSize, headers,
+            headers.getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
+        putLength = writeGuard.getWrittenLength();
+        writeGuard.addPreCommit(() -> MultipartUploadPart.requirePartETag(writeGuard.getMetadata()));
         METRICS.incPutKeySuccessLength(putLength);
         perf.appendMetaLatencyNanos(metadataLatencyNs);
         perf.appendSizeBytes(putLength);
@@ -255,8 +233,27 @@ final class ObjectEndpointStreaming {
       }
       throw ex;
     }
-    return Response.ok()
-        .header(HttpHeaders.ETAG, wrapInQuotes(eTag))
-        .build();
+    return new PartResult(eTag, putLength);
+  }
+
+  /**
+   * Result of a streaming multipart part upload.
+   */
+  static final class PartResult {
+    private final String eTag;
+    private final long size;
+
+    PartResult(String eTag, long size) {
+      this.eTag = eTag;
+      this.size = size;
+    }
+
+    String getETag() {
+      return eTag;
+    }
+
+    long getSize() {
+      return size;
+    }
   }
 }

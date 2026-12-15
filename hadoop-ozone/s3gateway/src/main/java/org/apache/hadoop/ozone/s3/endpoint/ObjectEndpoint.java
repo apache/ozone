@@ -68,7 +68,6 @@ import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.ResponseBuilder;
 import javax.ws.rs.core.Response.Status;
 import javax.ws.rs.core.StreamingOutput;
-import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.fs.StreamCapabilities;
@@ -104,7 +103,6 @@ import org.apache.hadoop.ozone.s3.util.S3ContentSha256Type;
 import org.apache.hadoop.ozone.s3.util.S3StorageType;
 import org.apache.hadoop.ozone.s3.util.S3Utils;
 import org.apache.http.HttpStatus;
-import org.apache.ratis.util.function.CheckedRunnable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -353,20 +351,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       long metadataLatencyNs = getMetrics().updatePutKeyMetadataStats(context.getStartNanos());
       context.getPerf().appendMetaLatencyNanos(metadataLatencyNs);
       output.onKeyOpened(derivedKey -> attachChunkValidator(chunkInputStreamInfo, keyPath, derivedKey));
-      putLength = output.copyFrom(multiDigestInputStream, getIOBufferSize(expectedLength));
-      md5Hash = Hex.encodeHexString(
-          multiDigestInputStream.getMessageDigest(OzoneConsts.MD5_HASH).digest());
-      output.getMetadata().put(OzoneConsts.ETAG, md5Hash);
-
-      String clientContentMD5 = getHeaders().getHeaderString(S3Consts.CHECKSUM_HEADER);
-      if (clientContentMD5 != null) {
-        CheckedRunnable<IOException> checkContentMD5Hook = () -> {
-          S3Utils.validateContentMD5(clientContentMD5, md5Hash, keyPath);
-        };
-        output.addPreCommit(checkContentMD5Hook);
-      }
-
-      output.checkContentSha256(multiDigestInputStream, amzContentSha256Header);
+      md5Hash = output.copyFromWithDigests(multiDigestInputStream, getIOBufferSize(expectedLength),
+          getHeaders(), amzContentSha256Header);
+      putLength = output.getWrittenLength();
       output.markTransferComplete();
     }
     return new PutResult(md5Hash, putLength,

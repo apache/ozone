@@ -58,9 +58,7 @@ import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.util.RangeHeader;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
-import org.apache.hadoop.ozone.s3.util.S3Utils;
 import org.apache.hadoop.util.Time;
-import org.apache.ratis.util.function.CheckedRunnable;
 
 /**
  * Handles multipart UploadPart and UploadPartCopy PUT operations.
@@ -144,9 +142,11 @@ final class MultipartUploadPart {
 
     if (endpoint.isDatastreamEnabled() && !enableEC) {
       perf.appendStreamMode();
-      return ObjectEndpointStreaming.createMultipartKey(ozoneBucket, key, expectedLength, partNumber,
-          uploadID, endpoint.getChunkSize(), multiDigestInputStream, perf, endpoint.getHeaders(),
-          wantDerivedKey, derivedKey -> endpoint.attachChunkValidator(chunkInputStreamInfo, key, derivedKey));
+      ObjectEndpointStreaming.PartResult partResult = ObjectEndpointStreaming.createMultipartKey(
+          ozoneBucket, key, expectedLength, partNumber, uploadID, endpoint.getChunkSize(),
+          multiDigestInputStream, perf, endpoint.getHeaders(), wantDerivedKey,
+          derivedKey -> endpoint.attachChunkValidator(chunkInputStreamInfo, key, derivedKey));
+      return Response.ok().header(HttpHeaders.ETAG, wrapInQuotes(partResult.getETag())).build();
     }
 
     // We don't need runWithS3ActionString("PutObject"...) here because the action in this branch is
@@ -158,19 +158,9 @@ final class MultipartUploadPart {
     try (S3ObjectWriteGuard writeGuard = new S3ObjectWriteGuard(ozoneOutputStream, expectedLength, key)) {
       metadataLatencyNs = endpoint.getMetrics().updatePutKeyMetadataStats(startNanos);
       writeGuard.onKeyOpened(derivedKey -> endpoint.attachChunkValidator(chunkInputStreamInfo, key, derivedKey));
-      putLength = writeGuard.copyFrom(multiDigestInputStream, endpoint.getIOBufferSize(expectedLength));
-      final byte[] digest = multiDigestInputStream.getMessageDigest(OzoneConsts.MD5_HASH).digest();
-      final String md5Hash = Hex.encodeHexString(digest);
-      final String clientContentMD5 = endpoint.getHeaders().getHeaderString(S3Consts.CHECKSUM_HEADER);
-      if (clientContentMD5 != null) {
-        final CheckedRunnable<IOException> checkContentMD5Hook = () -> {
-          S3Utils.validateContentMD5(clientContentMD5, md5Hash, key);
-        };
-        writeGuard.addPreCommit(checkContentMD5Hook);
-      }
-      writeGuard.checkContentSha256(multiDigestInputStream,
-          endpoint.getHeaders().getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
-      writeGuard.getMetadata().put(OzoneConsts.ETAG, md5Hash);
+      writeGuard.copyFromWithDigests(multiDigestInputStream, endpoint.getIOBufferSize(expectedLength),
+          endpoint.getHeaders(), endpoint.getHeaders().getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
+      putLength = writeGuard.getWrittenLength();
       writeGuard.addPreCommit(() -> requirePartETag(writeGuard.getMetadata()));
       writeGuard.markTransferComplete();
     }
