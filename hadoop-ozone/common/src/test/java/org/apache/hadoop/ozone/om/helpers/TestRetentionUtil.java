@@ -17,10 +17,12 @@
 
 package org.apache.hadoop.ozone.om.helpers;
 
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.Instant;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit;
 import org.junit.jupiter.api.Test;
@@ -32,7 +34,7 @@ class TestRetentionUtil {
   private static final long REQUEST_TIME = Instant.parse("2026-11-26T00:00:00Z").toEpochMilli();
 
   @Test
-  void validatesEventHoldDurationBounds() {
+  void validatesEventHoldDurationBounds() throws OMException {
     for (RetentionTimeUnit unit : RetentionTimeUnit.values()) {
       long maximum = unit == RetentionTimeUnit.DAYS ? 36_500 : 100;
       RetentionDuration valid = rule(unit, maximum);
@@ -60,7 +62,7 @@ class TestRetentionUtil {
   }
 
   @Test
-  void validatesBucketRetentionDuration() {
+  void validatesBucketRetentionDuration() throws OMException {
     assertThrows(IllegalArgumentException.class, () -> RetentionUtil.validateBucketRetention(
         new BucketRetention(RetentionMode.GOVERNANCE, null, null), REQUEST_TIME));
     RetentionUtil.validateBucketRetention(
@@ -72,7 +74,7 @@ class TestRetentionUtil {
   }
 
   @Test
-  void rejectsBucketRetentionDurationOverflow() {
+  void rejectsBucketRetentionDurationOverflow() throws OMException {
     assertThrows(IllegalArgumentException.class, () -> RetentionUtil.validateBucketRetention(
         new BucketRetention(RetentionMode.GOVERNANCE, rule(RetentionTimeUnit.YEARS, 300_000_000), null), REQUEST_TIME));
     long maxDays = (Long.MAX_VALUE - REQUEST_TIME) / 86_400_000;
@@ -89,26 +91,27 @@ class TestRetentionUtil {
   }
 
   @Test
-  void validatesDefaultEventHoldAgainstRetentionDuration() {
+  void validatesDefaultEventHoldAgainstRetentionDuration() throws OMException {
     RetentionDuration thirtyDays = rule(RetentionTimeUnit.DAYS, 30);
     RetentionUtil.validateBucketRetention(
         new BucketRetention(RetentionMode.GOVERNANCE, thirtyDays, thirtyDays), REQUEST_TIME);
-    assertThrows(IllegalArgumentException.class, () -> RetentionUtil.validateBucketRetention(
+    OMException error = assertThrows(OMException.class, () -> RetentionUtil.validateBucketRetention(
         new BucketRetention(RetentionMode.GOVERNANCE, thirtyDays, rule(RetentionTimeUnit.DAYS, 31)), REQUEST_TIME));
+    assertEquals(INVALID_REQUEST, error.getResult());
     RetentionDuration oneYear = rule(RetentionTimeUnit.YEARS, 1);
     RetentionUtil.validateBucketRetention(
         new BucketRetention(RetentionMode.GOVERNANCE, oneYear, rule(RetentionTimeUnit.DAYS, 365)), REQUEST_TIME);
-    assertThrows(IllegalArgumentException.class, () -> RetentionUtil.validateBucketRetention(
+    assertThrows(OMException.class, () -> RetentionUtil.validateBucketRetention(
         new BucketRetention(RetentionMode.GOVERNANCE, oneYear, rule(RetentionTimeUnit.DAYS, 366)), REQUEST_TIME));
   }
 
   @Test
-  void validatesYearEventHoldAgainstDayRetentionAcrossLeapYear() {
+  void validatesYearEventHoldAgainstDayRetentionAcrossLeapYear() throws OMException {
     long start = Instant.parse("2024-01-01T00:00:00Z").toEpochMilli();
     RetentionDuration oneYear = rule(RetentionTimeUnit.YEARS, 1);
     RetentionDuration days365 = rule(RetentionTimeUnit.DAYS, 365);
     RetentionDuration days366 = rule(RetentionTimeUnit.DAYS, 366);
-    assertThrows(IllegalArgumentException.class, () -> RetentionUtil.validateBucketRetention(
+    assertThrows(OMException.class, () -> RetentionUtil.validateBucketRetention(
         new BucketRetention(RetentionMode.GOVERNANCE, days365, oneYear), REQUEST_TIME));
     RetentionUtil.validateBucketRetention(
         new BucketRetention(RetentionMode.GOVERNANCE, days366, oneYear), REQUEST_TIME);
@@ -117,11 +120,11 @@ class TestRetentionUtil {
   }
 
   @Test
-  void validatesDayEventHoldAgainstYearRetentionAcrossNonLeapCentury() {
+  void validatesDayEventHoldAgainstYearRetentionAcrossNonLeapCentury() throws OMException {
     RetentionDuration fourYears = rule(RetentionTimeUnit.YEARS, 4);
     RetentionUtil.validateBucketRetention(
         new BucketRetention(RetentionMode.GOVERNANCE, fourYears, rule(RetentionTimeUnit.DAYS, 1460)), REQUEST_TIME);
-    assertThrows(IllegalArgumentException.class, () -> RetentionUtil.validateBucketRetention(
+    assertThrows(OMException.class, () -> RetentionUtil.validateBucketRetention(
         new BucketRetention(RetentionMode.GOVERNANCE, fourYears, rule(RetentionTimeUnit.DAYS, 1461)), REQUEST_TIME));
   }
 

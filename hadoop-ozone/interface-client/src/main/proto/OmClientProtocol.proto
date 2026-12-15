@@ -176,6 +176,8 @@ enum Type {
   QueryUpgradeStatus = 160;
   CompleteFinalizeUpgrade = 161;
   GetObjectRetention = 162;
+  GetBucketObjectLockConfig = 164;
+  SetBucketObjectLockConfig = 165;
   GetObjectLegalHold = 166;
   PutObjectLegalHold = 167;
 }
@@ -350,6 +352,8 @@ message OMRequest {
   optional QueryUpgradeStatusRequest        queryUpgradeStatusRequest       = 162;
   optional CompleteFinalizeUpgradeRequest   completeFinalizeUpgradeRequest  = 163;
   optional GetObjectRetentionRequest        getObjectRetentionRequest       = 164;
+  optional GetBucketObjectLockConfigRequest getBucketObjectLockConfigRequest = 166;
+  optional SetBucketObjectLockConfigRequest setBucketObjectLockConfigRequest = 167;
   optional GetObjectLegalHoldRequest        getObjectLegalHoldRequest       = 168;
   optional PutObjectLegalHoldRequest        putObjectLegalHoldRequest       = 169;
 }
@@ -507,6 +511,8 @@ message OMResponse {
   optional CompleteFinalizeUpgradeResponse   completeFinalizeUpgradeResponse = 161;
   optional string userPrincipal = 162;
   optional GetObjectRetentionResponse        getObjectRetentionResponse    = 163;
+  optional GetBucketObjectLockConfigResponse getBucketObjectLockConfigResponse = 165;
+  optional SetBucketObjectLockConfigResponse setBucketObjectLockConfigResponse = 166;
   optional GetObjectLegalHoldResponse        getObjectLegalHoldResponse    = 167;
   optional PutObjectLegalHoldResponse        putObjectLegalHoldResponse    = 168;
 }
@@ -651,6 +657,7 @@ enum Status {
     REVOKED_TOKEN = 104;
     MALFORMED_POLICY_DOCUMENT = 105;
     KEY_RETENTION_NOT_FOUND = 106;
+    OBJECT_LOCK_CONFIGURATION_NOT_FOUND = 107;
     KEY_LEGAL_HOLD_NOT_FOUND = 108;
 }
 
@@ -1140,6 +1147,27 @@ message SetBucketPropertyRequest {
 
 message SetBucketPropertyResponse {
     optional bool response = 1;
+}
+
+message SetBucketObjectLockConfigRequest {
+    required string volumeName = 1;
+    required string bucketName = 2;
+    optional BucketRetention defaultRetention = 3;
+    // Populated by the OM leader before the request is submitted to Ratis.
+    optional uint64 bucketObjectId = 4;
+    optional uint64 modificationTime = 5;
+}
+
+message SetBucketObjectLockConfigResponse {
+}
+
+message GetBucketObjectLockConfigRequest {
+    required string volumeName = 1;
+    required string bucketName = 2;
+}
+
+message GetBucketObjectLockConfigResponse {
+    optional BucketRetention defaultRetention = 1;
 }
 
 message DeleteBucketRequest {
