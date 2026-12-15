@@ -385,6 +385,8 @@ public class OzoneDelegationTokenSecretManager
     // A follower may not yet know a token issued by the leader. A delegation token this OM
     // already has is accepted, so a client whose first contact is a follower can authenticate
     // and then fail over. An unknown token still carries the not-leader cause.
+    // Requests other than ServiceList from a token caller still need the leader,
+    // see OzoneManagerProtocolServerSideTranslatorPB#submitReadRequestToOM.
     try {
       return validateToken(identifier).getPassword();
     } catch (InvalidToken invalidToken) {

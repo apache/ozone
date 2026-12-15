@@ -53,6 +53,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadCon
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyHint.LocalLeaseContext;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyProto;
 import org.apache.hadoop.ozone.security.S3SecurityUtil;
+import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.hadoop.security.UserGroupInformation.AuthenticationMethod;
 import org.apache.ratis.proto.RaftProtos.CommitInfoProto;
 import org.apache.ratis.proto.RaftProtos.FollowerInfoProto;
 import org.apache.ratis.proto.RaftProtos.ServerRpcProto;
@@ -243,17 +245,22 @@ public class OzoneManagerProtocolServerSideTranslatorPB implements OzoneManagerP
 
   private OMResponse submitReadRequestToOM(OMRequest request)
       throws ServiceException {
+    if (request.getCmdType().equals(ServiceList)) {
+      // ServiceList is served by any OM node so that a client which received OMNotLeaderException
+      // can discover an OM leader that is missing from its configured OM nodes (e.g. a newly added OM).
+      return handler.handleReadRequest(request);
+    }
+
+    // A follower accepts a delegation token it already knows only for above ServiceList.
+    if (isTokenAuthenticated()) {
+      OzoneManagerRatisUtils.checkLeaderStatus(ozoneManager);
+    }
+
     if (request.getCmdType().equals(PrepareStatus)) {
       // PrepareStatus is an OM request that only target a single OM node.
       // Therefore, all PrepareStatus requests should be served immediately without failover regardless
       // of the OM node leadership or the read consistency. See PrepareSubCommand.
       // The implementation is not ideal, but exists for compatibility reason.
-      return handler.handleReadRequest(request);
-    }
-
-    if (request.getCmdType().equals(ServiceList)) {
-      // ServiceList is served by any OM node so that a client which received OMNotLeaderException
-      // can discover an OM leader that is missing from its configured OM nodes (e.g. a newly added OM).
       return handler.handleReadRequest(request);
     }
 
@@ -278,6 +285,16 @@ public class OzoneManagerProtocolServerSideTranslatorPB implements OzoneManagerP
         return submitReadRequestToOmDefault(request);
       }
     }
+  }
+
+  /** @return true if the caller of the current RPC authenticated with a delegation token. */
+  private static boolean isTokenAuthenticated() {
+    final UserGroupInformation ugi = Server.getRemoteUser();
+    if (ugi == null) {
+      return false;
+    }
+    final UserGroupInformation authenticated = ugi.getRealUser() != null ? ugi.getRealUser() : ugi;
+    return authenticated.getAuthenticationMethod() == AuthenticationMethod.TOKEN;
   }
 
   private OMResponse submitReadRequestToOmWithoutHint(OMRequest request) throws ServiceException {
