@@ -19,7 +19,6 @@ package org.apache.hadoop.ozone.om.request.bucket;
 
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.BUCKET_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
-import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.WRITE;
@@ -37,6 +36,7 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
+import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.OzoneManagerUtils;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
@@ -51,10 +51,12 @@ import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.bucket.OMBucketSetPropertyResponse;
+import org.apache.hadoop.ozone.om.upgrade.DisallowedUntilOmVersion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketObjectLockConfigRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetBucketObjectLockConfigResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.UserInfo;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 
@@ -68,13 +70,38 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
   }
 
   @Override
+  @DisallowedUntilOmVersion(OzoneManagerVersion.S3_OBJECT_LOCK)
   public OMRequest preExecute(OzoneManager ozoneManager) throws IOException {
-    if (!ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK)) {
-      throw new OMException("S3 Object Lock configuration is not supported before finalization",
-          NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
+    boolean userInfoCaptured = false;
+    try {
+      final OMRequest omRequest = super.preExecute(ozoneManager);
+      userInfoCaptured = true;
+      return prepareObjectLockRequest(ozoneManager, omRequest);
+    } catch (IOException e) {
+      OMRequest omRequest = getOmRequest();
+      Map<String, String> auditMap = new LinkedHashMap<>();
+      if (omRequest.hasSetBucketObjectLockConfigRequest()) {
+        SetBucketObjectLockConfigRequest request = omRequest.getSetBucketObjectLockConfigRequest();
+        auditMap.put(OzoneConsts.VOLUME, request.getVolumeName());
+        auditMap.put(OzoneConsts.BUCKET, request.getBucketName());
+      }
+      UserInfo userInfo = userInfoCaptured ? omRequest.getUserInfo() : getPreExecuteFailureUserInfo();
+      markForAudit(ozoneManager.getAuditLogger(),
+          buildAuditMessage(OMAction.SET_BUCKET_OBJECT_LOCK_CONFIG, auditMap, e, userInfo));
+      throw e;
     }
+  }
 
-    final OMRequest omRequest = super.preExecute(ozoneManager);
+  private UserInfo getPreExecuteFailureUserInfo() {
+    try {
+      return getAuthenticatedUserInfo(getOmRequest());
+    } catch (IOException e) {
+      // Preserve the original rejection if authentication failed before the request was prepared.
+      return null;
+    }
+  }
+
+  private OMRequest prepareObjectLockRequest(OzoneManager ozoneManager, OMRequest omRequest) throws IOException {
     if (!omRequest.hasSetBucketObjectLockConfigRequest()) {
       throw new OMException("Missing bucket Object Lock configuration request", INVALID_REQUEST);
     }
@@ -96,10 +123,10 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
         this);
     OMMetadataManager metadata = ozoneManager.getMetadataManager();
     OmBucketInfo bucket = OzoneManagerUtils.getBucketInfo(metadata, resolved.realVolume(), resolved.realBucket());
-    validateBucketLayout(bucket);
     if (ozoneManager.getAclsEnabled()) {
       checkBucketAccess(ozoneManager, bucket);
     }
+    validateBucketLayout(bucket);
 
     return omRequest.toBuilder()
         .setSetBucketObjectLockConfigRequest(request.toBuilder()
@@ -118,6 +145,8 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
     String name = request.getBucketName();
     long index = context.getIndex();
     OMMetadataManager metadata = ozoneManager.getMetadataManager();
+    OMMetrics omMetrics = ozoneManager.getMetrics();
+    omMetrics.incNumBucketUpdates();
     OMResponse.Builder response = OmResponseUtil.getOMResponseBuilder(omRequest);
     Map<String, String> auditMap = new LinkedHashMap<>();
     auditMap.put(OzoneConsts.VOLUME, volume);
@@ -148,6 +177,7 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
       result = new OMBucketSetPropertyResponse(response.build(), updated);
       addRetentionAuditFields(auditMap, updated.getDefaultRetention(), bucket.getDefaultRetention() != null);
     } catch (IOException e) {
+      omMetrics.incNumBucketUpdateFails();
       failure = e;
       result = new OMBucketSetPropertyResponse(createErrorOMResponse(response, e));
     } finally {
