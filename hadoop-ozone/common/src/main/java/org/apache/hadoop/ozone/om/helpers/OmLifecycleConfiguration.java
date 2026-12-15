@@ -168,6 +168,7 @@ public final class OmLifecycleConfiguration extends WithObjectID
           continue;
         }
       }
+      // Only a rule with a tag filter looks at the open key; for any other rule it may be null here.
       if (rule.matchPrefixOrFilter(openKey, keyName)) {
         abortRule = rule;
         abortTime = ruleAbortTime;

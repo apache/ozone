@@ -313,7 +313,7 @@ public class TestOmLifeCycleConfiguration {
         getOmLCRuleBuilder("expire-1d", "logs/", true, 1, null).build(),
         abortRule("other-prefix-1d", true, "tmp/", null, 1),
         abortRule("abort-7d", true, "logs/", null, 7),
-        abortRule("abort-3d", true, "logs/a", null, 3),
+        abortRule("abort-3d", true, null, getOmLCFilterBuilder("logs/a", null, null).build(), 3),
         abortRule("abort-3d-listed-later", true, "logs/", null, 3));
 
     // No rule has a tag filter, so the open key is not read.
@@ -339,7 +339,8 @@ public class TestOmLifeCycleConfiguration {
         abortRule("abort-7d", true, "logs/", null, 7));
     AtomicInteger openKeyReads = new AtomicInteger();
 
-    // Only the first rule matches: the second has another tag, the third another prefix. The open key is read once.
+    // Of the rules with a tag filter only the first matches: the second has another tag, the third another prefix.
+    // The open key is read once for the three of them.
     LifecycleAbortInfo abortInfo = config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> {
       openKeyReads.incrementAndGet();
       return keyInfo("logs/a.bin", Collections.singletonMap("env", "dev"), MPU_CREATION_TIME);
