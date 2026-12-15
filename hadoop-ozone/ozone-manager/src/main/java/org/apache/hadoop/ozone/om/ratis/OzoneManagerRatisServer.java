@@ -134,6 +134,7 @@ public final class OzoneManagerRatisServer {
   private final ClientId clientId = ClientId.randomId();
   private static final AtomicLong CALL_ID_COUNTER = new AtomicLong();
   private final Read.Option readOption;
+  private final TimeDuration retryCacheExpiryTime;
 
   private static long nextCallId() {
     return CALL_ID_COUNTER.getAndIncrement() & Long.MAX_VALUE;
@@ -182,6 +183,7 @@ public final class OzoneManagerRatisServer {
     this.omStateMachine = getStateMachine(conf);
 
     this.readOption = RaftServerConfigKeys.Read.option(serverProperties);
+    this.retryCacheExpiryTime = RaftServerConfigKeys.RetryCache.expiryTime(serverProperties);
 
     Parameters parameters = createServerTlsParameters(secConfig, certClient);
     this.server = RaftServer.newBuilder()
@@ -550,7 +552,8 @@ public final class OzoneManagerRatisServer {
     final ClientInvocationId invocationId = ClientInvocationId.valueOf(getClientId(), getCallId());
     final RetryCache.Entry cacheEntry = getServerDivision().getRetryCache().getIfPresent(invocationId);
     if (cacheEntry == null) {
-      return null;  //cache miss
+      // cache miss, unless the call was applied before this OM restarted
+      return omStateMachine.getPersistedReply(invocationId, retryCacheExpiryTime);
     }
     //cache hit
     try {

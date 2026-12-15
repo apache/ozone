@@ -95,9 +95,11 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.UserInfo;
 import org.apache.hadoop.ozone.protocolPB.RequestHandler;
 import org.apache.hadoop.ozone.security.STSTokenIdentifier;
+import org.apache.hadoop.ozone.storage.proto.OzoneManagerStorageProtos.PersistedRetryCacheEntry;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ratis.proto.RaftProtos;
 import org.apache.ratis.protocol.ClientId;
+import org.apache.ratis.protocol.ClientInvocationId;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientRequest;
 import org.apache.ratis.protocol.RaftGroupId;
@@ -112,6 +114,7 @@ import org.apache.ratis.statemachine.SnapshotInfo;
 import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.apache.ratis.util.ExitUtils;
+import org.apache.ratis.util.TimeDuration;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1253,6 +1256,94 @@ public class TestOzoneManagerStateMachine {
 
     // lastApplied should remain at default (0, -1)
     assertTermIndex(0, -1, testSm.getLastAppliedTermIndex());
+  }
+
+  @Test
+  public void testPersistedReplyExpires(@TempDir Path tmpDir) throws Exception {
+    final OzoneConfiguration conf = new OzoneConfiguration();
+    final ClientInvocationId invocationId = ClientInvocationId.valueOf(ClientId.randomId(), 7);
+    final OMResponse reply = OMResponse.newBuilder()
+        .setCmdType(Type.RenameKey).setStatus(OzoneManagerProtocolProtos.Status.OK).build();
+    final OzoneManagerStateMachine testSm =
+        new OzoneManagerStateMachine(newOmWithPersistedReply(tmpDir, conf, invocationId, reply.toByteString()),
+            doubleBuffer, handler, executor, null);
+    testSm.loadSnapshotInfoFromDB();
+    final TimeDuration oneHour = TimeDuration.valueOf(1, TimeUnit.HOURS);
+
+    // the expiry time starts at the first lookup, not when the replies were loaded
+    Thread.sleep(5);
+    assertEquals(reply, testSm.getPersistedReply(invocationId, TimeDuration.valueOf(1, TimeUnit.MILLISECONDS)));
+    assertNull(testSm.getPersistedReply(ClientInvocationId.valueOf(ClientId.randomId(), 7), oneHour));
+
+    // once the expiry time has passed the replies are dropped for good, so a longer expiry does not bring them back
+    Thread.sleep(5);
+    assertNull(testSm.getPersistedReply(invocationId, TimeDuration.ZERO));
+    assertNull(testSm.getPersistedReply(invocationId, oneHour));
+  }
+
+  @Test
+  public void testPersistedReplyExpiryStartsWithLeader(@TempDir Path tmpDir) throws Exception {
+    final ClientInvocationId invocationId = ClientInvocationId.valueOf(ClientId.randomId(), 7);
+    final OMResponse reply = OMResponse.newBuilder()
+        .setCmdType(Type.RenameKey).setStatus(OzoneManagerProtocolProtos.Status.OK).build();
+    final OzoneManager realishOm =
+        newOmWithPersistedReply(tmpDir, new OzoneConfiguration(), invocationId, reply.toByteString());
+    when(realishOm.getOMServiceManager()).thenReturn(serviceManager);
+    when(realishOm.buildAuditMessageForSuccess(any(), any())).thenReturn(dummyAuditMessage());
+    final OzoneManagerStateMachine testSm = new OzoneManagerStateMachine(realishOm, doubleBuffer, handler, executor,
+        null);
+    testSm.loadSnapshotInfoFromDB();
+
+    // another OM becomes the leader: the expiry starts although this OM, a follower, never looks a reply up
+    final RaftGroupMemberId memberId = RaftGroupMemberId.valueOf(RaftPeerId.valueOf("om1"), RaftGroupId.randomId());
+    testSm.notifyLeaderChanged(memberId, RaftPeerId.valueOf("om2"));
+    Thread.sleep(5);
+    assertNull(testSm.getPersistedReply(invocationId, TimeDuration.valueOf(1, TimeUnit.MILLISECONDS)));
+  }
+
+  @Test
+  public void testPersistedRepliesDisabled(@TempDir Path tmpDir) throws Exception {
+    final OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setInt(OMConfigKeys.OZONE_OM_RATIS_SERVER_RETRY_CACHE_PERSISTED_COUNT_KEY, 0);
+    final ClientInvocationId invocationId = ClientInvocationId.valueOf(ClientId.randomId(), 7);
+    final OMResponse reply = OMResponse.newBuilder()
+        .setCmdType(Type.RenameKey).setStatus(OzoneManagerProtocolProtos.Status.OK).build();
+    final OzoneManager realishOm = newOmWithPersistedReply(tmpDir, conf, invocationId, reply.toByteString());
+    final OzoneManagerStateMachine testSm = new OzoneManagerStateMachine(realishOm, doubleBuffer, handler, executor,
+        null);
+    testSm.loadSnapshotInfoFromDB();
+
+    assertNull(testSm.getPersistedReply(invocationId, TimeDuration.valueOf(1, TimeUnit.HOURS)));
+    assertTrue(realishOm.getMetadataManager().getRetryCacheTable().isEmpty());
+  }
+
+  @Test
+  public void testUnreadablePersistedReplyIgnored(@TempDir Path tmpDir) throws Exception {
+    final ClientInvocationId invocationId = ClientInvocationId.valueOf(ClientId.randomId(), 7);
+    final OzoneManagerStateMachine testSm = new OzoneManagerStateMachine(newOmWithPersistedReply(tmpDir,
+        new OzoneConfiguration(), invocationId, com.google.protobuf.ByteString.copyFromUtf8("not a reply")),
+        doubleBuffer, handler, executor, null);
+
+    // the replies are only a cache, so one that cannot be read must not stop the OM from starting
+    testSm.loadSnapshotInfoFromDB();
+    assertNull(testSm.getPersistedReply(invocationId, TimeDuration.valueOf(1, TimeUnit.HOURS)));
+  }
+
+  /** @return an OM whose DB holds the given serialized reply, as persisted by an earlier run. */
+  private static OzoneManager newOmWithPersistedReply(Path tmpDir, OzoneConfiguration conf,
+      ClientInvocationId invocationId, com.google.protobuf.ByteString reply) throws Exception {
+    conf.set(OMConfigKeys.OZONE_OM_DB_DIRS, tmpDir.toAbsolutePath().toString());
+    OzoneManager realishOm = mock(OzoneManager.class);
+    when(realishOm.getConfiguration()).thenReturn(conf);
+    when(realishOm.getConfig()).thenReturn(conf.getObject(OmConfig.class));
+    OMMetadataManager realMetaMgr = new OmMetadataManagerImpl(conf, realishOm);
+    when(realishOm.getMetadataManager()).thenReturn(realMetaMgr);
+    realMetaMgr.getRetryCacheTable().put(1L, PersistedRetryCacheEntry.newBuilder()
+        .setClientId(com.google.protobuf.ByteString.copyFrom(invocationId.getClientId().toByteString().toByteArray()))
+        .setCallId(invocationId.getLongId())
+        .setResponse(reply)
+        .build());
+    return realishOm;
   }
 
   // --- notifyLeaderChanged tests ---

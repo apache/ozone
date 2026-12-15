@@ -138,6 +138,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Expired
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
 import org.apache.hadoop.ozone.snapshot.ListSnapshotResponse;
+import org.apache.hadoop.ozone.storage.proto.OzoneManagerStorageProtos.PersistedRetryCacheEntry;
 import org.apache.hadoop.ozone.storage.proto.OzoneManagerStorageProtos.PersistedUserVolumeInfo;
 import org.apache.hadoop.util.Time;
 import org.apache.ozone.compaction.log.CompactionLogEntry;
@@ -177,6 +178,7 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
   private Table<OzoneTokenIdentifier, Long> dTokenTable;
   private Table<String, OmPrefixInfo> prefixTable;
   private Table<String, TransactionInfo> transactionInfoTable;
+  private Table<Long, PersistedRetryCacheEntry> retryCacheTable;
   private Table<String, String> metaTable;
   private Table<String, OmLifecycleConfiguration> lifecycleConfigurationTable;
   private Table<String, OmLifecycleScanState> lifecycleScanStateTable;
@@ -517,6 +519,8 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
     prefixTable = initializer.get(OMDBDefinition.PREFIX_TABLE_DEF);
 
     transactionInfoTable = initializer.get(OMDBDefinition.TRANSACTION_INFO_TABLE_DEF);
+
+    retryCacheTable = initializer.get(OMDBDefinition.RETRY_CACHE_TABLE_DEF);
 
     metaTable = initializer.get(OMDBDefinition.META_TABLE_DEF);
 
@@ -1773,6 +1777,11 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
   @Override
   public Table<String, TransactionInfo> getTransactionInfoTable() {
     return transactionInfoTable;
+  }
+
+  @Override
+  public Table<Long, PersistedRetryCacheEntry> getRetryCacheTable() {
+    return retryCacheTable;
   }
 
   @Override

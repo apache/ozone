@@ -677,6 +677,54 @@ public class TestOzoneManagerHAWithStoppedNodes extends OzoneManagerHATests {
     assertTrue(omResponse.getSuccess());
   }
 
+  @Test
+  void testRetryCacheWithRestartedOMs() throws Exception {
+    String volumeName = uniqueObjectName("volume");
+    String bucketName = UUID.randomUUID().toString();
+    String keyTo = UUID.randomUUID().toString();
+    getObjectStore().createVolume(volumeName);
+    OzoneVolume ozoneVolume = getObjectStore().getVolume(volumeName);
+    ozoneVolume.createBucket(bucketName);
+    OzoneBucket ozoneBucket = ozoneVolume.getBucket(bucketName);
+    String keyFrom = createKey(ozoneBucket);
+
+    ClientId clientId = ClientId.randomId();
+    OzoneManagerProtocolProtos.OMRequest omRequest = OzoneManagerProtocolProtos.OMRequest.newBuilder()
+        .setCmdType(OzoneManagerProtocolProtos.Type.RenameKey)
+        .setRenameKeyRequest(OzoneManagerProtocolProtos.RenameKeyRequest.newBuilder()
+            .setKeyArgs(OzoneManagerProtocolProtos.KeyArgs.newBuilder()
+                .setVolumeName(volumeName)
+                .setBucketName(bucketName)
+                .setKeyName(keyFrom))
+            .setToKeyName(keyTo))
+        .setClientId(clientId.toString())
+        .build();
+    // set up the current call so that OM Ratis Server doesn't complain.
+    Server.getCurCall().set(new Server.Call(11, 0, null, null,
+        RPC.RpcKind.RPC_BUILTIN, clientId.toByteString().toByteArray()));
+    MiniOzoneHAClusterImpl cluster = getCluster();
+    assertTrue(cluster.getOMLeader().getOmServerProtocol().processRequest(omRequest).getSuccess());
+    assertTrue(ozoneBucket.getKey(keyTo).isFile());
+
+    // Let every OM apply and flush the rename, so that none of them replays it from the Raft log on restart.
+    long renameIndex = cluster.getOMLeader().getOmRatisServer().getLastAppliedTermIndex().getIndex();
+    for (OzoneManager om : cluster.getOzoneManagersList()) {
+      GenericTestUtils.waitFor(() -> om.getOmRatisServer().getLastAppliedTermIndex().getIndex() >= renameIndex,
+          100, 10000);
+      om.awaitDoubleBufferFlush();
+    }
+
+    // Restart all OMs, so that no OM process that applied the rename is left.
+    cluster.restartOzoneManager();
+    waitForLeaderToBeReady();
+
+    // Submit rename request to OM again. It was already applied, so it must succeed without being applied again.
+    OzoneManagerProtocolProtos.OMResponse omResponse =
+        cluster.getOMLeader().getOmServerProtocol().processRequest(omRequest);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, omResponse.getStatus());
+    assertTrue(ozoneBucket.getKey(keyTo).isFile());
+  }
+
   private void transferLeader(OzoneManager omLeader, OzoneManager newLeader) throws IOException {
     LOG.info("Transfer leadership from {}(raft id {}) to {}(raft id {})",
         omLeader.getOMNodeId(), omLeader.getOmRatisServer().getRaftPeerId(),

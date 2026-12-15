@@ -139,6 +139,11 @@ public class OMExecutionFlow {
     return POST_EXECUTE_CMD_TYPES.contains(cmdType);
   }
 
+  /** @return whether only OM's own services issue requests of the given type. */
+  public static boolean isInternalCmdType(Type cmdType) {
+    return INTERNAL_CMD_TYPES.contains(cmdType);
+  }
+
   private OMClientRequest createClientRequest(OMRequest request) throws IOException {
     if (INTERNAL_CMD_TYPES.contains(request.getCmdType())) {
       throw new OMException(

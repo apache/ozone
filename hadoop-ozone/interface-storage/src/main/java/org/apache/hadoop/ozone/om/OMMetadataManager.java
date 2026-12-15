@@ -60,6 +60,7 @@ import org.apache.hadoop.ozone.om.lock.IOzoneManagerLock;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ExpiredMultipartUploadsBucket;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
 import org.apache.hadoop.ozone.snapshot.ListSnapshotResponse;
+import org.apache.hadoop.ozone.storage.proto.OzoneManagerStorageProtos.PersistedRetryCacheEntry;
 import org.apache.hadoop.ozone.storage.proto.OzoneManagerStorageProtos.PersistedUserVolumeInfo;
 import org.apache.ozone.compaction.log.CompactionLogEntry;
 
@@ -471,6 +472,12 @@ public interface OMMetadataManager extends DBStoreHAManager, AutoCloseable {
 
   @Override
   Table<String, TransactionInfo> getTransactionInfoTable();
+
+  /**
+   * Gets the table that keeps the replies to the most recent client calls by transaction index.
+   * @return Table
+   */
+  Table<Long, PersistedRetryCacheEntry> getRetryCacheTable();
 
   Table<String, OmDBAccessIdInfo> getTenantAccessIdTable();
 
