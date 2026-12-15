@@ -5707,6 +5707,12 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
           "configured by S3Gateway");
     }
     if (!metadataManager.getVolumeTable().isExist(dbVolumeKey)) {
+      if (TransactionInfo.readTransactionInfo(metadataManager) != null) {
+        // Not a new DB: volumes change only through the Ratis log, a write here would apply on this OM alone.
+        LOG.warn("Volume {} required for S3Gateway operations does not exist, create it with ozone sh volume create.",
+            s3VolumeName);
+        return;
+      }
       // the highest transaction ID is reserved for this operation.
       long transactionID = MAX_TRXN_ID + 1;
       long objectID = OmUtils.addEpochToTxId(metadataManager.getOmEpoch(),
