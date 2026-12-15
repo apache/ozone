@@ -76,6 +76,8 @@
     <distMgmtStagingUrl>https://repository.apache.org/service/local/staging/deploy/maven2</distMgmtStagingUrl>
     <download-maven-plugin.version>2.1.0</download-maven-plugin.version>
     <dropwizard-metrics.version>3.2.6</dropwizard-metrics.version>
+    <!-- set minimum JDK, but allow newer one for development -->
+    <enforced.java.version>[${ozone.java.version.server},)</enforced.java.version>
     <enforced.maven.version>[3.9.6,)</enforced.maven.version>
     <errorprone-annotations.version>2.29.2</errorprone-annotations.version>
     <errorprone.version>2.42.0</errorprone.version>
@@ -150,7 +152,7 @@
     <maven-source-plugin.version>3.4.0</maven-source-plugin.version>
     <maven-surefire-plugin.argLine>-Xmx8192m -XX:+HeapDumpOnOutOfMemoryError -XX:+IgnoreUnrecognizedVMOptions -XX:+EnableDynamicAgentLoading</maven-surefire-plugin.argLine>
     <maven-surefire-plugin.argLineAccessArgs />
-    <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
+    <maven-surefire-plugin.version>3.5.6</maven-surefire-plugin.version>
     <maven-surefire-report-plugin.version>${maven-surefire-plugin.version}</maven-surefire-report-plugin.version>
     <maven.compiler.createMissingPackageInfoClass>false</maven.compiler.createMissingPackageInfoClass>
     <maven.compiler.release>${ozone.java.version.server}</maven.compiler.release>
@@ -188,9 +190,9 @@
     <ranger.version>2.9.0</ranger.version>
     <!-- versions included in ratis-thirdparty, update in sync -->
     <ratis-thirdparty.grpc.version>1.82.4</ratis-thirdparty.grpc.version>
-    <ratis-thirdparty.netty.version>4.1.139.Final</ratis-thirdparty.netty.version>
+    <ratis-thirdparty.netty.version>4.1.141.Final</ratis-thirdparty.netty.version>
     <ratis-thirdparty.protobuf.version>3.25.9</ratis-thirdparty.protobuf.version>
-    <ratis.thirdparty.version>1.1.1</ratis.thirdparty.version>
+    <ratis.thirdparty.version>1.1.2</ratis.thirdparty.version>
     <ratis.version>3.3.1</ratis.version>
     <re2j.version>1.7</re2j.version>
     <reflections.version>0.10.2</reflections.version>
@@ -2043,7 +2045,7 @@
           <configuration>
             <rules>
               <requireJavaVersion>
-                <version>${ozone.java.version.server}</version>
+                <version>${enforced.java.version}</version>
               </requireJavaVersion>
               <requireMavenVersion>
                 <version>${enforced.maven.version}</version>
@@ -2368,6 +2370,8 @@
                       <exclusion>org.apache.hadoop.hdds.scm.storage.LocalChunkInputStream</exclusion>
                       <exclusion>org.apache.hadoop.hdds.scm.XceiverClientShortCircuit</exclusion>
                       <exclusion>org.apache.hadoop.hdds.scm.storage.BlockInputStream</exclusion>
+                      <exclusion>org.apache.hadoop.hdds.scm.storage.ShortCircuitStreamCache</exclusion>
+                      <exclusion>org.apache.hadoop.hdds.scm.storage.TestShortCircuitStreamCache</exclusion>
                       <exclusion>org.apache.hadoop.hdds.TestXceiverServerDomainSocket</exclusion>
                     </exclusions>
                   </restrictImports>
@@ -2656,16 +2660,17 @@
         <artifactId>maven-site-plugin</artifactId>
         <version>${maven-site-plugin.version}</version>
       </plugin>
+      <!-- inherited=false per execution: on the plugin, children lose the ban-* rules -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-enforcer-plugin</artifactId>
-        <inherited>false</inherited>
         <executions>
           <execution>
             <id>enforce-property</id>
             <goals>
               <goal>enforce</goal>
             </goals>
+            <inherited>false</inherited>
             <configuration>
               <rules>
                 <requireProperty>
@@ -2862,6 +2867,7 @@
                   <goal>enforce</goal>
                 </goals>
                 <phase>package</phase>
+                <inherited>false</inherited>
               </execution>
             </executions>
           </plugin>
@@ -2959,6 +2965,38 @@
                       <arg value="ln -sf libhadoop_osx_aarch_64.dylib libhadoop.dylib" />
                     </exec>
                   </target>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <profile>
+      <id>release</id>
+      <properties>
+        <!-- require exact JDK major version for release -->
+        <enforced.java.version>[${ozone.java.version.server},${ozone.java.version.server}.9999]</enforced.java.version>
+      </properties>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-enforcer-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>enforce-os</id>
+                <goals>
+                  <goal>enforce</goal>
+                </goals>
+                <inherited>false</inherited>
+                <configuration>
+                  <rules>
+                    <requireOS>
+                      <name>Linux</name>
+                      <arch>amd64</arch>
+                    </requireOS>
+                  </rules>
                 </configuration>
               </execution>
             </executions>

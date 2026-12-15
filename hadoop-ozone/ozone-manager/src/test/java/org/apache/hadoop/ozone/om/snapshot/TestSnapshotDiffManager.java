@@ -614,7 +614,7 @@ public class TestSnapshotDiffManager {
     try (MockedConstruction<SstFileSetReader> mockedSSTFileReader =
              mockConstruction(SstFileSetReader.class,
                  (mock, context) -> {
-                   when(mock.getKeyStreamWithTombstone(any(), any()))
+                   when(mock.getKeyStreamWithTombstone((String) any(), any()))
                        .thenReturn(getNewIterator(keysIncludingTombstones.iterator()));
                    when(mock.getKeyStream(any(), any()))
                        .thenReturn(getNewIterator(keysExcludingTombstones.iterator()));

@@ -20,10 +20,12 @@ package org.apache.hadoop.ozone.om.service;
 import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.BOTTOMMOST_LEVEL_COMPACTION;
 import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.COLUMN_FAMILIES;
 import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.ENABLED;
+import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.MIN_TOMBSTONE_COUNT;
 import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.RUN_INTERVAL;
 import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.TIMEOUT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.TimeUnit;
@@ -45,8 +47,10 @@ class TestCompactionServiceConfig {
     assertEquals("6h", conf.get(RUN_INTERVAL));
     assertEquals("10m", conf.get(TIMEOUT));
     assertEquals("kSkip", conf.get(BOTTOMMOST_LEVEL_COMPACTION));
+    assertEquals("0", conf.get(MIN_TOMBSTONE_COUNT));
     CompactionServiceConfig config = conf.getObject(CompactionServiceConfig.class);
     assertFalse(config.isEnabled());
+    assertEquals(0, config.getMinTombstoneCount());
     assertEquals(TimeUnit.HOURS.toMillis(6), config.getRunInterval());
     assertEquals(TimeUnit.MINUTES.toMillis(10), config.getTimeout());
     assertEquals("keyTable,fileTable,directoryTable,deletedTable,deletedDirectoryTable,multipartInfoTable",
@@ -93,6 +97,20 @@ class TestCompactionServiceConfig {
     conf.set(BOTTOMMOST_LEVEL_COMPACTION, value);
     assertEquals(ManagedCompactRangeOptions.BottommostLevelCompaction.kSkip,
         conf.getObject(CompactionServiceConfig.class).getBottommostLevelCompaction());
+  }
+
+  @Test
+  void testZeroMinTombstoneCountDisablesGate() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setLong(MIN_TOMBSTONE_COUNT, 0);
+    assertEquals(0, conf.getObject(CompactionServiceConfig.class).getMinTombstoneCount());
+  }
+
+  @Test
+  void testNegativeMinTombstoneCountRejected() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setLong(MIN_TOMBSTONE_COUNT, -1);
+    assertThrows(IllegalArgumentException.class, () -> conf.getObject(CompactionServiceConfig.class));
   }
 
   @Test
