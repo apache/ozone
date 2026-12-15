@@ -72,6 +72,15 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
   )
   private String omServiceID = null;
 
+  @Option(names = "--buffer",
+      description = "Read each key in calls of this many bytes into one reused buffer per thread, without computing"
+          + " its digest: a read throughput test in constant memory. Each key's length is checked against the first"
+          + " key's, and --stream is ignored. 0 validates the digest instead.",
+      defaultValue = "0")
+  private int readBufferSize;
+
+  private final ThreadLocal<byte[]> readBuffer = ThreadLocal.withInitial(() -> new byte[readBufferSize]);
+
   private Timer timer;
 
   private byte[] referenceDigest;
@@ -81,6 +90,9 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
 
   @Override
   public Void call() throws Exception {
+    if (readBufferSize < 0) {
+      throw new IllegalArgumentException("--buffer must not be negative");
+    }
 
     init();
 
@@ -90,11 +102,17 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
         createOzoneClient(omServiceID, ozoneConfiguration)) {
       rpcClient = client;
 
-      readReference();
+      if (readBufferSize > 0) {
+        referenceKeySize = getKeySize(generateObjectName(0));
+        timer = getMetrics().timer("key-read");
+        runTests(this::readKeyBuffered);
+      } else {
+        readReference();
 
-      timer = getMetrics().timer("key-validate");
+        timer = getMetrics().timer("key-validate");
 
-      runTests(this::validateKey);
+        runTests(this::validateKey);
+      }
     }
 
     return null;
@@ -133,6 +151,25 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
     String objectName = generateObjectName(counter);
     byte[] digest = getDigest(objectName);
     validateDigest(objectName, digest);
+  }
+
+  private void readKeyBuffered(long counter) throws Exception {
+    String objectName = generateObjectName(counter);
+    long length = timer.time(() -> readKey(objectName, this::drain));
+    if (length != referenceKeySize) {
+      throw new IllegalStateException("Read " + length + " bytes of " + objectName + ", expected "
+          + referenceKeySize + " like the first key");
+    }
+  }
+
+  /** Read the stream to its end in calls of the buffer's size, discarding the data. */
+  private long drain(InputStream in) throws IOException {
+    byte[] buffer = readBuffer.get();
+    long total = 0;
+    for (int n; (n = in.read(buffer, 0, buffer.length)) != -1;) {
+      total += n;
+    }
+    return total;
   }
 
   private byte[] getDigest(String objectName) throws Exception {
