@@ -34,7 +34,6 @@ import static org.apache.hadoop.util.Time.monotonicNow;
 import com.google.common.base.Preconditions;
 import com.google.protobuf.ByteString;
 import io.opentelemetry.api.trace.Span;
-import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
@@ -376,8 +375,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
         new PrivilegedExceptionAction<EncryptedKeyVersion >() {
           @Override
           public EncryptedKeyVersion run() throws IOException {
-            final Span span = TracingUtil.createSpan(
-                "KeyProviderCryptoExtension.generateEncryptedKey", SpanKind.CLIENT);
+            final Span span = TracingUtil.createInternalSpan("KeyProviderCryptoExtension.generateEncryptedKey");
             try (Scope ignored = span.makeCurrent()) {
               return ozoneManager.getKmsProvider()
                   .generateEncryptedKey(ezKeyName);

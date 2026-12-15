@@ -838,15 +838,23 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
    */
   private boolean checkAccessIncludingDependentS3Actions(OzoneObj obj, RequestContext context)
       throws OMException {
-    final Span span = TracingUtil.createInternalSpan("OmMetadataReader.checkAccessIncludingDependentS3Actions");
-    try (Scope ignored = span.makeCurrent()) {
+    final Span checkSpan = TracingUtil.createInternalSpan("OmMetadataReader.checkAccess");
+    try (Scope ignored = checkSpan.makeCurrent()) {
       if (!accessAuthorizer.checkAccess(obj, context)) {
         return false;
       }
-      final String s3Action = context.getS3Action();
-      if (s3Action == null || accessAuthorizer.isNative()) {
-        return true;
-      }
+    } catch (Exception e) {
+      TracingUtil.recordError(checkSpan, e);
+      throw e;
+    } finally {
+      checkSpan.end();
+    }
+    final String s3Action = context.getS3Action();
+    if (s3Action == null || accessAuthorizer.isNative()) {
+      return true;
+    }
+    final Span span = TracingUtil.createInternalSpan("OmMetadataReader.checkDependentS3Actions");
+    try (Scope ignored = span.makeCurrent()) {
       for (String dependentAction : DEPENDENT_S3_ACTIONS.getOrDefault(s3Action, Collections.emptyList())) {
         if (!accessAuthorizer.checkAccess(obj, context.toBuilder().setS3Action(dependentAction).build())) {
           return false;

@@ -79,7 +79,6 @@ import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.Maps;
 import io.opentelemetry.api.trace.Span;
-import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
@@ -541,8 +540,7 @@ public class KeyManagerImpl implements KeyManager {
         new PrivilegedExceptionAction<EncryptedKeyVersion>() {
           @Override
           public EncryptedKeyVersion run() throws IOException {
-            final Span span = TracingUtil.createSpan(
-                "KeyProviderCryptoExtension.generateEncryptedKey", SpanKind.CLIENT);
+            final Span span = TracingUtil.createInternalSpan("KeyProviderCryptoExtension.generateEncryptedKey");
             try (Scope ignored = span.makeCurrent()) {
               return getKMSProvider().generateEncryptedKey(ezKeyName);
             } catch (GeneralSecurityException e) {

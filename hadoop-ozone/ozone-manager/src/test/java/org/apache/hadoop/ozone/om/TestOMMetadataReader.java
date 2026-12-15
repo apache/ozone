@@ -1242,7 +1242,7 @@ public class TestOMMetadataReader {
   }
 
   @Test
-  public void testCheckAclsIsTracedWithOneSpan() throws Exception {
+  public void testCheckAclsIsTracedWithSpanPerAuthorizerPhase() throws Exception {
     OzoneManager.setS3Auth(S3Authentication.newBuilder()
         .setAccessId(ACCESS_KEY_ID)
         .setS3Action("GetObjectAttributes")
@@ -1254,10 +1254,12 @@ public class TestOMMetadataReader {
       TracingUtil.executeInNewSpan("request",
           () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true));
 
-      // The GetObjectAttributes check and its dependent GetObject check share one span.
+      // The GetObjectAttributes check and its dependent GetObject check get a span each.
       verify(accessAuthorizer, times(2)).checkAccess(any(OzoneObj.class), any(RequestContext.class));
-      collector.assertParent("OmMetadataReader.checkAccessIncludingDependentS3Actions", "request");
-      collector.assertNotError("OmMetadataReader.checkAccessIncludingDependentS3Actions");
+      collector.assertParent("OmMetadataReader.checkAccess", "request");
+      collector.assertParent("OmMetadataReader.checkDependentS3Actions", "request");
+      collector.assertNotError("OmMetadataReader.checkAccess");
+      collector.assertNotError("OmMetadataReader.checkDependentS3Actions");
     }
   }
 
@@ -1272,8 +1274,31 @@ public class TestOMMetadataReader {
       assertThrows(OMException.class, () -> TracingUtil.executeInNewSpan("request",
           () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true)));
 
-      collector.assertError("OmMetadataReader.checkAccessIncludingDependentS3Actions", "authorizer down");
-      collector.assertExceptionRecorded("OmMetadataReader.checkAccessIncludingDependentS3Actions", OMException.class);
+      collector.assertError("OmMetadataReader.checkAccess", "authorizer down");
+      collector.assertExceptionRecorded("OmMetadataReader.checkAccess", OMException.class);
+      collector.assertNoSpan("OmMetadataReader.checkDependentS3Actions");
+    }
+  }
+
+  @Test
+  public void testCheckAclsRecordsDependentS3ActionFailureOnItsSpan() throws Exception {
+    OzoneManager.setS3Auth(S3Authentication.newBuilder()
+        .setAccessId(ACCESS_KEY_ID)
+        .setS3Action("GetObjectAttributes")
+        .build());
+    final IAccessAuthorizer accessAuthorizer = mock(IAccessAuthorizer.class);
+    when(accessAuthorizer.checkAccess(any(OzoneObj.class), any(RequestContext.class)))
+        .thenReturn(true)
+        .thenThrow(new OMException("authorizer down", ResultCodes.INTERNAL_ERROR));
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
+
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      assertThrows(OMException.class, () -> TracingUtil.executeInNewSpan("request",
+          () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true)));
+
+      collector.assertNotError("OmMetadataReader.checkAccess");
+      collector.assertError("OmMetadataReader.checkDependentS3Actions", "authorizer down");
+      collector.assertExceptionRecorded("OmMetadataReader.checkDependentS3Actions", OMException.class);
     }
   }
 
