@@ -82,7 +82,7 @@ import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerClientProtocol;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateKeyRequest;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgsOrBuilder;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
@@ -1305,7 +1305,7 @@ public class TestRpcClient {
     try {
       assertThrows(IOException.class, () -> client.deleteKeys("vol", "bucket", keys, true));
       assertThat(requests).hasSize(1);
-      DeleteKeyArgs plain = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
+      DeleteKeyArgsOrBuilder plain = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
       if (version == OzoneManagerVersion.CONDITIONAL_DELETE_KEYS) {
         assertThat(plain.getKeysList()).isEmpty();
         assertThat(plain.getEntriesList()).extracting(KeyEntry::getKey).containsExactlyElementsOf(keys);
@@ -1326,7 +1326,7 @@ public class TestRpcClient {
       }
       assertThat(error).hasMessage("request sent");
       assertThat(requests).hasSize(1);
-      DeleteKeyArgs args = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
+      DeleteKeyArgsOrBuilder args = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
       assertThat(args.getKeysList()).isEmpty();
       assertEquals(entries, args.getEntriesList());
     } finally {
