@@ -148,7 +148,6 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
-import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartPartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUpload;
@@ -1295,27 +1294,16 @@ public class KeyManagerImpl implements KeyManager {
 
   /**
    * Returns when the multipart upload becomes eligible for abort under the bucket lifecycle configuration, for the
-   * S3 x-amz-abort-date and x-amz-abort-rule-id headers. A failed lookup only omits it.
+   * S3 x-amz-abort-date and x-amz-abort-rule-id headers.
    */
   @Nullable
   private LifecycleAbortInfo getLifecycleAbortInfo(String volumeName, String bucketName, String keyName,
       String uploadID, BucketLayout bucketLayout, OmMultipartKeyInfo multipartKeyInfo) {
-    try {
-      OmLifecycleConfiguration lifecycleConfiguration = metadataManager.getLifecycleConfigurationTable()
-          .get(metadataManager.getBucketKey(volumeName, bucketName));
-      if (lifecycleConfiguration == null) {
-        return null;
-      }
-      lifecycleConfiguration.valid();
-      // The tags of a multipart upload are in its open key.
-      return lifecycleConfiguration.getAbortInfo(keyName, multipartKeyInfo.getCreationTime(),
-          () -> metadataManager.getOpenKeyTable(bucketLayout).get(OMMultipartUploadUtils.getMultipartOpenKey(
-              volumeName, bucketName, keyName, uploadID, metadataManager, bucketLayout)));
-    } catch (IOException e) {
-      LOG.warn("Failed to get the lifecycle abort info of multipart upload {}/{}",
-          volumeName, bucketName, e);
-      return null;
-    }
+    // The tags of a multipart upload are in its open key.
+    return OMMultipartUploadUtils.getLifecycleAbortInfo(ozoneManager, volumeName, bucketName, keyName,
+        multipartKeyInfo.getCreationTime(),
+        () -> metadataManager.getOpenKeyTable(bucketLayout).get(OMMultipartUploadUtils.getMultipartOpenKey(
+            volumeName, bucketName, keyName, uploadID, metadataManager, bucketLayout)), LOG);
   }
 
   private String getPartName(PartKeyInfo partKeyInfo, String volName,

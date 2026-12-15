@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -80,6 +81,7 @@ public class TestS3InitiateMultipartUploadRequestWithFSO
     tags.put("tag-key1", "tag-value1");
     tags.put("tag-key2", "tag-value2");
 
+    when(ozoneManager.getKeyLifecycleServiceConfig().isEnabled()).thenReturn(true);
     addLifecycleRuleToDB(volumeName, bucketName, new OmLCRule.Builder()
         .setId("abort-7d")
         .setEnabled(true)

@@ -340,7 +340,7 @@ public class TestOmLifeCycleConfiguration {
     // The tags match the first rule only; the open key is read once for both rules with a tag filter.
     LifecycleAbortInfo abortInfo = config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> {
       openKeyReads.incrementAndGet();
-      return openKey(Collections.singletonMap("env", "dev"));
+      return keyInfo("logs/a.bin", Collections.singletonMap("env", "dev"), MPU_CREATION_TIME);
     });
     assertEquals(Instant.parse("2026-11-28T01:26:16Z"), abortInfo.getAbortTime());
     assertEquals("abort-dev-2d", abortInfo.getRuleId());
@@ -441,15 +441,6 @@ public class TestOmLifeCycleConfiguration {
   private static OmLifecycleConfiguration configurationWithRules(OmLCRule... rules) {
     return getOmLifecycleConfiguration("volume", "bucket", Arrays.asList(rules))
         .setCreationTime(System.currentTimeMillis())
-        .build();
-  }
-
-  private static OmKeyInfo openKey(Map<String, String> tags) {
-    return new OmKeyInfo.Builder()
-        .setVolumeName("volume")
-        .setBucketName("bucket")
-        .setKeyName("logs/a.bin")
-        .addAllTags(tags)
         .build();
   }
 }

@@ -27,6 +27,7 @@ import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
@@ -98,6 +99,7 @@ public class TestS3InitiateMultipartUploadRequest
     tags.put("tag-key1", "tag-value1");
     tags.put("tag-key2", "tag-value2");
 
+    when(ozoneManager.getKeyLifecycleServiceConfig().isEnabled()).thenReturn(true);
     // The upload's tags come from the request, so a rule with a tag filter applies to it.
     addLifecycleRuleToDB(volumeName, bucketName, new OmLCRule.Builder()
         .setId("abort-tagged")
@@ -158,6 +160,13 @@ public class TestS3InitiateMultipartUploadRequest
     OMRequest untaggedRequest = doPreExecuteInitiateMPU(volumeName, bucketName, UUID.randomUUID().toString());
     assertFalse(getS3InitiateMultipartUploadReq(untaggedRequest).validateAndUpdateCache(ozoneManager, 101L)
         .getOMResponse().getInitiateMultiPartUploadResponse().hasLifecycleAbort());
+
+    // Nothing is returned while the lifecycle service is disabled, since no rule would abort the upload.
+    when(ozoneManager.getKeyLifecycleServiceConfig().isEnabled()).thenReturn(false);
+    OMRequest requestWhileDisabled =
+        doPreExecuteInitiateMPU(volumeName, bucketName, UUID.randomUUID().toString(), customMetadata, tags);
+    assertFalse(getS3InitiateMultipartUploadReq(requestWhileDisabled).validateAndUpdateCache(ozoneManager, 102L)
+        .getOMResponse().getInitiateMultiPartUploadResponse().hasLifecycleAbort());
   }
 
   @Test
@@ -167,6 +176,7 @@ public class TestS3InitiateMultipartUploadRequest
     OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
     OMRequest modifiedRequest = doPreExecuteInitiateMPU(volumeName, bucketName, UUID.randomUUID().toString());
 
+    when(ozoneManager.getKeyLifecycleServiceConfig().isEnabled()).thenReturn(true);
     // Not an IOException: any other exception that escapes while a transaction is applied terminates OM.
     Table<String, OmLifecycleConfiguration> lifecycleTable = mock(Table.class);
     when(lifecycleTable.get(anyString())).thenThrow(new IllegalStateException("injected"));
@@ -179,6 +189,7 @@ public class TestS3InitiateMultipartUploadRequest
 
     assertEquals(OzoneManagerProtocolProtos.Status.OK, omClientResponse.getOMResponse().getStatus());
     assertFalse(omClientResponse.getOMResponse().getInitiateMultiPartUploadResponse().hasLifecycleAbort());
+    verify(lifecycleTable).get(anyString());
   }
 
   /**

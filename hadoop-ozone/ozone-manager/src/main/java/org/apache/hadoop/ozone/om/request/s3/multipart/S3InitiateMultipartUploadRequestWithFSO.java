@@ -220,7 +220,7 @@ public class S3InitiateMultipartUploadRequestWithFSO
           .setBucketName(requestedBucket)
           .setKeyName(keyName)
           .setMultipartUploadID(keyArgs.getMultipartUploadID());
-      addLifecycleAbortInfo(initiateResponse, omMetadataManager, volumeName, bucketName, keyName, omKeyInfo);
+      addLifecycleAbortInfo(initiateResponse, ozoneManager, volumeName, bucketName, keyName, omKeyInfo);
 
       omClientResponse =
           new S3InitiateMultipartUploadResponseWithFSO(
