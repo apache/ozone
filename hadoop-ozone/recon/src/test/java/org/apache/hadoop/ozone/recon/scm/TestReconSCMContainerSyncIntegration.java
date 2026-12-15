@@ -1064,18 +1064,17 @@ public class TestReconSCMContainerSyncIntegration
 
     @BeforeAll
     static void quietPerContainerLogs() {
-      setPerContainerLogLevel(Level.ERROR);
+      GenericTestUtils.setLogLevel(ReconContainerManager.class, Level.ERROR);
+      GenericTestUtils.setLogLevel(ContainerStateManagerImpl.class, Level.ERROR);
+      // WARN keeps the reasons for failed state transitions
+      GenericTestUtils.setLogLevel(ReconStorageContainerSyncHelper.class, Level.WARN);
     }
 
     @AfterAll
     static void restorePerContainerLogs() {
-      setPerContainerLogLevel(Level.INFO);
-    }
-
-    private static void setPerContainerLogLevel(Level level) {
-      GenericTestUtils.setLogLevel(ReconContainerManager.class, level);
-      GenericTestUtils.setLogLevel(ReconStorageContainerSyncHelper.class, level);
-      GenericTestUtils.setLogLevel(ContainerStateManagerImpl.class, level);
+      GenericTestUtils.setLogLevel(ReconContainerManager.class, Level.INFO);
+      GenericTestUtils.setLogLevel(ContainerStateManagerImpl.class, Level.INFO);
+      GenericTestUtils.setLogLevel(ReconStorageContainerSyncHelper.class, Level.INFO);
     }
 
     @BeforeEach
