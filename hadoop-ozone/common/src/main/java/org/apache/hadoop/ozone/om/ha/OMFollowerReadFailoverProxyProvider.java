@@ -23,7 +23,6 @@ import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadE
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadIndexException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.isSslConnectionFailure;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
 import jakarta.annotation.Nonnull;
@@ -154,12 +153,10 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
     leaderProxy.close();
   }
 
-  @VisibleForTesting
   public List<OMProxyInfo<OzoneManagerProtocolPB>> getOMProxies() {
     return leaderProxy.getOMProxies();
   }
 
-  @VisibleForTesting
   public ProxyInfo<OzoneManagerProtocolPB> getLastProxy() {
     return lastProxy;
   }
@@ -167,7 +164,6 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
   /**
    * Return the proxy of the OM node currently used for follower read.
    */
-  @VisibleForTesting
   public OMProxyInfo<OzoneManagerProtocolPB> getCurrentProxy() {
     return leaderProxy.createOMProxyIfNeeded(getCurrentFollowerReadNodeId());
   }
@@ -180,7 +176,7 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
    * Stop sending reads to OM followers, since an OM follower does not support follower read
    * (i.e. it throws OMNotLeaderException).
    */
-  protected void disableFollowerRead() {
+  void disableFollowerRead() {
     omServiceSupportsFollowerRead = false;
   }
 
@@ -212,17 +208,17 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
     return request.toBuilder().setReadConsistencyHint(hint).build();
   }
 
-  protected static ReadConsistency getReadConsistency(OMRequest request) {
+  private static ReadConsistency getReadConsistency(OMRequest request) {
     return request.hasReadConsistencyHint()
         ? ReadConsistency.fromProto(request.getReadConsistencyHint().getReadConsistency())
         : ReadConsistency.DEFAULT;
   }
 
-  protected int getOMNodeCount() {
+  private int getOMNodeCount() {
     return leaderProxy.getOMProxyMap().size();
   }
 
-  protected synchronized String getCurrentFollowerReadNodeId() {
+  synchronized String getCurrentFollowerReadNodeId() {
     return leaderProxy.getOMProxyMap().getNodeId(currentIndex);
   }
 
@@ -233,7 +229,7 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
    *
    * @param nodeId the expected current node.
    */
-  protected synchronized void changeFollowerReadNodeId(@Nonnull String nodeId) {
+  synchronized void changeFollowerReadNodeId(@Nonnull String nodeId) {
     if (nodeId.equals(getCurrentFollowerReadNodeId())) {
       currentIndex = (currentIndex + 1) % getOMNodeCount();
       LOG.debug("Changed follower read OM node from {} to {}", nodeId, getCurrentFollowerReadNodeId());
@@ -247,7 +243,7 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
    *
    * @return the selected node, or null if no node other than the known leader is available.
    */
-  protected synchronized String selectFollowerReadNodeId(ReadConsistency readConsistency) {
+  synchronized String selectFollowerReadNodeId(ReadConsistency readConsistency) {
     String nodeId = getCurrentFollowerReadNodeId();
     if (readConsistency != ReadConsistency.LOCAL_LEASE) {
       return nodeId;
