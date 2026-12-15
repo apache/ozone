@@ -37,3 +37,9 @@ hadoop-ozone/dev-support/checks/_build.sh compile cyclonedx:makeBom \
 hadoop-ozone/dev-support/checks/errorprone.sh -pl :ozone-main "$@" || true
 hadoop-ozone/dev-support/checks/pmd.sh -am -pl :ozone-dev-support "$@" || true
 hadoop-ozone/dev-support/checks/repro.sh -pl :ozone-main "$@" || true
+
+# for STS acceptance test
+source hadoop-ozone/dist/src/main/compose/ozonesecure-ha/polaris-spark-iceberg-packages.sh
+for pkg in ${spark_packages//,/ }; do
+  ./mvnw --batch-mode --non-recursive dependency:get -Dartifact="${pkg}" || true
+done

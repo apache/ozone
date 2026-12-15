@@ -26,16 +26,22 @@ import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_SERVICE_IDS_KEY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.protobuf.ServiceException;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.SSLHandshakeException;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.ha.ConfUtils;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
@@ -47,13 +53,23 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authe
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ratis.protocol.RaftPeerId;
+import org.apache.ratis.thirdparty.io.grpc.CallOptions;
+import org.apache.ratis.thirdparty.io.grpc.Channel;
+import org.apache.ratis.thirdparty.io.grpc.ClientCall;
 import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
+import org.apache.ratis.thirdparty.io.grpc.Metadata;
+import org.apache.ratis.thirdparty.io.grpc.MethodDescriptor;
+import org.apache.ratis.thirdparty.io.grpc.Status;
+import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.grpc.stub.ServerCalls;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -199,8 +215,65 @@ public class TestS3GrpcOmTransport {
     // OMFailoverProvider returns Fail retry due to #attempts >
     // max failovers
 
-    assertThrows(Exception.class, () -> client.submitRequest(omRequest));
+    OMException e = assertThrows(OMException.class, () -> client.submitRequest(omRequest));
+    assertEquals(OMException.ResultCodes.INTERNAL_ERROR, e.getResult());
     assertEquals(expectedFailoverCount, failoverCount);
+  }
+
+  @Test
+  public void testUnavailableOmGivesTimeout() throws Exception {
+    configureHaOmService("om0", "om1");
+    conf.setInt(OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY, 1);
+    conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10);
+
+    AtomicInteger requestCount = new AtomicInteger();
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+    client.startClient("om0", createFailingNodeChannel(requestCount, Status.UNAVAILABLE.asRuntimeException()));
+    client.startClient("om1", createFailingNodeChannel(requestCount, Status.UNAVAILABLE.asRuntimeException()));
+
+    OMException e = assertThrows(OMException.class, () -> client.submitRequest(arbitraryOmRequest()));
+    assertEquals(OMException.ResultCodes.TIMEOUT, e.getResult());
+    assertEquals(2, requestCount.get());
+  }
+
+  @Test
+  public void testInterruptedRetryWait() throws Exception {
+    configureHaOmService("om0");
+    conf.setInt(OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY, 2);
+    conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10000);
+    AtomicInteger requestCount = new AtomicInteger();
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+    client.startClient("om0", createClientSideFailingChannel(requestCount, Status.UNAVAILABLE));
+
+    FutureTask<Boolean> request = new FutureTask<>(() -> {
+      assertThrows(InterruptedIOException.class, () -> client.submitRequest(arbitraryOmRequest()));
+      return Thread.currentThread().isInterrupted();
+    });
+    Thread caller = new Thread(request);
+    caller.start();
+    try {
+      GenericTestUtils.waitFor(
+          () -> requestCount.get() > 0 && caller.getState() == Thread.State.TIMED_WAITING, 10, 5000);
+    } finally {
+      caller.interrupt();
+    }
+    assertTrue(request.get(5, TimeUnit.SECONDS), "Retry interruption should preserve the interrupt flag");
+    assertEquals(1, requestCount.get());
+  }
+
+  @Test
+  public void testSslHandshakeFailureIsNotRetried() throws Exception {
+    configureHaOmService("om0", "om1");
+
+    AtomicInteger requestCount = new AtomicInteger();
+    Status failure = Status.UNAVAILABLE.withCause(new SSLHandshakeException("test"));
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+    client.startClient("om0", createClientSideFailingChannel(requestCount, failure));
+    client.startClient("om1", createClientSideFailingChannel(requestCount, failure));
+
+    OMException e = assertThrows(OMException.class, () -> client.submitRequest(arbitraryOmRequest()));
+    assertEquals(OMException.ResultCodes.SSL_CONNECTION_FAILURE, e.getResult());
+    assertEquals(1, requestCount.get());
   }
 
   @Test
@@ -408,23 +481,27 @@ public class TestS3GrpcOmTransport {
     assertEquals(1, followerRequestCount.get());
   }
 
-  @Test
-  public void testLocalLeaseReadAvoidsKnownLeader() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testLocalLeaseReadAvoidsKnownLeader(boolean explicitHint) throws Exception {
     conf.setBoolean(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
+    if (!explicitHint) {
+      conf.set(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, "LOCAL_LEASE");
+    }
     configureHaOmService("om0", "om1");
 
     AtomicInteger leaderRequestCount = new AtomicInteger();
     AtomicInteger followerRequestCount = new AtomicInteger();
+    AtomicReference<OMRequest> followerRequest = new AtomicReference<>();
 
     client = new GrpcOmTransport(conf, ugi, omServiceId);
     client.startClient("om0", createNodeChannel("om0",
         leaderRequestCount, new AtomicReference<>()));
-    client.startClient("om1", createNodeChannel("om1",
-        followerRequestCount, new AtomicReference<>()));
+    client.startClient("om1", createNodeChannel("om1", followerRequestCount, followerRequest));
     client.changeLeaderProxyForTest("om0");
     client.changeFollowerReadInitialProxy("om0");
 
-    client.submitRequest(OMRequest.newBuilder()
+    OMRequest.Builder request = OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
         .setVersion(CURRENT.serialize())
         .setClientId("test")
@@ -432,13 +509,16 @@ public class TestS3GrpcOmTransport {
             .setAccessId("access-id")
             .setSignature("signature")
             .setStringToSign("string-to-sign")
-            .setSessionToken("session-token"))
-        .setReadConsistencyHint(ReadConsistencyHint.newBuilder()
-            .setReadConsistency(ReadConsistencyProto.LOCAL_LEASE))
-        .build());
+            .setSessionToken("session-token"));
+    if (explicitHint) {
+      request.setReadConsistencyHint(ReadConsistencyHint.newBuilder()
+          .setReadConsistency(ReadConsistencyProto.LOCAL_LEASE));
+    }
+    client.submitRequest(request.build());
 
     assertEquals(0, leaderRequestCount.get());
     assertEquals(1, followerRequestCount.get());
+    assertEquals(ReadConsistencyProto.LOCAL_LEASE, followerRequest.get().getReadConsistencyHint().getReadConsistency());
   }
 
   @Test
@@ -630,10 +710,53 @@ public class TestS3GrpcOmTransport {
 
   private ManagedChannel createNotLeaderNodeChannel(AtomicInteger requestCount,
       OMNotLeaderException notLeaderException) throws IOException {
+    return createFailingNodeChannel(requestCount, OMGrpcError.toStatusRuntimeException(notLeaderException));
+  }
+
+  private ManagedChannel createFailingNodeChannel(AtomicInteger requestCount, StatusRuntimeException failure)
+      throws IOException {
     return grpcServers.startAndConnect((request, responseObserver) -> {
       requestCount.incrementAndGet();
-      responseObserver.onError(OMGrpcError.toStatusRuntimeException(notLeaderException));
+      responseObserver.onError(failure);
     });
+  }
+
+  /** A channel failing client-side with {@code status}, preserving its Java cause (e.g. TLS handshake failure). */
+  private static Channel createClientSideFailingChannel(AtomicInteger requestCount, Status status) {
+    return new Channel() {
+      @Override
+      public <ReqT, RespT> ClientCall<ReqT, RespT> newCall(
+          MethodDescriptor<ReqT, RespT> methodDescriptor, CallOptions callOptions) {
+        return new ClientCall<ReqT, RespT>() {
+          @Override
+          public void start(Listener<RespT> responseListener, Metadata headers) {
+            requestCount.incrementAndGet();
+            responseListener.onClose(status, new Metadata());
+          }
+
+          @Override
+          public void request(int numMessages) {
+          }
+
+          @Override
+          public void cancel(String message, Throwable cause) {
+          }
+
+          @Override
+          public void halfClose() {
+          }
+
+          @Override
+          public void sendMessage(ReqT message) {
+          }
+        };
+      }
+
+      @Override
+      public String authority() {
+        return "test";
+      }
+    };
   }
 
   private static OMRequest arbitraryOmRequest() {

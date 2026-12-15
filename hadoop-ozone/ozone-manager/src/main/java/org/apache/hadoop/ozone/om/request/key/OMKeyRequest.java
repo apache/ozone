@@ -271,12 +271,9 @@ public abstract class OMKeyRequest extends OMClientRequest {
         List<? extends DatanodeDetails> sorted = sortedByNodes.get(uuidSet);
         if (sorted == null) {
           sorted = keyManager.sortDatanodesForWrite(nodes, remoteAddress, omClient, clusterMap);
-          // Cache only sorted results; a skipped sort must preserve each pipeline's own order.
-          if (sorted != null) {
-            sortedByNodes.put(uuidSet, sorted);
-          }
+          sortedByNodes.put(uuidSet, sorted);
         }
-        if (sorted != null && !Objects.equals(sorted, pipeline.getNodesInOrder())) {
+        if (!Objects.equals(sorted, pipeline.getNodesInOrder())) {
           pipeline = pipeline.copyWithNodesInOrder(sorted);
         }
       }
