@@ -282,6 +282,7 @@ public final class OmUtils {
     case Prepare:
     case CancelPrepare:
     case QueryUpgradeStatus:
+    case GetBucketObjectLockConfig:
     case GetLifecycleConfiguration:
     case GetLifecycleServiceStatus:
       return true;
@@ -290,6 +291,7 @@ public final class OmUtils {
     case DeleteVolume:
     case CreateBucket:
     case SetBucketProperty:
+    case SetBucketObjectLockConfig:
     case DeleteBucket:
     case CreateKey:
     case RenameKey:
@@ -411,6 +413,7 @@ public final class OmUtils {
     case GetKeyInfo:
     case GetSnapshotInfo:
     case GetObjectTagging:
+    case GetBucketObjectLockConfig:
     case GetObjectRetention:
     case GetLifecycleConfiguration:
     case GetLifecycleServiceStatus:
@@ -423,6 +426,7 @@ public final class OmUtils {
     case DeleteVolume:
     case CreateBucket:
     case SetBucketProperty:
+    case SetBucketObjectLockConfig:
     case DeleteBucket:
     case CreateKey:
     case RenameKey:

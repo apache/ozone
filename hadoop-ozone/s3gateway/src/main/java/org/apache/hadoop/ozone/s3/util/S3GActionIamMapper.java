@@ -53,6 +53,10 @@ public final class S3GActionIamMapper {
       return "PutBucketAcl";
     case GET_BUCKET_TAGGING:
       return "GetBucketTagging";
+    case PUT_BUCKET_OBJECT_LOCK_CONFIGURATION:
+      return "PutBucketObjectLockConfiguration";
+    case GET_BUCKET_OBJECT_LOCK_CONFIGURATION:
+      return "GetBucketObjectLockConfiguration";
     case PUT_BUCKET_TAGGING:
     case DELETE_BUCKET_TAGGING:
       return "PutBucketTagging";

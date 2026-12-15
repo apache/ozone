@@ -103,6 +103,8 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   private @Metric MutableCounterLong deleteObjectTaggingFailure;
   private @Metric MutableCounterLong getObjectRetentionSuccess;
   private @Metric MutableCounterLong getObjectRetentionFailure;
+  private @Metric MutableCounterLong getBucketObjectLockConfigurationSuccess;
+  private @Metric MutableCounterLong getBucketObjectLockConfigurationFailure;
   private @Metric MutableCounterLong getBucketTaggingSuccess;
   private @Metric MutableCounterLong getBucketTaggingFailure;
   private @Metric MutableCounterLong putBucketTaggingSuccess;
@@ -288,6 +290,12 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   @Metric(about = "Latency for failing to get object retention of a key in nanoseconds")
   private PerformanceMetrics getObjectRetentionFailureLatencyNs;
 
+  @Metric(about = "Latency for successfully getting a bucket Object Lock configuration in nanoseconds")
+  private PerformanceMetrics getBucketObjectLockConfigurationSuccessLatencyNs;
+
+  @Metric(about = "Latency for failing to get a bucket Object Lock configuration in nanoseconds")
+  private PerformanceMetrics getBucketObjectLockConfigurationFailureLatencyNs;
+
   @Metric(about = "Latency for successful get bucket tagging in nanoseconds")
   private PerformanceMetrics getBucketTaggingSuccessLatencyNs;
 
@@ -471,6 +479,10 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     getObjectRetentionSuccessLatencyNs.snapshot(recordBuilder, true);
     getObjectRetentionFailure.snapshot(recordBuilder, true);
     getObjectRetentionFailureLatencyNs.snapshot(recordBuilder, true);
+    getBucketObjectLockConfigurationSuccess.snapshot(recordBuilder, true);
+    getBucketObjectLockConfigurationSuccessLatencyNs.snapshot(recordBuilder, true);
+    getBucketObjectLockConfigurationFailure.snapshot(recordBuilder, true);
+    getBucketObjectLockConfigurationFailureLatencyNs.snapshot(recordBuilder, true);
     getBucketTaggingSuccess.snapshot(recordBuilder, true);
     getBucketTaggingSuccessLatencyNs.snapshot(recordBuilder, true);
     getBucketTaggingFailure.snapshot(recordBuilder, true);
@@ -750,6 +762,16 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   public void updateGetObjectRetentionFailureStats(long startNanos) {
     this.getObjectRetentionFailure.incr();
     this.getObjectRetentionFailureLatencyNs.add(Time.monotonicNowNanos() - startNanos);
+  }
+
+  public void updateGetBucketObjectLockConfigurationSuccessStats(long startNanos) {
+    getBucketObjectLockConfigurationSuccess.incr();
+    updateAndGetStats(getBucketObjectLockConfigurationSuccessLatencyNs, startNanos);
+  }
+
+  public void updateGetBucketObjectLockConfigurationFailureStats(long startNanos) {
+    getBucketObjectLockConfigurationFailure.incr();
+    updateAndGetStats(getBucketObjectLockConfigurationFailureLatencyNs, startNanos);
   }
 
   public void updateGetBucketTaggingSuccessStats(long startNanos) {
