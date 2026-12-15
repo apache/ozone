@@ -44,6 +44,7 @@ import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.scm.client.HddsClientUtils;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.AuditLogger.PerformanceStringBuilder;
+import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneKeyDetails;
 import org.apache.hadoop.ozone.client.io.OzoneInputStream;
@@ -53,6 +54,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartCommitUploadPartInfo;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
 import org.apache.hadoop.ozone.s3.endpoint.EndpointBase.S3ChunkInputStreamInfo;
+import org.apache.hadoop.ozone.s3.endpoint.ObjectEndpoint.ObjectRequestContext;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.util.RangeHeader;
@@ -84,17 +86,19 @@ final class MultipartUploadPart {
     this.startNanos = Time.monotonicNowNanos();
   }
 
-  static Response upload(ObjectEndpoint endpoint, OzoneBucket ozoneBucket,
-      String key, long length, InputStream body, PerformanceStringBuilder perf)
+  static Response upload(ObjectEndpoint endpoint, ObjectRequestContext context, OzoneBucket ozoneBucket,
+      String key, String uploadID, long length, InputStream body)
       throws IOException, OS3Exception {
-    final String uploadID = endpoint.queryParams().get(QueryParams.UPLOAD_ID);
-    return new MultipartUploadPart(endpoint, ozoneBucket, key, uploadID, perf)
-        .execute(length, body);
+    final String copyHeader = endpoint.getHeaders().getHeaderString(COPY_SOURCE_HEADER);
+    context.setAction(copyHeader == null
+        ? S3GAction.CREATE_MULTIPART_KEY
+        : S3GAction.CREATE_MULTIPART_KEY_BY_COPY);
+    return new MultipartUploadPart(endpoint, ozoneBucket, key, uploadID, context.getPerf())
+        .execute(copyHeader, length, body);
   }
 
-  private Response execute(long length, InputStream body) throws IOException, OS3Exception {
+  private Response execute(String copyHeader, long length, InputStream body) throws IOException, OS3Exception {
     final int partNumber = endpoint.queryParams().getInt(QueryParams.PART_NUMBER, 0);
-    String copyHeader = null;
     MultiDigestInputStream multiDigestInputStream = null;
     try {
       String amzDecodedLength = endpoint.getHeaders().getHeaderString(DECODED_CONTENT_LENGTH_HEADER);
@@ -102,7 +106,6 @@ final class MultipartUploadPart {
           body, length, amzDecodedLength, key);
       multiDigestInputStream = chunkInputStreamInfo.getMultiDigestInputStream();
 
-      copyHeader = endpoint.getHeaders().getHeaderString(COPY_SOURCE_HEADER);
       ReplicationConfig replicationConfig = endpoint.getReplicationConfig(ozoneBucket);
       boolean enableEC = ObjectEndpoint.isECEnabled(ozoneBucket, replicationConfig);
 

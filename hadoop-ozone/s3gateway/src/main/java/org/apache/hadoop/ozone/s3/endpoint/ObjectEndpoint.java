@@ -196,14 +196,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       final long length = getContentLength();
 
       if (uploadID != null && !uploadID.equals("")) {
-        if (getHeaders().getHeaderString(COPY_SOURCE_HEADER) == null) {
-          context.setAction(S3GAction.CREATE_MULTIPART_KEY);
-        } else {
-          context.setAction(S3GAction.CREATE_MULTIPART_KEY_BY_COPY);
-        }
         // If uploadID is specified, it is a request for upload part
         return ServerSideEncryption.withHeaders(
-            MultipartUploadPart.upload(this, bucket, keyPath, length, body, perf), sseHeaders);
+            MultipartUploadPart.upload(this, context, bucket, keyPath, uploadID, length, body), sseHeaders);
       }
 
       copyHeader = getHeaders().getHeaderString(COPY_SOURCE_HEADER);
@@ -213,7 +208,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         // Copy object, as copy source available.
         context.setAction(S3GAction.COPY_OBJECT);
         return ServerSideEncryption.withHeaders(
-            ObjectCopy.copyObject(this, bucket, keyPath, replicationConfig, sseHeaders, perf), sseHeaders);
+            ObjectCopy.copyObject(this, bucket, keyPath, copyHeader, replicationConfig, sseHeaders, perf),
+            sseHeaders);
       }
 
       String amzDecodedLength = getHeaders().getHeaderString(DECODED_CONTENT_LENGTH_HEADER);

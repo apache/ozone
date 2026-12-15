@@ -23,7 +23,6 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointBase.parseSourceHeader
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_COPY_DIRECTIVE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CopyDirective;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
@@ -79,16 +78,15 @@ final class ObjectCopy {
   }
 
   static Response copyObject(ObjectEndpoint endpoint, OzoneBucket destinationBucket,
-      String destKey, ReplicationConfig replicationConfig, Map<String, String> sseHeaders,
+      String destKey, String copyHeader, ReplicationConfig replicationConfig, Map<String, String> sseHeaders,
       PerformanceStringBuilder perf) throws OS3Exception, IOException {
     CopyObjectResponse response = new ObjectCopy(endpoint, destinationBucket, destKey, perf)
-        .execute(replicationConfig, sseHeaders);
+        .execute(copyHeader, replicationConfig, sseHeaders);
     return Response.status(Status.OK).entity(response).header("Connection", "close").build();
   }
 
-  private CopyObjectResponse execute(ReplicationConfig replicationConfig,
+  private CopyObjectResponse execute(String copyHeader, ReplicationConfig replicationConfig,
       Map<String, String> sseHeaders) throws OS3Exception, IOException {
-    final String copyHeader = endpoint.getHeaders().getHeaderString(COPY_SOURCE_HEADER);
     final Pair<String, String> result = parseSourceHeader(copyHeader);
     final String sourceBucket = result.getLeft();
     final String sourceKey = result.getRight();

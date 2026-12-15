@@ -1827,6 +1827,21 @@ class TestObjectPut {
   }
 
   @Test
+  void testCopyObjectTakesPrecedenceOverFsoDirectoryCreation() throws Exception {
+    assertSucceeds(() -> putObject(CONTENT));
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(BUCKET_NAME + "/" + urlEncode(KEY_NAME));
+
+    try (Response response = put(objectEndpoint, FSO_BUCKET_NAME, "dir/", "")) {
+      assertEquals(HttpStatus.SC_OK, response.getStatus());
+      assertThat(response.getEntity()).isInstanceOf(CopyObjectResponse.class);
+    }
+
+    OzoneKeyDetails key = fsoBucket.getKey("dir/");
+    assertThat(key.isFile()).isTrue();
+    assertKeyContent(fsoBucket, "dir/", CONTENT);
+  }
+
+  @Test
   void testParseETag() {
     assertEquals("abc123", parseETag("\"abc123\""));
     assertEquals("abc123", parseETag("abc123"));

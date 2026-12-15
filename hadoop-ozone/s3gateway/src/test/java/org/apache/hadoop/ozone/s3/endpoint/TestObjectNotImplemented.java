@@ -98,6 +98,15 @@ public class TestObjectNotImplemented {
     assertKeyContent(bucket, KEY_NAME, CONTENT);
   }
 
+  @Test
+  public void putWithUploadIdAndUnsupportedSubresourceIsNotImplemented() throws IOException {
+    objectEndpoint.queryParamsForTest().set(QueryParams.RETENTION, "");
+
+    assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED,
+        () -> put(objectEndpoint, BUCKET_NAME, KEY_NAME, 1, "upload-1", "other"));
+    assertKeyContent(bucket, KEY_NAME, CONTENT);
+  }
+
   @ParameterizedTest
   @MethodSource("subresources")
   public void deleteIsNotImplementedAndDoesNotDeleteObject(String subresource) throws IOException {
