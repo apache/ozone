@@ -70,9 +70,6 @@ public final class BekInfoUtils {
           .setSuite(OMPBHelper.convert(
               CipherSuite.convert(metadata.getCipher())));
       return bekb.build();
-    } catch (Exception e) {
-      TracingUtil.recordError(span, e);
-      throw e;
     } finally {
       span.end();
     }

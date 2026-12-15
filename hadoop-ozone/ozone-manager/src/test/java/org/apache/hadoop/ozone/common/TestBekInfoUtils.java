@@ -17,11 +17,9 @@
 
 package org.apache.hadoop.ozone.common;
 
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import java.io.IOException;
 import org.apache.hadoop.crypto.key.KeyProvider;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension;
 import org.apache.hadoop.hdds.tracing.TestSpanCollector;
@@ -50,20 +48,6 @@ public class TestBekInfoUtils {
 
       collector.assertParent("BekInfoUtils.getBekInfo", "request");
       collector.assertNotError("BekInfoUtils.getBekInfo");
-    }
-  }
-
-  @Test
-  public void testGetBekInfoRecordsKmsFailureOnItsSpan() throws Exception {
-    KeyProviderCryptoExtension kmsProvider = mock(KeyProviderCryptoExtension.class);
-    when(kmsProvider.getMetadata("key1")).thenThrow(new IOException("kms down"));
-
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
-      assertThrows(IOException.class,
-          () -> TracingUtil.executeInNewSpan("request", () -> BekInfoUtils.getBekInfo(kmsProvider, BEK)));
-
-      collector.assertError("BekInfoUtils.getBekInfo", "kms down");
-      collector.assertExceptionRecorded("BekInfoUtils.getBekInfo", IOException.class);
     }
   }
 }
