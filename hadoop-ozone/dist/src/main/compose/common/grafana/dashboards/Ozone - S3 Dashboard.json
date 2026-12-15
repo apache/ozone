@@ -1020,7 +1020,7 @@
       },
       "id": 28,
       "panels": [],
-      "title": "S3 key metadata phase latency",
+      "title": "S3 key metadata phase latency ",
       "type": "row"
     },
     {
