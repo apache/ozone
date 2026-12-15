@@ -693,15 +693,14 @@ public class TestOzoneManagerHAWithStoppedNodes extends OzoneManagerHATests {
     getObjectStore().createVolume(volumeName);
     OzoneVolume volume = getObjectStore().getVolume(volumeName);
     volume.createBucket("bucket1");
-    volume.createBucket("bucket2");
     OzoneBucket bucket1 = volume.getBucket("bucket1");
 
-    // Stall the apply executor of the next leader, so the keys below are committed but not applied there.
+    // Stall the next leader's apply executor at the bucket2 creation, so the key below is committed but not applied.
     IOzoneManagerLock lock = newLeader.getMetadataManager().getLock();
     lock.acquireWriteLock(BUCKET_LOCK, volumeName, "bucket2");
     String keyName;
     try {
-      createKey(volume.getBucket("bucket2"));
+      volume.createBucket("bucket2");
       keyName = createKey(bucket1);
       transferLeader(omLeader, newLeader);
       GenericTestUtils.waitFor(() -> newLeader.getOmRatisServer().getServerDivision().getInfo().isLeaderReady(),
