@@ -120,6 +120,22 @@ public class HadoopRpcOMFailoverProxyProvider<T> extends
     return omProxies;
   }
 
+  /**
+   * Get the proxy object which should be used until the next failover event
+   * occurs. RPC proxy object is intialized lazily.
+   * @return the OM proxy object to invoke methods upon
+   */
+  @Override
+  public OMProxyInfo<T> getProxy() {
+    return createOMProxyIfNeeded(getCurrentProxyOMNodeId());
+  }
+
+  protected OMProxyInfo<T> createOMProxyIfNeeded(String nodeId) {
+    final OMProxyInfo<T> omProxyInfo = getOMProxyMap().get(nodeId);
+    omProxyInfo.createProxyIfNeeded(this::createOMProxy);
+    return omProxyInfo;
+  }
+
   public Text getCurrentProxyDelegationToken() {
     return delegationTokenService;
   }

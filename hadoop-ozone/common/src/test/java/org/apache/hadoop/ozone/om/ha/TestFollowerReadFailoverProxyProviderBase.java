@@ -42,9 +42,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * Tests for {@link OMFollowerReadFailoverProxyProvider}.
+ * Tests for {@link FollowerReadFailoverProxyProviderBase}.
  */
-public class TestOMFollowerReadFailoverProxyProvider {
+public class TestFollowerReadFailoverProxyProviderBase {
   private static final String OM_SERVICE_ID = "om-service-test1";
 
   private HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy;
@@ -59,16 +59,16 @@ public class TestOMFollowerReadFailoverProxyProvider {
 
   @Test
   void testRejectInvalidReadConsistency() {
-    assertThrows(IllegalStateException.class, () -> new OMFollowerReadFailoverProxyProvider(leaderProxy,
+    assertThrows(IllegalStateException.class, () -> new FollowerReadProvider(leaderProxy,
         ReadConsistency.LINEARIZABLE_LEADER_ONLY, ReadConsistency.DEFAULT, true));
-    assertThrows(IllegalStateException.class, () -> new OMFollowerReadFailoverProxyProvider(leaderProxy,
+    assertThrows(IllegalStateException.class, () -> new FollowerReadProvider(leaderProxy,
         ReadConsistency.LOCAL_LEASE, ReadConsistency.LOCAL_LEASE, true));
   }
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void testReadWithoutHintUsesFollowerReadDefault(boolean defaultFollowerReadEnabled) {
-    final OMFollowerReadFailoverProxyProvider provider = newProvider(defaultFollowerReadEnabled);
+    final FollowerReadProvider provider = newProvider(defaultFollowerReadEnabled);
 
     assertEquals(defaultFollowerReadEnabled, provider.shouldUseFollowerRead(newRequest(Type.ListVolume)));
     assertFalse(provider.shouldUseFollowerRead(newRequest(Type.CreateVolume)));
@@ -76,18 +76,18 @@ public class TestOMFollowerReadFailoverProxyProvider {
 
   @Test
   void testReadConsistencyHintOverridesFollowerReadDefault() {
-    final OMFollowerReadFailoverProxyProvider disabledByDefault = newProvider(false);
+    final FollowerReadProvider disabledByDefault = newProvider(false);
     assertTrue(disabledByDefault.shouldUseFollowerRead(newReadRequest(ReadConsistency.LOCAL_LEASE)));
     assertTrue(disabledByDefault.shouldUseFollowerRead(newReadRequest(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER)));
 
-    final OMFollowerReadFailoverProxyProvider enabledByDefault = newProvider(true);
+    final FollowerReadProvider enabledByDefault = newProvider(true);
     assertFalse(enabledByDefault.shouldUseFollowerRead(newReadRequest(ReadConsistency.LINEARIZABLE_LEADER_ONLY)));
     assertFalse(enabledByDefault.shouldUseFollowerRead(newReadRequest(ReadConsistency.DEFAULT)));
   }
 
   @Test
   void testNoFollowerReadAfterFollowerReadIsDisabled() {
-    final OMFollowerReadFailoverProxyProvider provider = newProvider(true);
+    final FollowerReadProvider provider = newProvider(true);
     assertTrue(provider.isOmServiceSupportsFollowerRead());
 
     provider.disableFollowerRead();
@@ -99,7 +99,7 @@ public class TestOMFollowerReadFailoverProxyProvider {
 
   @Test
   void testAddReadConsistencyHint() {
-    final OMFollowerReadFailoverProxyProvider provider = newProvider(true);
+    final FollowerReadProvider provider = newProvider(true);
 
     final OMRequest withoutHint = newRequest(Type.ListVolume);
     assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(),
@@ -115,7 +115,7 @@ public class TestOMFollowerReadFailoverProxyProvider {
 
   @Test
   void testChangeFollowerReadNode() {
-    final OMFollowerReadFailoverProxyProvider provider = newProvider(true);
+    final FollowerReadProvider provider = newProvider(true);
     assertEquals(nodeIds.get(0), provider.getCurrentFollowerReadNodeId());
 
     provider.changeFollowerReadNodeId(nodeIds.get(0));
@@ -136,7 +136,7 @@ public class TestOMFollowerReadFailoverProxyProvider {
 
   @Test
   void testOnlyLocalLeaseReadSkipsLeader() {
-    final OMFollowerReadFailoverProxyProvider provider = newProvider(true);
+    final FollowerReadProvider provider = newProvider(true);
     changeLeader(nodeIds.get(0));
 
     assertEquals(nodeIds.get(0), provider.selectFollowerReadNodeId(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER));
@@ -146,8 +146,8 @@ public class TestOMFollowerReadFailoverProxyProvider {
 
   @Test
   void testLocalLeaseReadWithoutFollower() throws Exception {
-    final OMFollowerReadFailoverProxyProvider provider = new OMFollowerReadFailoverProxyProvider(
-        newLeaderProxy("om1"), ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true);
+    final FollowerReadProvider provider = new FollowerReadProvider(newLeaderProxy("om1"),
+        ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true);
 
     assertNull(provider.selectFollowerReadNodeId(ReadConsistency.LOCAL_LEASE));
   }
@@ -163,8 +163,8 @@ public class TestOMFollowerReadFailoverProxyProvider {
         OM_SERVICE_ID, OzoneManagerProtocolPB.class);
   }
 
-  private OMFollowerReadFailoverProxyProvider newProvider(boolean defaultFollowerReadEnabled) {
-    return new OMFollowerReadFailoverProxyProvider(leaderProxy, ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER,
+  private FollowerReadProvider newProvider(boolean defaultFollowerReadEnabled) {
+    return new FollowerReadProvider(leaderProxy, ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER,
         ReadConsistency.DEFAULT, defaultFollowerReadEnabled);
   }
 
@@ -184,5 +184,22 @@ public class TestOMFollowerReadFailoverProxyProvider {
     return newRequest(Type.ListVolume).toBuilder()
         .setReadConsistencyHint(readConsistency.getHint())
         .build();
+  }
+
+  /** A provider with only the base class logic. */
+  private static final class FollowerReadProvider extends FollowerReadFailoverProxyProviderBase {
+    private final HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy;
+
+    FollowerReadProvider(HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy,
+        ReadConsistency followerReadConsistency, ReadConsistency leaderReadConsistency,
+        boolean defaultFollowerReadEnabled) {
+      super(followerReadConsistency, leaderReadConsistency, defaultFollowerReadEnabled);
+      this.leaderProxy = leaderProxy;
+    }
+
+    @Override
+    protected HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> getLeaderProxy() {
+      return leaderProxy;
+    }
   }
 }
