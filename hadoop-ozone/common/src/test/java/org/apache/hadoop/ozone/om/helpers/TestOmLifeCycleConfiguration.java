@@ -346,8 +346,13 @@ public class TestOmLifeCycleConfiguration {
     assertEquals("abort-dev-2d", abortInfo.getRuleId());
     assertEquals(1, openKeyReads.get());
 
-    // A multipart upload without an open key matches no rule with a tag filter.
-    assertEquals("abort-7d", config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> null).getRuleId());
+    // A multipart upload without an open key matches no rule with a tag filter; the read is still not repeated.
+    openKeyReads.set(0);
+    assertEquals("abort-7d", config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> {
+      openKeyReads.incrementAndGet();
+      return null;
+    }).getRuleId());
+    assertEquals(1, openKeyReads.get());
   }
 
   private OmLifecycleConfiguration.Builder configurationWithFilter(OmLCFilter filter) {

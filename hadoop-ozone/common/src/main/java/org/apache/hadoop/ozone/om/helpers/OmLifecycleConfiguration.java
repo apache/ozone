@@ -148,6 +148,7 @@ public final class OmLifecycleConfiguration extends WithObjectID
     OmLCRule abortRule = null;
     long abortTime = 0;
     OmKeyInfo openKey = null;
+    boolean openKeyRead = false;
     for (OmLCRule rule : rules) {
       OmLCAbortIncompleteMultipartUpload abort = rule.getAbortIncompleteMultipartUpload();
       if (!rule.isEnabled() || abort == null) {
@@ -163,8 +164,9 @@ public final class OmLifecycleConfiguration extends WithObjectID
         continue;
       }
       if (rule.isTagEnable()) {
-        if (openKey == null) {
+        if (!openKeyRead) {
           openKey = openKeyInfo.get();
+          openKeyRead = true;
         }
         OmLCFilter filter = rule.getFilter();
         if (openKey == null || (filter != null && !filter.match(openKey, keyName))) {
