@@ -152,7 +152,7 @@ public class ReconContainerManager extends ContainerManagerImpl {
     if (null != noExistContainers) {
       List<ContainerWithPipeline> verifiedContainerPipeline =
           scmClient.getExistContainerWithPipelinesInBatch(noExistContainers);
-      LOG.info("{} new containers have been verified by SCM , " +
+      LOG.debug("{} new containers have been verified by SCM , " +
               "{} containers not found at SCM",
           verifiedContainerPipeline.size(),
           noExistContainers.size() - verifiedContainerPipeline.size());
