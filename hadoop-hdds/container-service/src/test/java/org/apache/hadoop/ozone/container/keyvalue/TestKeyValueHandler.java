@@ -548,6 +548,21 @@ public class TestKeyValueHandler {
     verify(mockContainerSet, atLeastOnce()).scanContainer(DUMMY_CONTAINER_ID, "EC Reconstruction");
   }
 
+  @ContainerLayoutTestInfo.ContainerTest
+  public void testQuasiCloseChainedContainer(ContainerLayoutVersion layoutVersion) {
+    final KeyValueHandler keyValueHandler = new KeyValueHandler(conf, DATANODE_UUID, mockContainerSet,
+        mock(MutableVolumeSet.class), mock(ContainerMetrics.class), c -> { }, new ContainerChecksumTreeManager(conf));
+    final KeyValueContainerData kvData = new KeyValueContainerData(DUMMY_CONTAINER_ID, layoutVersion, GB,
+        UUID.randomUUID().toString(), DATANODE_UUID, ReplicationType.CHAINED, 0);
+    kvData.setState(State.CLOSING);
+    final KeyValueContainer container = new KeyValueContainer(kvData, conf);
+
+    final StorageContainerException e = assertThrows(StorageContainerException.class,
+        () -> keyValueHandler.quasiCloseContainer(container, "test"));
+    assertEquals(CONTAINER_INTERNAL_ERROR, e.getResult());
+    assertEquals(State.CLOSING, container.getContainerState());
+  }
+
   @Test
   public void testCreateContainerWithFailure() throws Exception {
     final String testDir = tempDir.toString();

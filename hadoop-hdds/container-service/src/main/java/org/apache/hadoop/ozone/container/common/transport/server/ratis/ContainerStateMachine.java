@@ -1387,15 +1387,20 @@ public class ContainerStateMachine extends BaseStateMachine {
   public void notifyGroupRemove() {
     ratisServer.notifyGroupRemove(getGroupId());
     // Make best effort to quasi-close all the containers on group removal.
+    // CHAINED containers cannot be quasi-closed, so close them directly.
     // Containers already in terminal state like CLOSED or UNHEALTHY will not
     // be affected.
     for (Long cid : container2BCSIDMap.keySet()) {
       try {
         containerController.markContainerForClose(cid);
-        containerController.quasiCloseContainer(cid,
-            "Ratis group removed. Group id: " + getGroupId());
+        if (replicationType == CHAINED) {
+          containerController.closeContainer(cid);
+        } else {
+          containerController.quasiCloseContainer(cid,
+              "Ratis group removed. Group id: " + getGroupId());
+        }
       } catch (IOException e) {
-        LOG.debug("Failed to quasi-close container {}", cid);
+        LOG.debug("Failed to close {} container {}", replicationType, cid);
       }
     }
   }
