@@ -17,11 +17,14 @@
 
 package org.apache.hadoop.ozone.recon.tasks;
 
+import static org.apache.hadoop.ozone.om.helpers.OzoneFSUtils.removeTrailingSlashIfNeeded;
+
 import java.io.IOException;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import org.apache.hadoop.hdds.utils.db.RDBBatchOperation;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -49,9 +52,8 @@ public class NSSummaryTaskDbEventHandler {
   // sub-tasks don't pay a RocksDB point read per event. A bucket's objectID and
   // layout are stable while the bucket exists, but a bucket can be deleted and
   // recreated under the same volume/bucket name with a new objectID (same DB
-  // key, different identity). A recreate is always preceded by a delete, so the
-  // sub-tasks call invalidateBucketCache() when they observe a bucketTable
-  // delete event; a recreated bucket is then re-read instead of served stale.
+  // key, different identity). The sub-tasks call updateBucketCache() for every
+  // bucketTable event, so a recreated bucket is not served stale.
   //
   // Single-thread access only (each sub-task runs on its own thread and owns
   // its own cache instance). HashMap is fine.
@@ -68,10 +70,9 @@ public class NSSummaryTaskDbEventHandler {
   /** Look up an {@link OmBucketInfo} via {@code getBucketTable().getSkipCache}
    *  and cache the result. Bucket layout/object-id are stable while a bucket
    *  exists, so a field-level cache avoids one RocksDB point read per event in
-   *  the per-event sub-task loops. Entries are dropped via
-   *  {@link #invalidateBucketCache(String)} when a bucketTable delete event is
-   *  seen, so a bucket deleted and recreated under the same name is not served
-   *  stale. */
+   *  the per-event sub-task loops. Entries follow bucketTable events via
+   *  {@link #updateBucketCache(OMDBUpdateEvent)}, so a bucket deleted and
+   *  recreated under the same name is not served stale. */
   protected OmBucketInfo lookupBucketCached(String bucketDBKey) throws IOException {
     OmBucketInfo cached = bucketInfoCache.get(bucketDBKey);
     if (cached != null) {
@@ -84,13 +85,25 @@ public class NSSummaryTaskDbEventHandler {
     return info;
   }
 
-  /** Drop the cached {@link OmBucketInfo} for the given bucket DB key. Invoked
-   *  when a bucketTable delete event is observed so the next key event re-reads
-   *  the current bucket info. This matters when a bucket is deleted and
-   *  recreated under the same volume/bucket name, which assigns a new objectID;
-   *  the recreate always follows the delete, so invalidating on delete suffices. */
-  protected void invalidateBucketCache(String bucketDBKey) {
-    bucketInfoCache.remove(bucketDBKey);
+  /** Keep the cached {@link OmBucketInfo} in line with a bucketTable event. A
+   *  bucket deleted and recreated under the same name in one OM flush reaches
+   *  Recon as a single UPDATE that carries the new objectID, so a PUT or UPDATE
+   *  refreshes a cached entry and a DELETE drops it. A PUT or UPDATE only
+   *  refreshes a bucket that is already cached ({@code replace} adds nothing),
+   *  so bucket events never add an entry and the cache does not grow with bucket
+   *  churn. */
+  protected void updateBucketCache(OMDBUpdateEvent<String, ?> event) {
+    Object value = event.getValue();
+    if (event.getAction() != OMDBUpdateEvent.OMDBUpdateAction.DELETE && value instanceof OmBucketInfo) {
+      bucketInfoCache.replace(event.getKey(), (OmBucketInfo) value);
+    } else {
+      bucketInfoCache.remove(event.getKey());
+    }
+  }
+
+  /** Drop all cached {@link OmBucketInfo}. */
+  protected void clearBucketCache() {
+    bucketInfoCache.clear();
   }
 
   public ReconNamespaceSummaryManager getReconNamespaceSummaryManager() {
@@ -354,8 +367,19 @@ public class NSSummaryTaskDbEventHandler {
       return;
     }
 
-    // Remove the deleted directory ID from parent's childDir set
-    parentNsSummary.removeChildDir(deletedDirObjectId);
+    // A rename is a DELETE of the old key and a PUT of the new key, which may arrive in either order. If the
+    // PUT was processed first, the stored summary already describes the new key (other parent or other name).
+    // NSSummary.setDirName stores names without the trailing slash Legacy directory keys carry.
+    String deletedDirName = directoryInfo.getName() == null
+        ? null : removeTrailingSlashIfNeeded(directoryInfo.getName());
+    boolean putAlreadyApplied = deletedDirSummary != null
+        && (deletedDirSummary.getParentId() != parentObjectId
+            || !Objects.equals(deletedDirSummary.getDirName(), deletedDirName));
+
+    // Remove the deleted directory ID from parent's childDir set, unless the PUT re-added it under the same parent
+    if (!putAlreadyApplied || deletedDirSummary.getParentId() != parentObjectId) {
+      parentNsSummary.removeChildDir(deletedDirObjectId);
+    }
 
     // If deleted directory exists with content, update immediate parent's stats
     if (deletedDirSummary != null) {
@@ -378,9 +402,11 @@ public class NSSummaryTaskDbEventHandler {
       // Propagate to grandparents and beyond
       propagateSizeUpwards(parentObjectId, -deletedSize, -deletedReplSize, -deletedNumFiles, nsSummaryMap);
       
-      // Set the deleted directory's parentId to 0 (unlink it)
-      deletedDirSummary.setParentId(0);
-      nsSummaryMap.put(deletedDirObjectId, deletedDirSummary);
+      // Set the deleted directory's parentId to 0 (unlink it), unless it was already relinked by the PUT
+      if (!putAlreadyApplied) {
+        deletedDirSummary.setParentId(0);
+        nsSummaryMap.put(deletedDirObjectId, deletedDirSummary);
+      }
     } else {
       nsSummaryMap.put(parentObjectId, parentNsSummary);
     }
@@ -466,4 +492,10 @@ public class NSSummaryTaskDbEventHandler {
     }
   }
 
+  /**
+   * The seek position reached by an NSSummary sub-task paired with whether it processed the events successfully,
+   * used as the result of processing an event batch.
+   */
+  public record ProcessResult(int seekPosition, boolean success) {
+  }
 }

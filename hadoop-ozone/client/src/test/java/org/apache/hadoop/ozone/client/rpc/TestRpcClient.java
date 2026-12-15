@@ -21,7 +21,11 @@ import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_RE
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_REFRESH_INTERVAL_DEFAULT;
 import static org.apache.hadoop.ozone.client.rpc.RpcClient.getOmVersion;
 import static org.apache.hadoop.ozone.client.rpc.RpcClient.validateOmVersion;
+import static org.apache.ozone.test.MetricsAsserts.assertQuantileGauges;
+import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
+import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -29,12 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -63,15 +65,16 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.scm.XceiverClientFactory;
 import org.apache.hadoop.hdds.scm.storage.TestClientThreadShutdown;
 import org.apache.hadoop.hdds.utils.SlidingWindow.MonotonicClock;
+import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.client.MockOmTransport;
 import org.apache.hadoop.ozone.client.MockXceiverClientFactory;
+import org.apache.hadoop.ozone.conf.OMClientConfig;
+import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
-import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
-import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfoEx;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
@@ -620,6 +623,65 @@ public class TestRpcClient {
     }
   }
 
+  @Test
+  void omMetricsSurviveOtherClientCloseAndTransportCloseFailure() throws Exception {
+    OmTransport transport = spy(new MockOmTransport());
+    doThrow(new IOException("close failed")).when(transport).close();
+    OmClientMetrics metrics;
+    RpcClient first = createRpcClient(transport);
+    RpcClient second = null;
+    try {
+      second = createRpcClient(new MockOmTransport());
+      try (OmClientMetrics.Handle observer = OmClientMetrics.acquireHandle(new OMClientConfig())) {
+        metrics = observer.metrics();
+      }
+      // Constructor ServiceList calls precede metrics acquisition.
+      first.getOzoneManagerClient().getServiceInfo();
+      assertThat(getLongCounter("ServiceListLatencyNsNumOps", getMetrics(metrics))).isEqualTo(1);
+      first.close();
+      assertThat(DefaultMetricsSystem.instance().getSource(OmClientMetrics.SOURCE_NAME)).isSameAs(metrics);
+      second.getOzoneManagerClient().getServiceInfo();
+      assertThat(getLongCounter("ServiceListLatencyNsNumOps", getMetrics(metrics))).isEqualTo(2);
+    } finally {
+      first.close();
+      if (second != null) {
+        second.close();
+      }
+    }
+    assertThat(DefaultMetricsSystem.instance().getSource(OmClientMetrics.SOURCE_NAME)).isNull();
+  }
+
+  @Test
+  void omMetricsUseClientPercentileIntervals() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    OMClientConfig omClientConfig = conf.getObject(OMClientConfig.class);
+    omClientConfig.setMetricsPercentilesIntervals("300");
+    conf.setFromObject(omClientConfig);
+    RpcClient client = createRpcClient(new MockOmTransport(), conf);
+    try (OmClientMetrics.Handle observer = OmClientMetrics.acquireHandle(new OMClientConfig())) {
+      client.getOzoneManagerClient().getServiceInfo();
+      assertQuantileGauges("ServiceListLatencyNs300s", getMetrics(observer.metrics()), "Time");
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
+  void failedClientInitializationDoesNotRetainOmMetrics() throws Exception {
+    OmTransport unavailable = new MockOmTransport() {
+      @Override
+      public OMResponse submitRequest(OMRequest request) throws IOException {
+        throw new IOException("OM unavailable during initialization");
+      }
+    };
+    try (OmClientMetrics.Handle observer = OmClientMetrics.acquireHandle(new OMClientConfig())) {
+      assertThatThrownBy(() -> createRpcClient(unavailable))
+          .isInstanceOf(IOException.class).hasMessage("OM unavailable during initialization");
+      assertThat(DefaultMetricsSystem.instance().getSource(OmClientMetrics.SOURCE_NAME)).isSameAs(observer.metrics());
+    }
+    assertThat(DefaultMetricsSystem.instance().getSource(OmClientMetrics.SOURCE_NAME)).isNull();
+  }
+
   @ParameterizedTest
   @CsvSource({"invalid/volume, bucket1, INVALID_VOLUME_NAME", "volume1, invalid/bucket, INVALID_BUCKET_NAME"})
   public void testListMultipartUploadsValidatesNames(String volume, String bucket, ResultCodes expected)
@@ -668,7 +730,7 @@ public class TestRpcClient {
     }
   }
 
-  static Stream<Arguments> multipartListingContextCases() {
+  static Stream<Arguments> multipartContextCases() {
     return Arrays.stream(OzoneManagerVersion.values())
         .flatMap(version -> Stream.of(
             Arguments.of(version, true, null),
@@ -678,7 +740,7 @@ public class TestRpcClient {
   }
 
   @ParameterizedTest
-  @MethodSource("multipartListingContextCases")
+  @MethodSource("multipartContextCases")
   void testMultipartListingS3Context(OzoneManagerVersion version, boolean s3Client, String volumeName)
       throws Exception {
     List<OMRequest> requests = new ArrayList<>();
@@ -753,29 +815,68 @@ public class TestRpcClient {
   }
 
   @ParameterizedTest
-  @EnumSource(value = OzoneManagerVersion.class,
-      names = {"GET_FILE_STATUS_REJECTS_OBS", "ZDU", "S3_VOLUME_CONTEXT_RESOLUTION"})
-  void testAbortS3MultipartUpload(OzoneManagerVersion version) throws Exception {
-    RpcClient client = spy(createRpcClient());
+  @MethodSource("multipartContextCases")
+  void testAbortMultipartUploadS3Context(OzoneManagerVersion version, boolean s3Client, String volumeName)
+      throws Exception {
+    List<OMRequest> requests = new ArrayList<>();
+    OmTransport transport = new MockOmTransport() {
+      @Override
+      public OMResponse submitRequest(OMRequest request) throws IOException {
+        if (request.getCmdType() == Type.ServiceList) {
+          OMResponse response = super.submitRequest(request);
+          return response.toBuilder().setServiceListResponse(response.getServiceListResponse().toBuilder()
+              .clearServiceInfo().addServiceInfo(om(version).getProtobuf())).build();
+        }
+        requests.add(request);
+        return OMResponse.newBuilder().setCmdType(request.getCmdType()).setSuccess(true).setStatus(Status.OK).build();
+      }
+    };
+    OzoneConfiguration config = new OzoneConfiguration();
+    config.setBoolean(S3Auth.S3_AUTH_CHECK, s3Client);
+    RpcClient client = spy(createRpcClient(transport, config));
+    try {
+      boolean assumeContext = volumeName == null
+          && OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(version);
+      if (volumeName == null && !assumeContext) {
+        assertThrows(NullPointerException.class, () -> client.abortMultipartUpload(null, "bucket", "key", "upload-id"));
+        assertThat(requests).isEmpty();
+        verify(client, never()).getS3VolumeContext();
+        return;
+      }
+      client.abortMultipartUpload(volumeName, "bucket", "key", "upload-id");
+
+      assertThat(requests).hasSize(1);
+      OMRequest request = requests.get(0);
+      assertEquals(Type.AbortMultiPartUpload, request.getCmdType());
+      assertEquals(assumeContext, request.getAssumeS3Context());
+      KeyArgs args = request.getAbortMultiPartUploadRequest().getKeyArgs();
+      assertEquals(assumeContext ? "s3v" : volumeName, args.getVolumeName());
+      assertEquals("bucket", args.getBucketName());
+      assertEquals("key", args.getKeyName());
+      assertEquals("upload-id", args.getMultipartUploadID());
+      verify(client, never()).getS3VolumeContext();
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
+  void testAbortMultipartUploadValidatesArguments() throws Exception {
+    RpcClient client = createRpcClient();
     try {
       OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
-      FieldUtils.writeField(client, "omVersion", version, true);
       FieldUtils.writeField(client, "ozoneManagerClient", om, true);
-      doReturn(new S3VolumeContext(OmVolumeArgs.newBuilder().setVolume("tenant-volume")
-          .setOwnerName("owner").setAdminName("admin").build(), "owner")).when(client).getS3VolumeContext();
-      boolean assumeContext = version == OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION;
 
-      client.abortS3MultipartUpload("bucket", "key", "upload-id");
-
-      ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
-      if (assumeContext) {
-        verify(om).abortMultipartUpload(args.capture(), eq(true));
-      } else {
-        verify(om).abortMultipartUpload(args.capture());
-      }
-      verify(client, times(assumeContext ? 0 : 1)).getS3VolumeContext();
-      assertEquals(assumeContext ? "s3v" : "tenant-volume", args.getValue().getVolumeName());
-      assertEquals("upload-id", args.getValue().getMultipartUploadID());
+      OMException invalidVolume = assertThrows(OMException.class,
+          () -> client.abortMultipartUpload("invalid/volume", "bucket", "key", "upload-id"));
+      assertEquals(ResultCodes.INVALID_VOLUME_NAME, invalidVolume.getResult());
+      OMException invalidBucket = assertThrows(OMException.class,
+          () -> client.abortMultipartUpload("volume", "invalid/bucket", "key", "upload-id"));
+      assertEquals(ResultCodes.INVALID_BUCKET_NAME, invalidBucket.getResult());
+      assertThrows(NullPointerException.class,
+          () -> client.abortMultipartUpload("volume", "bucket", null, "upload-id"));
+      assertThrows(NullPointerException.class, () -> client.abortMultipartUpload("volume", "bucket", "key", null));
+      verifyNoInteractions(om);
     } finally {
       client.close();
     }

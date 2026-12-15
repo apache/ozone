@@ -17,10 +17,11 @@
 
 package org.apache.hadoop.hdds.scm.ha;
 
+import static org.apache.ozone.test.MetricsAsserts.assertGauge;
+import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.apache.commons.lang3.RandomStringUtils;
-import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -29,37 +30,58 @@ import org.junit.jupiter.api.Test;
  */
 class TestSCMHAMetrics {
 
-  private static final MetricsCollectorImpl METRICS_COLLECTOR =
-      new MetricsCollectorImpl();
+  private static final String LEADER_STATE = "SCMHALeaderState";
   private static final String NODE_ID =
       "scm" + RandomStringUtils.secure().nextNumeric(5);
 
+  private SCMHAMetrics scmhaMetrics;
+
   @AfterEach
   public void cleanup() {
-    SCMHAMetrics.unRegister();
+    if (scmhaMetrics != null) {
+      scmhaMetrics.unRegister();
+    }
   }
 
   @Test
   public void testGetMetricsWithLeader() {
     // GIVEN AND WHEN
-    SCMHAMetrics scmhaMetrics = SCMHAMetrics.create(NODE_ID, NODE_ID);
-    scmhaMetrics.getMetrics(METRICS_COLLECTOR, true);
+    scmhaMetrics = SCMHAMetrics.create(NODE_ID, newContext(true));
 
     // THEN
+    assertGauge(LEADER_STATE, 1, getMetrics(scmhaMetrics));
     assertEquals(1, scmhaMetrics.getSCMHAMetricsInfoLeaderState());
+    assertEquals(NODE_ID, scmhaMetrics.getSCMHAMetricsInfoNodeId());
   }
 
   @Test
   public void testGetMetricsWithFollower() {
-    // GIVEN
-    String leaderId = "scm" + RandomStringUtils.secure().nextNumeric(5);
-
-    // WHEN
-    SCMHAMetrics scmhaMetrics = SCMHAMetrics.create(NODE_ID, leaderId);
-    scmhaMetrics.getMetrics(METRICS_COLLECTOR, true);
+    // GIVEN AND WHEN
+    scmhaMetrics = SCMHAMetrics.create(NODE_ID, newContext(false));
 
     // THEN
+    assertGauge(LEADER_STATE, 0, getMetrics(scmhaMetrics));
     assertEquals(0, scmhaMetrics.getSCMHAMetricsInfoLeaderState());
+  }
+
+  @Test
+  public void testGetMetricsFollowsLeadershipChanges() {
+    // GIVEN
+    SCMContext scmContext = newContext(false);
+    scmhaMetrics = SCMHAMetrics.create(NODE_ID, scmContext);
+    assertGauge(LEADER_STATE, 0, getMetrics(scmhaMetrics));
+
+    // WHEN this SCM becomes leader, THEN the same registered source reports it
+    scmContext.updateLeaderAndTerm(true, 1);
+    assertGauge(LEADER_STATE, 1, getMetrics(scmhaMetrics));
+
+    // WHEN this SCM steps down, THEN the same registered source reports it
+    scmContext.updateLeaderAndTerm(false, 0);
+    assertGauge(LEADER_STATE, 0, getMetrics(scmhaMetrics));
+  }
+
+  private static SCMContext newContext(boolean isLeader) {
+    return new SCMContext.Builder().setLeader(isLeader).setTerm(0).buildMaybeInvalid();
   }
 
 }
