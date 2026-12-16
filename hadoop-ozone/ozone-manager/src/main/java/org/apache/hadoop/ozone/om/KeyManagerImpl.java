@@ -170,6 +170,7 @@ import org.apache.hadoop.ozone.om.service.KeyLifecycleService;
 import org.apache.hadoop.ozone.om.service.MultipartUploadCleanupService;
 import org.apache.hadoop.ozone.om.service.OpenKeyCleanupService;
 import org.apache.hadoop.ozone.om.service.SnapshotDeletingService;
+import org.apache.hadoop.ozone.om.snapshot.SnapshotUtils;
 import org.apache.hadoop.ozone.om.snapshot.defrag.SnapshotDefragService;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ExpiredMultipartUploadsBucket;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PartKeyInfo;
@@ -974,8 +975,32 @@ public class KeyManagerImpl implements KeyManager {
         ? metadataManager.getOzonePathKey(volumeId, bucketInfo.getObjectID(), keyInfo.getParentObjectID(),
         keyInfo.getFileName()) : metadataManager.getOzoneKey(bucketInfo.getVolumeName(), bucketInfo.getBucketName(),
         keyInfo.getKeyName());
-    return getPreviousSnapshotOzonePathInfo(bucketInfo, keyInfo.getObjectID(), currentKeyPath,
-        (previousSnapshotKM) -> previousSnapshotKM.getMetadataManager().getKeyTable(bucketInfo.getBucketLayout()));
+    String renameKey = metadataManager.getRenameKey(
+        bucketInfo.getVolumeName(), bucketInfo.getBucketName(), keyInfo.getObjectID());
+    String renamedKey = metadataManager.getSnapshotRenamedTable().getIfExist(renameKey);
+    return (previousSnapshotKM) -> {
+      Table<String, OmKeyInfo> keyTable = previousSnapshotKM.getMetadataManager()
+          .getKeyTable(bucketInfo.getBucketLayout());
+      if (renamedKey != null) {
+        OmKeyInfo renamedPrevKeyInfo = keyTable.get(renamedKey);
+        if (renamedPrevKeyInfo != null && renamedPrevKeyInfo.getObjectID() == keyInfo.getObjectID()
+            && SnapshotUtils.isBlockLocationInfoSame(renamedPrevKeyInfo, keyInfo)) {
+          return renamedPrevKeyInfo;
+        }
+        // Two keys can share an object ID after a concurrent overwrite commits at a renamed path, so the
+        // object-ID-keyed rename entry may belong to a sibling file; fall back to the key's own path only when
+        // that path holds a matching entry, preserving the rename-table result otherwise.
+        if (!renamedKey.equals(currentKeyPath)) {
+          OmKeyInfo currentPrevKeyInfo = keyTable.get(currentKeyPath);
+          if (currentPrevKeyInfo != null && currentPrevKeyInfo.getObjectID() == keyInfo.getObjectID()
+              && SnapshotUtils.isBlockLocationInfoSame(currentPrevKeyInfo, keyInfo)) {
+            return currentPrevKeyInfo;
+          }
+        }
+        return renamedPrevKeyInfo;
+      }
+      return keyTable.get(currentKeyPath);
+    };
   }
 
   private <T> CheckedFunction<KeyManager, T, IOException> getPreviousSnapshotOzonePathInfo(

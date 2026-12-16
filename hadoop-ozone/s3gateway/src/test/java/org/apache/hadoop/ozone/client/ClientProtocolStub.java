@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.client;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
 import java.util.Collections;
@@ -455,7 +456,7 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
-  public void renameObject(String volumeName, String bucketName, String fromKeyName, String toKeyName,
+  public void renameObject(@Nullable String volumeName, String bucketName, String fromKeyName, String toKeyName,
       RenameObjectOptions options) throws IOException {
   }
 

@@ -74,6 +74,7 @@ import org.apache.hadoop.ozone.client.MockXceiverClientFactory;
 import org.apache.hadoop.ozone.client.protocol.RenameObjectOptions;
 import org.apache.hadoop.ozone.conf.OMClientConfig;
 import org.apache.hadoop.ozone.om.OmClientMetrics;
+import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
@@ -529,6 +530,34 @@ public class TestRpcClient {
         assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, assertInstanceOf(OMException.class, error).getResult());
         assertThat(requests).isEmpty();
       }
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
+  void testRenameObjectValidation() throws Exception {
+    List<OMRequest> requests = new ArrayList<>();
+    OzoneConfiguration conf = new OzoneConfiguration();
+    OmConfig omConfig = conf.getObject(OmConfig.class);
+    omConfig.setKeyNameCharacterCheckEnabled(true);
+    conf.setFromObject(omConfig);
+    RpcClient client = createConditionalRequestClient(requests, OzoneManagerVersion.S3_RENAME_OBJECT, conf);
+    RenameObjectOptions options = RenameObjectOptions.newBuilder().build();
+    try {
+      OMException invalidKey = assertThrows(OMException.class,
+          () -> client.renameObject("vol", "bucket", "from", "to#invalid", options));
+      assertEquals(ResultCodes.INVALID_KEY_NAME, invalidKey.getResult());
+
+      assertThrows(NullPointerException.class, () -> client.renameObject("vol", "bucket", null, "to", options));
+      assertThrows(NullPointerException.class, () -> client.renameObject("vol", "bucket", "from", null, options));
+      assertThrows(NullPointerException.class, () -> client.renameObject("vol", "bucket", "from", "to", null));
+      assertThat(requests).isEmpty();
+
+      assertThrows(IllegalArgumentException.class,
+          () -> RenameObjectOptions.newBuilder().setExpectedSourceGeneration(-1L));
+      assertThrows(IllegalArgumentException.class,
+          () -> RenameObjectOptions.newBuilder().setExpectedDestinationGeneration(-1L));
     } finally {
       client.close();
     }
@@ -1322,6 +1351,11 @@ public class TestRpcClient {
 
   private static RpcClient createConditionalRequestClient(List<OMRequest> requests, OzoneManagerVersion version)
       throws IOException {
+    return createConditionalRequestClient(requests, version, new OzoneConfiguration());
+  }
+
+  private static RpcClient createConditionalRequestClient(List<OMRequest> requests, OzoneManagerVersion version,
+      OzoneConfiguration conf) throws IOException {
     return createRpcClient(new MockOmTransport() {
       @Override
       public OMResponse submitRequest(OMRequest request) throws IOException {
@@ -1337,7 +1371,7 @@ public class TestRpcClient {
         }
         return super.submitRequest(request);
       }
-    });
+    }, conf);
   }
 
   private static ServiceInfo om(OzoneManagerVersion version) {

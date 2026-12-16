@@ -38,6 +38,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
@@ -98,6 +99,7 @@ import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.hdds.utils.SlidingWindow.MonotonicClock;
 import org.apache.hadoop.io.ByteBufferPool;
 import org.apache.hadoop.io.Text;
+import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -1949,7 +1951,7 @@ public class RpcClient implements ClientProtocol {
   }
 
   @Override
-  public void renameObject(String volumeName, String bucketName, String fromKeyName, String toKeyName,
+  public void renameObject(@Nullable String volumeName, String bucketName, String fromKeyName, String toKeyName,
       RenameObjectOptions options) throws IOException {
     if (!OzoneManagerVersion.S3_RENAME_OBJECT.isSupportedBy(getOmVersion())) {
       throw new OMException("OzoneManager does not support renameObject.",
@@ -1961,10 +1963,10 @@ public class RpcClient implements ClientProtocol {
     }
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
+    HddsClientUtils.checkNotNull(fromKeyName, toKeyName, options);
     if (checkKeyNameEnabled) {
-      HddsClientUtils.verifyKeyName(toKeyName);
+      OmUtils.validateKeyName(toKeyName);
     }
-    HddsClientUtils.checkNotNull(fromKeyName, toKeyName);
     OmKeyArgs.Builder keyArgs = new OmKeyArgs.Builder()
         .setVolumeName(volumeName)
         .setBucketName(bucketName)

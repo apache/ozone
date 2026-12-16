@@ -180,10 +180,23 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     String fromKeyName = keyArgs.getKeyName();
     String toKeyName = renameKeyRequest.getToKeyName();
 
-    OzoneFileStatus fromKeyFileStatus = getRenameSource(ozoneManager, renameKeyRequest);
+    // Validate bucket and volume exists or not.
+    validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+
+    // Check if fromKey exists
+    OzoneFileStatus fromKeyFileStatus = OMFileRequest.getOMKeyInfoIfExists(
+        omMetadataManager, volumeName, bucketName, fromKeyName, 0,
+        ozoneManager.getDefaultReplicationConfig());
+
+    // case-1) fromKeyName should exist, otw throws exception
+    if (fromKeyFileStatus == null) {
+      // TODO: Add support for renaming open key
+      throw new OMException("Key not found " + fromKeyName, KEY_NOT_FOUND);
+    }
 
     // source existed
     OmKeyInfo fromKeyValue = fromKeyFileStatus.getKeyInfo();
+    validateRenameSource(renameKeyRequest, fromKeyValue);
     boolean isRenameDirectory = fromKeyFileStatus.isDirectory();
 
     // case-2) Cannot rename a directory to its own subdirectory
@@ -275,46 +288,22 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
   }
 
   /**
-   * Resolves the source of the rename in Phase 1. It must exist, have the update ID the request expects, if any,
-   * and not be open for hsync.
+   * Validates the update ID (if expected) and hsync state of the resolved rename source.
    */
-  protected OzoneFileStatus getRenameSource(OzoneManager ozoneManager, RenameKeyRequest renameKeyRequest)
-      throws IOException {
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+  protected static void validateRenameSource(RenameKeyRequest renameKeyRequest, OmKeyInfo fromKeyValue)
+      throws OMException {
     KeyArgs keyArgs = renameKeyRequest.getKeyArgs();
-    String volumeName = keyArgs.getVolumeName();
-    String bucketName = keyArgs.getBucketName();
     String fromKeyName = keyArgs.getKeyName();
-
-    // Validate bucket and volume exists or not.
-    validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
-
-    // Check if fromKey exists
-    OzoneFileStatus fromKeyFileStatus = OMFileRequest.getOMKeyInfoIfExists(
-        omMetadataManager, volumeName, bucketName, fromKeyName, 0,
-        ozoneManager.getDefaultReplicationConfig());
-
-    // case-1) fromKeyName should exist, otw throws exception
-    if (fromKeyFileStatus == null) {
-      // TODO: Add support for renaming open key
-      throw new OMException("Key not found " + fromKeyName, KEY_NOT_FOUND);
+    if (renameKeyRequest.hasUpdateID() && fromKeyValue.getUpdateID() != renameKeyRequest.getUpdateID()) {
+      throw new OMException("UpdateID does not match. Key: " + fromKeyName +
+          ", Expected UpdateID: " + fromKeyValue.getUpdateID() +
+          ", Given UpdateID: " + renameKeyRequest.getUpdateID(), OMException.ResultCodes.UPDATE_ID_NOT_MATCH);
     }
-
-    if (renameKeyRequest.hasUpdateID()) {
-      if (fromKeyFileStatus.getKeyInfo().getUpdateID() != renameKeyRequest.getUpdateID()) {
-        throw new OMException("UpdateID does not match. Key: " + fromKeyName +
-            ", Expected UpdateID: " + fromKeyFileStatus.getKeyInfo().getUpdateID() +
-            ", Given UpdateID: " + renameKeyRequest.getUpdateID(), OMException.ResultCodes.UPDATE_ID_NOT_MATCH);
-      }
-    }
-
-    if (fromKeyFileStatus.getKeyInfo().isHsync()) {
+    if (fromKeyValue.isHsync()) {
       throw new OMException("Open file cannot be renamed since it is " +
-          "hsync'ed: volumeName=" + volumeName + ", bucketName=" +
-          bucketName + ", key=" + fromKeyName, RENAME_OPEN_FILE);
+          "hsync'ed: volumeName=" + keyArgs.getVolumeName() + ", bucketName=" +
+          keyArgs.getBucketName() + ", key=" + fromKeyName, RENAME_OPEN_FILE);
     }
-
-    return fromKeyFileStatus;
   }
 
   /**

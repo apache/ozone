@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.client;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
@@ -425,7 +426,7 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
-  public void renameObject(String volumeName, String bucketName, String fromKeyName, String toKeyName,
+  public void renameObject(@Nullable String volumeName, String bucketName, String fromKeyName, String toKeyName,
       RenameObjectOptions options) throws IOException {
     delegate.renameObject(volumeName, bucketName, fromKeyName, toKeyName, options);
   }
