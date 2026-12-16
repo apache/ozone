@@ -289,6 +289,8 @@ public class TestObjectDelete {
       "",
       "2023-11-14T22:13:20Z",
       "Thu, 31 Nov 2023 22:13:20 GMT",
+      "Tue, 14 Nov 2023 22:13 GMT",
+      "Fri, 01 Jan 999999999 00:00:00 GMT",
       "Tue, 14 Nov 2023 22:13:20 GMT,Wed, 15 Nov 2023 22:13:20 GMT"
   })
   void testDeleteIfMatchLastModifiedTimeRejectsInvalidDate(String headerValue) throws Exception {

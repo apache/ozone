@@ -27,9 +27,13 @@ import java.text.ParseException;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
+import java.time.format.SignStyle;
+import java.time.temporal.ChronoField;
 import java.time.temporal.ChronoUnit;
+import java.util.Locale;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.ResponseBuilder;
@@ -46,8 +50,18 @@ import org.apache.hadoop.ozone.web.utils.OzoneUtils;
  */
 final class S3ConditionalRequest {
 
-  private static final DateTimeFormatter HTTP_DATE =
-      DateTimeFormatter.RFC_1123_DATE_TIME.withResolverStyle(ResolverStyle.STRICT);
+  // Strict HTTP-date parser: requires a 4-digit unsigned year and explicit seconds, while accepting 1- or 2-digit
+  // days as emitted by Java's RFC_1123_DATE_TIME formatter.
+  private static final DateTimeFormatter HTTP_DATE = new DateTimeFormatterBuilder()
+      .parseStrict()
+      .appendPattern("EEE, ")
+      .appendValue(ChronoField.DAY_OF_MONTH, 1, 2, SignStyle.NEVER)
+      .appendPattern(" MMM ")
+      .appendValue(ChronoField.YEAR, 4, 4, SignStyle.NEVER)
+      .appendPattern(" HH:mm:ss ")
+      .appendOffset("+HHMM", "GMT")
+      .toFormatter(Locale.ENGLISH)
+      .withResolverStyle(ResolverStyle.STRICT);
 
   private S3ConditionalRequest() {
   }
