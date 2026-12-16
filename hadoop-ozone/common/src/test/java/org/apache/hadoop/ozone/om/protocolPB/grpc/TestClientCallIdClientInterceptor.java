@@ -74,6 +74,14 @@ public class TestClientCallIdClientInterceptor {
     assertFalse(headers.containsKey(GrpcClientConstants.CALL_ID_METADATA_KEY));
   }
 
+  @Test
+  public void testNothingIsSentWithoutCallId() {
+    Metadata headers = startInContext(Context.current().withValue(GrpcClientConstants.CLIENT_ID_CTX_KEY, clientId));
+
+    assertFalse(headers.containsKey(GrpcClientConstants.CLIENT_ID_METADATA_KEY));
+    assertFalse(headers.containsKey(GrpcClientConstants.CALL_ID_METADATA_KEY));
+  }
+
   private Metadata startInContext(Context context) {
     Metadata headers = new Metadata();
     Context previous = context.attach();

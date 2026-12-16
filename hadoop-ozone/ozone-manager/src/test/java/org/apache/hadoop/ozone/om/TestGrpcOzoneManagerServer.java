@@ -34,10 +34,12 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.protobuf.ServiceException;
+import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.security.x509.certificate.client.CertificateClient;
 import org.apache.hadoop.hdds.security.x509.exception.CertificateException;
@@ -45,6 +47,7 @@ import org.apache.hadoop.ipc_.Server;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.ozone.grpc.metrics.GrpcMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
+import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
@@ -53,6 +56,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.ozone.protocolPB.OzoneManagerProtocolServerSideTranslatorPB;
 import org.apache.hadoop.ozone.util.UUIDUtil;
+import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.thirdparty.io.grpc.Context;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
@@ -198,6 +202,36 @@ public class TestGrpcOzoneManagerServer {
     assertNotEquals(clientIds.get(0), clientIds.get(1));
     assertEquals(Arrays.asList("Call#1 Retry#1", "Call#1 Retry#1"), calls);
     assertNull(Server.getCurCall().get());
+  }
+
+  /** Checks the server reads the client ID and call ID that {@link GrpcOmTransport} sends. */
+  @Test
+  public void testServerUsesClientIdAndCallIdFromGrpcOmTransport() throws Exception {
+    int port;
+    try (ServerSocket socket = new ServerSocket(0)) {
+      port = socket.getLocalPort();
+    }
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OMConfigKeys.OZONE_OM_ADDRESS_KEY, "localhost");
+    conf.setInt(OMConfigKeys.OZONE_OM_GRPC_PORT_KEY, port);
+    List<UUID> clientIds = new CopyOnWriteArrayList<>();
+    List<String> calls = new CopyOnWriteArrayList<>();
+    GrpcOzoneManagerServer server = new GrpcOzoneManagerServer(conf, recordingTranslator(clientIds, calls), null,
+        null, "");
+    server.start();
+    GrpcOmTransport transport = new GrpcOmTransport(conf, UserGroupInformation.getCurrentUser(), "");
+    try {
+      OMRequest request = OMRequest.newBuilder().setCmdType(Type.CreateVolume).setClientId("test-client").build();
+      transport.submitRequest(request);
+      transport.submitRequest(request);
+    } finally {
+      transport.close();
+      server.stop();
+    }
+
+    assertEquals(2, clientIds.size());
+    assertEquals(clientIds.get(0), clientIds.get(1));
+    assertEquals(Arrays.asList("Call#1 Retry#0", "Call#2 Retry#0"), calls);
   }
 
   @Test

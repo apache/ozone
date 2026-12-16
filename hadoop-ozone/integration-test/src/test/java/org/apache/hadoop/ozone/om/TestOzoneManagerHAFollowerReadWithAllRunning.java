@@ -883,8 +883,15 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
   public void testCommitKeyWithLostReplyIsNotRunAgainByGrpcOmTransport() throws Exception {
     OzoneBucket bucket = setupBucket();
     String keyName = "key" + randomUUID();
+    OmKeyArgs keyArgs = new OmKeyArgs.Builder()
+        .setVolumeName(bucket.getVolumeName())
+        .setBucketName(bucket.getName())
+        .setKeyName(keyName)
+        .setOwnerName(UserGroupInformation.getCurrentUser().getShortUserName())
+        .setReplicationConfig(RatisReplicationConfig.getInstance(ReplicationFactor.ONE))
+        .setLocationInfoList(Collections.emptyList())
+        .build();
     OzoneConfiguration clientConf = new OzoneConfiguration(getConf());
-    clientConf.set(OZONE_OM_TRANSPORT_CLASS, GrpcOmTransportFactory.class.getName());
     clientConf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 100);
     OzoneManager leader = getCluster().waitForLeaderOM();
     LoseCommitKeyReply loseCommitKeyReply = new LoseCommitKeyReply();
@@ -892,14 +899,22 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
         .usePlaintext()
         .intercept(new ClientAddressClientInterceptor(), new ClientCallIdClientInterceptor(), loseCommitKeyReply)
         .build();
-    try (OzoneClient client = OzoneClientFactory.getRpcClient(getOmServiceId(), clientConf)) {
-      OmTestUtil.getGrpcOmTransport(client.getObjectStore()).startClient(leader.getOMNodeId(), channel);
+    GrpcOmTransport transport = new GrpcOmTransport(clientConf, UserGroupInformation.getCurrentUser(), getOmServiceId());
+    try {
+      // The channel of an OM is set only before the transport sends it a request.
+      transport.startClient(leader.getOMNodeId(), channel);
+      transport.changeLeaderProxyForTest(leader.getOMNodeId());
+      OzoneManagerProtocolClientSideTranslatorPB omClient =
+          new OzoneManagerProtocolClientSideTranslatorPB(transport, randomUUID().toString());
+      // Lets GrpcOmTransport learn that every OM uses the client ID and call ID for its retry cache.
+      omClient.getServiceList();
 
       // GrpcOmTransport resends CommitKey after its reply is lost. Without the retry cache, the resent CommitKey
       // would fail with KEY_NOT_FOUND, as the open key was removed by the first one.
-      client.getObjectStore().getVolume(bucket.getVolumeName()).getBucket(bucket.getName())
-          .createKey(keyName, 0).close();
+      OpenKeySession session = omClient.openKey(keyArgs);
+      omClient.commitKey(keyArgs, session.getId());
     } finally {
+      transport.close();
       channel.shutdownNow();
     }
 

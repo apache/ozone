@@ -38,6 +38,7 @@ import java.io.IOException;
 import java.time.Clock;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import org.apache.hadoop.hdds.HddsConfigKeys;
@@ -442,6 +443,34 @@ public class TestContainerStateManager {
     assertEquals(1, containerStateManager.getContainerIDs(
         HddsProtos.LifeCycleState.CLOSED, SimplifiedContainerHealthStateForReporting.HEALTHY, ContainerID.MIN, 10)
         .size());
+  }
+
+  /** More containers than one hold of the read lock looks at, so the scan continues in a later hold. */
+  @Test
+  public void testGetContainerIDsAcrossHoldsOfTheReadLock() throws IOException {
+    final int numContainers = 250_000;
+    for (int i = 1; i <= numContainers; i++) {
+      containerStateManager.addContainer(new ContainerInfo.Builder()
+          .setContainerID(i)
+          .setState(HddsProtos.LifeCycleState.OPEN)
+          .setSequenceId(100L)
+          .setOwner("scm")
+          .setPipelineID(PipelineID.randomId())
+          .setReplicationConfig(RatisReplicationConfig.getInstance(ReplicationFactor.THREE))
+          .build().getProtobuf());
+    }
+
+    final List<ContainerID> ids = containerStateManager.getContainerIDs(
+        null, SimplifiedContainerHealthStateForReporting.HEALTHY, ContainerID.MIN, 150_000);
+    assertEquals(150_000, ids.size());
+    for (int i = 0; i < ids.size(); i++) {
+      assertEquals(i + 1, ids.get(i).getProtobuf().getId());
+    }
+
+    assertEquals(0, containerStateManager.getContainerIDs(
+        null, SimplifiedContainerHealthStateForReporting.MISSING, ContainerID.MIN, 10).size());
+    assertEquals(2, containerStateManager.getContainerIDs(
+        null, SimplifiedContainerHealthStateForReporting.HEALTHY, ContainerID.valueOf(numContainers - 1), 10).size());
   }
 
   @Test

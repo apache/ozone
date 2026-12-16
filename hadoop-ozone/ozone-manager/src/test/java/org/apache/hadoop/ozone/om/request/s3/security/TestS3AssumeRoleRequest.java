@@ -58,6 +58,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OMAuditLogger;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AssumeRoleRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AssumeRoleResponse;
@@ -740,7 +741,7 @@ public class TestS3AssumeRoleRequest {
 
     final Set<OzoneGrant> result = S3AssumeRoleRequest.resolveGrantsAgainstBucketLinks(
         grants, (volume, bucket) -> resolved(
-            volume, bucket, "s3v", "iceberg", Pair.of("s3v", "s3v-iceberg")));
+            volume, bucket, "s3v", "iceberg", new VolumeBucket("s3v", "s3v-iceberg")));
 
     final IOzoneObj linkBucket = obj(OzoneObj.ResourceType.BUCKET, "s3v", "s3v-iceberg", null);
     final Set<IOzoneObj> allObjects = allObjectsIn(result);
@@ -768,7 +769,7 @@ public class TestS3AssumeRoleRequest {
 
     final Set<OzoneGrant> result = S3AssumeRoleRequest.resolveGrantsAgainstBucketLinks(
         grants, (volume, bucket) -> resolved(
-            volume, bucket, "s3v", "iceberg", Pair.of("s3v", "s3v-iceberg")));
+            volume, bucket, "s3v", "iceberg", new VolumeBucket("s3v", "s3v-iceberg")));
 
     final IOzoneObj linkBucket = obj(OzoneObj.ResourceType.BUCKET, "s3v", "s3v-iceberg", null);
     final Set<IOzoneObj> allObjects = allObjectsIn(result);
@@ -793,7 +794,7 @@ public class TestS3AssumeRoleRequest {
 
     final Set<OzoneGrant> result = S3AssumeRoleRequest.resolveGrantsAgainstBucketLinks(
         grants, (volume, bucket) -> resolved(
-            volume, bucket, "tenantvol", "iceberg", Pair.of("s3v", "s3v-iceberg")));
+            volume, bucket, "tenantvol", "iceberg", new VolumeBucket("s3v", "s3v-iceberg")));
 
     final IOzoneObj linkBucket = obj(OzoneObj.ResourceType.BUCKET, "s3v", "s3v-iceberg", null);
     final IOzoneObj sourceVolume = obj(OzoneObj.ResourceType.VOLUME, "tenantvol", null, null);
@@ -850,7 +851,7 @@ public class TestS3AssumeRoleRequest {
 
     final Set<OzoneGrant> result = S3AssumeRoleRequest.resolveGrantsAgainstBucketLinks(
         grants, (volume, bucket) -> resolved(
-            volume, bucket, "s3v", "source", Pair.of("s3v", "linkA"), Pair.of("s3v", "linkB")));
+            volume, bucket, "s3v", "source", new VolumeBucket("s3v", "linkA"), new VolumeBucket("s3v", "linkB")));
 
     final IOzoneObj linkA = obj(OzoneObj.ResourceType.BUCKET, "s3v", "linkA", null);
     final IOzoneObj linkB = obj(OzoneObj.ResourceType.BUCKET, "s3v", "linkB", null);
@@ -872,7 +873,7 @@ public class TestS3AssumeRoleRequest {
 
     final Set<OzoneGrant> result = S3AssumeRoleRequest.resolveGrantsAgainstBucketLinks(
         grants, (volume, bucket) -> resolved(
-            volume, bucket, "tenant", "source", Pair.of("s3v", "linkA"), Pair.of("tenant", "linkB")));
+            volume, bucket, "tenant", "source", new VolumeBucket("s3v", "linkA"), new VolumeBucket("tenant", "linkB")));
 
     final IOzoneObj linkA = obj(OzoneObj.ResourceType.BUCKET, "s3v", "linkA", null);
     final IOzoneObj linkB = obj(OzoneObj.ResourceType.BUCKET, "tenant", "linkB", null);
@@ -898,7 +899,7 @@ public class TestS3AssumeRoleRequest {
             EnumSet.of(ACLType.READ), Collections.singleton("GetObject")));
 
     when(ozoneManager.resolveBucketLink(Pair.of("s3v", "s3v-iceberg"), true, false))
-        .thenReturn(resolved("s3v", "s3v-iceberg", "s3v", "iceberg", Pair.of("s3v", "s3v-iceberg")));
+        .thenReturn(resolved("s3v", "s3v-iceberg", "s3v", "iceberg", new VolumeBucket("s3v", "s3v-iceberg")));
 
     try (MockedStatic<IamSessionPolicyResolver> resolverMock = mockStatic(IamSessionPolicyResolver.class)) {
       resolverMock.when(() -> IamSessionPolicyResolver.resolve(
@@ -926,9 +927,8 @@ public class TestS3AssumeRoleRequest {
     verify(ozoneManager).resolveBucketLink(Pair.of("s3v", "s3v-iceberg"), true, false);
   }
 
-  @SafeVarargs
   private static ResolvedBucket resolved(String requestedVol, String requestedBucket, String realVol, String realBucket,
-      Pair<String, String>... linkChain) {
+      VolumeBucket... linkChain) {
     return new ResolvedBucket(
         requestedVol, requestedBucket, realVol, realBucket, "owner",
         BucketLayout.OBJECT_STORE, Arrays.asList(linkChain));
