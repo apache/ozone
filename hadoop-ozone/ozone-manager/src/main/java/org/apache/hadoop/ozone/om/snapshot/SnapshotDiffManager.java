@@ -2006,8 +2006,8 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
       return;
     }
     if (snapshotDiffJob.getStatus() != IN_PROGRESS) {
-      LOG.warn("Not marking snapshot diff job {} as FAILED: current status is {}.",
-          jobKey, snapshotDiffJob.getStatus());
+      LOG.warn("Not marking snapshot diff job {} (jobId {}) as FAILED: current status is {}.",
+          jobKey, snapshotDiffJob.getJobId(), snapshotDiffJob.getStatus());
       return;
     }
     snapshotDiffJob.setStatus(FAILED);

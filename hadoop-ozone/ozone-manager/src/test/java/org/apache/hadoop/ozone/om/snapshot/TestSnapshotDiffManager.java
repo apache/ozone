@@ -59,6 +59,7 @@ import static org.apache.hadoop.ozone.snapshot.SnapshotDiffResponse.JobStatus.QU
 import static org.apache.hadoop.ozone.snapshot.SnapshotDiffResponse.JobStatus.REJECTED;
 import static org.apache.ratis.util.JavaUtils.attempt;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -2077,6 +2078,14 @@ public class TestSnapshotDiffManager {
     SnapshotDiffJob fallbackDone = snapshotDiffManager.getSnapDiffJobTable().get(fallbackCtx.diffJobKey);
     assertTrue(fallbackDone.isOrderedReport());
     assertEquals("Report is dependency unordered.", fallbackDone.getReason());
+  }
+
+  @Test
+  public void testUpdateJobStatusToFailedSkipsMissingJob() throws IOException {
+    SnapDiffTestContext ctx = setupRandomSnapDiffTestContext();
+
+    assertDoesNotThrow(() ->
+        snapshotDiffManager.updateJobStatusToFailed(ctx.diffJobKey, UUID.randomUUID().toString(), "job failure"));
   }
 
   @Test
