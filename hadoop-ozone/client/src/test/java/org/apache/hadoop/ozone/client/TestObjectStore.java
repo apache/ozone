@@ -17,15 +17,19 @@
 
 package org.apache.hadoop.ozone.client;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
@@ -62,7 +66,9 @@ class TestObjectStore {
     when(proxy.getS3VolumeContext()).thenReturn(volumeContext);
     when(proxy.buildOzoneVolume(volumeArgs)).thenReturn(s3Volume);
 
-    objectStore = new ObjectStore(new OzoneConfiguration(), proxy);
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OzoneConfigKeys.OZONE_S3G_DEFAULT_BUCKET_LAYOUT_KEY, BucketLayout.OBJECT_STORE.name());
+    objectStore = new ObjectStore(conf, proxy);
   }
 
   @Test
@@ -78,5 +84,28 @@ class TestObjectStore {
         argThat(args -> args.getBucketLayout() == BucketLayout.OBJECT_STORE));
     verify(s3Volume).createBucket(eq(BUCKET_NAME),
         argThat(args -> args.getBucketLayout() == BucketLayout.LEGACY));
+  }
+
+  @Test
+  void testCreateS3BucketWithExplicitLayoutDoesNotFallback() throws Exception {
+    doThrow(new OMException("pre-finalized", ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION))
+        .when(s3Volume)
+        .createBucket(eq(BUCKET_NAME),
+            argThat(args -> args.getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED));
+
+    OMException ex = assertThrows(OMException.class,
+        () -> objectStore.createS3Bucket(BUCKET_NAME, BucketLayout.FILE_SYSTEM_OPTIMIZED));
+
+    assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, ex.getResult());
+    verify(proxy, times(1)).getS3VolumeContext();
+    verify(s3Volume, never()).createBucket(eq(BUCKET_NAME),
+        argThat(args -> args.getBucketLayout() == BucketLayout.LEGACY));
+  }
+
+  @Test
+  void testCreateS3BucketRejectsNullLayout() throws Exception {
+    assertThrows(NullPointerException.class, () -> objectStore.createS3Bucket(BUCKET_NAME, null));
+
+    verify(proxy, never()).getS3VolumeContext();
   }
 }

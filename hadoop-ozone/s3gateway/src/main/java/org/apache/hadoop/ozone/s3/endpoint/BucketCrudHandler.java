@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
@@ -113,16 +114,20 @@ public class BucketCrudHandler extends BucketOperationHandler {
   /**
    * Check whether the CreateBucketConfiguration in the request body, if any, asks for a directory bucket.
    */
-  private static boolean isDirectoryBucketRequest(String bucketName, InputStream body)
-      throws IOException, OS3Exception {
+  private static boolean isDirectoryBucketRequest(String bucketName, InputStream body) throws OS3Exception {
     if (body == null) {
       return false;
     }
-    byte[] configuration = IOUtils.toByteArray(BoundedInputStream.builder()
-        .setInputStream(body)
-        .setMaxCount(MAX_CREATE_BUCKET_BODY_SIZE + 1L)
-        .setPropagateClose(false)
-        .get());
+    final byte[] configuration;
+    try {
+      configuration = IOUtils.toByteArray(BoundedInputStream.builder()
+          .setInputStream(body)
+          .setMaxCount(MAX_CREATE_BUCKET_BODY_SIZE + 1L)
+          .setPropagateClose(false)
+          .get());
+    } catch (IOException ex) {
+      throw newError(INVALID_REQUEST, bucketName, ex);
+    }
     if (configuration.length > MAX_CREATE_BUCKET_BODY_SIZE) {
       throw newError(PAYLOAD_TOO_LARGE, bucketName);
     }
@@ -133,7 +138,7 @@ public class BucketCrudHandler extends BucketOperationHandler {
     String bucketType;
     try {
       bucketType = UNMARSHALLER.get().readFrom(new ByteArrayInputStream(configuration)).getBucketType();
-    } catch (WebApplicationException | IllegalArgumentException ex) {
+    } catch (WebApplicationException ex) {
       throw newError(MALFORMED_XML, bucketName, ex);
     }
     if (bucketType == null) {

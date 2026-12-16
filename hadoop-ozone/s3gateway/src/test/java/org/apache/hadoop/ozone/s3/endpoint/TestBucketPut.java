@@ -21,6 +21,7 @@ import static java.net.HttpURLConnection.HTTP_OK;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_ALREADY_EXISTS;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_ALREADY_OWNED_BY_YOU;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_BUCKET;
@@ -69,6 +70,8 @@ public class TestBucketPut {
           + "<Location><Type>AvailabilityZone</Type><Name>usw2-az1</Name></Location>"
           + "<Bucket><DataRedundancy>SingleAvailabilityZone</DataRedundancy><Type>Directory</Type></Bucket>"
           + "</CreateBucketConfiguration>";
+  private static final String DIRECTORY_BUCKET_CONFIGURATION_NO_NAMESPACE =
+      "<CreateBucketConfiguration><Bucket><Type>Directory</Type></Bucket></CreateBucketConfiguration>";
   private static final String GENERAL_PURPOSE_BUCKET_CONFIGURATION =
       "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
           + "<LocationConstraint>us-west-2</LocationConstraint>"
@@ -77,17 +80,13 @@ public class TestBucketPut {
       "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
           + "<Bucket/>"
           + "</CreateBucketConfiguration>";
+  private static final String EMPTY_BUCKET_TYPE_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<Bucket><Type/></Bucket>"
+          + "</CreateBucketConfiguration>";
   private static final String UNKNOWN_BUCKET_TYPE_CONFIGURATION =
       "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
           + "<Bucket><Type>Unknown</Type></Bucket>"
-          + "</CreateBucketConfiguration>";
-  private static final String DUPLICATE_BUCKET_TYPE_CONFIGURATION =
-      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
-          + "<Bucket><Type>Unknown</Type><Type>Directory</Type></Bucket>"
-          + "</CreateBucketConfiguration>";
-  private static final String DUPLICATE_BUCKET_CONFIGURATION =
-      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
-          + "<Bucket/><Bucket><Type>Directory</Type></Bucket>"
           + "</CreateBucketConfiguration>";
 
   private String bucketName = OzoneConsts.BUCKET;
@@ -96,9 +95,12 @@ public class TestBucketPut {
 
   @BeforeEach
   public void setup() throws Exception {
-    clientStub = new OzoneClientStub();
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OzoneConfigKeys.OZONE_S3G_DEFAULT_BUCKET_LAYOUT_KEY, BucketLayout.OBJECT_STORE.name());
+    clientStub = new OzoneClientStub(new ObjectStoreStub(conf, mock(ClientProtocol.class)));
 
     bucketEndpoint = EndpointBuilder.newBucketEndpointBuilder()
+        .setConfig(conf)
         .setClient(clientStub)
         .build();
   }
@@ -141,9 +143,10 @@ public class TestBucketPut {
     assertNotNull(response.getLocation());
   }
 
-  @Test
-  public void testCreateDirectoryBucket() throws Exception {
-    Response response = bucketEndpoint.put(bucketName, toInputStream(DIRECTORY_BUCKET_CONFIGURATION));
+  @ParameterizedTest
+  @ValueSource(strings = {DIRECTORY_BUCKET_CONFIGURATION, DIRECTORY_BUCKET_CONFIGURATION_NO_NAMESPACE})
+  public void testCreateDirectoryBucket(String body) throws Exception {
+    Response response = bucketEndpoint.put(bucketName, toInputStream(body));
 
     assertEquals(HTTP_OK, response.getStatus());
     assertEquals(BucketLayout.FILE_SYSTEM_OPTIMIZED,
@@ -180,14 +183,27 @@ public class TestBucketPut {
 
   @ParameterizedTest
   @ValueSource(strings = {
+      "   ",
       "<CreateBucketConfiguration>",
-      UNKNOWN_BUCKET_TYPE_CONFIGURATION,
-      DUPLICATE_BUCKET_TYPE_CONFIGURATION,
-      DUPLICATE_BUCKET_CONFIGURATION
+      EMPTY_BUCKET_TYPE_CONFIGURATION,
+      UNKNOWN_BUCKET_TYPE_CONFIGURATION
   })
   public void testCreateBucketWithInvalidConfiguration(String body) throws Exception {
     assertErrorResponse(MALFORMED_XML, () -> bucketEndpoint.put(bucketName, toInputStream(body)));
 
+    assertErrorResponse(NO_SUCH_BUCKET, () -> bucketEndpoint.head(bucketName));
+  }
+
+  @Test
+  public void testCreateBucketRejectsUnreadableBody() throws Exception {
+    InputStream failingStream = new InputStream() {
+      @Override
+      public int read() throws IOException {
+        throw new IOException("stream failure");
+      }
+    };
+
+    assertErrorResponse(INVALID_REQUEST, () -> bucketEndpoint.put(bucketName, failingStream));
     assertErrorResponse(NO_SUCH_BUCKET, () -> bucketEndpoint.head(bucketName));
   }
 

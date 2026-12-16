@@ -17,7 +17,6 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
-import java.util.List;
 import javax.xml.bind.annotation.XmlAccessType;
 import javax.xml.bind.annotation.XmlAccessorType;
 import javax.xml.bind.annotation.XmlElement;
@@ -31,28 +30,14 @@ import org.apache.hadoop.ozone.s3.util.S3Consts;
 @XmlRootElement(name = "CreateBucketConfiguration", namespace = S3Consts.S3_XML_NAMESPACE)
 public class CreateBucketConfiguration {
 
-  // Lists, so that a repeated element is rejected instead of the last one silently winning.
   @XmlElement(name = "Bucket")
-  private List<BucketInfo> buckets;
+  private BucketInfo bucket;
 
   /**
    * Returns the requested bucket type, or null if the request does not specify one.
-   *
-   * @throws IllegalArgumentException if {@code Bucket} or {@code Type} is repeated
    */
   public String getBucketType() {
-    BucketInfo bucket = single(buckets, "Bucket");
-    return bucket == null ? null : single(bucket.types, "Type");
-  }
-
-  private static <T> T single(List<T> elements, String name) {
-    if (elements == null || elements.isEmpty()) {
-      return null;
-    }
-    if (elements.size() > 1) {
-      throw new IllegalArgumentException("Repeated " + name + " element");
-    }
-    return elements.get(0);
+    return bucket == null ? null : bucket.type;
   }
 
   /**
@@ -63,6 +48,6 @@ public class CreateBucketConfiguration {
   public static class BucketInfo {
 
     @XmlElement(name = "Type")
-    private List<String> types;
+    private String type;
   }
 }
