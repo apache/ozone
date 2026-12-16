@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.client.protocol;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Instant;
@@ -744,8 +745,8 @@ public interface ClientProtocol {
    *     last modified at another time
    * @throws IOException
    */
-  void deleteKey(String volumeName, String bucketName, String keyName, boolean recursive, String expectedETag,
-      Instant expectedModificationTime) throws IOException;
+  void deleteKey(String volumeName, String bucketName, String keyName, boolean recursive, @Nullable String expectedETag,
+      @Nullable Instant expectedModificationTime) throws IOException;
 
   /**
    * Deletes keys through the list.

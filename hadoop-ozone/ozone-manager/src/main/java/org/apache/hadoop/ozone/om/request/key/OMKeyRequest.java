@@ -1468,6 +1468,9 @@ public abstract class OMKeyRequest extends OMClientRequest {
 
   /**
    * Validates that the existing key was last modified in the same second as the expected modification time.
+   * Skips the check when the request was prepared by a leader at an apparent version before
+   * {@link OzoneManagerVersion#CONDITIONAL_DELETE_BY_MODIFICATION_TIME}, so upgraded followers and log replay match
+   * the leader.
    *
    * @param keyArgs the key arguments containing the expected modification time
    * @param dbKeyInfo the existing key info from the database
@@ -1475,6 +1478,8 @@ public abstract class OMKeyRequest extends OMClientRequest {
    */
   protected void validateExpectedModificationTime(KeyArgs keyArgs, OmKeyInfo dbKeyInfo) throws OMException {
     if (keyArgs.hasExpectedModificationTime()
+        && OzoneManagerVersion.CONDITIONAL_DELETE_BY_MODIFICATION_TIME.isSupportedBy(
+            (int) getOmRequest().getLayoutVersion().getVersion())
         && Instant.ofEpochMilli(dbKeyInfo.getModificationTime()).getEpochSecond()
         != Instant.ofEpochMilli(keyArgs.getExpectedModificationTime()).getEpochSecond()) {
       throw new OMException("Modification time mismatch", OMException.ResultCodes.MODIFICATION_TIME_MISMATCH);

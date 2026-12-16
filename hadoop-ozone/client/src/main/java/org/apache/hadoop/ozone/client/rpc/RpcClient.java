@@ -38,6 +38,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
@@ -1881,8 +1882,8 @@ public class RpcClient implements ClientProtocol {
   }
 
   @Override
-  public void deleteKey(String volumeName, String bucketName, String keyName, boolean recursive, String expectedETag,
-      Instant expectedModificationTime) throws IOException {
+  public void deleteKey(String volumeName, String bucketName, String keyName, boolean recursive,
+      @Nullable String expectedETag, @Nullable Instant expectedModificationTime) throws IOException {
     if (expectedModificationTime != null
         && !OzoneManagerVersion.CONDITIONAL_DELETE_BY_MODIFICATION_TIME.isSupportedBy(getOmVersion())) {
       throw new OMException("OzoneManager does not support conditional key deletion by modification time.",

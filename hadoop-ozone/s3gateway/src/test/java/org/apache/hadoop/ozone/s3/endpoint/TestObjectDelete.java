@@ -64,6 +64,7 @@ import org.apache.http.HttpStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -303,11 +304,13 @@ public class TestObjectDelete {
     verify(protocol, never()).deleteKey(any(), anyString(), anyString(), anyBoolean(), any(), any());
   }
 
-  @Test
-  void testDeleteIfMatchLastModifiedTimeNotSupportedByOM() throws Exception {
+  @ParameterizedTest
+  @EnumSource(value = ResultCodes.class,
+      names = {"NOT_SUPPORTED_OPERATION", "NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION"})
+  void testDeleteIfMatchLastModifiedTimeNotSupportedByOM(ResultCodes resultCode) throws Exception {
     ClientProtocol protocol = mock(ClientProtocol.class);
     ObjectEndpoint original = createObjectEndpoint(protocol, mock(OzoneVolume.class), "b1");
-    doThrow(new OMException("Not supported", ResultCodes.NOT_SUPPORTED_OPERATION)).when(protocol)
+    doThrow(new OMException("Not supported", resultCode)).when(protocol)
         .deleteKey(null, "b1", "key", false, null, Instant.parse("2023-11-14T22:13:20Z"));
     HttpHeaders headers = mock(HttpHeaders.class);
     when(headers.getHeaderString(IF_MATCH_LAST_MODIFIED_TIME_HEADER)).thenReturn("Tue, 14 Nov 2023 22:13:20 GMT");
