@@ -752,6 +752,9 @@ public final class TracingUtil {
           .setSpanKind(spanKind)
           .startSpan();
     }
+    if (!canStartSpanWithoutParent()) {
+      return Span.getInvalid();
+    }
     return tracer.spanBuilder(spanName)
         .setNoParent()
         .setSpanKind(spanKind)
