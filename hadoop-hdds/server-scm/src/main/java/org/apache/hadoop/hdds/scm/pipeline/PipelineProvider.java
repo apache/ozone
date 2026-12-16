@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -84,12 +85,14 @@ public abstract class PipelineProvider<REPLICATION_CONFIG
 
   protected abstract void close(Pipeline pipeline) throws IOException;
 
-  List<DatanodeDetails> pickNodesNotUsed(REPLICATION_CONFIG replicationConfig,
-                                         long metadataSizeRequired,
-                                         long dataSizeRequired)
-      throws SCMException {
+  /**
+   * Pick healthy datanodes not already used in an open pipeline, with enough metadata space,
+   * passing the given filter.
+   */
+  List<DatanodeDetails> pickNodesNotUsed(REPLICATION_CONFIG replicationConfig, long metadataSizeRequired,
+      long dataSizeRequired, Predicate<DatanodeDetails> filter) throws SCMException {
     int nodesRequired = replicationConfig.getRequiredNodes();
-    List<DatanodeDetails> healthyDNs = pickAllNodesNotUsed(replicationConfig);
+    List<DatanodeDetails> healthyDNs = pickAllNodesNotUsed(replicationConfig, filter);
     List<DatanodeDetails> healthyDNsWithSpace = healthyDNs.stream()
         .filter(dn -> SCMCommonPlacementPolicy.hasEnoughSpace(
             dn, metadataSizeRequired, nodeManager))
@@ -119,6 +122,11 @@ public abstract class PipelineProvider<REPLICATION_CONFIG
 
   List<DatanodeDetails> pickAllNodesNotUsed(
       REPLICATION_CONFIG replicationConfig) throws SCMException {
+    return pickAllNodesNotUsed(replicationConfig, dn -> true);
+  }
+
+  List<DatanodeDetails> pickAllNodesNotUsed(REPLICATION_CONFIG replicationConfig,
+      Predicate<DatanodeDetails> filter) throws SCMException {
     Set<DatanodeDetails> dnsUsed = new HashSet<>();
     stateManager.getPipelines(replicationConfig).stream().filter(
         p -> p.getPipelineState().equals(Pipeline.PipelineState.OPEN) ||
@@ -131,6 +139,7 @@ public abstract class PipelineProvider<REPLICATION_CONFIG
         .getNodes(NodeStatus.inServiceHealthy())
         .parallelStream()
         .filter(dn -> !dnsUsed.contains(dn))
+        .filter(filter)
         .collect(Collectors.toList());
     if (dns.size() < replicationConfig.getRequiredNodes()) {
       String e = String

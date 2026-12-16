@@ -57,6 +57,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.apache.hadoop.hdds.conf.InMemoryConfigurationForTesting;
 import org.apache.hadoop.hdds.conf.MutableConfigurationSource;
+import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.tracing.TestTraceAllMethod.Service;
 import org.apache.hadoop.hdds.tracing.TestTraceAllMethod.ServiceImpl;
 import org.junit.jupiter.api.AfterEach;
@@ -629,6 +630,46 @@ public class TestTracingUtil {
       TracingUtil.addEventToCurrentSpan("event", "k", "v");
       TracingUtil.recordErrorInCurrentSpan(new IOException("ignored"));
       assertTrue(collector.getSpans().isEmpty());
+    }
+  }
+
+  @Test
+  public void testExecuteInternalSpanReturnsEmptyExportWhenTracingOff() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean("ozone.tracing.enabled", false);
+    TracingUtil.initTracing("test-tracing-off", conf.getObject(TracingConfig.class));
+    TracingUtil.executeInternalSpan("root", () ->
+        assertEquals("", exportCurrentSpan()));
+  }
+
+  @Test
+  public void testExecuteInternalSpanNotRecordedWhenInternalTracingOff() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean("ozone.tracing.enabled", true);
+    conf.setBoolean("ozone.tracing.internal.enabled", false);
+    try (TestSpanCollector collector = TestSpanCollector.install("test", conf)) {
+      TracingUtil.executeInternalSpan("root", () -> {
+        assertEquals("", exportCurrentSpan());
+        TracingUtil.executeInternalSpan("child", () -> { });
+      });
+      assertTrue(collector.getSpans().isEmpty());
+      TracingUtil.executeInNewSpan("afterInternal", () -> { });
+      collector.onlySpan("afterInternal");
+    }
+  }
+
+  @Test
+  public void testExecuteInternalSpanRecordsTreeWhenInternalTracingOn() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean("ozone.tracing.enabled", true);
+    conf.setBoolean("ozone.tracing.internal.enabled", true);
+    try (TestSpanCollector collector = TestSpanCollector.install("test", conf)) {
+      TracingUtil.executeInternalSpan("root", () -> {
+        TracingUtil.executeInternalSpan("child", () -> { });
+        TracingUtil.executeAsChildSpan("db", exportCurrentSpan(), () -> { });
+      });
+      collector.assertParent("child", "root");
+      collector.assertParent("db", "root");
     }
   }
 }

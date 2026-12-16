@@ -785,6 +785,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
               scmContext,
               serviceManager,
               systemClock,
+              versionManager,
               pipelineIdGenerator
               );
     }
@@ -1562,7 +1563,8 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
           getClientRpcAddress()));
     }
 
-    scmHAMetrics = SCMHAMetrics.create(getScmId(), scmContext);
+    scmHAMetrics = SCMHAMetrics.create(getScmId(), scmContext,
+        scmHAManager.asSCMHADBTransactionBuffer());
     scmHAManager.start();
 
     ms = HddsServerUtil

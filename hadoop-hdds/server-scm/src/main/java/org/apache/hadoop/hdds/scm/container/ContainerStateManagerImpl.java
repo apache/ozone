@@ -395,7 +395,7 @@ public final class ContainerStateManagerImpl
             // pipeline metadata has already been cleaned up. Keep the
             // container record so Recon does not miss it permanently, but skip
             // pipeline tracking until later reports/syncs advance the state.
-            LOG.warn("Adding OPEN container {} without pipeline tracking "
+            LOG.debug("Adding OPEN container {} without pipeline tracking "
                     + "because its pipeline ID is null.", containerID);
           }
           //recon may receive report of closed container,

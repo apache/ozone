@@ -39,9 +39,8 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.management.ObjectName;
 import org.apache.hadoop.hdds.HddsConfigKeys;
-import org.apache.hadoop.hdds.client.RatisReplicationConfig;
+import org.apache.hadoop.hdds.client.ReplicatedReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
-import org.apache.hadoop.hdds.client.StandaloneReplicationConfig;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
@@ -59,6 +58,7 @@ import org.apache.hadoop.hdds.scm.ha.SCMService.Event;
 import org.apache.hadoop.hdds.scm.ha.SCMServiceManager;
 import org.apache.hadoop.hdds.scm.node.DatanodeInfo;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
+import org.apache.hadoop.hdds.scm.server.upgrade.ScmVersionManager;
 import org.apache.hadoop.hdds.server.events.EventPublisher;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.db.CodecException;
@@ -134,9 +134,10 @@ public class PipelineManagerImpl implements PipelineManager {
       EventPublisher eventPublisher,
       SCMContext scmContext,
       SCMServiceManager serviceManager,
-      Clock clock) throws IOException {
+      Clock clock,
+      ScmVersionManager versionManager) throws IOException {
     return newPipelineManager(conf, scmhaManager, nodeManager, pipelineStore, eventPublisher, scmContext,
-        serviceManager, clock, PipelineID::randomId);
+        serviceManager, clock, versionManager, PipelineID::randomId);
   }
 
   /**
@@ -152,6 +153,7 @@ public class PipelineManagerImpl implements PipelineManager {
       SCMContext scmContext,
       SCMServiceManager serviceManager,
       Clock clock,
+      ScmVersionManager versionManager,
       Supplier<PipelineID> pipelineIdGenerator) throws IOException {
 
     // Create PipelineStateManagerImpl
@@ -165,7 +167,7 @@ public class PipelineManagerImpl implements PipelineManager {
 
     // Create PipelineFactory
     PipelineFactory pipelineFactory = new PipelineFactory(
-        nodeManager, stateManager, conf, eventPublisher, scmContext, pipelineIdGenerator);
+        nodeManager, stateManager, conf, eventPublisher, scmContext, versionManager, pipelineIdGenerator);
 
     // Create PipelineManager
     PipelineManagerImpl pipelineManager = new PipelineManagerImpl(conf,
@@ -295,17 +297,8 @@ public class PipelineManagerImpl implements PipelineManager {
   }
 
   private boolean factorOne(ReplicationConfig replicationConfig) {
-    if (replicationConfig.getReplicationType() == ReplicationType.RATIS) {
-      return ((RatisReplicationConfig) replicationConfig).getReplicationFactor()
-          == ReplicationFactor.ONE;
-
-    } else if (replicationConfig.getReplicationType()
-        == ReplicationType.STAND_ALONE) {
-      return ((StandaloneReplicationConfig) replicationConfig)
-          .getReplicationFactor()
-          == ReplicationFactor.ONE;
-    }
-    return false;
+    return replicationConfig instanceof ReplicatedReplicationConfig
+        && ((ReplicatedReplicationConfig) replicationConfig).getReplicationFactor() == ReplicationFactor.ONE;
   }
 
   @Override
