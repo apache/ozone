@@ -185,10 +185,8 @@ public final class OmCompletedRequestInfo implements CopyObject<OmCompletedReque
     }
 
     public OmCompletedRequestInfo build() {
-      Objects.requireNonNull(trxLogIndex, "trxLogIndex == null");
       Objects.requireNonNull(cmdType, "cmdType == null");
       Objects.requireNonNull(volumeName, "volumeName == null");
-      Objects.requireNonNull(creationTime, "creationTime == null");
       Objects.requireNonNull(opArgs, "opArgs == null");
 
       return new OmCompletedRequestInfo(this);
