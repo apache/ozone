@@ -29,6 +29,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 import com.google.protobuf.ServiceException;
 import java.io.IOException;
@@ -41,6 +45,9 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.io.Text;
@@ -66,6 +73,7 @@ import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 /**
  * Tests OMFailoverProxyProvider failover behaviour.
@@ -627,6 +635,50 @@ public class TestOMFailoverProxyProvider {
   public void testRefreshOmProxiesRemovesDecommissionedOmHadoopRpc() throws Exception {
     try (ServiceListProvider p = new ServiceListProvider(newConfWithDistinctAddresses())) {
       assertDecommissionedOmRemoved(p);
+    }
+  }
+
+  /**
+   * Creating the {@link OMProxyInfo} of a new OM node resolves its address. A slow DNS lookup must not hold
+   * the provider lock, which is needed by other threads, e.g. a LOCAL_LEASE follower read selecting a node.
+   */
+  @Test
+  public void testRefreshResolvesNewOmOutsideProviderLock() throws Exception {
+    final String newOm = NODE_ID_BASE_STR + 4;
+    final CountDownLatch resolving = new CountDownLatch(1);
+    final CountDownLatch released = new CountDownLatch(1);
+    try (ServiceListProvider p = new ServiceListProvider(newConfWithDistinctAddresses());
+         MockedStatic<OMProxyInfo> omProxyInfo = mockStatic(OMProxyInfo.class, CALLS_REAL_METHODS)) {
+      omProxyInfo.when(() -> OMProxyInfo.newInstance(any(), any(), eq(newOm), any())).thenAnswer(invocation -> {
+        resolving.countDown();
+        if (!released.await(5, TimeUnit.SECONDS)) {
+          throw new AssertionError("The provider lock is held while resolving the new OM address");
+        }
+        return invocation.callRealMethod();
+      });
+      p.response = newServiceListResponse(
+          newOmServiceInfo(NODE_ID_BASE_STR + 1, RaftPeerRole.FOLLOWER),
+          newOmServiceInfo(NODE_ID_BASE_STR + 2, RaftPeerRole.FOLLOWER),
+          newOmServiceInfo(NODE_ID_BASE_STR + 3, RaftPeerRole.FOLLOWER),
+          newOmServiceInfo(newOm, RaftPeerRole.LEADER));
+      final String current = p.getCurrentProxyOMNodeId();
+      final CompletableFuture<String> otherThread = CompletableFuture.supplyAsync(() -> {
+        try {
+          assertTrue(resolving.await(5, TimeUnit.SECONDS));
+          return p.getCurrentProxyOMNodeId();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IllegalStateException(e);
+        } finally {
+          released.countDown();
+        }
+      });
+
+      assertTrue(p.refreshOmProxies(current));
+
+      assertEquals(current, otherThread.get(5, TimeUnit.SECONDS));
+      assertTrue(p.getOMProxyMap().getNodeIds().contains(newOm));
+      assertEquals(current, p.getCurrentProxyOMNodeId());
     }
   }
 

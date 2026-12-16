@@ -23,6 +23,7 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -105,6 +106,7 @@ public abstract class OMFailoverProxyProviderBase<T> implements
 
   private final UserGroupInformation ugi;
   private static final ClientId CLIENT_ID = ClientId.randomId();
+  private static final int MAX_UPDATE_OM_PROXIES_ATTEMPTS = 3;
 
   /**
    * When true, on each connection-class failure the provider re-resolves
@@ -563,11 +565,13 @@ public abstract class OMFailoverProxyProviderBase<T> implements
    * The existing {@link OMProxyInfo}s (with the configured addresses) are kept
    * for the OM nodes still in the service list; the service list addresses are
    * only used for the new OM nodes.
+   * <p>
+   * Creating the {@link OMProxyInfo} of a new OM node resolves its address, which is a DNS lookup,
+   * so it is done outside the provider lock (see {@link #maybeRefreshCurrentOmAddress()}).
    *
-   * @return the removed true if the OM nodes are updated, there is newly added node
-   *         or old node removed.
+   * @return true if the OM nodes are updated, i.e. there is a newly added node or an old node removed.
    */
-  private synchronized boolean updateOmProxies(List<ServiceInfo> serviceList) {
+  private boolean updateOmProxies(List<ServiceInfo> serviceList) {
     final Map<String, String> addresses = new LinkedHashMap<>();
     for (ServiceInfo info : serviceList) {
       if (info.getNodeType() != NodeType.OM || !info.hasOmRole()
@@ -586,19 +590,45 @@ public abstract class OMFailoverProxyProviderBase<T> implements
       return false;
     }
 
+    final Map<String, OMProxyInfo<T>> newNodes = new HashMap<>();
+    for (int i = 0; i < MAX_UPDATE_OM_PROXIES_ATTEMPTS; i++) {
+      final OMProxyInfo.OrderedMap<T> snapshot = omProxies;
+      addresses.forEach((nodeId, address) -> {
+        if (snapshot.get(nodeId) == null) {
+          newNodes.computeIfAbsent(nodeId, id -> OMProxyInfo.newInstance(null, omServiceId, id, address));
+        }
+      });
+      synchronized (this) {
+        if (omProxies == snapshot) {
+          return replaceOmProxies(addresses.keySet(), newNodes);
+        }
+      }
+      // omProxies was replaced by a concurrent refresh, compare with the replaced OM nodes again.
+    }
+    LOG.warn("OM nodes were concurrently refreshed {} times, skip updating to the service list {}",
+        MAX_UPDATE_OM_PROXIES_ATTEMPTS, serviceList);
+    return false;
+  }
+
+  private synchronized boolean replaceOmProxies(Set<String> nodeIds, Map<String, OMProxyInfo<T>> newNodes) {
     final List<OMProxyInfo<T>> newProxies = new ArrayList<>();
     final List<OMProxyInfo<T>> removed = new ArrayList<>();
     for (OMProxyInfo<T> info : omProxies.getProxies()) {
-      if (addresses.remove(info.getNodeId()) != null) {
+      if (nodeIds.contains(info.getNodeId())) {
         newProxies.add(info);
       } else {
         removed.add(info);
       }
     }
-    if (removed.isEmpty() && addresses.isEmpty()) {
+    final int keptCount = newProxies.size();
+    for (String nodeId : nodeIds) {
+      if (omProxies.get(nodeId) == null) {
+        newProxies.add(newNodes.get(nodeId));
+      }
+    }
+    if (removed.isEmpty() && newProxies.size() == keptCount) {
       return false;
     }
-    addresses.forEach((nodeId, address) -> newProxies.add(OMProxyInfo.newInstance(null, omServiceId, nodeId, address)));
 
     final String currentNodeId = omProxies.getNodeId(currentProxyIndex);
     final String nextNodeId = omProxies.getNodeId(nextProxyIndex);
@@ -610,9 +640,7 @@ public abstract class OMFailoverProxyProviderBase<T> implements
     final Integer next = newOmProxies.indexOf(nextNodeId);
     nextProxyIndex = next != null ? next : currentProxyIndex;
 
-    if (!addresses.isEmpty() || !removed.isEmpty()) {
-      onAddressRefreshed(null);
-    }
+    onAddressRefreshed(null);
     if (!removed.isEmpty()) {
       CompletableFuture.runAsync(() -> onOmProxiesRefreshed(removed));
     }
