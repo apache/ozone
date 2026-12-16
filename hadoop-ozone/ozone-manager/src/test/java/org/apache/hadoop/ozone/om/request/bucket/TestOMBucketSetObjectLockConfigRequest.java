@@ -376,7 +376,7 @@ public class TestOMBucketSetObjectLockConfigRequest extends BucketRequestTests {
     });
     OzoneManagerProtocolClientSideTranslatorPB client =
         new OzoneManagerProtocolClientSideTranslatorPB(transport, "object-lock-test");
-    client.setBucketObjectLockConfiguration(VOLUME, BUCKET, BucketRetention.empty());
+    client.setBucketObjectLockConfiguration(VOLUME, BUCKET, null);
   }
 
   private void assertPreExecuteFailureAudit(OMBucketSetObjectLockConfigRequest request, OMException error) {

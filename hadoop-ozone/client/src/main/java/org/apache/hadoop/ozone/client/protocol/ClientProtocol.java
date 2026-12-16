@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.client.protocol;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
@@ -1822,16 +1823,17 @@ public interface ClientProtocol {
    * Enables Object Lock and sets the bucket's optional default retention.
    */
   default void setBucketObjectLockConfiguration(String volumeName, String bucketName,
-      BucketRetention defaultRetention) throws IOException {
+      @Nullable BucketRetention defaultRetention) throws IOException {
     throw new UnsupportedOperationException("Bucket Object Lock is not supported");
   }
 
   /**
    * Gets the bucket's Object Lock configuration.
    *
-   * @return the default retention, or {@link BucketRetention#empty()} if Object Lock has no default retention
+   * @return the default retention, or {@code null} if Object Lock has no default retention
    * @throws IOException if Object Lock is disabled or the configuration could not be read
    */
+  @Nullable
   default BucketRetention getBucketObjectLockConfiguration(String volumeName, String bucketName) throws IOException {
     throw new UnsupportedOperationException("Bucket Object Lock is not supported");
   }

@@ -67,7 +67,6 @@ import org.apache.hadoop.ozone.client.MockOmTransport;
 import org.apache.hadoop.ozone.client.MockXceiverClientFactory;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
-import org.apache.hadoop.ozone.om.helpers.BucketRetention;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfoEx;
@@ -486,7 +485,7 @@ public class TestRpcClient {
 
       transport.version = OzoneManagerVersion.S3_OBJECT_LOCK;
       clock.fastForward(omVersionRefreshInterval());
-      assertEquals(BucketRetention.empty(), client.getBucketObjectLockConfiguration("volume", "bucket"));
+      assertNull(client.getBucketObjectLockConfiguration("volume", "bucket"));
       assertEquals(Type.GetBucketObjectLockConfig, transport.lastObjectLockConfigRequest.getCmdType());
     } finally {
       client.close();
@@ -502,13 +501,13 @@ public class TestRpcClient {
     RpcClient client = createRpcClient(transport, new OzoneConfiguration(), clock);
     try {
       IOException unsupported = assertThrows(IOException.class,
-          () -> client.setBucketObjectLockConfiguration("volume", "bucket", BucketRetention.empty()));
+          () -> client.setBucketObjectLockConfiguration("volume", "bucket", null));
       assertThat(unsupported).hasMessageContaining("does not support S3 Object Lock API");
       assertNull(transport.lastObjectLockConfigRequest);
 
       transport.version = OzoneManagerVersion.S3_OBJECT_LOCK;
       clock.fastForward(omVersionRefreshInterval());
-      client.setBucketObjectLockConfiguration("volume", "bucket", BucketRetention.empty());
+      client.setBucketObjectLockConfiguration("volume", "bucket", null);
       assertThat(transport.lastObjectLockConfigRequest).isNotNull();
     } finally {
       client.close();

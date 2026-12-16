@@ -93,7 +93,7 @@ public class TestBucketObjectLockPut {
     MetricsRecordBuilder before = getMetrics(endpoint.getMetrics());
 
     assertSucceeds(() -> put(configuration(ENABLED)));
-    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, BucketRetention.empty());
+    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, null);
     verify(proxy, never()).getBucketDetails(any(), any());
     assertPutMetricsIncremented("PutBucketObjectLockConfigurationSuccess", before);
   }
@@ -165,7 +165,7 @@ public class TestBucketObjectLockPut {
     when(endpoint.getHeaders().getHeaderString(CHECKSUM_HEADER)).thenReturn(digest);
 
     assertSucceeds(() -> put(xml));
-    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, BucketRetention.empty());
+    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, null);
   }
 
   @Test
@@ -186,7 +186,7 @@ public class TestBucketObjectLockPut {
     when(endpoint.getHeaders().getHeaderString(EXPECTED_BUCKET_OWNER_HEADER)).thenReturn("alice");
 
     assertSucceeds(() -> put(configuration(ENABLED)));
-    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, BucketRetention.empty());
+    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, null);
   }
 
   @Test
@@ -216,7 +216,7 @@ public class TestBucketObjectLockPut {
   @Test
   void acceptsXmlAtBodySizeLimit() throws Exception {
     assertSucceeds(() -> put(configurationWithSize(MAX_BODY_BYTES)));
-    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, BucketRetention.empty());
+    verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, null);
   }
 
   @Test
