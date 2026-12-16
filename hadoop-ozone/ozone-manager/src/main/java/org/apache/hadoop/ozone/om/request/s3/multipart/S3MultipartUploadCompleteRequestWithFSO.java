@@ -17,8 +17,6 @@
 
 package org.apache.hadoop.ozone.om.request.s3.multipart;
 
-import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_A_FILE;
-import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.DIRECTORY_EXISTS;
 import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.getParentId;
 
 import java.io.IOException;
@@ -27,12 +25,12 @@ import java.nio.file.Paths;
 import java.util.List;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
-import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmMultipartPartKey;
 import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.s3.multipart.S3MultipartUploadCompleteResponse;
@@ -61,12 +59,7 @@ public class S3MultipartUploadCompleteRequestWithFSO
         OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager,
             omBucketInfo.getVolumeName(), omBucketInfo.getBucketName(),
             keyName, keyPath);
-    // Check for directory exists with same name, if it exists throw error.
-    if (pathInfoFSO.getDirectoryResult() == DIRECTORY_EXISTS) {
-      throw new OMException("Can not Complete MPU for file: " + keyName +
-          " as there is already directory in the given path",
-          NOT_A_FILE);
-    }
+    OMFileRequest.checkDirectoryResult(keyName, true, pathInfoFSO.getDirectoryResult());
   }
 
   @Override
@@ -165,12 +158,13 @@ public class S3MultipartUploadCompleteRequestWithFSO
       String dbMultipartOpenKey, OmKeyInfo omKeyInfo,
       List<OmKeyInfo> allKeyInfoToRemove, OmBucketInfo omBucketInfo,
       long volumeId, long bucketId, List<OmDirectoryInfo> missingParentInfos,
-      OmMultipartKeyInfo multipartKeyInfo) {
+      OmMultipartKeyInfo multipartKeyInfo,
+      List<OmMultipartPartKey> multipartPartKeysToDelete) {
 
     return new S3MultipartUploadCompleteResponseWithFSO(omResponse.build(),
         multipartKey, dbMultipartOpenKey, omKeyInfo, allKeyInfoToRemove,
         getBucketLayout(), omBucketInfo, volumeId, bucketId,
-        missingParentInfos, multipartKeyInfo);
+        missingParentInfos, multipartKeyInfo, multipartPartKeysToDelete);
   }
 
   @Override

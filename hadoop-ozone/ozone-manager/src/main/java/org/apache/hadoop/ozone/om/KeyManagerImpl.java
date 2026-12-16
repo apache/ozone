@@ -42,14 +42,6 @@ import static org.apache.hadoop.ozone.OzoneConsts.ETAG;
 import static org.apache.hadoop.ozone.OzoneConsts.OZONE_URI_DELIMITER;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_DIR_DELETING_SERVICE_INTERVAL;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_DIR_DELETING_SERVICE_INTERVAL_DEFAULT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_COLUMNFAMILIES;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_COLUMNFAMILIES_DEFAULT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_ENABLED;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_ENABLED_DEFAULT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_RUN_INTERVAL;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_RUN_INTERVAL_DEFAULT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_TIMEOUT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_COMPACTION_SERVICE_TIMEOUT_DEFAULT;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_MPU_CLEANUP_SERVICE_INTERVAL;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_MPU_CLEANUP_SERVICE_INTERVAL_DEFAULT;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_MPU_CLEANUP_SERVICE_TIMEOUT;
@@ -73,6 +65,7 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.BUCK
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.FILE_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INTERNAL_ERROR;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_KMS_PROVIDER;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_PART;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.SCM_GET_PIPELINE_EXCEPTION;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.VOLUME_NOT_FOUND;
@@ -85,13 +78,14 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.Maps;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.PrivilegedExceptionAction;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -103,6 +97,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
 import java.util.Stack;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
@@ -110,12 +105,10 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension.EncryptedKeyVersion;
 import org.apache.hadoop.fs.FileEncryptionInfo;
-import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -124,11 +117,13 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline;
 import org.apache.hadoop.hdds.scm.net.InnerNode;
+import org.apache.hadoop.hdds.scm.net.NetworkTopology;
 import org.apache.hadoop.hdds.scm.net.Node;
 import org.apache.hadoop.hdds.scm.net.NodeImpl;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.storage.BlockLocationInfo;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenSecretManager;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.BackgroundService;
 import org.apache.hadoop.hdds.utils.db.StringCodec;
 import org.apache.hadoop.hdds.utils.db.Table;
@@ -136,7 +131,6 @@ import org.apache.hadoop.hdds.utils.db.Table.KeyValue;
 import org.apache.hadoop.hdds.utils.db.TableIterator;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
-import org.apache.hadoop.net.CachedDNSToSwitchMapping;
 import org.apache.hadoop.net.DNSToSwitchMapping;
 import org.apache.hadoop.net.ScriptBasedMapping;
 import org.apache.hadoop.ozone.OmUtils;
@@ -156,6 +150,7 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmMultipartPartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUpload;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadList;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadListParts;
@@ -165,14 +160,16 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
-import org.apache.hadoop.ozone.om.request.key.OMKeyRequest;
 import org.apache.hadoop.ozone.om.request.util.OMMultipartUploadUtils;
 import org.apache.hadoop.ozone.om.service.CompactionService;
+import org.apache.hadoop.ozone.om.service.CompactionServiceConfig;
 import org.apache.hadoop.ozone.om.service.DirectoryDeletingService;
 import org.apache.hadoop.ozone.om.service.KeyDeletingService;
+import org.apache.hadoop.ozone.om.service.KeyLifecycleService;
 import org.apache.hadoop.ozone.om.service.MultipartUploadCleanupService;
 import org.apache.hadoop.ozone.om.service.OpenKeyCleanupService;
 import org.apache.hadoop.ozone.om.service.SnapshotDeletingService;
@@ -220,6 +217,7 @@ public class KeyManagerImpl implements KeyManager {
   private BackgroundService multipartUploadCleanupService;
   private DNSToSwitchMapping dnsToSwitchMapping;
   private CompactionService compactionService;
+  private KeyLifecycleService keyLifecycleService;
 
   public KeyManagerImpl(OzoneManager om, ScmClient scmClient,
       OzoneConfiguration conf, OMPerformanceMetrics metrics) {
@@ -249,9 +247,7 @@ public class KeyManagerImpl implements KeyManager {
 
   @Override
   public void start(OzoneConfiguration configuration) {
-    boolean isCompactionEnabled = configuration.getBoolean(OZONE_OM_COMPACTION_SERVICE_ENABLED,
-        OZONE_OM_COMPACTION_SERVICE_ENABLED_DEFAULT);
-    startCompactionService(configuration, isCompactionEnabled);
+    startCompactionService(configuration);
 
     boolean isSnapshotDeepCleaningEnabled = configuration.getBoolean(OZONE_SNAPSHOT_DEEP_CLEANING_ENABLED,
         OZONE_SNAPSHOT_DEEP_CLEANING_ENABLED_DEFAULT);
@@ -323,9 +319,7 @@ public class KeyManagerImpl implements KeyManager {
       startSnapshotDefragService(configuration);
     }
 
-    if (snapshotDeletingService == null &&
-        ozoneManager.isFilesystemSnapshotEnabled()) {
-
+    if (snapshotDeletingService == null && ozoneManager.isFilesystemSnapshotEnabled()) {
       long snapshotServiceInterval = configuration.getTimeDuration(
           OZONE_SNAPSHOT_DELETING_SERVICE_INTERVAL,
           OZONE_SNAPSHOT_DELETING_SERVICE_INTERVAL_DEFAULT,
@@ -336,8 +330,7 @@ public class KeyManagerImpl implements KeyManager {
           TimeUnit.MILLISECONDS);
       try {
         snapshotDeletingService = new SnapshotDeletingService(
-            snapshotServiceInterval, snapshotServiceTimeout,
-            ozoneManager);
+            snapshotServiceInterval, snapshotServiceTimeout, ozoneManager);
         snapshotDeletingService.start();
       } catch (IOException e) {
         LOG.error("Error starting Snapshot Deleting Service", e);
@@ -359,15 +352,21 @@ public class KeyManagerImpl implements KeyManager {
       multipartUploadCleanupService.start();
     }
 
-    Class<? extends DNSToSwitchMapping> dnsToSwitchMappingClass =
-        configuration.getClass(
+    if (keyLifecycleService == null) {
+      keyLifecycleService = new KeyLifecycleService(ozoneManager, this, ozoneManager.getKeyLifecycleServiceConfig(),
+          configuration);
+      keyLifecycleService.start();
+    }
+
+    dnsToSwitchMapping = createDNSToSwitchMapping(configuration);
+  }
+
+  static DNSToSwitchMapping createDNSToSwitchMapping(OzoneConfiguration conf) {
+    Class<? extends DNSToSwitchMapping> mappingClass =
+        conf.getClass(
             ScmConfigKeys.NET_TOPOLOGY_NODE_SWITCH_MAPPING_IMPL_KEY,
             ScriptBasedMapping.class, DNSToSwitchMapping.class);
-    DNSToSwitchMapping newInstance = ReflectionUtils.newInstance(
-        dnsToSwitchMappingClass, configuration);
-    dnsToSwitchMapping =
-        ((newInstance instanceof CachedDNSToSwitchMapping) ? newInstance
-            : new CachedDNSToSwitchMapping(newInstance));
+    return ReflectionUtils.newInstance(mappingClass, conf);
   }
 
   /**
@@ -415,6 +414,14 @@ public class KeyManagerImpl implements KeyManager {
     }
   }
 
+  @Override
+  public void restartSnapshotSstFilteringService(OzoneConfiguration conf) {
+    if (snapshotSstFilteringService != null) {
+      stopSnapshotSstFilteringService();
+    }
+    startSnapshotSstFilteringService(conf);
+  }
+
   /**
    * Start the snapshot defrag service if interval is not set to disabled value.
    * @param conf
@@ -455,23 +462,10 @@ public class KeyManagerImpl implements KeyManager {
     }
   }
 
-  private void startCompactionService(OzoneConfiguration configuration,
-                                      boolean isCompactionServiceEnabled) {
-    if (compactionService == null && isCompactionServiceEnabled) {
-      long compactionInterval = configuration.getTimeDuration(
-          OZONE_OM_COMPACTION_SERVICE_RUN_INTERVAL,
-          OZONE_OM_COMPACTION_SERVICE_RUN_INTERVAL_DEFAULT,
-          TimeUnit.MILLISECONDS);
-      long serviceTimeout = configuration.getTimeDuration(
-          OZONE_OM_COMPACTION_SERVICE_TIMEOUT,
-          OZONE_OM_COMPACTION_SERVICE_TIMEOUT_DEFAULT,
-          TimeUnit.MILLISECONDS);
-      String compactionColumnFamilies = configuration.get(
-          OZONE_OM_COMPACTION_SERVICE_COLUMNFAMILIES,
-          OZONE_OM_COMPACTION_SERVICE_COLUMNFAMILIES_DEFAULT);
-      String[] tables = compactionColumnFamilies.split(",");
-      compactionService = new CompactionService(ozoneManager, TimeUnit.MILLISECONDS,
-          compactionInterval, serviceTimeout, Arrays.asList(tables));
+  private void startCompactionService(OzoneConfiguration configuration) {
+    if (compactionService == null && configuration.getBoolean(CompactionServiceConfig.Keys.ENABLED, false)) {
+      CompactionServiceConfig config = configuration.getObject(CompactionServiceConfig.class);
+      compactionService = new CompactionService(ozoneManager, config);
       compactionService.start();
     }
   }
@@ -514,6 +508,10 @@ public class KeyManagerImpl implements KeyManager {
       compactionService.shutdown();
       compactionService = null;
     }
+    if (keyLifecycleService != null) {
+      keyLifecycleService.shutdown();
+      keyLifecycleService = null;
+    }
   }
 
   /**
@@ -542,10 +540,17 @@ public class KeyManagerImpl implements KeyManager {
         new PrivilegedExceptionAction<EncryptedKeyVersion>() {
           @Override
           public EncryptedKeyVersion run() throws IOException {
-            try {
+            final Span span = TracingUtil.createInternalSpan("KeyProviderCryptoExtension.generateEncryptedKey");
+            try (Scope ignored = span.makeCurrent()) {
               return getKMSProvider().generateEncryptedKey(ezKeyName);
             } catch (GeneralSecurityException e) {
+              TracingUtil.recordError(span, e);
               throw new IOException(e);
+            } catch (IOException e) {
+              TracingUtil.recordError(span, e);
+              throw e;
+            } finally {
+              span.end();
             }
           }
         });
@@ -640,12 +645,28 @@ public class KeyManagerImpl implements KeyManager {
                 .filter(it -> it.getPartNumber() == partNumberParam)
                 .collect(Collectors.toList());
 
+        // A requested part number that has no blocks does not exist in this
+        // object, so it is out of range. Once MULTIPART_PART_RENUMBERING is
+        // finalized, parts are renumbered to 1..N at completion; keys completed
+        // before that may still carry non-contiguous part numbers.
+        if (currentLocations.isEmpty()) {
+          throw new OMException("Cannot read part " + partNumberParam
+              + " of key " + keyName + " because it does not exist",
+              INVALID_PART);
+        }
+
         value.updateLocationInfoList(currentLocations, true, true);
 
         value.setDataSize(currentLocations.stream()
             .mapToLong(BlockLocationInfo::getLength)
             .sum());
+      } else if (partNumberParam > 1) {
+        // Non-multipart key: only part number 1 (the whole object) is valid;
+        // any higher part number is out of range.
+        throw new OMException("Cannot read part " + partNumberParam
+            + " of non-multipart key " + keyName, INVALID_PART);
       }
+      // Non-multipart key with partNumber == 1 returns the whole object.
     }
     return value;
   }
@@ -686,10 +707,13 @@ public class KeyManagerImpl implements KeyManager {
     if (grpcBlockTokenEnabled) {
       String remoteUser = getRemoteUser().getShortUserName();
       for (OmKeyLocationInfoGroup key : value.getKeyLocationVersions()) {
-        key.getLocationList().forEach(k -> {
-          k.setToken(secretManager.generateToken(remoteUser, k.getBlockID(),
-              EnumSet.of(READ), k.getLength()));
-        });
+        for (List<OmKeyLocationInfo> locationInfoList :
+            key.getLocationLists()) {
+          locationInfoList.forEach(k -> {
+            k.setToken(secretManager.generateToken(remoteUser, k.getBlockID(),
+                EnumSet.of(READ), k.getLength()));
+          });
+        }
       }
     }
   }
@@ -731,8 +755,7 @@ public class KeyManagerImpl implements KeyManager {
           for (OmKeyLocationInfo omKeyLocationInfo : omKeyLocationInfoList) {
             ContainerWithPipeline cp = containerWithPipelineMap.get(
                 omKeyLocationInfo.getContainerID());
-            if (cp != null &&
-                !cp.getPipeline().equals(omKeyLocationInfo.getPipeline())) {
+            if (cp != null && cp.getPipeline() != null) {
               omKeyLocationInfo.setPipeline(cp.getPipeline());
             }
           }
@@ -825,7 +848,7 @@ public class KeyManagerImpl implements KeyManager {
     // Bucket prefix would be empty if volume is empty i.e. either null or "".
     Table<String, RepeatedOmKeyInfo> deletedTable = metadataManager.getDeletedTable();
     Optional<String> bucketPrefix = getBucketPrefix(volume, bucket, deletedTable);
-    try (TableIterator<String, ? extends KeyValue<String, RepeatedOmKeyInfo>>
+    try (TableIterator<String, Table.KeyValue<String, RepeatedOmKeyInfo>>
              delKeyIter = deletedTable.iterator(bucketPrefix.orElse(""))) {
 
       /* Seeking to the start key if it not null. The next key picked up would be ensured to start with the bucket
@@ -849,13 +872,16 @@ public class KeyManagerImpl implements KeyManager {
             // Skip the key if the filter doesn't allow the file to be deleted.
             if (filter == null || filter.apply(Table.newKeyValue(kv.getKey(), info))) {
               List<DeletedBlock> deletedBlocks = info.getKeyLocationVersions().stream()
-                  .flatMap(versionLocations -> versionLocations.getLocationList().stream()
+                  .flatMap(versionLocations -> versionLocations.getLocationLists().stream()
+                      .flatMap(List::stream)
                       .map(b -> new DeletedBlock(
-                          new BlockID(b.getContainerID(),
-                            b.getLocalID()),
-                            b.getLength(),
-                            QuotaUtil.getReplicatedSize(b.getLength(), info.getReplicationConfig())
+                          new BlockID(b.getContainerID(), b.getLocalID()),
+                          b.getLength(),
+                          QuotaUtil.getReplicatedSize(b.getLength(), info.getReplicationConfig()),
+                          QuotaUtil.getSizePerReplica(b.getLength(), info.getReplicationConfig())
                       ))).collect(Collectors.toList());
+              // Reuse the replicated sizes computed above.
+              long purgedBytes = deletedBlocks.stream().mapToLong(DeletedBlock::getReplicatedSize).sum();
               String blockGroupName = kv.getKey() + "/" + reclaimableKeyCount++;
 
               BlockGroup keyBlocks = BlockGroup.newBuilder().setKeyName(blockGroupName)
@@ -863,7 +889,7 @@ public class KeyManagerImpl implements KeyManager {
                   .build();
               reclaimableKeys.put(blockGroupName,
                   new PurgedKey(info.getVolumeName(), info.getBucketName(), bucketId,
-                  keyBlocks, kv.getKey(), OMKeyRequest.sumBlockLengths(info), info.isDeletedKeyCommitted()));
+                  keyBlocks, kv.getKey(), purgedBytes, info.isDeletedKeyCommitted()));
               currentCount++;
             } else {
               notReclaimableKeyInfo.addOmKeyInfo(info);
@@ -886,7 +912,7 @@ public class KeyManagerImpl implements KeyManager {
   }
 
   private <V, R> List<KeyValue<String, R>> getTableEntries(String startKey,
-          TableIterator<String, ? extends KeyValue<String, V>> tableIterator,
+          TableIterator<String, Table.KeyValue<String, V>> tableIterator,
           Function<V, R> valueFunction,
           CheckedFunction<KeyValue<String, V>, Boolean, IOException> filter,
           int size) throws IOException {
@@ -927,7 +953,7 @@ public class KeyManagerImpl implements KeyManager {
       CheckedFunction<KeyValue<String, String>, Boolean, IOException> filter, int size) throws IOException {
     Table<String, String> snapshotRenamedTable = metadataManager.getSnapshotRenamedTable();
     Optional<String> bucketPrefix = getBucketPrefix(volume, bucket, snapshotRenamedTable);
-    try (TableIterator<String, ? extends KeyValue<String, String>>
+    try (TableIterator<String, Table.KeyValue<String, String>>
              renamedKeyIter = snapshotRenamedTable.iterator(bucketPrefix.orElse(""))) {
       return getTableEntries(startKey, renamedKeyIter, Function.identity(), filter, size);
     }
@@ -978,7 +1004,7 @@ public class KeyManagerImpl implements KeyManager {
       int size) throws IOException {
     Table<String, RepeatedOmKeyInfo> deletedTable = metadataManager.getDeletedTable();
     Optional<String> bucketPrefix = getBucketPrefix(volume, bucket, deletedTable);
-    try (TableIterator<String, ? extends KeyValue<String, RepeatedOmKeyInfo>>
+    try (TableIterator<String, Table.KeyValue<String, RepeatedOmKeyInfo>>
              delKeyIter = deletedTable.iterator(bucketPrefix.orElse(""))) {
       return getTableEntries(startKey, delKeyIter, RepeatedOmKeyInfo::cloneOmKeyInfoList, filter, size);
     }
@@ -1047,6 +1073,11 @@ public class KeyManagerImpl implements KeyManager {
   @Override
   public CompactionService getCompactionService() {
     return compactionService;
+  }
+
+  @Override
+  public KeyLifecycleService getKeyLifecycleService() {
+    return keyLifecycleService;
   }
 
   public boolean isSstFilteringSvcEnabled() {
@@ -1138,6 +1169,40 @@ public class KeyManagerImpl implements KeyManager {
         throw new OMException("No Such Multipart upload exists for this key.",
             ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR);
       } else {
+        if (multipartKeyInfo.getSchemaVersion()
+            == OmMultipartKeyInfo.SPLIT_PARTS_TABLE_SCHEMA_VERSION) {
+          SortedMap<Integer, OmMultipartPartInfo> parts =
+              OMMultipartUploadUtils.scanParts(metadataManager, uploadID);
+          List<OmPartInfo> omPartInfoList = new ArrayList<>();
+          int count = 0;
+          for (Map.Entry<Integer, OmMultipartPartInfo> entry
+              : parts.entrySet()) {
+            int partNumber = entry.getKey();
+            if (partNumber <= partNumberMarker) {
+              continue;
+            }
+            if (count == maxParts) {
+              isTruncated = true;
+              break;
+            }
+            OmMultipartPartInfo partInfo = entry.getValue();
+            nextPartNumberMarker = partNumber;
+            omPartInfoList.add(new OmPartInfo(partNumber,
+                partInfo.getPartName(), partInfo.getModificationTime(),
+                partInfo.getDataSize(), partInfo.getETag()));
+            count++;
+          }
+          if (!isTruncated) {
+            nextPartNumberMarker = 0;
+          }
+          OmMultipartUploadListParts listParts =
+              new OmMultipartUploadListParts(
+                  multipartKeyInfo.getReplicationConfig(),
+                  nextPartNumberMarker, isTruncated);
+          listParts.addPartList(omPartInfoList);
+          return listParts;
+        }
+
         Iterator<PartKeyInfo> partKeyInfoMapIterator =
             multipartKeyInfo.getPartKeyInfoMap().iterator();
 
@@ -1237,16 +1302,16 @@ public class KeyManagerImpl implements KeyManager {
       String partFileName = OzoneFSUtils.getFileName(partKeyInfo.getPartName());
 
       StringBuilder fullKeyPartName = new StringBuilder();
-      fullKeyPartName.append(OZONE_URI_DELIMITER);
-      fullKeyPartName.append(volName);
-      fullKeyPartName.append(OZONE_URI_DELIMITER);
-      fullKeyPartName.append(buckName);
+      fullKeyPartName.append(OZONE_URI_DELIMITER)
+          .append(volName)
+          .append(OZONE_URI_DELIMITER)
+          .append(buckName);
       if (StringUtils.isNotEmpty(parentDir)) {
-        fullKeyPartName.append(OZONE_URI_DELIMITER);
-        fullKeyPartName.append(parentDir);
+        fullKeyPartName.append(OZONE_URI_DELIMITER)
+            .append(parentDir);
       }
-      fullKeyPartName.append(OZONE_URI_DELIMITER);
-      fullKeyPartName.append(partFileName);
+      fullKeyPartName.append(OZONE_URI_DELIMITER)
+          .append(partFileName);
 
       return fullKeyPartName.toString();
     }
@@ -1257,7 +1322,7 @@ public class KeyManagerImpl implements KeyManager {
   public List<OzoneAcl> getAcl(OzoneObj obj) throws IOException {
     validateOzoneObj(obj);
     ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-        Pair.of(obj.getVolumeName(), obj.getBucketName()));
+        new VolumeBucket(obj.getVolumeName(), obj.getBucketName()));
     String volume = resolvedBucket.realVolume();
     String bucket = resolvedBucket.realBucket();
     String keyName = obj.getKeyName();
@@ -1305,7 +1370,7 @@ public class KeyManagerImpl implements KeyManager {
     ResolvedBucket resolvedBucket;
     try {
       resolvedBucket = ozoneManager.resolveBucketLink(
-          Pair.of(ozObject.getVolumeName(), ozObject.getBucketName()));
+          new VolumeBucket(ozObject.getVolumeName(), ozObject.getBucketName()));
     } catch (IOException e) {
       throw new OMException("Failed to resolveBucketLink:", e, INTERNAL_ERROR);
     }
@@ -1631,7 +1696,7 @@ public class KeyManagerImpl implements KeyManager {
       }
     }
 
-    try (TableIterator<String, ? extends KeyValue<String, OmKeyInfo>>
+    try (TableIterator<String, Table.KeyValue<String, OmKeyInfo>>
         keyTblItr = keyTable.iterator(targetKey)) {
       while (keyTblItr.hasNext()) {
         KeyValue<String, OmKeyInfo> keyValue = keyTblItr.next();
@@ -1790,7 +1855,7 @@ public class KeyManagerImpl implements KeyManager {
    */
   private void listStatusFindKeyInTableCache(
       Iterator<Map.Entry<CacheKey<String>, CacheValue<OmKeyInfo>>> cacheIter,
-      String keyArgs, String startCacheKey, boolean recursive,
+      String keyArgs, String startCacheKey, boolean recursive, boolean objectStoreShallow,
       TreeMap<String, OzoneFileStatus> cacheKeyMap) throws IOException {
 
     Map<String, OmKeyInfo> remainingKeys = new HashMap<>();
@@ -1814,7 +1879,8 @@ public class KeyManagerImpl implements KeyManager {
           String remainingKey = StringUtils.stripEnd(cacheKey.substring(
               keyArgs.length()), OZONE_URI_DELIMITER);
           // For non-recursive, the remaining part of key can't have '/'
-          if (remainingKey.contains(OZONE_URI_DELIMITER)) {
+          if (objectStoreShallow ? !getImmediateObjectStoreChild(cacheKey, keyArgs.length()).equals(cacheKey)
+              : remainingKey.contains(OZONE_URI_DELIMITER)) {
             remainingKeys.put(cacheKey, cacheOmKeyInfo);
             continue;
           }
@@ -1842,12 +1908,14 @@ public class KeyManagerImpl implements KeyManager {
     if (!recursive) {
       for (Map.Entry<String, OmKeyInfo> entry : remainingKeys.entrySet()) {
         String remainingKey = entry.getKey();
-        String immediateChild =
-            OzoneFSUtils.getImmediateChild(remainingKey, keyArgs);
-        if (!cacheKeyMap.containsKey(immediateChild)) {
+        String immediateChild = objectStoreShallow ? getImmediateObjectStoreChild(remainingKey, keyArgs.length())
+            : OzoneFSUtils.getImmediateChild(remainingKey, keyArgs);
+        // A live descendant can still imply a directory whose explicit key was deleted.
+        if (cacheKeyMap.get(immediateChild) == null) {
           // immediateChild contains volume/bucket prefix remove it.
           String immediateChildKeyName =
-              immediateChild.replaceAll(volumeBuckPrefix, "");
+              objectStoreShallow ? immediateChild.substring(volumeBuckPrefix.length())
+                  : immediateChild.replaceAll(volumeBuckPrefix, "");
           OmKeyInfo fakeDirEntry =
               createDirectoryKey(entry.getValue(), immediateChildKeyName);
           cacheKeyMap.put(immediateChild,
@@ -1902,6 +1970,16 @@ public class KeyManagerImpl implements KeyManager {
   public List<OzoneFileStatus> listStatus(OmKeyArgs args, boolean recursive,
       String startKey, long numEntries, String clientAddress,
       boolean allowPartialPrefixes) throws IOException {
+    return listStatus(args, recursive, startKey, numEntries, clientAddress,
+        allowPartialPrefixes, true);
+  }
+
+  @Override
+  @SuppressWarnings("methodlength")
+  public List<OzoneFileStatus> listStatus(OmKeyArgs args, boolean recursive,
+      String startKey, long numEntries, String clientAddress,
+      boolean allowPartialPrefixes, boolean refreshPipelineInfo)
+      throws IOException {
     Objects.requireNonNull(args, "Key args can not be null");
     String volumeName = args.getVolumeName();
     String bucketName = args.getBucketName();
@@ -1920,7 +1998,8 @@ public class KeyManagerImpl implements KeyManager {
       Collection<OzoneFileStatus> statuses =
           statusHelper.listStatusFSO(args, startKey, numEntries,
           clientAddress, allowPartialPrefixes);
-      return buildFinalStatusList(statuses, args, clientAddress);
+      return buildFinalStatusList(statuses, args, clientAddress,
+          refreshPipelineInfo);
     }
 
     // A map sorted by OmKey to combine results from TableCache and DB.
@@ -1932,30 +2011,47 @@ public class KeyManagerImpl implements KeyManager {
         return Collections.singletonList(fileStatus);
       }
       // keyName is a directory
-      startKey = OzoneFSUtils.addTrailingSlashIfNeeded(keyName);
+      startKey = keyName.isEmpty() ? keyName : OzoneFSUtils.addTrailingSlashIfNeeded(keyName);
     }
 
-    // Note: eliminating the case where startCacheKey could end with '//'
-    String keyArgs = OzoneFSUtils.addTrailingSlashIfNeeded(
-        metadataManager.getOzoneKey(volumeName, bucketName, keyName));
-
-    TableIterator<String, ? extends KeyValue<String, OmKeyInfo>> iterator;
-    Table<String, OmKeyInfo> keyTable;
+    String directoryPrefix = keyName.isEmpty() ? "" : OzoneFSUtils.addTrailingSlashIfNeeded(keyName);
+    String keyArgs;
+    TableIterator<String, Table.KeyValue<String, OmKeyInfo>> iterator;
+    boolean objectStoreShallow;
+    String startDbKey;
     metadataManager.getLock().acquireReadLock(BUCKET_LOCK, volumeName,
         bucketName);
     try {
-      keyTable = metadataManager.getKeyTable(
-          getBucketLayout(metadataManager, volumeName, bucketName));
-      iterator = getIteratorForKeyInTableCache(recursive, startKey,
-          volumeName, bucketName, cacheKeyMap, keyArgs, keyTable);
+      BucketLayout layout = getBucketLayout(metadataManager, volumeName, bucketName);
+      Table<String, OmKeyInfo> keyTable = metadataManager.getKeyTable(layout);
+      objectStoreShallow = !recursive && layout == BucketLayout.OBJECT_STORE;
+      String bucketPrefix = metadataManager.getBucketKeyPrefix(volumeName, bucketName);
+      keyArgs = objectStoreShallow ? bucketPrefix + directoryPrefix : OzoneFSUtils.addTrailingSlashIfNeeded(
+          metadataManager.getOzoneKey(volumeName, bucketName, keyName));
+      startDbKey = objectStoreShallow ? bucketPrefix + startKey
+          : metadataManager.getOzoneKey(volumeName, bucketName,
+              startKey.isEmpty() ? OZONE_URI_DELIMITER : startKey);
+      if (objectStoreShallow && directoryPrefix.isEmpty()) {
+        // A literal "/" is stored at the bucket prefix. Order it by its object name.
+        String slashKey = keyArgs + OZONE_URI_DELIMITER;
+        if (slashKey.compareTo(startDbKey) >= 0) {
+          OmKeyInfo slash = keyTable.get(keyArgs);
+          if (slash != null && OZONE_URI_DELIMITER.equals(slash.getKeyName())) {
+            cacheKeyMap.put(slashKey, new OzoneFileStatus(slash, 0, true));
+          }
+        }
+      }
+      listStatusFindKeyInTableCache(keyTable.cacheIterator(), keyArgs, startDbKey, recursive,
+          objectStoreShallow, cacheKeyMap);
+      iterator = keyTable.iterator();
     } finally {
       metadataManager.getLock().releaseReadLock(BUCKET_LOCK, volumeName,
           bucketName);
     }
 
     try {
-      findKeyInDbWithIterator(recursive, startKey, numEntries, volumeName,
-          bucketName, keyName, cacheKeyMap, keyArgs, keyTable, iterator);
+      findKeyInDbWithIterator(recursive, startDbKey, numEntries, volumeName,
+          bucketName, directoryPrefix, cacheKeyMap, keyArgs, objectStoreShallow, iterator);
     } finally {
       iterator.close();
     }
@@ -1988,7 +2084,9 @@ public class KeyManagerImpl implements KeyManager {
       slimLocationVersion(keyInfoList.toArray(new OmKeyInfo[0]));
     }
 
-    refreshPipelineFromCache(keyInfoList);
+    if (refreshPipelineInfo) {
+      refreshPipelineFromCache(keyInfoList);
+    }
 
     if (args.getSortDatanodes()) {
       sortDatanodes(clientAddress, keyInfoList);
@@ -1996,35 +2094,18 @@ public class KeyManagerImpl implements KeyManager {
     return fileStatusList;
   }
 
-  private TableIterator<String, ? extends KeyValue<String, OmKeyInfo>>
-      getIteratorForKeyInTableCache(
-      boolean recursive, String startKey, String volumeName, String bucketName,
-      TreeMap<String, OzoneFileStatus> cacheKeyMap, String keyArgs,
-      Table<String, OmKeyInfo> keyTable) throws IOException {
-    TableIterator<String, ? extends KeyValue<String, OmKeyInfo>> iterator;
-    Iterator<Map.Entry<CacheKey<String>, CacheValue<OmKeyInfo>>>
-        cacheIter = keyTable.cacheIterator();
-    String startCacheKey = metadataManager.getOzoneKey(volumeName, bucketName, startKey);
-
-    // First, find key in TableCache
-    listStatusFindKeyInTableCache(cacheIter, keyArgs, startCacheKey,
-        recursive, cacheKeyMap);
-    iterator = keyTable.iterator();
-    return iterator;
+  private static String getImmediateObjectStoreChild(String key, int offset) {
+    int delimiter = key.indexOf(OZONE_URI_DELIMITER, offset);
+    return delimiter < 0 ? key : key.substring(0, delimiter + 1);
   }
 
   @SuppressWarnings("parameternumber")
-  private void findKeyInDbWithIterator(boolean recursive, String startKey,
-      long numEntries, String volumeName, String bucketName, String keyName,
-      TreeMap<String, OzoneFileStatus> cacheKeyMap, String keyArgs,
-      Table<String, OmKeyInfo> keyTable,
-      TableIterator<String,
-          ? extends KeyValue<String, OmKeyInfo>> iterator)
+  private void findKeyInDbWithIterator(boolean recursive, String startDbKey,
+      long numEntries, String volumeName, String bucketName, String directoryPrefix,
+      TreeMap<String, OzoneFileStatus> cacheKeyMap, String keyArgs, boolean objectStoreShallow,
+      TableIterator<String, Table.KeyValue<String, OmKeyInfo>> iterator)
       throws IOException {
-    // Then, find key in DB
-    String seekKeyInDb =
-        metadataManager.getOzoneKey(volumeName, bucketName, startKey);
-    KeyValue<String, OmKeyInfo> entry = iterator.seek(seekKeyInDb);
+    KeyValue<String, OmKeyInfo> entry = iterator.seek(startDbKey);
     int countEntries = 0;
     if (iterator.hasNext()) {
       if (entry.getKey().equals(keyArgs)) {
@@ -2050,8 +2131,9 @@ public class KeyManagerImpl implements KeyManager {
             // example if directory to list is /a and entry is /a/b/c where
             // c is a file. The immediate child is b which is a directory. c
             // should not be listed as child of a.
-            String immediateChild = OzoneFSUtils
-                .getImmediateChild(entryKeyName, keyName);
+            String immediateChild = objectStoreShallow
+                ? getImmediateObjectStoreChild(entryKeyName, directoryPrefix.length())
+                : OzoneFSUtils.getImmediateChild(entryKeyName, directoryPrefix);
             boolean isFile = OzoneFSUtils.isFile(immediateChild);
             if (isFile) {
               if (!cacheKeyMap.containsKey(entryInDb)) {
@@ -2065,10 +2147,8 @@ public class KeyManagerImpl implements KeyManager {
                 if (!entryKeyName.equals(immediateChild)) {
                   OmKeyInfo fakeDirEntry = createDirectoryKey(
                       omKeyInfo, immediateChild);
-                  String fakeDirKey = ozoneManager.getMetadataManager()
-                      .getOzoneKey(fakeDirEntry.getVolumeName(),
-                          fakeDirEntry.getBucketName(),
-                          fakeDirEntry.getKeyName());
+                  String fakeDirKey = objectStoreShallow ? keyArgs + immediateChild.substring(directoryPrefix.length())
+                      : metadataManager.getOzoneKey(volumeName, bucketName, immediateChild);
                   cacheKeyMap.put(fakeDirKey,
                       new OzoneFileStatus(fakeDirEntry,
                           scmBlockSize, true));
@@ -2078,6 +2158,9 @@ public class KeyManagerImpl implements KeyManager {
                       new OzoneFileStatus(omKeyInfo, 0, true));
                 }
                 countEntries++;
+              } else if (cacheKeyMap.get(entryInDb) == null) {
+                // A deleted key does not establish that this directory has a live descendant.
+                continue;
               }
               // skip the other descendants of this child directory.
               iterator.seek(getNextGreaterString(volumeName, bucketName,
@@ -2093,7 +2176,7 @@ public class KeyManagerImpl implements KeyManager {
 
   private List<OzoneFileStatus> buildFinalStatusList(
       Collection<OzoneFileStatus> statusesCollection, OmKeyArgs omKeyArgs,
-      String clientAddress)
+      String clientAddress, boolean refreshPipelineInfo)
       throws IOException {
     List<OzoneFileStatus> fileStatusFinalList = new ArrayList<>();
     List<OmKeyInfo> keyInfoList = new ArrayList<>();
@@ -2105,19 +2188,21 @@ public class KeyManagerImpl implements KeyManager {
       fileStatusFinalList.add(fileStatus);
     }
     return sortPipelineInfo(fileStatusFinalList, keyInfoList,
-        omKeyArgs, clientAddress);
+        omKeyArgs, clientAddress, refreshPipelineInfo);
   }
 
   private List<OzoneFileStatus> sortPipelineInfo(
       List<OzoneFileStatus> fileStatusFinalList, List<OmKeyInfo> keyInfoList,
-      OmKeyArgs omKeyArgs, String clientAddress) throws IOException {
+      OmKeyArgs omKeyArgs, String clientAddress, boolean refreshPipelineInfo)
+      throws IOException {
     if (omKeyArgs.getLatestVersionLocation()) {
       slimLocationVersion(keyInfoList.toArray(new OmKeyInfo[0]));
     }
-    // refreshPipeline flag check has been removed as part of
-    // https://issues.apache.org/jira/browse/HDDS-3658.
-    // Please refer this jira for more details.
-    refreshPipelineFromCache(keyInfoList);
+    if (refreshPipelineInfo) {
+      // listStatusLight callers set this flag to false so that lightweight
+      // listings remain metadata-only and avoid SCM-backed pipeline refresh.
+      refreshPipelineFromCache(keyInfoList);
+    }
 
     if (omKeyArgs.getSortDatanodes()) {
       sortDatanodes(clientAddress, keyInfoList);
@@ -2172,64 +2257,98 @@ public class KeyManagerImpl implements KeyManager {
           LOG.warn("No location for key {}", keyInfo);
           continue;
         }
-        for (OmKeyLocationInfo k : key.getLocationList()) {
-          Pipeline pipeline = k.getPipeline();
-          List<DatanodeDetails> nodes = pipeline.getNodes();
-          if (nodes.isEmpty()) {
-            LOG.warn("No datanodes in pipeline {}", pipeline.getId());
-            continue;
-          }
-
-          final Set<String> uuidSet = nodes.stream().map(DatanodeDetails::getUuidString)
-              .collect(Collectors.toSet());
-
-          List<? extends DatanodeDetails> sortedNodes = sortedPipelines.get(uuidSet);
-          if (sortedNodes == null) {
-            sortedNodes = sortDatanodes(nodes, clientMachine);
-            if (sortedNodes != null) {
-              sortedPipelines.put(uuidSet, sortedNodes);
+        for (List<OmKeyLocationInfo> locationInfoList :
+            key.getLocationLists()) {
+          for (OmKeyLocationInfo k : locationInfoList) {
+            Pipeline pipeline = k.getPipeline();
+            List<DatanodeDetails> nodes = pipeline.getNodes();
+            if (nodes.isEmpty()) {
+              LOG.warn("No datanodes in pipeline {}", pipeline.getId());
+              continue;
             }
-          } else if (LOG.isDebugEnabled()) {
-            LOG.debug("Found sorted datanodes for pipeline {} and client {} "
-                + "in cache", pipeline.getId(), clientMachine);
-          }
-          if (!Objects.equals(pipeline.getNodesInOrder(), sortedNodes)) {
-            k.setPipeline(pipeline.copyWithNodesInOrder(sortedNodes));
+
+            final Set<String> uuidSet = nodes.stream().map(DatanodeDetails::getUuidString)
+                .collect(Collectors.toSet());
+
+            List<? extends DatanodeDetails> sortedNodes = sortedPipelines.get(uuidSet);
+            if (sortedNodes == null) {
+              sortedNodes = sortDatanodes(nodes, clientMachine);
+              if (sortedNodes != null && sortedNodes != nodes) {
+                sortedPipelines.put(uuidSet, sortedNodes);
+              }
+            } else if (LOG.isDebugEnabled()) {
+              LOG.debug("Found sorted datanodes for pipeline {} and client {} "
+                  + "in cache", pipeline.getId(), clientMachine);
+            }
+            if (!Objects.equals(pipeline.getNodesInOrder(), sortedNodes)) {
+              k.setPipeline(pipeline.copyWithNodesInOrder(sortedNodes));
+            }
           }
         }
       }
     }
   }
 
-  @VisibleForTesting
-  public List<? extends DatanodeDetails> sortDatanodes(List<? extends DatanodeDetails> nodes,
+  private List<? extends DatanodeDetails> sortDatanodes(List<? extends DatanodeDetails> nodes,
                                              String clientMachine) {
-    final Node client = getClientNode(clientMachine, nodes);
-    return ozoneManager.getClusterMap()
-        .sortByDistanceCost(client, nodes, nodes.size());
+    final NetworkTopology clusterMap = ozoneManager.getClusterMap();
+    final Node client = getClientNode(clientMachine, nodes, clusterMap);
+    return clusterMap.sortByDistanceCost(client, nodes, nodes.size());
+  }
+
+  @Override
+  public Node resolveClientForWrite(String clientMachine, NetworkTopology clusterMap) {
+    Preconditions.checkArgument(!StringUtils.isEmpty(clientMachine), "clientMachine is empty");
+    Objects.requireNonNull(clusterMap, "clusterMap is null");
+    return captureLatencyNs(metrics.getAllocateBlockResolveClientLatencyNs(),
+        () -> getOtherNode(clientMachine, clusterMap));
+  }
+
+  @Override
+  public List<? extends DatanodeDetails> sortDatanodesForWrite(
+      List<? extends DatanodeDetails> nodes, String clientMachine, Node client, NetworkTopology clusterMap) {
+    Preconditions.checkArgument(!StringUtils.isEmpty(clientMachine), "clientMachine is empty");
+    Objects.requireNonNull(client, "client is null");
+    Objects.requireNonNull(clusterMap, "clusterMap is null");
+    return captureLatencyNs(
+        metrics.getAllocateBlockSortDatanodesLatencyNs(), () -> {
+          // A pipeline datanode matching the client is at distance zero from
+          // itself, so it sorts first; the rack-level client cannot do that.
+          final Node pipelineClient = findClientInPipeline(clientMachine, nodes);
+          return clusterMap.sortByDistanceCost(pipelineClient != null ? pipelineClient : client, nodes, nodes.size());
+        });
+  }
+
+  @Override
+  public boolean isSortDatanodesForWriteEnabled() {
+    return ozoneManager.getConfig().isSortDatanodesForWriteEnabled();
   }
 
   private Node getClientNode(String clientMachine,
-                             List<? extends DatanodeDetails> nodes) {
-    List<DatanodeDetails> matchingNodes = new ArrayList<>();
-    boolean useHostname = ozoneManager.getConfiguration().getBoolean(
-        HddsConfigKeys.HDDS_DATANODE_USE_DN_HOSTNAME,
-        HddsConfigKeys.HDDS_DATANODE_USE_DN_HOSTNAME_DEFAULT);
-    for (DatanodeDetails node : nodes) {
-      if ((useHostname ? node.getHostName() : node.getIpAddress()).equals(
-          clientMachine)) {
-        matchingNodes.add(node);
-      }
-    }
-    return !matchingNodes.isEmpty() ? matchingNodes.get(0) :
-        getOtherNode(clientMachine);
+      List<? extends DatanodeDetails> nodes, NetworkTopology clusterMap) {
+    final Node pipelineClient = findClientInPipeline(clientMachine, nodes);
+    return pipelineClient != null ? pipelineClient : getOtherNode(clientMachine, clusterMap);
   }
 
-  private Node getOtherNode(String clientMachine) {
+  private Node findClientInPipeline(String clientMachine, List<? extends DatanodeDetails> nodes) {
+    for (DatanodeDetails node : nodes) {
+      // Match by either IP or hostname, like SCM's getNodesByAddress. clientMachine
+      // may be a hostname on the read path; the streaming-write remoteAddress is
+      // typically an IP. Matching both covers use.datanode.hostname either way.
+      if (clientMachine.equals(node.getIpAddress())
+          || clientMachine.equals(node.getHostName())) {
+        return node;
+      }
+    }
+    return null;
+  }
+
+  private Node getOtherNode(String clientMachine,
+                            NetworkTopology clusterMap) {
     try {
       String clientLocation = resolveNodeLocation(clientMachine);
       if (clientLocation != null) {
-        Node rack = ozoneManager.getClusterMap().getNode(clientLocation);
+        Node rack = clusterMap.getNode(clientLocation);
         if (rack instanceof InnerNode) {
           return new NodeImpl(clientMachine, clientLocation,
               (InnerNode) rack, rack.getLevel() + 1,
@@ -2275,7 +2394,7 @@ public class KeyManagerImpl implements KeyManager {
   }
 
   @Override
-  public TableIterator<String, ? extends KeyValue<String, OmKeyInfo>> getDeletedDirEntries(
+  public TableIterator<String, KeyValue<String, OmKeyInfo>> getDeletedDirEntries(
       String volume, String bucket) throws IOException {
     Table<String, OmKeyInfo> deletedDirTable = metadataManager.getDeletedDirTable();
     Optional<String> bucketPrefix = getBucketPrefix(volume, bucket, deletedDirTable);
@@ -2297,7 +2416,7 @@ public class KeyManagerImpl implements KeyManager {
       throws IOException {
     List<OmKeyInfo> keyInfos = new ArrayList<>();
     String seekFileInDB = metadataManager.getOzonePathKey(volumeId, bucketId, parentInfo.getObjectID(), "");
-    try (TableIterator<String, ? extends KeyValue<String, T>> iterator = table.iterator(seekFileInDB)) {
+    try (TableIterator<String, Table.KeyValue<String, T>> iterator = table.iterator(seekFileInDB)) {
       while (iterator.hasNext() && remainingNum > 0) {
         KeyValue<String, T> entry = iterator.next();
         KeyValue<String, OmKeyInfo> keyInfo = deleteKeyTransformer.apply(entry);
@@ -2406,8 +2525,7 @@ public class KeyManagerImpl implements KeyManager {
         for (OmKeyLocationInfo omKeyLocationInfo : omKeyLocationInfoList) {
           Pipeline pipeline = containerLocations.get(
               omKeyLocationInfo.getContainerID());
-          if (pipeline != null &&
-              !pipeline.equals(omKeyLocationInfo.getPipeline())) {
+          if (pipeline != null) {
             omKeyLocationInfo.setPipeline(pipeline);
           }
         }
@@ -2418,7 +2536,8 @@ public class KeyManagerImpl implements KeyManager {
   @Nonnull
   private Stream<Long> extractContainerIDs(OmKeyInfo keyInfo) {
     return keyInfo.getKeyLocationVersions().stream()
-        .flatMap(v -> v.getLocationList().stream())
+        .flatMap(v -> v.getLocationLists().stream())
+        .flatMap(List::stream)
         .map(BlockLocationInfo::getContainerID);
   }
 }

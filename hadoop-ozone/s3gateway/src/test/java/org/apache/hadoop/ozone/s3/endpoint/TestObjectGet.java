@@ -17,35 +17,78 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_CLIENT_BUFFER_SIZE_KEY;
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_FSO_DIRECTORY_CREATION_ENABLED;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertSucceeds;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.get;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_RANGE;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_URI;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_KEY;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_HEADER_PREFIX;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPIRATION_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MATCH_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MODIFIED_SINCE_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_NONE_MATCH_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_UNMODIFIED_SINCE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_COUNT_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import javax.ws.rs.core.HttpHeaders;
+import javax.ws.rs.core.MultivaluedHashMap;
 import javax.ws.rs.core.MultivaluedMap;
 import javax.ws.rs.core.Response;
+import javax.ws.rs.core.StreamingOutput;
+import org.apache.hadoop.fs.ByteBufferPositionedReadable;
+import org.apache.hadoop.fs.Seekable;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneClientTestUtils;
+import org.apache.hadoop.ozone.client.OzoneKeyDetails;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
+import org.apache.hadoop.ozone.client.io.OzoneInputStream;
+import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
+import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
+import org.apache.hadoop.ozone.s3.util.RFC1123Util;
+import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Test get object.
@@ -97,19 +140,184 @@ public class TestObjectGet {
   }
 
   @Test
+  public void testGetObjectExpiration() throws Exception {
+    assertNull(get(rest, BUCKET_NAME, KEY_NAME).getHeaderString(EXPIRATION_HEADER));
+
+    OzoneClient client = spy(rest.getClient());
+    ClientProtocol proxy = spy(client.getProxy());
+    doReturn(proxy).when(client).getProxy();
+    doAnswer(invocation -> {
+      S3KeyReadResult<?> result = (S3KeyReadResult<?>) invocation.callRealMethod();
+      return new S3KeyReadResult<>(result.getKey(),
+          new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), "rule1"));
+    }).when(proxy).getS3KeyDetailsWithExpiration(anyString(), anyString());
+    ObjectEndpoint endpoint = EndpointBuilder.newObjectEndpointBuilder()
+        .setClient(client)
+        .setHeaders(headers)
+        .build();
+
+    assertEquals("expiry-date=\"Fri, 27 Nov 2026 00:00:00 GMT\", rule-id=\"rule1\"",
+        get(endpoint, BUCKET_NAME, KEY_NAME).getHeaderString(EXPIRATION_HEADER));
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {-1, 0})
+  public void testGetWithNonPositivePartNumber(int partNumber) {
+    rest.queryParamsForTest().setInt(S3Consts.QueryParams.PART_NUMBER, partNumber);
+    long failureBefore = rest.getMetrics().getGetKeyFailure();
+
+    assertErrorResponse(INVALID_ARGUMENT, () -> get(rest, BUCKET_NAME, KEY_NAME));
+
+    assertThat(rest.getMetrics().getGetKeyFailure() - failureBefore).isEqualTo(1);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "1, bytes=100-200",
+      "1, ''",
+      "0, bytes=0-4",
+      "-1, bytes=0-4",
+      "abc, bytes=0-4",
+      "'', bytes=0-4"
+  })
+  public void testGetWithPartNumberAndRange(String partNumber, String range) {
+    rest.queryParamsForTest().set(S3Consts.QueryParams.PART_NUMBER, partNumber);
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn(range);
+    long failureBefore = rest.getMetrics().getGetKeyFailure();
+
+    OS3Exception exception = assertErrorResponse(INVALID_REQUEST, () -> get(rest, BUCKET_NAME, KEY_NAME));
+
+    assertThat(exception.getErrorMessage())
+        .isEqualTo("Cannot specify both Range header and partNumber query parameter");
+    assertThat(rest.getMetrics().getGetKeyFailure() - failureBefore).isEqualTo(1);
+  }
+
+  @Test
+  public void testGetUnreadableKey() {
+    String unreadableKey = new String(new byte[] {(byte) 0xae, (byte) 0x8a, '-'}, ISO_8859_1);
+    assertErrorResponse(INVALID_URI, () -> get(rest, BUCKET_NAME, unreadableKey));
+
+    String malformedUtf8Key = new String(new byte[] {(byte) 0xff}, UTF_8);
+    assertErrorResponse(INVALID_URI, () -> get(rest, BUCKET_NAME, malformedUtf8Key));
+  }
+
+  @Test
+  public void testGetValidUnicodeKey() throws Exception {
+    String unicodeKey = "café.txt";
+    assertSucceeds(() -> put(rest, BUCKET_NAME, unicodeKey, CONTENT));
+    Response response = get(rest, BUCKET_NAME, unicodeKey);
+    assertEquals(String.valueOf(CONTENT.length()),
+        response.getHeaderString("Content-Length"));
+  }
+
+  @Test
   public void testGet() throws IOException, OS3Exception {
     //WHEN
     Response response = get(rest, BUCKET_NAME, KEY_NAME);
 
     //THEN
     OzoneClientTestUtils.assertKeyContent(bucket, KEY_NAME, CONTENT);
+    assertThat(response.getStatus()).isEqualTo(Response.Status.OK.getStatusCode());
     assertEquals(String.valueOf(CONTENT.length()),
         response.getHeaderString("Content-Length"));
+
+    try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+      ((StreamingOutput) response.getEntity()).write(output);
+      assertThat(output.toByteArray()).isEqualTo(CONTENT.getBytes(UTF_8));
+    }
 
     DateTimeFormatter.RFC_1123_DATE_TIME
         .parse(response.getHeaderString("Last-Modified"));
 
     assertNull(response.getHeaderString(TAG_COUNT_HEADER));
+  }
+
+  @Test
+  public void testGetIfMatch() throws IOException, OS3Exception {
+    Response response = get(rest, BUCKET_NAME, KEY_NAME);
+    String eTag = response.getHeaderString(HttpHeaders.ETAG);
+    assertNotNull(eTag);
+
+    when(headers.getHeaderString(IF_MATCH_HEADER)).thenReturn(eTag);
+
+    response = get(rest, BUCKET_NAME, KEY_NAME);
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+  }
+
+  @Test
+  public void testGetIfMatchFailure() throws IOException {
+    when(headers.getHeaderString(IF_MATCH_HEADER)).thenReturn("\"wrong-etag\"");
+
+    assertErrorResponse(PRECOND_FAILED, () -> get(rest, BUCKET_NAME, KEY_NAME));
+  }
+
+  @Test
+  public void testGetIfNoneMatchReturnsNotModified() throws IOException, OS3Exception {
+    Response response = get(rest, BUCKET_NAME, KEY_NAME);
+    String eTag = response.getHeaderString(HttpHeaders.ETAG);
+    assertNotNull(eTag);
+
+    when(headers.getHeaderString(IF_NONE_MATCH_HEADER)).thenReturn(eTag);
+
+    response = get(rest, BUCKET_NAME, KEY_NAME);
+    assertEquals(Response.Status.NOT_MODIFIED.getStatusCode(),
+        response.getStatus());
+  }
+
+  @Test
+  public void testGetIfModifiedSinceReturnsNotModified()
+      throws IOException, OS3Exception {
+    when(headers.getHeaderString(IF_MODIFIED_SINCE_HEADER))
+        .thenReturn(formatHttpDate(bucket.getKey(KEY_NAME)
+            .getModificationTime()));
+
+    Response response = get(rest, BUCKET_NAME, KEY_NAME);
+    assertEquals(Response.Status.NOT_MODIFIED.getStatusCode(),
+        response.getStatus());
+  }
+
+  @Test
+  public void testGetIgnoresIfUnmodifiedSinceAfterMatchingIfMatch()
+      throws IOException, OS3Exception {
+    Response response = get(rest, BUCKET_NAME, KEY_NAME);
+    String eTag = response.getHeaderString(HttpHeaders.ETAG);
+    assertNotNull(eTag);
+
+    when(headers.getHeaderString(IF_MATCH_HEADER)).thenReturn(eTag);
+    when(headers.getHeaderString(IF_UNMODIFIED_SINCE_HEADER))
+        .thenReturn(formatHttpDate(bucket.getKey(KEY_NAME)
+            .getModificationTime().minusSeconds(60)));
+
+    response = get(rest, BUCKET_NAME, KEY_NAME);
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+  }
+
+  @Test
+  public void testGetIgnoresIfModifiedSinceWhenIfNoneMatchPresent()
+      throws IOException, OS3Exception {
+    when(headers.getHeaderString(IF_NONE_MATCH_HEADER))
+        .thenReturn("\"different-etag\"");
+    when(headers.getHeaderString(IF_MODIFIED_SINCE_HEADER))
+        .thenReturn(formatHttpDate(bucket.getKey(KEY_NAME)
+            .getModificationTime().plusSeconds(60)));
+
+    Response response = get(rest, BUCKET_NAME, KEY_NAME);
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+  }
+
+  @Test
+  public void getKeyWithCustomMetadata() throws IOException, OS3Exception {
+    final String keyName = "key-with-meta";
+    final String metaValue = "mymeta";
+    MultivaluedMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+    requestHeaders.putSingle(CUSTOM_METADATA_HEADER_PREFIX + "meta1", metaValue);
+    when(headers.getRequestHeaders()).thenReturn(requestHeaders);
+
+    assertSucceeds(() -> put(rest, BUCKET_NAME, keyName, CONTENT));
+
+    Response response = get(rest, BUCKET_NAME, keyName);
+    assertEquals(metaValue,
+        response.getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + "meta1"));
   }
 
   @Test
@@ -128,12 +336,13 @@ public class TestObjectGet {
   }
 
   @Test
-  public void inheritRequestHeader() throws IOException, OS3Exception {
+  public void storedObjectHeadersOnGetAndHead() throws IOException, OS3Exception {
     setDefaultHeader();
+    assertSucceeds(() -> put(rest, BUCKET_NAME, KEY_NAME, CONTENT));
+    clearRequestHeaderMocks();
 
     Response response = get(rest, BUCKET_NAME, KEY_NAME);
-
-    assertEquals(CONTENT_TYPE1,
+    assertEquals("binary/octet-stream",
         response.getHeaderString("Content-Type"));
     assertEquals(CONTENT_LANGUAGE1,
         response.getHeaderString("Content-Language"));
@@ -145,11 +354,16 @@ public class TestObjectGet {
         response.getHeaderString("Content-Disposition"));
     assertEquals(CONTENT_ENCODING1,
         response.getHeaderString("Content-Encoding"));
+
+    assertEquals(CONTENT_ENCODING1,
+        rest.head(BUCKET_NAME, KEY_NAME).getHeaderString("Content-Encoding"));
   }
 
   @Test
   public void overrideResponseHeader() throws IOException, OS3Exception {
     setDefaultHeader();
+    assertSucceeds(() -> put(rest, BUCKET_NAME, KEY_NAME, CONTENT));
+    clearRequestHeaderMocks();
 
     MultivaluedMap<String, String> queryParameter = rest.getContext().getUriInfo().getQueryParameters();
     // overrider request header
@@ -199,6 +413,148 @@ public class TestObjectGet {
   }
 
   @Test
+  public void getRangeWithPositionedRead() throws IOException, OS3Exception {
+    PositionedStreamForTesting stream = new PositionedStreamForTesting();
+
+    assertEquals("2345", getRange("bytes=2-5", stream));
+    assertThat(stream.positionedReads()).containsExactly("2+4");
+    assertThat(stream.seeks()).isEmpty();
+  }
+
+  @Test
+  public void getRangeLargerThanBuffer() throws IOException, OS3Exception {
+    PositionedStreamForTesting stream = new PositionedStreamForTesting();
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OZONE_S3G_CLIENT_BUFFER_SIZE_KEY, "3B");
+
+    assertEquals("2345", getRange("bytes=2-5", stream, conf));
+    assertThat(stream.seeks()).containsExactly(2L);
+    assertThat(stream.positionedReads()).isEmpty();
+  }
+
+  @Test
+  public void getRangeWithoutPositionedRead() throws IOException, OS3Exception {
+    SeekableStreamForTesting stream = new SeekableStreamForTesting();
+
+    assertEquals("2345", getRange("bytes=2-5", stream));
+    assertThat(stream.seeks()).containsExactly(2L);
+  }
+
+  private String getRange(String range, InputStream stream) throws IOException, OS3Exception {
+    return getRange(range, stream, new OzoneConfiguration());
+  }
+
+  private String getRange(String range, InputStream stream, OzoneConfiguration conf) throws IOException, OS3Exception {
+    OzoneKeyDetails keyDetails = spy(bucket.getKey(KEY_NAME));
+    doReturn(new OzoneInputStream(stream)).when(keyDetails).getContent();
+    ClientProtocol proxy = mock(ClientProtocol.class);
+    when(proxy.getS3KeyDetailsWithExpiration(BUCKET_NAME, KEY_NAME))
+        .thenReturn(new S3KeyReadResult<>(keyDetails, null));
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn(range);
+
+    try (OzoneClient client = new OzoneClient(conf, proxy)) {
+      ObjectEndpoint endpoint = EndpointBuilder.newObjectEndpointBuilder()
+          .setClient(client)
+          .setHeaders(headers)
+          .setConfig(conf)
+          .build();
+      ByteArrayOutputStream output = new ByteArrayOutputStream();
+      ((StreamingOutput) get(endpoint, BUCKET_NAME, KEY_NAME).getEntity()).write(output);
+      return output.toString(UTF_8);
+    }
+  }
+
+  /** Key stream that records seek positions. */
+  private static class SeekableStreamForTesting extends ByteArrayInputStream implements Seekable {
+    private final List<Long> seeks = new ArrayList<>();
+
+    SeekableStreamForTesting() {
+      super(CONTENT.getBytes(UTF_8));
+    }
+
+    List<Long> seeks() {
+      return seeks;
+    }
+
+    @Override
+    public synchronized void seek(long newPos) {
+      seeks.add(newPos);
+      pos = (int) newPos;
+    }
+
+    @Override
+    public synchronized long getPos() {
+      return pos;
+    }
+
+    @Override
+    public boolean seekToNewSource(long targetPos) {
+      return false;
+    }
+  }
+
+  /** Key stream with positioned reads, recorded as {@code offset+length}. */
+  private static final class PositionedStreamForTesting extends SeekableStreamForTesting
+      implements ByteBufferPositionedReadable {
+    private final List<String> positionedReads = new ArrayList<>();
+
+    List<String> positionedReads() {
+      return positionedReads;
+    }
+
+    @Override
+    public synchronized int read(long position, ByteBuffer dst) {
+      positionedReads.add(position + "+" + dst.remaining());
+      int length = Math.min(dst.remaining(), count - (int) position);
+      dst.put(buf, (int) position, length);
+      return length;
+    }
+
+    @Override
+    public void readFully(long position, ByteBuffer dst) {
+      read(position, dst);
+    }
+  }
+
+  @Test
+  public void getUnsatisfiableOrMalformedRange() throws IOException, OS3Exception {
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=10-");
+    assertErrorResponse(INVALID_RANGE, () -> get(rest, BUCKET_NAME, KEY_NAME));
+
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=-0");
+    assertErrorResponse(INVALID_RANGE, () -> get(rest, BUCKET_NAME, KEY_NAME));
+
+    // A range with neither a start nor a suffix length is ignored.
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=-");
+    Response response = get(rest, BUCKET_NAME, KEY_NAME);
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    assertEquals(String.valueOf(CONTENT.length()), response.getHeaderString("Content-Length"));
+    assertNull(response.getHeaderString("Content-Range"));
+  }
+
+  @Test
+  public void getRangeHeaderWithLongMaxValue() throws IOException, OS3Exception {
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=0-" + Long.MAX_VALUE);
+
+    Response response = get(rest, BUCKET_NAME, KEY_NAME);
+    assertEquals(Response.Status.PARTIAL_CONTENT.getStatusCode(), response.getStatus());
+    assertEquals(String.valueOf(CONTENT.length()), response.getHeaderString("Content-Length"));
+    assertEquals(String.format("bytes 0-%s/%s", CONTENT.length() - 1, CONTENT.length()),
+        response.getHeaderString("Content-Range"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"bytes=0-9223372036854775808", "bytes=0-99999999999999999999"})
+  public void getRangeHeaderOverflowingLongIsIgnored(String range) throws IOException, OS3Exception {
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn(range);
+
+    Response response = get(rest, BUCKET_NAME, KEY_NAME);
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    assertEquals(String.valueOf(CONTENT.length()), response.getHeaderString("Content-Length"));
+    assertNull(response.getHeaderString("Content-Range"));
+  }
+
+  @Test
   public void getStatusCode() throws IOException, OS3Exception {
     Response response;
     response = get(rest, BUCKET_NAME, KEY_NAME);
@@ -213,6 +569,55 @@ public class TestObjectGet {
     assertEquals(response.getStatus(),
         Response.Status.PARTIAL_CONTENT.getStatusCode());
     assertNull(response.getHeaderString(TAG_COUNT_HEADER));
+  }
+
+  @Test
+  public void getAndHeadReturnStoredContentType()
+      throws IOException, OS3Exception {
+    // Store a Content-Type, then read with no request Content-Type.
+    when(headers.getHeaderString(HeaderPreprocessor.ORIGINAL_CONTENT_TYPE))
+        .thenReturn(CONTENT_TYPE1);
+    assertSucceeds(() -> put(rest, BUCKET_NAME, "typed-key", CONTENT));
+    when(headers.getHeaderString(HeaderPreprocessor.ORIGINAL_CONTENT_TYPE))
+        .thenReturn(null);
+
+    // GET and HEAD return the stored Content-Type.
+    assertEquals(CONTENT_TYPE1,
+        get(rest, BUCKET_NAME, "typed-key").getHeaderString("Content-Type"));
+    assertEquals(CONTENT_TYPE1,
+        rest.head(BUCKET_NAME, "typed-key").getHeaderString("Content-Type"));
+
+    // An object stored without a Content-Type falls back to the default.
+    assertEquals("binary/octet-stream",
+        get(rest, BUCKET_NAME, KEY_NAME).getHeaderString("Content-Type"));
+    assertEquals("binary/octet-stream",
+        rest.head(BUCKET_NAME, KEY_NAME).getHeaderString("Content-Type"));
+  }
+
+  @Test
+  public void getIgnoresRequestContentTypeUsesStored()
+      throws IOException, OS3Exception {
+    when(headers.getHeaderString(HeaderPreprocessor.ORIGINAL_CONTENT_TYPE))
+        .thenReturn(CONTENT_TYPE1);
+    assertSucceeds(() -> put(rest, BUCKET_NAME, "typed-key", CONTENT));
+    when(headers.getHeaderString(HeaderPreprocessor.ORIGINAL_CONTENT_TYPE))
+        .thenReturn(null);
+
+    // A request Content-Type is ignored; the stored value is returned.
+    doReturn(CONTENT_TYPE2).when(headers).getHeaderString("Content-Type");
+    assertEquals(CONTENT_TYPE1,
+        get(rest, BUCKET_NAME, "typed-key").getHeaderString("Content-Type"));
+
+    // No stored Content-Type: request still ignored, default returned.
+    assertEquals("binary/octet-stream",
+        get(rest, BUCKET_NAME, KEY_NAME).getHeaderString("Content-Type"));
+
+    // response-content-type still overrides.
+    MultivaluedMap<String, String> queryParameter =
+        rest.getContext().getUriInfo().getQueryParameters();
+    queryParameter.putSingle("response-content-type", CONTENT_TYPE2);
+    assertEquals(CONTENT_TYPE2,
+        get(rest, BUCKET_NAME, "typed-key").getHeaderString("Content-Type"));
   }
 
   private void setDefaultHeader() {
@@ -230,6 +635,15 @@ public class TestObjectGet {
         .when(headers).getHeaderString("Content-Encoding");
   }
 
+  private void clearRequestHeaderMocks() {
+    doReturn(null).when(headers).getHeaderString("Content-Type");
+    doReturn(null).when(headers).getHeaderString("Content-Language");
+    doReturn(null).when(headers).getHeaderString("Expires");
+    doReturn(null).when(headers).getHeaderString("Cache-Control");
+    doReturn(null).when(headers).getHeaderString("Content-Disposition");
+    doReturn(null).when(headers).getHeaderString("Content-Encoding");
+  }
+
   @Test
   public void testGetWhenKeyIsDirectoryAndDoesNotEndWithASlash()
       throws IOException {
@@ -240,5 +654,24 @@ public class TestObjectGet {
     bucket.createDirectory(keyPath);
 
     assertErrorResponse(NO_SUCH_KEY, () -> get(rest, BUCKET_NAME, keyPath));
+  }
+
+  @Test
+  public void testGetWhenKeyIsDirectoryAndEndsWithASlash()
+      throws IOException, OS3Exception {
+    final String keyPath = "keyDir/";
+    OzoneConfiguration config = new OzoneConfiguration();
+    config.set(OZONE_S3G_FSO_DIRECTORY_CREATION_ENABLED, "true");
+    rest.setOzoneConfiguration(config);
+    bucket.createDirectory(keyPath);
+
+    Response response = get(rest, BUCKET_NAME, keyPath);
+    assertEquals(200, response.getStatus());
+    assertEquals("application/x-directory", response.getHeaderString("Content-Type"));
+  }
+
+  private static String formatHttpDate(Instant instant) {
+    return RFC1123Util.FORMAT.format(
+        instant.atZone(ZoneId.of(OzoneConsts.OZONE_TIME_ZONE)));
   }
 }

@@ -17,11 +17,14 @@
 
 package org.apache.hadoop.hdds.scm.container.states;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.LifeCycleState;
@@ -29,6 +32,7 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerReplica;
+import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.ratis.util.Preconditions;
 import org.slf4j.Logger;
@@ -98,7 +102,7 @@ public class ContainerStateMap {
    * Inner replica map: {@link DatanodeID} -> {@link ContainerReplica}
    */
   private static class ContainerMap {
-    private final NavigableMap<ContainerID, ContainerEntry> map = new TreeMap<>();
+    private final NavigableMap<ContainerID, ContainerEntry> map = new ConcurrentSkipListMap<>();
 
     boolean contains(ContainerID id) {
       return map.containsKey(id);
@@ -116,6 +120,11 @@ public class ContainerStateMap {
           .map(ContainerEntry::getInfo)
           .limit(count)
           .collect(Collectors.toList());
+    }
+
+    Iterator<ContainerInfo> getInfosFrom(ContainerID start) {
+      Objects.requireNonNull(start, "start == null");
+      return map.tailMap(start).values().stream().map(ContainerEntry::getInfo).iterator();
     }
 
     Set<ContainerReplica> getReplicas(ContainerID id) {
@@ -258,6 +267,76 @@ public class ContainerStateMap {
     lifeCycleStateMap.update(currentState, newState, containerID);
     LOG.trace("Updated the container {} from {} to {}", containerID, currentState, newState);
     currentInfo.setState(newState);
+  }
+
+  /**
+   * Returns container IDs matching given optional lifeCycleState and healthState,
+   * in ascending {@link ContainerID} order starting from {@code start} (inclusive).
+   *
+   * @param start the start id
+   * @param count the maximum size of the returned list
+   * @return a list of sorted {@link ContainerID}s
+   */
+  public List<ContainerID> getContainerIDs(LifeCycleState lifeCycleState,
+      SimplifiedContainerHealthStateForReporting healthState, ContainerID start, int count) {
+    return getContainerIDs(lifeCycleState, healthState, start, count, Integer.MAX_VALUE).getIds();
+  }
+
+  /**
+   * Same as {@link #getContainerIDs(LifeCycleState, SimplifiedContainerHealthStateForReporting, ContainerID, int)},
+   * but looks at no more than {@code maxScanned} containers, whether they match or not. The caller continues from
+   * {@link ScanResult#getNext()} to look at the rest, which lets it release its lock between calls.
+   *
+   * @param maxScanned the maximum number of containers to look at
+   */
+  public ScanResult getContainerIDs(LifeCycleState lifeCycleState,
+      SimplifiedContainerHealthStateForReporting healthState, ContainerID start, int count, int maxScanned) {
+    if (count == 0) {
+      return new ScanResult(Collections.emptyList(), null);
+    }
+    Preconditions.assertTrue(count > 0, "count < 0");
+    Preconditions.assertTrue(maxScanned > 0, "maxScanned <= 0");
+
+    final Iterator<ContainerInfo> infos = lifeCycleState == null
+        ? containerMap.getInfosFrom(start)
+        : lifeCycleStateMap.tailMap(lifeCycleState, start).values().iterator();
+    final List<ContainerID> result = new ArrayList<>(Math.min(count, 1024));
+    int scanned = 0;
+    while (infos.hasNext()) {
+      final ContainerInfo info = infos.next();
+      if (scanned == maxScanned) {
+        return new ScanResult(result, info.containerID());
+      }
+      scanned++;
+      if (healthState == null || info.getSimplifiedHealthStateForReporting() == healthState) {
+        result.add(info.containerID());
+        if (result.size() >= count) {
+          break;
+        }
+      }
+    }
+    return new ScanResult(result, null);
+  }
+
+  /** The container IDs found by one bounded scan, and where the next scan continues. */
+  public static final class ScanResult {
+    private final List<ContainerID> ids;
+    private final ContainerID next;
+
+    ScanResult(List<ContainerID> ids, ContainerID next) {
+      this.ids = ids;
+      this.next = next;
+    }
+
+    /** @return the matching container IDs, in ascending order. */
+    public List<ContainerID> getIds() {
+      return ids;
+    }
+
+    /** @return the first container not looked at yet (inclusive), or null if there is nothing more to look at. */
+    public ContainerID getNext() {
+      return next;
+    }
   }
 
   public List<ContainerInfo> getContainerInfos(ContainerID start, int count) {

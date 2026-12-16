@@ -29,11 +29,13 @@ import java.io.IOException;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentNavigableMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.ConcurrentSkipListSet;
@@ -42,6 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.ToLongFunction;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerAction;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReportsProto;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
@@ -63,12 +66,18 @@ public class ContainerSet implements Iterable<Container<?>> {
 
   private static final Logger LOG = LoggerFactory.getLogger(ContainerSet.class);
 
+  /**
+   * Max attempts to acquire {@link Container#writeLock()} while verifying this set's id → container mapping
+   * is same (e.g. another thread may {@link #updateContainer} / DiskBalancer swap the instance).
+   */
+  private static final int MAX_CONTAINER_MAP_SWAP_RETRIES = 5;
+
   private final ConcurrentSkipListMap<Long, Container<?>> containerMap = new
       ConcurrentSkipListMap<>();
   private final ConcurrentSkipListSet<Long> missingContainerSet =
       new ConcurrentSkipListSet<>();
-  private final ConcurrentSkipListMap<Long, Long> recoveringContainerMap =
-      new ConcurrentSkipListMap<>();
+
+  private final ConcurrentHashMap<Long, Long> recoveringContainerMap = new ConcurrentHashMap<>();
   private final Clock clock;
   private long recoveringTimeout;
   @Nullable
@@ -140,6 +149,32 @@ public class ContainerSet implements Iterable<Container<?>> {
   }
 
   /**
+   * Fails if the witnessed container DB has an entry for the container: it was already created on this datanode,
+   * possibly deleted since, and must not be created again by an ordinary create. The state in the entry does not
+   * matter. It is the state that the replica had when the entry was written, and it is not updated when the container
+   * is closed.
+   * @param containerId ID of the container to be created
+   * @throws StorageContainerException with {@code CLOSED_CONTAINER_IO} if there is an entry, or with
+   *                                   {@code IO_EXCEPTION} if the entry cannot be read
+   */
+  public void ensureContainerNotWitnessed(long containerId) throws StorageContainerException {
+    if (containerMetadataStore == null) {
+      return;
+    }
+    final ContainerCreateInfo info;
+    try {
+      info = containerMetadataStore.getContainerCreateInfoTable().get(ContainerID.valueOf(containerId));
+    } catch (IOException e) {
+      throw new StorageContainerException("Failed to read the witnessed container DB for container " + containerId,
+          e, ContainerProtos.Result.IO_EXCEPTION);
+    }
+    if (info != null) {
+      throw new StorageContainerException("Container " + containerId + " was already created on this datanode"
+          + " and cannot be created again", ContainerProtos.Result.CLOSED_CONTAINER_IO);
+    }
+  }
+
+  /**
    * @param scanner The scanner instance will be invoked when a scan of a container in this set is requested.
    */
   public void registerOnDemandScanner(OnDemandContainerScanner scanner) {
@@ -199,11 +234,10 @@ public class ContainerSet implements Iterable<Container<?>> {
         LOG.debug("Container with container Id {} is added to containerMap",
             containerId);
       }
-      updateContainerIdTable(containerId, container.getContainerData());
+      updateContainerIdTable(containerId, container.getContainerData(), overwrite);
       missingContainerSet.remove(containerId);
       if (container.getContainerData().getState() == RECOVERING) {
-        recoveringContainerMap.put(
-            clock.millis() + recoveringTimeout, containerId);
+        recoveringContainerMap.put(containerId, getCurrentTime() + recoveringTimeout);
       }
       HddsVolume volume = container.getContainerData().getVolume();
       if (volume != null) {
@@ -218,14 +252,29 @@ public class ContainerSet implements Iterable<Container<?>> {
     }
   }
 
-  private void updateContainerIdTable(long containerId, ContainerData containerData) throws StorageContainerException {
+  /**
+   * Records the replica that is being added in the witnessed container DB. The entry is written when:
+   * <ul>
+   *   <li>there is none: this is the first replica of the container on this datanode;</li>
+   *   <li>it is DELETED: this datanode deleted its replica, and now loads one from disk at startup or gets one through
+   *   repair. An ordinary create does not get here when there is an entry, whatever its state
+   *   as the KeyValueHandler refuses it;</li>
+   *   <li>it has no replica index: it was written in the older table format;</li>
+   * </ul>
+   * In all other cases the entry is kept as it is. This means that a fully recovered container will not be
+   * loaded after a DN restart, if an older entry with a different index exists in the witness db.
+   */
+  private void updateContainerIdTable(long containerId, ContainerData containerData, boolean replaceReplicaIndex)
+      throws StorageContainerException {
     if (null != containerMetadataStore) {
       try {
         ContainerID containerIdObj = ContainerID.valueOf(containerId);
         Table<ContainerID, ContainerCreateInfo> containerCreateInfoTable =
             containerMetadataStore.getContainerCreateInfoTable();
         ContainerCreateInfo containerCreateInfo = containerCreateInfoTable.get(containerIdObj);
-        if (containerCreateInfo == null || containerCreateInfo.getReplicaIndex() == INVALID_REPLICA_INDEX) {
+        if (containerCreateInfo == null
+            || containerCreateInfo.getState() == State.DELETED
+            || containerCreateInfo.getReplicaIndex() == INVALID_REPLICA_INDEX) {
           containerCreateInfoTable.put(containerIdObj,
               ContainerCreateInfo.valueOf(containerData.getState(), containerData.getReplicaIndex()));
         }
@@ -280,8 +329,57 @@ public class ContainerSet implements Iterable<Container<?>> {
   }
 
   /**
-   * Removes container from both memory and database. This should be used when the containerData on disk has been
-   * removed completely from the node.
+   * Returns the max retry for a container map swap while acquiring container lock.
+   * @return max retry count
+   */
+  public static int maxContainerMapSwapRetries() {
+    return MAX_CONTAINER_MAP_SWAP_RETRIES;
+  }
+
+  /**
+   * Locks the container mapped to {@code containerId} for write, and verifies that the instance locked is still
+   * the one stored in this set. If the mapping is swapped, unlocks and retries up to
+   * {@link #maxContainerMapSwapRetries()} times, then returns {@code null}.
+   *
+   * @return the locked container, or {@code null} if the mapping could not be stabilized after all retries
+   * @throws StorageContainerException with {@code CONTAINER_NOT_FOUND}
+   */
+  @Nullable
+  public Container<?> getContainerWithWriteLock(long containerId) throws StorageContainerException {
+    for (int retry = 0; retry < MAX_CONTAINER_MAP_SWAP_RETRIES; retry++) {
+      Container<?> candidate = getContainer(containerId);
+      if (candidate == null) {
+        throw new StorageContainerException(
+            "Container " + containerId + " not found in ContainerSet.",
+            ContainerProtos.Result.CONTAINER_NOT_FOUND);
+      }
+      candidate.writeLock();
+      Container<?> current = getContainer(containerId);
+      if (current == null) {
+        candidate.writeUnlock();
+        throw new StorageContainerException(
+            "Container " + containerId + " not found in ContainerSet.",
+            ContainerProtos.Result.CONTAINER_NOT_FOUND);
+      }
+      if (current != candidate) {
+        candidate.writeUnlock();
+        if (LOG.isDebugEnabled()) {
+          LOG.debug("Container {} mapping changed during lock acquisition (attempt {}); retrying.",
+              containerId, retry);
+        }
+        continue;
+      }
+      return candidate;
+    }
+    LOG.warn("Container {} mapping kept changing after {} attempts; giving up.",
+        containerId, MAX_CONTAINER_MAP_SWAP_RETRIES);
+    return null;
+  }
+
+  /**
+   * Removes container from memory and keeps its entry in the witnessed container DB with state {@link State#DELETED},
+   * so that the container is not created again. The entry is written first: if that fails, the container stays in
+   * memory. This should be used when the containerData on disk is being removed completely from the node.
    * @param containerId
    * @return True if container is removed from containerMap.
    * @throws StorageContainerException
@@ -313,12 +411,12 @@ public class ContainerSet implements Iterable<Container<?>> {
   }
 
   /**
-   * Removes the Container matching with specified containerId.
+   * Removes the container matching the specified containerId and its recovering entry, if present.
    * @param containerId ID of the container to remove
    * @return If container is removed from containerMap returns true, otherwise
    * false
    */
-  private boolean removeContainer(long containerId, boolean markMissing, boolean removeFromDB)
+  private boolean removeContainer(long containerId, boolean markMissing, boolean markDeleted)
       throws StorageContainerException {
     Preconditions.checkState(containerId >= 0,
         "Container Id cannot be negative.");
@@ -328,10 +426,12 @@ public class ContainerSet implements Iterable<Container<?>> {
     if (markMissing) {
       missingContainerSet.add(containerId);
     }
-    Container<?> removed = containerMap.remove(containerId);
-    if (removeFromDB) {
-      deleteFromContainerTable(containerId);
+    // Keep the witnessed entry as DELETED before anything is removed, so a failed write leaves the replica loaded.
+    if (markDeleted) {
+      markDeletedInContainerTable(containerId);
     }
+    removeRecoveringContainer(containerId);
+    Container<?> removed = containerMap.remove(containerId);
     if (removed == null) {
       LOG.debug("Container with containerId {} is not present in " +
           "containerMap", containerId);
@@ -347,12 +447,14 @@ public class ContainerSet implements Iterable<Container<?>> {
     }
   }
 
-  private void deleteFromContainerTable(long containerId) throws StorageContainerException {
+  private void markDeletedInContainerTable(long containerId) throws StorageContainerException {
     if (null != containerMetadataStore) {
       try {
-        containerMetadataStore.getContainerCreateInfoTable().delete(ContainerID.valueOf(containerId));
+        containerMetadataStore.getContainerCreateInfoTable().put(ContainerID.valueOf(containerId),
+            ContainerCreateInfo.valueOf(State.DELETED, INVALID_REPLICA_INDEX));
       } catch (IOException e) {
-        throw new StorageContainerException(e, ContainerProtos.Result.IO_EXCEPTION);
+        throw new StorageContainerException("Failed to mark container " + containerId
+            + " deleted in the witnessed container DB", e, ContainerProtos.Result.IO_EXCEPTION);
       }
     }
   }
@@ -366,22 +468,20 @@ public class ContainerSet implements Iterable<Container<?>> {
   public boolean removeRecoveringContainer(long containerId) {
     Preconditions.checkState(containerId >= 0,
         "Container Id cannot be negative.");
-    //it might take a little long time to iterate all the entries
-    // in recoveringContainerMap, but it seems ok here since:
-    // 1 In the vast majority of cases，there will not be too
-    // many recovering containers.
-    // 2 closing container is not a sort of urgent action
-    //
-    // we can revisit here if any performance problem happens
-    Iterator<Map.Entry<Long, Long>> it = getRecoveringContainerIterator();
-    while (it.hasNext()) {
-      Map.Entry<Long, Long> entry = it.next();
-      if (entry.getValue() == containerId) {
-        it.remove();
-        return true;
-      }
-    }
-    return false;
+    return recoveringContainerMap.remove(containerId) != null;
+  }
+
+  /**
+   * Reset the stale recovering scrub deadline for an active RECOVERING container.
+   */
+  public void updateRecoveringContainerTimeout(long containerId) {
+    Preconditions.checkState(containerId >= 0, "Container Id cannot be negative.");
+    recoveringContainerMap.put(containerId, getCurrentTime() + recoveringTimeout);
+  }
+
+  @VisibleForTesting
+  public Map<Long, Long> getRecoveringContainerMap() {
+    return recoveringContainerMap;
   }
 
   /**
@@ -402,9 +502,20 @@ public class ContainerSet implements Iterable<Container<?>> {
   public void handleVolumeFailures(StateContext context) throws StorageContainerException {
     AtomicBoolean failedVolume = new AtomicBoolean(false);
     AtomicInteger containerCount = new AtomicInteger(0);
+    AtomicInteger openEcCount = new AtomicInteger(0);
     for (Container<?> c : containerMap.values()) {
       ContainerData data = c.getContainerData();
       if (data.getVolume().isFailed()) {
+        if (data.getReplicaIndex() > 0 && data.isOpen()) {
+          // An open Ratis container's pipeline is closed when its next write fails. Nothing does that for an open
+          // EC container, so SCM would keep allocating it: ask SCM to close it.
+          context.addContainerActionIfAbsent(ContainerAction.newBuilder()
+              .setContainerID(data.getContainerID())
+              .setAction(ContainerAction.Action.CLOSE)
+              .setReason(ContainerAction.Reason.CONTAINER_UNHEALTHY)
+              .build());
+          openEcCount.incrementAndGet();
+        }
         removeMissingContainer(data.getContainerID());
         LOG.debug("Removing Container {} as the Volume {} " +
             "has failed", data.getContainerID(), data.getVolume());
@@ -416,8 +527,8 @@ public class ContainerSet implements Iterable<Container<?>> {
 
     if (failedVolume.get()) {
       try {
-        LOG.info("Removed {} containers on failed volumes",
-            containerCount.get());
+        LOG.info("Removed {} containers on failed volumes, asked SCM to close {} open EC containers among them",
+            containerCount.get(), openEcCount.get());
         // There are some failed volume(container), send FCR to SCM
         Message report = context.getFullContainerReportDiscardPendingICR();
         context.refreshFullReport(report);
@@ -431,15 +542,6 @@ public class ContainerSet implements Iterable<Container<?>> {
   @Override
   public Iterator<Container<?>> iterator() {
     return containerMap.values().iterator();
-  }
-
-  /**
-   * Return an container Iterator over
-   * {@link ContainerSet#recoveringContainerMap}.
-   * @return {@literal Iterator<Container<?>>}
-   */
-  public Iterator<Map.Entry<Long, Long>> getRecoveringContainerIterator() {
-    return recoveringContainerMap.entrySet().iterator();
   }
 
   /**
@@ -475,6 +577,29 @@ public class ContainerSet implements Iterable<Container<?>> {
   public long containerCount(HddsVolume volume) {
     Objects.requireNonNull(volume, "volume == null");
     return volume.getContainerCount();
+  }
+
+  /**
+   * Count the OPEN containers on each storage volume, keyed by volume storageID.
+   * Used by the node report so Recon can show open-container distribution per disk.
+   *
+   * @return map of volume storageID to its OPEN container count
+   */
+  public Map<String, Long> getOpenContainerCountsByVolume() {
+    Map<String, Long> counts = new HashMap<>();
+    Iterator<Map.Entry<Long, Container<?>>> iterator = getContainerMapIterator();
+    while (iterator.hasNext()) {
+      Container<?> container = iterator.next().getValue();
+      if (container.getContainerState() != State.OPEN) {
+        continue;
+      }
+      HddsVolume volume = container.getContainerData().getVolume();
+      if (volume == null) {
+        continue;
+      }
+      counts.merge(volume.getStorageID(), 1L, Long::sum);
+    }
+    return counts;
   }
 
   /**
@@ -572,6 +697,21 @@ public class ContainerSet implements Iterable<Container<?>> {
     return missingContainerSet;
   }
 
+  private boolean isDeletedInContainerTable(long containerId) {
+    if (containerMetadataStore == null) {
+      return false;
+    }
+    try {
+      final ContainerCreateInfo info =
+          containerMetadataStore.getContainerCreateInfoTable().get(ContainerID.valueOf(containerId));
+      return info != null && info.getState() == State.DELETED;
+    } catch (IOException e) {
+      LOG.warn("Failed to read the witnessed container DB for container {}, treating it as not deleted",
+          containerId, e);
+      return false;
+    }
+  }
+
   /**
    * Builds the missing container set by taking a diff between total no
    * containers actually found and number of containers which actually
@@ -586,6 +726,10 @@ public class ContainerSet implements Iterable<Container<?>> {
     container2BCSIDMap.entrySet().parallelStream().forEach((mapEntry) -> {
       final long id = getId.applyAsLong(mapEntry.getKey());
       if (!containerMap.containsKey(id)) {
+        if (isDeletedInContainerTable(id)) {
+          LOG.debug("Container {} was deleted, not adding it to missing container set.", id);
+          return;
+        }
         LOG.warn("Adding container {} to missing container set.", id);
         missingContainerSet.add(id);
       } else {

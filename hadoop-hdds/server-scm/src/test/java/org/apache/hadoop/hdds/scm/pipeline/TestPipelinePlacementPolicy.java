@@ -19,6 +19,7 @@ package org.apache.hadoop.hdds.scm.pipeline;
 
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.ONE;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.THREE;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.CHAINED;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.RATIS;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.STAND_ALONE;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT;
@@ -41,7 +42,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
@@ -49,6 +49,7 @@ import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
+import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.protocol.MockDatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
@@ -134,7 +135,7 @@ public class TestPipelinePlacementPolicy {
         .setSCMDBTransactionBuffer(scmhaManager.getDBTransactionBuffer())
         .build();
     placementPolicy = new PipelinePlacementPolicy(
-        nodeManager, stateManager, conf);
+        nodeManager, stateManager, conf, RATIS);
   }
 
   @AfterEach
@@ -189,7 +190,7 @@ public class TestPipelinePlacementPolicy {
     //    nodeManager.getClusterNetworkTopologyMap(), anchor, excludedNodes);
     assertThat(excludedNodes).doesNotContain(nextNode);
     // next node should not be the same as anchor.
-    assertNotSame(anchor.getUuid(), nextNode.getUuid());
+    assertNotSame(anchor.getID(), nextNode.getID());
     // next node should be on the same rack based on topology.
     assertEquals(anchor.getNetworkLocation(), nextNode.getNetworkLocation());
   }
@@ -214,7 +215,7 @@ public class TestPipelinePlacementPolicy {
         .build();
 
     PipelinePlacementPolicy localPlacementPolicy = new PipelinePlacementPolicy(
-        localNodeManager, tempPipelineStateManager, conf);
+        localNodeManager, tempPipelineStateManager, conf, RATIS);
     int nodesRequired = HddsProtos.ReplicationFactor.THREE.getNumber();
     List<DatanodeDetails> results = localPlacementPolicy.chooseDatanodes(
         new ArrayList<>(datanodes.size()),
@@ -251,13 +252,14 @@ public class TestPipelinePlacementPolicy {
         .build();
 
     PipelinePlacementPolicy localPlacementPolicy = new PipelinePlacementPolicy(
-        localNodeManager, tempPipelineStateManager, conf);
+        localNodeManager, tempPipelineStateManager, conf, RATIS);
     int nodesRequired = HddsProtos.ReplicationFactor.THREE.getNumber();
 
     String expectedMessageSubstring = "Unable to find enough nodes that meet " +
         "the space requirement";
 
     // A huge container size
+    localNodeManager.setPendingContainerMaxSize(200 * OzoneConsts.TB);
     SCMException ex =
         assertThrows(SCMException.class,
             () -> localPlacementPolicy.chooseDatanodes(new ArrayList<>(datanodes.size()),
@@ -291,7 +293,7 @@ public class TestPipelinePlacementPolicy {
             .setNodes(nodes)
             .build();
         HddsProtos.Pipeline pipelineProto = pipeline.getProtobufMessage(
-            ClientVersion.CURRENT_VERSION);
+            ClientVersion.CURRENT);
         nodeManager.addPipeline(pipeline);
         stateManager.addPipeline(pipelineProto);
       } catch (SCMException e) {
@@ -388,15 +390,14 @@ public class TestPipelinePlacementPolicy {
 
   private DatanodeDetails overwriteLocationInNode(
       DatanodeDetails datanode, Node node) {
-    DatanodeDetails result = DatanodeDetails.newBuilder()
-        .setUuid(datanode.getUuid())
+    return DatanodeDetails.newBuilder()
+        .setID(datanode.getID())
         .setHostName(datanode.getHostName())
         .setIpAddress(datanode.getIpAddress())
         .addPort(datanode.getStandalonePort())
         .addPort(datanode.getRatisPort())
         .addPort(datanode.getRestPort())
         .setNetworkLocation(node.getNetworkLocation()).build();
-    return result;
   }
 
   private List<DatanodeDetails> overWriteLocationInNodes(
@@ -427,7 +428,7 @@ public class TestPipelinePlacementPolicy {
     // NODES should be sufficient.
     assertEquals(nodesRequired, pickedNodes1.size());
     // make sure pipeline placement policy won't select duplicated NODES.
-    assertTrue(checkDuplicateNodesUUID(pickedNodes1));
+    assertTrue(checkDuplicateNodesID(pickedNodes1));
 
     // majority of healthy NODES are heavily engaged in pipelines.
     int majorityHeavy = healthyNodes.size() / 2 + 2;
@@ -462,7 +463,7 @@ public class TestPipelinePlacementPolicy {
     nodeManager = new MockNodeManager(cluster, getNodesWithRackAwareness(),
         false, PIPELINE_PLACEMENT_MAX_NODES_COUNT);
     placementPolicy = new PipelinePlacementPolicy(
-        nodeManager, stateManager, conf);
+        nodeManager, stateManager, conf, RATIS);
 
     List<DatanodeDetails> dns = new ArrayList<>();
     dns.add(MockDatanodeDetails
@@ -516,7 +517,7 @@ public class TestPipelinePlacementPolicy {
     nodeManager = new MockNodeManager(localCluster, new ArrayList<>(),
         false, PIPELINE_PLACEMENT_MAX_NODES_COUNT);
     placementPolicy = new PipelinePlacementPolicy(
-        nodeManager, stateManager, conf);
+        nodeManager, stateManager, conf, RATIS);
 
     List<DatanodeDetails> dns = new ArrayList<>();
     dns.add(MockDatanodeDetails
@@ -604,15 +605,15 @@ public class TestPipelinePlacementPolicy {
     nodeManager = new MockNodeManager(cluster, dns,
         false, PIPELINE_PLACEMENT_MAX_NODES_COUNT);
     placementPolicy = new PipelinePlacementPolicy(
-        nodeManager, stateManager, conf);
+        nodeManager, stateManager, conf, RATIS);
     return dns;
   }
 
-  private boolean checkDuplicateNodesUUID(List<DatanodeDetails> nodes) {
-    HashSet<UUID> uuids = nodes.stream().
-        map(DatanodeDetails::getUuid).
+  private boolean checkDuplicateNodesID(List<DatanodeDetails> nodes) {
+    HashSet<DatanodeID> ids = nodes.stream().
+        map(DatanodeDetails::getID).
         collect(Collectors.toCollection(HashSet::new));
-    return uuids.size() == nodes.size();
+    return ids.size() == nodes.size();
   }
 
   private void insertHeavyNodesIntoNodeManager(
@@ -648,7 +649,7 @@ public class TestPipelinePlacementPolicy {
               .build();
 
           pipelineProto = pipeline.getProtobufMessage(
-              ClientVersion.CURRENT_VERSION);
+              ClientVersion.CURRENT);
           nodeManager.addPipeline(pipeline);
           stateManager.addPipeline(pipelineProto);
           pipelineCount++;
@@ -745,7 +746,7 @@ public class TestPipelinePlacementPolicy {
         .build();
 
     PipelinePlacementPolicy localPolicy = new PipelinePlacementPolicy(
-        localNodeManager, localStateManager, localConf);
+        localNodeManager, localStateManager, localConf, RATIS);
 
     List<DatanodeDetails> healthy =
         localNodeManager.getNodes(NodeStatus.inServiceHealthy());
@@ -776,6 +777,30 @@ public class TestPipelinePlacementPolicy {
     assertThat(chosen).doesNotContain(target);
   }
 
+  @Test
+  public void testPipelineLimitCountsOnlySameReplicationType() throws Exception {
+    final List<DatanodeDetails> healthy = nodeManager.getNodes(NodeStatus.inServiceHealthy());
+    final DatanodeDetails target = healthy.get(0);
+    final List<DatanodeDetails> dns = new ArrayList<>();
+    dns.add(target);
+    dns.add(healthy.get(1));
+    dns.add(healthy.get(2));
+    for (int i = 0; i < PIPELINE_LOAD_LIMIT; i++) {
+      createPipelineWithReplicationConfig(dns, RATIS, THREE);
+    }
+    createPipelineWithReplicationConfig(dns, CHAINED, THREE);
+
+    assertEquals(PIPELINE_LOAD_LIMIT, PipelinePlacementPolicy.currentPipelineCount(
+        nodeManager, stateManager, target, RATIS));
+    assertEquals(1, PipelinePlacementPolicy.currentPipelineCount(nodeManager, stateManager, target, CHAINED));
+
+    // The target has reached its RATIS pipeline limit but not its CHAINED pipeline limit.
+    final PipelinePlacementPolicy chainedPolicy = new PipelinePlacementPolicy(
+        nodeManager, stateManager, conf, CHAINED);
+    assertThat(placementPolicy.filterPipelineLimit(healthy)).doesNotContain(target);
+    assertThat(chainedPolicy.filterPipelineLimit(healthy)).contains(target);
+  }
+
   private void createPipelineWithReplicationConfig(List<DatanodeDetails> dnList,
                                                    HddsProtos.ReplicationType
                                                        replicationType,
@@ -791,7 +816,7 @@ public class TestPipelinePlacementPolicy {
         .build();
 
     HddsProtos.Pipeline pipelineProto = pipeline.getProtobufMessage(
-        ClientVersion.CURRENT_VERSION);
+        ClientVersion.CURRENT);
     nodeManager.addPipeline(pipeline);
     stateManager.addPipeline(pipelineProto);
   }

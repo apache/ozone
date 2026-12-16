@@ -19,6 +19,7 @@ package org.apache.hadoop.hdds.scm;
 
 import java.io.IOException;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
+import org.apache.hadoop.hdds.scm.storage.ShortCircuitStreamCache;
 
 /**
  * Interface to provide XceiverClient when needed.
@@ -52,8 +53,10 @@ public interface XceiverClientFactory extends AutoCloseable {
    * @return XceiverClientSpi connected to a container
    * @throws IOException if a XceiverClientSpi cannot be acquired
    */
-  XceiverClientSpi acquireClientForReadData(Pipeline pipeline)
-      throws IOException;
+  default XceiverClientSpi acquireClientForReadData(Pipeline pipeline)
+      throws IOException {
+    return acquireClientForReadData(pipeline, false);
+  }
 
   /**
    * Releases a read XceiverClientSpi after use.
@@ -72,10 +75,26 @@ public interface XceiverClientFactory extends AutoCloseable {
    * @return XceiverClientSpi connected to a container
    * @throws IOException if a XceiverClientSpi cannot be acquired
    */
-  XceiverClientSpi acquireClient(Pipeline pipeline, boolean topologyAware)
+  XceiverClientSpi acquireClient(Pipeline pipeline, boolean topologyAware) throws IOException;
+
+  XceiverClientSpi acquireClientForReadData(Pipeline pipeline, boolean allowShortCircuit)
       throws IOException;
 
-  void releaseClient(XceiverClientSpi xceiverClient, boolean invalidateClient,
-                     boolean topologyAware);
+  XceiverClientSpi acquireClient(Pipeline pipeline, boolean topologyAware, boolean allowShortCircuit)
+      throws IOException;
 
+  void releaseClient(XceiverClientSpi xceiverClient, boolean invalidateClient, boolean topologyAware);
+
+  default boolean isShortCircuitEnabled() {
+    return false;
+  }
+
+  default boolean isShortCircuitReady() {
+    return false;
+  }
+
+  /** @return the cache of local block replicas for short-circuit read, or null if not available. */
+  default ShortCircuitStreamCache getShortCircuitStreamCache() {
+    return null;
+  }
 }

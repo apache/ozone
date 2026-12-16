@@ -56,6 +56,10 @@ public class ListIterator {
    * Entry to be added to the heap.
    */
   public static class HeapEntry implements Comparable<HeapEntry> {
+    private static final Comparator<HeapEntry> COMPARATOR =
+        Comparator.comparing(HeapEntry::getKey)
+            .thenComparingInt(HeapEntry::getEntryIteratorId);
+
     private final int entryIteratorId;
     private final String tableName;
     private final String key;
@@ -87,8 +91,7 @@ public class ListIterator {
 
     @Override
     public int compareTo(HeapEntry other) {
-      return Comparator.comparing(HeapEntry::getKey)
-          .thenComparing(HeapEntry::getEntryIteratorId).compare(this, other);
+      return COMPARATOR.compare(this, other);
     }
 
     @Override
@@ -115,12 +118,18 @@ public class ListIterator {
   public static class DbTableIter<Value> implements
       ClosableIterator {
     private final int entryIteratorId;
-    private final TableIterator<String,
-        ? extends Table.KeyValue<String, Value>> tableIterator;
+    private final TableIterator<String, Table.KeyValue<String, Value>> tableIterator;
 
     private final Table<String, Value> table;
+    private final String prefixKey;
+    private final String startKey;
     private HeapEntry currentEntry;
     private Predicate<String> doesKeyExistInCache;
+    // Defer the startKey seek until the first getNextKey() so it runs after
+    // MinHeapIterator releases the bucket read lock. A seek over a large
+    // RocksDB tombstone chain can take tens of milliseconds, and performing it
+    // under the lock blocks the OM write-apply thread (HDDS-16289).
+    private boolean seekInitialized;
 
     DbTableIter(int entryIteratorId, Table<String, Value> table,
                 String prefixKey, String startKey,
@@ -128,24 +137,28 @@ public class ListIterator {
       this.entryIteratorId = entryIteratorId;
       this.table = table;
       this.tableIterator = table.iterator(prefixKey);
+      this.prefixKey = prefixKey;
+      this.startKey = startKey;
       this.currentEntry = null;
       this.doesKeyExistInCache = doesKeyExistInCache;
-
-      // only seek for the start key if the start key is lexicographically
-      // after the prefix key. For example
-      // Prefix key = 1024/c, Start key = 1024/a
-      // then do not seek for the start key
-      //
-      // on the other hand,
-      // Prefix key = 1024/a, Start key = 1024/c
-      // then seek for the start key
-      if (!StringUtils.isBlank(startKey) &&
-          startKey.compareTo(prefixKey) > 0) {
-        tableIterator.seek(startKey);
-      }
     }
 
     private void getNextKey() throws IOException {
+      if (!seekInitialized) {
+        // only seek for the start key if the start key is lexicographically
+        // after the prefix key. For example
+        // Prefix key = 1024/c, Start key = 1024/a
+        // then do not seek for the start key
+        //
+        // on the other hand,
+        // Prefix key = 1024/a, Start key = 1024/c
+        // then seek for the start key
+        if (!StringUtils.isBlank(startKey) &&
+            startKey.compareTo(prefixKey) > 0) {
+          tableIterator.seek(startKey);
+        }
+        seekInitialized = true;
+      }
       while (tableIterator.hasNext() && currentEntry == null) {
         Table.KeyValue<String, Value> entry = tableIterator.next();
         String entryKey = entry.getKey();

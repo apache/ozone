@@ -26,6 +26,7 @@ import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.KEY_TABLE;
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.VOLUME_TABLE;
 import static org.apache.hadoop.ozone.om.lock.DAGLeveledResource.BOOTSTRAP_LOCK;
 import static org.apache.hadoop.ozone.om.lock.DAGLeveledResource.SNAPSHOT_DB_CONTENT_LOCK;
+import static org.apache.hadoop.ozone.om.snapshot.defrag.SnapshotDefragService.DefragCheckResult;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -52,7 +53,9 @@ import com.google.common.collect.ImmutableSet;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -61,6 +64,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -73,17 +77,19 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.StringUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.utils.RocksDBStoreMetrics;
 import org.apache.hadoop.hdds.utils.db.CodecBuffer;
 import org.apache.hadoop.hdds.utils.db.CodecBufferCodec;
 import org.apache.hadoop.hdds.utils.db.CodecException;
 import org.apache.hadoop.hdds.utils.db.DBCheckpoint;
 import org.apache.hadoop.hdds.utils.db.DBStore;
+import org.apache.hadoop.hdds.utils.db.DBStoreBuilder;
 import org.apache.hadoop.hdds.utils.db.InMemoryTestTable;
 import org.apache.hadoop.hdds.utils.db.ManagedRawSSTFileReader;
 import org.apache.hadoop.hdds.utils.db.RDBSstFileWriter;
+import org.apache.hadoop.hdds.utils.db.RDBStore;
 import org.apache.hadoop.hdds.utils.db.RocksDBCheckpoint;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.SstFileSetReader;
@@ -91,6 +97,7 @@ import org.apache.hadoop.hdds.utils.db.StringCodec;
 import org.apache.hadoop.hdds.utils.db.StringInMemoryTestTable;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.TablePrefixInfo;
+import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMPerformanceMetrics;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
@@ -107,10 +114,12 @@ import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
 import org.apache.hadoop.ozone.om.snapshot.OmSnapshotLocalDataManager;
 import org.apache.hadoop.ozone.om.snapshot.OmSnapshotLocalDataManager.WritableOmSnapshotLocalDataProvider;
 import org.apache.hadoop.ozone.om.snapshot.SnapshotUtils;
+import org.apache.hadoop.ozone.om.snapshot.defrag.SnapshotDefragService.DefragCheckResult;
 import org.apache.hadoop.ozone.om.snapshot.diff.delta.CompositeDeltaDiffComputer;
 import org.apache.hadoop.ozone.om.snapshot.diff.delta.DeltaFileComputer;
-import org.apache.hadoop.ozone.om.upgrade.OMLayoutVersionManager;
-import org.apache.hadoop.ozone.upgrade.LayoutFeature;
+import org.apache.hadoop.ozone.om.snapshot.diff.delta.DeltaFileComputer.DeltaFile;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
 import org.apache.hadoop.ozone.util.ClosableIterator;
 import org.apache.ozone.rocksdb.util.SstFileInfo;
 import org.apache.ratis.util.function.UncheckedAutoCloseableSupplier;
@@ -120,6 +129,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
@@ -128,6 +138,7 @@ import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
+import org.rocksdb.LiveFileMetaData;
 
 /**
  * Unit tests for SnapshotDefragService.
@@ -149,9 +160,6 @@ public class TestSnapshotDefragService {
   @Mock
   private IOzoneManagerLock omLock;
 
-  @Mock
-  private OMLayoutVersionManager versionManager;
-
   private DeltaFileComputer deltaFileComputer;
 
   @Mock
@@ -168,10 +176,16 @@ public class TestSnapshotDefragService {
   private Map<String, CodecBuffer> dummyTableValues;
   private Set<CodecBuffer> closeSet = new HashSet<>();
 
+  private enum LiveSstType {
+    DB_GENERATED,
+    PREVIOUSLY_INGESTED
+  }
+
   @BeforeEach
   public void setup() throws IOException {
     mocks = MockitoAnnotations.openMocks(this);
     configuration = new OzoneConfiguration();
+    OMVersionManager versionManager = OMVersionManagerTestUtils.mockFinalizedOmVersionManager();
 
     // Setup basic mocks
     when(ozoneManager.getOmSnapshotManager()).thenReturn(omSnapshotManager);
@@ -186,7 +200,6 @@ public class TestSnapshotDefragService {
     when(omSnapshotManager.getSnapshotLocalDataManager()).thenReturn(snapshotLocalDataManager);
     when(metadataManager.getLock()).thenReturn(omLock);
     when(metadataManager.getSnapshotParentDir()).thenReturn(tempDir);
-    when(versionManager.isAllowed(any(LayoutFeature.class))).thenReturn(true);
     try (MockedConstruction<CompositeDeltaDiffComputer> compositeDeltaDiffComputer =
              mockConstruction(CompositeDeltaDiffComputer.class)) {
       // Initialize service
@@ -220,6 +233,83 @@ public class TestSnapshotDefragService {
 
   private String getFromCodecBuffer(CodecBuffer buffer) {
     return StringCodec.get().fromCodecBuffer(buffer);
+  }
+
+  private void putString(Table<String, CodecBuffer> table, String key,
+                         String value) throws RocksDatabaseException, CodecException {
+    table.put(key, StringCodec.get().toDirectCodecBuffer(value));
+  }
+
+  private DBStore createDBStore(String name, String tableName)
+      throws RocksDatabaseException {
+    return DBStoreBuilder.newBuilder(configuration)
+        .setName(name)
+        .setPath(tempDir)
+        .addTable(tableName)
+        .build();
+  }
+
+  private Path createLiveSstDelta(DBStore sourceStore, String tableName,
+                                  String key, LiveSstType liveSstType) throws Exception {
+    Table<String, CodecBuffer> sourceTable = sourceStore.getTable(
+        tableName, StringCodec.get(), CodecBufferCodec.get(true));
+    putString(sourceTable, key, "source-value");
+    sourceStore.flushDB();
+    Set<String> liveFilesBeforeIngestion = ((RDBStore) sourceStore).getDb()
+        .getLiveFilesMetaData().stream()
+        .map(LiveFileMetaData::fileName)
+        .collect(Collectors.toSet());
+
+    if (liveSstType == LiveSstType.PREVIOUSLY_INGESTED) {
+      File externalFile = tempDir.resolve("external-" + UUID.randomUUID()
+          + ".sst").toFile();
+      try (RDBSstFileWriter writer = new RDBSstFileWriter(externalFile);
+           CodecBuffer keyBuffer = StringCodec.get().toDirectCodecBuffer(key);
+           CodecBuffer valueBuffer = StringCodec.get()
+               .toDirectCodecBuffer("ingested-value")) {
+        writer.put(keyBuffer, valueBuffer);
+      }
+      sourceTable.loadFromFile(externalFile);
+    }
+
+    List<LiveFileMetaData> candidateFiles = ((RDBStore) sourceStore).getDb()
+        .getLiveFilesMetaData().stream()
+        .filter(file -> tableName.equals(
+            StringUtils.bytes2String(file.columnFamilyName())))
+        .filter(file -> liveSstType != LiveSstType.PREVIOUSLY_INGESTED ||
+            !liveFilesBeforeIngestion.contains(file.fileName()))
+        .collect(Collectors.toList());
+    if (candidateFiles.size() != 1) {
+      throw new IllegalStateException("Expected one live SST file, found " +
+          candidateFiles.size());
+    }
+    LiveFileMetaData liveFile = candidateFiles.get(0);
+    Path sourceFile = Paths.get(liveFile.path(), liveFile.fileName());
+    Path deltaFile = tempDir.resolve("delta-" + UUID.randomUUID() + ".sst");
+    Files.createLink(deltaFile, sourceFile);
+    return deltaFile;
+  }
+
+  private void createMockSnapshot(SnapshotInfo snapshotInfo,
+                                  DBStore snapshotStore) throws IOException {
+    OmSnapshot snapshot = mock(OmSnapshot.class);
+    UncheckedAutoCloseableSupplier<OmSnapshot> snapshotSupplier =
+        new UncheckedAutoCloseableSupplier<OmSnapshot>() {
+          @Override
+          public void close() {
+          }
+
+          @Override
+          public OmSnapshot get() {
+            return snapshot;
+          }
+        };
+    OMMetadataManager snapshotMetadataManager = mock(OMMetadataManager.class);
+    when(snapshot.getMetadataManager()).thenReturn(snapshotMetadataManager);
+    when(snapshotMetadataManager.getStore()).thenReturn(snapshotStore);
+    when(omSnapshotManager.getActiveSnapshot(
+        eq(snapshotInfo.getVolumeName()), eq(snapshotInfo.getBucketName()),
+        eq(snapshotInfo.getName()))).thenReturn(snapshotSupplier);
   }
 
   @AfterEach
@@ -267,10 +357,10 @@ public class TestSnapshotDefragService {
     Map<Integer, OmSnapshotLocalData.VersionMeta> versionMap = ImmutableMap.of(1, versionInfo);
     when(localData.getVersionSstFileInfos()).thenReturn(versionMap);
 
-    Pair<Boolean, Integer> result = defragService.needsDefragmentation(snapshotInfo);
+    DefragCheckResult result = defragService.needsDefragmentation(snapshotInfo);
 
-    assertFalse(result.getLeft());
-    assertEquals(1, result.getRight());
+    assertFalse(result.needsDefrag());
+    assertEquals(1, result.version());
     verify(provider).commit();
     verify(provider).close();
   }
@@ -293,10 +383,10 @@ public class TestSnapshotDefragService {
     int version = ThreadLocalRandom.current().nextInt(100);
     when(localData.getVersion()).thenReturn(version);
 
-    Pair<Boolean, Integer> result = defragService.needsDefragmentation(snapshotInfo);
+    DefragCheckResult result = defragService.needsDefragmentation(snapshotInfo);
 
-    assertTrue(result.getLeft());
-    assertEquals(version, result.getRight());
+    assertTrue(result.needsDefrag());
+    assertEquals(version, result.version());
     verify(provider).close();
   }
 
@@ -458,6 +548,20 @@ public class TestSnapshotDefragService {
     );
   }
 
+  private static String rocksDBMetricsSourceName(Path dbLocation) {
+    return RocksDBStoreMetrics.ROCKSDB_CONTEXT_PREFIX + dbLocation.getFileName();
+  }
+
+  private static void assertNoRocksDBMetrics(Path dbLocation) {
+    assertNull(DefaultMetricsSystem.instance().getSource(
+        rocksDBMetricsSourceName(dbLocation)));
+  }
+
+  private static void assertRocksDBMetricsRegistered(Path dbLocation) {
+    assertNotNull(DefaultMetricsSystem.instance().getSource(
+        rocksDBMetricsSourceName(dbLocation)));
+  }
+
   private Map<String, Map<String, String>> createTableContents(Path path, String keyPrefix) throws IOException {
     DBCheckpoint snapshotCheckpointLocation = new RocksDBCheckpoint(path);
     Map<String, Map<String, String>> tableContents = new HashMap<>();
@@ -525,7 +629,70 @@ public class TestSnapshotDefragService {
           .filter(e -> !incrementalTables.contains(e.getKey()))
           .forEach(e -> e.getValue().clear());
       assertContents(tableContents, result.getStore());
+      assertNoRocksDBMetrics(result.getStore().getDbLocation().toPath());
     }
+  }
+
+  @Test
+  public void testCreateCheckpointCleansUpAfterOpenFailure() throws Exception {
+    SnapshotInfo snapshotInfo = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap1");
+    Path checkpointPath = tempDir.resolve("tmp_defrag").resolve("checkpoint-" + UUID.randomUUID());
+    Files.createDirectories(checkpointPath);
+    DBCheckpoint checkpoint = new RocksDBCheckpoint(checkpointPath);
+    DBStore snapshotStore = mock(DBStore.class);
+    when(snapshotStore.getCheckpoint(anyString(), eq(true))).thenReturn(checkpoint);
+    createMockSnapshot(snapshotInfo, snapshotStore);
+
+    SnapshotDefragService spyDefragService = Mockito.spy(defragService);
+    Mockito.doThrow(new IOException("Failed to open checkpoint"))
+        .when(spyDefragService).createDefragCheckpointMetadataManager(eq(checkpoint), eq(false));
+
+    org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+        () -> spyDefragService.createCheckpoint(snapshotInfo, COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+    assertFalse(Files.exists(checkpointPath));
+  }
+
+  @Test
+  public void testCreateCheckpointCleansUpWhenStoreReturnsNull() throws Exception {
+    SnapshotInfo snapshotInfo = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap1");
+    String dbName = "snapshot-" + UUID.randomUUID();
+    Path partialCheckpoint = tempDir.resolve("tmp_defrag").resolve(dbName + "_checkpoint_1");
+    Files.createDirectories(partialCheckpoint);
+    DBStore snapshotStore = mock(DBStore.class);
+    when(snapshotStore.getCheckpoint(anyString(), eq(true))).thenReturn(null);
+    when(snapshotStore.getDbLocation()).thenReturn(tempDir.resolve(dbName).toFile());
+    createMockSnapshot(snapshotInfo, snapshotStore);
+
+    org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+        () -> defragService.createCheckpoint(snapshotInfo, COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+    assertFalse(Files.exists(partialCheckpoint));
+  }
+
+  @Test
+  public void testDefragCheckpointMetadataManagerSkipsRocksDBMetrics() throws Exception {
+    Path checkpointPath = tempDir.resolve("defrag-metrics-" + UUID.randomUUID());
+    createTableContents(checkpointPath, "_metrics_");
+
+    assertNoRocksDBMetrics(checkpointPath);
+    // The generic checkpoint path should keep the existing behavior and
+    // register RocksDB metrics.
+    try (OmMetadataManagerImpl defaultCheckpointMetadataManager =
+             OmMetadataManagerImpl.createCheckpointMetadataManager(
+                 configuration, new RocksDBCheckpoint(checkpointPath), false)) {
+      assertRocksDBMetricsRegistered(
+          defaultCheckpointMetadataManager.getStore().getDbLocation().toPath());
+    }
+    assertNoRocksDBMetrics(checkpointPath);
+
+    // Defrag checkpoint DBs are transient and must not register generic
+    // RocksDB metrics.
+    try (OmMetadataManagerImpl defragCheckpointMetadataManager =
+             defragService.createDefragCheckpointMetadataManager(
+                 new RocksDBCheckpoint(checkpointPath), false)) {
+      assertNoRocksDBMetrics(
+          defragCheckpointMetadataManager.getStore().getDbLocation().toPath());
+    }
+    assertNoRocksDBMetrics(checkpointPath);
   }
 
   private void assertContents(Map<String, Map<String, String>> contents, Path path) throws IOException {
@@ -570,7 +737,7 @@ public class TestSnapshotDefragService {
   }
 
   private void createMockSnapshot(SnapshotInfo snapshotInfo, Map<String, CodecBuffer> tableContents,
-      String... tables) throws IOException {
+                                  String... tables) throws IOException {
     OmSnapshot snapshot = mock(OmSnapshot.class);
     UncheckedAutoCloseableSupplier<OmSnapshot> snapshotSupplier = new UncheckedAutoCloseableSupplier<OmSnapshot>() {
 
@@ -595,12 +762,87 @@ public class TestSnapshotDefragService {
         eq(snapshotInfo.getName()))).thenReturn(snapshotSupplier);
   }
 
+  @ParameterizedTest
+  @EnumSource(LiveSstType.class)
+  public void testRewritesSingleLiveSstBeforeIngestion(
+      LiveSstType liveSstType) throws Exception {
+    String tableName = "cf1";
+    String key = "ab001";
+    String previousValue = "previous-value";
+    String currentValue = "current-value";
+    SnapshotInfo previousSnapshotInfo = createMockSnapshotInfo(
+        UUID.randomUUID(), "vol1", "bucket1", "snap1");
+    SnapshotInfo snapshotInfo = createMockSnapshotInfo(
+        UUID.randomUUID(), "vol1", "bucket1", "snap2");
+    TablePrefixInfo prefixInfo = new TablePrefixInfo(
+        ImmutableMap.of(tableName, "ab"));
+
+    try (DBStore sourceStore = createDBStore(
+        "source-" + liveSstType + "-" + UUID.randomUUID(), tableName);
+         DBStore previousStore = createDBStore(
+             "previous-" + liveSstType + "-" + UUID.randomUUID(), tableName);
+         DBStore snapshotStore = createDBStore(
+             "snapshot-" + liveSstType + "-" + UUID.randomUUID(), tableName);
+         DBStore checkpointStore = createDBStore(
+             "checkpoint-" + liveSstType + "-" + UUID.randomUUID(),
+             tableName)) {
+      putString(previousStore.getTable(
+              tableName, StringCodec.get(), CodecBufferCodec.get(true)),
+          key, previousValue);
+      previousStore.flushDB();
+      putString(snapshotStore.getTable(
+              tableName, StringCodec.get(), CodecBufferCodec.get(true)),
+          key, currentValue);
+      snapshotStore.flushDB();
+      createMockSnapshot(previousSnapshotInfo, previousStore);
+      createMockSnapshot(snapshotInfo, snapshotStore);
+      Path deltaFile = createLiveSstDelta(
+          sourceStore, tableName, key, liveSstType);
+      when(deltaFileComputer.getDeltaFiles(eq(previousSnapshotInfo),
+          eq(snapshotInfo), eq(ImmutableSet.of(tableName))))
+          .thenReturn(ImmutableList.of(new DeltaFile(deltaFile,
+              new SstFileInfo(deltaFile.toFile().getName(), key, key,
+                  tableName))));
+
+      try (MockedConstruction<SstFileSetReader> ignored = mockConstruction(
+          SstFileSetReader.class, (mock, context) -> when(mock
+              .getKeyStreamWithTombstone(anyString(), anyString()))
+              .thenReturn(new ClosableIterator<String>() {
+                private boolean hasNext = true;
+
+                @Override
+                public void close() {
+                }
+
+                @Override
+                public boolean hasNext() {
+                  return hasNext;
+                }
+
+                @Override
+                public String next() {
+                  if (!hasNext) {
+                    throw new NoSuchElementException();
+                  }
+                  hasNext = false;
+                  return key;
+                }
+              }))) {
+        defragService.performIncrementalDefragmentation(previousSnapshotInfo,
+            snapshotInfo, checkpointStore, prefixInfo,
+            ImmutableSet.of(tableName));
+      }
+
+      assertEquals(currentValue, checkpointStore.getTable(
+          tableName, StringCodec.get(), StringCodec.get()).get(key));
+    }
+  }
+
   /**
    * Tests the incremental defragmentation process between two snapshots.
    *
-   * <p>This parameterized test validates the {@code performIncrementalDefragmentation} method
-   * across different version scenarios (0, 1, 2, 10) to ensure proper handling of snapshot
-   * delta files and version-specific optimizations.</p>
+   * <p>This test validates that all snapshot delta files are rewritten into
+   * fresh external SST files before ingestion.</p>
    *
    * <h3>Test Data Generation:</h3>
    * Creates 67,600 synthetic key-value pairs (26×26×100) distributed across two snapshots
@@ -623,38 +865,26 @@ public class TestSnapshotDefragService {
    *   <li>SstFileSetReader mock returns keys with indices 0-4 (i % 6 < 5)</li>
    * </ul>
    *
-   * <h3>Version-Specific Behavior:</h3>
+   * <h3>Expected Behavior:</h3>
    * <ul>
-   *   <li><b>currentVersion == 0 (initial version):</b>
-   *     <ul>
-   *       <li>All incremental tables are dumped to new SST files</li>
-   *       <li>All dumped files are ingested into the checkpoint database</li>
-   *     </ul>
-   *   </li>
-   *   <li><b>currentVersion > 0 (subsequent versions):</b>
-   *     <ul>
-   *       <li>Single delta file tables (cf1) are ingested directly without merging</li>
-   *       <li>Multiple delta file tables (cf2) are merged and dumped before ingestion</li>
-   *       <li>Optimization: avoids unnecessary file I/O for single delta files</li>
-   *     </ul>
-   *   </li>
+   *   <li>Every incremental table is dumped to a fresh external SST file</li>
+   *   <li>All dumped files are ingested into the checkpoint database</li>
+   *   <li>Behavior is independent of snapshot version and delta-file count</li>
    * </ul>
    *
    * <h3>Assertions:</h3>
    * <ul>
-   *   <li>Verifies correct tables are dumped and ingested based on version</li>
+   *   <li>Verifies all incremental tables are dumped and ingested</li>
    *   <li>Validates that only modified keys (i % 6 < 3) appear in delta files</li>
    *   <li>Confirms written values match snap2's values or null for deletions</li>
    *   <li>Ensures all incremental tables are ultimately ingested</li>
    * </ul>
    *
-   * @param currentVersion the snapshot version being defragmented (0 for initial, >0 for subsequent)
    * @throws Exception if any error occurs during the test execution
    */
   @SuppressWarnings("checkstyle:MethodLength")
-  @ParameterizedTest
-  @ValueSource(ints = {0, 1, 2, 10})
-  public void testPerformIncrementalDefragmentation(int currentVersion) throws Exception {
+  @Test
+  public void testPerformIncrementalDefragmentation() throws Exception {
     DBStore checkpointDBStore = mock(DBStore.class);
     String samePrefix = "samePrefix";
     String snap1Prefix = "snap1Prefix";
@@ -708,21 +938,22 @@ public class TestSnapshotDefragService {
     TablePrefixInfo prefixInfo = new TablePrefixInfo(ImmutableMap.of("cf1", "ab", "cf2", "cd",
         "cf3", "ef"));
 
-    List<Pair<Path, SstFileInfo>> deltaFiles = ImmutableList.of(
-        Pair.of(tempDir.resolve("1.sst").toAbsolutePath(), new SstFileInfo("1", "", "", "cf1")),
-        Pair.of(tempDir.resolve("2.sst").toAbsolutePath(), new SstFileInfo("2", "", "", "cf2")),
-        Pair.of(tempDir.resolve("3.sst").toAbsolutePath(), new SstFileInfo("3", "", "", "cf2")));
+    List<DeltaFile> deltaFiles = ImmutableList.of(
+        new DeltaFile(tempDir.resolve("1.sst").toAbsolutePath(), new SstFileInfo("1", "", "", "cf1")),
+        new DeltaFile(tempDir.resolve("2.sst").toAbsolutePath(), new SstFileInfo("2", "", "", "cf2")),
+        new DeltaFile(tempDir.resolve("3.sst").toAbsolutePath(), new SstFileInfo("3", "", "", "cf2")));
     Map<String, String> deltaFileNamesToTableMap = deltaFiles.stream()
-        .collect(Collectors.groupingBy(pair -> pair.getValue().getColumnFamily())).entrySet()
+        .collect(Collectors.groupingBy(deltaFile -> deltaFile.sstFileInfo().getColumnFamily())).entrySet()
         .stream().collect(Collectors.toMap(
-            e -> e.getValue().stream().map(Pair::getKey).map(Path::toString).sorted().collect(Collectors.joining(",")),
+            e -> e.getValue().stream().map(DeltaFile::path).map(Path::toString).sorted()
+                .collect(Collectors.joining(",")),
             Map.Entry::getKey));
-    for (Pair<Path, SstFileInfo> deltaFile : deltaFiles) {
-      assertTrue(deltaFile.getKey().toFile().createNewFile());
+    for (DeltaFile deltaFile : deltaFiles) {
+      assertTrue(deltaFile.path().toFile().createNewFile());
     }
     AtomicReference<String> currentTable = new AtomicReference<>();
     Map<String, String> dumpedFileName = new HashMap<>();
-    Map<Path, List<Pair<String, String>>> deltaFileContents = new HashMap<>();
+    Map<Path, List<DeltaFileEntry>> deltaFileContents = new HashMap<>();
     when(deltaFileComputer.getDeltaFiles(eq(snap1Info), eq(snap2Info), eq(incrementalTables))).thenReturn(deltaFiles);
     try (MockedConstruction<RDBSstFileWriter> rdbSstFileWriter =
              Mockito.mockConstruction(RDBSstFileWriter.class, (mock, context) -> {
@@ -734,12 +965,12 @@ public class TestSnapshotDefragService {
                  String key = StringCodec.get().fromCodecBuffer(i.getArgument(0));
                  String value = StringCodec.get().fromCodecBuffer(i.getArgument(1));
                  deltaFileContents.computeIfAbsent(filePath, k -> new ArrayList<>())
-                     .add(Pair.of(key, value));
+                     .add(new DeltaFileEntry(key, value));
                  return null;
                }).when(mock).put(any(CodecBuffer.class), any(CodecBuffer.class));
                doAnswer(i -> {
                  String key = StringCodec.get().fromCodecBuffer(i.getArgument(0));
-                 deltaFileContents.computeIfAbsent(filePath, k -> new ArrayList<>()).add(Pair.of(key, null));
+                 deltaFileContents.computeIfAbsent(filePath, k -> new ArrayList<>()).add(new DeltaFileEntry(key, null));
                  return null;
                }).when(mock).delete(any(CodecBuffer.class));
              });
@@ -795,28 +1026,20 @@ public class TestSnapshotDefragService {
         String tableName = i.getArgument(0, String.class);
         return checkpointTables.get(tableName);
       }).when(checkpointDBStore).getTable(anyString());
-      defragService.performIncrementalDefragmentation(snap1Info, snap2Info, currentVersion, checkpointDBStore,
+      defragService.performIncrementalDefragmentation(snap1Info, snap2Info, checkpointDBStore,
           prefixInfo, incrementalTables);
-      if (currentVersion == 0) {
-        assertEquals(incrementalTables, new HashSet<>(dumpedFileName.values()));
-        assertEquals(ingestedFiles, dumpedFileName);
-      } else {
-        assertEquals(ImmutableSet.of("cf2"), new HashSet<>(dumpedFileName.values()));
-        assertEquals("cf1", ingestedFiles.get(deltaFiles.get(0).getLeft().toAbsolutePath().toString()));
-        assertEquals(ingestedFiles.entrySet().stream().filter(e -> e.getValue().equals(
-            "cf2")).collect(Collectors.toSet()), dumpedFileName.entrySet().stream().filter(e -> e.getValue().equals(
-            "cf2")).collect(Collectors.toSet()));
-      }
+      assertEquals(incrementalTables, new HashSet<>(dumpedFileName.values()));
+      assertEquals(ingestedFiles, dumpedFileName);
       assertEquals(incrementalTables, new HashSet<>(ingestedFiles.values()));
-      for (Map.Entry<Path, List<Pair<String, String>>> deltaFileContent : deltaFileContents.entrySet()) {
+      for (Map.Entry<Path, List<DeltaFileEntry>> deltaFileContent : deltaFileContents.entrySet()) {
         int idx = 0;
         for (int i = 0; i < 100; i++) {
           String tableName = dumpedFileName.get(deltaFileContent.getKey().toString());
           if (i % 6 < 3) {
             String key = String.format("%s%03d", prefixInfo.getTablePrefix(tableName), i);
-            Pair<String, String> actualKey = deltaFileContent.getValue().get(idx);
+            DeltaFileEntry actualKey = deltaFileContent.getValue().get(idx);
             CodecBuffer value = snap2TableValues.get(key);
-            Pair<String, String> expectedKey = Pair.of(key, value == null ? null :
+            DeltaFileEntry expectedKey = new DeltaFileEntry(key, value == null ? null :
                 StringCodec.get().fromCodecBuffer(value));
             assertEquals(expectedKey, actualKey, "Key mismatch for table " + tableName + " at index " + i);
             idx++;
@@ -848,9 +1071,10 @@ public class TestSnapshotDefragService {
     try (MockedStatic<SnapshotUtils> mockedStatic = Mockito.mockStatic(SnapshotUtils.class)) {
       mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
           eq(snapshotInfo.getSnapshotId()))).thenReturn(snapshotInfo);
-      doReturn(Pair.of(false, 0)).when(spyDefragService).needsDefragmentation(eq(snapshotInfo));
+      doReturn(new DefragCheckResult(false, 2)).when(spyDefragService).needsDefragmentation(eq(snapshotInfo));
       assertFalse(spyDefragService.checkAndDefragSnapshot(chainManager, snapshotInfo.getSnapshotId()));
       verify(snapshotMetrics).incNumSnapshotDefragSnapshotSkipped();
+      verify(omSnapshotManager).deleteSnapshotCheckpointDirectories(snapshotInfo.getSnapshotId(), 1);
     }
   }
 
@@ -876,8 +1100,10 @@ public class TestSnapshotDefragService {
         mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
             eq(previousSnapshotInfo.getSnapshotId()))).thenReturn(previousSnapshotInfo);
       }
+      mockedStatic.when(() -> SnapshotUtils.getActivePathPreviousSnapshot(eq(ozoneManager), eq(chainManager),
+          eq(snapshotInfo))).thenReturn(previousSnapshotInfo);
       SnapshotDefragService spyDefragService = Mockito.spy(defragService);
-      doReturn(Pair.of(true, 10)).when(spyDefragService).needsDefragmentation(eq(snapshotInfo));
+      doReturn(new DefragCheckResult(true, 10)).when(spyDefragService).needsDefragmentation(eq(snapshotInfo));
       OmMetadataManagerImpl checkpointMetadataManager = mock(OmMetadataManagerImpl.class);
       File checkpointPath = tempDir.resolve("checkpoint").toAbsolutePath().toFile();
       DBStore checkpointDBStore = mock(DBStore.class);
@@ -894,7 +1120,7 @@ public class TestSnapshotDefragService {
       IOException defragException = new IOException("Defrag failed");
       if (previousSnapshotExists) {
         Mockito.doThrow(defragException).when(spyDefragService).performIncrementalDefragmentation(
-            eq(previousSnapshotInfo), eq(snapshotInfo), eq(10), eq(checkpointDBStore), eq(prefixInfo),
+            eq(previousSnapshotInfo), eq(snapshotInfo), eq(checkpointDBStore), eq(prefixInfo),
             eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
       } else {
         Mockito.doThrow(defragException).when(spyDefragService).performFullDefragmentation(
@@ -917,6 +1143,71 @@ public class TestSnapshotDefragService {
       verify(snapshotMetrics, Mockito.never()).incNumSnapshotIncDefrag();
       // Verify checkpoint was closed in finally block
       verify(checkpointMetadataManager).close();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testCheckpointCleanupOnDefragFailure(boolean previousSnapshotExists) throws IOException {
+    SnapshotInfo snapshotInfo = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap2");
+    SnapshotInfo previousSnapshotInfo;
+    if (previousSnapshotExists) {
+      previousSnapshotInfo = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap1");
+      snapshotInfo.setPathPreviousSnapshotId(previousSnapshotInfo.getSnapshotId());
+    } else {
+      previousSnapshotInfo = null;
+    }
+
+    SnapshotChainManager chainManager = mock(SnapshotChainManager.class);
+    try (MockedStatic<SnapshotUtils> mockedStatic = Mockito.mockStatic(SnapshotUtils.class)) {
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(snapshotInfo.getSnapshotId()))).thenReturn(snapshotInfo);
+      if (previousSnapshotExists) {
+        mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+            eq(previousSnapshotInfo.getSnapshotId()))).thenReturn(previousSnapshotInfo);
+      }
+      mockedStatic.when(() -> SnapshotUtils.getActivePathPreviousSnapshot(eq(ozoneManager), eq(chainManager),
+          eq(snapshotInfo))).thenReturn(previousSnapshotInfo);
+
+      SnapshotDefragService spyDefragService = Mockito.spy(defragService);
+      doReturn(new DefragCheckResult(true, 10)).when(spyDefragService).needsDefragmentation(eq(snapshotInfo));
+
+      @SuppressWarnings("resource") // Mock object, no actual resource management needed
+      OmMetadataManagerImpl checkpointMetadataManager = mock(OmMetadataManagerImpl.class);
+      File checkpointPath = tempDir.resolve("checkpoint_" + System.nanoTime()).toAbsolutePath().toFile();
+      // Create actual checkpoint directory to verify cleanup
+      assertTrue(checkpointPath.mkdirs(), "Failed to create checkpoint directory for test");
+      assertTrue(checkpointPath.exists(), "Checkpoint directory should exist before defragmentation");
+
+      DBStore checkpointDBStore = mock(DBStore.class);
+      when(checkpointMetadataManager.getStore()).thenReturn(checkpointDBStore);
+      when(checkpointDBStore.getDbLocation()).thenReturn(checkpointPath);
+      doNothing().when(checkpointMetadataManager).close();
+      doReturn(checkpointMetadataManager).when(spyDefragService).createCheckpoint(any(), any());
+
+      TablePrefixInfo prefixInfo = new TablePrefixInfo(Collections.emptyMap());
+      when(metadataManager.getTableBucketPrefix(anyString(), anyString())).thenReturn(prefixInfo);
+
+      // Make the defrag operation throw IOException to simulate failure
+      IOException defragException = new IOException("Defrag failed");
+      if (previousSnapshotExists) {
+        Mockito.doThrow(defragException).when(spyDefragService).performIncrementalDefragmentation(
+            any(), any(), any(), any(), any());
+      } else {
+        Mockito.doThrow(defragException).when(spyDefragService).performFullDefragmentation(
+            any(), any(), any());
+      }
+
+      // Attempt defragmentation and verify exception is thrown
+      IOException thrownException = org.junit.jupiter.api.Assertions.assertThrows(IOException.class,
+          () -> spyDefragService.checkAndDefragSnapshot(chainManager, snapshotInfo.getSnapshotId()));
+      assertEquals("Defrag failed", thrownException.getMessage());
+
+      // Verify that checkpointMetadataManager.close() was called in the finally block
+      // This confirms the finally block executed despite the exception
+      verify(checkpointMetadataManager).close();
+      // Verify that the temporary checkpoint directory was deleted after failure
+      assertFalse(checkpointPath.exists(), "Checkpoint directory should be deleted after defragmentation failure");
     }
   }
 
@@ -985,8 +1276,10 @@ public class TestSnapshotDefragService {
         mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
             eq(previousSnapshotInfo.getSnapshotId()))).thenReturn(previousSnapshotInfo);
       }
+      mockedStatic.when(() -> SnapshotUtils.getActivePathPreviousSnapshot(eq(ozoneManager), eq(chainManager),
+          eq(snapshotInfo))).thenReturn(previousSnapshotInfo);
       SnapshotDefragService spyDefragService = Mockito.spy(defragService);
-      doReturn(Pair.of(true, 10)).when(spyDefragService).needsDefragmentation(eq(snapshotInfo));
+      doReturn(new DefragCheckResult(true, 10)).when(spyDefragService).needsDefragmentation(eq(snapshotInfo));
       OmMetadataManagerImpl checkpointMetadataManager = mock(OmMetadataManagerImpl.class);
       File checkpointPath = tempDir.resolve("checkpoint").toAbsolutePath().toFile();
       DBStore checkpointDBStore = mock(DBStore.class);
@@ -1001,7 +1294,7 @@ public class TestSnapshotDefragService {
       doNothing().when(spyDefragService).performFullDefragmentation(eq(checkpointDBStore), eq(prefixInfo),
           eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
       doNothing().when(spyDefragService).performIncrementalDefragmentation(eq(previousSnapshotInfo),
-          eq(snapshotInfo), eq(10), eq(checkpointDBStore), eq(prefixInfo),
+          eq(snapshotInfo), eq(checkpointDBStore), eq(prefixInfo),
           eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
       AtomicInteger lockAcquired = new AtomicInteger(0);
       AtomicInteger lockReleased = new AtomicInteger(0);
@@ -1050,7 +1343,7 @@ public class TestSnapshotDefragService {
           eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
       if (previousSnapshotExists) {
         verifier.verify(spyDefragService).performIncrementalDefragmentation(eq(previousSnapshotInfo),
-            eq(snapshotInfo), eq(10), eq(checkpointDBStore), eq(prefixInfo),
+            eq(snapshotInfo), eq(checkpointDBStore), eq(prefixInfo),
             eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
       } else {
         verifier.verify(spyDefragService).performFullDefragmentation(eq(checkpointDBStore), eq(prefixInfo),
@@ -1074,6 +1367,163 @@ public class TestSnapshotDefragService {
   }
 
   /**
+   * Regression for HDDS-18010. defrag must not load a deleted path-previous snapshot while purge
+   * has not yet rewired pathPreviousSnapshotId.
+   */
+  @Test
+  public void testCheckAndDefragUsesActivePathPreviousWhenImmediatePreviousIsDeleted() throws IOException {
+    SnapshotInfo snap1 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap1");
+    SnapshotInfo deletedSnap2 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap2");
+    deletedSnap2.setSnapshotStatus(SnapshotInfo.SnapshotStatus.SNAPSHOT_DELETED);
+    deletedSnap2.setPathPreviousSnapshotId(snap1.getSnapshotId());
+    SnapshotInfo snap3 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap3");
+    snap3.setPathPreviousSnapshotId(deletedSnap2.getSnapshotId());
+
+    SnapshotChainManager chainManager = mock(SnapshotChainManager.class);
+    try (MockedStatic<SnapshotUtils> mockedStatic = Mockito.mockStatic(SnapshotUtils.class, CALLS_REAL_METHODS)) {
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(snap3.getSnapshotId()))).thenReturn(snap3);
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(deletedSnap2.getSnapshotId()))).thenReturn(deletedSnap2);
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(snap1.getSnapshotId()))).thenReturn(snap1);
+
+      SnapshotDefragService spyDefragService = Mockito.spy(defragService);
+      doReturn(new DefragCheckResult(true, 10)).when(spyDefragService).needsDefragmentation(eq(snap3));
+      OmMetadataManagerImpl checkpointMetadataManager = mock(OmMetadataManagerImpl.class);
+      File checkpointPath = tempDir.resolve("checkpoint").toAbsolutePath().toFile();
+      DBStore checkpointDBStore = mock(DBStore.class);
+      when(checkpointMetadataManager.getStore()).thenReturn(checkpointDBStore);
+      when(checkpointDBStore.getDbLocation()).thenReturn(checkpointPath);
+      doReturn(checkpointMetadataManager).when(spyDefragService).createCheckpoint(eq(snap1),
+          eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      TablePrefixInfo prefixInfo = new TablePrefixInfo(Collections.emptyMap());
+      when(metadataManager.getTableBucketPrefix(eq(snap3.getVolumeName()), eq(snap3.getBucketName())))
+          .thenReturn(prefixInfo);
+      doNothing().when(spyDefragService).performIncrementalDefragmentation(eq(snap1), eq(snap3),
+          eq(checkpointDBStore), eq(prefixInfo), eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      when(omLock.acquireWriteLocks(eq(SNAPSHOT_DB_CONTENT_LOCK), anyCollection()))
+          .thenReturn(OMLockDetails.EMPTY_DETAILS_LOCK_ACQUIRED);
+      when(omLock.releaseWriteLocks(eq(SNAPSHOT_DB_CONTENT_LOCK), anyCollection()))
+          .thenReturn(OMLockDetails.EMPTY_DETAILS_LOCK_NOT_ACQUIRED);
+      doNothing().when(spyDefragService).ingestNonIncrementalTables(any(), any(), any(), any());
+      doNothing().when(checkpointMetadataManager).close();
+      doReturn(1).when(spyDefragService).atomicSwitchSnapshotDB(eq(snap3.getSnapshotId()), any());
+      doNothing().when(omSnapshotManager).deleteSnapshotCheckpointDirectories(eq(snap3.getSnapshotId()), eq(1));
+
+      assertTrue(spyDefragService.checkAndDefragSnapshot(chainManager, snap3.getSnapshotId()));
+      verify(spyDefragService).createCheckpoint(eq(snap1), eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      verify(spyDefragService).performIncrementalDefragmentation(eq(snap1), eq(snap3), eq(checkpointDBStore),
+          eq(prefixInfo), eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      verify(spyDefragService, Mockito.never()).performFullDefragmentation(any(), any(), any());
+    }
+  }
+
+  @Test
+  public void testCheckAndDefragSkipsMultipleDeletedPathPreviousSnapshots() throws IOException {
+    SnapshotInfo snap1 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap1");
+    SnapshotInfo deletedSnap2 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap2");
+    deletedSnap2.setSnapshotStatus(SnapshotInfo.SnapshotStatus.SNAPSHOT_DELETED);
+    deletedSnap2.setPathPreviousSnapshotId(snap1.getSnapshotId());
+    SnapshotInfo deletedSnap3 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap3");
+    deletedSnap3.setSnapshotStatus(SnapshotInfo.SnapshotStatus.SNAPSHOT_DELETED);
+    deletedSnap3.setPathPreviousSnapshotId(deletedSnap2.getSnapshotId());
+    SnapshotInfo snap4 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap4");
+    snap4.setPathPreviousSnapshotId(deletedSnap3.getSnapshotId());
+
+    SnapshotChainManager chainManager = mock(SnapshotChainManager.class);
+    try (MockedStatic<SnapshotUtils> mockedStatic = Mockito.mockStatic(SnapshotUtils.class, CALLS_REAL_METHODS)) {
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(snap4.getSnapshotId()))).thenReturn(snap4);
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(deletedSnap3.getSnapshotId()))).thenReturn(deletedSnap3);
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(deletedSnap2.getSnapshotId()))).thenReturn(deletedSnap2);
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(snap1.getSnapshotId()))).thenReturn(snap1);
+
+      SnapshotDefragService spyDefragService = Mockito.spy(defragService);
+      doReturn(new DefragCheckResult(true, 10)).when(spyDefragService).needsDefragmentation(eq(snap4));
+      OmMetadataManagerImpl checkpointMetadataManager = mock(OmMetadataManagerImpl.class);
+      File checkpointPath = tempDir.resolve("checkpoint").toAbsolutePath().toFile();
+      DBStore checkpointDBStore = mock(DBStore.class);
+      when(checkpointMetadataManager.getStore()).thenReturn(checkpointDBStore);
+      when(checkpointDBStore.getDbLocation()).thenReturn(checkpointPath);
+      doReturn(checkpointMetadataManager).when(spyDefragService).createCheckpoint(eq(snap1),
+          eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      TablePrefixInfo prefixInfo = new TablePrefixInfo(Collections.emptyMap());
+      when(metadataManager.getTableBucketPrefix(eq(snap4.getVolumeName()), eq(snap4.getBucketName())))
+          .thenReturn(prefixInfo);
+      doNothing().when(spyDefragService).performIncrementalDefragmentation(eq(snap1), eq(snap4),
+          eq(checkpointDBStore), eq(prefixInfo), eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      when(omLock.acquireWriteLocks(eq(SNAPSHOT_DB_CONTENT_LOCK), anyCollection()))
+          .thenReturn(OMLockDetails.EMPTY_DETAILS_LOCK_ACQUIRED);
+      when(omLock.releaseWriteLocks(eq(SNAPSHOT_DB_CONTENT_LOCK), anyCollection()))
+          .thenReturn(OMLockDetails.EMPTY_DETAILS_LOCK_NOT_ACQUIRED);
+      doNothing().when(spyDefragService).ingestNonIncrementalTables(any(), any(), any(), any());
+      doNothing().when(checkpointMetadataManager).close();
+      doReturn(1).when(spyDefragService).atomicSwitchSnapshotDB(eq(snap4.getSnapshotId()), any());
+      doNothing().when(omSnapshotManager).deleteSnapshotCheckpointDirectories(eq(snap4.getSnapshotId()), eq(1));
+
+      assertTrue(spyDefragService.checkAndDefragSnapshot(chainManager, snap4.getSnapshotId()));
+      verify(spyDefragService).createCheckpoint(eq(snap1), eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      verify(spyDefragService).performIncrementalDefragmentation(eq(snap1), eq(snap4), eq(checkpointDBStore),
+          eq(prefixInfo), eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      verify(spyDefragService, Mockito.never()).performFullDefragmentation(any(), any(), any());
+    }
+  }
+
+  @Test
+  public void testCheckAndDefragFullDefragWhenNoActivePathPreviousRemains() throws IOException {
+    SnapshotInfo deletedSnap1 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap1");
+    deletedSnap1.setSnapshotStatus(SnapshotInfo.SnapshotStatus.SNAPSHOT_DELETED);
+    SnapshotInfo deletedSnap2 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap2");
+    deletedSnap2.setSnapshotStatus(SnapshotInfo.SnapshotStatus.SNAPSHOT_DELETED);
+    deletedSnap2.setPathPreviousSnapshotId(deletedSnap1.getSnapshotId());
+    SnapshotInfo snap3 = createMockSnapshotInfo(UUID.randomUUID(), "vol1", "bucket1", "snap3");
+    snap3.setPathPreviousSnapshotId(deletedSnap2.getSnapshotId());
+
+    SnapshotChainManager chainManager = mock(SnapshotChainManager.class);
+    try (MockedStatic<SnapshotUtils> mockedStatic = Mockito.mockStatic(SnapshotUtils.class, CALLS_REAL_METHODS)) {
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(snap3.getSnapshotId()))).thenReturn(snap3);
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(deletedSnap2.getSnapshotId()))).thenReturn(deletedSnap2);
+      mockedStatic.when(() -> SnapshotUtils.getSnapshotInfo(eq(ozoneManager), eq(chainManager),
+          eq(deletedSnap1.getSnapshotId()))).thenReturn(deletedSnap1);
+
+      SnapshotDefragService spyDefragService = Mockito.spy(defragService);
+      doReturn(new DefragCheckResult(true, 10)).when(spyDefragService).needsDefragmentation(eq(snap3));
+      OmMetadataManagerImpl checkpointMetadataManager = mock(OmMetadataManagerImpl.class);
+      File checkpointPath = tempDir.resolve("checkpoint").toAbsolutePath().toFile();
+      DBStore checkpointDBStore = mock(DBStore.class);
+      when(checkpointMetadataManager.getStore()).thenReturn(checkpointDBStore);
+      when(checkpointDBStore.getDbLocation()).thenReturn(checkpointPath);
+      doReturn(checkpointMetadataManager).when(spyDefragService).createCheckpoint(eq(snap3),
+          eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      TablePrefixInfo prefixInfo = new TablePrefixInfo(Collections.emptyMap());
+      when(metadataManager.getTableBucketPrefix(eq(snap3.getVolumeName()), eq(snap3.getBucketName())))
+          .thenReturn(prefixInfo);
+      doNothing().when(spyDefragService).performFullDefragmentation(eq(checkpointDBStore), eq(prefixInfo),
+          eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      when(omLock.acquireWriteLocks(eq(SNAPSHOT_DB_CONTENT_LOCK), anyCollection()))
+          .thenReturn(OMLockDetails.EMPTY_DETAILS_LOCK_ACQUIRED);
+      when(omLock.releaseWriteLocks(eq(SNAPSHOT_DB_CONTENT_LOCK), anyCollection()))
+          .thenReturn(OMLockDetails.EMPTY_DETAILS_LOCK_NOT_ACQUIRED);
+      doNothing().when(spyDefragService).ingestNonIncrementalTables(any(), any(), any(), any());
+      doNothing().when(checkpointMetadataManager).close();
+      doReturn(1).when(spyDefragService).atomicSwitchSnapshotDB(eq(snap3.getSnapshotId()), any());
+      doNothing().when(omSnapshotManager).deleteSnapshotCheckpointDirectories(eq(snap3.getSnapshotId()), eq(1));
+
+      assertTrue(spyDefragService.checkAndDefragSnapshot(chainManager, snap3.getSnapshotId()));
+      verify(spyDefragService).createCheckpoint(eq(snap3), eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      verify(spyDefragService).performFullDefragmentation(eq(checkpointDBStore), eq(prefixInfo),
+          eq(COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT));
+      verify(spyDefragService, Mockito.never()).performIncrementalDefragmentation(any(), any(), any(), any(), any());
+    }
+  }
+
+  /**
    * Helper method to create a mock SnapshotInfo.
    */
   private SnapshotInfo createMockSnapshotInfo(UUID snapshotId, String volume, String bucket, String name) {
@@ -1085,5 +1535,12 @@ public class TestSnapshotDefragService {
     builder.setSnapshotStatus(SnapshotInfo.SnapshotStatus.SNAPSHOT_ACTIVE);
     builder.setCreationTime(System.currentTimeMillis());
     return builder.build();
+  }
+
+  /**
+   * A key paired with its value (null for a deleted key),
+   * used to record the entries written to a delta SST file.
+   */
+  private record DeltaFileEntry(String key, String value) {
   }
 }

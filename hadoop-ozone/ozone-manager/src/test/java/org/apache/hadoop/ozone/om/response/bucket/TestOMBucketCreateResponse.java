@@ -30,7 +30,7 @@ import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmCompletedRequestInfo;
-import org.apache.hadoop.ozone.om.response.TestOMResponseUtils;
+import org.apache.hadoop.ozone.om.response.OMResponseTestUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateBucketResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -70,7 +70,7 @@ public class TestOMBucketCreateResponse {
   public void testAddToDBBatch() throws Exception {
     String volumeName = UUID.randomUUID().toString();
     String bucketName = UUID.randomUUID().toString();
-    OmBucketInfo omBucketInfo = TestOMResponseUtils.createBucket(
+    OmBucketInfo omBucketInfo = OMResponseTestUtils.createBucket(
         volumeName, bucketName);
     assertEquals(0,
         omMetadataManager.countRowsInTable(omMetadataManager.getBucketTable()));
@@ -104,7 +104,7 @@ public class TestOMBucketCreateResponse {
 
     String volumeName = UUID.randomUUID().toString();
     String bucketName = UUID.randomUUID().toString();
-    OmBucketInfo omBucketInfo = TestOMResponseUtils.createBucket(
+    OmBucketInfo omBucketInfo = OMResponseTestUtils.createBucket(
         volumeName, bucketName);
 
     OMBucketCreateResponse omBucketCreateResponse =

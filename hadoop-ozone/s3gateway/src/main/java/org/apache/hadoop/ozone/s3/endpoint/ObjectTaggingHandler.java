@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.s3.endpoint;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Map;
+import java.util.function.Supplier;
 import javax.ws.rs.HttpMethod;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
@@ -30,9 +31,13 @@ import org.apache.hadoop.ozone.s3.endpoint.ObjectEndpoint.ObjectRequestContext;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
+import org.apache.ratis.util.MemoizedSupplier;
 
 /** Handle requests for object tagging. */
 class ObjectTaggingHandler extends ObjectOperationHandler {
+
+  private static final Supplier<MessageUnmarshaller<S3Tagging>> UNMARSHALLER =
+      MemoizedSupplier.valueOf(() -> new MessageUnmarshaller<>(S3Tagging.class));
 
   @Override
   Response handlePutRequest(ObjectRequestContext context, String keyName, InputStream body) throws IOException {
@@ -41,12 +46,13 @@ class ObjectTaggingHandler extends ObjectOperationHandler {
     }
 
     try {
+      rejectVersionId(keyName);
       S3Tagging tagging;
       try {
-        tagging = new PutTaggingUnmarshaller().readFrom(body);
+        tagging = UNMARSHALLER.get().readFrom(body);
         tagging.validate();
       } catch (Exception ex) {
-        OS3Exception exception = S3ErrorTable.newError(S3ErrorTable.MALFORMED_XML, keyName);
+        OS3Exception exception = S3ErrorTable.newError(S3ErrorTable.MALFORMED_XML, keyName, ex);
         exception.setErrorMessage(exception.getErrorMessage() + ". " + ex.getMessage());
         throw exception;
       }
@@ -57,7 +63,7 @@ class ObjectTaggingHandler extends ObjectOperationHandler {
           S3Tagging.Tag::getValue
       );
 
-      context.getBucket().putObjectTagging(keyName, tags);
+      getClientProtocol().putObjectTagging(context.getVolume().getName(), context.getBucketName(), keyName, tags);
 
       getMetrics().updatePutObjectTaggingSuccessStats(context.getStartNanos());
 
@@ -75,7 +81,8 @@ class ObjectTaggingHandler extends ObjectOperationHandler {
       return null;
     }
     try {
-      context.getBucket().deleteObjectTagging(keyName);
+      rejectVersionId(keyName);
+      getClientProtocol().deleteObjectTagging(context.getCachedVolumeName(), context.getBucketName(), keyName);
       getMetrics().updateDeleteObjectTaggingSuccessStats(context.getStartNanos());
       return Response.noContent().build();
     } catch (OMException ex) {
@@ -100,7 +107,8 @@ class ObjectTaggingHandler extends ObjectOperationHandler {
       return null;
     }
     try {
-      Map<String, String> tagMap = context.getBucket().getObjectTagging(keyName);
+      Map<String, String> tagMap = getClientProtocol().getObjectTagging(null,
+          context.getBucketName(), keyName);
       getMetrics().updateGetObjectTaggingSuccessStats(context.getStartNanos());
       return Response.ok(S3Tagging.fromMap(tagMap), MediaType.APPLICATION_XML_TYPE).build();
     } catch (Exception e) {
@@ -109,7 +117,15 @@ class ObjectTaggingHandler extends ObjectOperationHandler {
     }
   }
 
-  private S3GAction getAction() {
+  // Tagging a specific version is not implemented; ignoring versionId would modify the tags of the current object.
+  private void rejectVersionId(String keyName) {
+    if (isUnsupportedVersionId(queryParams().get(S3Consts.QueryParams.VERSION_ID))) {
+      throw S3ErrorTable.newError(S3ErrorTable.NOT_IMPLEMENTED, keyName);
+    }
+  }
+
+  @Override
+  S3GAction getAction() {
     if (queryParams().get(S3Consts.QueryParams.TAGGING) == null) {
       return null;
     }

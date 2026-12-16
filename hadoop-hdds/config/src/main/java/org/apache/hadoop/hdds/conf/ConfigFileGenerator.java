@@ -17,23 +17,29 @@
 
 package org.apache.hadoop.hdds.conf;
 
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.NoSuchFileException;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 import javax.annotation.processing.AbstractProcessor;
 import javax.annotation.processing.Filer;
 import javax.annotation.processing.RoundEnvironment;
 import javax.annotation.processing.SupportedAnnotationTypes;
+import javax.annotation.processing.SupportedOptions;
 import javax.annotation.processing.SupportedSourceVersion;
 import javax.lang.model.SourceVersion;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.TypeMirror;
 import javax.tools.Diagnostic.Kind;
 import javax.tools.FileObject;
 import javax.tools.StandardLocation;
@@ -42,11 +48,14 @@ import javax.tools.StandardLocation;
  * Annotation processor to generate config fragments from Config annotations.
  */
 @SupportedAnnotationTypes("org.apache.hadoop.hdds.conf.ConfigGroup")
+@SupportedOptions("artifactId")
 @SupportedSourceVersion(SourceVersion.RELEASE_8)
 public class ConfigFileGenerator extends AbstractProcessor {
 
   private static final String OUTPUT_FILE_NAME = "ozone-default-generated.xml";
   private static final String OUTPUT_FILE_POSTFIX = "-default.xml";
+  private static final String TEST_OUTPUT_FILE_POSTFIX = "-test-default.xml";
+  private static final String TEST_OUTPUT_DIR = "test-classes";
 
   @Override
   public boolean process(Set<? extends TypeElement> annotations,
@@ -67,7 +76,7 @@ public class ConfigFileGenerator extends AbstractProcessor {
       if (currentArtifactId == null || currentArtifactId.isEmpty()) {
         outputFileName = OUTPUT_FILE_NAME;
       } else {
-        outputFileName = currentArtifactId + OUTPUT_FILE_POSTFIX;
+        outputFileName = currentArtifactId + (isTestOutput(filer) ? TEST_OUTPUT_FILE_POSTFIX : OUTPUT_FILE_POSTFIX);
       }
       try (InputStream input = filer
           .getResource(StandardLocation.CLASS_OUTPUT, "",
@@ -107,29 +116,68 @@ public class ConfigFileGenerator extends AbstractProcessor {
     return false;
   }
 
-  private void writeConfigAnnotations(ConfigGroup configGroup,
-      ConfigFileAppender appender,
-      TypeElement typeElement) {
-    for (Element element : typeElement.getEnclosedElements()) {
-      if (element.getKind() == ElementKind.FIELD) {
-        if (element.getAnnotation(Config.class) != null) {
+  /**
+   * Test sources are compiled into {@value #TEST_OUTPUT_DIR}, which tests of dependent modules put on the
+   * classpath together with the main output. A test fragment must not share the name of the main one,
+   * or whichever comes first on the classpath hides the other.
+   */
+  private static boolean isTestOutput(Filer filer) throws IOException {
+    URI uri = filer.getResource(StandardLocation.CLASS_OUTPUT, "", OUTPUT_FILE_NAME).toUri();
+    if (!"file".equals(uri.getScheme())) {
+      return false;
+    }
+    File dir = new File(uri).getParentFile();
+    return dir != null && TEST_OUTPUT_DIR.equals(dir.getName());
+  }
 
-          Config configAnnotation = element.getAnnotation(Config.class);
-          String prefix = configGroup.prefix() + ".";
-          String key = configAnnotation.key();
-          if (!key.startsWith(prefix)) {
-            processingEnv.getMessager().printMessage(Kind.ERROR,
-                prefix + " is not a prefix of " + key,
-                typeElement);
-          }
-
-          appender.addConfig(key,
-              configAnnotation.defaultValue(),
-              configAnnotation.description(),
-              configAnnotation.tags());
+  private void writeConfigAnnotations(ConfigGroup configGroup, ConfigFileAppender appender, TypeElement typeElement) {
+    // Collect the key of every @Config field in the class and its superclass chain and fail the
+    // compilation on a duplicated key, including keys inherited from @Config superclasses.
+    Map<String, String> keyToField = new HashMap<>();
+    for (TypeElement clazz = typeElement; clazz != null; clazz = superclassOf(clazz)) {
+      for (Element element : clazz.getEnclosedElements()) {
+        if (element.getKind() != ElementKind.FIELD || element.getAnnotation(Config.class) == null) {
+          continue;
         }
-      }
+        Config configAnnotation = element.getAnnotation(Config.class);
+        String key = configAnnotation.key();
+        String field = clazz.getSimpleName() + "#" + element.getSimpleName();
+        String previousField = keyToField.put(key, field);
+        if (previousField != null) {
+          processingEnv.getMessager().printMessage(Kind.ERROR,
+              "Duplicated config key '" + key + "': " + previousField + " and " + field, element);
+        }
 
+        if (clazz != typeElement) {
+          // Fields of superclasses are validated here but written by their own @ConfigGroup class,
+          // keeping the generated file unchanged.
+          continue;
+        }
+
+        String prefix = configGroup.prefix() + ".";
+        if (!key.startsWith(prefix)) {
+          processingEnv.getMessager().printMessage(Kind.ERROR, prefix + " is not a prefix of " + key, typeElement);
+        }
+
+        appender.addConfig(key, configAnnotation.defaultValue(), configAnnotation.description(),
+            configAnnotation.tags());
+      }
+    }
+  }
+
+  private TypeElement superclassOf(TypeElement typeElement) {
+    TypeMirror superclass = typeElement.getSuperclass();
+    switch (superclass.getKind()) {
+    case NONE:
+    case ERROR:
+      return null;
+    default:
+      Element element = processingEnv.getTypeUtils().asElement(superclass);
+      if (element instanceof TypeElement
+          && !"java.lang.Object".equals(((TypeElement) element).getQualifiedName().toString())) {
+        return (TypeElement) element;
+      }
+      return null;
     }
   }
 

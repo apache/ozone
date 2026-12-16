@@ -19,15 +19,16 @@ package org.apache.hadoop.ozone.om.request.file;
 
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.THREE;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.VOLUME_NOT_FOUND;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
-import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.framework;
 import static org.mockito.Mockito.mock;
@@ -56,6 +57,7 @@ import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -64,7 +66,8 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
-import org.apache.hadoop.ozone.om.upgrade.OMLayoutVersionManager;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateDirectoryRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
@@ -75,6 +78,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -92,8 +96,8 @@ public class TestOMDirectoryCreateRequestWithFSO {
   @BeforeEach
   public void setup() throws Exception {
     ozoneManager = mock(OzoneManager.class);
-    omMetrics = OMMetrics.create();
     OzoneConfiguration ozoneConfiguration = new OzoneConfiguration();
+    omMetrics = OMMetrics.create(ozoneConfiguration);
     ozoneConfiguration.set(OMConfigKeys.OZONE_OM_DB_DIRS,
             folder.toAbsolutePath().toString());
     OMRequestTestUtils.configureFSOptimizedPaths(ozoneConfiguration, true);
@@ -111,10 +115,8 @@ public class TestOMDirectoryCreateRequestWithFSO {
             .thenReturn(new ResolvedBucket("", "",
                     "", "", "",
                     BucketLayout.DEFAULT));
-    OMLayoutVersionManager lvm = mock(OMLayoutVersionManager.class);
-    when(lvm.getMetadataLayoutVersion()).thenReturn(0);
-    when(lvm.isAllowed(anyString())).thenReturn(true);
-    when(ozoneManager.getVersionManager()).thenReturn(lvm);
+    OMVersionManager versionManager = OMVersionManagerTestUtils.mockFinalizedOmVersionManager();
+    when(ozoneManager.getVersionManager()).thenReturn(versionManager);
   }
 
   @AfterEach
@@ -143,6 +145,47 @@ public class TestOMDirectoryCreateRequestWithFSO {
 
     // As in preExecute, we modify original request.
     assertNotEquals(omRequest, modifiedOmRequest);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"a/./b,a/b", "a/c/../b,a/b", "/a/b,a/b", "a//b/,a/b"})
+  public void testPreExecuteNormalizesKeyName(String keyName, String normalizedKeyName) throws Exception {
+    OMRequest omRequest = createDirectoryRequest("vol1", "bucket1", keyName);
+
+    OMRequest modifiedOmRequest =
+        new OMDirectoryCreateRequestWithFSO(omRequest, getBucketLayout()).preExecute(ozoneManager);
+
+    assertThat(modifiedOmRequest.getCreateDirectoryRequest().getKeyArgs().getKeyName()).isEqualTo(normalizedKeyName);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"..", "../a", "a/../../b", "./.snapshot/a"})
+  public void testPreExecuteRejectsInvalidKeyPath(String keyName) {
+    OMDirectoryCreateRequestWithFSO omDirCreateRequestFSO =
+        new OMDirectoryCreateRequestWithFSO(createDirectoryRequest("vol1", "bucket1", keyName), getBucketLayout());
+
+    OMException e = assertThrows(OMException.class, () -> omDirCreateRequestFSO.preExecute(ozoneManager));
+
+    assertThat(e.getResult()).isEqualTo(OMException.ResultCodes.INVALID_KEY_NAME);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {".", "a/.."})
+  public void testDotComponentsResolvingToBucketRootAreNotCreated(String keyName) throws Exception {
+    String volumeName = "vol1";
+    String bucketName = "bucket1";
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+
+    OMRequest modifiedOmReq = new OMDirectoryCreateRequestWithFSO(
+        createDirectoryRequest(volumeName, bucketName, keyName), getBucketLayout()).preExecute(ozoneManager);
+    OMDirectoryCreateRequestWithFSO omDirCreateRequestFSO =
+        new OMDirectoryCreateRequestWithFSO(modifiedOmReq, getBucketLayout());
+    omDirCreateRequestFSO.setUGI(UserGroupInformation.getCurrentUser());
+    OMClientResponse omClientResponse = omDirCreateRequestFSO.validateAndUpdateCache(ozoneManager, 100L);
+
+    assertThat(omClientResponse.getOMResponse().getStatus())
+        .isEqualTo(OzoneManagerProtocolProtos.Status.CANNOT_CREATE_DIRECTORY_AT_ROOT);
+    assertThat(omMetadataManager.getDirectoryTable().cacheIterator()).isExhausted();
   }
 
   @Test
@@ -217,6 +260,34 @@ public class TestOMDirectoryCreateRequestWithFSO {
         omDirCreateRequestFSO.validateAndUpdateCache(ozoneManager, 100L);
     assertSame(omClientResponse.getOMResponse().getStatus(),
         OzoneManagerProtocolProtos.Status.QUOTA_EXCEEDED);
+  }
+
+  @Test
+  public void testFailedRequestDoesNotLeakNamespaceQuota() throws Exception {
+    String volumeName = "vol1";
+    String bucketName = "bucket1";
+    // A single-level directory has no missing parents, so the first ACL lookup, and with it the
+    // first chance to fail, happens after the namespace charge is applied.
+    String keyName = "dir1";
+
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName,
+        omMetadataManager, getBucketLayout());
+    String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
+    long usedNamespaceBefore = omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace();
+
+    // Neither preExecute nor setUGI runs, so the request carries no user info and the ACL lookup
+    // for the leaf directory fails with UNAUTHORIZED.
+    OMDirectoryCreateRequestWithFSO omDirCreateRequestFSO =
+        new OMDirectoryCreateRequestWithFSO(
+            createDirectoryRequest(volumeName, bucketName, keyName),
+            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+
+    OMClientResponse omClientResponse =
+        omDirCreateRequestFSO.validateAndUpdateCache(ozoneManager, 100L);
+
+    assertSame(OzoneManagerProtocolProtos.Status.UNAUTHORIZED,
+        omClientResponse.getOMResponse().getStatus());
+    assertEquals(usedNamespaceBefore, omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace());
   }
 
   @Test
@@ -790,8 +861,8 @@ public class TestOMDirectoryCreateRequestWithFSO {
     for (int i = 0; i < depth; i++) {
       String dirName = RandomStringUtils.secure().nextAlphabetic(5);
       dirs.add(dirName);
-      buf.append(OzoneConsts.OM_KEY_PREFIX);
-      buf.append(dirName);
+      buf.append(OzoneConsts.OM_KEY_PREFIX)
+          .append(dirName);
     }
     return buf.toString();
   }

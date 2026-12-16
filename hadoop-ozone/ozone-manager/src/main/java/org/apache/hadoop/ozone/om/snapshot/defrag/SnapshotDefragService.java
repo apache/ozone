@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.om.snapshot.defrag;
 import static java.nio.file.Files.createDirectories;
 import static org.apache.commons.io.file.PathUtils.deleteDirectory;
 import static org.apache.hadoop.hdds.StringUtils.getLexicographicallyHigherString;
+import static org.apache.hadoop.hdds.utils.db.RDBCheckpointManager.RDB_CHECKPOINT_DIR_PREFIX;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.SNAPSHOT_DEFRAG_LIMIT_PER_TASK;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.SNAPSHOT_DEFRAG_LIMIT_PER_TASK_DEFAULT;
 import static org.apache.hadoop.ozone.om.OmSnapshotManager.COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT;
@@ -46,7 +47,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.BackgroundService;
 import org.apache.hadoop.hdds.utils.BackgroundTask;
@@ -86,12 +86,12 @@ import org.apache.hadoop.ozone.om.snapshot.OmSnapshotLocalDataManager;
 import org.apache.hadoop.ozone.om.snapshot.OmSnapshotLocalDataManager.WritableOmSnapshotLocalDataProvider;
 import org.apache.hadoop.ozone.om.snapshot.SnapshotUtils;
 import org.apache.hadoop.ozone.om.snapshot.diff.delta.CompositeDeltaDiffComputer;
+import org.apache.hadoop.ozone.om.snapshot.diff.delta.DeltaFileComputer.DeltaFile;
 import org.apache.hadoop.ozone.om.snapshot.util.TableMergeIterator;
 import org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature;
 import org.apache.hadoop.ozone.util.ClosableIterator;
 import org.apache.hadoop.util.Time;
 import org.apache.logging.log4j.util.Strings;
-import org.apache.ozone.rocksdb.util.SstFileInfo;
 import org.apache.ratis.util.UncheckedAutoCloseable;
 import org.apache.ratis.util.function.UncheckedAutoCloseableSupplier;
 import org.slf4j.Logger;
@@ -212,14 +212,14 @@ public class SnapshotDefragService extends BackgroundService
    * a pair indicating the need for defragmentation and the corresponding version of the snapshot.
    *
    * @param snapshotInfo Information about the snapshot to be checked for defragmentation.
-   * @return A pair containing a boolean value and an integer:
-   *         - The boolean value indicates whether the snapshot requires defragmentation
+   * @return A {@link DefragCheckResult} containing:
+   *         - needsDefrag, which indicates whether the snapshot requires defragmentation
    *         (true if needed, false otherwise).
-   *         - The integer represents the version of the snapshot being evaluated.
+   *         - version, which represents the version of the snapshot being evaluated.
    * @throws IOException If an I/O error occurs while accessing the local snapshot data or metadata.
    */
   @VisibleForTesting
-  Pair<Boolean, Integer> needsDefragmentation(SnapshotInfo snapshotInfo) throws IOException {
+  DefragCheckResult needsDefragmentation(SnapshotInfo snapshotInfo) throws IOException {
     // Update snapshot local metadata to point to the correct previous snapshotId if it was different and check if
     // snapshot needs defrag.
     try (WritableOmSnapshotLocalDataProvider writableOmSnapshotLocalDataProvider =
@@ -240,11 +240,11 @@ public class SnapshotDefragService extends BackgroundService
       } else {
         LOG.debug("Snapshot {} needsDefragmentation field value: true", snapshotInfo.getSnapshotId());
       }
-      return Pair.of(needsDefrag, localData.getVersion());
+      return new DefragCheckResult(needsDefrag, localData.getVersion());
     }
   }
 
-  private Pair<String, String> getTableBounds(Table<String, ?> table) throws RocksDatabaseException, CodecException {
+  private TableBounds getTableBounds(Table<String, ?> table) throws RocksDatabaseException, CodecException {
     String tableLowestValue = null, tableHighestValue = null;
     try (TableIterator<String, String> keyIterator = table.keyIterator()) {
       if (keyIterator.hasNext()) {
@@ -257,7 +257,7 @@ public class SnapshotDefragService extends BackgroundService
         tableHighestValue = keyIterator.next();
       }
     }
-    return Pair.of(tableLowestValue, tableHighestValue);
+    return new TableBounds(tableLowestValue, tableHighestValue);
   }
 
   /**
@@ -280,9 +280,9 @@ public class SnapshotDefragService extends BackgroundService
       String tableBucketPrefix = prefixInfo.getTablePrefix(table);
       String prefixUpperBound = getLexicographicallyHigherString(tableBucketPrefix);
 
-      Pair<String, String> tableBounds = getTableBounds(checkpointTable);
-      String tableLowestValue = tableBounds.getLeft();
-      String tableHighestValue = tableBounds.getRight();
+      TableBounds tableBounds = getTableBounds(checkpointTable);
+      String tableLowestValue = tableBounds.lowest();
+      String tableHighestValue = tableBounds.highest();
 
       // If lowest value is not null and if the bucket prefix corresponding to the table is greater than lower then
       // delete the range between lowest value and bucket prefix.
@@ -319,11 +319,11 @@ public class SnapshotDefragService extends BackgroundService
    * @param snapshotTable the current snapshot table for comparison
    * @param previousSnapshotTable the previous snapshot table for comparison
    * @param tableKeyPrefix the prefix for filtering certain keys, or null if all keys are to be included
-   * @return a pair of the path of the created SST file containing the differences and a boolean
+   * @return a {@link SpillResult} of the path of the created SST file containing the differences and a boolean
    *         indicating whether any delta entries were written (true if there are differences, false otherwise)
    * @throws IOException if an I/O error occurs during processing
    */
-  private Pair<Path, Boolean> spillTableDiffIntoSstFile(List<Path> deltaFilePaths,
+  private SpillResult spillTableDiffIntoSstFile(List<Path> deltaFilePaths,
       Table<String, CodecBuffer> snapshotTable, Table<String, CodecBuffer> previousSnapshotTable,
       String tableKeyPrefix) throws IOException {
     String sstFileReaderUpperBound = null;
@@ -365,7 +365,7 @@ public class SnapshotDefragService extends BackgroundService
       }
     }
     // If there are no delta entries then delete the delta file. No need to ingest the file as a diff.
-    return Pair.of(fileToBeIngested, deltaEntriesCount != 0);
+    return new SpillResult(fileToBeIngested, deltaEntriesCount != 0);
   }
 
   /**
@@ -377,7 +377,6 @@ public class SnapshotDefragService extends BackgroundService
    * @param previousSnapshotInfo information about the previous snapshot.
    * @param snapshotInfo information about the current snapshot for which
    *                     incremental defragmentation is performed.
-   * @param snapshotVersion the version of the snapshot to be processed.
    * @param checkpointStore the dbStore instance where data
    *                        updates are ingested after being processed.
    * @param bucketPrefixInfo table prefix information associated with buckets,
@@ -387,23 +386,23 @@ public class SnapshotDefragService extends BackgroundService
    */
   @VisibleForTesting
   void performIncrementalDefragmentation(SnapshotInfo previousSnapshotInfo, SnapshotInfo snapshotInfo,
-      int snapshotVersion, DBStore checkpointStore, TablePrefixInfo bucketPrefixInfo, Set<String> incrementalTables)
+      DBStore checkpointStore, TablePrefixInfo bucketPrefixInfo, Set<String> incrementalTables)
       throws IOException {
     // Map of delta files grouped on the basis of the tableName.
-    Collection<Pair<Path, SstFileInfo>> allTableDeltaFiles = this.deltaDiffComputer.getDeltaFiles(
+    Collection<DeltaFile> allTableDeltaFiles = this.deltaDiffComputer.getDeltaFiles(
         previousSnapshotInfo, snapshotInfo, incrementalTables);
     snapshotMetrics.incNumSnapshotIncDefragDeltaFilesProcessed(allTableDeltaFiles.size());
 
     Map<String, List<Path>> tableGroupedDeltaFiles = allTableDeltaFiles.stream()
-        .collect(Collectors.groupingBy(pair -> pair.getValue().getColumnFamily(),
-            Collectors.mapping(Pair::getKey, Collectors.toList())));
+        .collect(Collectors.groupingBy(deltaFile -> deltaFile.sstFileInfo().getColumnFamily(),
+            Collectors.mapping(DeltaFile::path, Collectors.toList())));
 
     String volumeName = snapshotInfo.getVolumeName();
     String bucketName = snapshotInfo.getBucketName();
 
     Set<Path> filesToBeDeleted = new HashSet<>();
     // All files computed as delta must be deleted irrespective of whether ingestion succeeded or not.
-    allTableDeltaFiles.forEach(pair -> filesToBeDeleted.add(pair.getKey()));
+    allTableDeltaFiles.forEach(deltaFile -> filesToBeDeleted.add(deltaFile.path()));
     try (UncheckedAutoCloseableSupplier<OmSnapshot> snapshot =
              omSnapshotManager.getActiveSnapshot(volumeName, bucketName, snapshotInfo.getName());
          UncheckedAutoCloseableSupplier<OmSnapshot> previousSnapshot =
@@ -411,22 +410,18 @@ public class SnapshotDefragService extends BackgroundService
       for (Map.Entry<String, List<Path>> entry : tableGroupedDeltaFiles.entrySet()) {
         String table = entry.getKey();
         List<Path> deltaFiles = entry.getValue();
-        Path fileToBeIngested;
-        if (deltaFiles.size() == 1 && snapshotVersion > 0) {
-          // If there is only one delta file for the table and the snapshot version is also not 0 then the same delta
-          // file can reingested into the checkpointStore.
-          fileToBeIngested = deltaFiles.get(0);
-        } else {
-          Table<String, CodecBuffer> snapshotTable = snapshot.get().getMetadataManager().getStore()
-              .getTable(table, StringCodec.get(), CodecBufferCodec.get(true));
-          Table<String, CodecBuffer> previousSnapshotTable = previousSnapshot.get().getMetadataManager().getStore()
-              .getTable(table, StringCodec.get(), CodecBufferCodec.get(true));
-          String tableBucketPrefix = bucketPrefixInfo.getTablePrefix(table);
-          Pair<Path, Boolean> spillResult = spillTableDiffIntoSstFile(deltaFiles, snapshotTable,
-              previousSnapshotTable, tableBucketPrefix);
-          fileToBeIngested = spillResult.getValue() ? spillResult.getLeft() : null;
-          filesToBeDeleted.add(spillResult.getLeft());
-        }
+        // Delta candidates are live RocksDB SSTs selected at file granularity,
+        // not valid external SSTs containing an exact bucket-level delta. Always
+        // rebuild the logical delta, even when there is only one candidate file.
+        Table<String, CodecBuffer> snapshotTable = snapshot.get().getMetadataManager().getStore()
+            .getTable(table, StringCodec.get(), CodecBufferCodec.get(true));
+        Table<String, CodecBuffer> previousSnapshotTable = previousSnapshot.get().getMetadataManager().getStore()
+            .getTable(table, StringCodec.get(), CodecBufferCodec.get(true));
+        String tableBucketPrefix = bucketPrefixInfo.getTablePrefix(table);
+        SpillResult spillResult = spillTableDiffIntoSstFile(deltaFiles, snapshotTable,
+            previousSnapshotTable, tableBucketPrefix);
+        Path fileToBeIngested = spillResult.hasEntries() ? spillResult.file() : null;
+        filesToBeDeleted.add(spillResult.file());
         if (fileToBeIngested != null) {
           if (!fileToBeIngested.toFile().exists()) {
             throw new IOException("Delta file does not exist: " + fileToBeIngested);
@@ -527,7 +522,7 @@ public class SnapshotDefragService extends BackgroundService
       RocksDBCheckpoint dbCheckpoint = new RocksDBCheckpoint(nextVersionPath);
       // Add a new version to the local data file.
       try (OmMetadataManagerImpl newVersionCheckpointMetadataManager =
-               OmMetadataManagerImpl.createCheckpointMetadataManager(conf, dbCheckpoint, true)) {
+               createDefragCheckpointMetadataManager(dbCheckpoint, true)) {
         RDBStore newVersionCheckpointStore = (RDBStore) newVersionCheckpointMetadataManager.getStore();
         snapshotLocalDataProvider.addSnapshotVersion(newVersionCheckpointStore);
         snapshotLocalDataProvider.commit();
@@ -549,6 +544,16 @@ public class SnapshotDefragService extends BackgroundService
     }
   }
 
+  @VisibleForTesting
+  OmMetadataManagerImpl createDefragCheckpointMetadataManager(
+      DBCheckpoint checkpoint, boolean readOnly) throws IOException {
+    // Defrag checkpoint DBs are transient and drop/recreate column families.
+    // Generic RocksDB metrics are not useful for them and can race with CF handle
+    // lifetime changes while the checkpoint is being rewritten.
+    return OmMetadataManagerImpl.createCheckpointMetadataManager(
+        conf, checkpoint, readOnly, false);
+  }
+
   /**
    * Creates a new checkpoint by modifying the metadata manager from a snapshot.
    * This involves generating a temporary checkpoint and truncating specified
@@ -568,20 +573,73 @@ public class SnapshotDefragService extends BackgroundService
       Set<String> incrementalColumnFamilies) throws IOException {
     try (UncheckedAutoCloseableSupplier<OmSnapshot> snapshot = omSnapshotManager.getActiveSnapshot(
         snapshotInfo.getVolumeName(), snapshotInfo.getBucketName(), snapshotInfo.getName())) {
-      DBCheckpoint checkpoint = snapshot.get().getMetadataManager().getStore().getCheckpoint(tmpDefragDir, true);
-      try (OmMetadataManagerImpl metadataManagerBeforeTruncate =
-               OmMetadataManagerImpl.createCheckpointMetadataManager(conf, checkpoint, false)) {
-        DBStore dbStore = metadataManagerBeforeTruncate.getStore();
-        for (String table : metadataManagerBeforeTruncate.listTableNames()) {
-          if (!incrementalColumnFamilies.contains(table)) {
-            dbStore.dropTable(table);
+      DBStore snapshotStore = snapshot.get().getMetadataManager().getStore();
+      DBCheckpoint checkpoint = snapshotStore.getCheckpoint(tmpDefragDir, true);
+      if (checkpoint == null) {
+        deletePartialCheckpointDirs(snapshotStore.getDbLocation().getName());
+        throw new IOException("Failed to create checkpoint under " + tmpDefragDir + " for snapshot: "
+            + snapshotInfo.getTableKey() + " (ID: " + snapshotInfo.getSnapshotId() + ")");
+      }
+      Path checkpointLocation = checkpoint.getCheckpointLocation();
+      boolean checkpointSuccessful = false;
+      try {
+        try (OmMetadataManagerImpl metadataManagerBeforeTruncate =
+                 createDefragCheckpointMetadataManager(checkpoint, false)) {
+          DBStore dbStore = metadataManagerBeforeTruncate.getStore();
+          for (String table : metadataManagerBeforeTruncate.listTableNames()) {
+            if (!incrementalColumnFamilies.contains(table)) {
+              dbStore.dropTable(table);
+            }
+          }
+        } catch (Exception e) {
+          throw new IOException("Failed to prepare defrag checkpoint for snapshot: " + snapshotInfo.getSnapshotId(), e);
+        }
+        // This will recreate the column families in the checkpoint.
+        OmMetadataManagerImpl result = createDefragCheckpointMetadataManager(checkpoint, false);
+        checkpointSuccessful = true;
+        return result;
+      } finally {
+        if (!checkpointSuccessful && Files.exists(checkpointLocation)) {
+          try {
+            deleteDirectory(checkpointLocation);
+          } catch (IOException cleanupException) {
+            LOG.error("Failed to clean up checkpoint directory {} for snapshot: {} (ID: {}). " +
+                "Disk space may not be freed. Manual cleanup may be required.",
+                checkpointLocation, snapshotInfo.getTableKey(), snapshotInfo.getSnapshotId(),
+                cleanupException);
           }
         }
-      } catch (Exception e) {
-        throw new IOException("Failed to close checkpoint of snapshot: " + snapshotInfo.getSnapshotId(), e);
       }
-      // This will recreate the column families in the checkpoint.
-      return OmMetadataManagerImpl.createCheckpointMetadataManager(conf, checkpoint, false);
+    }
+  }
+
+  /**
+   * Deletes checkpoint directories left behind under {@link #tmpDefragDir} for the given source
+   * RocksDB name after {@link DBStore#getCheckpoint} failed to produce a checkpoint. The checkpoint
+   * directory name is only known to {@link org.apache.hadoop.hdds.utils.db.RDBCheckpointManager},
+   * so any leftover is located by its {@code <dbName>_} + {@code RDB_CHECKPOINT_DIR_PREFIX}
+   * naming convention rather than by an exact path.
+   */
+  private void deletePartialCheckpointDirs(String dbName) {
+    String prefix = dbName + "_" + RDB_CHECKPOINT_DIR_PREFIX;
+    try (Stream<Path> entries = Files.list(Paths.get(tmpDefragDir))) {
+      Iterator<Path> it = entries.iterator();
+      while (it.hasNext()) {
+        Path entry = it.next();
+        Path fileName = entry.getFileName();
+        if (fileName != null && fileName.toString().startsWith(prefix)) {
+          try {
+            deleteDirectory(entry);
+          } catch (IOException e) {
+            LOG.error("Failed to delete partial checkpoint directory {} under {}. " +
+                    "Disk space may not be freed. Manual cleanup may be required.",
+                entry, tmpDefragDir, e);
+          }
+        }
+      }
+    } catch (IOException e) {
+      LOG.error("Failed to list entries under {} to delete partial checkpoint directories. " +
+          "Disk space may not be freed. Manual cleanup may be required.", tmpDefragDir, e);
     }
   }
 
@@ -637,31 +695,50 @@ public class SnapshotDefragService extends BackgroundService
       snapshotMetrics.incNumSnapshotDefragSnapshotSkipped();
       return false;
     }
-    Pair<Boolean, Integer> needsDefragVersionPair = needsDefragmentation(snapshotInfo);
-    if (!needsDefragVersionPair.getLeft()) {
+    DefragCheckResult defragCheckResult = needsDefragmentation(snapshotInfo);
+    if (!defragCheckResult.needsDefrag()) {
       snapshotMetrics.incNumSnapshotDefragSnapshotSkipped();
+      int currentVersion = defragCheckResult.version();
+      if (currentVersion > 0) {
+        try {
+          omSnapshotManager.deleteSnapshotCheckpointDirectories(snapshotId, currentVersion - 1);
+        } catch (IOException | IllegalArgumentException e) {
+          LOG.error("Failed to delete old checkpoint directories for snapshot: {} (ID: {})",
+              snapshotInfo.getTableKey(), snapshotInfo.getSnapshotId(), e);
+        }
+      }
       return false;
     }
     LOG.info("Defragmenting snapshot: {} (ID: {})", snapshotInfo.getTableKey(), snapshotInfo.getSnapshotId());
     long start = Time.monotonicNow();
-    // Create a checkpoint of the previous snapshot or the current snapshot if it is the first snapshot in the chain.
-    SnapshotInfo checkpointSnapshotInfo = snapshotInfo.getPathPreviousSnapshotId() == null ? snapshotInfo :
-        SnapshotUtils.getSnapshotInfo(ozoneManager, chainManager, snapshotInfo.getPathPreviousSnapshotId());
+    // Use the nearest active path-previous snapshot. pathPreviousSnapshotId can still reference a deleted
+    // snapshot until purge rewrites the chain.
+    SnapshotInfo activePathPreviousSnapshot =
+        SnapshotUtils.getActivePathPreviousSnapshot(ozoneManager, chainManager, snapshotInfo);
+    if (activePathPreviousSnapshot != null
+        && !activePathPreviousSnapshot.getSnapshotId().equals(snapshotInfo.getPathPreviousSnapshotId())) {
+      LOG.info("Defragmenting {} using active path-previous {} (pathPreviousSnapshotId still points at a deleted "
+              + "snapshot until purge)",
+          snapshotInfo.getTableKey(), activePathPreviousSnapshot.getTableKey());
+    }
+    SnapshotInfo checkpointSnapshotInfo =
+        activePathPreviousSnapshot == null ? snapshotInfo : activePathPreviousSnapshot;
 
     OmMetadataManagerImpl checkpointMetadataManager = createCheckpoint(checkpointSnapshotInfo,
         COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT);
     Path checkpointLocation = checkpointMetadataManager.getStore().getDbLocation().toPath();
+    boolean defragSuccessful = false;
     try {
       DBStore checkpointDBStore = checkpointMetadataManager.getStore();
       if (LOG.isTraceEnabled()) {
         Path snapshotDbDir = OmSnapshotManager.getSnapshotPath(
-            ozoneManager.getMetadataManager(), snapshotId, needsDefragVersionPair.getValue());
+            ozoneManager.getMetadataManager(), snapshotId, defragCheckResult.version());
         logDirStats("Before defrag", snapshotInfo, snapshotDbDir);
       }
       TablePrefixInfo prefixInfo = ozoneManager.getMetadataManager().getTableBucketPrefix(snapshotInfo.getVolumeName(),
           snapshotInfo.getBucketName());
-      // If first snapshot in the chain perform full defragmentation.
-      boolean isFullDefrag = snapshotInfo.getPathPreviousSnapshotId() == null;
+      // If there is no active path-previous snapshot, perform full defragmentation.
+      boolean isFullDefrag = activePathPreviousSnapshot == null;
       long defragStart = Time.monotonicNow();
       if (isFullDefrag) {
         LOG.info("Performing full defragmentation for snapshot: {} (ID: {})", snapshotInfo.getTableKey(),
@@ -677,8 +754,8 @@ public class SnapshotDefragService extends BackgroundService
         LOG.info("Performing incremental defragmentation for snapshot: {} (ID: {})", snapshotInfo.getTableKey(),
             snapshotInfo.getSnapshotId());
         try {
-          performIncrementalDefragmentation(checkpointSnapshotInfo, snapshotInfo, needsDefragVersionPair.getValue(),
-              checkpointDBStore, prefixInfo, COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT);
+          performIncrementalDefragmentation(checkpointSnapshotInfo, snapshotInfo, checkpointDBStore, prefixInfo,
+              COLUMN_FAMILIES_TO_TRACK_IN_SNAPSHOT);
           perfMetrics.setSnapshotDefragServiceIncLatencyMs(Time.monotonicNow() - defragStart);
         } catch (IOException e) {
           snapshotMetrics.incNumSnapshotIncDefragFails();
@@ -699,7 +776,13 @@ public class SnapshotDefragService extends BackgroundService
         checkpointMetadataManager = null;
         // Switch the snapshot DB location to the new version.
         previousVersion  = atomicSwitchSnapshotDB(snapshotId, checkpointLocation);
-        omSnapshotManager.deleteSnapshotCheckpointDirectories(snapshotId, previousVersion);
+        try {
+          omSnapshotManager.deleteSnapshotCheckpointDirectories(snapshotId, previousVersion);
+        } catch (IOException deleteException) {
+          LOG.error("Failed to delete old checkpoint directories for snapshot: {} (ID: {})",
+              snapshotInfo.getTableKey(), snapshotInfo.getSnapshotId(), deleteException);
+        }
+        defragSuccessful = true;
       } finally {
         snapshotContentLocks.releaseLock();
       }
@@ -713,7 +796,23 @@ public class SnapshotDefragService extends BackgroundService
       }
     } finally {
       if (checkpointMetadataManager != null) {
-        checkpointMetadataManager.close();
+        try {
+          checkpointMetadataManager.close();
+        } catch (IOException closeException) {
+          LOG.error("Failed to close checkpoint metadata manager for snapshot: {} (ID: {})",
+              snapshotInfo.getTableKey(), snapshotInfo.getSnapshotId(), closeException);
+        }
+      }
+      if (!defragSuccessful && checkpointLocation.toFile().exists()) {
+        try {
+          deleteDirectory(checkpointLocation);
+          LOG.info("Cleaned up failed checkpoint directory for snapshot: {} (ID: {})",
+              snapshotInfo.getTableKey(), snapshotInfo.getSnapshotId());
+        } catch (IOException cleanupException) {
+          LOG.error("Failed to delete checkpoint directory {} for snapshot: {} (ID: {}). " +
+              "Disk space may not be freed. Manual cleanup may be required.",
+              checkpointLocation, snapshotInfo.getTableKey(), snapshotInfo.getSnapshotId(), cleanupException);
+        }
       }
     }
     return true;
@@ -819,5 +918,26 @@ public class SnapshotDefragService extends BackgroundService
         LOG.error("Failed to delete temporary directory: {}", tmpDirPath, e);
       }
     }
+  }
+
+  /**
+   * Whether a snapshot needs defragmentation paired with the snapshot version evaluated,
+   * used as the result of {@link #needsDefragmentation(SnapshotInfo)}.
+   */
+  record DefragCheckResult(boolean needsDefrag, int version) {
+  }
+
+  /**
+   * The lowest key paired with the highest key of a table (null when the table is empty),
+   * used to decide which key ranges to delete from a checkpoint table.
+   */
+  private record TableBounds(String lowest, String highest) {
+  }
+
+  /**
+   * The delta SST file written for a table paired with whether it holds any delta entries,
+   * used to decide if the file is ingested into the checkpoint or only deleted.
+   */
+  private record SpillResult(Path file, boolean hasEntries) {
   }
 }

@@ -118,9 +118,16 @@ public class SCMHAManagerImpl implements SCMHAManager {
       final boolean success = HAUtils.addSCM(ozoneConf,
           new AddSCMRequest.Builder().setClusterId(scm.getClusterId())
               .setScmId(scm.getScmId())
-              .setRatisAddr(nodeDetails
-                  // TODO : Should we use IP instead of hostname??
-                  .getRatisHostPortStr()).build(), scm.getSCMNodeId());
+              // Pass the configured host:port string verbatim. Do NOT
+              // resolve it into an InetSocketAddress first -- that bakes
+              // a resolved IP into Ratis's peer address for the channel's
+              // lifetime. With the string passed through, gRPC's
+              // DnsNameResolver re-resolves hostname addresses on
+              // connection failure (peer pod restarts recover
+              // automatically), and IP-literal configs are still honored
+              // exactly as configured. See HDDS-15514.
+              .setRatisAddr(nodeDetails.getRatisHostPortStr())
+              .build(), scm.getSCMNodeId());
       if (!success) {
         throw new IOException("Adding SCM to existing HA group failed");
       } else {
@@ -142,8 +149,7 @@ public class SCMHAManagerImpl implements SCMHAManager {
         OZONE_SCM_HA_DBTRANSACTIONBUFFER_FLUSH_INTERVAL_DEFAULT,
         TimeUnit.MILLISECONDS);
     SCMHATransactionBufferMonitorTask monitorTask
-        = new SCMHATransactionBufferMonitorTask(
-        transactionBuffer, ratisServer, interval);
+        = new SCMHATransactionBufferMonitorTask(transactionBuffer, interval);
     trxBufferMonitorService =
         new BackgroundSCMService.Builder().setClock(scm.getSystemClock())
             .setScmContext(scm.getScmContext())
@@ -291,6 +297,13 @@ public class SCMHAManagerImpl implements SCMHAManager {
     long term = checkpointTxnInfo.getTerm();
     long lastAppliedIndex = checkpointTxnInfo.getTransactionIndex();
 
+    // Flush buffered operations before replacing the DB.  Checkpoint installation stops the metadata store,
+    // replaces the DB, and reloads the deleted-block log. Reload (more specifically
+    // DeletedBlockLogStateManagerImpl.reinitialize()) assumes the deletingTxIDs set is empty and throws if it is not.
+    // A successful flush commits pending removals and calls DeletedBlockLogStateManagerImpl.onFlush(), which resets
+    // deletingTxIDs, so the DeletedBlockLogStateManagerImpl.reinitialize() will not throw.
+    transactionBuffer.flush();
+
     File oldDBLocation = scm.getScmMetadataStore().getStore().getDbLocation();
 
     try {
@@ -315,8 +328,8 @@ public class SCMHAManagerImpl implements SCMHAManager {
       // this exception. In this way reinitialize can throw exception to
       // ratis to handle properly.
       LOG.error("Failed to install Snapshot as SCM failed to replace"
-          + " DB with downloaded checkpoint. Checkpoint transaction {}", e,
-          checkpointTxnInfo.getTransactionIndex());
+          + " DB with downloaded checkpoint. Checkpoint transaction {}",
+          checkpointTxnInfo.getTransactionIndex(), e);
       throw e;
     }
 
@@ -335,8 +348,8 @@ public class SCMHAManagerImpl implements SCMHAManager {
           dbBackup =
               HAUtils.replaceDBWithCheckpoint(lastAppliedIndex, oldDBLocation,
                   dbBackup.toPath(), OzoneConsts.SCM_DB_BACKUP_PREFIX);
-          LOG.error("Replacing SCM state with Term : {} and Index:",
-              termIndex.getTerm(), termIndex.getTerm());
+          LOG.error("Replacing SCM state with Term: {} and Index: {}",
+              termIndex.getTerm(), termIndex.getIndex());
           // This is being done to check before stop with old db
           // try to reload and then finally terminate and also test has
           // assumption for re-verify after corrupt DB loading without
