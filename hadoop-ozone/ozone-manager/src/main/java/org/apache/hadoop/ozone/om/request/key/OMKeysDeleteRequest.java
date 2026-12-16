@@ -122,7 +122,8 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         .setDeleteKeysRequest(deleteKeysRequest.toBuilder()
             .setDeleteKeys(deleteKeysRequest.getDeleteKeys().toBuilder()
                 .setProposedVersionId(
-                    ozoneManager.getVersionIdAllocator().propose())))
+                    ozoneManager.getVersionIdAllocator().propose())
+                .setModificationTime(Time.now())))
         .build();
   }
 
@@ -293,7 +294,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       if (omBucketInfo.isS3VersioningEnabled()) {
         markerInsertions = insertDeleteMarkers(ozoneManager, omMetadataManager,
             omBucketInfo, omKeyInfoList, markerOnlyKeys,
-            deleteKeyArgs.getProposedVersionId(), trxnLogIndex);
+            deleteKeyArgs.getProposedVersionId(), deleteKeyArgs.getModificationTime(), trxnLogIndex);
         visibleKeysRemoved = (int) omKeyInfoList.stream()
             .filter(keyInfo -> !keyInfo.isDeleteMarker()).count();
       } else {
@@ -331,7 +332,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
 
       if (markerInsertions != null) {
         omResponse.setDeleteKeysResponse(DeleteKeysResponse.newBuilder()
-            .setStatus(deleteStatus).setUnDeletedKeys(unDeletedKeys))
+            .setStatus(deleteStatus).setUnDeletedKeys(unDeletedKeys).addAllErrors(toDeleteKeyErrors(keyToError)))
             .setStatus(deleteStatus ? OK : PARTIAL_DELETE).setSuccess(deleteStatus);
         omClientResponse = new OMKeysDeleteMarkerResponse(omResponse.build(),
             markerInsertions, omBucketInfo.copyObject(), state);
@@ -447,19 +448,24 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       boolean deleteStatus, OmBucketInfo omBucketInfo, long volumeId, Map<String, OmKeyInfo> openKeyInfoMap,
       OmLifecycleScanState scanState) {
     OMClientResponse omClientResponse;
+    omClientResponse = new OMKeysDeleteResponse(omResponse
+        .setDeleteKeysResponse(
+            DeleteKeysResponse.newBuilder().setStatus(deleteStatus)
+                .setUnDeletedKeys(unDeletedKeys).addAllErrors(toDeleteKeyErrors(keyToErrors)))
+        .setStatus(deleteStatus ? OK : PARTIAL_DELETE).setSuccess(deleteStatus)
+        .build(), omKeyInfoList,
+        omBucketInfo.copyObject(), openKeyInfoMap, scanState);
+    return omClientResponse;
+  }
+
+  private static List<OzoneManagerProtocolProtos.DeleteKeyError> toDeleteKeyErrors(
+      Map<String, ErrorInfo> keyToErrors) {
     List<OzoneManagerProtocolProtos.DeleteKeyError> deleteKeyErrors = new ArrayList<>();
     for (Map.Entry<String, ErrorInfo>  key : keyToErrors.entrySet()) {
       deleteKeyErrors.add(OzoneManagerProtocolProtos.DeleteKeyError.newBuilder().setKey(key.getKey())
           .setErrorCode(key.getValue().getCode()).setErrorMsg(key.getValue().getMessage()).build());
     }
-    omClientResponse = new OMKeysDeleteResponse(omResponse
-        .setDeleteKeysResponse(
-            DeleteKeysResponse.newBuilder().setStatus(deleteStatus)
-                .setUnDeletedKeys(unDeletedKeys).addAllErrors(deleteKeyErrors))
-        .setStatus(deleteStatus ? OK : PARTIAL_DELETE).setSuccess(deleteStatus)
-        .build(), omKeyInfoList,
-        omBucketInfo.copyObject(), openKeyInfoMap, scanState);
-    return omClientResponse;
+    return deleteKeyErrors;
   }
 
   /**
@@ -468,15 +474,19 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
    *
    * @return what each insertion changed, for the response to write out
    */
+  @SuppressWarnings("parameternumber")
   private List<DeleteMarkerInsertion> insertDeleteMarkers(
       OzoneManager ozoneManager, OMMetadataManager omMetadataManager,
       OmBucketInfo omBucketInfo, List<OmKeyInfo> omKeyInfoList,
-      List<String> markerOnlyKeys, long proposedVersionId, long trxnLogIndex)
+      List<String> markerOnlyKeys, long proposedVersionId, long modificationTime, long trxnLogIndex)
       throws IOException {
 
+    // Each marker is one record. Check the whole batch before any marker is cached: a marker left in the cache by a
+    // batch that failed on a later key would be read by the next request on that key before the cache is cleaned up.
+    checkBucketQuotaInNamespace(omBucketInfo, omKeyInfoList.size() + markerOnlyKeys.size());
+
     List<DeleteMarkerInsertion> insertions = new ArrayList<>();
-    // Applied to the bucket only once every marker is in, so that a batch
-    // failing on a later key leaves the cached bucket as it found it.
+    // Applied to the bucket only once every marker is in.
     long pendingNamespace = 0;
     for (OmKeyInfo currentVersion : omKeyInfoList) {
       String objectKey = omMetadataManager.getOzoneKey(
@@ -485,7 +495,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       DeleteMarkerInsertion insertion = insertDeleteMarker(ozoneManager,
           omMetadataManager, omBucketInfo, currentVersion, objectKey,
           currentVersion.getKeyName(), proposedVersionId,
-          Time.now(), trxnLogIndex, pendingNamespace);
+          modificationTime, trxnLogIndex, pendingNamespace);
       pendingNamespace += insertion.getAddedNamespace();
       insertions.add(insertion);
     }
@@ -496,7 +506,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           omBucketInfo.getVolumeName(), omBucketInfo.getBucketName(), keyName);
       DeleteMarkerInsertion insertion = insertDeleteMarker(ozoneManager,
           omMetadataManager, omBucketInfo, null, objectKey, keyName,
-          proposedVersionId, Time.now(), trxnLogIndex, pendingNamespace);
+          proposedVersionId, modificationTime, trxnLogIndex, pendingNamespace);
       pendingNamespace += insertion.getAddedNamespace();
       insertions.add(insertion);
     }

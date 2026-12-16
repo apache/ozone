@@ -1538,10 +1538,8 @@ public abstract class OMKeyRequest extends OMClientRequest {
     long markerVersionId = ozoneManager.getVersionIdAllocator().allocate(
         proposedVersionId, currentVersion);
 
-    // Everything that can fail runs before the first cache entry is added: a
-    // request that throws here is answered with an OMKeyDeleteResponse, whose
-    // cleanup does not cover the versionedKeyTable, so a cache entry left
-    // behind would never be removed and would outlive the failed request.
+    // Everything that can fail runs before the first cache entry is added, so
+    // a failed request leaves nothing behind for a later request to read.
     // The marker is a record of its own; it holds no blocks, so it consumes
     // namespace but no space. The check counts what earlier markers of the
     // same request have claimed, which the bucket does not show yet.
@@ -1595,8 +1593,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
     omMetadataManager.getKeyTable(getBucketLayout()).addCacheEntry(
         objectKey, deleteMarker, trxnLogIndex);
 
-    // The namespace is left to the caller: the bucket is the cached instance,
-    // and a batch that fails on a later key must not have counted this one.
+    // The namespace is left to the caller, so a batch counts its markers once.
     return new DeleteMarkerInsertion(deleteMarker, objectKey,
         movedVersionedKeyName, movedVersionedKeyInfo, 1L);
   }

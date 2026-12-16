@@ -168,7 +168,9 @@ public class OMKeyDeleteRequest extends OMKeyRequest {
         // A delete without a versionId removes no data: a delete marker
         // becomes the current version and the version it supersedes moves to
         // the versionedKeyTable. Like S3, the marker is inserted even when the
-        // key does not exist.
+        // key does not exist, unless the request is conditional on it.
+        validateIfMatchETag(keyArgs, omKeyInfo);
+        validateUpdateID(deleteKeyRequest, omKeyInfo, keyName);
         omClientResponse = insertDeleteMarker(ozoneManager, omMetadataManager,
             omBucketInfo, omKeyInfo, objectKey, keyArgs, trxnLogIndex,
             omResponse, auditMap);
@@ -181,11 +183,7 @@ public class OMKeyDeleteRequest extends OMKeyRequest {
         }
 
         validateIfMatchETag(keyArgs, omKeyInfo);
-        if (deleteKeyRequest.hasUpdateID() && omKeyInfo.getUpdateID() != deleteKeyRequest.getUpdateID()) {
-          throw new OMException("UpdateID does not match. Key: " + keyName +
-              ", Expected UpdateID: " + omKeyInfo.getUpdateID() +
-              ", Given UpdateID: " + deleteKeyRequest.getUpdateID(), OMException.ResultCodes.UPDATE_ID_NOT_MATCH);
-        }
+        validateUpdateID(deleteKeyRequest, omKeyInfo, keyName);
 
         // Set the UpdateID to current transactionLogIndex
         omKeyInfo = omKeyInfo.toBuilder()
@@ -280,6 +278,22 @@ public class OMKeyDeleteRequest extends OMKeyRequest {
     }
 
     return omClientResponse;
+  }
+
+  private static void validateUpdateID(DeleteKeyRequest deleteKeyRequest, OmKeyInfo omKeyInfo, String keyName)
+      throws OMException {
+    if (!deleteKeyRequest.hasUpdateID()) {
+      return;
+    }
+    if (omKeyInfo == null) {
+      // A key with no record has no updateID that could match.
+      throw new OMException("Key not found", KEY_NOT_FOUND);
+    }
+    if (omKeyInfo.getUpdateID() != deleteKeyRequest.getUpdateID()) {
+      throw new OMException("UpdateID does not match. Key: " + keyName +
+          ", Expected UpdateID: " + omKeyInfo.getUpdateID() +
+          ", Given UpdateID: " + deleteKeyRequest.getUpdateID(), OMException.ResultCodes.UPDATE_ID_NOT_MATCH);
+    }
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")

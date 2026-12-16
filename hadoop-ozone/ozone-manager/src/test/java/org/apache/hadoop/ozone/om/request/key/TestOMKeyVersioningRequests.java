@@ -62,6 +62,7 @@ public class TestOMKeyVersioningRequests extends OMKeyRequestTests {
    */
   private static final long PROPOSED = 4_000_000L;
   private static final long LATER_PROPOSED = 5_000_000L;
+  private static final long BATCH_TIME = 1_700_000_000_000L;
 
   @Override
   public BucketLayout getBucketLayout() {
@@ -439,11 +440,12 @@ public class TestOMKeyVersioningRequests extends OMKeyRequestTests {
   }
 
   /**
-   * A batch that fails part way through has already counted the markers that
-   * fit; the bucket must not keep them.
+   * A batch that does not fit the namespace quota fails before any marker is
+   * cached: a marker left in the cache would be read by the next request on
+   * that key, which would then lose the version under it.
    */
   @Test
-  public void testAFailedBatchDeleteLeavesTheBucketUsageUnchanged()
+  public void testAFailedBatchDeleteLeavesNothingBehind()
       throws Exception {
     // namespace for one more record, so the second marker cannot be written
     setupVersionedBucket(OzoneConsts.QUOTA_RESET, 3L, 2L);
@@ -460,6 +462,8 @@ public class TestOMKeyVersioningRequests extends OMKeyRequestTests {
         response.getOMResponse().getStatus());
     assertEquals(2L, omMetadataManager.getBucketTable().get(bucketKey)
         .getUsedNamespace());
+    assertFalse(currentVersion().isDeleteMarker());
+    assertNull(noncurrentVersion(100L));
   }
 
   /**
@@ -541,6 +545,120 @@ public class TestOMKeyVersioningRequests extends OMKeyRequestTests {
     assertNull(currentVersion());
   }
 
+  /** A create over an existing key builds the open key from its current record, which can be a delete marker. */
+  @Test
+  public void testDataCommittedOverADeleteMarkerIsNotAMarker() throws Exception {
+    setupVersionedBucket();
+    seedCurrentVersion(100L, true);
+    omMetadataManager.getOpenKeyTable(getBucketLayout()).put(
+        omMetadataManager.getOpenKey(volumeName, bucketName, keyName, clientID), currentVersion());
+
+    OMClientResponse response = new OMKeyCommitRequest(
+        commitRequest(false, PROPOSED, 0L, clientID), getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 500L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    assertFalse(currentVersion().isDeleteMarker());
+    assertTrue(noncurrentVersion(100L).isDeleteMarker());
+  }
+
+  /** A key first hsynced before versioning was enabled has no versionId, and its re-commit keeps none. */
+  @Test
+  public void testHsyncRecommitOfAKeyFromBeforeVersioningKeepsNoVersionId() throws Exception {
+    setupVersionedBucket();
+    OmKeyInfo legacy = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig)
+        .addMetadata(OzoneConsts.HSYNC_CLIENT_ID, String.valueOf(clientID))
+        .build();
+    omMetadataManager.getKeyTable(getBucketLayout()).put(
+        omMetadataManager.getOzoneKey(volumeName, bucketName, keyName), legacy);
+
+    commitAt(600L, PROPOSED, true);
+
+    assertNull(currentVersion().getVersionId());
+  }
+
+  @Test
+  public void testDeleteWithAStaleETagKeepsTheCurrentVersion() throws Exception {
+    setupVersionedBucket();
+    OmKeyInfo keyInfo = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig)
+        .setVersionId(100L)
+        .addMetadata(OzoneConsts.ETAG, "current")
+        .build();
+    omMetadataManager.getKeyTable(getBucketLayout()).put(
+        omMetadataManager.getOzoneKey(volumeName, bucketName, keyName), keyInfo);
+    OMRequest request = deleteRequest(PROPOSED);
+    request = request.toBuilder().setDeleteKeyRequest(request.getDeleteKeyRequest().toBuilder()
+        .setKeyArgs(request.getDeleteKeyRequest().getKeyArgs().toBuilder().setExpectedETag("stale"))).build();
+
+    OMClientResponse response = new OMKeyDeleteRequest(request, getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 200L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.ETAG_MISMATCH, response.getOMResponse().getStatus());
+    assertFalse(currentVersion().isDeleteMarker());
+    assertNull(noncurrentVersion(100L));
+  }
+
+  @Test
+  public void testDeleteWithAStaleUpdateIDKeepsTheCurrentVersion() throws Exception {
+    setupVersionedBucket();
+    seedCurrentVersion(100L);
+    OMRequest request = deleteRequest(PROPOSED);
+    request = request.toBuilder().setDeleteKeyRequest(request.getDeleteKeyRequest().toBuilder()
+        .setUpdateID(currentVersion().getUpdateID() + 1)).build();
+
+    OMClientResponse response = new OMKeyDeleteRequest(request, getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 200L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.UPDATE_ID_NOT_MATCH, response.getOMResponse().getStatus());
+    assertFalse(currentVersion().isDeleteMarker());
+  }
+
+  /** A key the batch left alone is reported with its error, so S3 does not list it as deleted. */
+  @Test
+  public void testBatchDeleteReportsTheKeysItLeft() throws Exception {
+    setupVersionedBucket();
+    seedCurrentVersion(100L);
+    String otherKey = keyName + "-other";
+    seedCurrentVersion(otherKey, 150L);
+    long otherUpdateID = omMetadataManager.getKeyTable(getBucketLayout())
+        .get(omMetadataManager.getOzoneKey(volumeName, bucketName, otherKey)).getUpdateID();
+    OMRequest request = batchDeleteRequest(PROPOSED, keyName, otherKey);
+    request = request.toBuilder().setDeleteKeysRequest(request.getDeleteKeysRequest().toBuilder()
+        .setDeleteKeys(request.getDeleteKeysRequest().getDeleteKeys().toBuilder()
+            .addUpdateIDs(currentVersion().getUpdateID())
+            .addUpdateIDs(otherUpdateID + 1))).build();
+
+    OMClientResponse response = new OMKeysDeleteRequest(request, getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 200L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.PARTIAL_DELETE, response.getOMResponse().getStatus());
+    OzoneManagerProtocolProtos.DeleteKeysResponse deleteKeysResponse =
+        response.getOMResponse().getDeleteKeysResponse();
+    assertEquals(1, deleteKeysResponse.getErrorsCount());
+    assertEquals(otherKey, deleteKeysResponse.getErrors(0).getKey());
+    assertEquals(OzoneManagerProtocolProtos.Status.UPDATE_ID_NOT_MATCH.name(),
+        deleteKeysResponse.getErrors(0).getErrorCode());
+    assertTrue(currentVersion().isDeleteMarker());
+  }
+
+  /** The marker time is stamped once in preExecute, so every OM writes the same one. */
+  @Test
+  public void testBatchDeleteStampsTheTimeSetInPreExecute() throws Exception {
+    setupVersionedBucket();
+    seedCurrentVersion(100L);
+    OMRequest request = batchDeleteRequest(VersionIdGenerator.UNSET_VERSION_ID, keyName);
+    request = request.toBuilder().setDeleteKeysRequest(request.getDeleteKeysRequest().toBuilder()
+        .setDeleteKeys(request.getDeleteKeysRequest().getDeleteKeys().toBuilder()
+            .clearModificationTime())).build();
+
+    OMRequest processed = new OMKeysDeleteRequest(request, getBucketLayout()).preExecute(ozoneManager);
+    long stamped = processed.getDeleteKeysRequest().getDeleteKeys().getModificationTime();
+    assertTrue(stamped > 0);
+
+    new OMKeysDeleteRequest(processed, getBucketLayout()).validateAndUpdateCache(ozoneManager, 200L);
+    assertEquals(stamped, currentVersion().getModificationTime());
+  }
+
   private OMRequest batchDeleteRequest(long proposedVersionId, String... keys) {
     return OMRequest.newBuilder()
         .setDeleteKeysRequest(DeleteKeysRequest.newBuilder()
@@ -548,7 +666,8 @@ public class TestOMKeyVersioningRequests extends OMKeyRequestTests {
                 .setVolumeName(volumeName)
                 .setBucketName(bucketName)
                 .addAllKeys(java.util.Arrays.asList(keys))
-                .setProposedVersionId(proposedVersionId)))
+                .setProposedVersionId(proposedVersionId)
+                .setModificationTime(BATCH_TIME)))
         .setCmdType(OzoneManagerProtocolProtos.Type.DeleteKeys)
         .setClientId(UUID.randomUUID().toString()).build();
   }

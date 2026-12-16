@@ -312,14 +312,19 @@ public class OMKeyCommitRequest extends OMKeyRequest {
           .addAllMetadata(KeyValueUtil.getFromProtobuf(
                 commitKeyArgs.getMetadataList()))
           .setUpdateID(trxnLogIndex)
-          .setDataSize(commitKeyArgs.getDataSize());
+          .setDataSize(commitKeyArgs.getDataSize())
+          // The open key is built from the current record, which can be a delete marker; data is never one.
+          .setDeleteMarker(false);
       if (s3Versioning) {
         // The version identity is frozen when the version is created: an hsync
-        // re-commit keeps updating the same version, so it keeps its versionId.
-        committedKeyBuilder.setVersionId(isSameHsyncKey
-            ? keyToDelete.getVersionId()
-            : ozoneManager.getVersionIdAllocator().allocate(
-                commitKeyArgs.getProposedVersionId(), keyToDelete));
+        // re-commit keeps updating the same version, so it keeps its versionId,
+        // which is null for a key first hsynced before versioning was enabled.
+        if (isSameHsyncKey) {
+          committedKeyBuilder.setVersionId(keyToDelete.getVersionId());
+        } else {
+          committedKeyBuilder.setVersionId(ozoneManager.getVersionIdAllocator().allocate(
+              commitKeyArgs.getProposedVersionId(), keyToDelete)).setNullVersion(false);
+        }
       }
       omKeyInfo = committedKeyBuilder.build();
       if (omKeyInfo.getVersionId() != null) {
