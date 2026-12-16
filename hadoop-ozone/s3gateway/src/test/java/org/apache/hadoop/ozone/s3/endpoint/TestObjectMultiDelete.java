@@ -71,7 +71,7 @@ import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.s3.endpoint.MultiDeleteRequest.DeleteObject;
 import org.apache.hadoop.ozone.s3.endpoint.MultiDeleteResponse.DeletedObject;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
@@ -388,12 +388,12 @@ public class TestObjectMultiDelete {
     errors.put(2, new ErrorInfo(ResultCodes.KEY_NOT_FOUND.name(), "Key not found"));
     errors.put(3, new ErrorInfo(ResultCodes.PERMISSION_DENIED.name(), "ACL check failed"));
     errors.put(4, new ErrorInfo(ResultCodes.DIRECTORY_NOT_EMPTY.name(), "Directory is not empty"));
-    when(bucket.deleteKeys(true, asList(
-        KeyEntry.newBuilder().setKey("key1").setExpectedETag("etag1").build(),
-        KeyEntry.newBuilder().setKey("key2").setExpectedETag("etag2").build(),
-        KeyEntry.newBuilder().setKey("key3").build(),
-        KeyEntry.newBuilder().setKey("key4").build(),
-        KeyEntry.newBuilder().setKey("key5").build())))
+    when(bucket.deleteKeyEntries(asList(
+        new OmKeyEntry("key1", "etag1"),
+        new OmKeyEntry("key2", "etag2"),
+        new OmKeyEntry("key3", null),
+        new OmKeyEntry("key4", null),
+        new OmKeyEntry("key5", null)), true))
         .thenReturn(errors);
     MultiDeleteRequest mdr = new MultiDeleteRequest();
     mdr.setQuiet(quiet);
@@ -419,7 +419,7 @@ public class TestObjectMultiDelete {
   public void conditionalDeleteAuditsAllKeysWhenBatchFails() throws Exception {
     ClientProtocol clientProtocol = mock(ClientProtocol.class);
     OzoneBucket bucket = mock(OzoneBucket.class);
-    when(bucket.deleteKeys(anyBoolean(), any())).thenThrow(new IOException("Ozone Manager is unavailable"));
+    when(bucket.deleteKeyEntries(any(), anyBoolean())).thenThrow(new IOException("Ozone Manager is unavailable"));
     MultiDeleteRequest mdr = threeKeyRequest();
     mdr.getObjects().get(0).setETag("etag1");
 

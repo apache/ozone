@@ -83,6 +83,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -1097,10 +1098,16 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
   }
 
   @Override
-  public Map<Integer, ErrorInfo> deleteKeys(String volumeName, String bucketName, boolean quiet, List<KeyEntry> entries)
-      throws IOException {
-    DeleteKeyArgs args = DeleteKeyArgs.newBuilder().setBucketName(bucketName).setVolumeName(volumeName)
-        .addAllEntries(entries).build();
+  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException {
+    DeleteKeyArgs.Builder builder = DeleteKeyArgs.newBuilder().setBucketName(bucketName).setVolumeName(volumeName);
+    for (OmKeyEntry entry : entries) {
+      KeyEntry.Builder key = builder.addEntriesBuilder().setKey(entry.getKey());
+      if (entry.getExpectedETag() != null) {
+        key.setExpectedETag(entry.getExpectedETag());
+      }
+    }
+    DeleteKeyArgs args = builder.build();
     Map<Integer, ErrorInfo> errors = new HashMap<>();
     for (DeleteKeyError error : submitDeleteKeys(args, quiet)) {
       int index = error.getIndex();

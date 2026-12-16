@@ -210,9 +210,10 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         // The cache is updated after the loop. A prior successful delete already removed this entry for later ETags.
         String resolvedKey = omKeyInfo != null && getBucketLayout().isFileSystemOptimized()
             ? omKeyInfo.getPath() : objectKey;
-        if (omKeyInfo == null || (entry != null && entry.hasExpectedETag() && resolvedKeys.contains(resolvedKey))) {
-          LOG.error("Received a request to delete a Key does not exist {}",
-              objectKey);
+        boolean duplicate = resolvedKeys.contains(resolvedKey);
+        boolean hasExpectedETag = entry != null && entry.hasExpectedETag();
+        if (omKeyInfo == null || (duplicate && hasExpectedETag)) {
+          LOG.debug("Key {} does not exist", objectKey);
           unDeletedKeys.addKeys(keyName);
           errors.put(indexFailed, new ErrorInfo(ResultCodes.KEY_NOT_FOUND.name(), "Key does not exist"));
           continue;
@@ -221,6 +222,11 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           LOG.warn("Received a request to delete a Key {} whose updateID not match or null", objectKey);
           unDeletedKeys.addKeys(keyName);
           errors.put(indexFailed, new ErrorInfo(ResultCodes.UPDATE_ID_NOT_MATCH.name(), "UpdateID not match or null"));
+          continue;
+        }
+
+        // Different FSO path spellings can resolve to the same entry. Release its quota only once.
+        if (duplicate) {
           continue;
         }
 
@@ -233,7 +239,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           perfMetrics.setDeleteKeysAclCheckLatencyNs(Time.monotonicNowNanos() - startNanosDeleteKeysAclCheckLatency);
           OzoneFileStatus fileStatus = getOzoneKeyStatus(
               ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
-          if (entry != null && entry.hasExpectedETag()) {
+          if (hasExpectedETag) {
             validateIfMatchETag(entry.getExpectedETag(), omKeyInfo);
           }
           // Preserve non-recursive DeleteObject behavior even for entries without an ETag in a mixed batch.
@@ -241,21 +247,21 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
               OMFileRequest.hasChildren(omKeyInfo, omMetadataManager, resolvedKeys)) {
             throw new OMException("Directory is not empty", ResultCodes.DIRECTORY_NOT_EMPTY);
           }
-          // Different FSO path spellings can resolve to the same entry. Release its quota only once.
-          if (!resolvedKeys.add(resolvedKey)) {
-            continue;
-          }
+          resolvedKeys.add(resolvedKey);
           addKeyToAppropriateList(omKeyInfoList, omKeyInfo, dirList,
               fileStatus);
           deleteKeysInfo.add(omKeyInfo);
-        } catch (Exception ex) {
-          unDeletedKeys.addKeys(keyName);
-          if (conditional && ex instanceof OMException oe && CONDITIONAL_DELETE_ERRORS.contains(oe.getResult())) {
-            errors.put(indexFailed, new ErrorInfo(oe.getResult().name(), oe.getMessage()));
-            continue;
+        } catch (OMException ex) {
+          ResultCodes code = ex.getResult();
+          if (code == ResultCodes.PERMISSION_DENIED || code == ResultCodes.ACCESS_DENIED) {
+            LOG.error("Acl check failed for Key: {}", objectKey, ex);
+            errors.put(indexFailed, new ErrorInfo(ResultCodes.ACCESS_DENIED.name(), "ACL check failed"));
+          } else if (conditional && CONDITIONAL_DELETE_ERRORS.contains(code)) {
+            errors.put(indexFailed, new ErrorInfo(code.name(), ex.getMessage()));
+          } else {
+            throw ex;
           }
-          LOG.error("Acl check failed for Key: {}", objectKey, ex);
-          errors.put(indexFailed, new ErrorInfo(ResultCodes.ACCESS_DENIED.name(), "ACL check failed"));
+          unDeletedKeys.addKeys(keyName);
         }
       }
 

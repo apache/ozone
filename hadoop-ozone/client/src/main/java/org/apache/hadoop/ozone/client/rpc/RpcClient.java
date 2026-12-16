@@ -154,6 +154,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
@@ -186,7 +187,6 @@ import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OmTransportFactory;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerClientProtocol;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolClientSideTranslatorPB;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRoleInfo;
 import org.apache.hadoop.ozone.security.GDPRSymmetricKey;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
@@ -1918,17 +1918,16 @@ public class RpcClient implements ClientProtocol {
       return ozoneManagerClient.deleteKeys(new OmDeleteKeys(volumeName, bucketName, keyNameList), quiet);
     }
 
-    List<KeyEntry> entries = keyNameList.stream().map(key -> KeyEntry.newBuilder().setKey(key).build())
-        .collect(Collectors.toList());
+    List<OmKeyEntry> entries = keyNameList.stream().map(key -> new OmKeyEntry(key, null)).collect(Collectors.toList());
     Map<String, ErrorInfo> keyToErrors = new HashMap<>();
-    ozoneManagerClient.deleteKeys(volumeName, bucketName, quiet, entries)
+    ozoneManagerClient.deleteKeyEntries(volumeName, bucketName, entries, quiet)
         .forEach((index, error) -> keyToErrors.put(keyNameList.get(index), error));
     return keyToErrors;
   }
 
   @Override
-  public Map<Integer, ErrorInfo> deleteKeys(String volumeName, String bucketName, boolean quiet, List<KeyEntry> entries)
-      throws IOException {
+  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException {
     if (!OzoneManagerVersion.CONDITIONAL_DELETE_KEYS.isSupportedBy(getOmVersion())) {
       throw new OMException("OzoneManager does not support conditional batch deletion.",
           OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
@@ -1936,7 +1935,7 @@ public class RpcClient implements ClientProtocol {
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     Objects.requireNonNull(entries, "entries == null");
-    return ozoneManagerClient.deleteKeys(volumeName, bucketName, quiet, entries);
+    return ozoneManagerClient.deleteKeyEntries(volumeName, bucketName, entries, quiet);
   }
 
   @Override

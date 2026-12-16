@@ -75,6 +75,7 @@ import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfoEx;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
@@ -1275,16 +1276,16 @@ public class TestRpcClient {
     try {
       List<String> names = Arrays.asList("dup", "other", "dup");
       assertThat(client.deleteKeys("vol", "bucket", names, true)).containsOnlyKeys("dup");
-      KeyEntry dup = KeyEntry.newBuilder().setKey("dup").build();
-      List<KeyEntry> entries = Arrays.asList(dup, KeyEntry.newBuilder().setKey("other").build(), dup);
+      OmKeyEntry dup = new OmKeyEntry("dup", null);
+      List<OmKeyEntry> entries = Arrays.asList(dup, new OmKeyEntry("other", null), dup);
       if (!indexed) {
-        OMException ex = assertThrows(OMException.class, () -> client.deleteKeys("vol", "bucket", true, entries));
+        OMException ex = assertThrows(OMException.class, () -> client.deleteKeyEntries("vol", "bucket", entries, true));
         assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, ex.getResult());
         return;
       }
-      assertThat(client.deleteKeys("vol", "bucket", true, entries)).containsOnlyKeys(2);
+      assertThat(client.deleteKeyEntries("vol", "bucket", entries, true)).containsOnlyKeys(2);
       transport.deleteError.clearIndex();
-      assertThatThrownBy(() -> client.deleteKeys("vol", "bucket", true, entries))
+      assertThatThrownBy(() -> client.deleteKeyEntries("vol", "bucket", entries, true))
           .isInstanceOf(IOException.class).hasMessageContaining("Invalid DeleteKeys error index");
     } finally {
       client.close();
@@ -1297,10 +1298,10 @@ public class TestRpcClient {
   void testDeleteKeyEntriesOmVersion(OzoneManagerVersion version) throws IOException {
     List<OMRequest> requests = new ArrayList<>();
     List<String> keys = Arrays.asList("first", "second", "third");
-    List<KeyEntry> entries = Arrays.asList(
-        KeyEntry.newBuilder().setKey("first").setExpectedETag("etag").build(),
-        KeyEntry.newBuilder().setKey("second").build(),
-        KeyEntry.newBuilder().setKey("third").setExpectedETag("*").build());
+    List<OmKeyEntry> entries = Arrays.asList(
+        new OmKeyEntry("first", "etag"),
+        new OmKeyEntry("second", null),
+        new OmKeyEntry("third", "*"));
     RpcClient client = createConditionalRequestClient(requests, version);
     try {
       assertThrows(IOException.class, () -> client.deleteKeys("vol", "bucket", keys, true));
@@ -1316,10 +1317,12 @@ public class TestRpcClient {
       }
       requests.clear();
 
-      IOException error = assertThrows(IOException.class, () -> client.deleteKeys("vol", "bucket", true, entries));
+      IOException error = assertThrows(IOException.class,
+          () -> client.deleteKeyEntries("vol", "bucket", entries, true));
       if (version != OzoneManagerVersion.CONDITIONAL_DELETE_KEYS) {
         assertThat(error).hasMessageContaining("does not support conditional batch deletion");
-        OMException unsupported = assertThrows(OMException.class, () -> client.deleteKeys(null, null, true, null));
+        OMException unsupported = assertThrows(OMException.class,
+            () -> client.deleteKeyEntries(null, null, null, true));
         assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, unsupported.getResult());
         assertThat(requests).isEmpty();
         return;
@@ -1328,7 +1331,10 @@ public class TestRpcClient {
       assertThat(requests).hasSize(1);
       DeleteKeyArgsOrBuilder args = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
       assertThat(args.getKeysList()).isEmpty();
-      assertEquals(entries, args.getEntriesList());
+      assertThat(args.getEntriesList()).extracting(KeyEntry::getKey).containsExactlyElementsOf(keys);
+      assertEquals("etag", args.getEntries(0).getExpectedETag());
+      assertFalse(args.getEntries(1).hasExpectedETag());
+      assertEquals("*", args.getEntries(2).getExpectedETag());
     } finally {
       client.close();
     }

@@ -30,7 +30,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -302,9 +307,11 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
         .addEntries(KeyEntry.newBuilder().setKey("key").setExpectedETag("current"))
         .addEntries(KeyEntry.newBuilder().setKey("plain").setExpectedETag("*"))
         .addEntries(KeyEntry.newBuilder().setKey("key"));
+    OMKeysDeleteRequest delete = spy(getOmKeysDeleteRequest(request.build()));
 
-    OMClientResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
+    OMClientResponse response = delete.validateAndUpdateCache(ozoneManager, 100L);
 
+    verify(delete, times(2)).checkKeyAcls(any(), any(), any(), eq("key"), any(), any(), any());
     assertEquals(Status.PARTIAL_DELETE, response.getOMResponse().getStatus());
     List<DeleteKeyError> errors = response.getOMResponse().getDeleteKeysResponse().getErrorsList();
     assertThat(errors).allMatch(DeleteKeyError::hasIndex);
@@ -315,6 +322,28 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(plainKey));
     assertEquals(2, omMetrics.getNumKeyDeletes());
     assertEquals(3, omMetrics.getNumKeyDeletesFails());
+  }
+
+  @Test
+  void testPermissionDeniedOnlyFailsThatEntry() throws Exception {
+    createPreRequisites();
+    String denied = addKeyWithETag("denied", "current");
+    String allowed = addKeyWithETag("allowed", "current");
+    OMRequest.Builder request = omRequest.toBuilder();
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("denied").setExpectedETag("current"))
+        .addEntries(KeyEntry.newBuilder().setKey("allowed"));
+    OMKeysDeleteRequest delete = spy(getOmKeysDeleteRequest(request.build()));
+    doThrow(new OMException("Denied", OMException.ResultCodes.PERMISSION_DENIED))
+        .when(delete).checkKeyAcls(any(), any(), any(), eq("denied"), any(), any(), any());
+
+    OMClientResponse response = delete.validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(Status.PARTIAL_DELETE, response.getOMResponse().getStatus());
+    assertThat(response.getOMResponse().getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getIndex, DeleteKeyError::getErrorCode).containsExactly(tuple(0, "ACCESS_DENIED"));
+    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(denied));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(allowed));
   }
 
   private String addKeyWithETag(String key, String eTag) throws Exception {

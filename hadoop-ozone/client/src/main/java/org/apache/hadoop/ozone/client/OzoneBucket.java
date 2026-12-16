@@ -55,6 +55,7 @@ import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
@@ -63,7 +64,6 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.apache.hadoop.ozone.om.helpers.WithMetadata;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.ozone.security.acl.OzoneObjInfo;
 
@@ -890,8 +890,8 @@ public class OzoneBucket extends WithMetadata {
   }
 
   /** Returns failures by zero-based request index, including for repeated key names. */
-  public Map<Integer, ErrorInfo> deleteKeys(boolean quiet, List<KeyEntry> entries) throws IOException {
-    return proxy.deleteKeys(volumeName, name, quiet, entries);
+  public Map<Integer, ErrorInfo> deleteKeyEntries(List<OmKeyEntry> entries, boolean quiet) throws IOException {
+    return proxy.deleteKeyEntries(volumeName, name, entries, quiet);
   }
 
   /**

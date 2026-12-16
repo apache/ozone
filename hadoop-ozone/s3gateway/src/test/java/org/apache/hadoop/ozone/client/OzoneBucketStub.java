@@ -65,11 +65,11 @@ import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.apache.ratis.util.function.CheckedRunnable;
@@ -707,13 +707,13 @@ public final class OzoneBucketStub extends OzoneBucket {
   }
 
   @Override
-  public Map<Integer, ErrorInfo> deleteKeys(boolean quiet, List<KeyEntry> entries) throws IOException {
+  public Map<Integer, ErrorInfo> deleteKeyEntries(List<OmKeyEntry> entries, boolean quiet) throws IOException {
     Map<Integer, ErrorInfo> errors = new HashMap<>();
     // Apply the batch to the in-memory bucket in order so duplicate keys observe earlier deletes.
     for (int i = 0; i < entries.size(); i++) {
-      KeyEntry key = entries.get(i);
+      OmKeyEntry key = entries.get(i);
       try {
-        deleteKey(key.getKey(), key.hasExpectedETag() ? key.getExpectedETag() : null);
+        deleteKey(key.getKey(), key.getExpectedETag());
       } catch (OMException ex) {
         errors.put(i, new ErrorInfo(ex.getResult().name(), ex.getMessage()));
       }

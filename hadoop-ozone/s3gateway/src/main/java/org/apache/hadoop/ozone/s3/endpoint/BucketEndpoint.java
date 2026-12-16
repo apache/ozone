@@ -58,7 +58,7 @@ import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.s3.commontypes.EncodingTypeObject;
 import org.apache.hadoop.ozone.s3.commontypes.KeyMetadata;
 import org.apache.hadoop.ozone.s3.endpoint.MultiDeleteRequest.DeleteObject;
@@ -417,17 +417,15 @@ public class BucketEndpoint extends BucketOperationHandler {
     MultiDeleteResponse result = new MultiDeleteResponse();
     boolean conditional = request.hasDeletePrecondition();
     List<String> keyNames = new ArrayList<>();
-    List<KeyEntry> entries = new ArrayList<>();
+    List<OmKeyEntry> entries = new ArrayList<>();
     for (DeleteObject object : objects) {
       if (!conditional) {
         keyNames.add(object.getKey());
         continue;
       }
-      KeyEntry.Builder key = KeyEntry.newBuilder().setKey(object.getKey());
-      if (object.hasDeletePrecondition()) {
-        key.setExpectedETag(S3ConditionalRequest.parseDeleteCondition(object.getETag()).getExpectedETag());
-      }
-      entries.add(key.build());
+      String expectedETag = object.hasDeletePrecondition()
+          ? S3ConditionalRequest.parseDeleteCondition(object.getETag()).getExpectedETag() : null;
+      entries.add(new OmKeyEntry(object.getKey(), expectedETag));
     }
 
     List<String> failedDeletes = new ArrayList<>();
@@ -436,7 +434,7 @@ public class BucketEndpoint extends BucketOperationHandler {
       long startNanos = context.getStartNanos();
       try {
         S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
-        errors = conditional ? bucket.deleteKeys(true, entries) : bucket.deleteKeys(keyNames, true);
+        errors = conditional ? bucket.deleteKeyEntries(entries, true) : bucket.deleteKeys(keyNames, true);
         getMetrics().updateDeleteKeySuccessStats(startNanos);
       } catch (IOException ex) {
         getMetrics().updateDeleteKeyFailureStats(startNanos);
