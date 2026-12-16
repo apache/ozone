@@ -299,6 +299,7 @@ import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.helpers.TenantStateList;
 import org.apache.hadoop.ozone.om.helpers.TenantUserInfoValue;
 import org.apache.hadoop.ozone.om.helpers.TenantUserList;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.lock.OMLockDetails;
 import org.apache.hadoop.ozone.om.lock.OzoneLockProvider;
 import org.apache.hadoop.ozone.om.protocol.OMConfiguration;
@@ -1971,7 +1972,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     if (tokens.length != 2 || tokens[0].isEmpty() || tokens[1].isEmpty()) {
       throw new OMException("bucketPath must be in volume/bucket format: " + bucketPath, INVALID_PATH);
     }
-    ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(tokens[0], tokens[1]));
+    ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(tokens[0], tokens[1]));
     return calculateDeletedBytesForBucket(resolvedBucket.realVolume(), resolvedBucket.realBucket());
   }
 
@@ -3230,7 +3231,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       metrics.incNumBucketLists();
       List<OmBucketInfo> buckets = bucketManager.listBuckets(volumeName,
           startKey, prefix, maxNumOfBuckets, hasSnapshot);
-      Map<Pair<String, String>, OmBucketInfo> resolvedSourceCache = new HashMap<>();
+      Map<VolumeBucket, OmBucketInfo> resolvedSourceCache = new HashMap<>();
       for (int i = 0; i < buckets.size(); i++) {
         try {
           buckets.set(i, enrichLinkBucketInfo(buckets.get(i), resolvedSourceCache));
@@ -3266,7 +3267,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
 
   private OmBucketInfo enrichLinkBucketInfo(
       OmBucketInfo bucketInfo,
-      Map<Pair<String, String>, OmBucketInfo> resolvedSourceCache)
+      Map<VolumeBucket, OmBucketInfo> resolvedSourceCache)
       throws IOException {
     if (!bucketInfo.isLink()) {
       return bucketInfo;
@@ -3274,7 +3275,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     // We already know that `bucketInfo` is a linked one,
     // so we skip one `getBucketInfo` and start with the known link.
     ResolvedBucket resolvedBucket =
-        resolveBucketLink(Pair.of(
+        resolveBucketLink(new VolumeBucket(
                 bucketInfo.getSourceVolume(),
                 bucketInfo.getSourceBucket()),
             true);
@@ -3292,9 +3293,9 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
 
   private OmBucketInfo getResolvedSourceBucket(
       ResolvedBucket resolvedBucket,
-      Map<Pair<String, String>, OmBucketInfo> resolvedSourceCache)
+      Map<VolumeBucket, OmBucketInfo> resolvedSourceCache)
       throws IOException {
-    Pair<String, String> sourceKey = Pair.of(
+    VolumeBucket sourceKey = new VolumeBucket(
         resolvedBucket.realVolume(),
         resolvedBucket.realBucket());
     if (resolvedSourceCache != null) {
@@ -3435,7 +3436,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     try {
       // Updating the volumeName & bucketName in case the bucket is a linked bucket. We need to do this before a
       // permission check, since linked bucket permissions and source bucket permissions could be different.
-      ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volumeName, bucketName));
+      ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volumeName, bucketName));
       auditMap = buildAuditMap(resolvedBucket.realVolume());
       auditMap.put(OzoneConsts.BUCKET, resolvedBucket.realBucket());
       if (getAclsEnabled()) {
@@ -3466,7 +3467,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     try {
       // Updating the volumeName & bucketName in case the bucket is a linked bucket. We need to do this before a
       // permission check, since linked bucket permissions and source bucket permissions could be different.
-      ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volumeName, bucketName));
+      ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volumeName, bucketName));
       auditMap = buildAuditMap(resolvedBucket.realVolume());
       auditMap.put(OzoneConsts.BUCKET, resolvedBucket.realBucket());
       if (getAclsEnabled()) {
@@ -3706,7 +3707,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       String bucketName) throws IOException {
     Map<String, String> auditMap = buildAuditMap(volumeName);
     auditMap.put(OzoneConsts.BUCKET, bucketName);
-    ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volumeName, bucketName));
+    ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volumeName, bucketName));
     auditMap = buildAuditMap(resolvedBucket.realVolume());
     auditMap.put(OzoneConsts.BUCKET, resolvedBucket.realBucket());
 
@@ -4562,7 +4563,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   public OmMultipartUploadListParts listParts(String volumeName, String bucketName, String keyName, String uploadID,
       int partNumberMarker, int maxParts, boolean assumeS3Context) throws IOException {
     String resolvedVolumeName = assumeS3Context ? getS3VolumeContext(true).getOmVolumeArgs().getVolume() : volumeName;
-    final ResolvedBucket bucket = resolveBucketLink(Pair.of(resolvedVolumeName, bucketName));
+    final ResolvedBucket bucket = resolveBucketLink(new VolumeBucket(resolvedVolumeName, bucketName));
     final String realVolumeName = bucket.realVolume();
     final String realBucketName = bucket.realBucket();
 
@@ -4610,7 +4611,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       String keyMarker, String uploadIdMarker, int maxUploads, boolean withPagination, boolean assumeS3Context)
       throws IOException {
     String resolvedVolumeName = assumeS3Context ? getS3VolumeContext(true).getOmVolumeArgs().getVolume() : volumeName;
-    final ResolvedBucket bucket = resolveBucketLink(Pair.of(resolvedVolumeName, bucketName));
+    final ResolvedBucket bucket = resolveBucketLink(new VolumeBucket(resolvedVolumeName, bucketName));
     final String realVolumeName = bucket.realVolume();
     final String realBucketName = bucket.realBucket();
 
@@ -5519,25 +5520,21 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
 
   public ResolvedBucket resolveBucketLink(KeyArgs args,
       OMClientRequest omClientRequest) throws IOException {
-    return resolveBucketLink(
-        Pair.of(args.getVolumeName(), args.getBucketName()), omClientRequest);
+    return resolveBucketLink(new VolumeBucket(args.getVolumeName(), args.getBucketName()), omClientRequest);
   }
 
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested)
+  public ResolvedBucket resolveBucketLink(VolumeBucket requested)
       throws IOException {
     return resolveBucketLink(requested, false);
   }
 
   public ResolvedBucket resolveBucketLink(OmKeyArgs args)
       throws IOException {
-    return resolveBucketLink(
-        Pair.of(args.getVolumeName(), args.getBucketName()));
+    return resolveBucketLink(new VolumeBucket(args.getVolumeName(), args.getBucketName()));
   }
 
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-      OMClientRequest omClientRequest)
-      throws IOException {
-    final Set<Pair<String, String>> linkChain = new LinkedHashSet<>();
+  public ResolvedBucket resolveBucketLink(VolumeBucket requested, OMClientRequest omClientRequest) throws IOException {
+    final Set<VolumeBucket> linkChain = new LinkedHashSet<>();
     OmBucketInfo resolved;
     if (getAclsEnabled()) {
       resolved = resolveBucketLink(
@@ -5546,19 +5543,16 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     } else {
       resolved = resolveBucketLink(requested, linkChain, null, null, null, false);
     }
-    return new ResolvedBucket(requested.getLeft(), requested.getRight(), resolved, linkChain);
+    return new ResolvedBucket(requested.getVolumeName(), requested.getBucketName(), resolved, linkChain);
   }
 
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-                                          boolean allowDanglingBuckets) throws IOException {
+  public ResolvedBucket resolveBucketLink(VolumeBucket requested, boolean allowDanglingBuckets) throws IOException {
     return resolveBucketLink(requested, allowDanglingBuckets, getAclsEnabled());
   }
 
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-                                          boolean allowDanglingBuckets,
-                                          boolean aclEnabled)
+  public ResolvedBucket resolveBucketLink(VolumeBucket requested, boolean allowDanglingBuckets, boolean aclEnabled)
       throws IOException {
-    final Set<Pair<String, String>> linkChain = new LinkedHashSet<>();
+    final Set<VolumeBucket> linkChain = new LinkedHashSet<>();
     OmBucketInfo resolved;
     if (aclEnabled) {
       UserGroupInformation ugi = getRemoteUser();
@@ -5573,12 +5567,40 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     } else {
       resolved = resolveBucketLink(requested, linkChain, null, null, null, allowDanglingBuckets, aclEnabled);
     }
-    return new ResolvedBucket(requested.getLeft(), requested.getRight(), resolved, linkChain);
+    return new ResolvedBucket(requested.getVolumeName(), requested.getBucketName(), resolved, linkChain);
+  }
+
+  // TODO : The Pair overloads below are for callers not yet migrated to VolumeBucket.
+  public ResolvedBucket resolveBucketLink(Pair<String, String> requested)
+      throws IOException {
+    return resolveBucketLink(toVolumeBucket(requested));
+  }
+
+  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
+      OMClientRequest omClientRequest)
+      throws IOException {
+    return resolveBucketLink(toVolumeBucket(requested), omClientRequest);
+  }
+
+  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
+                                          boolean allowDanglingBuckets) throws IOException {
+    return resolveBucketLink(toVolumeBucket(requested), allowDanglingBuckets);
+  }
+
+  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
+                                          boolean allowDanglingBuckets,
+                                          boolean aclEnabled)
+      throws IOException {
+    return resolveBucketLink(toVolumeBucket(requested), allowDanglingBuckets, aclEnabled);
+  }
+
+  private static VolumeBucket toVolumeBucket(Pair<String, String> volumeAndBucket) {
+    return new VolumeBucket(volumeAndBucket.getLeft(), volumeAndBucket.getRight());
   }
 
   private OmBucketInfo resolveBucketLink(
-      Pair<String, String> volumeAndBucket,
-      Set<Pair<String, String>> visited,
+      VolumeBucket volumeAndBucket,
+      Set<VolumeBucket> visited,
       UserGroupInformation userGroupInformation,
       InetAddress remoteAddress,
       String hostName,
@@ -5599,16 +5621,16 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
    *   not found, loop is detected in the links, etc.
    */
   private OmBucketInfo resolveBucketLink(
-      Pair<String, String> volumeAndBucket,
-      Set<Pair<String, String>> visited,
+      VolumeBucket volumeAndBucket,
+      Set<VolumeBucket> visited,
       UserGroupInformation userGroupInformation,
       InetAddress remoteAddress,
       String hostName,
       boolean allowDanglingBuckets,
       boolean aclEnabled) throws IOException {
 
-    String volumeName = volumeAndBucket.getLeft();
-    String bucketName = volumeAndBucket.getRight();
+    String volumeName = volumeAndBucket.getVolumeName();
+    String bucketName = volumeAndBucket.getBucketName();
     OmBucketInfo info;
     try {
       info = bucketManager.getBucketInfo(volumeName, bucketName);
@@ -5641,7 +5663,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     }
 
     return resolveBucketLink(
-        Pair.of(info.getSourceVolume(), info.getSourceBucket()),
+        new VolumeBucket(info.getSourceVolume(), info.getSourceBucket()),
         visited, userGroupInformation, remoteAddress, hostName,
         allowDanglingBuckets, aclEnabled);
   }
@@ -5705,6 +5727,12 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
           "configured by S3Gateway");
     }
     if (!metadataManager.getVolumeTable().isExist(dbVolumeKey)) {
+      if (TransactionInfo.readTransactionInfo(metadataManager) != null) {
+        // Not a new DB: volumes change only through the Ratis log, a write here would apply on this OM alone.
+        LOG.warn("Volume {} required for S3Gateway operations does not exist, create it with ozone sh volume create.",
+            s3VolumeName);
+        return;
+      }
       // the highest transaction ID is reserved for this operation.
       long transactionID = MAX_TRXN_ID + 1;
       long objectID = OmUtils.addEpochToTxId(metadataManager.getOmEpoch(),
@@ -6027,7 +6055,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     try {
       // Updating the volumeName & bucketName in case the bucket is a linked bucket. We need to do this before a
       // permission check, since linked bucket permissions and source bucket permissions could be different.
-      ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volume, bucket), false);
+      ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volume, bucket), false);
       if (getAclsEnabled()) {
         checkSnapshotDiffAcls(resolvedBucket);
       }
@@ -6068,7 +6096,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     try {
       // Updating the volumeName & bucketName in case the bucket is a linked bucket. We need to do this before a
       // permission check, since linked bucket permissions and source bucket permissions could be different.
-      ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volume, bucket), false);
+      ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volume, bucket), false);
       if (getAclsEnabled()) {
         checkSnapshotDiffAcls(resolvedBucket);
       }
@@ -6111,7 +6139,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     try {
       // Updating the volumeName & bucketName in case the bucket is a linked bucket. We need to do this before a
       // permission check, since linked bucket permissions and source bucket permissions could be different.
-      ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volume, bucket), false);
+      ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volume, bucket), false);
       if (getAclsEnabled()) {
         checkSnapshotDiffAcls(resolvedBucket);
       }
@@ -6157,7 +6185,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     metrics.incNumCancelSnapshotDiffs();
 
     try {
-      ResolvedBucket resolvedBucket = this.resolveBucketLink(Pair.of(volume, bucket), false);
+      ResolvedBucket resolvedBucket = this.resolveBucketLink(new VolumeBucket(volume, bucket), false);
       if (getAclsEnabled()) {
         omMetadataReader.checkAcls(ResourceType.BUCKET, StoreType.OZONE,
             ACLType.READ, resolvedBucket.realVolume(), resolvedBucket.realBucket(), null);
@@ -6194,7 +6222,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     metrics.incNumListSnapshotDiffJobs();
 
     try {
-      ResolvedBucket resolvedBucket = this.resolveBucketLink(Pair.of(volume, bucket), false);
+      ResolvedBucket resolvedBucket = this.resolveBucketLink(new VolumeBucket(volume, bucket), false);
       if (getAclsEnabled()) {
         omMetadataReader.checkAcls(ResourceType.BUCKET, StoreType.OZONE, ACLType.LIST,
             resolvedBucket.realVolume(), resolvedBucket.realBucket(), null);

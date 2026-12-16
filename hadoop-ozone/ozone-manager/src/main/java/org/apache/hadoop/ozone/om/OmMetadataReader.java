@@ -27,6 +27,8 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.util.MetricUtil.captureLatencyNs;
 
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -36,8 +38,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine;
 import org.apache.hadoop.ipc_.Server;
 import org.apache.hadoop.ozone.OzoneAcl;
@@ -64,6 +66,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
@@ -451,7 +454,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
     ResolvedBucket bucket = captureLatencyNs(
         perfMetrics.getListKeysResolveBucketLatencyNs(),
         () -> ozoneManager.resolveBucketLink(
-            Pair.of(volumeName, bucketName)));
+            new VolumeBucket(volumeName, bucketName)));
 
     boolean auditSuccess = true;
     Map<String, String> auditMap = bucket.audit();
@@ -525,8 +528,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
     String bucketName = obj.getBucketName();
     String keyName = obj.getKeyName();
     if (obj.getResourceType() == ResourceType.KEY || obj.getResourceType() == ResourceType.PREFIX) {
-      ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-          Pair.of(volumeName, bucketName));
+      ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(new VolumeBucket(volumeName, bucketName));
       volumeName = resolvedBucket.realVolume();
       bucketName = resolvedBucket.realBucket();
     }
@@ -610,7 +612,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
 
     ResolvedBucket bucket = captureLatencyNs(
         perfMetrics.getGetBucketTaggingResolveBucketLatencyNs(),
-        () -> ozoneManager.resolveBucketLink(Pair.of(
+        () -> ozoneManager.resolveBucketLink(new VolumeBucket(
             args.getVolumeName(), args.getBucketName())));
 
     boolean auditSuccess = true;
@@ -835,19 +837,35 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
    */
   private boolean checkAccessIncludingDependentS3Actions(OzoneObj obj, RequestContext context)
       throws OMException {
-    if (!accessAuthorizer.checkAccess(obj, context)) {
-      return false;
+    final Span checkSpan = TracingUtil.createInternalSpan("OmMetadataReader.checkAccess");
+    try (Scope ignored = checkSpan.makeCurrent()) {
+      if (!accessAuthorizer.checkAccess(obj, context)) {
+        return false;
+      }
+    } catch (Exception e) {
+      TracingUtil.recordError(checkSpan, e);
+      throw e;
+    } finally {
+      checkSpan.end();
     }
     final String s3Action = context.getS3Action();
     if (s3Action == null || accessAuthorizer.isNative()) {
       return true;
     }
-    for (String dependentAction : DEPENDENT_S3_ACTIONS.getOrDefault(s3Action, Collections.emptyList())) {
-      if (!accessAuthorizer.checkAccess(obj, context.toBuilder().setS3Action(dependentAction).build())) {
-        return false;
+    final Span span = TracingUtil.createInternalSpan("OmMetadataReader.checkDependentS3Actions");
+    try (Scope ignored = span.makeCurrent()) {
+      for (String dependentAction : DEPENDENT_S3_ACTIONS.getOrDefault(s3Action, Collections.emptyList())) {
+        if (!accessAuthorizer.checkAccess(obj, context.toBuilder().setS3Action(dependentAction).build())) {
+          return false;
+        }
       }
+      return true;
+    } catch (Exception e) {
+      TracingUtil.recordError(span, e);
+      throw e;
+    } finally {
+      span.end();
     }
-    return true;
   }
 
   /**
