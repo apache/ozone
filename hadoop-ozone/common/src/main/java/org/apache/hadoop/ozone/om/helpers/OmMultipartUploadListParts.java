@@ -52,6 +52,12 @@ public class OmMultipartUploadListParts {
     this.truncated = truncate;
   }
 
+  public OmMultipartUploadListParts(ReplicationConfig replicationConfig, int nextMarker, boolean truncate,
+      @Nullable LifecycleAbortInfo lifecycleAbortInfo) {
+    this(replicationConfig, nextMarker, truncate);
+    this.lifecycleAbortInfo = lifecycleAbortInfo;
+  }
+
   public void addPart(OmPartInfo partInfo) {
     partInfoList.add(partInfo);
   }
@@ -79,10 +85,6 @@ public class OmMultipartUploadListParts {
   @Nullable
   public LifecycleAbortInfo getLifecycleAbortInfo() {
     return lifecycleAbortInfo;
-  }
-
-  public void setLifecycleAbortInfo(LifecycleAbortInfo lifecycleAbortInfo) {
-    this.lifecycleAbortInfo = lifecycleAbortInfo;
   }
 
   public void addPartList(List<OmPartInfo> partInfos) {

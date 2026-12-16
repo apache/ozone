@@ -150,9 +150,9 @@ public class TestListParts {
     when(headers.getHeaderString(EXPECTED_BUCKET_OWNER_HEADER)).thenReturn(expectedOwner);
     ObjectEndpoint endpoint = newEndpoint(proxy, headers);
     OzoneMultipartUploadPartListParts parts = new OzoneMultipartUploadPartListParts(
-        RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE), 4, true);
+        RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE), 4, true,
+        new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16Z"), "abort-7d"));
     parts.addPart(new OzoneMultipartUploadPartListParts.PartInfo(4, "part4", 0, 10, "etag4"));
-    parts.setLifecycleAbortInfo(new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16Z"), "abort-7d"));
     when(proxy.listParts(volumeName, "bucket1", "key1", "upload1", 3, 2)).thenReturn(parts);
 
     try (Response response = EndpointTestUtils.listParts(endpoint, "bucket1", "key1", "upload1", 2, 3)) {

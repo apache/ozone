@@ -227,7 +227,7 @@ public final class OMMultipartUploadUtils {
     } catch (IOException | RuntimeException e) {
       // The abort info is optional, and an unchecked exception that escapes while a transaction is applied
       // terminates OM.
-      log.warn("Failed to get the lifecycle abort info of multipart upload {}/{}", volumeName, bucketName, e);
+      log.debug("Failed to get the lifecycle abort info of multipart upload {}/{}", volumeName, bucketName, e);
       return null;
     }
   }

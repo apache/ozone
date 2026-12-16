@@ -60,6 +60,12 @@ public class OzoneMultipartUploadPartListParts {
     this.replicationConfig = replicationConfig;
   }
 
+  public OzoneMultipartUploadPartListParts(ReplicationConfig replicationConfig, int nextMarker, boolean truncate,
+      @Nullable LifecycleAbortInfo lifecycleAbortInfo) {
+    this(replicationConfig, nextMarker, truncate);
+    this.lifecycleAbortInfo = lifecycleAbortInfo;
+  }
+
   public void addAllParts(List<PartInfo> partInfos) {
     partInfoList.addAll(partInfos);
   }
@@ -103,10 +109,6 @@ public class OzoneMultipartUploadPartListParts {
   @Nullable
   public LifecycleAbortInfo getLifecycleAbortInfo() {
     return lifecycleAbortInfo;
-  }
-
-  public void setLifecycleAbortInfo(LifecycleAbortInfo lifecycleAbortInfo) {
-    this.lifecycleAbortInfo = lifecycleAbortInfo;
   }
 
   /**

@@ -46,6 +46,12 @@ public class OmMultipartInfo {
     this.uploadID = id;
   }
 
+  public OmMultipartInfo(String volume, String bucket, String key, String id,
+      @Nullable LifecycleAbortInfo lifecycleAbortInfo) {
+    this(volume, bucket, key, id);
+    this.lifecycleAbortInfo = lifecycleAbortInfo;
+  }
+
   /**
    * Return volume name.
    * @return volumeName
@@ -88,9 +94,5 @@ public class OmMultipartInfo {
   @Nullable
   public LifecycleAbortInfo getLifecycleAbortInfo() {
     return lifecycleAbortInfo;
-  }
-
-  public void setLifecycleAbortInfo(LifecycleAbortInfo lifecycleAbortInfo) {
-    this.lifecycleAbortInfo = lifecycleAbortInfo;
   }
 }

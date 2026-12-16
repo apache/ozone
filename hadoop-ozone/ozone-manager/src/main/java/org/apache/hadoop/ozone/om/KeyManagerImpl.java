@@ -1193,11 +1193,8 @@ public class KeyManagerImpl implements KeyManager {
           OmMultipartUploadListParts listParts =
               new OmMultipartUploadListParts(
                   multipartKeyInfo.getReplicationConfig(),
-                  nextPartNumberMarker, isTruncated);
+                  nextPartNumberMarker, isTruncated, lifecycleAbortInfo);
           listParts.addPartList(omPartInfoList);
-          if (lifecycleAbortInfo != null) {
-            listParts.setLifecycleAbortInfo(lifecycleAbortInfo);
-          }
           return listParts;
         }
 
@@ -1270,11 +1267,8 @@ public class KeyManagerImpl implements KeyManager {
         }
         OmMultipartUploadListParts omMultipartUploadListParts =
             new OmMultipartUploadListParts(replicationConfig,
-                nextPartNumberMarker, isTruncated);
+                nextPartNumberMarker, isTruncated, lifecycleAbortInfo);
         omMultipartUploadListParts.addPartList(omPartInfoList);
-        if (lifecycleAbortInfo != null) {
-          omMultipartUploadListParts.setLifecycleAbortInfo(lifecycleAbortInfo);
-        }
         return omMultipartUploadListParts;
       }
     } catch (OMException ex) {

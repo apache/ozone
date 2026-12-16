@@ -2531,7 +2531,8 @@ public class RpcClient implements ClientProtocol {
         new OzoneMultipartUploadPartListParts(
             omMultipartUploadListParts.getReplicationConfig(),
             omMultipartUploadListParts.getNextPartNumberMarker(),
-            omMultipartUploadListParts.isTruncated());
+            omMultipartUploadListParts.isTruncated(),
+            omMultipartUploadListParts.getLifecycleAbortInfo());
 
     for (OmPartInfo omPartInfo : omMultipartUploadListParts.getPartInfoList()) {
       ozoneMultipartUploadPartListParts.addPart(
@@ -2540,7 +2541,6 @@ public class RpcClient implements ClientProtocol {
               omPartInfo.getModificationTime(), omPartInfo.getSize(),
               omPartInfo.getETag()));
     }
-    ozoneMultipartUploadPartListParts.setLifecycleAbortInfo(omMultipartUploadListParts.getLifecycleAbortInfo());
     return ozoneMultipartUploadPartListParts;
 
   }

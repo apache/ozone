@@ -312,11 +312,13 @@ public class TestOmLifeCycleConfiguration {
         abortRule("disabled-1d", false, "logs/", null, 1),
         getOmLCRuleBuilder("expire-1d", "logs/", true, 1, null).build(),
         abortRule("other-prefix-1d", true, "tmp/", null, 1),
+        abortRule("other-prefix-tag-1d", true, null, getOmLCFilterBuilder(null, null,
+            getOmLCAndOperatorBuilder("tmp/", ImmutableMap.of("env", "dev")).build()).build(), 1),
         abortRule("abort-7d", true, "logs/", null, 7),
         abortRule("abort-3d", true, null, getOmLCFilterBuilder("logs/a", null, null).build(), 3),
         abortRule("abort-3d-listed-later", true, "logs/", null, 3));
 
-    // No rule has a tag filter, so the open key is not read.
+    // The only rule with a tag filter has another prefix, so the open key is not read.
     LifecycleAbortInfo abortInfo = config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> {
       throw new AssertionError("open key read");
     });
@@ -327,6 +329,10 @@ public class TestOmLifeCycleConfiguration {
     assertEquals(abortInfo.getAbortTime(), fromProto.getAbortTime());
     assertEquals(abortInfo.getRuleId(), fromProto.getRuleId());
     assertNull(config.getAbortInfo("data/a.bin", MPU_CREATION_TIME, () -> null));
+
+    // A configuration read from the lifecycle configuration table has not been validated.
+    assertEquals(abortInfo.getAbortTime(), OmLifecycleConfiguration.getFromProtobuf(config.getProtobuf())
+        .getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> null).getAbortTime());
   }
 
   @Test
@@ -340,7 +346,7 @@ public class TestOmLifeCycleConfiguration {
     AtomicInteger openKeyReads = new AtomicInteger();
 
     // Of the rules with a tag filter only the first matches: the second has another tag, the third another prefix.
-    // The open key is read once for the three of them.
+    // The open key is read once.
     LifecycleAbortInfo abortInfo = config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> {
       openKeyReads.incrementAndGet();
       return keyInfo("logs/a.bin", Collections.singletonMap("env", "dev"), MPU_CREATION_TIME);

@@ -146,7 +146,7 @@ public final class OmLifecycleConfiguration extends WithObjectID
   public LifecycleAbortInfo getAbortInfo(String keyName, long uploadCreationTime,
       CheckedSupplier<OmKeyInfo, IOException> openKeyInfo) throws IOException {
     OmLCRule abortRule = null;
-    long abortTime = 0;
+    Instant abortTime = null;
     OmKeyInfo openKey = null;
     boolean openKeyRead = false;
     for (OmLCRule rule : rules) {
@@ -154,12 +154,16 @@ public final class OmLifecycleConfiguration extends WithObjectID
       if (!rule.isEnabled() || abort == null) {
         continue;
       }
-      // The time OmLCAbortIncompleteMultipartUpload#shouldAbort compares with: a day is 24 hours, without rounding.
-      long ruleAbortTime = uploadCreationTime + abort.getDaysInMilli();
-      if (abortRule != null && ruleAbortTime >= abortTime) {
+      Instant ruleAbortTime = abort.getAbortTime(uploadCreationTime);
+      if (abortRule != null && !ruleAbortTime.isBefore(abortTime)) {
         continue;
       }
       if (rule.isTagEnable()) {
+        // The open key is not read for a rule whose prefix does not match.
+        String prefix = rule.getEffectivePrefix();
+        if (prefix != null && !keyName.startsWith(prefix)) {
+          continue;
+        }
         if (!openKeyRead) {
           openKey = openKeyInfo.get();
           openKeyRead = true;
@@ -174,7 +178,7 @@ public final class OmLifecycleConfiguration extends WithObjectID
         abortTime = ruleAbortTime;
       }
     }
-    return abortRule == null ? null : new LifecycleAbortInfo(Instant.ofEpochMilli(abortTime), abortRule.getId());
+    return abortRule == null ? null : new LifecycleAbortInfo(abortTime, abortRule.getId());
   }
 
   /**

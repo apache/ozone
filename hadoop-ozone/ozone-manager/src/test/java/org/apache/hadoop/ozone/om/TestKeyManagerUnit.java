@@ -308,9 +308,10 @@ class TestKeyManagerUnit extends OzoneTestBase {
     assertEquals("abort-tagged",
         writeClient.listParts(volume, bucket, legacyKey, legacyUploadID, 0, 10).getLifecycleAbortInfo().getRuleId());
 
-    // A failed lookup only leaves the abort info out. Here the stored configuration does not pass validation.
-    metadataManager.getLifecycleConfigurationTable().put(bucketKey,
-        OmLifecycleConfiguration.getFromProtobuf(configuration.getProtobuf().toBuilder().clearRules().build()));
+    // A failed lookup only leaves the abort info out. Here the stored configuration does not pass validation, as it
+    // has the same rule twice; the lifecycle service skips such a configuration, so the rule aborts no upload.
+    metadataManager.getLifecycleConfigurationTable().put(bucketKey, OmLifecycleConfiguration.getFromProtobuf(
+        configuration.getProtobuf().toBuilder().addRules(configuration.getProtobuf().getRules(0)).build()));
     assertNull(writeClient.listParts(volume, bucket, legacyKey, legacyUploadID, 0, 10).getLifecycleAbortInfo());
   }
 

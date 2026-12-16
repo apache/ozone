@@ -1879,12 +1879,9 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     MultipartInfoInitiateResponse resp = handleError(submitRequest(omRequest))
         .getInitiateMultiPartUploadResponse();
 
-    OmMultipartInfo omMultipartInfo = new OmMultipartInfo(resp.getVolumeName(), resp.getBucketName(), resp
-        .getKeyName(), resp.getMultipartUploadID());
-    if (resp.hasLifecycleAbort()) {
-      omMultipartInfo.setLifecycleAbortInfo(LifecycleAbortInfo.getFromProtobuf(resp.getLifecycleAbort()));
-    }
-    return omMultipartInfo;
+    return new OmMultipartInfo(resp.getVolumeName(), resp.getBucketName(), resp
+        .getKeyName(), resp.getMultipartUploadID(),
+        resp.hasLifecycleAbort() ? LifecycleAbortInfo.getFromProtobuf(resp.getLifecycleAbort()) : null);
   }
 
   @Override
@@ -2032,12 +2029,9 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
             ReplicationConfig.fromProto(
                 response.getType(), response.getFactor(),
                 response.getEcReplicationConfig()),
-            response.getNextPartNumberMarker(), response.getIsTruncated());
+            response.getNextPartNumberMarker(), response.getIsTruncated(),
+            response.hasLifecycleAbort() ? LifecycleAbortInfo.getFromProtobuf(response.getLifecycleAbort()) : null);
     omMultipartUploadListParts.addProtoPartList(response.getPartsListList());
-    if (response.hasLifecycleAbort()) {
-      omMultipartUploadListParts.setLifecycleAbortInfo(
-          LifecycleAbortInfo.getFromProtobuf(response.getLifecycleAbort()));
-    }
 
     return omMultipartUploadListParts;
 

@@ -130,18 +130,20 @@ public class TestInitiateMultipartUpload {
     OzoneBucket ozoneBucket = spy(protocol.getBucketDetails(null, bucket));
     doReturn(protocol).when(rest).getClientProtocol();
     doReturn(ozoneBucket).when(protocol).getBucketDetails(null, bucket);
-    OmMultipartInfo multipartInfo = new OmMultipartInfo("s3v", bucket, key, "upload-id");
-    doReturn(multipartInfo).when(ozoneBucket).initiateMultipartUpload(eq(key), any(), anyMap(), anyMap());
+    doReturn(new OmMultipartInfo("s3v", bucket, key, "upload-id"),
+        new OmMultipartInfo("s3v", bucket, key, "upload-id",
+            new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16.789Z"), "abort-7d")),
+        new OmMultipartInfo("s3v", bucket, key, "upload-id",
+            new LifecycleAbortInfo(Instant.parse("+10000-01-01T00:00:00Z"), "abort-7d")))
+        .when(ozoneBucket).initiateMultipartUpload(eq(key), any(), anyMap(), anyMap());
 
     // No lifecycle rule aborts the upload.
     assertAbortHeaders(rest.initializeMultipartUpload(bucket, key), null, null);
 
     // The fraction of a second is dropped.
-    multipartInfo.setLifecycleAbortInfo(new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16.789Z"), "abort-7d"));
     assertAbortHeaders(rest.initializeMultipartUpload(bucket, key), "Thu, 03 Dec 2026 01:26:16 GMT", "abort-7d");
 
     // An abort time after year 9999 cannot be written as an HTTP-date.
-    multipartInfo.setLifecycleAbortInfo(new LifecycleAbortInfo(Instant.parse("+10000-01-01T00:00:00Z"), "abort-7d"));
     assertAbortHeaders(rest.initializeMultipartUpload(bucket, key), null, null);
   }
 
