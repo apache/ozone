@@ -651,9 +651,6 @@ public class TestTracingUtil {
       TracingUtil.executeInternalSpan("root", () -> {
         assertEquals("", exportCurrentSpan());
         TracingUtil.executeInternalSpan("child", () -> { });
-        TracingUtil.executeInNewSpan("nested", () -> { });
-        createProxy(new ServiceImpl(), Service.class, SpanKind.CLIENT).normalMethod();
-        TracingUtil.importAndCreateSpan("server", "", SpanKind.SERVER).end();
       });
       assertTrue(collector.getSpans().isEmpty());
       TracingUtil.executeInNewSpan("afterInternal", () -> { });

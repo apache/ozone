@@ -28,7 +28,6 @@ import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Context;
-import io.opentelemetry.context.ContextKey;
 import io.opentelemetry.context.ContextStorage;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.context.propagation.ContextPropagators;
@@ -71,9 +70,6 @@ public final class TracingUtil {
   private static BatchSpanProcessor batchSpanProcessor;
   private static boolean mdcContextStorageInstalled;
   public static final String GLOBAL_TRACER_NAME = "ozone";
-
-  /** Set while internal work runs with internal tracing disabled, so nothing inside it starts a new trace. */
-  private static final ContextKey<Boolean> SUPPRESS_ROOT_SPANS = ContextKey.named("ozone-suppress-spans");
 
   private TracingUtil() {
   }
@@ -321,10 +317,6 @@ public final class TracingUtil {
         .build();
   }
 
-  private static boolean canStartSpanWithoutParent() {
-    return tracingEnabled && Context.current().get(SUPPRESS_ROOT_SPANS) == null;
-  }
-
   public static boolean isCurrentSpanSampled() {
     return Span.current().getSpanContext().isSampled();
   }
@@ -370,9 +362,6 @@ public final class TracingUtil {
       return Span.getInvalid();
     }
     if (encodedParent == null || encodedParent.isEmpty()) {
-      if (!canStartSpanWithoutParent()) {
-        return Span.getInvalid();
-      }
       return tracer.spanBuilder(name)
           .setNoParent()
           .setSpanKind(spanKind)
@@ -535,29 +524,13 @@ public final class TracingUtil {
    */
   public static <E extends Exception> void executeInternalSpan(String spanName,
       CheckedRunnable<E> runnable) throws E {
-    try (Scope ignored = suppressRootSpansIfInternalDisabled()) {
-      executeInSpan(buildInternalSpan(spanName), runnable);
-    }
+    executeInSpan(buildInternalSpan(spanName), runnable);
   }
 
   /** Same as {@link #executeInternalSpan(String, CheckedRunnable)}, returning the value of {@code supplier}. */
   public static <R, E extends Exception> R executeInternalSpan(String spanName,
       CheckedSupplier<R, E> supplier) throws E {
-    try (Scope ignored = suppressRootSpansIfInternalDisabled()) {
-      return executeInSpan(buildInternalSpan(spanName), supplier);
-    }
-  }
-
-  /**
-   * For internal work: without a current span and with {@code ozone.tracing.internal.enabled=false},
-   * marks the context so that spans started inside it (nested spans, tracing proxies) do not start new traces.
-   */
-  @SuppressWarnings("MustBeClosedChecker")
-  public static Scope suppressRootSpansIfInternalDisabled() {
-    if (!tracingEnabled || Span.current().getSpanContext().isValid() || canStartInternalRootSpan()) {
-      return Scope.noop();
-    }
-    return Context.current().with(SUPPRESS_ROOT_SPANS, true).makeCurrent();
+    return executeInSpan(buildInternalSpan(spanName), supplier);
   }
 
   /**
@@ -772,9 +745,6 @@ public final class TracingUtil {
           .setSpanKind(spanKind)
           .startSpan();
     }
-    if (!canStartSpanWithoutParent()) {
-      return Span.getInvalid();
-    }
     return tracer.spanBuilder(spanName)
         .setNoParent()
         .setSpanKind(spanKind)
@@ -820,9 +790,6 @@ public final class TracingUtil {
         .extract(Context.current(), getHeader, new HttpHeaderGetter());
 
     if (!Span.fromContext(remote).getSpanContext().isValid()) {
-      if (!canStartSpanWithoutParent()) {
-        return () -> { };
-      }
       return createActivatedSpan(spanName);
     }
 

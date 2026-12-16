@@ -19,7 +19,6 @@ package org.apache.hadoop.hdds.scm.protocol;
 
 import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
-import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -127,16 +126,11 @@ public final class ScmBlockLocationProtocolServerSideTranslatorPB
           scm.getScmHAManager().getRatisServer().triggerNotLeaderException(),
           scm.getBlockProtocolRpcPort(), scm.getScmId(), scm.getHostname(), ROLE_TYPE);
     }
-    // DeleteScmKeyBlocks is sent only by OM KeyDeletingService; without a trace ID it is internal work.
-    boolean internal = request.getCmdType() == ScmBlockLocationProtocolProtos.Type.DeleteScmKeyBlocks
-        && request.getTraceID().isEmpty();
-    try (Scope ignored = internal ? TracingUtil.suppressRootSpansIfInternalDisabled() : Scope.noop()) {
-      return dispatcher.processRequest(
-          request,
-          this::processMessage,
-          request.getCmdType(),
-          request.getTraceID());
-    }
+    return dispatcher.processRequest(
+        request,
+        this::processMessage,
+        request.getCmdType(),
+        request.getTraceID());
   }
 
   private SCMBlockLocationResponse processMessage(

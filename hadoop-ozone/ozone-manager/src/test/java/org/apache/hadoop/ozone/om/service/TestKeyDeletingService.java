@@ -1648,7 +1648,6 @@ class TestKeyDeletingService extends OzoneTestBase {
       try (TestSpanCollector collector = TestSpanCollector.install("OzoneManager", tracingConf(true))) {
         String purgeTraceId = capturePurgeRequestTraceId();
         assertEquals(collector.traceParent("KeyDeletingService"), purgeTraceId);
-        collector.assertParent("deleteKeyBlocks", "KeyDeletingService");
       }
     }
 
@@ -1657,7 +1656,6 @@ class TestKeyDeletingService extends OzoneTestBase {
       try (TestSpanCollector collector = TestSpanCollector.install("OzoneManager", tracingConf(false))) {
         assertEquals("", capturePurgeRequestTraceId());
         assertThat(collector.named("KeyDeletingService")).isEmpty();
-        assertThat(collector.named("deleteKeyBlocks")).isEmpty();
         assertThat(collector.named("ScmBlockLocationProtocol.deleteKeyBlocks")).isEmpty();
       }
     }

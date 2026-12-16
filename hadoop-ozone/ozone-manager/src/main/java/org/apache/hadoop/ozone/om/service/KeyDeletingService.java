@@ -167,11 +167,9 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
       LOG.info("Skipping SCM call as all {} keys are empty", keyBlocksList.size());
     } else {
       int blockGroupCount = nonEmptyKeyBlocksList.size();
-      blockDeletionResults = TracingUtil.executeInternalSpan("deleteKeyBlocks", () -> {
-        TracingUtil.addAttributesToCurrentSpan("blockGroupCount", blockGroupCount);
-        return scmClient.deleteKeyBlocks(nonEmptyKeyBlocksList.values().stream()
-            .map(PurgedKey::getBlockGroup).collect(Collectors.toList()));
-      });
+      TracingUtil.addAttributesToCurrentSpan("blockGroupCount", blockGroupCount);
+      blockDeletionResults = scmClient.deleteKeyBlocks(nonEmptyKeyBlocksList.values().stream()
+          .map(PurgedKey::getBlockGroup).collect(Collectors.toList()));
     }
 
     if (keyBlocksList.size() != nonEmptyKeyBlocksList.size()) {
