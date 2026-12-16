@@ -27,12 +27,17 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
+import org.apache.hadoop.metrics2.AbstractMetric;
 import org.apache.hadoop.metrics2.MetricsCollector;
 import org.apache.hadoop.metrics2.MetricsInfo;
+import org.apache.hadoop.metrics2.MetricsRecord;
 import org.apache.hadoop.metrics2.MetricsRecordBuilder;
 import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.MetricsSystem;
+import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.MutableQuantiles;
 import org.apache.hadoop.metrics2.util.Quantile;
@@ -108,6 +113,31 @@ public final class MetricsAsserts {
 
   public static MetricsRecordBuilder getMetrics(MetricsSource source) {
     return getMetrics(source, true);
+  }
+
+  /** Collect metric name/value pairs from a real MetricsSource snapshot. */
+  public static Map<String, Number> collectMetrics(MetricsSource source) {
+    MetricsCollectorImpl collector = new MetricsCollectorImpl();
+    source.getMetrics(collector, true);
+    return toMetricMap(collector);
+  }
+
+  public static Map<String, Number> toMetricMap(MetricsCollectorImpl collector) {
+    Map<String, Number> values = new HashMap<>();
+    for (MetricsRecord record : collector.getRecords()) {
+      for (AbstractMetric metric : record.metrics()) {
+        values.put(metric.name(), metric.value());
+      }
+    }
+    return values;
+  }
+
+  public static Map<String, Number> toMetricMap(MetricsRecord record) {
+    Map<String, Number> values = new HashMap<>();
+    for (AbstractMetric metric : record.metrics()) {
+      values.put(metric.name(), metric.value());
+    }
+    return values;
   }
 
   private static class InfoWithSameName implements ArgumentMatcher<MetricsInfo> {
