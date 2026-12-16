@@ -17,6 +17,8 @@
 
 package org.apache.hadoop.hdds.scm;
 
+import static org.apache.ozone.test.MetricsAsserts.collectMetrics;
+import static org.apache.ozone.test.MetricsAsserts.toMetricMap;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -24,15 +26,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Map;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
-import org.apache.hadoop.metrics2.AbstractMetric;
 import org.apache.hadoop.metrics2.MetricsRecord;
-import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -128,7 +127,7 @@ public class TestContainerClientMetrics {
     metrics.getHsyncWaitForFlushNs().add(200);
     metrics.getHsyncWatchForCommitNs().add(300);
 
-    Map<String, Number> values = snapshotMetrics(metrics);
+    Map<String, Number> values = collectMetrics(metrics);
 
     assertEquals(2L, values.get("HsyncSynchronizedWorkNsNumOps").longValue());
     assertEquals(15.0, values.get("HsyncSynchronizedWorkNsAvgTime").doubleValue(), 0.001);
@@ -159,10 +158,7 @@ public class TestContainerClientMetrics {
 
     MetricsRecord record = collector.getRecords().get(0);
     assertEquals(ContainerClientMetrics.class.getSimpleName(), record.name());
-    Map<String, Number> values = new HashMap<>();
-    for (AbstractMetric metric : record.metrics()) {
-      values.put(metric.name(), metric.value());
-    }
+    Map<String, Number> values = toMetricMap(record);
     assertEquals(1L, values.get("TotalWriteChunkCalls").longValue());
     assertEquals(42L, values.get("TotalWriteChunkBytes").longValue());
     assertEquals(1L, values.get("HsyncWatchForCommitNsNumOps").longValue());
@@ -170,18 +166,6 @@ public class TestContainerClientMetrics {
         "HsyncSynchronizedWorkNsNumOps",
         "HsyncSendWriteChunkNsNumOps",
         "HsyncWaitForFlushNsNumOps");
-  }
-
-  private static Map<String, Number> snapshotMetrics(MetricsSource source) {
-    MetricsCollectorImpl collector = new MetricsCollectorImpl();
-    source.getMetrics(collector, true);
-    Map<String, Number> values = new HashMap<>();
-    for (MetricsRecord record : collector.getRecords()) {
-      for (AbstractMetric metric : record.metrics()) {
-        values.put(metric.name(), metric.value());
-      }
-    }
-    return values;
   }
 
   private Pipeline createPipeline(PipelineID piplineId, DatanodeID leaderId) {
