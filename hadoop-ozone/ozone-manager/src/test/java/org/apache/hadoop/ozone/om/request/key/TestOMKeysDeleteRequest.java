@@ -20,6 +20,8 @@ package org.apache.hadoop.ozone.om.request.key;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.THREE;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type.DeleteKeys;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,7 +29,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -59,6 +63,7 @@ import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -152,6 +157,26 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     OMKeysDeleteRequest omKeysDeleteRequest =
         new OMKeysDeleteRequest(omRequest, getBucketLayout());
     checkDeleteKeysResponseForFailure(omKeysDeleteRequest, Status.PARTIAL_DELETE, sourceType);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"PERMISSION_DENIED, ACCESS_DENIED", "ACCESS_DENIED, ACCESS_DENIED", "INTERNAL_ERROR, INTERNAL_ERROR"})
+  void testDeleteKeysErrorCodes(OMException.ResultCodes failure, String expectedCode) throws Exception {
+    createPreRequisites();
+    OMKeysDeleteRequest request = spy(getOmKeysDeleteRequest(omRequest));
+    doThrow(new OMException(failure))
+        .doThrow(new IOException("Metadata lookup failed"))
+        .doCallRealMethod()
+        .when(request).checkKeyAcls(any(), any(), any(), any(), any(), any(), any());
+
+    OzoneManagerProtocolProtos.OMResponse response = request.validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
+
+    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    assertThat(response.getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
+        .containsExactlyInAnyOrder(tuple(deleteKeyList.get(0), expectedCode),
+            tuple(deleteKeyList.get(1), "INTERNAL_ERROR"));
+    assertEquals(deleteKeyList.size() - 2, ozoneManager.getMetrics().getNumKeyDeletes());
   }
 
   @Test
