@@ -190,6 +190,21 @@ public final class ExportJob {
     return requestId;
   }
 
+  String describeOptions() {
+    return "scope=" + scope + ", start=" + startContainerId.getProtobuf().getId() + ", maxRows=" + getMaxRows()
+        + ", batchSize=" + getBatchSize() + ", partSize=" + getPartSize();
+  }
+
+  /** @return whether this job was submitted with these options, after the defaults are applied. */
+  boolean hasSameOptions(ExportScope otherScope, ContainerID otherStart, ExportSizing otherSizing) {
+    return getLifeCycleState() == otherScope.getLifeCycleState()
+        && getHealthState() == otherScope.getHealthState()
+        && startContainerId.equals(otherStart != null ? otherStart : ContainerID.valueOf(0))
+        && getMaxRows() == otherSizing.getMaxRows()
+        && getBatchSize() == otherSizing.getBatchSize()
+        && getPartSize() == otherSizing.getPartSize();
+  }
+
   long getIdsWritten() {
     return idsWritten;
   }

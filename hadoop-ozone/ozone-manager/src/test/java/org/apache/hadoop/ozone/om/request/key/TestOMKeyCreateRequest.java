@@ -72,7 +72,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.crypto.CipherSuite;
 import org.apache.hadoop.crypto.CryptoProtocolVersion;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension;
@@ -106,6 +105,7 @@ import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.lock.IOzoneManagerLock;
 import org.apache.hadoop.ozone.om.lock.OzoneLockProvider;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
@@ -180,7 +180,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.MULTIPART_PART_IV)).thenReturn(partIvAllowed);
     ozoneManager.getConfig().setMpuPartEncryptionIvEnabled(partIvEnabled);
     when(ozoneManager.getKmsProvider()).thenReturn(mock(KeyProviderCryptoExtension.class));
-    when(ozoneManager.resolveBucketLink(any(Pair.class))).thenReturn(new ResolvedBucket(volumeName, bucketName,
+    when(ozoneManager.resolveBucketLink(any(VolumeBucket.class))).thenReturn(new ResolvedBucket(volumeName, bucketName,
         volumeName, bucketName, "owner", getBucketLayout()));
     addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
 
@@ -244,7 +244,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     final List<String[]> buckets = Arrays.asList(
         new String[] {volumeName, sourceBucket},
         new String[] {volumeName, bucketName});
-    when(ozoneManager.resolveBucketLink(any(Pair.class))).thenAnswer(i -> {
+    when(ozoneManager.resolveBucketLink(any(VolumeBucket.class))).thenAnswer(i -> {
       assertThat(CompletableFuture.runAsync(() -> {
         lock.acquireWriteLocks(BUCKET_LOCK, buckets);
         lock.releaseWriteLocks(BUCKET_LOCK, buckets);
@@ -260,7 +260,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     }
 
     doPreExecute(createKeyRequest(isMultipartKey, 1));
-    verify(ozoneManager).resolveBucketLink(any(Pair.class));
+    verify(ozoneManager).resolveBucketLink(any(VolumeBucket.class));
     if (isMultipartKey) {
       verify(omMetadataManager, atLeastOnce()).getOpenKeyTable(getBucketLayout());
     }

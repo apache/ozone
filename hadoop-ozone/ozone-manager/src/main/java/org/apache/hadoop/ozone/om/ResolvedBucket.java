@@ -23,11 +23,11 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
@@ -47,7 +47,7 @@ public class ResolvedBucket {
   private final String realBucket;
   private final String bucketOwner;
   private final BucketLayout bucketLayout;
-  private final Collection<Pair<String, String>> linkChain;
+  private final Collection<VolumeBucket> linkChain;
 
   public ResolvedBucket(String requestedVolume, String requestedBucket,
       OmBucketInfo resolved) {
@@ -55,7 +55,7 @@ public class ResolvedBucket {
   }
 
   public ResolvedBucket(String requestedVolume, String requestedBucket,
-      OmBucketInfo resolved, Collection<Pair<String, String>> linkChain) {
+      OmBucketInfo resolved, Collection<VolumeBucket> linkChain) {
     this.requestedVolume = requestedVolume;
     this.requestedBucket = requestedBucket;
     this.linkChain = unmodifiableLinkChain(linkChain);
@@ -81,7 +81,7 @@ public class ResolvedBucket {
 
   public ResolvedBucket(String requestedVolume, String requestedBucket,
       String realVolume, String realBucket, String bucketOwner,
-      BucketLayout bucketLayout, Collection<Pair<String, String>> linkChain) {
+      BucketLayout bucketLayout, Collection<VolumeBucket> linkChain) {
     this.requestedVolume = requestedVolume;
     this.requestedBucket = requestedBucket;
     this.realVolume = realVolume;
@@ -91,18 +91,18 @@ public class ResolvedBucket {
     this.linkChain = unmodifiableLinkChain(linkChain);
   }
 
-  private static Collection<Pair<String, String>> unmodifiableLinkChain(
-      Collection<Pair<String, String>> linkChain) {
+  private static Collection<VolumeBucket> unmodifiableLinkChain(
+      Collection<VolumeBucket> linkChain) {
     if (linkChain == null || linkChain.isEmpty()) {
       return Collections.emptyList();
     }
     return Collections.unmodifiableList(new ArrayList<>(linkChain));
   }
 
-  public ResolvedBucket(Pair<String, String> requested,
-      Pair<String, String> real, String owner, BucketLayout bucketLayout) {
-    this(requested.getLeft(), requested.getRight(),
-        real.getLeft(), real.getRight(),
+  public ResolvedBucket(VolumeBucket requested, VolumeBucket real,
+      String owner, BucketLayout bucketLayout) {
+    this(requested.getVolumeName(), requested.getBucketName(),
+        real.getVolumeName(), real.getBucketName(),
         owner, bucketLayout);
   }
 
@@ -132,9 +132,9 @@ public class ResolvedBucket {
 
   /**
    * Ordered link buckets followed when resolving from the requested bucket to the real bucket.
-   * Each pair is {@code (volume, bucket)}. Empty when the requested bucket is not a link.
+   * Each entry is a volume and bucket name. Empty when the requested bucket is not a link.
    */
-  public Collection<Pair<String, String>> linkChain() {
+  public Collection<VolumeBucket> linkChain() {
     return linkChain;
   }
 

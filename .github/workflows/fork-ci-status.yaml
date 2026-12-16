@@ -51,6 +51,7 @@ jobs:
             master
             HDDS-11233
             HDDS-11541
+            HDDS-13513_Event_Notification_FeatureBranch
             HDDS-15728
             HDDS-15945-worm
           check-name: build-branch (fork)
