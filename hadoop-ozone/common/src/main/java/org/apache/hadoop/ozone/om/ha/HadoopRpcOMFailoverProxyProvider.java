@@ -219,6 +219,8 @@ public class HadoopRpcOMFailoverProxyProvider<T> extends
 
   /**
    * Tokens identify their OM service by {@link OzoneTokenIdentifier#getOmServiceId()}.
+   * Another cluster may use the same OM service id, e.g. in cross-cluster distcp,
+   * so the token service must also share an OM address with the previous aggregate service.
    * Tokens without it, or a provider without a service id, fall back to matching the previous aggregate service.
    */
   private boolean isIssuedByThisOmService(Token<? extends TokenIdentifier> token, Text previous) {
@@ -227,7 +229,8 @@ public class HadoopRpcOMFailoverProxyProvider<T> extends
       try {
         final String tokenOmServiceId = OzoneTokenIdentifier.readProtoBuf(token.getIdentifier()).getOmServiceId();
         if (tokenOmServiceId != null) {
-          return omServiceId.equals(tokenOmServiceId);
+          return omServiceId.equals(tokenOmServiceId)
+              && !Collections.disjoint(getAddresses(token.getService()), getAddresses(previous));
         }
       } catch (IOException e) {
         LOG.debug("Failed to decode Ozone token identifier of service {}", token.getService(), e);
@@ -237,13 +240,18 @@ public class HadoopRpcOMFailoverProxyProvider<T> extends
   }
 
   private static Text mergeTokenService(Text tokenService, Text updated) {
-    final Set<String> addresses = new TreeSet<>();
-    for (Text service : Arrays.asList(tokenService, updated)) {
-      if (service != null && service.getLength() > 0) {
-        addresses.addAll(Arrays.asList(service.toString().split(",")));
-      }
-    }
+    final Set<String> addresses = getAddresses(tokenService);
+    addresses.addAll(getAddresses(updated));
     return new Text(String.join(",", addresses));
+  }
+
+  /** @return the OM addresses in the given "," separated token service. */
+  private static Set<String> getAddresses(Text service) {
+    final Set<String> addresses = new TreeSet<>();
+    if (service != null && service.getLength() > 0) {
+      addresses.addAll(Arrays.asList(service.toString().split(",")));
+    }
+    return addresses;
   }
 
   protected Text computeDelegationTokenService() {

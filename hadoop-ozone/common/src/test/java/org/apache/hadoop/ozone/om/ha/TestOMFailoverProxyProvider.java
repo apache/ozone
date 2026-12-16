@@ -537,6 +537,34 @@ public class TestOMFailoverProxyProvider {
   }
 
   /**
+   * A token of another cluster with the same OM service id, e.g. in cross-cluster distcp, shares no OM address
+   * with this client. It is unchanged, so that it is not selected for the OMs of this cluster.
+   */
+  @Test
+  public void testRefreshKeepsTokenOfOtherClusterWithSameOmServiceId() throws Exception {
+    final String newLeader = NODE_ID_BASE_STR + 4;
+    final UserGroupInformation ugi = UserGroupInformation.createRemoteUser("tokenUser");
+    try (ServiceListProvider p = new ServiceListProvider(newConfWithDistinctAddresses(), ugi)) {
+      final Token<OzoneTokenIdentifier> token =
+          newOzoneToken(OM_SERVICE_ID, p.getCurrentProxyDelegationToken().toString());
+      final Text remoteService = new Text("10.0.1.1:9862,10.0.1.2:9862,10.0.1.3:9862");
+      final Token<OzoneTokenIdentifier> remote = newOzoneToken(OM_SERVICE_ID, remoteService.toString());
+      ugi.addToken(token);
+      ugi.addToken(remote);
+      p.response = newServiceListResponse(
+          newOmServiceInfo(NODE_ID_BASE_STR + 1, RaftPeerRole.FOLLOWER),
+          newOmServiceInfo(NODE_ID_BASE_STR + 3, RaftPeerRole.FOLLOWER),
+          newOmServiceInfo(newLeader, RaftPeerRole.LEADER));
+
+      assertTrue(p.refreshOmProxies(p.getCurrentProxyOMNodeId()));
+
+      final Text newLeaderService = p.getOMProxyMap().get(newLeader).getDelegationTokenService();
+      assertTrue(token.getService().toString().contains(newLeaderService.toString()), token.getService().toString());
+      assertEquals(remoteService, remote.getService());
+    }
+  }
+
+  /**
    * Two clients share a UGI. The second refresh still updates the token rewritten by the first refresh.
    */
   @Test
