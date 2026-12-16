@@ -22,7 +22,11 @@ import static org.apache.hadoop.hdds.security.SecurityConfig.OZONE_TEST_AUTHORIZ
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_ACL_AUTHORIZER_CLASS;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_ACL_ENABLED;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_ADMINISTRATORS;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.ACCESS_DENIED;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.BUCKET_NOT_FOUND;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PARTIAL_DELETE;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PARTIAL_RENAME;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,9 +37,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.security.PrivilegedExceptionAction;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeoutException;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -54,6 +62,8 @@ import org.apache.hadoop.ozone.client.VolumeArgs;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
 import org.apache.hadoop.ozone.security.acl.OzoneNativeAuthorizer;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
@@ -65,6 +75,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * Integration test for OM HA leader-specific ACL enforcement.
@@ -495,6 +507,106 @@ public class TestOMHALeaderSpecificACLEnforcement {
       // Reset to original user
       UserGroupInformation.setLoginUser(adminUserUgi);
     }
+  }
+
+  @ParameterizedTest
+  @EnumSource(BucketLayout.class)
+  public void testKeysDeleteCheckedByLeader(BucketLayout layout) throws Exception {
+    String volume = createTestVolume();
+    createBucketWithKeys(volume, layout, "key1", "key2");
+    testAclsCheckedByLeader(
+        proxy -> proxy.deleteKeys(volume, TEST_BUCKET, Collections.singletonList("key1")),
+        proxy -> assertThat(listKeys(proxy, volume)).containsExactly("key2"),
+        PARTIAL_DELETE,
+        proxy -> proxy.deleteKeys(volume, TEST_BUCKET, Collections.singletonList("key2")));
+  }
+
+  /**
+   * The native authorizer fails the check for a missing key, but S3 clients have to see that the key is not there.
+   */
+  @ParameterizedTest
+  @EnumSource(BucketLayout.class)
+  public void testKeysDeleteReportsErrorPerKey(BucketLayout layout) throws Exception {
+    String volume = createTestVolume();
+    createBucketWithKeys(volume, layout, "allowed", "denied");
+    // Not the test user, who may be an admin of the leader because of other test cases.
+    UserGroupInformation user = UserGroupInformation.createUserForTesting("keyuser", new String[] {"keygroup"});
+    OzoneAcl acl = OzoneAcl.parseAcl("user:keyuser:a[ACCESS]");
+    OzoneObjInfo.Builder obj = OzoneObjInfo.Builder.newBuilder()
+        .setStoreType(OzoneObj.StoreType.OZONE)
+        .setVolumeName(volume)
+        .setBucketName(TEST_BUCKET)
+        .setKeyName("allowed");
+    client.getProxy().addAcl(obj.setResType(OzoneObj.ResourceType.VOLUME).build(), acl);
+    client.getProxy().addAcl(obj.setResType(OzoneObj.ResourceType.BUCKET).build(), acl);
+    client.getProxy().addAcl(obj.setResType(OzoneObj.ResourceType.KEY).build(), acl);
+
+    Map<String, ErrorInfo> errors = user.doAs((PrivilegedExceptionAction<Map<String, ErrorInfo>>) () -> {
+      try (OzoneClient userClient = OzoneClientFactory.getRpcClient(OM_SERVICE_ID, cluster.getConf())) {
+        return userClient.getProxy().deleteKeys(volume, TEST_BUCKET, Arrays.asList("allowed", "denied", "missing"),
+            true);
+      }
+    });
+
+    assertThat(errors).containsOnlyKeys("denied", "missing");
+    assertEquals(ACCESS_DENIED.name(), errors.get("denied").getCode());
+    assertEquals(KEY_NOT_FOUND.name(), errors.get("missing").getCode());
+    assertThat(listKeys(client.getProxy(), volume)).containsExactly("denied");
+  }
+
+  @Test
+  public void testKeysRenameCheckedByLeader() throws Exception {
+    String volume = createTestVolume();
+    // FILE_SYSTEM_OPTIMIZED buckets do not support renameKeys.
+    createBucketWithKeys(volume, BucketLayout.LEGACY, "key1", "key2");
+    testAclsCheckedByLeader(
+        proxy -> proxy.renameKeys(volume, TEST_BUCKET, Collections.singletonMap("key1", "renamed1")),
+        proxy -> assertThat(listKeys(proxy, volume)).containsExactly("key2", "renamed1"),
+        PARTIAL_RENAME,
+        proxy -> proxy.renameKeys(volume, TEST_BUCKET, Collections.singletonMap("key2", "renamed2")));
+  }
+
+  @ParameterizedTest
+  @EnumSource(BucketLayout.class)
+  public void testKeyAclChangesCheckedByLeader(BucketLayout layout) throws Exception {
+    String volume = createTestVolume();
+    createBucketWithKeys(volume, layout, "key1");
+    testAclChangesCheckedByLeader(OzoneObjInfo.Builder.newBuilder()
+        .setResType(OzoneObj.ResourceType.KEY)
+        .setStoreType(OzoneObj.StoreType.OZONE)
+        .setVolumeName(volume)
+        .setBucketName(TEST_BUCKET)
+        .setKeyName("key1")
+        .build());
+  }
+
+  @Test
+  public void testPrefixAclChangesCheckedByLeader() throws Exception {
+    String volume = createTestVolume();
+    createBucketWithKeys(volume, BucketLayout.OBJECT_STORE);
+    testAclChangesCheckedByLeader(OzoneObjInfo.Builder.newBuilder()
+        .setResType(OzoneObj.ResourceType.PREFIX)
+        .setStoreType(OzoneObj.StoreType.OZONE)
+        .setVolumeName(volume)
+        .setBucketName(TEST_BUCKET)
+        .setPrefixName("prefix/")
+        .build());
+  }
+
+  private void createBucketWithKeys(String volume, BucketLayout layout, String... keys) throws IOException {
+    client.getProxy().createBucket(volume, TEST_BUCKET, BucketArgs.newBuilder().setBucketLayout(layout).build());
+    OzoneBucket bucket = client.getProxy().getBucketDetails(volume, TEST_BUCKET);
+    for (String key : keys) {
+      try (OzoneOutputStream out = bucket.createKey(key, 0)) {
+        out.write(key.getBytes(UTF_8));
+      }
+    }
+  }
+
+  private static List<String> listKeys(ClientProtocol proxy, String volume) throws IOException {
+    List<String> keys = new ArrayList<>();
+    proxy.getBucketDetails(volume, TEST_BUCKET).listKeys("").forEachRemaining(key -> keys.add(key.getName()));
+    return keys;
   }
 
   /**
