@@ -119,7 +119,7 @@ public class XceiverClientShortCircuit extends XceiverClientSpi {
     this.dn = dn;
     this.domainSocketFactory = DomainSocketFactory.getInstance(config);
     this.config = config;
-    this.metrics = XceiverClientManager.getXceiverClientMetrics();
+    this.metrics = XceiverClientManager.getXceiverClientMetrics(config);
     this.blockStreamCache = new ConcurrentHashMap<>();
     this.sentRequests = new ConcurrentHashMap<>();
     int port = dn.getPort(DatanodeDetails.Port.Name.STANDALONE).getValue();

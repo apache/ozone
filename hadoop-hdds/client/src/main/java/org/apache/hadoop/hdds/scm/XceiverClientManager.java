@@ -412,9 +412,19 @@ public class XceiverClientManager extends XceiverClientCreator {
   /**
    * Get xceiver client metrics shared by all managers for the lifetime of the JVM.
    */
-  public static synchronized XceiverClientMetrics getXceiverClientMetrics() {
+  public static XceiverClientMetrics getXceiverClientMetrics() {
+    return getXceiverClientMetrics(null);
+  }
+
+  /**
+   * Get xceiver client metrics shared by all managers for the lifetime of the JVM.
+   *
+   * @param conf where to read the percentile intervals from if this call creates the metrics,
+   *             or null to load a new {@link org.apache.hadoop.hdds.conf.OzoneConfiguration}
+   */
+  public static synchronized XceiverClientMetrics getXceiverClientMetrics(ConfigurationSource conf) {
     if (metrics == null) {
-      metrics = XceiverClientMetrics.create();
+      metrics = XceiverClientMetrics.create(conf);
     }
 
     return metrics;

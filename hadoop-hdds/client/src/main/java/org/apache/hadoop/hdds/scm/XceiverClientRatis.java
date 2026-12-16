@@ -86,8 +86,7 @@ public final class XceiverClientRatis extends XceiverClientSpi {
   // Map to track commit index at every server
   private final ConcurrentHashMap<UUID, Long> commitInfoMap;
 
-  private final XceiverClientMetrics metrics
-      = XceiverClientManager.getXceiverClientMetrics();
+  private final XceiverClientMetrics metrics;
   private final RaftProtos.ReplicationLevel watchType;
   private final int majority;
   private final ErrorInjector errorInjector;
@@ -106,6 +105,7 @@ public final class XceiverClientRatis extends XceiverClientSpi {
     commitInfoMap = new ConcurrentHashMap<>();
     this.tlsConfig = tlsConfig;
     this.ozoneConfiguration = configuration;
+    this.metrics = XceiverClientManager.getXceiverClientMetrics(configuration);
     try {
       this.watchType = RaftProtos.ReplicationLevel.valueOf(
           configuration.getObject(RatisClientConfig.class).getWatchType());
