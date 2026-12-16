@@ -24,6 +24,7 @@ import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -69,6 +70,7 @@ import org.apache.hadoop.ozone.security.OzoneDelegationTokenSelector;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.token.Token;
+import org.apache.ozone.test.GenericTestUtils.LogCapturer;
 import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.junit.jupiter.api.BeforeEach;
@@ -172,6 +174,27 @@ public class TestOMFailoverProxyProvider {
 
     assertEquals(RetryPolicy.RetryAction.RetryDecision.FAILOVER_AND_RETRY, action.action);
     assertEquals(suggestedLeader, provider.getNextProxyOMNodeId());
+  }
+
+  /**
+   * A Hadoop RPC client receives OMNotLeaderException as a RemoteException, which is unwrapped by
+   * {@link RemoteException#unwrapRemoteException()} with only the message. The suggested leader known to the client
+   * is parsed from the message, so the client fails over to it directly instead of to the next OM node.
+   */
+  @Test
+  public void testNotLeaderFromRemoteExceptionFailsOverToKnownSuggestedLeader() throws Exception {
+    final List<String> nodeIds = new ArrayList<>(provider.getOMProxyMap().getNodeIds());
+    final String current = provider.getCurrentProxyOMNodeId();
+    final String suggestedLeader = nodeIds.get((nodeIds.indexOf(current) + 2) % numNodes);
+    final ServiceException failure = newNotLeaderException(current, suggestedLeader);
+    final IOException unwrapped = ((RemoteException) failure.getCause()).unwrapRemoteException();
+    assertEquals(suggestedLeader, assertInstanceOf(OMNotLeaderException.class, unwrapped).getSuggestedLeaderNodeId());
+
+    final RetryPolicy.RetryAction action = provider.getRetryPolicy(10).shouldRetry(failure, 0, 0, true);
+
+    assertEquals(RetryPolicy.RetryAction.RetryDecision.FAILOVER_AND_RETRY, action.action);
+    provider.performFailover(null);
+    assertEquals(suggestedLeader, provider.getCurrentProxyOMNodeId());
   }
 
   @Test
@@ -572,6 +595,34 @@ public class TestOMFailoverProxyProvider {
       assertEquals(nodeIds, p.getOMProxyMap().getNodeIds());
       p.performFailover(null);
       assertNotEquals(current, p.getCurrentProxyOMNodeId());
+    }
+  }
+
+  /**
+   * An older OM follower rejects ServiceList with OMNotLeaderException on every refresh, so it is not logged.
+   * Other failures are logged.
+   */
+  @Test
+  public void testServiceListRejectedByNotLeaderIsNotLogged() throws Exception {
+    final String failure = "Failed to get the service list";
+    try (ServiceListProvider p = new ServiceListProvider(newConfWithDistinctAddresses());
+         LogCapturer logs = LogCapturer.captureLogs(OMFailoverProxyProviderBase.class)) {
+      final String current = p.getCurrentProxyOMNodeId();
+      final OMNotLeaderException notLeader = new OMNotLeaderException(RaftPeerId.valueOf(current));
+
+      // Hadoop RPC
+      p.exception = new RemoteException(OMNotLeaderException.class.getName(), notLeader.getMessage());
+      assertFalse(p.refreshOmProxies(current));
+      assertFalse(logs.getOutput().contains(failure), logs.getOutput());
+
+      // gRPC
+      p.exception = notLeader;
+      assertFalse(p.refreshOmProxies(current));
+      assertFalse(logs.getOutput().contains(failure), logs.getOutput());
+
+      p.exception = new IOException("ServiceList rejected");
+      assertFalse(p.refreshOmProxies(current));
+      assertTrue(logs.getOutput().contains(failure), logs.getOutput());
     }
   }
 

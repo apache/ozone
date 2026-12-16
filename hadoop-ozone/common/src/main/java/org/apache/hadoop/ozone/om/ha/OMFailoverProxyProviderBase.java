@@ -552,8 +552,14 @@ public abstract class OMFailoverProxyProviderBase<T> implements
       }
       serviceList = response.getServiceListResponse().getServiceInfoList();
     } catch (IOException e) {
-      // e.g. an older OM follower rejects ServiceList with OMNotLeaderException
-      LOG.warn("Failed to get the service list from OM {}", nodeId, e);
+      // An older OM follower rejects ServiceList with OMNotLeaderException, which is expected on every refresh
+      // until the OMs are upgraded, so it is not logged.
+      final IOException unwrapped = e instanceof RemoteException ? ((RemoteException) e).unwrapRemoteException() : e;
+      if (!(unwrapped instanceof OMNotLeaderException)) {
+        LOG.warn("Failed to get the service list from OM {}", nodeId, e);
+      } else {
+        LOG.debug("OM {} is not leader, skip refreshing the service list", nodeId);
+      }
       return false;
     }
 

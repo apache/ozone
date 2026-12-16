@@ -47,6 +47,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.ozone.test.GenericTestUtils.LogCapturer;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.protocol.exceptions.ReadException;
 import org.apache.ratis.protocol.exceptions.ReadIndexException;
@@ -212,6 +213,29 @@ public class TestGrpcOMFailoverProxyProvider {
     submit(newRequest(Type.ListVolume));
     assertEquals(1, nodeRequests.get(nodeIds.get(0)).size());
     assertEquals(2, nodeRequests.get(leaderNodeId).size());
+  }
+
+  /**
+   * An OM older than HDDS-17462 rejects ServiceList on a follower with only the exception in the gRPC status
+   * description. It is converted to OMNotLeaderException, so the failed OM list refresh is not logged.
+   */
+  @Test
+  void testServiceListRejectedByOlderOmFollower() throws Exception {
+    final String nodeId = nodeIds.get(0);
+    final StatusRuntimeException olderOmError = Status.INTERNAL.withDescription(
+        new OMNotLeaderException(RaftPeerId.valueOf(nodeId)).toString()).asRuntimeException();
+    final OMFailoverProxyProviderBase<OzoneManagerProtocolPB> leaderProxy = provider.getLeaderProxy();
+
+    failures.put(nodeId, olderOmError);
+    assertThrows(OMNotLeaderException.class,
+        () -> leaderProxy.submitRequestDirectly(nodeId, newRequest(Type.ServiceList)));
+
+    failures.put(nodeId, olderOmError);
+    try (LogCapturer logs = LogCapturer.captureLogs(OMFailoverProxyProviderBase.class)) {
+      assertFalse(leaderProxy.refreshOmProxies(nodeId));
+      assertFalse(logs.getOutput().contains("Failed to get the service list"), logs.getOutput());
+    }
+    assertEquals(2, nodeRequests.get(nodeId).size());
   }
 
   @Test

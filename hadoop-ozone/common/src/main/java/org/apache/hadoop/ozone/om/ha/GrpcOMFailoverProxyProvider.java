@@ -41,6 +41,7 @@ import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
@@ -136,8 +137,17 @@ public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<Ozo
       return createOMProxyIfNeeded(omProxyInfo).getProxy().submitRequest(null, request);
     } catch (ServiceException e) {
       final Throwable cause = e.getCause();
-      throw cause instanceof IOException ? (IOException) cause
-          : new IOException("Failed to submit " + request.getCmdType() + " to OM " + nodeId, cause);
+      if (cause instanceof IOException) {
+        throw (IOException) cause;
+      }
+      // An OM older than HDDS-17462 sends only the exception class and message in the description.
+      final String description = cause instanceof StatusRuntimeException
+          ? ((StatusRuntimeException) cause).getStatus().getDescription() : null;
+      final String notLeaderPrefix = OMNotLeaderException.class.getName() + ": ";
+      if (description != null && description.startsWith(notLeaderPrefix)) {
+        throw (IOException) new OMNotLeaderException(description.substring(notLeaderPrefix.length())).initCause(cause);
+      }
+      throw new IOException("Failed to submit " + request.getCmdType() + " to OM " + nodeId, cause);
     }
   }
 
