@@ -502,6 +502,7 @@ public class BucketEndpoint extends BucketOperationHandler {
         .add(new ListMultipartUploadsHandler())
         .add(new BucketTaggingHandler())
         .add(new BucketLifecycleHandler())
+        .add(new BucketObjectLockHandler())
         .add(new BucketOperationNotImplementedHandler())
         .add(new BucketCrudHandler())
         .add(this)

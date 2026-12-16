@@ -88,6 +88,7 @@ public final class OMAuditLogger {
     CMD_AUDIT_ACTION_MAP.put(Type.SetTimes, OMAction.SET_TIMES);
     CMD_AUDIT_ACTION_MAP.put(Type.AbortExpiredMultiPartUploads, OMAction.ABORT_EXPIRED_MULTIPART_UPLOAD);
     CMD_AUDIT_ACTION_MAP.put(Type.SetVolumeProperty, OMAction.SET_OWNER);
+    CMD_AUDIT_ACTION_MAP.put(Type.SetBucketObjectLockConfig, OMAction.SET_BUCKET_OBJECT_LOCK_CONFIG);
     CMD_AUDIT_ACTION_MAP.put(Type.SetBucketProperty, OMAction.UPDATE_BUCKET);
     CMD_AUDIT_ACTION_MAP.put(Type.FinalizeUpgrade, OMAction.UPGRADE_FINALIZE);
     CMD_AUDIT_ACTION_MAP.put(Type.GetObjectTagging, OMAction.GET_OBJECT_TAGGING);
