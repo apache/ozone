@@ -274,6 +274,10 @@ public final class TracingUtil {
     return Span.current().getSpanContext().isValid();
   }
 
+  private static boolean canStartSpanWithoutParent() {
+    return tracingEnabled;
+  }
+
   private static boolean canStartInternalRootSpan() {
     return tracingEnabled && internalTracingEnabled && hasUsableTracer();
   }
@@ -362,6 +366,9 @@ public final class TracingUtil {
       return Span.getInvalid();
     }
     if (encodedParent == null || encodedParent.isEmpty()) {
+      if (!canStartSpanWithoutParent()) {
+        return Span.getInvalid();
+      }
       return tracer.spanBuilder(name)
           .setNoParent()
           .setSpanKind(spanKind)
@@ -790,6 +797,9 @@ public final class TracingUtil {
         .extract(Context.current(), getHeader, new HttpHeaderGetter());
 
     if (!Span.fromContext(remote).getSpanContext().isValid()) {
+      if (!canStartSpanWithoutParent()) {
+        return () -> { };
+      }
       return createActivatedSpan(spanName);
     }
 
