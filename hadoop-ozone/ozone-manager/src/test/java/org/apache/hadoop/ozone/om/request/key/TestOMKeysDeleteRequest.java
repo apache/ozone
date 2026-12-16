@@ -45,7 +45,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
@@ -58,6 +57,7 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLCExpiration;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
@@ -319,8 +319,9 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     when(ozoneManager.getVersionManager()).thenReturn(versionManager);
 
     when(ozoneManager.getPerfMetrics()).thenReturn(perfMetrics);
-    when(ozoneManager.resolveBucketLink(any(Pair.class), any(OMClientRequest.class))).thenReturn(
-        new ResolvedBucket(Pair.of("vol", "bucket"), Pair.of("vol", "bucket"), "owner", getBucketLayout()));
+    when(ozoneManager.resolveBucketLink(any(VolumeBucket.class), any(OMClientRequest.class))).thenReturn(
+        new ResolvedBucket(new VolumeBucket("vol", "bucket"), new VolumeBucket("vol", "bucket"), "owner",
+            getBucketLayout()));
 
     when(ozoneManager.isAdminAuthorizationEnabled()).thenReturn(true);
     when(ozoneManager.isAdmin(any(UserGroupInformation.class))).thenReturn(false);

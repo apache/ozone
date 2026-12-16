@@ -151,6 +151,14 @@ public class NSSummaryTask implements ReconOmTask {
     return "NSSummaryTask";
   }
 
+  @Override
+  public void init() {
+    // A rebuild runs on a staged instance and can cover bucket deletes and
+    // recreates whose events this instance never sees.
+    nsSummaryTaskWithLegacy.clearBucketCache();
+    nsSummaryTaskWithOBS.clearBucketCache();
+  }
+
   /**
    * Get the current rebuild state of NSSummary tree.
    *

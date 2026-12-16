@@ -1494,6 +1494,11 @@ abstract class AbstractOzoneFileSystemTest extends OzoneFileSystemTestBase {
   }
 
   @Test
+  void testReportedFilePermission() throws Exception {
+    reportedFilePermission(ROOT);
+  }
+
+  @Test
   public void testLoopInLinkBuckets() throws Exception {
     String linksVolume = UUID.randomUUID().toString();
 

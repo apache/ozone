@@ -22,7 +22,6 @@ import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.B
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.audit.AuditLogger;
@@ -34,6 +33,7 @@ import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.util.AclRequestUtil;
 import org.apache.hadoop.ozone.om.request.util.ObjectParser;
@@ -69,7 +69,7 @@ public abstract class OMKeyAclRequest extends OMClientRequest {
     try {
       ObjectParser objectParser = new ObjectParser(getPath(), ObjectType.KEY);
       ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-          Pair.of(objectParser.getVolume(), objectParser.getBucket()), this);
+          new VolumeBucket(objectParser.getVolume(), objectParser.getBucket()), this);
       obj = resolvedBucket.update(obj);
 
       // check Acl

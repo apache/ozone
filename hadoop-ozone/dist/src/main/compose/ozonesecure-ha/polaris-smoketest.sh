@@ -23,9 +23,10 @@ export COMPOSE_DIR
 # shellcheck source=/dev/null
 source "${COMPOSE_DIR}/../testlib.sh"
 
+source "${COMPOSE_DIR}/polaris-spark-iceberg-packages.sh"
+
 : "${POLARIS_CATALOG_NAME:=quickstart_catalog}"
 : "${POLARIS_STORAGE_LOCATION:=s3://iceberg-obs/polaris-smoke}"
-: "${POLARIS_ICEBERG_SPARK_RUNTIME_VERSION:=1.10.1}"
 : "${ICEBERG_SVC_CATALOG_USER:=svc-iceberg-rest-catalog}"
 : "${ICEBERG_SVC_CATALOG_PRINCIPAL:=${ICEBERG_SVC_CATALOG_USER}/s3g@EXAMPLE.COM}"
 : "${ICEBERG_SVC_CATALOG_KEYTAB:=/etc/security/keytabs/${ICEBERG_SVC_CATALOG_USER}.keytab}"
@@ -65,7 +66,6 @@ wait_for_port polaris 8181 120
 echo "Provisioning Polaris catalog (${POLARIS_CATALOG_NAME})..."
 docker-compose --ansi never run --rm polaris-setup
 
-spark_packages="org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:${POLARIS_ICEBERG_SPARK_RUNTIME_VERSION},org.apache.iceberg:iceberg-aws-bundle:${POLARIS_ICEBERG_SPARK_RUNTIME_VERSION}"
 sql_file="/opt/hadoop/smoketest/security/ozone-secure-sts-polaris.sql"
 
 echo "Running Spark SQL against Polaris with STS vended credentials..."

@@ -64,6 +64,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleScanState;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
 import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
@@ -147,7 +148,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
 
     final long startNanosResolveBucket = Time.monotonicNowNanos();
     final ResolvedBucket bucket = ozoneManager.resolveBucketLink(
-        Pair.of(args.getVolumeName(), args.getBucketName()), this);
+        new VolumeBucket(args.getVolumeName(), args.getBucketName()), this);
     perfMetrics.setDeleteKeysResolveBucketLatencyNs(Time.monotonicNowNanos() - startNanosResolveBucket);
 
     final String volumeName = bucket.realVolume();

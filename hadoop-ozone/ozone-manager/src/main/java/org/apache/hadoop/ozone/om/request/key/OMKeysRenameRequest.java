@@ -35,7 +35,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
@@ -50,6 +49,7 @@ import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmRenameKeys;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
 import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
@@ -127,7 +127,7 @@ public class OMKeysRenameRequest extends OMKeyRequest {
   private RenameKeysArgs resolveBucketAndCheckAcls(OzoneManager ozoneManager, RenameKeysArgs args)
       throws IOException {
     final ResolvedBucket bucket = ozoneManager.resolveBucketLink(
-        Pair.of(args.getVolumeName(), args.getBucketName()), this);
+        new VolumeBucket(args.getVolumeName(), args.getBucketName()), this);
     final String volumeName = bucket.realVolume();
     final String bucketName = bucket.realBucket();
     final RenameKeysArgs.Builder checkedArgs = args.toBuilder()
