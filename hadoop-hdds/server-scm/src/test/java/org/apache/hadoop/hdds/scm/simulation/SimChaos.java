@@ -363,7 +363,7 @@ final class SimChaos {
     return true;
   }
 
-  /** Adds an SCM to the group, once per run; the leader has to accept it. */
+  /** Grows the group to one more SCM than the run starts with, once per run; the leader has to accept it. */
   private boolean bootstrapScm() {
     if (sim.scms().size() > sim.config().getScmCount() || !sim.hasReadyLeader()) {
       return false;
