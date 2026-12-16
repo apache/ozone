@@ -31,6 +31,7 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.ha.SCMContext;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
+import org.apache.hadoop.hdds.scm.node.NodeStatus;
 import org.apache.hadoop.hdds.scm.server.upgrade.ScmVersionManager;
 import org.apache.hadoop.hdds.server.events.EventPublisher;
 
@@ -62,6 +63,26 @@ public class ChainedPipelineProvider extends NCopyPipelineProvider<ChainedReplic
           + STREAM_PUTBLOCK_WITHOUT_RAFT + " is not yet finalized.",
           SCMException.ResultCodes.UNSUPPORTED_OPERATION);
     }
+  }
+
+  /**
+   * Choose datanodes for a factor THREE CHAINED pipeline, using only the datanodes with the
+   * {@link DatanodeDetails.Port.Name#RATIS_DATASTREAM} port.
+   * <p>
+   * The datanodes which have reached their pipeline limit are also excluded.
+   * Only CHAINED pipelines are counted for the pipeline limit.
+   *
+   * @return the chosen datanodes, which all have the port.
+   * @throws SCMException if there are not enough datanodes with the port.
+   */
+  private List<DatanodeDetails> chooseThreeFactorDatanodesOnDataStream(
+      List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes, int requiredNode)
+      throws IOException {
+    final List<DatanodeDetails> healthyNodes = getNodeManager().getNodes(NodeStatus.inServiceHealthy());
+    excludedNodes = excludeNodesReachedLimit(healthyNodes, excludedNodes);
+    final List<DatanodeDetails> strictExcludedNodes = excludeNonStreamNodes(healthyNodes, excludedNodes);
+    return chooseDatanodes(strictExcludedNodes != null ? strictExcludedNodes : excludedNodes,
+        favoredNodes, requiredNode);
   }
 
   @Override

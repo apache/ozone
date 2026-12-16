@@ -81,14 +81,10 @@ public abstract class PipelineProvider<REPLICATION_CONFIG
 
   protected abstract void close(Pipeline pipeline) throws IOException;
 
-  List<DatanodeDetails> pickNodesNotUsed(REPLICATION_CONFIG replicationConfig,
-                                         long metadataSizeRequired,
-                                         long dataSizeRequired)
-      throws SCMException {
-    return pickNodesNotUsed(replicationConfig, metadataSizeRequired, dataSizeRequired, dn -> true);
-  }
-
-  /** Same as {@link #pickNodesNotUsed(ReplicationConfig, long, long)} but only pick the nodes passing the filter. */
+  /**
+   * Pick healthy datanodes not already used in an open pipeline, with enough metadata space,
+   * passing the given filter.
+   */
   List<DatanodeDetails> pickNodesNotUsed(REPLICATION_CONFIG replicationConfig, long metadataSizeRequired,
       long dataSizeRequired, Predicate<DatanodeDetails> filter) throws SCMException {
     int nodesRequired = replicationConfig.getRequiredNodes();
