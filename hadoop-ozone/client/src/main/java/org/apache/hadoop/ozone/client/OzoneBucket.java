@@ -23,6 +23,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.QUOTA_RESET;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.FILE_NOT_FOUND;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -1367,23 +1368,24 @@ public class OzoneBucket extends WithMetadata {
   /**
    * Enables Object Lock and sets the default retention for this bucket.
    *
-   * <p>Pass {@link BucketRetention#empty()} to enable Object Lock without a default retention rule.
+   * <p>Pass {@code null} to enable Object Lock without a default retention rule.
    * When Object Lock is already enabled, this clears any existing default retention rule.
    *
-   * @param defaultRetention the default retention to set. A {@code null} value is treated as an empty configuration.
+   * @param defaultRetention the default retention to set, or {@code null} for no default retention
    * @throws IOException if the configuration could not be set
    */
-  public void setObjectLockConfiguration(BucketRetention defaultRetention) throws IOException {
+  public void setObjectLockConfiguration(@Nullable BucketRetention defaultRetention) throws IOException {
     proxy.setBucketObjectLockConfiguration(volumeName, name, defaultRetention);
   }
 
   /**
    * Gets the bucket's Object Lock configuration.
    *
-   * @return the default retention, or {@link BucketRetention#empty()} if Object Lock has no default retention
+   * @return the default retention, or {@code null} if Object Lock has no default retention
    * @throws IOException if Object Lock is disabled or the configuration could not be read
    */
   @JsonIgnore
+  @Nullable
   public BucketRetention getObjectLockConfiguration() throws IOException {
     return proxy.getBucketObjectLockConfiguration(volumeName, name);
   }

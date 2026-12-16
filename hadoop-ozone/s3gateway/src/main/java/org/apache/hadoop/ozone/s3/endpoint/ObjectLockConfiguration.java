@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.s3.endpoint;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
 
+import jakarta.annotation.Nullable;
 import javax.xml.bind.annotation.XmlAccessType;
 import javax.xml.bind.annotation.XmlAccessorType;
 import javax.xml.bind.annotation.XmlElement;
@@ -40,10 +41,10 @@ final class ObjectLockConfiguration {
   @XmlElement(name = "Rule")
   private Rule rule;
 
-  static ObjectLockConfiguration fromBucketRetention(BucketRetention retention) {
+  static ObjectLockConfiguration fromBucketRetention(@Nullable BucketRetention retention) {
     ObjectLockConfiguration configuration = new ObjectLockConfiguration();
     configuration.enabled = "Enabled";
-    if (!retention.isEmpty()) {
+    if (retention != null) {
       DefaultRetention defaultRetention = new DefaultRetention();
       defaultRetention.mode = retention.getRetentionMode().name();
       defaultRetention.setDuration(retention.getDuration());
@@ -57,12 +58,13 @@ final class ObjectLockConfiguration {
     return configuration;
   }
 
+  @Nullable
   BucketRetention toBucketRetention(String bucketName) {
     if (!"Enabled".equals(enabled)) {
       throw newError(MALFORMED_XML, bucketName).withMessage("ObjectLockEnabled must be Enabled");
     }
     if (rule == null) {
-      return BucketRetention.empty();
+      return null;
     }
     DefaultRetention retention = rule.defaultRetention;
     if (retention == null || retention.mode == null) {
