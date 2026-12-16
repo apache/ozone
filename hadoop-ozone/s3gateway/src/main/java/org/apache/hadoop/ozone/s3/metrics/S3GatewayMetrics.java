@@ -294,7 +294,6 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   @Metric(about = "Latency for failing to get object retention of a key in nanoseconds")
   private PerformanceMetrics getObjectRetentionFailureLatencyNs;
 
-<<<<<<< HEAD
   @Metric(about = "Latency for successful put object retention of a key in nanoseconds")
   private PerformanceMetrics putObjectRetentionSuccessLatencyNs;
 
@@ -789,7 +788,6 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     this.getObjectRetentionFailureLatencyNs.add(Time.monotonicNowNanos() - startNanos);
   }
 
-<<<<<<< HEAD
   public void updatePutObjectRetentionSuccessStats(long startNanos) {
     this.putObjectRetentionSuccess.incr();
     this.putObjectRetentionSuccessLatencyNs.add(Time.monotonicNowNanos() - startNanos);
