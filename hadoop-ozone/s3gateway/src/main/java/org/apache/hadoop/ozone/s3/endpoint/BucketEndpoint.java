@@ -486,18 +486,16 @@ public class BucketEndpoint extends BucketOperationHandler {
   }
 
   /**
-   * Deletes the keys, but never a non-empty directory of an FSO bucket. DeleteKeys of an OzoneManager that does not
-   * support the non-recursive request would delete such a directory with everything under it, so the keys of an FSO
-   * bucket are then deleted one by one, as before HDDS-10572.
+   * Deletes the keys, but never a non-empty directory of an FSO bucket. DeleteKeys of an OzoneManager older than
+   * {@link OzoneManagerVersion#NON_RECURSIVE_DELETE_KEYS} would delete such a directory with everything under it,
+   * so the keys of an FSO bucket are then deleted one by one, as before HDDS-10572.
    *
    * @return key name to error for each key that could not be deleted
    */
   private Map<String, ErrorInfo> deleteNonRecursively(OzoneBucket bucket, List<String> keys) throws IOException {
-    if (OzoneManagerVersion.NON_RECURSIVE_DELETE_KEYS.isSupportedBy(getClientProtocol().getOmVersion())) {
-      return bucket.deleteKeys(keys, true, false);
-    }
-    if (!bucket.getBucketLayout().isFileSystemOptimized()) {
-      // Only FSO buckets have directories.
+    // Only FSO buckets have directories.
+    if (OzoneManagerVersion.NON_RECURSIVE_DELETE_KEYS.isSupportedBy(getClientProtocol().getOmVersion())
+        || !bucket.getBucketLayout().isFileSystemOptimized()) {
       return bucket.deleteKeys(keys, true);
     }
     final Map<String, ErrorInfo> errors = new HashMap<>();

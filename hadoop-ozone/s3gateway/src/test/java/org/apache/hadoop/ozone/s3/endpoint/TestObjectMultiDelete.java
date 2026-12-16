@@ -301,7 +301,7 @@ public class TestObjectMultiDelete {
     Map<String, ErrorInfo> undeletedKeys = new HashMap<>();
     undeletedKeys.put("key2", new ErrorInfo("ACCESS_DENIED", "ACL check failed"));
     undeletedKeys.put("key3", new ErrorInfo(ResultCodes.KEY_NOT_FOUND.name(), "Key does not exist"));
-    when(bucket.deleteKeys(any(), anyBoolean(), anyBoolean())).thenReturn(undeletedKeys);
+    when(bucket.deleteKeys(any(), anyBoolean())).thenReturn(undeletedKeys);
 
     Map<String, String> auditParams = new HashMap<>();
     MultiDeleteResponse response =
@@ -313,21 +313,6 @@ public class TestObjectMultiDelete {
     assertEquals(1, response.getErrors().size());
     assertEquals("key2", response.getErrors().get(0).getKey());
     assertEquals("[key2]", auditParams.get("failedDeletes"));
-  }
-
-  @Test
-  public void multiDeleteReportsNonEmptyDirectoryAsDeleted() throws Exception {
-    OzoneBucket bucket = mock(OzoneBucket.class);
-    when(bucket.deleteKeys(any(), anyBoolean(), anyBoolean())).thenReturn(singletonMap("key2",
-        new ErrorInfo(ResultCodes.DIRECTORY_NOT_EMPTY.name(), "Directory is not empty")));
-
-    MultiDeleteResponse response = newEndpointFor(bucket, new HashMap<>()).multiDelete("b1", "", threeKeyRequest());
-
-    // S3 has no directories: the key of a non-empty FSO directory names no object, so deleting it is a no-op
-    verify(bucket).deleteKeys(asList("key1", "key2", "key3"), true, false);
-    assertThat(response.getErrors()).isEmpty();
-    assertThat(response.getDeletedObjects()).extracting(DeletedObject::getKey)
-        .containsExactly("key1", "key2", "key3");
   }
 
   @Test
@@ -364,8 +349,7 @@ public class TestObjectMultiDelete {
   @Test
   public void multiDeleteAuditsAllKeysWhenDeleteFails() throws Exception {
     OzoneBucket bucket = mock(OzoneBucket.class);
-    when(bucket.deleteKeys(any(), anyBoolean(), anyBoolean()))
-        .thenThrow(new IOException("Ozone Manager is unavailable"));
+    when(bucket.deleteKeys(any(), anyBoolean())).thenThrow(new IOException("Ozone Manager is unavailable"));
 
     Map<String, String> auditParams = new HashMap<>();
     MultiDeleteResponse response =
@@ -496,7 +480,7 @@ public class TestObjectMultiDelete {
   @Test
   public void multiDeleteReturnsVersionIdOfFailedKey() throws Exception {
     OzoneBucket bucket = mock(OzoneBucket.class);
-    when(bucket.deleteKeys(any(), anyBoolean(), anyBoolean()))
+    when(bucket.deleteKeys(any(), anyBoolean()))
         .thenReturn(singletonMap("key1", new ErrorInfo("ACCESS_DENIED", "ACL check failed")));
     final DeleteObject nullVersion = new DeleteObject("key1");
     nullVersion.setVersionId(NULL_VERSION_ID);

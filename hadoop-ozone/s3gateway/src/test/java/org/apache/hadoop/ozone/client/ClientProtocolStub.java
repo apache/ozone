@@ -436,7 +436,7 @@ public class ClientProtocolStub implements ClientProtocol {
 
   @Override
   public Map<String, ErrorInfo> deleteKeys(String volumeName, String bucketName,
-                                           List<String> keyNameList, boolean quiet, boolean recursive)
+                                           List<String> keyNameList, boolean quiet)
       throws IOException {
     return new HashMap<>();
   }

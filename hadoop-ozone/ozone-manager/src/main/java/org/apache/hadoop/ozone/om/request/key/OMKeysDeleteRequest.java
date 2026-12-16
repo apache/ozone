@@ -48,7 +48,6 @@ import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
@@ -254,13 +253,10 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       Pair<Long, Integer> quotaReleasedEmptyKeys =
           markKeysAsDeletedInCache(ozoneManager, trxnLogIndex, omKeyInfoList,
               dirList, nonEmptyDirs, omMetadataManager, openKeyInfoMap);
+      // Not an error: only S3 requests keep a non-empty directory, and for S3 it is not an object of the bucket.
       for (OmKeyInfo dir : nonEmptyDirs) {
-        deleteStatus = false;
         deleteKeys.remove(dir.getKeyName());
         deleteKeysInfo.remove(dir);
-        unDeletedKeys.addKeys(dir.getKeyName());
-        keyToError.put(dir.getKeyName(),
-            new ErrorInfo(OMException.ResultCodes.DIRECTORY_NOT_EMPTY.name(), "Directory is not empty"));
       }
       omBucketInfo.decrUsedBytes(quotaReleasedEmptyKeys.getKey(), true);
       // For empty keyInfos the quota should be released and not added to namespace.
@@ -415,7 +411,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
 
   /**
    * Marks the keys to delete as deleted in the table cache.
-   * A directory that a non-recursive request leaves non-empty is moved from dirList to nonEmptyDirs instead.
+   * A directory that an S3 request leaves non-empty is moved from dirList to nonEmptyDirs instead.
    */
   protected Pair<Long, Integer> markKeysAsDeletedInCache(OzoneManager ozoneManager,
       long trxnLogIndex, List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, List<OmKeyInfo> nonEmptyDirs,
@@ -514,26 +510,6 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
             keyArgs.getVolumeName(), keyArgs.getBucketName());
         bucketLayout.validateSupportedOperation();
       }
-    }
-    return req;
-  }
-
-  /**
-   * Rejects non-recursive DeleteKeys until the OM is finalized for it, because an older OM ignores the flag and
-   * deletes directories recursively.
-   */
-  @RequestFeatureValidator(
-      conditions = ValidationCondition.CLUSTER_NEEDS_FINALIZATION,
-      processingPhase = RequestProcessingPhase.PRE_PROCESS,
-      requestType = Type.DeleteKeys
-  )
-  public static OMRequest disallowNonRecursiveDeleteKeysBeforeFinalization(OMRequest req, ValidationContext ctx)
-      throws OMException {
-    if (!req.getDeleteKeysRequest().getRecursive()
-        && !ctx.versionManager().isAllowed(OzoneManagerVersion.NON_RECURSIVE_DELETE_KEYS)) {
-      throw new OMException("Cluster does not have non-recursive DeleteKeys finalized yet. Rejecting the request,"
-          + " please finalize the cluster upgrade and then try again.",
-          OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
     }
     return req;
   }

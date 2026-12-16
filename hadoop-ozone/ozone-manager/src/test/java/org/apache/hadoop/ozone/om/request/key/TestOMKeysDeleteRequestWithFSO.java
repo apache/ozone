@@ -18,11 +18,9 @@
 package org.apache.hadoop.ozone.om.request.key;
 
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.ONE;
-import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.DIRECTORY_NOT_EMPTY;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type.DeleteKeys;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -48,12 +46,12 @@ import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RequestSource;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -134,28 +132,27 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   }
 
   @Test
-  public void testNonRecursiveKeepsNonEmptyDirectories() throws Exception {
+  public void testS3RequestKeepsNonEmptyDirectories() throws Exception {
     addFile("a/b", "file");
 
-    OMResponse response = deleteNonRecursive("a/", "a/b/");
+    OMResponse response = deleteWithS3Authentication("a/", "a/b/");
 
-    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    // S3 has no directories, so a non-empty one is not an object that could not be deleted.
+    assertEquals(Status.OK, response.getStatus());
     DeleteKeysResponse deleteKeysResponse = response.getDeleteKeysResponse();
-    assertThat(deleteKeysResponse.getUnDeletedKeys().getKeysList()).containsExactlyInAnyOrder("a/", "a/b/");
-    assertThat(deleteKeysResponse.getErrorsList())
-        .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
-        .containsExactlyInAnyOrder(tuple("a/", DIRECTORY_NOT_EMPTY.name()), tuple("a/b/", DIRECTORY_NOT_EMPTY.name()));
+    assertThat(deleteKeysResponse.getUnDeletedKeys().getKeysList()).isEmpty();
+    assertThat(deleteKeysResponse.getErrorsList()).isEmpty();
     for (String key : Arrays.asList("a/", "a/b/", "a/b/file")) {
       assertNotNull(getFileStatus(key), key);
     }
   }
 
   @Test
-  public void testNonRecursiveDeletesDirectoriesEmptiedByTheRequest() throws Exception {
+  public void testS3RequestDeletesDirectoriesEmptiedByTheRequest() throws Exception {
     addFile("a/b", "file");
 
     // A listing returns each directory before its contents.
-    OMResponse response = deleteNonRecursive("a/", "a/b/", "a/b/file");
+    OMResponse response = deleteWithS3Authentication("a/", "a/b/", "a/b/file");
 
     assertEquals(Status.OK, response.getStatus());
     for (String key : Arrays.asList("a/", "a/b/", "a/b/file")) {
@@ -164,10 +161,10 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   }
 
   @Test
-  public void testNonRecursiveDeletesFileWithoutDirectories() throws Exception {
+  public void testS3RequestDeletesFileWithoutDirectories() throws Exception {
     addFile("a/b", "file");
 
-    OMResponse response = deleteNonRecursive("a/b/file");
+    OMResponse response = deleteWithS3Authentication("a/b/file");
 
     assertEquals(Status.OK, response.getStatus());
     assertNull(getFileStatus("a/b/file"));
@@ -175,7 +172,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   }
 
   @Test
-  public void testNonRecursiveKeepsDirectoryWithUnflushedChild() throws Exception {
+  public void testS3RequestKeepsDirectoryWithUnflushedChild() throws Exception {
     when(ozoneManager.getDefaultReplicationConfig()).thenReturn(RatisReplicationConfig.getInstance(ONE));
     OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
     long parentId = OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, "p", omMetadataManager);
@@ -192,22 +189,22 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
         omMetadataManager.getBucketId(volumeName, bucketName), parentId, "file");
     omMetadataManager.getKeyTable(getBucketLayout()).addCacheEntry(new CacheKey<>(fileKey), CacheValue.get(1L, file));
 
-    OMResponse response = deleteNonRecursive("p/", "p/d/");
+    OMResponse response = deleteWithS3Authentication("p/", "p/d/");
 
-    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
-    assertThat(response.getDeleteKeysResponse().getUnDeletedKeys().getKeysList()).containsExactly("p/");
+    assertEquals(Status.OK, response.getStatus());
+    assertNotNull(getFileStatus("p/"));
     assertNull(getFileStatus("p/d/"));
   }
 
   @Test
-  public void testNonRecursiveIsIgnoredBeforeFinalization() throws Exception {
+  public void testS3RequestDeletesRecursivelyBeforeFinalization() throws Exception {
     addFile("a/b", "file");
     OMVersionManager versionManager = OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager();
     when(ozoneManager.getVersionManager()).thenReturn(versionManager);
 
-    OMResponse response = deleteNonRecursive("a/");
+    OMResponse response = deleteWithS3Authentication("a/");
 
-    // An older leader does not reject the request, so until finalization the OM ignores the flag like an older OM.
+    // An older OM deletes recursively, and until finalization every OM has to apply the request the same way.
     assertEquals(Status.OK, response.getStatus());
     for (String key : Arrays.asList("a/", "a/b/", "a/b/file")) {
       assertNull(getFileStatus(key), key);
@@ -231,10 +228,11 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     OMRequestTestUtils.addFileToKeyTable(false, false, fileName, file, -1, 50, omMetadataManager);
   }
 
-  private OMResponse deleteNonRecursive(String... keys) throws Exception {
+  /** Deletes the keys with a request that carries S3 authentication, as every request of S3 Gateway does. */
+  private OMResponse deleteWithS3Authentication(String... keys) throws Exception {
     OMRequest request = OMRequest.newBuilder().setClientId(UUID.randomUUID().toString()).setCmdType(DeleteKeys)
+        .setS3Authentication(S3Authentication.getDefaultInstance())
         .setDeleteKeysRequest(DeleteKeysRequest.newBuilder()
-            .setRecursive(false)
             .setDeleteKeys(DeleteKeyArgs.newBuilder()
                 .setVolumeName(volumeName).setBucketName(bucketName).addAllKeys(Arrays.asList(keys))))
         .build();

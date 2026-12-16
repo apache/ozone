@@ -145,10 +145,11 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       return Pair.of(quotaReleased, emptyKeys);
     }
 
-    // A non-recursive request deletes a directory only if the rest of the request leaves it empty. The files are
-    // marked above; check each subdirectory before its parent, so that the parent sees it deleted as well.
-    // An older leader does not reject the flag before finalization, so ignore it here as an older OM does.
-    final boolean recursive = getOmRequest().getDeleteKeysRequest().getRecursive()
+    // S3 has no directories, so a request of S3 Gateway, which is the one that carries S3 authentication, deletes a
+    // directory only if the rest of the request leaves it empty. The files are marked above; check each subdirectory
+    // before its parent, so that the parent sees it deleted as well.
+    // An older OM deletes recursively, so do the same until finalization, as every OM has to apply a request alike.
+    final boolean recursive = !getOmRequest().hasS3Authentication()
         || !ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.NON_RECURSIVE_DELETE_KEYS);
     if (!recursive) {
       dirList.sort(Comparator.comparingInt((OmKeyInfo dir) -> OzoneFSUtils.getFileCount(dir.getKeyName())).reversed());
