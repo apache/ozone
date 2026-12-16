@@ -33,6 +33,8 @@ import static org.apache.hadoop.util.Time.monotonicNow;
 
 import com.google.common.base.Preconditions;
 import com.google.protobuf.ByteString;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
@@ -70,6 +72,7 @@ import org.apache.hadoop.hdds.scm.net.NetworkTopology;
 import org.apache.hadoop.hdds.scm.net.Node;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenIdentifier;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ipc_.Server;
@@ -100,6 +103,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneAclUtil;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.lock.OzoneLockStrategy;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMClientRequestUtils;
@@ -272,12 +276,9 @@ public abstract class OMKeyRequest extends OMClientRequest {
         List<? extends DatanodeDetails> sorted = sortedByNodes.get(uuidSet);
         if (sorted == null) {
           sorted = keyManager.sortDatanodesForWrite(nodes, remoteAddress, omClient, clusterMap);
-          // Cache only sorted results; a skipped sort must preserve each pipeline's own order.
-          if (sorted != null) {
-            sortedByNodes.put(uuidSet, sorted);
-          }
+          sortedByNodes.put(uuidSet, sorted);
         }
-        if (sorted != null && !Objects.equals(sorted, pipeline.getNodesInOrder())) {
+        if (!Objects.equals(sorted, pipeline.getNodesInOrder())) {
           pipeline = pipeline.copyWithNodesInOrder(sorted);
         }
       }
@@ -376,11 +377,18 @@ public abstract class OMKeyRequest extends OMClientRequest {
         new PrivilegedExceptionAction<EncryptedKeyVersion >() {
           @Override
           public EncryptedKeyVersion run() throws IOException {
-            try {
+            final Span span = TracingUtil.createInternalSpan("KeyProviderCryptoExtension.generateEncryptedKey");
+            try (Scope ignored = span.makeCurrent()) {
               return ozoneManager.getKmsProvider()
                   .generateEncryptedKey(ezKeyName);
             } catch (GeneralSecurityException e) {
+              TracingUtil.recordError(span, e);
               throw new IOException(e);
+            } catch (IOException e) {
+              TracingUtil.recordError(span, e);
+              throw e;
+            } finally {
+              span.end();
             }
           }
         });
@@ -799,7 +807,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
       // volume/bucket. It takes the lock of each bucket it reads, so it must be called without holding a bucket lock.
       if (bucketInfo != null && bucketInfo.isLink()) {
         final ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-            Pair.of(keyArgs.getVolumeName(), keyArgs.getBucketName()));
+            new VolumeBucket(keyArgs.getVolumeName(), keyArgs.getBucketName()));
 
         bucketInfo = omMetadataManager.getBucketTable().get(
             omMetadataManager.getBucketKey(resolvedBucket.realVolume(), resolvedBucket.realBucket()));
@@ -835,7 +843,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
     if (ozoneManager.getKmsProvider() != null) {
       // Resolved before taking a bucket lock, see generateRequiredEncryptionInfo.
       final ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-          Pair.of(keyArgs.getVolumeName(), keyArgs.getBucketName()));
+          new VolumeBucket(keyArgs.getVolumeName(), keyArgs.getBucketName()));
       final String realVolume = resolvedBucket.realVolume();
       final String realBucket = resolvedBucket.realBucket();
       mergeOmLockDetails(omMetadataManager.getLock().acquireReadLock(BUCKET_LOCK, realVolume, realBucket));
