@@ -17,12 +17,13 @@
 
 package org.apache.hadoop.ozone.container.common.transport.server.ratis;
 
+import static org.apache.ozone.test.MetricsAsserts.collectMetrics;
+import static org.apache.ozone.test.MetricsAsserts.toMetricMap;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -30,7 +31,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
-import org.apache.hadoop.metrics2.AbstractMetric;
 import org.apache.hadoop.metrics2.MetricsRecord;
 import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
@@ -71,7 +71,7 @@ public class TestCSMMetrics {
     metrics.recordUntilApplyTransactionNs(9);
     metrics.recordStartTransactionCompleteNs(11);
 
-    Map<String, Number> values = snapshotMetrics();
+    Map<String, Number> values = collectMetrics(source);
 
     assertEquals(2L, values.get("WriteChunkMsNumOps").longValue());
     assertEquals(15.0, values.get("WriteChunkMsAvgTime").doubleValue(), 0.001);
@@ -108,10 +108,7 @@ public class TestCSMMetrics {
 
     MetricsRecord record = collector.getRecords().get(0);
     assertEquals("CSMMetrics", record.name());
-    Map<String, Number> values = new HashMap<>();
-    for (AbstractMetric metric : record.metrics()) {
-      values.put(metric.name(), metric.value());
-    }
+    Map<String, Number> values = toMetricMap(record);
     assertEquals(1L, values.get("NumWriteStateMachineOps").longValue());
     assertEquals(1L, values.get("WriteChunkMsNumOps").longValue());
     assertEquals(1L, values.get("ApplyTransactionNsNumOps").longValue());
@@ -148,18 +145,6 @@ public class TestCSMMetrics {
     }
 
     assertEquals((long) threads * addsPerThread,
-        snapshotMetrics().get("ApplyTransactionNsNumOps").longValue());
-  }
-
-  private Map<String, Number> snapshotMetrics() {
-    MetricsCollectorImpl collector = new MetricsCollectorImpl();
-    source.getMetrics(collector, true);
-    Map<String, Number> values = new HashMap<>();
-    for (MetricsRecord record : collector.getRecords()) {
-      for (AbstractMetric metric : record.metrics()) {
-        values.put(metric.name(), metric.value());
-      }
-    }
-    return values;
+        collectMetrics(source).get("ApplyTransactionNsNumOps").longValue());
   }
 }
