@@ -49,7 +49,6 @@ import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConsts;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
@@ -259,8 +258,6 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
   @Test
   void testConditionalDeleteKeys() throws Exception {
     createPreRequisites();
-    // Another upgrade may be pending after conditional DeleteKeys has been finalized.
-    when(ozoneManager.getVersionManager().needsFinalization()).thenReturn(true);
     String match = addKeyWithETag("match", "one");
     String mismatch = addKeyWithETag("mismatch", "two");
     String emptyCondition = addKeyWithETag("empty-condition", "current");
@@ -375,42 +372,23 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     assertEquals(0, omMetrics.getNumKeyDeletes());
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void testDeleteKeyEntriesBeforeFinalization(boolean includeLegacyKey) throws Exception {
+  @Test
+  void testDeleteKeyEntriesBeforeFinalization() throws Exception {
     createPreRequisites();
     String dbKey = addKeyWithETag("key", "current");
     OMRequest.Builder request = omRequest.toBuilder().setVersion(ClientVersion.CURRENT.serialize());
-    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys().addKeys("key");
-    OMRequest legacy = request.build();
-    DeleteKeyArgs.Builder args = request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys();
-    args.addEntries(KeyEntry.newBuilder().setKey("key"));
-    OMRequest plain = request.build();
-    args.getEntriesBuilder(0).setExpectedETag("stale");
-    OMRequest conditional = request.build();
-    if (includeLegacyKey) {
-      args.addKeys("key");
-    }
-
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("key").setExpectedETag("current"));
     OMVersionManager versions = OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager();
     when(ozoneManager.getVersionManager()).thenReturn(versions);
     RequestValidations validations = new RequestValidations().fromPackage(OMKeysDeleteRequest.class.getPackageName())
         .withinContext(ValidationContext.of(versions, omMetadataManager)).load();
-    assertEquals(legacy, validations.validateRequest(legacy));
-    for (OMRequest withEntries : Arrays.asList(plain, conditional)) {
-      OMException ex = assertThrows(OMException.class, () -> validations.validateRequest(withEntries));
-      assertEquals(OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, ex.getResult());
-    }
 
-    // A pre-finalized follower replays exactly the keys an old leader recognized.
-    OMClientResponse replay = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
-    assertEquals(Status.OK, replay.getOMResponse().getStatus());
-    assertEquals(includeLegacyKey, omMetadataManager.getKeyTable(getBucketLayout()).get(dbKey) == null);
+    OMRequest validated = validations.validateRequest(request.build());
+    OMClientResponse response = getOmKeysDeleteRequest(validated).validateAndUpdateCache(ozoneManager, 100L);
 
-    // A later upgrade must not disable conditional deletes once this version is finalized.
-    when(versions.isAllowed(OzoneManagerVersion.CONDITIONAL_DELETE_KEYS)).thenReturn(true);
-    assertEquals(plain, validations.validateRequest(plain));
-    assertEquals(conditional, validations.validateRequest(conditional));
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(dbKey));
   }
 
   @ParameterizedTest

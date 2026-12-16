@@ -1263,7 +1263,7 @@ public class TestRpcClient {
   }
 
   @ParameterizedTest
-  @EnumSource(value = OzoneManagerVersion.class, names = {"MULTIPART_PART_RENUMBERING", "CONDITIONAL_DELETE_KEYS"})
+  @EnumSource(value = OzoneManagerVersion.class, names = {"CONDITIONAL_DELETE", "CONDITIONAL_DELETE_KEYS"})
   void testDuplicateDeleteErrorsAcrossOmVersions(OzoneManagerVersion version) throws IOException {
     boolean indexed = version == OzoneManagerVersion.CONDITIONAL_DELETE_KEYS;
     VersionedOmTransport transport = new VersionedOmTransport();
@@ -1293,9 +1293,9 @@ public class TestRpcClient {
   }
 
   @ParameterizedTest
-  @EnumSource(value = OzoneManagerVersion.class,
-      names = {"CONDITIONAL_DELETE", "MULTIPART_PART_RENUMBERING", "CONDITIONAL_DELETE_KEYS"})
-  void testDeleteKeyEntriesOmVersion(OzoneManagerVersion version) throws IOException {
+  @CsvSource({"ATOMIC_CREATE_IF_NOT_EXISTS, false", "CONDITIONAL_DELETE, false", "CONDITIONAL_DELETE_KEYS, true",
+      "MULTIPART_PART_RENUMBERING, true"})
+  void testDeleteKeyEntriesOmVersion(OzoneManagerVersion version, boolean supportsEntries) throws IOException {
     List<OMRequest> requests = new ArrayList<>();
     List<String> keys = Arrays.asList("first", "second", "third");
     List<OmKeyEntry> entries = Arrays.asList(
@@ -1307,7 +1307,7 @@ public class TestRpcClient {
       assertThrows(IOException.class, () -> client.deleteKeys("vol", "bucket", keys, true));
       assertThat(requests).hasSize(1);
       DeleteKeyArgsOrBuilder plain = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
-      if (version == OzoneManagerVersion.CONDITIONAL_DELETE_KEYS) {
+      if (supportsEntries) {
         assertThat(plain.getKeysList()).isEmpty();
         assertThat(plain.getEntriesList()).extracting(KeyEntry::getKey).containsExactlyElementsOf(keys);
         assertThat(plain.getEntriesList()).noneMatch(KeyEntry::hasExpectedETag);
@@ -1319,7 +1319,7 @@ public class TestRpcClient {
 
       IOException error = assertThrows(IOException.class,
           () -> client.deleteKeyEntries("vol", "bucket", entries, true));
-      if (version != OzoneManagerVersion.CONDITIONAL_DELETE_KEYS) {
+      if (!supportsEntries) {
         assertThat(error).hasMessageContaining("does not support conditional batch deletion");
         OMException unsupported = assertThrows(OMException.class,
             () -> client.deleteKeyEntries(null, null, null, true));

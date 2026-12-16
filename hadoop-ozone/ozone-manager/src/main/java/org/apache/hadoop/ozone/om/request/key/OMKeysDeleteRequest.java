@@ -49,7 +49,6 @@ import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
@@ -163,9 +162,8 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     boolean acquiredLock = false;
 
     int indexFailed = 0;
-    boolean useEntries = deleteKeyArgs.getEntriesCount() > 0 &&
-        ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.CONDITIONAL_DELETE_KEYS);
-    boolean conditional = useEntries && deleteKeyArgs.getEntriesList().stream().anyMatch(KeyEntry::hasExpectedETag);
+    boolean useEntries = deleteKeyArgs.getEntriesCount() > 0;
+    boolean conditional = deleteKeyArgs.getEntriesList().stream().anyMatch(KeyEntry::hasExpectedETag);
     int length = useEntries ? deleteKeyArgs.getEntriesCount() : deleteKeyArgs.getKeysCount();
     OzoneManagerProtocolProtos.DeleteKeyArgs.Builder unDeletedKeys =
         OzoneManagerProtocolProtos.DeleteKeyArgs.newBuilder()
@@ -489,18 +487,6 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     auditMap.put(DELETED_KEYS_LIST, keys.toString());
     auditMap.put(UNDELETED_KEYS_LIST, String.join(",", unDeletedKeys));
     auditMap.put(DELETED_KEY_SOURCE_TYPE, String.valueOf(sourceType));
-  }
-
-  @RequestFeatureValidator(conditions = ValidationCondition.CLUSTER_NEEDS_FINALIZATION,
-      processingPhase = RequestProcessingPhase.PRE_PROCESS, requestType = Type.DeleteKeys)
-  public static OMRequest disallowDeleteKeyEntriesBeforeFinalization(OMRequest req, ValidationContext ctx)
-      throws OMException {
-    if (req.getDeleteKeysRequest().getDeleteKeys().getEntriesCount() > 0 &&
-        !ctx.versionManager().isAllowed(OzoneManagerVersion.CONDITIONAL_DELETE_KEYS)) {
-      throw new OMException("DeleteKeys with entries requires upgrade finalization.",
-          OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
-    }
-    return req;
   }
 
   /**
