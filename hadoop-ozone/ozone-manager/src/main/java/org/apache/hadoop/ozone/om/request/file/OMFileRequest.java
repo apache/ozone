@@ -31,10 +31,12 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.client.DefaultReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -927,13 +929,14 @@ public final class OMFileRequest {
 
   /**
    * Same as {@link #hasChildren(OmKeyInfo, OMMetadataManager)} for a directory of an FSO bucket, but takes the
-   * children in the table caches from {@link #countCachedChildren(OMMetadataManager)} and the IDs of the volume and
+   * children in the table caches from {@link #getCachedChildren(OMMetadataManager)} and the IDs of the volume and
    * bucket from the caller, so that checking many directories scans the caches and looks up the bucket only once.
    */
   public static boolean hasChildren(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr, long volumeId, long bucketId,
-      Map<Long, Integer> cachedChildren) throws IOException {
+      Map<Long, Set<Long>> cachedChildren) throws IOException {
     final long objectId = omKeyInfo.getObjectID();
-    if (cachedChildren.getOrDefault(objectId, 0) > 0) {
+    final Set<Long> children = cachedChildren.get(objectId);
+    if (children != null && !children.isEmpty()) {
       return true;
     }
     final String seekInDB = metaMgr.getOzonePathKey(volumeId, bucketId, objectId, "");
@@ -942,21 +945,22 @@ public final class OMFileRequest {
   }
 
   /**
-   * Counts the entries of the directory and file table caches that are not marked deleted, by parent object ID.
+   * Returns the object IDs of the entries of the directory and file table caches that are not marked deleted, by
+   * parent object ID.
    */
-  public static Map<Long, Integer> countCachedChildren(OMMetadataManager metaMgr) {
-    final Map<Long, Integer> counts = new HashMap<>();
-    countCachedChildren(metaMgr.getDirectoryTable(), counts);
-    countCachedChildren(metaMgr.getFileTable(), counts);
-    return counts;
+  public static Map<Long, Set<Long>> getCachedChildren(OMMetadataManager metaMgr) {
+    final Map<Long, Set<Long>> children = new HashMap<>();
+    addCachedChildren(metaMgr.getDirectoryTable(), children);
+    addCachedChildren(metaMgr.getFileTable(), children);
+    return children;
   }
 
-  private static <T extends WithParentObjectId> void countCachedChildren(Table<String, T> table,
-      Map<Long, Integer> counts) {
+  private static <T extends WithParentObjectId> void addCachedChildren(Table<String, T> table,
+      Map<Long, Set<Long>> children) {
     for (Iterator<Map.Entry<CacheKey<String>, CacheValue<T>>> it = table.cacheIterator(); it.hasNext();) {
       final T value = it.next().getValue().getCacheValue();
       if (value != null) {
-        counts.merge(value.getParentObjectID(), 1, Integer::sum);
+        children.computeIfAbsent(value.getParentObjectID(), parentId -> new HashSet<>()).add(value.getObjectID());
       }
     }
   }

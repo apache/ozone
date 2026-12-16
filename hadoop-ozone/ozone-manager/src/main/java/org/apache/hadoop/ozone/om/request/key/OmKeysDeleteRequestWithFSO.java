@@ -28,6 +28,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
+import java.util.Set;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
@@ -39,7 +40,6 @@ import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
-import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleScanState;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
@@ -159,7 +159,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
     final OmKeyInfo anyDir = dirList.get(0);
     final long volumeId = omMetadataManager.getVolumeId(anyDir.getVolumeName());
     final long bucketId = omMetadataManager.getBucketId(anyDir.getVolumeName(), anyDir.getBucketName());
-    final Map<Long, Integer> cachedChildren = recursive ? null : OMFileRequest.countCachedChildren(omMetadataManager);
+    final Map<Long, Set<Long>> cachedChildren = recursive ? null : OMFileRequest.getCachedChildren(omMetadataManager);
     // Mark directory keys.
     for (ListIterator<OmKeyInfo> dirs = dirList.listIterator(); dirs.hasNext();) {
       final OmKeyInfo dirInfo = dirs.next();
@@ -174,11 +174,11 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       final String dbDirKey = omMetadataManager.getOzonePathKey(
           volumeId, bucketId, parentId, dirName);
       if (!recursive) {
-        // Once deleted, a directory that is in the cache no longer counts as a child of its parent.
-        final CacheValue<OmDirectoryInfo> cached =
-            omMetadataManager.getDirectoryTable().getCacheValue(new CacheKey<>(dbDirKey));
-        if (cached != null && cached.getCacheValue() != null) {
-          cachedChildren.merge(parentId, -1, Integer::sum);
+        // Once deleted, the directory no longer counts as a child of its parent. Do not read the cache again for
+        // this: it may have evicted the directory since the scan, and not on every OM.
+        final Set<Long> siblings = cachedChildren.get(parentId);
+        if (siblings != null) {
+          siblings.remove(dirInfo.getObjectID());
         }
       }
       omMetadataManager.getDirectoryTable()

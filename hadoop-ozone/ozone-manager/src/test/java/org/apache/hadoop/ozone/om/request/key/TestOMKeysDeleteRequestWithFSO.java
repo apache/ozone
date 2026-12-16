@@ -24,17 +24,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
+import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
@@ -52,6 +59,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RequestSource;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
+import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -194,6 +202,37 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     assertEquals(Status.OK, response.getStatus());
     assertNotNull(getFileStatus("p/"));
     assertNull(getFileStatus("p/d/"));
+  }
+
+  @Test
+  public void testS3RequestDeletesParentOfSubdirectoryEvictedFromCache() throws Exception {
+    when(ozoneManager.getDefaultReplicationConfig()).thenReturn(RatisReplicationConfig.getInstance(ONE));
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    long parentId = OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, "p", omMetadataManager);
+    // p/d/ is flushed to the DB and still in the cache. The double buffer evicts it from the cache on its own
+    // thread, here right after the request has scanned the cache.
+    OmDirectoryInfo subDir = OMRequestTestUtils.createOmDirectoryInfo("d", parentId + 1, parentId);
+    String subDirKey =
+        OMRequestTestUtils.addDirKeyToDirTable(true, subDir, volumeName, bucketName, 1L, omMetadataManager);
+    Table<String, OmDirectoryInfo> dirTable = omMetadataManager.getDirectoryTable();
+    Table<String, OmDirectoryInfo> dirTableEvictedAfterScan = spy(dirTable);
+    doAnswer(invocation -> {
+      List<Map.Entry<CacheKey<String>, CacheValue<OmDirectoryInfo>>> scanned = new ArrayList<>();
+      dirTable.cacheIterator().forEachRemaining(scanned::add);
+      dirTable.cleanupCache(Collections.singletonList(1L));
+      GenericTestUtils.waitFor(() -> dirTable.getCacheValue(new CacheKey<>(subDirKey)) == null, 10, 10_000);
+      return scanned.iterator();
+    }).when(dirTableEvictedAfterScan).cacheIterator();
+    OMMetadataManager metadataManager = spy(omMetadataManager);
+    doReturn(dirTableEvictedAfterScan).when(metadataManager).getDirectoryTable();
+    when(ozoneManager.getMetadataManager()).thenReturn(metadataManager);
+
+    OMResponse response = deleteWithS3Authentication("p/", "p/d/");
+
+    // Every OM has to delete p/, whether or not it has evicted p/d/ by then.
+    assertEquals(Status.OK, response.getStatus());
+    assertNull(getFileStatus("p/d/"));
+    assertNull(getFileStatus("p/"));
   }
 
   @Test
