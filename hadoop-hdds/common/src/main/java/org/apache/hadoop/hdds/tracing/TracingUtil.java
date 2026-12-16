@@ -274,10 +274,6 @@ public final class TracingUtil {
     return Span.current().getSpanContext().isValid();
   }
 
-  private static boolean canStartSpanWithoutParent() {
-    return tracingEnabled;
-  }
-
   private static boolean canStartInternalRootSpan() {
     return tracingEnabled && internalTracingEnabled && hasUsableTracer();
   }
@@ -319,6 +315,10 @@ public final class TracingUtil {
         .setResource(resource)
         .setSampler(sampler)
         .build();
+  }
+
+  private static boolean canStartSpanWithoutParent() {
+    return tracingEnabled;
   }
 
   public static boolean isCurrentSpanSampled() {
