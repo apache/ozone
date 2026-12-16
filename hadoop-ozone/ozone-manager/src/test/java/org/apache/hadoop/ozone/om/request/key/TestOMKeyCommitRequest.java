@@ -22,12 +22,16 @@ import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.OK;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import jakarta.annotation.Nonnull;
@@ -42,17 +46,24 @@ import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
+import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.Table;
+import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
+import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
+import org.apache.hadoop.ozone.om.helpers.OmLCExpiration;
+import org.apache.hadoop.ozone.om.helpers.OmLCRule;
+import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
@@ -60,13 +71,16 @@ import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeyCommitResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLocation;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
 import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Class tests OMKeyCommitRequest class.
@@ -218,6 +232,89 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
         omKeyInfo.getLatestVersionLocations().createLocationList());
     assertEquals(allocatedLocationList,
         omKeyInfo.getLatestVersionLocations().createLocationList());
+  }
+
+  /**
+   * The commit response carries the earliest expiry among the enabled lifecycle Expiration rules that apply to the
+   * key, for the S3 PutObject x-amz-expiration header, but only for S3 writes while the lifecycle service is enabled.
+   * Rules match the full key path, not only the file name of an FSO key.
+   */
+  @ParameterizedTest
+  @CsvSource({"true, true", "false, true", "true, false"})
+  public void testValidateAndUpdateCacheReturnsLifecycleExpiration(boolean lifecycleServiceEnabled, boolean s3Request)
+      throws Exception {
+    when(ozoneManager.getKeyLifecycleServiceConfig().isEnabled()).thenReturn(lifecycleServiceEnabled);
+    parentDir = "dir1/dir2/";
+    keyName = parentDir + UUID.randomUUID();
+    OMRequest modifiedOmRequest = doPreExecute(createCommitKeyRequest());
+    if (s3Request) {
+      modifiedOmRequest = withS3Authentication(modifiedOmRequest);
+    }
+    OMKeyCommitRequest omKeyCommitRequest = getOmKeyCommitRequest(modifiedOmRequest);
+    KeyArgs keyArgs = modifiedOmRequest.getCommitKeyRequest().getKeyArgs();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager,
+        omKeyCommitRequest.getBucketLayout());
+    addKeyToOpenKeyTable(keyArgs.getKeyLocationsList().stream()
+        .map(OmKeyLocationInfo::getFromProtobuf).collect(Collectors.toList()));
+    omMetadataManager.getLifecycleConfigurationTable().put(omMetadataManager.getBucketKey(volumeName, bucketName),
+        new OmLifecycleConfiguration.Builder()
+            .setVolume(volumeName)
+            .setBucket(bucketName)
+            .setBucketLayout(omKeyCommitRequest.getBucketLayout())
+            .addRule(expirationRule("expire-other", "other/", 1))
+            .addRule(expirationRule("expire-dir1", "dir1/", 30))
+            .addRule(expirationRule("expire-all", "", 60))
+            .build());
+
+    OMClientResponse omClientResponse = omKeyCommitRequest.validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OK, omClientResponse.getOMResponse().getStatus());
+    CommitKeyResponse commitKeyResponse = omClientResponse.getOMResponse().getCommitKeyResponse();
+    assertEquals(keyArgs.getModificationTime(), commitKeyResponse.getModificationTime());
+    if (!lifecycleServiceEnabled || !s3Request) {
+      assertFalse(commitKeyResponse.hasLifecycleExpiration());
+      return;
+    }
+    LifecycleExpirationInfo expiration = LifecycleExpirationInfo.getFromProtobuf(
+        commitKeyResponse.getLifecycleExpiration());
+    assertEquals("expire-dir1", expiration.getRuleId());
+    assertEquals(new OmLCExpiration.Builder().setDays(30).build().getExpiryTime(keyArgs.getModificationTime()),
+        expiration.getExpiryTime());
+  }
+
+  /** A failed lifecycle configuration lookup only omits the expiration, it never fails the commit. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testValidateAndUpdateCacheWhenLifecycleLookupFails(boolean runtimeException) throws Exception {
+    when(ozoneManager.getKeyLifecycleServiceConfig().isEnabled()).thenReturn(true);
+    OMRequest modifiedOmRequest = withS3Authentication(doPreExecute(createCommitKeyRequest()));
+    OMKeyCommitRequest omKeyCommitRequest = getOmKeyCommitRequest(modifiedOmRequest);
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager,
+        omKeyCommitRequest.getBucketLayout());
+    addKeyToOpenKeyTable(modifiedOmRequest.getCommitKeyRequest().getKeyArgs().getKeyLocationsList().stream()
+        .map(OmKeyLocationInfo::getFromProtobuf).collect(Collectors.toList()));
+    Table<String, OmLifecycleConfiguration> lifecycleTable = mock(Table.class);
+    when(lifecycleTable.get(anyString())).thenThrow(
+        runtimeException ? new IllegalStateException("injected") : new RocksDatabaseException("injected"));
+    doReturn(lifecycleTable).when(omMetadataManager).getLifecycleConfigurationTable();
+
+    OMClientResponse omClientResponse = omKeyCommitRequest.validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OK, omClientResponse.getOMResponse().getStatus());
+    assertFalse(omClientResponse.getOMResponse().getCommitKeyResponse().hasLifecycleExpiration());
+  }
+
+  /** S3 Gateway sets the S3 authentication on every request it sends to OM. */
+  private static OMRequest withS3Authentication(OMRequest omRequest) {
+    return omRequest.toBuilder()
+        .setS3Authentication(S3Authentication.newBuilder()
+            .setAccessId("accessId").setSignature("signature").setStringToSign("stringToSign"))
+        .build();
+  }
+
+  private static OmLCRule expirationRule(String id, String prefix, int days) {
+    return new OmLCRule.Builder().setId(id).setPrefix(prefix).setEnabled(true)
+        .addAction(new OmLCExpiration.Builder().setDays(days).build()).build();
   }
 
   @Test
@@ -569,6 +666,36 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
 
     bucketInfo = omMetadataManager.getBucketTable().get(bucketKey);
     assertEquals(1, bucketInfo.getUsedNamespace());
+  }
+
+  @Test
+  public void testOverwriteHsyncKeyWithoutOpenKey() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    List<KeyLocation> keyLocations = getKeyLocation(5);
+    dataSize = keyLocations.size() * 100;
+    List<OmKeyLocationInfo> allocatedBlockList = keyLocations.stream()
+        .map(OmKeyLocationInfo::getFromProtobuf)
+        .collect(Collectors.toList());
+
+    // the key is hsync'ed, then its writer's open key is removed by the open key cleanup
+    String hsyncOpenKey = addKeyToOpenKeyTable(allocatedBlockList);
+    OMClientResponse omClientResponse = getOmKeyCommitRequest(doPreExecute(createCommitKeyRequest(keyLocations, true)))
+        .validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OK, omClientResponse.getOMResponse().getStatus());
+    omMetadataManager.getOpenKeyTable(getBucketLayout()).delete(hsyncOpenKey);
+    omMetadataManager.getOpenKeyTable(getBucketLayout())
+        .addCacheEntry(new CacheKey<>(hsyncOpenKey), CacheValue.get(101L));
+
+    // another client overwrites the key
+    clientID = Time.now();
+    version += 1;
+    addKeyToOpenKeyTable(allocatedBlockList);
+    omClientResponse = getOmKeyCommitRequest(doPreExecute(createCommitKeyRequest(keyLocations, false)))
+        .validateAndUpdateCache(ozoneManager, 102L);
+
+    assertEquals(OK, omClientResponse.getOMResponse().getStatus());
+    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).get(getOzonePathKey()).getMetadata())
+        .doesNotContainKey(OzoneConsts.HSYNC_CLIENT_ID);
   }
 
   private Map<String, RepeatedOmKeyInfo> doKeyCommit(boolean isHSync,

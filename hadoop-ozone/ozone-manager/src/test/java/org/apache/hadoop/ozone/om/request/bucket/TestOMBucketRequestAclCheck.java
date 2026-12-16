@@ -34,7 +34,6 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneAcl;
@@ -47,6 +46,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OMAuditLogger;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
@@ -162,17 +162,18 @@ public class TestOMBucketRequestAclCheck extends BucketRequestTests {
     OmBucketInfo.Builder bucket = omMetadataManager.getBucketTable().get(bucketKey).toBuilder();
     bucket.acls().set(action == OMAction.REMOVE_ACL ? Arrays.asList(ACL, otherAcl) : singletonList(otherAcl));
     omMetadataManager.getBucketTable().addCacheEntry(new CacheKey<>(bucketKey), CacheValue.get(1L, bucket.build()));
-    Pair<String, String> link = Pair.of("link-volume", "link-bucket");
+    VolumeBucket link = new VolumeBucket("link-volume", "link-bucket");
     when(ozoneManager.resolveBucketLink(eq(link), any(OMClientRequest.class)))
-        .thenReturn(new ResolvedBucket(link, Pair.of(VOLUME, BUCKET), "owner", BucketLayout.DEFAULT));
-    OMRequest preExecuted = createRequest(aclRequest(action, link.getLeft(), link.getRight()))
+        .thenReturn(new ResolvedBucket(link, new VolumeBucket(VOLUME, BUCKET), "owner", BucketLayout.DEFAULT));
+    OMRequest preExecuted = createRequest(aclRequest(action, link.getVolumeName(), link.getBucketName()))
         .preExecute(ozoneManager);
     verify(omMetadataReader).checkAcls(eq(OzoneObj.ResourceType.BUCKET), any(), eq(IAccessAuthorizer.ACLType.WRITE_ACL),
         eq(VOLUME), eq(BUCKET), any(), any(), any(), any(), anyBoolean(), any());
 
     // The link is replaced before the request is applied.
     when(ozoneManager.resolveBucketLink(eq(link)))
-        .thenReturn(new ResolvedBucket(link, Pair.of("other-volume", "other-bucket"), "owner", BucketLayout.DEFAULT));
+        .thenReturn(new ResolvedBucket(link, new VolumeBucket("other-volume", "other-bucket"), "owner",
+            BucketLayout.DEFAULT));
 
     assertEquals(Status.OK, apply(preExecuted));
     List<OzoneAcl> expected = action == OMAction.ADD_ACL ? Arrays.asList(otherAcl, ACL)
