@@ -160,7 +160,8 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
   }
 
   @ParameterizedTest
-  @CsvSource({"PERMISSION_DENIED, ACCESS_DENIED", "ACCESS_DENIED, ACCESS_DENIED", "INTERNAL_ERROR, INTERNAL_ERROR"})
+  @CsvSource({"PERMISSION_DENIED, ACCESS_DENIED", "ACCESS_DENIED, ACCESS_DENIED",
+      "INTERNAL_ERROR, INTERNAL_ERROR", "METADATA_ERROR, INTERNAL_ERROR"})
   void testDeleteKeysErrorCodes(OMException.ResultCodes failure, String expectedCode) throws Exception {
     createPreRequisites();
     OMKeysDeleteRequest request = spy(getOmKeysDeleteRequest(omRequest));

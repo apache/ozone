@@ -63,6 +63,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleScanState;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
+import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
 import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
@@ -241,8 +242,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           LOG.error("Failed to delete key: {}", objectKey, ex);
           deleteKeys.remove(keyName);
           unDeletedKeys.addKeys(keyName);
-          ResultCodes code = ex instanceof OMException oe ? oe.getResult() : ResultCodes.INTERNAL_ERROR;
-          keyToError.put(keyName, switch (code) {
+          keyToError.put(keyName, switch (OzoneManagerRatisUtils.exceptionToResponseStatus(ex)) {
           case ACCESS_DENIED, PERMISSION_DENIED, UNAUTHORIZED, INVALID_TOKEN, REVOKED_TOKEN ->
               new ErrorInfo(ResultCodes.ACCESS_DENIED.name(), "ACL check failed");
           default -> new ErrorInfo(ResultCodes.INTERNAL_ERROR.name(), "Failed to delete key");
