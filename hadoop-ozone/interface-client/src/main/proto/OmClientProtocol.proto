@@ -2711,6 +2711,8 @@ message PutObjectTaggingResponse {
 message PutObjectLegalHoldRequest {
   required KeyArgs keyArgs = 1;
   required bool legalHold = 2;
+  // Set by the leader in preExecute.
+  optional uint64 bucketObjectId = 3;
 }
 
 message PutObjectLegalHoldResponse {
