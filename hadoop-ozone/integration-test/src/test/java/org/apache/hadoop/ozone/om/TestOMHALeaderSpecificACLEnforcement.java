@@ -23,6 +23,7 @@ import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_ACL_AUTHORIZER_CLASS
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_ACL_ENABLED;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_ADMINISTRATORS;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.ACCESS_DENIED;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.BUCKET_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PARTIAL_DELETE;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PARTIAL_RENAME;
@@ -373,6 +374,56 @@ public class TestOMHALeaderSpecificACLEnforcement {
       // Reset to original user
       UserGroupInformation.setLoginUser(adminUserUgi);
     }
+  }
+
+  @Test
+  public void testBucketSetPropertyCheckedByLeader() throws Exception {
+    String volume = createTestVolume();
+    client.getProxy().createBucket(volume, TEST_BUCKET);
+    testAclsCheckedByLeader(
+        proxy -> proxy.setBucketVersioning(volume, TEST_BUCKET, true),
+        proxy -> assertTrue(proxy.getBucketDetails(volume, TEST_BUCKET).getVersioning()),
+        PERMISSION_DENIED,
+        proxy -> proxy.setBucketVersioning(volume, TEST_BUCKET, false));
+  }
+
+  @Test
+  public void testBucketSetOwnerCheckedByLeader() throws Exception {
+    String volume = createTestVolume();
+    client.getProxy().createBucket(volume, TEST_BUCKET);
+    testAclsCheckedByLeader(
+        proxy -> assertTrue(proxy.setBucketOwner(volume, TEST_BUCKET, "newowner")),
+        proxy -> assertEquals("newowner", proxy.getBucketDetails(volume, TEST_BUCKET).getOwner()),
+        PERMISSION_DENIED,
+        proxy -> proxy.setBucketOwner(volume, TEST_BUCKET, "anotherowner"));
+  }
+
+  @Test
+  public void testBucketDeleteCheckedByLeader() throws Exception {
+    String volume = createTestVolume();
+    client.getProxy().createBucket(volume, "bucket1");
+    client.getProxy().createBucket(volume, "bucket2");
+    testAclsCheckedByLeader(
+        proxy -> proxy.deleteBucket(volume, "bucket1"),
+        proxy -> {
+          OMException e = assertThrows(OMException.class, () -> proxy.getBucketDetails(volume, "bucket1"));
+          assertEquals(BUCKET_NOT_FOUND, e.getResult());
+          assertNotNull(proxy.getBucketDetails(volume, "bucket2"));
+        },
+        PERMISSION_DENIED,
+        proxy -> proxy.deleteBucket(volume, "bucket2"));
+  }
+
+  @Test
+  public void testBucketAclChangesCheckedByLeader() throws Exception {
+    String volume = createTestVolume();
+    client.getProxy().createBucket(volume, TEST_BUCKET);
+    testAclChangesCheckedByLeader(OzoneObjInfo.Builder.newBuilder()
+        .setResType(OzoneObj.ResourceType.BUCKET)
+        .setStoreType(OzoneObj.StoreType.OZONE)
+        .setVolumeName(volume)
+        .setBucketName(TEST_BUCKET)
+        .build());
   }
 
   /**
