@@ -22,6 +22,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,6 +73,27 @@ public final class ChatbotUtils {
   // =========================================================================
   // JSON & Text Utilities
   // =========================================================================
+
+  /**
+   * Turns the model's tool-call arguments into a flat string map. Text is trimmed, and JSON nulls, blank
+   * strings and nested values are dropped, so a whitespace-only or null argument counts as not provided.
+   */
+  public static Map<String, String> toToolParams(JsonNode args) {
+    Map<String, String> params = new HashMap<>();
+    if (args == null || !args.isObject()) {
+      return params;
+    }
+    args.fields().forEachRemaining(entry -> {
+      JsonNode value = entry.getValue();
+      if (value.isValueNode() && !value.isNull()) {
+        String text = value.asText().trim();
+        if (!text.isEmpty()) {
+          params.put(entry.getKey(), text);
+        }
+      }
+    });
+    return params;
+  }
 
   public static int parsePositiveInt(String value, int defaultValue) {
     if (StringUtils.isBlank(value)) {
