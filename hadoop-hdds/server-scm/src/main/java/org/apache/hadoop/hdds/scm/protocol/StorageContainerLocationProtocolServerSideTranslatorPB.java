@@ -54,6 +54,7 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos.UpgradeFinalizationStatu
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ActivatePipelineRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ActivatePipelineResponseProto;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.CancelContainerIdExportRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ClosePipelineRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ClosePipelineResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ContainerBalancerStatusInfoResponseProto;
@@ -816,6 +817,13 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
             .setGetContainerIdExportStatusResponse(
                 getContainerIdExportStatus(request.getGetContainerIdExportStatusRequest()))
             .build();
+      case CancelContainerIdExport:
+        return ScmContainerLocationResponse.newBuilder()
+            .setCmdType(request.getCmdType())
+            .setStatus(Status.OK)
+            .setCancelContainerIdExportResponse(
+                cancelContainerIdExport(request.getCancelContainerIdExportRequest()))
+            .build();
       default:
         throw new IllegalArgumentException(
             "Unknown command type: " + request.getCmdType());
@@ -1542,5 +1550,10 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
   public GetContainerIdExportStatusResponseProto getContainerIdExportStatus(
       GetContainerIdExportStatusRequestProto request) throws IOException {
     return impl.getContainerIdExportStatus(request.getJobId());
+  }
+
+  public GetContainerIdExportStatusResponseProto cancelContainerIdExport(
+      CancelContainerIdExportRequestProto request) throws IOException {
+    return impl.cancelContainerIdExport(request.getJobId());
   }
 }

@@ -246,7 +246,8 @@ public class ContainerExportManager {
           .setIdsWritten(job.getIdsWritten())
           .setErrorMessage(failure.getMessage() != null ? failure.getMessage() : failure.toString()).build();
     }
-    builder.setState(GetContainerIdExportStatusResponseProto.ExecutionState.SUCCEEDED)
+    builder.setState(job.isCancelled() ? GetContainerIdExportStatusResponseProto.ExecutionState.CANCELLED
+            : GetContainerIdExportStatusResponseProto.ExecutionState.SUCCEEDED)
         .setIdsWritten(status.getIdsWritten());
     if (status.getIdsWritten() > 0) {
       builder.setTarPath(fileManager.getArchivePath(job.getFileName()));
@@ -254,6 +255,28 @@ public class ContainerExportManager {
     return builder.build();
   }
   
+  /**
+   * Asks a job to stop; with no {@code jobId}, the job that is running now. The worker stops listing containers at
+   * its next check and archives the container IDs written so far, and the job then reports CANCELLED with the
+   * archive's path, if any ID was written. A job that already finished, or is already archiving, is left as it is.
+   *
+   * @param jobId the job to cancel, or {@code null} or empty for the running job
+   * @return the job's status at the time of the call, which is still RUNNING while the worker is stopping, or
+   *         {@code null} if the job is unknown, or no job is running when no {@code jobId} is given
+   */
+  public GetContainerIdExportStatusResponseProto cancelContainerExport(String jobId) {
+    final boolean runningOnly = jobId == null || jobId.isEmpty();
+    final ExportJob job = runningOnly ? runningJob.get() : jobMap.get(ExportJob.Id.of(jobId));
+    if (job == null) {
+      return null;
+    }
+    if (!job.getStatus().isDone()) {
+      job.requestCancel();
+      LOG.info("Cancel requested for {}", job);
+    }
+    return getContainerExportStatus(job.getId().toString());
+  }
+
   ContainerExportMetrics getMetrics() {
     return metrics;
   }
@@ -306,7 +329,8 @@ public class ContainerExportManager {
       } else {
         if (idsWritten > 0) {
           fileManager.writeArchive(job, isLeaderReady);
-          LOG.info("{} completed: {} ids, archive={}", job, idsWritten, job.getFileName());
+          LOG.info("{} {}: {} ids, archive={}", job, job.isCancelled() ? "cancelled" : "completed", idsWritten,
+              job.getFileName());
         } else {
           LOG.info("{} completed with {} matching containers", job, idsWritten);
         }
@@ -324,10 +348,14 @@ public class ContainerExportManager {
       retain(job, failure == null && idsWritten > 0);
       final boolean cleared = runningJob.compareAndSet(job, null);
       if (failure == null) {
-        metrics.incrExportJobsSucceeded();
-        // A job without matching containers writes no archive.
-        metrics.recordLastSuccessfulExport(idsWritten,
-            idsWritten > 0 ? fileManager.getArchiveLength(job.getFileName()) : 0);
+        if (job.isCancelled()) {
+          metrics.incrExportJobsCancelled();
+        } else {
+          metrics.incrExportJobsSucceeded();
+          // A job without matching containers writes no archive.
+          metrics.recordLastSuccessfulExport(idsWritten,
+              idsWritten > 0 ? fileManager.getArchiveLength(job.getFileName()) : 0);
+        }
         job.complete(idsWritten);
       } else {
         metrics.incrExportJobsFailed();
@@ -377,6 +405,10 @@ public class ContainerExportManager {
       if (Thread.interrupted()) {
         return null;
       }
+      if (job.isCancelRequested()) {
+        job.markCancelled();
+        break;
+      }
       if (!isLeaderReady.getAsBoolean()) {
         throw new IOException("SCM lost leadership during " + job);
       }
@@ -405,6 +437,11 @@ public class ContainerExportManager {
         while (idsInCurrentPart < job.getPartSize()
             && (batchIndex < batch.size() || cursor != null)) {
           if (batchIndex >= batch.size()) {
+            if (job.isCancelRequested()) {
+              job.markCancelled();
+              cursor = null;
+              break;
+            }
             batch = fetchContainerIds(job, cursor, idsWritten);
             batchIndex = 0;
             if (batch.isEmpty()) {

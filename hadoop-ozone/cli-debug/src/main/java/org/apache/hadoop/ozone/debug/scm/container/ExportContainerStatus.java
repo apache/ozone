@@ -84,6 +84,12 @@ public class ExportContainerStatus extends AbstractSubcommand implements Callabl
           + "on its own.");
     } else if (status.getState() == ExecutionState.SUCCEEDED) {
       out.println("No TAR file was created because no container matched.");
+    } else if (status.getState() == ExecutionState.CANCELLED) {
+      out.println("No TAR file was created because the job was cancelled before any container ID was written.");
+    }
+    if (status.getState() == ExecutionState.CANCELLED) {
+      out.println("The job was cancelled, so the export is partial: it holds only the container IDs written before "
+          + "the cancel.");
     }
     if (status.hasErrorMessage()) {
       out.printf("errorMessage=%s%n", status.getErrorMessage());

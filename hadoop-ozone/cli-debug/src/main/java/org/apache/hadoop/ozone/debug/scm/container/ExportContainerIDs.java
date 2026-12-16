@@ -47,7 +47,8 @@ import picocli.CommandLine;
           + "DB volume. The export is refused, or fails, if less than " + (ExportLimits.MIN_FREE_SPACE_BYTES >> 30) 
           + " GiB of that volume would stay free."},
     subcommands = {
-        ExportContainerStatus.class
+        ExportContainerStatus.class,
+        ExportContainerCancel.class
     })
 public class ExportContainerIDs extends AbstractSubcommand implements Callable<Void> {
 
@@ -98,7 +99,7 @@ public class ExportContainerIDs extends AbstractSubcommand implements Callable<V
   @CommandLine.Option(
       names = {"-n", "--watch"},
       description = "Poll the export status every N seconds until the job finishes. "
-          + "Exits with an error if the job fails.")
+          + "Exits with an error if the job fails or is cancelled (a cancelled job keeps a partial TAR).")
   private Long watchIntervalSec;
 
   @Override
@@ -137,6 +138,9 @@ public class ExportContainerIDs extends AbstractSubcommand implements Callable<V
       throw new IOException("Container ID export job " + jobId + " failed: " + status.getErrorMessage());
     }
     ExportContainerStatus.printStatus(out(), status);
+    if (status.getState() == ExecutionState.CANCELLED) {
+      throw new IOException("Container ID export job " + jobId + " was cancelled, so the export is partial");
+    }
   }
 
   private void printProgress(GetContainerIdExportStatusResponseProto status) {

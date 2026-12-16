@@ -415,6 +415,53 @@ public class TestSCMClientProtocolServer {
   }
 
   @Test
+  public void testCancelContainerIdExportNeedsWriteAccessAndNamesTheScm() throws Exception {
+    final ContainerExportManager exportManager = mock(ContainerExportManager.class);
+    final GetContainerIdExportStatusResponseProto cancelled = GetContainerIdExportStatusResponseProto.newBuilder()
+        .setJobId("job-1").setState(GetContainerIdExportStatusResponseProto.ExecutionState.CANCELLED).build();
+    when(exportManager.cancelContainerExport("job-1")).thenReturn(cancelled);
+    final StorageContainerManager mockScm = scmWithExportManager(exportManager);
+    when(mockScm.getSCMNodeId()).thenReturn("scm1");
+    final SCMClientProtocolServer scmServer = new SCMClientProtocolServer(new OzoneConfiguration(),
+        mockScm, mock(ReconfigurationHandler.class));
+    try {
+      final GetContainerIdExportStatusResponseProto status = scmServer.cancelContainerIdExport("job-1");
+      assertEquals(cancelled.toBuilder().setScmNodeId("scm1").build(), status);
+      verify(mockScm).checkAdminAccess(any(), eq(false));
+    } finally {
+      scmServer.stop();
+    }
+  }
+
+  @Test
+  public void testCancelContainerIdExportOfUnknownJobIsNotRetried() throws Exception {
+    final ContainerExportManager exportManager = mock(ContainerExportManager.class);
+    final SCMClientProtocolServer scmServer = new SCMClientProtocolServer(new OzoneConfiguration(),
+        scmWithExportManager(exportManager), mock(ReconfigurationHandler.class));
+    try {
+      assertThatThrownBy(() -> scmServer.cancelContainerIdExport("no-such-job"))
+          .isInstanceOf(NonRetriableException.class)
+          .hasMessageContaining("no-such-job");
+    } finally {
+      scmServer.stop();
+    }
+  }
+
+  @Test
+  public void testCancelContainerIdExportWithoutJobIdSaysNothingIsRunning() throws Exception {
+    final ContainerExportManager exportManager = mock(ContainerExportManager.class);
+    final SCMClientProtocolServer scmServer = new SCMClientProtocolServer(new OzoneConfiguration(),
+        scmWithExportManager(exportManager), mock(ReconfigurationHandler.class));
+    try {
+      assertThatThrownBy(() -> scmServer.cancelContainerIdExport(""))
+          .isInstanceOf(NonRetriableException.class)
+          .hasMessageContaining("No container ID export is running");
+    } finally {
+      scmServer.stop();
+    }
+  }
+
+  @Test
   public void testScmGetContainerCount() throws IOException {
     SCMClientProtocolServer scmServer =
         new SCMClientProtocolServer(new OzoneConfiguration(),
