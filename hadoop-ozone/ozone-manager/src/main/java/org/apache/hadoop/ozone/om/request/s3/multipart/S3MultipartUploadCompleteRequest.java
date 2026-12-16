@@ -43,7 +43,6 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConsts;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneConfigUtil;
@@ -145,12 +144,10 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       throw ex;
     }
 
-    // Decided once here and carried in the Ratis log entry, so every OM applying this request numbers the parts
-    // the same way, even while a rolling upgrade has not finalized MULTIPART_PART_RENUMBERING yet.
-    boolean renumberParts = ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.MULTIPART_PART_RENUMBERING);
+    // New completions always use consecutive numbers. Ignore any value supplied by the client.
     return getOmRequest().toBuilder().setCompleteMultiPartUploadRequest(
-        multipartUploadCompleteRequest.toBuilder().setKeyArgs(
-            resolvedArgs).setRenumberParts(renumberParts)).setUserInfo(getUserInfo()).build();
+        multipartUploadCompleteRequest.toBuilder().setKeyArgs(resolvedArgs).setRenumberParts(true))
+        .setUserInfo(getUserInfo()).build();
   }
 
   @Override
@@ -727,9 +724,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       OmKeyLocationInfoGroup currentKeyInfoGroup = currentPartKeyInfo
           .getKeyLocationVersions().get(0);
 
-      // S3 addresses the parts of a completed object as 1..N. partsList is strictly ascending, so the 1-based
-      // position of a part is its final part number, regardless of the part number used to upload it. Until
-      // MULTIPART_PART_RENUMBERING is finalized the upload part number is kept, as OMs of the previous version do.
+      // Older Ratis entries with a false or absent flag must replay with the original upload part numbers.
       final int finalPartNumber = renumberParts ? currentPartCount : partNumber;
       currentKeyInfoGroup.getLocationLists().forEach(locationList -> {
         locationList.forEach(

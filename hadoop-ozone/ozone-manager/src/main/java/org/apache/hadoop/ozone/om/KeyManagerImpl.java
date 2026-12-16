@@ -645,10 +645,7 @@ public class KeyManagerImpl implements KeyManager {
                 .filter(it -> it.getPartNumber() == partNumberParam)
                 .collect(Collectors.toList());
 
-        // A requested part number that has no blocks does not exist in this
-        // object, so it is out of range. Once MULTIPART_PART_RENUMBERING is
-        // finalized, parts are renumbered to 1..N at completion; keys completed
-        // before that may still carry non-contiguous part numbers.
+        // Older completed objects can have gaps in their part numbers.
         if (currentLocations.isEmpty()) {
           throw new OMException("Cannot read part " + partNumberParam
               + " of key " + keyName + " because it does not exist",
