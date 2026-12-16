@@ -56,6 +56,10 @@ class ObjectLegalHoldHandler extends ObjectOperationHandler {
       return null;
     }
     try {
+      // Versioning is not implemented; ignoring versionId would return the legal hold of the current object.
+      if (isUnsupportedVersionId(queryParams().get(S3Consts.QueryParams.VERSION_ID))) {
+        throw newError(NOT_IMPLEMENTED, keyName);
+      }
       boolean legalHold = getClientProtocol().getObjectLegalHold(null, context.getBucketName(), keyName);
       getMetrics().updateGetObjectLegalHoldSuccessStats(context.getStartNanos());
       return Response.ok(S3LegalHold.fromLegalHold(legalHold), MediaType.APPLICATION_XML_TYPE).build();

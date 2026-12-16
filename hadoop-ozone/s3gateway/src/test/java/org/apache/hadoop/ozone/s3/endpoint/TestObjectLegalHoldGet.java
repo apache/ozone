@@ -23,6 +23,7 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertSuccee
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.createObjectEndpoint;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.getLegalHold;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_OBJECT_LOCK_CONFIGURATION;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,6 +44,7 @@ import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
+import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -102,6 +104,30 @@ public class TestObjectLegalHoldGet {
   @Test
   public void testGetLegalHoldNeverSet() {
     assertErrorResponse(NO_SUCH_OBJECT_LOCK_CONFIGURATION, () -> getLegalHold(rest, BUCKET_NAME, KEY_NAME));
+  }
+
+  @Test
+  public void testGetLegalHoldWithNonNullVersionIdIsNotImplemented() throws Exception {
+    ClientProtocol protocol = mock(ClientProtocol.class);
+    ObjectEndpoint endpoint = createObjectEndpoint(protocol, mock(OzoneVolume.class), BUCKET_NAME);
+    endpoint.queryParamsForTest().set(S3Consts.QueryParams.VERSION_ID, "nonexistent");
+
+    assertErrorResponse(NOT_IMPLEMENTED, () -> getLegalHold(endpoint, BUCKET_NAME, KEY_NAME));
+
+    verify(protocol, never()).getObjectLegalHold(any(), anyString(), anyString());
+  }
+
+  @Test
+  public void testGetLegalHoldWithNullVersionId() throws Exception {
+    ClientProtocol protocol = mock(ClientProtocol.class);
+    when(protocol.getObjectLegalHold(null, BUCKET_NAME, KEY_NAME)).thenReturn(true);
+    ObjectEndpoint endpoint = createObjectEndpoint(protocol, mock(OzoneVolume.class), BUCKET_NAME);
+    endpoint.queryParamsForTest().set(S3Consts.QueryParams.VERSION_ID, S3Consts.NULL_VERSION_ID);
+
+    Response response = getLegalHold(endpoint, BUCKET_NAME, KEY_NAME);
+
+    assertEquals("ON", ((S3LegalHold) response.getEntity()).getStatus());
+    verify(protocol).getObjectLegalHold(null, BUCKET_NAME, KEY_NAME);
   }
 
   private static String toXml(S3LegalHold legalHold) throws Exception {
