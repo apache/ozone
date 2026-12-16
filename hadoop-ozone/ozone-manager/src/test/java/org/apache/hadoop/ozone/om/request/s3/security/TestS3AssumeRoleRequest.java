@@ -45,7 +45,6 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.security.symmetric.ManagedSecretKey;
 import org.apache.hadoop.hdds.security.symmetric.SecretKeySignerClient;
@@ -898,7 +897,7 @@ public class TestS3AssumeRoleRequest {
                 obj(OzoneObj.ResourceType.KEY, "s3v", "s3v-iceberg", "*")),
             EnumSet.of(ACLType.READ), Collections.singleton("GetObject")));
 
-    when(ozoneManager.resolveBucketLink(Pair.of("s3v", "s3v-iceberg"), true, false))
+    when(ozoneManager.resolveBucketLink(new VolumeBucket("s3v", "s3v-iceberg"), true, false))
         .thenReturn(resolved("s3v", "s3v-iceberg", "s3v", "iceberg", new VolumeBucket("s3v", "s3v-iceberg")));
 
     try (MockedStatic<IamSessionPolicyResolver> resolverMock = mockStatic(IamSessionPolicyResolver.class)) {
@@ -924,7 +923,7 @@ public class TestS3AssumeRoleRequest {
     assertThat(allObjects).contains(obj(OzoneObj.ResourceType.BUCKET, "s3v", "s3v-iceberg", null));
     assertThat(allObjects).doesNotContain(obj(OzoneObj.ResourceType.KEY, "s3v", "s3v-iceberg", "*"));
 
-    verify(ozoneManager).resolveBucketLink(Pair.of("s3v", "s3v-iceberg"), true, false);
+    verify(ozoneManager).resolveBucketLink(new VolumeBucket("s3v", "s3v-iceberg"), true, false);
   }
 
   private static ResolvedBucket resolved(String requestedVol, String requestedBucket, String realVol, String realBucket,

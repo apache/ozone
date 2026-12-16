@@ -102,6 +102,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneAclUtil;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.lock.OzoneLockStrategy;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMClientRequestUtils;
@@ -805,7 +806,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
       // volume/bucket. It takes the lock of each bucket it reads, so it must be called without holding a bucket lock.
       if (bucketInfo != null && bucketInfo.isLink()) {
         final ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-            Pair.of(keyArgs.getVolumeName(), keyArgs.getBucketName()));
+            new VolumeBucket(keyArgs.getVolumeName(), keyArgs.getBucketName()));
 
         bucketInfo = omMetadataManager.getBucketTable().get(
             omMetadataManager.getBucketKey(resolvedBucket.realVolume(), resolvedBucket.realBucket()));
@@ -841,7 +842,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
     if (ozoneManager.getKmsProvider() != null) {
       // Resolved before taking a bucket lock, see generateRequiredEncryptionInfo.
       final ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-          Pair.of(keyArgs.getVolumeName(), keyArgs.getBucketName()));
+          new VolumeBucket(keyArgs.getVolumeName(), keyArgs.getBucketName()));
       final String realVolume = resolvedBucket.realVolume();
       final String realBucket = resolvedBucket.realBucket();
       mergeOmLockDetails(omMetadataManager.getLock().acquireReadLock(BUCKET_LOCK, realVolume, realBucket));

@@ -40,7 +40,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.scm.client.HddsClientUtils;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -453,7 +452,8 @@ public class S3AssumeRoleRequest extends OMClientRequest {
         null :
         resolveGrantsAgainstBucketLinks(
             IamSessionPolicyResolver.resolve(awsIamPolicy, volumeName, IamSessionPolicyResolver.AuthorizerType.RANGER),
-            (linkVolume, linkBucket) -> ozoneManager.resolveBucketLink(Pair.of(linkVolume, linkBucket), true, false));
+            (linkVolume, linkBucket) ->
+                ozoneManager.resolveBucketLink(new VolumeBucket(linkVolume, linkBucket), true, false));
 
     return ozoneManager.getAccessAuthorizer().generateAssumeRoleSessionPolicy(
         new org.apache.hadoop.ozone.security.acl.AssumeRoleRequest(
@@ -482,7 +482,7 @@ public class S3AssumeRoleRequest extends OMClientRequest {
       return grants;
     }
 
-    final Map<Pair<String, String>, ResolvedBucket> resolutionCache = new HashMap<>();
+    final Map<VolumeBucket, ResolvedBucket> resolutionCache = new HashMap<>();
     final Set<IOzoneObj> linkFollowObjects = new LinkedHashSet<>();
     final Set<OzoneGrant> resolvedGrants = new LinkedHashSet<>();
 
@@ -510,7 +510,7 @@ public class S3AssumeRoleRequest extends OMClientRequest {
    * wildcard buckets) are returned unchanged.
    */
   private static IOzoneObj resolveObjectAgainstBucketLink(OzoneObj object, BucketLinkResolver linkResolver,
-      Map<Pair<String, String>, ResolvedBucket> resolutionCache, Set<IOzoneObj> linkFollowObjects)
+      Map<VolumeBucket, ResolvedBucket> resolutionCache, Set<IOzoneObj> linkFollowObjects)
       throws IOException {
     final OzoneObj.ResourceType resourceType = object.getResourceType();
     if (resourceType != OzoneObj.ResourceType.BUCKET
@@ -527,7 +527,7 @@ public class S3AssumeRoleRequest extends OMClientRequest {
       return object;
     }
 
-    final Pair<String, String> requested = Pair.of(volumeName, bucketName);
+    final VolumeBucket requested = new VolumeBucket(volumeName, bucketName);
     ResolvedBucket resolved = resolutionCache.get(requested);
     if (resolved == null) {
       resolved = linkResolver.resolve(volumeName, bucketName);
