@@ -45,6 +45,7 @@ import org.apache.hadoop.ozone.om.helpers.OMAuditLogger;
 import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.request.key.OMKeyRequestTests;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
@@ -81,6 +82,7 @@ public class TestS3PutObjectLegalHoldRequest extends OMKeyRequestTests {
 
   @Test
   public void testPreExecute() throws Exception {
+    addBucket(true);
     OMRequest originalRequest = createPutObjectLegalHoldRequest(true);
 
     OMRequest modifiedRequest = getPutObjectLegalHoldRequest(originalRequest).preExecute(ozoneManager);
@@ -93,6 +95,9 @@ public class TestS3PutObjectLegalHoldRequest extends OMKeyRequestTests {
     // Modification time will not be set for object legal hold request
     assertFalse(updated.hasModificationTime());
     assertThat(modifiedRequest.getPutObjectLegalHoldRequest().getLegalHold()).isTrue();
+    OmBucketInfo bucketInfo = omMetadataManager.getBucketTable().get(
+        omMetadataManager.getBucketKey(volumeName, bucketName));
+    assertEquals(bucketInfo.getObjectID(), modifiedRequest.getPutObjectLegalHoldRequest().getBucketObjectId());
   }
 
   @Test
@@ -109,6 +114,7 @@ public class TestS3PutObjectLegalHoldRequest extends OMKeyRequestTests {
   @ParameterizedTest
   @ValueSource(strings = {"admin", "bucketOwner", "volumeOwner"})
   public void testPreExecuteNativeAclsAllowOwnersAndAdmin(String user) throws Exception {
+    addBucket(true);
     useNativeAcls(volumeName, bucketName);
     S3PutObjectLegalHoldRequest request = getPutObjectLegalHoldRequest(createPutObjectLegalHoldRequest(true));
     request.setUGI(UserGroupInformation.createRemoteUser(user));
@@ -150,6 +156,7 @@ public class TestS3PutObjectLegalHoldRequest extends OMKeyRequestTests {
 
   @Test
   public void testPreExecuteNativeAclsOnLinkCheckSourceBucket() throws Exception {
+    addBucket("source-volume", "source-bucket", true);
     resolveRequestedBucketAsLinkTo("source-volume", "source-bucket");
     useNativeAcls("source-volume", "source-bucket");
     S3PutObjectLegalHoldRequest request = getPutObjectLegalHoldRequest(createPutObjectLegalHoldRequest(true));
@@ -163,6 +170,7 @@ public class TestS3PutObjectLegalHoldRequest extends OMKeyRequestTests {
 
   @Test
   public void testPreExecuteOtherAuthorizerChecksKeyWriteAcl() throws Exception {
+    addBucket(true);
     when(ozoneManager.getAclsEnabled()).thenReturn(true);
     IAccessAuthorizer authorizer = mock(IAccessAuthorizer.class);
     when(authorizer.isNative()).thenReturn(false);
@@ -176,6 +184,21 @@ public class TestS3PutObjectLegalHoldRequest extends OMKeyRequestTests {
 
     verify(request).checkAcls(eq(ozoneManager), eq(OzoneObj.ResourceType.KEY), eq(OzoneObj.StoreType.OZONE),
         eq(ACLType.WRITE), eq(volumeName), eq(bucketName), eq(keyName));
+  }
+
+  @Test
+  public void testPreExecuteResolveBucketLinkFailureAudited() throws Exception {
+    when(ozoneManager.resolveBucketLink(any(KeyArgs.class), any(OMClientRequest.class)))
+        .thenThrow(new OMException("READ denied on the link bucket", PERMISSION_DENIED));
+    S3PutObjectLegalHoldRequest request = getPutObjectLegalHoldRequest(createPutObjectLegalHoldRequest(true));
+
+    OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+
+    assertEquals(PERMISSION_DENIED, e.getResult());
+    OMAuditLogger.log(request.getAuditBuilder());
+    AuditMessage message = getAuditMessage();
+    assertEquals(OMAction.PUT_OBJECT_LEGAL_HOLD.getAction(), message.getOp());
+    assertThat(message.getFormattedMessage()).contains("ret=FAILURE");
   }
 
   @ParameterizedTest
@@ -256,6 +279,36 @@ public class TestS3PutObjectLegalHoldRequest extends OMKeyRequestTests {
     assertEquals(Status.KEY_NOT_FOUND, omResponse.getStatus());
   }
 
+  @Test
+  public void testValidateAndUpdateCacheBucketReplaced() throws Exception {
+    addBucket(true);
+    String ozoneKey = addKeyToTable(null, false);
+    OMRequest prepared = getPutObjectLegalHoldRequest(createPutObjectLegalHoldRequest(true)).preExecute(ozoneManager);
+    // As if the bucket was deleted and created again after preExecute.
+    PutObjectLegalHoldRequest putRequest = prepared.getPutObjectLegalHoldRequest();
+    S3PutObjectLegalHoldRequest request = getPutObjectLegalHoldRequest(prepared.toBuilder()
+        .setPutObjectLegalHoldRequest(putRequest.toBuilder().setBucketObjectId(putRequest.getBucketObjectId() + 1))
+        .build());
+
+    OMResponse omResponse = request.validateAndUpdateCache(ozoneManager, 2L).getOMResponse();
+
+    assertEquals(Status.BUCKET_NOT_FOUND, omResponse.getStatus());
+    assertFalse(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey).getLegalHold());
+  }
+
+  @Test
+  public void testValidateAndUpdateCacheNotPreparedByLeader() throws Exception {
+    addBucket(true);
+    String ozoneKey = addKeyToTable(null, false);
+    S3PutObjectLegalHoldRequest request = getPutObjectLegalHoldRequest(createPutObjectLegalHoldRequest(true));
+
+    OMResponse omResponse = request.validateAndUpdateCache(ozoneManager, 2L).getOMResponse();
+
+    assertEquals(Status.INVALID_REQUEST, omResponse.getStatus());
+    assertEquals("Legal hold request was not prepared by the leader", omResponse.getMessage());
+    assertFalse(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey).getLegalHold());
+  }
+
   /** Enable ACLs with the native authorizer of the base class, and set the owners of the given volume and bucket. */
   private void useNativeAcls(String volume, String bucket) throws Exception {
     when(ozoneManager.getAclsEnabled()).thenReturn(true);
@@ -269,9 +322,13 @@ public class TestS3PutObjectLegalHoldRequest extends OMKeyRequestTests {
   }
 
   private void addBucket(boolean objectLockEnabled) throws Exception {
-    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, omMetadataManager, OmBucketInfo.newBuilder()
-        .setVolumeName(volumeName)
-        .setBucketName(bucketName)
+    addBucket(volumeName, bucketName, objectLockEnabled);
+  }
+
+  private void addBucket(String volume, String bucket, boolean objectLockEnabled) throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volume, omMetadataManager, OmBucketInfo.newBuilder()
+        .setVolumeName(volume)
+        .setBucketName(bucket)
         .setBucketLayout(getBucketLayout())
         .setObjectLockEnabled(objectLockEnabled));
   }

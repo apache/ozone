@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.om.request.s3.objectlock;
 
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.BUCKET_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
@@ -32,9 +33,11 @@ import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.OzoneManagerUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMClientRequestUtils;
 import org.apache.hadoop.ozone.om.request.key.OMKeyRequest;
@@ -47,6 +50,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PutObjectLegalHoldRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PutObjectLegalHoldResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.UserInfo;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -67,27 +71,49 @@ public class S3PutObjectLegalHoldRequest extends OMKeyRequest {
   @Override
   @DisallowedUntilOmVersion(OzoneManagerVersion.S3_OBJECT_LOCK)
   public OMRequest preExecute(OzoneManager ozoneManager) throws IOException {
-    PutObjectLegalHoldRequest putObjectLegalHoldRequest = super.preExecute(ozoneManager).getPutObjectLegalHoldRequest();
+    // Audited with the requested key args until the bucket link is resolved.
+    KeyArgs auditArgs = getOmRequest().getPutObjectLegalHoldRequest().getKeyArgs();
+    boolean userInfoSet = false;
+    try {
+      PutObjectLegalHoldRequest putObjectLegalHoldRequest =
+          super.preExecute(ozoneManager).getPutObjectLegalHoldRequest();
+      userInfoSet = true;
 
-    KeyArgs keyArgs = putObjectLegalHoldRequest.getKeyArgs();
+      KeyArgs keyArgs = putObjectLegalHoldRequest.getKeyArgs();
 
-    String keyPath = validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(), keyArgs.getKeyName(),
-        getBucketLayout());
+      String keyPath = validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(), keyArgs.getKeyName(),
+          getBucketLayout());
 
-    KeyArgs resolvedArgs = resolveBucketLink(ozoneManager, keyArgs.toBuilder().setKeyName(keyPath).build());
-    if (ozoneManager.getAclsEnabled()) {
-      try {
+      KeyArgs resolvedArgs = resolveBucketLink(ozoneManager, keyArgs.toBuilder().setKeyName(keyPath).build());
+      auditArgs = resolvedArgs;
+      if (ozoneManager.getAclsEnabled()) {
         checkAclPermission(ozoneManager, resolvedArgs);
-      } catch (IOException ex) {
-        markForAudit(ozoneManager.getAuditLogger(), buildAuditMessage(OMAction.PUT_OBJECT_LEGAL_HOLD,
-            buildKeyArgsAuditMap(resolvedArgs), ex, getOmRequest().getUserInfo()));
-        throw ex;
       }
+
+      // validateAndUpdateCache rejects the request if the bucket is replaced after it was authorized here.
+      OmBucketInfo bucketInfo = OzoneManagerUtils.getBucketInfo(ozoneManager.getMetadataManager(),
+          resolvedArgs.getVolumeName(), resolvedArgs.getBucketName());
+      return getOmRequest().toBuilder()
+          .setUserInfo(getUserInfo())
+          .setPutObjectLegalHoldRequest(putObjectLegalHoldRequest.toBuilder()
+              .setKeyArgs(resolvedArgs)
+              .setBucketObjectId(bucketInfo.getObjectID()))
+          .build();
+    } catch (IOException ex) {
+      UserInfo userInfo = userInfoSet ? getOmRequest().getUserInfo() : getPreExecuteFailureUserInfo();
+      markForAudit(ozoneManager.getAuditLogger(), buildAuditMessage(OMAction.PUT_OBJECT_LEGAL_HOLD,
+          buildKeyArgsAuditMap(auditArgs), ex, userInfo));
+      throw ex;
     }
-    return getOmRequest().toBuilder()
-        .setUserInfo(getUserInfo())
-        .setPutObjectLegalHoldRequest(putObjectLegalHoldRequest.toBuilder().setKeyArgs(resolvedArgs))
-        .build();
+  }
+
+  private UserInfo getPreExecuteFailureUserInfo() {
+    try {
+      return getAuthenticatedUserInfo(getOmRequest());
+    } catch (IOException e) {
+      // Preserve the original failure if authentication failed before the request was prepared.
+      return null;
+    }
   }
 
   /**
@@ -140,14 +166,21 @@ public class S3PutObjectLegalHoldRequest extends OMKeyRequest {
     IOException exception = null;
     Result result = null;
     try {
+      if (!putObjectLegalHoldRequest.hasBucketObjectId()) {
+        throw new OMException("Legal hold request was not prepared by the leader", INVALID_REQUEST);
+      }
       mergeOmLockDetails(omMetadataManager.getLock().acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
 
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
+      OmBucketInfo bucketInfo = getBucketInfo(omMetadataManager, volumeName, bucketName);
       // Checked before the key: AWS S3 returns InvalidRequest for a missing key in such a bucket too.
-      if (!getBucketInfo(omMetadataManager, volumeName, bucketName).isObjectLockEnabled()) {
+      if (!bucketInfo.isObjectLockEnabled()) {
         throw new OMException("Bucket is missing Object Lock Configuration", INVALID_REQUEST);
+      }
+      if (bucketInfo.getObjectID() != putObjectLegalHoldRequest.getBucketObjectId()) {
+        throw new OMException("Bucket was replaced while setting the legal hold", BUCKET_NOT_FOUND);
       }
 
       String dbOzoneKey = omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
