@@ -57,18 +57,14 @@ public final class ContainerClientMetrics implements MetricsSource {
   @Metric
   private MutableCounterLong totalWriteChunkBytes;
 
-  private final ConcurrentMutableRate hsyncSynchronizedWorkNs =
-      new ConcurrentMutableRate("HsyncSynchronizedWorkNs",
-          "Time spent in synchronized hsync work in nanoseconds", false);
-  private final ConcurrentMutableRate hsyncSendWriteChunkNs =
-      new ConcurrentMutableRate("HsyncSendWriteChunkNs",
-          "Time spent sending writeChunk during hsync in nanoseconds", false);
-  private final ConcurrentMutableRate hsyncWaitForFlushNs =
-      new ConcurrentMutableRate("HsyncWaitForFlushNs",
-          "Time spent waiting for flush during hsync in nanoseconds", false);
-  private final ConcurrentMutableRate hsyncWatchForCommitNs =
-      new ConcurrentMutableRate("HsyncWatchForCommitNs",
-          "Time spent watching for commit during hsync in nanoseconds", false);
+  private final ConcurrentMutableRate hsyncSynchronizedWorkNs = new ConcurrentMutableRate(
+      "HsyncSynchronizedWorkNs", "Time spent in synchronized hsync work in nanoseconds", false);
+  private final ConcurrentMutableRate hsyncSendWriteChunkNs = new ConcurrentMutableRate(
+      "HsyncSendWriteChunkNs", "Time spent sending writeChunk during hsync in nanoseconds", false);
+  private final ConcurrentMutableRate hsyncWaitForFlushNs = new ConcurrentMutableRate(
+      "HsyncWaitForFlushNs", "Time spent waiting for flush during hsync in nanoseconds", false);
+  private final ConcurrentMutableRate hsyncWatchForCommitNs = new ConcurrentMutableRate(
+      "HsyncWatchForCommitNs", "Time spent watching for commit during hsync in nanoseconds", false);
   @Metric
   private MutableCounterLong writeChunksDuringWrite;
   @Metric
