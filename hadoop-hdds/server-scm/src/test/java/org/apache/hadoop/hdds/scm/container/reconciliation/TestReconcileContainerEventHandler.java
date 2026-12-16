@@ -304,6 +304,10 @@ public class TestReconcileContainerEventHandler {
     eventHandler.onMessage(CONTAINER_ID, eventPublisher);
 
     assertCommands(idsOf(nodes, 0, 1), idsOf(nodes, 0, 1, 2, 3), HDDSVersion.SOFTWARE_VERSION);
+    verify(containerManager).getContainerReplicas(CONTAINER_ID);
+    for (DatanodeDetails node : nodes) {
+      verify(nodeManager).getNodeStatus(node);
+    }
   }
 
   @Test
@@ -335,13 +339,16 @@ public class TestReconcileContainerEventHandler {
   }
 
   @Test
-  public void testReconcileSkipsTargetThatTurnedStale() throws Exception {
+  public void testReconcileSkipsTargetThatTurnedStaleBeforeEvent() throws Exception {
     addContainer(RATIS_THREE_REP, LifeCycleState.CLOSED);
     List<DatanodeDetails> nodes = ContainerReplica.toDatanodeDetailsList(addReplicasToContainer(3));
     NodeStatus stale = NodeStatus.valueOf(IN_SERVICE, STALE);
     when(nodeManager.getNodeStatus(any())).thenReturn(stale);
-    // Healthy for the eligibility check, stale by the time commands are built.
     when(nodeManager.getNodeStatus(nodes.get(0))).thenReturn(NodeStatus.inServiceHealthy(), stale);
+
+    EligibilityResult result =
+        ReconciliationEligibilityHandler.isEligibleForReconciliation(CONTAINER_ID, containerManager, nodeManager);
+    assertTrue(result.isOk());
 
     eventHandler.onMessage(CONTAINER_ID, eventPublisher);
 

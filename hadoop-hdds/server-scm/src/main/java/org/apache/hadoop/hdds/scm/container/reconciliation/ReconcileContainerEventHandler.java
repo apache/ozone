@@ -27,14 +27,10 @@ import org.apache.hadoop.hdds.ComponentVersion;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerManager;
-import org.apache.hadoop.hdds.scm.container.ContainerNotFoundException;
-import org.apache.hadoop.hdds.scm.container.ContainerReplica;
 import org.apache.hadoop.hdds.scm.container.reconciliation.ReconciliationEligibilityHandler.EligibilityResult;
 import org.apache.hadoop.hdds.scm.ha.SCMContext;
 import org.apache.hadoop.hdds.scm.node.DatanodeInfo;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
-import org.apache.hadoop.hdds.scm.node.NodeStatus;
-import org.apache.hadoop.hdds.scm.node.states.NodeNotFoundException;
 import org.apache.hadoop.hdds.scm.server.upgrade.ScmVersionManager;
 import org.apache.hadoop.hdds.server.events.EventHandler;
 import org.apache.hadoop.hdds.server.events.EventPublisher;
@@ -78,32 +74,8 @@ public class ReconcileContainerEventHandler implements EventHandler<ContainerID>
     }
 
     try {
-      Set<DatanodeDetails> targets = new HashSet<>();
-      Set<DatanodeDetails> peers = new HashSet<>();
-      for (ContainerReplica replica : containerManager.getContainerReplicas(containerID)) {
-        DatanodeDetails datanode = replica.getDatanodeDetails();
-        final NodeStatus status;
-        try {
-          status = nodeManager.getNodeStatus(datanode);
-        } catch (NodeNotFoundException ex) {
-          LOG.warn("Skipping datanode {} for reconciliation of container {} since its status is unknown.",
-              datanode, containerID);
-          continue;
-        }
-        if (ReconciliationEligibilityHandler.isTarget(status)) {
-          targets.add(datanode);
-        }
-        if (ReconciliationEligibilityHandler.isPeer(status)) {
-          peers.add(datanode);
-        }
-      }
-
-      if (targets.isEmpty()) {
-        LOG.warn("Skipping reconciliation for container {} since no eligible target datanodes are available.",
-            containerID);
-        return;
-      }
-
+      Set<DatanodeDetails> targets = result.getTargets();
+      Set<DatanodeDetails> peers = result.getPeers();
       LOG.info("Reconcile container event triggered for container {} with targets {} and peers {}",
           containerID, targets, peers);
 
@@ -121,8 +93,6 @@ public class ReconcileContainerEventHandler implements EventHandler<ContainerID>
         command.setApparentVersion(apparentVersion);
         publisher.fireEvent(DATANODE_COMMAND, new CommandForDatanode<>(target, command));
       }
-    } catch (ContainerNotFoundException ex) {
-      LOG.error("Failed to start reconciliation for container {}. Container not found.", containerID);
     } catch (NotLeaderException nle) {
       LOG.info("Skip reconciling container {} since current SCM is not leader.", containerID);
     }
