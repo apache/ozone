@@ -38,10 +38,8 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 import javax.management.ObjectName;
 import org.apache.hadoop.hdds.HddsConfigKeys;
-import org.apache.hadoop.hdds.client.ChainedReplicationConfig;
-import org.apache.hadoop.hdds.client.RatisReplicationConfig;
+import org.apache.hadoop.hdds.client.ReplicatedReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
-import org.apache.hadoop.hdds.client.StandaloneReplicationConfig;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
@@ -277,19 +275,8 @@ public class PipelineManagerImpl implements PipelineManager {
   }
 
   private boolean factorOne(ReplicationConfig replicationConfig) {
-    if (replicationConfig.getReplicationType() == ReplicationType.RATIS) {
-      return ((RatisReplicationConfig) replicationConfig).getReplicationFactor()
-          == ReplicationFactor.ONE;
-
-    } else if (replicationConfig.getReplicationType()
-        == ReplicationType.STAND_ALONE) {
-      return ((StandaloneReplicationConfig) replicationConfig)
-          .getReplicationFactor()
-          == ReplicationFactor.ONE;
-    } else if (replicationConfig.getReplicationType() == ReplicationType.CHAINED) {
-      return ((ChainedReplicationConfig) replicationConfig).getReplicationFactor() == ReplicationFactor.ONE;
-    }
-    return false;
+    return replicationConfig instanceof ReplicatedReplicationConfig
+        && ((ReplicatedReplicationConfig) replicationConfig).getReplicationFactor() == ReplicationFactor.ONE;
   }
 
   @Override

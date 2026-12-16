@@ -129,6 +129,13 @@ public class TestChainedPipelineProvider extends AbstractNCopyPipelineProviderTe
   }
 
   @Test
+  public void testCreateFactorOnePipelineNoStreamNodes() throws Exception {
+    init(0, 3);
+    final SCMException e = assertThrows(SCMException.class, () -> provider.create(CHAINED_ONE));
+    assertEquals(SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE, e.getResult());
+  }
+
+  @Test
   public void testCreateFactorOnePipeline() throws Exception {
     init(1, 1);
     final Pipeline pipeline = provider.create(CHAINED_ONE);
