@@ -17,19 +17,15 @@
 
 package org.apache.hadoop.ozone.container.common.volume;
 
+import static org.apache.ozone.test.MetricsAsserts.assertConcurrentAddsAreCountedExactly;
 import static org.apache.ozone.test.MetricsAsserts.collectMetrics;
 import static org.apache.ozone.test.MetricsAsserts.toMetricMap;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.metrics2.MetricsRecord;
 import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
@@ -123,33 +119,7 @@ public class TestVolumeIOStats {
 
   @Test
   public void testConcurrentReadTimeAddsAreCountedExactly() throws InterruptedException {
-    int threads = 14;
-    int addsPerThread = 1000;
-    CountDownLatch start = new CountDownLatch(1);
-    CountDownLatch done = new CountDownLatch(threads);
-    ExecutorService pool = Executors.newFixedThreadPool(threads);
-    try {
-      for (int t = 0; t < threads; t++) {
-        pool.submit(() -> {
-          try {
-            start.await();
-            for (int i = 0; i < addsPerThread; i++) {
-              stats.incReadTime(1);
-            }
-          } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-          } finally {
-            done.countDown();
-          }
-        });
-      }
-      start.countDown();
-      assertTrue(done.await(30, TimeUnit.SECONDS));
-    } finally {
-      pool.shutdown();
-    }
-
-    assertEquals((long) threads * addsPerThread,
-        collectMetrics(source).get("ReadTimeNumOps").longValue());
+    assertConcurrentAddsAreCountedExactly(source, "ReadTimeNumOps",
+        () -> stats.incReadTime(1));
   }
 }
