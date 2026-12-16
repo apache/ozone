@@ -160,24 +160,28 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
   }
 
   @ParameterizedTest
-  @CsvSource({"PERMISSION_DENIED, ACCESS_DENIED", "ACCESS_DENIED, ACCESS_DENIED",
-      "INTERNAL_ERROR, INTERNAL_ERROR", "METADATA_ERROR, INTERNAL_ERROR"})
-  void testDeleteKeysErrorCodes(OMException.ResultCodes failure, String expectedCode) throws Exception {
+  @CsvSource({
+      "PERMISSION_DENIED, Denied, ACCESS_DENIED, ACL check failed",
+      "ACCESS_DENIED, Denied, ACCESS_DENIED, ACL check failed",
+      "INTERNAL_ERROR, Lookup failed, INTERNAL_ERROR, Failed to delete key",
+      "METADATA_ERROR, Lookup failed, INTERNAL_ERROR, Failed to delete key",
+      "INVALID_KEY_NAME, Invalid key name, INVALID_KEY_NAME, Invalid key name",
+      "INVALID_REQUEST, , INVALID_REQUEST, ''"
+  })
+  void testDeleteKeysErrorCodes(OMException.ResultCodes failure, String message, String expectedCode,
+      String expectedMessage) throws Exception {
     createPreRequisites();
     OMKeysDeleteRequest request = spy(getOmKeysDeleteRequest(omRequest));
-    doThrow(new OMException(failure))
-        .doThrow(new IOException("Metadata lookup failed"))
-        .doCallRealMethod()
+    doThrow(new OMException(message, failure)).doCallRealMethod()
         .when(request).checkKeyAcls(any(), any(), any(), any(), any(), any(), any());
 
     OzoneManagerProtocolProtos.OMResponse response = request.validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
 
     assertEquals(Status.PARTIAL_DELETE, response.getStatus());
     assertThat(response.getDeleteKeysResponse().getErrorsList())
-        .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
-        .containsExactlyInAnyOrder(tuple(deleteKeyList.get(0), expectedCode),
-            tuple(deleteKeyList.get(1), "INTERNAL_ERROR"));
-    assertEquals(deleteKeyList.size() - 2, ozoneManager.getMetrics().getNumKeyDeletes());
+        .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode, DeleteKeyError::getErrorMsg)
+        .containsExactly(tuple(deleteKeyList.get(0), expectedCode, expectedMessage));
+    assertEquals(deleteKeyList.size() - 1, ozoneManager.getMetrics().getNumKeyDeletes());
   }
 
   @Test

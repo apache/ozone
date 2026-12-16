@@ -78,6 +78,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteK
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RequestSource;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.ozone.request.validation.RequestProcessingPhase;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
@@ -243,10 +244,13 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           LOG.error("Failed to delete key: {}", objectKey, ex);
           deleteKeys.remove(keyName);
           unDeletedKeys.addKeys(keyName);
-          keyToError.put(keyName, switch (OzoneManagerRatisUtils.exceptionToResponseStatus(ex)) {
+          Status status = OzoneManagerRatisUtils.exceptionToResponseStatus(ex);
+          keyToError.put(keyName, switch (status) {
           case ACCESS_DENIED, PERMISSION_DENIED, UNAUTHORIZED, INVALID_TOKEN, REVOKED_TOKEN ->
               new ErrorInfo(ResultCodes.ACCESS_DENIED.name(), "ACL check failed");
-          default -> new ErrorInfo(ResultCodes.INTERNAL_ERROR.name(), "Failed to delete key");
+          case INTERNAL_ERROR, METADATA_ERROR ->
+              new ErrorInfo(ResultCodes.INTERNAL_ERROR.name(), "Failed to delete key");
+          default -> new ErrorInfo(status.name(), Objects.toString(ex.getMessage(), ""));
           });
         }
       }
