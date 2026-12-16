@@ -45,6 +45,7 @@ import static org.mockito.Mockito.when;
 import com.google.protobuf.ByteString;
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
+import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -60,6 +61,8 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.AllocatedBlock;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketEncryptionKeyInfo;
@@ -862,6 +865,74 @@ public class TestOMFileCreateRequest extends OMKeyRequestTests {
     assertTrue(
         responseCreateFileRequest.getKeyArgs().getKeyLocationsCount() > 0,
         "File without explicit dataSize should have key locations allocated");
+  }
+
+  @Test
+  public void testPreExecuteTracesGenerateEncryptedKey() throws Exception {
+    KeyProviderCryptoExtension.EncryptedKeyVersion eKV =
+        KeyProviderCryptoExtension.EncryptedKeyVersion.createForDecryption(
+            "key1", "v1", new byte[0], new byte[0]);
+    KeyProviderCryptoExtension mockKeyProvider = mock(KeyProviderCryptoExtension.class);
+    when(mockKeyProvider.generateEncryptedKey(any())).thenReturn(eKV);
+    when(ozoneManager.getKmsProvider()).thenReturn(mockKeyProvider);
+    keyName = "test/" + keyName;
+    OMRequest omRequest = createFileRequest(volumeName, bucketName, keyName,
+        HddsProtos.ReplicationFactor.ONE, HddsProtos.ReplicationType.RATIS,
+        false, true);
+
+    // add volume and create bucket with bucket encryption key
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, omMetadataManager,
+        OmBucketInfo.newBuilder().setVolumeName(volumeName)
+            .setBucketName(bucketName)
+            .setBucketLayout(getBucketLayout())
+            .setBucketEncryptionKey(
+                new BucketEncryptionKeyInfo.Builder()
+                    .setKeyName("key1")
+                    .setSuite(mock(CipherSuite.class))
+                    .setVersion(mock(CryptoProtocolVersion.class))
+                    .build()));
+
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      TracingUtil.executeInNewSpan("request", () -> getOMFileCreateRequest(omRequest).preExecute(ozoneManager));
+
+      collector.assertParent("KeyProviderCryptoExtension.generateEncryptedKey", "request");
+      collector.assertNotError("KeyProviderCryptoExtension.generateEncryptedKey");
+    } finally {
+      when(ozoneManager.getKmsProvider()).thenReturn(null);
+    }
+  }
+
+  @Test
+  public void testPreExecuteRecordsGenerateEncryptedKeyFailure() throws Exception {
+    KeyProviderCryptoExtension mockKeyProvider = mock(KeyProviderCryptoExtension.class);
+    when(mockKeyProvider.generateEncryptedKey(any())).thenThrow(new GeneralSecurityException("kms down"));
+    when(ozoneManager.getKmsProvider()).thenReturn(mockKeyProvider);
+    keyName = "test/" + keyName;
+    OMRequest omRequest = createFileRequest(volumeName, bucketName, keyName,
+        HddsProtos.ReplicationFactor.ONE, HddsProtos.ReplicationType.RATIS,
+        false, true);
+
+    // add volume and create bucket with bucket encryption key
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, omMetadataManager,
+        OmBucketInfo.newBuilder().setVolumeName(volumeName)
+            .setBucketName(bucketName)
+            .setBucketLayout(getBucketLayout())
+            .setBucketEncryptionKey(
+                new BucketEncryptionKeyInfo.Builder()
+                    .setKeyName("key1")
+                    .setSuite(mock(CipherSuite.class))
+                    .setVersion(mock(CryptoProtocolVersion.class))
+                    .build()));
+
+    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+      assertThrows(IOException.class, () -> TracingUtil.executeInNewSpan("request",
+          () -> getOMFileCreateRequest(omRequest).preExecute(ozoneManager)));
+
+      collector.assertExceptionRecorded("KeyProviderCryptoExtension.generateEncryptedKey",
+          GeneralSecurityException.class);
+    } finally {
+      when(ozoneManager.getKmsProvider()).thenReturn(null);
+    }
   }
 
   /**
