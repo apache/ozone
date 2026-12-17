@@ -29,12 +29,14 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
@@ -49,6 +51,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.rocksdb.RocksDBException;
 
 /**
@@ -135,19 +138,29 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "dir0/file0"));
   }
 
-  @Test
-  void testMixedDeletePreservesNonEmptyDirectory() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testMixedDeletePreservesNonEmptyDirectory(boolean denyConditionalKey) throws Exception {
     createPreRequisites();
+    if (denyConditionalKey) {
+      OMException denied = new OMException("Denied", OMException.ResultCodes.PERMISSION_DENIED);
+      failAclChecks(Collections.singletonMap("dir1/file1", denied));
+    }
     OMRequest.Builder request = getOmRequest().toBuilder();
     request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
         .addEntries(KeyEntry.newBuilder().setKey("dir0/"))
         .addEntries(KeyEntry.newBuilder().setKey("dir1/file1").setExpectedETag("expected"));
-    OmKeysDeleteRequestWithFSO delete = new OmKeysDeleteRequestWithFSO(request.build(), getBucketLayout());
+    OMRequest checked = preExecute(getOmKeysDeleteRequest(request.build()));
+    OMKeysDeleteRequest delete = getOmKeysDeleteRequest(checked);
 
     OzoneManagerProtocolProtos.OMResponse response = delete.validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
 
     assertEquals(Status.PARTIAL_DELETE, response.getStatus());
     assertEquals(2, response.getDeleteKeysResponse().getErrorsCount());
+    assertEquals("DIRECTORY_NOT_EMPTY", response.getDeleteKeysResponse().getErrors(0).getErrorCode());
+    if (denyConditionalKey) {
+      assertEquals("ACCESS_DENIED", response.getDeleteKeysResponse().getErrors(1).getErrorCode());
+    }
     assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "dir0/file0"));
   }
 
