@@ -61,7 +61,7 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.AllocatedBlock;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -892,7 +892,7 @@ public class TestOMFileCreateRequest extends OMKeyRequestTests {
                     .setVersion(mock(CryptoProtocolVersion.class))
                     .build()));
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       TracingUtil.executeInNewSpan("request", () -> getOMFileCreateRequest(omRequest).preExecute(ozoneManager));
 
       collector.assertParent("KeyProviderCryptoExtension.generateEncryptedKey", "request");
@@ -924,7 +924,7 @@ public class TestOMFileCreateRequest extends OMKeyRequestTests {
                     .setVersion(mock(CryptoProtocolVersion.class))
                     .build()));
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       assertThrows(IOException.class, () -> TracingUtil.executeInNewSpan("request",
           () -> getOMFileCreateRequest(omRequest).preExecute(ozoneManager)));
 

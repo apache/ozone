@@ -104,7 +104,7 @@ import org.apache.hadoop.hdds.scm.safemode.SCMSafeModeManager.SafeModeStatus;
 import org.apache.hadoop.hdds.scm.server.SCMDatanodeHeartbeatDispatcher;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.server.events.EventQueue;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.db.DBStore;
 import org.apache.hadoop.hdds.utils.db.DBStoreBuilder;
@@ -291,7 +291,7 @@ public class TestPipelineManagerImpl {
   @Test
   public void testCreatePipelineIsTracedUnderTheCurrentSpan() throws Exception {
     try (PipelineManagerImpl pipelineManager = createPipelineManager(true);
-         TestSpanCollector collector = TestSpanCollector.install("scm")) {
+         InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       TracingUtil.executeInNewSpan("request", () -> pipelineManager.createPipeline(
           RatisReplicationConfig.getInstance(ReplicationFactor.THREE)));
 
@@ -303,7 +303,7 @@ public class TestPipelineManagerImpl {
   @Test
   public void testFailedCreatePipelineIsRecordedOnSpan() throws Exception {
     try (PipelineManagerImpl pipelineManager = createPipelineManager(false);
-         TestSpanCollector collector = TestSpanCollector.install("scm")) {
+         InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       assertFailsNotLeader(() -> TracingUtil.executeInNewSpan("request", () -> pipelineManager.createPipeline(
           RatisReplicationConfig.getInstance(ReplicationFactor.THREE))));
 

@@ -29,6 +29,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -172,6 +173,31 @@ public class TestNodeStateManager {
     nsm.checkNodesHealth();
     assertEquals(staleDn, nsm.getStaleNodes().get(0));
     assertEquals(deadDn, nsm.getDeadNodes().get(0));
+  }
+
+  @Test
+  public void testPauseDuringHealthCheckRunDoesNotMarkNodesStale()
+      throws NodeAlreadyExistsException, NodeNotFoundException {
+    Clock clock = mock(Clock.class);
+    long now = Time.monotonicNow();
+    when(clock.millis()).thenReturn(now);
+    NodeStateManager stateManager = new NodeStateManager(conf, eventPublisher, clusterMap, scmContext, clock);
+    try {
+      DatanodeDetails dn = generateDatanode();
+      stateManager.addNode(dn, defaultVersionProto());
+      stateManager.getNode(dn).updateLastHeartbeatTime(now);
+      eventPublisher.clearEvents();
+
+      // The clock moves past the stale interval after the first reading in the run, as if SCM paused there.
+      // The later reading for the processing time log then reports the pause as a slow run, which is expected.
+      long afterPause = now + HddsServerUtil.getStaleNodeInterval(conf) + 1000;
+      when(clock.millis()).thenReturn(now, afterPause);
+      stateManager.run();
+      assertEquals(NodeState.HEALTHY, stateManager.getNodeStatus(dn).getHealth());
+      assertNull(eventPublisher.getLastEvent());
+    } finally {
+      stateManager.close();
+    }
   }
 
   @Test
