@@ -165,10 +165,12 @@ public abstract class AbstractComponentVersionManagerTest {
       FutureTask<Void> secondFinalize = newFinalizeTask(versionManager);
       Thread secondThread = new Thread(secondFinalize, "second-finalize");
       secondThread.start();
-      GenericTestUtils.waitFor(() -> secondThread.getState() == Thread.State.BLOCKED, 10, 30000);
-      assertFalse(secondFinalize.isDone());
-
-      releaseActions.countDown();
+      try {
+        GenericTestUtils.waitFor(() -> secondThread.getState() == Thread.State.BLOCKED, 10, 30000);
+        assertFalse(secondFinalize.isDone());
+      } finally {
+        releaseActions.countDown();
+      }
       firstFinalize.get(30, TimeUnit.SECONDS);
       secondFinalize.get(30, TimeUnit.SECONDS);
 
