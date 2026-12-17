@@ -24,6 +24,7 @@ import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.ha.SCMContext;
@@ -32,12 +33,16 @@ import org.apache.hadoop.hdds.scm.node.NodeStatus;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline.PipelineState;
 import org.apache.hadoop.hdds.server.events.EventPublisher;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Implements Api for creating ratis pipelines.
  */
 public class RatisPipelineProvider
     extends NCopyPipelineProvider<RatisReplicationConfig> {
+
+  private static final Logger LOG = LoggerFactory.getLogger(RatisPipelineProvider.class);
 
   private final int pipelineNumberLimit;
   private final int datanodePipelineLimit;
@@ -49,7 +54,7 @@ public class RatisPipelineProvider
                                ConfigurationSource conf,
                                EventPublisher eventPublisher,
                                SCMContext scmContext) {
-    super(nodeManager, stateManager, conf, eventPublisher, scmContext);
+    super(ReplicationType.RATIS, nodeManager, stateManager, conf, eventPublisher, scmContext);
     this.pipelineNumberLimit = conf.getInt(
         ScmConfigKeys.OZONE_SCM_RATIS_PIPELINE_LIMIT,
         ScmConfigKeys.OZONE_SCM_RATIS_PIPELINE_LIMIT_DEFAULT);
@@ -90,6 +95,37 @@ public class RatisPipelineProvider
     return false;
   }
 
+  /**
+   * Choose datanodes for a factor THREE RATIS pipeline, preferring the datanodes with the
+   * {@link DatanodeDetails.Port.Name#RATIS_DATASTREAM} port when Ratis streaming is enabled
+   * but falling back to all the datanodes.
+   * <p>
+   * The datanodes which have reached their pipeline limit are always excluded.
+   * Only RATIS pipelines are counted for the pipeline limit.
+   * When Ratis streaming is enabled, it first tries to choose only the datanodes with the port;
+   * if there are not enough such datanodes, it falls back to choosing from all the datanodes.
+   *
+   * @return the chosen datanodes, which may include datanodes without the port.
+   */
+  private List<DatanodeDetails> chooseThreeFactorDatanodesPreferDataStream(
+      List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes, int requiredNode)
+      throws IOException {
+    final List<DatanodeDetails> healthyNodes = getNodeManager().getNodes(NodeStatus.inServiceHealthy());
+    excludedNodes = excludeNodesReachedLimit(healthyNodes, excludedNodes);
+    // If the cluster does not support Ratis streaming, or if all nodes support it, no fallback will occur.
+    final List<DatanodeDetails> strictExcludedNodes = isRatisStreamingEnabled
+        ? excludeNonStreamNodes(healthyNodes, excludedNodes) : null;
+    if (strictExcludedNodes != null) {
+      try {
+        return chooseDatanodes(strictExcludedNodes, favoredNodes, requiredNode);
+      } catch (SCMException scmException) {
+        LOG.debug("Failed to allocate datanodes with strict exclusion (non-streaming nodes excluded)." +
+            " Falling back.", scmException);
+      }
+    }
+    return chooseDatanodes(excludedNodes, favoredNodes, requiredNode);
+  }
+
   @Override
   public synchronized Pipeline create(RatisReplicationConfig replicationConfig,
       List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes)
@@ -111,11 +147,10 @@ public class RatisPipelineProvider
         replicationConfig.getReplicationFactor();
     switch (factor) {
     case ONE:
-      dns = pickNodesNotUsed(replicationConfig, getMinRatisVolumeSizeBytes(), getContainerSizeBytes());
+      dns = pickNodesNotUsed(replicationConfig, getMinRatisVolumeSizeBytes(), getContainerSizeBytes(), dn -> true);
       break;
     case THREE:
-      dns = chooseThreeFactorDatanodes(excludedNodes, favoredNodes, factor.getNumber(), isRatisStreamingEnabled);
-
+      dns = chooseThreeFactorDatanodesPreferDataStream(excludedNodes, favoredNodes, factor.getNumber());
       break;
     default:
       throw new IllegalStateException("Unknown factor: " + factor.name());

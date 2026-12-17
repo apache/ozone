@@ -260,7 +260,7 @@ public class TestPermissionCheck {
     when(client.getProxy()).thenReturn(clientProtocol);
     when(objectStore.getS3Volume()).thenReturn(volume);
     doThrow(exception).when(clientProtocol)
-        .getS3KeyDetails(anyString(), anyString());
+        .getS3KeyDetailsWithExpiration(anyString(), anyString());
     ObjectEndpoint objectEndpoint = EndpointBuilder.newObjectEndpointBuilder()
         .setClient(client)
         .setHeaders(headers)

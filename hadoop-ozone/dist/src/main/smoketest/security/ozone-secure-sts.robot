@@ -670,6 +670,31 @@ List Objects V1 and V2 IAM Session Policy Matrix for OBS and FSO
         END
     END
 
+List Objects V2 With STS Filters A Leading Slash Prefix In OBS
+    Kinit test user               ${ICEBERG_SVC_CATALOG_USER}   ${ICEBERG_SVC_CATALOG_USER}.keytab
+    Assume Role And Configure STS Profile                       perm_access_key_id=${PERMANENT_ACCESS_KEY_ID}  perm_secret_key=${PERMANENT_SECRET_KEY}  role_arn=${ICEBERG_ALL_ACCESS_ROLE_OBS_ARN}
+    ${bucket} =                   Set Variable                  ${ICEBERG_BUCKET_OBS}
+    ${body} =                     Set Variable                  ${TEMP_DIR}/iceberg-test-content
+    @{keys} =                     Create List                   /secret-note  /secret/a  /zebra  /zebra-dir/a
+    TRY
+        FOR    ${key}    IN    @{keys}
+            Put Object Should Succeed  ${bucket}  ${key}  ${body}
+        END
+        ${session_policy} =       Set Variable                  {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:ListBucket","Resource":"arn:aws:s3:::${bucket}","Condition":{"StringEquals":{"s3:prefix":"/secret"}}}]}
+        Assume Role And Get Temporary Credentials               policy_json=${session_policy}  perm_access_key_id=${PERMANENT_ACCESS_KEY_ID}  perm_secret_key=${PERMANENT_SECRET_KEY}  role_arn=${ICEBERG_ALL_ACCESS_ROLE_OBS_ARN}
+        Configure AWS Profile     sts-list-prefix  ${STS_ACCESS_KEY_ID}  ${STS_SECRET_KEY}  ${STS_SESSION_TOKEN}
+        # The siblings sort after the initial matching key and are candidates in the shallow listing.
+        ${output} =               Execute and checkrc           aws s3api --endpoint-url ${S3G_ENDPOINT_URL} list-objects-v2 --bucket ${bucket} --prefix /secret --delimiter / --output json --profile sts-list-prefix  0
+        ${contents} =             Execute                       echo '${output}' | jq -c '[.Contents[].Key]'
+        ${prefixes} =             Execute                       echo '${output}' | jq -c '[.CommonPrefixes[].Prefix]'
+        Assert Listed Keys Should Equal                         ${contents}  /secret-note
+        Assert Listed Keys Should Equal                         ${prefixes}  /secret/
+    FINALLY
+        FOR    ${key}    IN    @{keys}
+            Execute and checkrc   aws s3api --endpoint-url ${S3G_ENDPOINT_URL} delete-object --bucket ${bucket} --key ${key} --profile sts  0
+        END
+    END
+
 Assume Role Request With Oversized Payload Should Fail
     ${large_policy} =             Generate Oversized Session Policy
     Assume Role Should Fail       perm_access_key_id=${PERMANENT_ACCESS_KEY_ID}  perm_secret_key=${PERMANENT_SECRET_KEY}  policy_json=${large_policy}  expected_error=PayloadTooLarge  role_arn=${ICEBERG_ALL_ACCESS_ROLE_OBS_ARN}

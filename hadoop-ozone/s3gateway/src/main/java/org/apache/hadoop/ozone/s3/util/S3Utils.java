@@ -30,10 +30,8 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
 import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import javax.ws.rs.WebApplicationException;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MediaType;
@@ -81,12 +79,20 @@ public final class S3Utils {
     if (contentEncoding == null || contentEncoding.isEmpty()) {
       return null;
     }
-    String normalized = Arrays.stream(contentEncoding.split(","))
-        .map(String::trim)
-        .filter(value -> !value.isEmpty())
-        .filter(value -> !AWS_CHUNKED.equalsIgnoreCase(value))
-        .collect(Collectors.joining(", "));
-    return normalized.isEmpty() ? null : normalized;
+    StringBuilder normalized = null;
+    for (String part : contentEncoding.split(",")) {
+      String value = part.trim();
+      if (value.isEmpty() || AWS_CHUNKED.equalsIgnoreCase(value)) {
+        continue;
+      }
+      if (normalized == null) {
+        normalized = new StringBuilder(contentEncoding.length());
+      } else {
+        normalized.append(", ");
+      }
+      normalized.append(value);
+    }
+    return normalized == null ? null : normalized.toString();
   }
 
   private S3Utils() {
@@ -159,9 +165,13 @@ public final class S3Utils {
     if (contentEncoding != null) {
       // Amazon S3 supports multiple content encoding values for example "Content-Encoding : aws-chunked,gzip"
       // We are only interested on "aws-chunked"
-      boolean containsAwsChunked = Arrays.stream(contentEncoding.split(","))
-          .map(String::trim)
-          .anyMatch(AWS_CHUNKED::equalsIgnoreCase);
+      boolean containsAwsChunked = false;
+      for (String part : contentEncoding.split(",")) {
+        if (AWS_CHUNKED.equalsIgnoreCase(part.trim())) {
+          containsAwsChunked = true;
+          break;
+        }
+      }
       if (!containsAwsChunked) {
         OS3Exception ex = S3ErrorTable.newError(S3ErrorTable.INVALID_ARGUMENT, resource);
         ex.setErrorMessage("An error occurred (InvalidArgument) for multi chunks upload: " +
