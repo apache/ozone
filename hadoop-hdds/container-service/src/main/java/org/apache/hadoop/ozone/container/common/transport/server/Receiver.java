@@ -43,6 +43,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongConsumer;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
@@ -131,8 +132,8 @@ final class Receiver implements Runnable {
         // Since we optimistically expect the next request, it's quite normal to get EOF here.
         entry = readRequest(input);
 
-        inFlight.acquire();
-        responseSlots.acquire();
+        acquire(inFlight, metrics::addLocalInFlightWaitNs);
+        acquire(responseSlots, metrics::addLocalResponseSlotWaitNs);
         readExecutors.submit(new ProcessRequestTask(entry, opsHandled));
         ++opsReceived;
         // reset request variable
@@ -302,6 +303,14 @@ final class Receiver implements Runnable {
     while ((entry = responses.poll()) != null) {
       closeFile(entry);
       releaseSlot();
+    }
+  }
+
+  private static void acquire(Semaphore semaphore, LongConsumer waitNs) throws InterruptedException {
+    if (!semaphore.tryAcquire()) {
+      final long startNs = System.nanoTime();
+      semaphore.acquire();
+      waitNs.accept(System.nanoTime() - startNs);
     }
   }
 

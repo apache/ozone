@@ -83,6 +83,9 @@ public class ContainerMetrics implements Closeable, MetricsSource {
   private MutableGaugeInt numLocalConnectionOpen;
   private final MutableStat localConnectionLifetimeMs;
   private final MutableStat localConnectionRequests;
+  /** Time a domain socket connection waits for an in-flight slot or a response slot, recorded only when it waits. */
+  private final ConcurrentMutableRate localInFlightWaitNs;
+  private final ConcurrentMutableRate localResponseSlotWaitNs;
 
   // TODO: https://issues.apache.org/jira/browse/HDDS-13555
   @SuppressWarnings("PMD.SingularField")
@@ -138,6 +141,10 @@ public class ContainerMetrics implements Closeable, MetricsSource {
         "lifetime of closed domain socket connections", "Connections", "Ms", true);
     this.localConnectionRequests = registry.newStat("localConnectionRequests",
         "requests received by closed domain socket connections", "Connections", "Requests", true);
+    this.localInFlightWaitNs = new ConcurrentMutableRate("localInFlightWaitNs",
+        "time a domain socket connection waits for an in-flight request slot", false);
+    this.localResponseSlotWaitNs = new ConcurrentMutableRate("localResponseSlotWaitNs",
+        "time a domain socket connection waits for a server wide response slot", false);
   }
 
   public static ContainerMetrics create(ConfigurationSource conf) {
@@ -173,6 +180,8 @@ public class ContainerMetrics implements Closeable, MetricsSource {
     for (ConcurrentMutableRate rate : opsLocalInQueueLatencyNs.values()) {
       rate.snapshot(builder, all);
     }
+    localInFlightWaitNs.snapshot(builder, all);
+    localResponseSlotWaitNs.snapshot(builder, all);
   }
 
   public void incContainerOpsMetrics(ContainerProtos.Type type) {
@@ -224,6 +233,14 @@ public class ContainerMetrics implements Closeable, MetricsSource {
     numLocalConnectionOpen.decr();
     localConnectionLifetimeMs.add(lifetimeMs);
     localConnectionRequests.add(requests);
+  }
+
+  public void addLocalInFlightWaitNs(long nanoSeconds) {
+    localInFlightWaitNs.add(nanoSeconds);
+  }
+
+  public void addLocalResponseSlotWaitNs(long nanoSeconds) {
+    localResponseSlotWaitNs.add(nanoSeconds);
   }
 
   public long getLocalConnectionEstablished() {
