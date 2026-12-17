@@ -98,7 +98,7 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
     final DatanodeConfiguration dnConf = conf.getObject(DatanodeConfiguration.class);
     final int threadCountPerDisk = dnConf.getNumReadThreadPerVolume();
     final int numberOfDisks = HddsServerUtil.getDatanodeStorageDirs(conf).size();
-    this.maxXceiverCount = threadCountPerDisk * numberOfDisks;
+    this.maxXceiverCount = threadCountPerDisk * numberOfDisks * dnConf.getDomainSocketMaxConnectionsFactor();
     this.xceiverCount = new AtomicInteger(0);
     this.dispatcher = dispatcher;
     this.readExecutors = executor;

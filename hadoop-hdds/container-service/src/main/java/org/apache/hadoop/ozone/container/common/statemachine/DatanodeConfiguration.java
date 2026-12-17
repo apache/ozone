@@ -160,6 +160,9 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
   public static final String DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_KEY =
       "hdds.datanode.domain.socket.inflight.requests.per.connection";
   public static final int DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_DEFAULT = 4;
+  public static final String DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_KEY =
+      "hdds.datanode.domain.socket.max.connections.factor";
+  public static final int DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_DEFAULT = 5;
 
   /**
    * Number of threads per volume that Datanode will use for chunk read.
@@ -205,6 +208,16 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
           + "requests from the connection until one of its responses is written. Must be at least 1."
   )
   private int domainSocketInFlightRequestsPerConnection = DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_DEFAULT;
+
+  @Config(key = DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_KEY,
+      type = ConfigType.INT,
+      defaultValue = "5",
+      tags = {DATANODE},
+      description = "Limits the number of open domain socket connections, as a multiple of the read chunk thread "
+          + "pool size (hdds.datanode.read.chunk.threads.per.volume times the number of volumes). A connection "
+          + "accepted beyond the limit is closed, and its client reads over gRPC instead. Must be at least 1."
+  )
+  private int domainSocketMaxConnectionsFactor = DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_DEFAULT;
 
   /**
    * SO_BACKLOG value for the gRPC server socket.
@@ -958,6 +971,12 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
       domainSocketInFlightRequestsPerConnection = DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_DEFAULT;
     }
 
+    if (domainSocketMaxConnectionsFactor < 1) {
+      LOG.warn("{} must be at least 1 and was set to {}. Defaulting to {}", DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_KEY,
+          domainSocketMaxConnectionsFactor, DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_DEFAULT);
+      domainSocketMaxConnectionsFactor = DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_DEFAULT;
+    }
+
     validateMinFreeSpace();
   }
 
@@ -1294,6 +1313,14 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
 
   public void setDomainSocketInFlightRequestsPerConnection(int requests) {
     this.domainSocketInFlightRequestsPerConnection = requests;
+  }
+
+  public int getDomainSocketMaxConnectionsFactor() {
+    return domainSocketMaxConnectionsFactor;
+  }
+
+  public void setDomainSocketMaxConnectionsFactor(int factor) {
+    this.domainSocketMaxConnectionsFactor = factor;
   }
 
   public boolean getContainerSchemaV3Enabled() {
