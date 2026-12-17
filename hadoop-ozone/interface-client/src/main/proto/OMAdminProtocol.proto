@@ -101,6 +101,8 @@ message GetPeerUpgradeStatusRequest {
 message GetPeerUpgradeStatusResponse {
     // Serialized OzoneManagerVersion.SOFTWARE_VERSION of the responding OM binary.
     optional int32 omSoftwareVersion = 1;
+    // Serialized apparent version of the responding OM.
+    optional int32 omApparentVersion = 2;
 }
 
 /**

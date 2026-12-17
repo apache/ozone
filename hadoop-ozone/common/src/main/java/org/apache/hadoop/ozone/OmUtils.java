@@ -27,6 +27,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.OM_KEY_PREFIX;
 import static org.apache.hadoop.ozone.OzoneConsts.OM_SNAPSHOT_INDICATOR;
 import static org.apache.hadoop.ozone.OzoneConsts.OZONE_URI_DELIMITER;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADMIN_PROTOCOL_MAX_RETRIES_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_BIND_HOST_DEFAULT;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_DECOMMISSIONED_NODES_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_HTTPS_ADDRESS_KEY;
@@ -65,6 +66,7 @@ import java.util.OptionalInt;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hdds.conf.ConfigurationException;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -791,6 +793,21 @@ public final class OmUtils {
    */
   public static long getOMClientRpcTimeOut(ConfigurationSource configuration) {
     return configuration.getObject(OMClientConfig.class).getRpcTimeOut();
+  }
+
+  /**
+   * Returns a copy of {@code conf} for a quick query of one peer OM: admin protocol retries and connection retries on
+   * socket timeouts are limited to {@code maxRetries}, and each RPC times out after {@code rpcTimeoutMillis}.
+   */
+  public static OzoneConfiguration createPeerProbeConfiguration(OzoneConfiguration conf, int maxRetries,
+      long rpcTimeoutMillis) {
+    OzoneConfiguration probeConf = new OzoneConfiguration(conf);
+    probeConf.setInt(OZONE_OM_ADMIN_PROTOCOL_MAX_RETRIES_KEY, maxRetries);
+    probeConf.setInt(CommonConfigurationKeysPublic.IPC_CLIENT_CONNECT_MAX_RETRIES_ON_SOCKET_TIMEOUTS_KEY, maxRetries);
+    OMClientConfig clientConfig = probeConf.getObject(OMClientConfig.class);
+    clientConfig.setRpcTimeOut(rpcTimeoutMillis);
+    probeConf.setFromObject(clientConfig);
+    return probeConf;
   }
 
   public static int getOMEpoch() {
