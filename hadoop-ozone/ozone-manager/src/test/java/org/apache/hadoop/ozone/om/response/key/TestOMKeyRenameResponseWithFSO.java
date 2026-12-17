@@ -106,7 +106,8 @@ public class TestOMKeyRenameResponseWithFSO extends TestOMKeyRenameResponse {
       throws Exception {
     OMRequestTestUtils.addSnapshotToTable(volumeName, bucketName, "snap", omMetadataManager);
     long volumeId = omMetadataManager.getVolumeId(volumeName);
-    OmBucketInfo bucket = omMetadataManager.getBucketTable().get(omMetadataManager.getBucketKey(volumeName, bucketName));
+    OmBucketInfo bucket =
+        omMetadataManager.getBucketTable().get(omMetadataManager.getBucketKey(volumeName, bucketName));
     OmKeyInfo keyA = getOmKeyInfo("keyA");
     OmKeyInfo keyB = getOmKeyInfo(keyA, "keyB");
     if (withBlocks) {
