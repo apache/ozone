@@ -24,6 +24,7 @@ import java.net.URI;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.crypto.key.KeyProvider;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -138,8 +139,7 @@ public class ObjectStore {
     // the creation of all bucket types except legacy. If OBS bucket creation
     // fails for this reason, retry with legacy bucket layout.
     try {
-      volume.createBucket(bucketName,
-          BucketArgs.newBuilder().setBucketLayout(s3BucketLayout).build());
+      createS3Bucket(volume, bucketName, s3BucketLayout);
     } catch (OMException ex) {
       if (ex.getResult() ==
           OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION) {
@@ -148,12 +148,28 @@ public class ObjectStore {
                 "pre-finalized for bucket layouts. Retrying creation with a " +
                 "{} bucket.",
             s3BucketLayout, fallbackLayout);
-        volume.createBucket(bucketName, BucketArgs.newBuilder()
-            .setBucketLayout(fallbackLayout).build());
+        createS3Bucket(volume, bucketName, fallbackLayout);
       } else {
         throw ex;
       }
     }
+  }
+
+  /**
+   * Creates an S3 bucket with the given layout. Unlike {@link #createS3Bucket(String)}, an explicit layout does not
+   * fall back to {@link BucketLayout#LEGACY} prior to finalization.
+   * @param bucketName - S3 bucket Name.
+   * @param bucketLayout - Layout of the bucket (must not be null).
+   * @throws IOException - On failure, throws an exception like Bucket exists.
+   */
+  public void createS3Bucket(String bucketName, BucketLayout bucketLayout) throws IOException {
+    Objects.requireNonNull(bucketLayout, "bucketLayout == null");
+    createS3Bucket(getS3Volume(), bucketName, bucketLayout);
+  }
+
+  private static void createS3Bucket(OzoneVolume volume, String bucketName, BucketLayout bucketLayout)
+      throws IOException {
+    volume.createBucket(bucketName, BucketArgs.newBuilder().setBucketLayout(bucketLayout).build());
   }
 
   public OzoneBucket getS3Bucket(String bucketName) throws IOException {

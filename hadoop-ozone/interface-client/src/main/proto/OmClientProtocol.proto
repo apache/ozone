@@ -1474,6 +1474,8 @@ message RenameKeysArgs {
     required string volumeName = 1;
     required string bucketName = 2;
     repeated RenameKeysMap renameKeysMap = 3;
+    // Set by the leader OM: pairs taken out of renameKeysMap because the ACL check failed
+    repeated RenameKeysMap aclDeniedRenameKeys = 4;
 }
 
 message RenameKeysMap {
@@ -1509,6 +1511,8 @@ message DeleteKeysRequest {
     optional DeleteKeyArgs deleteKeys = 1;
     optional RequestSource sourceType = 2 [default = USER];
     optional LifecycleScanState scanState = 3;
+    // Set by the leader OM: keys taken out of deleteKeys because the ACL check failed
+    repeated DeleteKeyError aclCheckErrors = 4;
 }
 
 enum RequestSource {

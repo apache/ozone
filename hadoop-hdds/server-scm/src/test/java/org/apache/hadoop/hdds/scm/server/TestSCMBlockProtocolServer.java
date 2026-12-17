@@ -85,7 +85,7 @@ import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInter
 import org.apache.hadoop.hdds.scm.safemode.SCMSafeModeManager.SafeModeStatus;
 import org.apache.hadoop.hdds.scm.server.upgrade.FinalizationManager;
 import org.apache.hadoop.hdds.scm.server.upgrade.ScmVersionManager;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.HAUtils;
 import org.apache.hadoop.hdds.utils.ProtocolMessageMetrics;
@@ -370,7 +370,7 @@ public class TestSCMBlockProtocolServer {
 
   @Test
   void testAllocateBlockAuditParamsAreAddedToSpan() throws IOException {
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       TracingUtil.executeInNewSpan("allocateBlock", this::allocateBlock);
 
       collector.assertAttribute("allocateBlock", "size", String.valueOf(128 * MB));
@@ -627,7 +627,7 @@ public class TestSCMBlockProtocolServer {
         .when(blockManager).deleteBlocks(any());
     when(mockScm.getScmBlockManager()).thenReturn(blockManager);
     try (SCMBlockProtocolServer blockServer = new SCMBlockProtocolServer(new OzoneConfiguration(), mockScm);
-         TestSpanCollector collector = TestSpanCollector.install("scm")) {
+         InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       List<DeleteBlockGroupResult> results =
           TracingUtil.executeInNewSpan("deleteKeyBlocks", () -> blockServer.deleteKeyBlocks(Collections.emptyList()));
 

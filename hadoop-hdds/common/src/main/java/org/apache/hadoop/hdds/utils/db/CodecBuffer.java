@@ -309,9 +309,7 @@ public class CodecBuffer implements UncheckedAutoCloseable {
       // Allow a zero capacity buffer to be released multiple times.
       Preconditions.assertSame(0, buf.capacity(), "capacity");
     }
-    if (buf.release()) {
-      assertRefCnt(0);
-    } else {
+    if (!buf.release()) {
       // A zero capacity buffer, possibly singleton, may not be able released.
       Preconditions.assertSame(0, buf.capacity(), "capacity");
     }
