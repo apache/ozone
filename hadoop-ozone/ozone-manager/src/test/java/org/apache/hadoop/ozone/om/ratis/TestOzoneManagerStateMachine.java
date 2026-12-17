@@ -60,7 +60,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.DBStore;
@@ -1834,7 +1834,7 @@ public class TestOzoneManagerStateMachine {
       return clientResponse;
     });
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
       OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
 
@@ -1856,7 +1856,7 @@ public class TestOzoneManagerStateMachine {
         .build());
     when(handler.handleWriteRequest(any(), any(), eq(doubleBuffer))).thenReturn(clientResponse);
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       sm.applyTransaction(mockTrx(sampleWriteRequest(), 1, 5)).get();
 
       collector.assertNoSpan("OzoneManagerStateMachine.applyTransaction");
@@ -1870,7 +1870,7 @@ public class TestOzoneManagerStateMachine {
     OzoneManagerStateMachine testSm = new OzoneManagerStateMachine(
         om, doubleBuffer, handler, rejectedExecutor, null);
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
       OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
 
@@ -1887,7 +1887,7 @@ public class TestOzoneManagerStateMachine {
   public void testApplyTransactionAcquireFailureEndsSpan() throws Exception {
     doThrow(new IllegalStateException("buffer full")).when(doubleBuffer).acquireUnFlushedTransactions(1);
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
       OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
 
