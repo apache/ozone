@@ -317,6 +317,15 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
             }
 
             if (e instanceof ServiceException) {
+              if (readConsistency == ReadConsistency.LOCAL_LEASE
+                  && (getNotLeaderException(e) != null || getLeaderNotReadyException(e) != null)) {
+                // An OM that fails (or does not enable) the local lease check rejects a LOCAL_LEASE read this way.
+                // Other reads can still use followers and the retry policy would not try another OM, so move on.
+                LOG.debug("{} rejected the LOCAL_LEASE read. Retry OM leader directly.", current.proxyInfo);
+                changeFollowerReadNodeId(nodeId);
+                break;
+              }
+
               OMNotLeaderException notLeaderException = getNotLeaderException(e);
               if (notLeaderException != null) {
                 // We should disable follower read here since this means

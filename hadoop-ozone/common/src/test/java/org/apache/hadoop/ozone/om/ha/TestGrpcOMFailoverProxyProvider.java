@@ -226,6 +226,51 @@ public class TestGrpcOMFailoverProxyProvider {
   }
 
   @ParameterizedTest
+  @MethodSource("localLeaseRejections")
+  void testLocalLeaseRejectionFallsBackToLeader(IOException failure) throws Exception {
+    failures.put(nodeIds.get(0), toServerError(failure));
+
+    submit(newRequest(Type.ListVolume).toBuilder().setReadConsistencyHint(ReadConsistency.LOCAL_LEASE.getHint())
+        .build());
+
+    assertTrue(provider.isOmServiceSupportsFollowerRead());
+    assertEquals(1, nodeRequests.get(nodeIds.get(0)).size());
+    assertEquals(1, nodeRequests.get(leaderNodeId).size());
+    assertEquals(nodeIds.get(1), provider.getCurrentFollowerReadNodeId());
+
+    // A read without a hint is still sent to a follower with the follower read consistency.
+    submit(newRequest(Type.ListVolume));
+    assertEquals(1, nodeRequests.get(nodeIds.get(1)).size());
+    assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(),
+        nodeRequests.get(nodeIds.get(1)).get(0).getReadConsistencyHint());
+    assertEquals(1, nodeRequests.get(leaderNodeId).size());
+  }
+
+  @ParameterizedTest
+  @MethodSource("localLeaseRejections")
+  void testLocalLeaseRejectionWithLocalLeaseDefault(IOException failure) throws Exception {
+    provider = new OMFollowerReadFailoverProxyProvider(provider.getLeaderProxy(),
+        ReadConsistency.LOCAL_LEASE, ReadConsistency.DEFAULT, true);
+    failures.put(nodeIds.get(0), toServerError(failure));
+
+    // A read without a hint is sent with the LOCAL_LEASE default.
+    submit(newRequest(Type.ListVolume));
+
+    assertTrue(provider.isOmServiceSupportsFollowerRead());
+    assertEquals(ReadConsistency.LOCAL_LEASE.getHint(),
+        nodeRequests.get(nodeIds.get(0)).get(0).getReadConsistencyHint());
+    assertEquals(1, nodeRequests.get(leaderNodeId).size());
+    assertEquals(nodeIds.get(1), provider.getCurrentFollowerReadNodeId());
+  }
+
+  /** The errors that an OM failing the local lease check returns, see OzoneManagerProtocolServerSideTranslatorPB. */
+  static Stream<IOException> localLeaseRejections() {
+    return Stream.of(
+        new OMNotLeaderException(RaftPeerId.valueOf("follower")),
+        new OMLeaderNotReadyException("leader is not ready"));
+  }
+
+  @ParameterizedTest
   @EnumSource(value = Status.Code.class, names = {"RESOURCE_EXHAUSTED", "DATA_LOSS"})
   void testFailureWithoutFailoverIsThrown(Status.Code code) {
     failures.put(nodeIds.get(0), Status.fromCode(code).asRuntimeException());

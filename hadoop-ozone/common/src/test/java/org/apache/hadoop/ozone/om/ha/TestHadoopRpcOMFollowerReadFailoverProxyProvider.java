@@ -294,6 +294,48 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
   }
 
   @Test
+  void testLocalLeaseRejectionKeepsFollowerRead() throws Exception {
+    setupProxyProvider(3);
+    omNodeAnswers[2].isLeader = true;
+    // The followers fail the local lease check
+    omNodeAnswers[0].isLocalLeaseRejected = true;
+    omNodeAnswers[1].isLocalLeaseRejected = true;
+    doWrite();
+
+    doRead(ReadConsistency.LOCAL_LEASE);
+    // The read falls back to the leader, but follower read stays enabled
+    assertHandledBy(2);
+    assertTrue(proxyProvider.isOmServiceSupportsFollowerRead());
+
+    // A read without a hint is still sent to a follower with the follower read consistency
+    doRead();
+    assertHandledBy(1);
+    assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(),
+        omNodeAnswers[1].lastRequest.getReadConsistencyHint());
+  }
+
+  @Test
+  void testLocalLeaseReadOnNotReadyLeaderUnknownToClient() throws Exception {
+    setupProxyProvider(3);
+    omNodeAnswers[0].isLeader = true;
+    doWrite();
+    assertHandledBy(0);
+
+    // omNode-2 is elected but not ready, while the client still believes omNode-1 is the leader
+    omNodeAnswers[0].isLeader = false;
+    omNodeAnswers[1].isLeader = true;
+    omNodeAnswers[1].isLeaderReady = false;
+
+    // The read is not retried on omNode-2 until it is ready, omNode-1 (now a follower) serves it
+    doRead(ReadConsistency.LOCAL_LEASE);
+    assertHandledBy(0);
+
+    // The next read goes to the other follower
+    doRead(ReadConsistency.LOCAL_LEASE);
+    assertHandledBy(2);
+  }
+
+  @Test
   void testUnreachableFollowers() throws Exception {
     setupProxyProvider(3);
     omNodeAnswers[2].isLeader = true;
@@ -681,6 +723,7 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
     private volatile boolean isFollowerReadSupported = true;
     private volatile boolean isThrowReadIndexException = false;
     private volatile boolean isThrowReadException = false;
+    private volatile boolean isLocalLeaseRejected = false;
     private OMRequest lastRequest;
 
     private OMProtocolAnswer clientAnswer = new OMProtocolAnswer();
@@ -734,6 +777,16 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
                   new RemoteException(
                       OMNotLeaderException.class.getCanonicalName(),
                       "OM follower read is not supported"
+                  )
+              );
+            }
+            if (isLocalLeaseRejected && omRequest.hasReadConsistencyHint()
+                && ReadConsistency.fromProto(omRequest.getReadConsistencyHint().getReadConsistency())
+                    == ReadConsistency.LOCAL_LEASE) {
+              throw new ServiceException(
+                  new RemoteException(
+                      OMNotLeaderException.class.getCanonicalName(),
+                      "Local lease check failed"
                   )
               );
             }
