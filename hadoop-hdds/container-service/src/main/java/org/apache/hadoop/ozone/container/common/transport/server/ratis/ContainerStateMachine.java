@@ -456,18 +456,10 @@ public class ContainerStateMachine extends BaseStateMachine {
     return -1;
   }
 
-  private StorageContainerException newUnsupportedException(String op) {
-    return new StorageContainerException(getGroupId() + ": " + op + " is not supported for " + replicationType,
-        ContainerProtos.Result.UNSUPPORTED_REQUEST);
-  }
-
   /** For applying log entry. */
   @Override
   public TransactionContext startTransaction(LogEntryProto entry, RaftPeerRole role) {
     final TransactionContext trx = super.startTransaction(entry, role);
-    if (replicationType == CHAINED) {
-      return trx.setException(newUnsupportedException("startTransaction"));
-    }
 
     final StateMachineLogEntryProto stateMachineLogEntry = entry.getStateMachineLogEntry();
     final ContainerCommandRequestProto logProto;
@@ -494,16 +486,8 @@ public class ContainerStateMachine extends BaseStateMachine {
 
   /** For the Leader to serve the given client request. */
   @Override
-  public TransactionContext startTransaction(RaftClientRequest request) throws IOException {
-    if (replicationType == CHAINED) {
-      return TransactionContext.newBuilder()
-          .setClientRequest(request)
-          .setStateMachine(this)
-          .setServerRole(RaftPeerRole.LEADER)
-          .build()
-          .setException(newUnsupportedException("startTransaction"));
-    }
-
+  public TransactionContext startTransaction(RaftClientRequest request)
+      throws IOException {
     long startTime = Time.monotonicNowNanos();
     final ContainerCommandRequestProto proto =
         message2ContainerCommandRequestProto(request.getMessage());
@@ -819,10 +803,6 @@ public class ContainerStateMachine extends BaseStateMachine {
    */
   ByteBuffer streamCommand(ContainerCommandRequestProto streamInit, ByteBuffer command, DataChannel channel)
       throws IOException {
-    if (replicationType == RATIS) {
-      throw newUnsupportedException("streamCommand");
-    }
-
     // unsafeWrap is okay since the command buffer can be modified after this method has returned.
     final ContainerCommandRequestProto request = ContainerCommandRequestMessage.toProto(
         UnsafeByteOperations.unsafeWrap(command), getGroupId());
@@ -1220,10 +1200,6 @@ public class ContainerStateMachine extends BaseStateMachine {
    */
   @Override
   public CompletableFuture<Message> applyTransaction(TransactionContext trx) {
-    if (replicationType == CHAINED) {
-      return JavaUtils.completeExceptionally(newUnsupportedException("applyTransaction"));
-    }
-
     long index = trx.getLogEntry().getIndex();
     try {
       // Remove the stateMachine data once both followers have caught up. If any

@@ -61,13 +61,11 @@ import org.apache.hadoop.ozone.container.keyvalue.impl.KeyValueStreamDataChannel
 import org.apache.hadoop.ozone.container.ozoneimpl.ContainerController;
 import org.apache.ozone.test.tag.Flaky;
 import org.apache.ratis.proto.RaftProtos;
-import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientRequest;
 import org.apache.ratis.protocol.RaftGroup;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftPeer;
-import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.server.DivisionInfo;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.statemachine.StateMachine;
@@ -92,7 +90,6 @@ abstract class ContainerStateMachineTests {
   private ContainerDispatcher dispatcher;
   private final OzoneConfiguration conf = new OzoneConfiguration();
   private ContainerStateMachine stateMachine;
-  private ContainerStateMachine chainedStateMachine;
   private final List<ThreadPoolExecutor> executor = IntStream.range(0, 2).mapToObj(i -> new ThreadPoolExecutor(1, 1,
       0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), new ThreadFactoryBuilder()
       .setDaemon(true)
@@ -124,26 +121,18 @@ abstract class ContainerStateMachineTests {
     when(division.getInfo()).thenReturn(info);
     when(info.isLeader()).thenReturn(isLeader);
     when(ratisServer.getServerDivision(any())).thenReturn(division);
-    stateMachine = newStateMachine(ReplicationType.RATIS, controller, ratisServer, raftServer);
-    chainedStateMachine = newStateMachine(ReplicationType.CHAINED, controller, ratisServer, raftServer);
-  }
-
-  private ContainerStateMachine newStateMachine(ReplicationType type, ContainerController controller,
-      XceiverServerRatis ratisServer, RaftServer raftServer) {
-    final ContainerStateMachine sm = new ContainerStateMachine(null, RaftGroupId.randomId(), type,
+    stateMachine = new ContainerStateMachine(null, RaftGroupId.randomId(), ReplicationType.RATIS,
         dispatcher, controller, executor, ratisServer, conf, "containerOp");
     try {
-      sm.initialize(raftServer, sm.getGroupId(), null);
+      stateMachine.initialize(raftServer, stateMachine.getGroupId(), null);
     } catch (Exception e) {
       // Ingore exception, as need init server to be closed
     }
-    return sm;
   }
 
   @AfterEach
   public void teardown() {
     stateMachine.close();
-    chainedStateMachine.close();
   }
 
   @AfterAll
@@ -408,75 +397,11 @@ abstract class ContainerStateMachineTests {
         argThat(c -> DispatcherContext.op(c) == DispatcherContext.Op.STREAM_LINK));
   }
 
-  @Test
-  public void testChainedStartTransactionUnsupported() throws Exception {
-    final ContainerProtos.ContainerCommandRequestProto putBlock = newPutBlock(1, newBlockID());
-    final RaftClientRequest request = RaftClientRequest.newBuilder()
-        .setClientId(ClientId.randomId())
-        .setServerId(RaftPeerId.valueOf("s0"))
-        .setGroupId(RaftGroupId.randomId())
-        .setCallId(1)
-        .setMessage(ContainerCommandRequestMessage.toMessage(putBlock, null))
-        .setType(RaftClientRequest.writeRequestType())
-        .build();
-
-    final TransactionContext trx = chainedStateMachine.startTransaction(request);
-    assertUnsupported(trx.getException());
-    verify(dispatcher, never()).validateContainerCommand(any());
-  }
-
-  @Test
-  public void testChainedFollowerStartTransactionUnsupported() {
-    final ContainerProtos.ContainerCommandRequestProto putBlock = newPutBlock(1, newBlockID());
-    final RaftProtos.LogEntryProto entry = RaftProtos.LogEntryProto.newBuilder()
-        .setTerm(1)
-        .setIndex(1)
-        .setStateMachineLogEntry(RaftProtos.StateMachineLogEntryProto.newBuilder()
-            .setLogData(ContainerCommandRequestMessage.toMessage(putBlock, null).getContent()))
-        .build();
-
-    final TransactionContext trx = chainedStateMachine.startTransaction(entry, RaftProtos.RaftPeerRole.FOLLOWER);
-    assertUnsupported(trx.getException());
-  }
-
-  @Test
-  public void testChainedApplyTransactionUnsupported() {
-    final ExecutionException e = assertThrows(ExecutionException.class,
-        () -> chainedStateMachine.applyTransaction(mock(TransactionContext.class)).get());
-    assertUnsupported(e.getCause());
-    verify(dispatcher, never()).dispatch(any(), any());
-  }
-
-  @Test
-  public void testRatisStreamCommandUnsupported() throws Exception {
-    final KeyValueStreamDataChannel channel = mock(KeyValueStreamDataChannel.class);
-    final StateMachine.DataStream stream = setUpStream(stateMachine, channel, ContainerProtos.Type.StreamInit,
-        new AtomicReference<>());
-
-    final ExecutionException e = assertThrows(ExecutionException.class,
-        () -> stream.onCommand(newPutBlockCommand(), 0).get());
-    assertUnsupported(e.getCause());
-    verify(dispatcher, never()).dispatch(argThat(r -> r.getCmdType() == ContainerProtos.Type.PutBlock), any());
-  }
-
-  private static void assertUnsupported(Throwable t) {
-    final StorageContainerException sce = assertInstanceOf(StorageContainerException.class, t);
-    assertEquals(ContainerProtos.Result.UNSUPPORTED_REQUEST, sce.getResult());
-  }
-
-  /** Set up a stream in a CHAINED pipeline since stream commands are only supported in CHAINED pipelines. */
   private StateMachine.DataStream setUpStream(StateMachine.DataChannel channel) throws Exception {
-    return setUpStream(chainedStateMachine, channel, ContainerProtos.Type.StreamInit, new AtomicReference<>());
+    return setUpStream(channel, ContainerProtos.Type.StreamInit, new AtomicReference<>());
   }
 
   private StateMachine.DataStream setUpStream(StateMachine.DataChannel channel, ContainerProtos.Type streamInitType,
-      AtomicReference<CheckedConsumer<ContainerProtos.ContainerCommandRequestProto, IOException>> closePutBlock)
-      throws Exception {
-    return setUpStream(stateMachine, channel, streamInitType, closePutBlock);
-  }
-
-  private StateMachine.DataStream setUpStream(ContainerStateMachine sm, StateMachine.DataChannel channel,
-      ContainerProtos.Type streamInitType,
       AtomicReference<CheckedConsumer<ContainerProtos.ContainerCommandRequestProto, IOException>> closePutBlock)
       throws Exception {
     when(dispatcher.dispatch(any(), any())).thenReturn(ContainerProtos.ContainerCommandResponseProto.newBuilder()
@@ -485,7 +410,7 @@ abstract class ContainerStateMachineTests {
       closePutBlock.set(invocation.getArgument(1));
       return channel;
     });
-    return sm.stream(newStreamRequest(streamInitType)).get();
+    return stateMachine.stream(newStreamRequest(streamInitType)).get();
   }
 
   private RaftClientRequest newStreamRequest(ContainerProtos.Type streamInitType) {
