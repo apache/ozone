@@ -32,6 +32,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.RandomStringUtils;
+import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.ozone.OzoneFsShell;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.IOUtils;
@@ -44,7 +45,7 @@ import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
-import org.apache.hadoop.ozone.om.KeyManagerImpl;
+import org.apache.hadoop.ozone.om.KeyManager;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.OMStorage;
 import org.apache.hadoop.ozone.om.OmSnapshotManager;
@@ -116,7 +117,7 @@ public class TestOzoneSnapshotRestore {
     client = cluster.newClient();
     store = client.getObjectStore();
 
-    KeyManagerImpl keyManager = (KeyManagerImpl) HddsWhiteboxTestUtils
+    KeyManager keyManager = (KeyManager) HddsWhiteboxTestUtils
             .getInternalState(leaderOzoneManager, "keyManager");
     // stop the deletion services so that keys can still be read
     keyManager.stop();
@@ -126,7 +127,8 @@ public class TestOzoneSnapshotRestore {
 
   @AfterAll
   public void tearDown() throws Exception {
-    IOUtils.closeQuietly(client);
+    // Snapshot restore commands cache filesystems; release their clients before the cluster's leak check.
+    IOUtils.closeQuietly(client, FileSystem::closeAll);
     if (cluster != null) {
       cluster.shutdown();
     }

@@ -43,6 +43,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +68,8 @@ import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.scm.server.upgrade.FinalizationStateManager;
 import org.apache.hadoop.hdds.scm.server.upgrade.ScmVersionManager;
 import org.apache.hadoop.hdds.scm.upgrade.FinalizationStateManagerTestImpl;
+import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.Table;
@@ -80,8 +83,10 @@ import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftGroupMemberId;
+import org.apache.ratis.protocol.RaftPeer;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.server.DivisionInfo;
+import org.apache.ratis.server.RaftConfiguration;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.statemachine.TransactionContext;
@@ -106,6 +111,10 @@ public class TestSCMStateMachine {
   private final RaftPeerId followerId = RaftPeerId.valueOf("follower");
   private final RaftPeerId leaderId = RaftPeerId.valueOf("leader");
 
+  private volatile List<RaftPeer> currentPeers = Collections.singletonList(
+      RaftPeer.newBuilder().setId(followerId).build());
+
+  private StorageContainerManager mockScm;
   private SCMMetrics metrics;
   private SCMDatanodeProtocolServer datanodeProtocolServer;
   private SCMSafeModeManager safeModeManager;
@@ -113,7 +122,7 @@ public class TestSCMStateMachine {
 
   @BeforeEach
   void setUp() {
-    StorageContainerManager scm = mock(StorageContainerManager.class);
+    mockScm = mock(StorageContainerManager.class);
     metrics = SCMMetrics.create("scm1");
     SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
     datanodeProtocolServer = mock(SCMDatanodeProtocolServer.class);
@@ -124,13 +133,17 @@ public class TestSCMStateMachine {
     SCMRatisServer ratisServer = mock(SCMRatisServer.class);
     RaftServer.Division division = mock(RaftServer.Division.class);
     DivisionInfo divisionInfo = mock(DivisionInfo.class);
+    RaftConfiguration raftConf = mock(RaftConfiguration.class);
 
-    when(scm.getMetrics()).thenReturn(metrics);
-    when(scm.isStopped()).thenAnswer(invocation -> scmStopped.get());
-    when(scm.getScmContext()).thenReturn(scmContext);
-    when(scm.getScmHAManager()).thenReturn(haManager);
-    when(scm.getDatanodeProtocolServer()).thenReturn(datanodeProtocolServer);
-    when(scm.getScmSafeModeManager()).thenReturn(safeModeManager);
+    when(mockScm.getMetrics()).thenReturn(metrics);
+    when(mockScm.getScmId()).thenReturn(followerId.toString());
+    when(division.getRaftConf()).thenReturn(raftConf);
+    when(raftConf.getCurrentPeers()).thenAnswer(invocation -> currentPeers);
+    when(mockScm.isStopped()).thenAnswer(invocation -> scmStopped.get());
+    when(mockScm.getScmContext()).thenReturn(scmContext);
+    when(mockScm.getScmHAManager()).thenReturn(haManager);
+    when(mockScm.getDatanodeProtocolServer()).thenReturn(datanodeProtocolServer);
+    when(mockScm.getScmSafeModeManager()).thenReturn(safeModeManager);
     when(haManager.getRatisServer()).thenReturn(ratisServer);
     when(ratisServer.getDivision()).thenReturn(division);
     when(division.getInfo()).thenReturn(divisionInfo);
@@ -145,7 +158,7 @@ public class TestSCMStateMachine {
     when(buffer.getLatestTrxInfo()).thenReturn(
         TransactionInfo.valueOf(TermIndex.valueOf(0, 0)));
 
-    stateMachine = new SCMStateMachine(scm, buffer, RETRY_INTERVAL, retryClock::get);
+    stateMachine = new SCMStateMachine(mockScm, buffer, RETRY_INTERVAL, retryClock::get);
   }
 
   @AfterEach
@@ -158,6 +171,39 @@ public class TestSCMStateMachine {
   void testRatisEventsRecording() {
     stateMachine.notifyConfigurationChanged(1, 1, RaftProtos.RaftConfigurationProto.getDefaultInstance());
     assertTrue(metrics.getRatisEvents().contains("Configuration changed at term index"));
+  }
+
+  @Test
+  void testNotifyServerShutdownTerminatesScm() {
+    stateMachine.notifyServerShutdown(RaftProtos.RoleInfoProto.getDefaultInstance(), true);
+
+    verify(mockScm, timeout(5000)).shutDown(anyString());
+  }
+
+  @Test
+  void testNotifyServerShutdownExitsCleanlyWhenScmIsDecommissioned() throws Exception {
+    ExitUtils.disableSystemExit();
+    ExitUtils.clear();
+    try {
+      currentPeers = Collections.singletonList(RaftPeer.newBuilder().setId(leaderId).build());
+      stateMachine.notifyServerShutdown(RaftProtos.RoleInfoProto.getDefaultInstance(), true);
+
+      // close() runs asynchronously and records the exit only after scm.stop()
+      GenericTestUtils.waitFor(ExitUtils::isTerminated, 10, 5000);
+      verify(mockScm, timeout(5000)).stop();
+      verify(mockScm, never()).shutDown(anyString());
+      assertThat(ExitUtils.getFirstExitException().getStatus()).isZero();
+    } finally {
+      ExitUtils.clear();
+    }
+  }
+
+  @Test
+  void testNotifyServerShutdownIgnoredWhenScmStopped() {
+    scmStopped.set(true);
+    stateMachine.notifyServerShutdown(RaftProtos.RoleInfoProto.getDefaultInstance(), true);
+
+    verify(mockScm, after(500).never()).shutDown(anyString());
   }
 
   @Test
@@ -278,6 +324,17 @@ public class TestSCMStateMachine {
 
       assertThat(bootstrap.getIsStateMachineReady()).isFalse();
       assertThat(bootstrap.getLatestSnapshot()).isNull();
+    }
+  }
+
+  @Test
+  void testBootstrapStateMachineTerminatesOnApplyTransaction() throws Exception {
+    ExitUtils.disableSystemExit();
+    try (SCMStateMachine bootstrap = new SCMStateMachine()) {
+      assertThrows(ExitUtils.ExitException.class,
+          () -> bootstrap.applyTransaction(newTransaction(RequestType.CONTAINER, 1)));
+    } finally {
+      ExitUtils.clear();
     }
   }
 
@@ -442,6 +499,53 @@ public class TestSCMStateMachine {
   }
 
   @Test
+  public void testApplyTransactionContinuesTheRequestTrace() throws Exception {
+    SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
+    SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, succeedingInvoker());
+
+    try (TestSpanCollector spans = TestSpanCollector.install("scm-state-machine-test")) {
+      // Encoded under a span like SCMRatisServerImpl#submitRequest does. Ratis then applies it on its own threads,
+      // which is simulated here by applying outside of the span.
+      TransactionContext trx = TracingUtil.executeInNewSpan("submit", () -> newTransaction(RequestType.PIPELINE, 7));
+
+      applyingStateMachine.applyTransaction(trx).get();
+
+      spans.assertParent("SCMStateMachine.applyTransaction", "submit");
+      spans.assertNotError("SCMStateMachine.applyTransaction");
+    }
+  }
+
+  @Test
+  public void testApplyTransactionWithoutTraceCreatesNoSpan() throws Exception {
+    SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
+    SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, succeedingInvoker());
+
+    try (TestSpanCollector spans = TestSpanCollector.install("scm-state-machine-test")) {
+      applyingStateMachine.applyTransaction(newTransaction(RequestType.PIPELINE, 7)).get();
+
+      spans.assertNoSpan("SCMStateMachine.applyTransaction");
+    }
+  }
+
+  @Test
+  public void testRejectedTransactionIsRecordedOnTheApplySpan() throws Exception {
+    SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
+    ScmInvoker<?> invoker = mock(ScmInvoker.class);
+    when(invoker.invokeLocal(anyString(), any()))
+        .thenThrow(new SCMException("rejected", ResultCodes.FAILED_TO_FIND_CONTAINER));
+    SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, invoker);
+
+    try (TestSpanCollector spans = TestSpanCollector.install("scm-state-machine-test")) {
+      TransactionContext trx = TracingUtil.executeInNewSpan("submit", () -> newTransaction(RequestType.PIPELINE, 3));
+
+      assertTrue(applyingStateMachine.applyTransaction(trx).isCompletedExceptionally());
+
+      spans.assertError("SCMStateMachine.applyTransaction", "rejected");
+      spans.assertExceptionRecorded("SCMStateMachine.applyTransaction", SCMException.class);
+    }
+  }
+
+  @Test
   public void testFlushCheckedForEveryAppliedTransaction() throws Exception {
     SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
     SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, succeedingInvoker());
@@ -483,6 +587,43 @@ public class TestSCMStateMachine {
           () -> applyingStateMachine.applyTransaction(newTransaction(RequestType.PIPELINE, 9)));
 
       verify(buffer).endApplyingTransaction();
+    } finally {
+      ExitUtils.clear();
+    }
+  }
+
+  @Test
+  public void testFlushFailureIsRecordedOnTheApplySpan() throws Exception {
+    ExitUtils.disableSystemExit();
+    try (TestSpanCollector spans = TestSpanCollector.install("scm-state-machine-test")) {
+      SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
+      doThrow(new IllegalStateException("injected flush failure")).when(buffer).flushIfPendingLimitReached();
+      SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, succeedingInvoker());
+      TransactionContext trx = TracingUtil.executeInNewSpan("submit", () -> newTransaction(RequestType.PIPELINE, 9));
+
+      assertThrows(ExitUtils.ExitException.class, () -> applyingStateMachine.applyTransaction(trx));
+
+      spans.assertError("SCMStateMachine.applyTransaction", "injected flush failure");
+      spans.assertExceptionRecorded("SCMStateMachine.applyTransaction", IllegalStateException.class);
+    } finally {
+      ExitUtils.clear();
+    }
+  }
+
+  @Test
+  public void testUnexpectedApplyFailureIsRecordedOnTheApplySpan() throws Exception {
+    ExitUtils.disableSystemExit();
+    try (TestSpanCollector spans = TestSpanCollector.install("scm-state-machine-test")) {
+      SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
+      ScmInvoker<?> invoker = mock(ScmInvoker.class);
+      when(invoker.invokeLocal(anyString(), any())).thenThrow(new IllegalStateException("unexpected"));
+      SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, invoker);
+      TransactionContext trx = TracingUtil.executeInNewSpan("submit", () -> newTransaction(RequestType.PIPELINE, 4));
+
+      assertThrows(ExitUtils.ExitException.class, () -> applyingStateMachine.applyTransaction(trx));
+
+      spans.assertError("SCMStateMachine.applyTransaction", "unexpected");
+      spans.assertExceptionRecorded("SCMStateMachine.applyTransaction", IllegalStateException.class);
     } finally {
       ExitUtils.clear();
     }

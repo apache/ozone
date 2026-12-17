@@ -38,6 +38,11 @@ public class OmReadOnlyLock implements IOzoneManagerLock {
   }
 
   @Override
+  public OMLockDetails acquireReadLock(Resource resource, String key1, String key2, String key3) {
+    return EMPTY_DETAILS_LOCK_ACQUIRED;
+  }
+
+  @Override
   public OMLockDetails acquireReadLock(Resource resource, String... keys) {
     return EMPTY_DETAILS_LOCK_ACQUIRED;
   }
@@ -54,6 +59,11 @@ public class OmReadOnlyLock implements IOzoneManagerLock {
 
   @Override
   public OMLockDetails acquireWriteLock(Resource resource, String key1, String key2) {
+    return EMPTY_DETAILS_LOCK_NOT_ACQUIRED;
+  }
+
+  @Override
+  public OMLockDetails acquireWriteLock(Resource resource, String key1, String key2, String key3) {
     return EMPTY_DETAILS_LOCK_NOT_ACQUIRED;
   }
 
@@ -93,6 +103,11 @@ public class OmReadOnlyLock implements IOzoneManagerLock {
   }
 
   @Override
+  public OMLockDetails releaseWriteLock(Resource resource, String key1, String key2, String key3) {
+    return EMPTY_DETAILS_LOCK_NOT_ACQUIRED;
+  }
+
+  @Override
   public OMLockDetails releaseWriteLock(Resource resource, String... keys) {
     return EMPTY_DETAILS_LOCK_NOT_ACQUIRED;
   }
@@ -114,6 +129,11 @@ public class OmReadOnlyLock implements IOzoneManagerLock {
 
   @Override
   public OMLockDetails releaseReadLock(Resource resource, String key1, String key2) {
+    return EMPTY_DETAILS_LOCK_NOT_ACQUIRED;
+  }
+
+  @Override
+  public OMLockDetails releaseReadLock(Resource resource, String key1, String key2, String key3) {
     return EMPTY_DETAILS_LOCK_NOT_ACQUIRED;
   }
 

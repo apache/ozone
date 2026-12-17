@@ -40,7 +40,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.scm.client.HddsClientUtils;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -53,6 +52,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.AwsRoleArnValidator;
 import org.apache.hadoop.ozone.om.helpers.S3STSUtils;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
@@ -132,7 +132,7 @@ public class S3AssumeRoleRequest extends OMClientRequest {
       // The original AssumeRole request is converted to an UpdateAssumeRoleRequest with the generated
       // values. This update request will be submitted to Ratis and replicated across all OMs.
       // All OMs in HA mode therefore will have identical audit logs with the same tempAccessKeyId.
-      S3STSUtils.validateDuration(durationSeconds);
+      S3STSUtils.validateDuration(durationSeconds, ozoneManager.getS3StsMinDurationSeconds());
       S3STSUtils.validateRoleSessionName(roleSessionName);
       final String targetRoleName = AwsRoleArnValidator.validateAndExtractRoleNameFromArn(roleArn);
 
@@ -452,7 +452,8 @@ public class S3AssumeRoleRequest extends OMClientRequest {
         null :
         resolveGrantsAgainstBucketLinks(
             IamSessionPolicyResolver.resolve(awsIamPolicy, volumeName, IamSessionPolicyResolver.AuthorizerType.RANGER),
-            (linkVolume, linkBucket) -> ozoneManager.resolveBucketLink(Pair.of(linkVolume, linkBucket), true, false));
+            (linkVolume, linkBucket) ->
+                ozoneManager.resolveBucketLink(new VolumeBucket(linkVolume, linkBucket), true, false));
 
     return ozoneManager.getAccessAuthorizer().generateAssumeRoleSessionPolicy(
         new org.apache.hadoop.ozone.security.acl.AssumeRoleRequest(
@@ -481,7 +482,7 @@ public class S3AssumeRoleRequest extends OMClientRequest {
       return grants;
     }
 
-    final Map<Pair<String, String>, ResolvedBucket> resolutionCache = new HashMap<>();
+    final Map<VolumeBucket, ResolvedBucket> resolutionCache = new HashMap<>();
     final Set<IOzoneObj> linkFollowObjects = new LinkedHashSet<>();
     final Set<OzoneGrant> resolvedGrants = new LinkedHashSet<>();
 
@@ -509,7 +510,7 @@ public class S3AssumeRoleRequest extends OMClientRequest {
    * wildcard buckets) are returned unchanged.
    */
   private static IOzoneObj resolveObjectAgainstBucketLink(OzoneObj object, BucketLinkResolver linkResolver,
-      Map<Pair<String, String>, ResolvedBucket> resolutionCache, Set<IOzoneObj> linkFollowObjects)
+      Map<VolumeBucket, ResolvedBucket> resolutionCache, Set<IOzoneObj> linkFollowObjects)
       throws IOException {
     final OzoneObj.ResourceType resourceType = object.getResourceType();
     if (resourceType != OzoneObj.ResourceType.BUCKET
@@ -526,7 +527,7 @@ public class S3AssumeRoleRequest extends OMClientRequest {
       return object;
     }
 
-    final Pair<String, String> requested = Pair.of(volumeName, bucketName);
+    final VolumeBucket requested = new VolumeBucket(volumeName, bucketName);
     ResolvedBucket resolved = resolutionCache.get(requested);
     if (resolved == null) {
       resolved = linkResolver.resolve(volumeName, bucketName);
@@ -537,9 +538,9 @@ public class S3AssumeRoleRequest extends OMClientRequest {
     }
 
     final Set<String> chainVolumes = new LinkedHashSet<>();
-    for (Pair<String, String> link : resolved.linkChain()) {
-      linkFollowObjects.add(newResourceObj(OzoneObj.ResourceType.BUCKET, link.getLeft(), link.getRight()));
-      chainVolumes.add(link.getLeft());
+    for (VolumeBucket link : resolved.linkChain()) {
+      linkFollowObjects.add(newResourceObj(OzoneObj.ResourceType.BUCKET, link.getVolumeName(), link.getBucketName()));
+      chainVolumes.add(link.getVolumeName());
     }
     chainVolumes.add(resolved.realVolume());
     chainVolumes.remove(volumeName);

@@ -55,7 +55,8 @@ public class RDBCheckpointManager implements Closeable {
    * @param name name of checkpoint dir, (null for default name)
    * @return RocksDB specific Checkpoint information object.
    */
-  public RocksDBCheckpoint createCheckpoint(String parentDir, String name) {
+  public RocksDBCheckpoint createCheckpoint(String parentDir, String name)
+      throws RocksDatabaseException {
     try {
       long currentTime = System.currentTimeMillis();
 
@@ -97,8 +98,12 @@ public class RDBCheckpointManager implements Closeable {
           duration);
     } catch (IOException e) {
       LOG.error("Unable to create RocksDB Snapshot.", e);
+      if (e instanceof RocksDatabaseException) {
+        throw (RocksDatabaseException) e;
+      }
+      throw new RocksDatabaseException(
+          "Unable to create RocksDB Snapshot.", e);
     }
-    return null;
   }
 
   /**
@@ -107,7 +112,8 @@ public class RDBCheckpointManager implements Closeable {
    * @param parentDir The directory where the checkpoint needs to be created.
    * @return RocksDB specific Checkpoint information object.
    */
-  public RocksDBCheckpoint createCheckpoint(String parentDir) {
+  public RocksDBCheckpoint createCheckpoint(String parentDir)
+      throws RocksDatabaseException {
     return createCheckpoint(parentDir, null);
   }
 

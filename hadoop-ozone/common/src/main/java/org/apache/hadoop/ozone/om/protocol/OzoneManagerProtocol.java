@@ -44,6 +44,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -267,10 +268,10 @@ public interface OzoneManagerProtocol
    *
    * @param args the key to commit
    * @param clientID the client identification
-   * @return the modification time of the committed key in epoch milliseconds
+   * @return the modification time and lifecycle expiration of the committed key
    * @throws IOException
    */
-  default long commitKey(OmKeyArgs args, long clientID)
+  default OmKeyCommitInfo commitKey(OmKeyArgs args, long clientID)
       throws IOException {
     throw new UnsupportedOperationException("OzoneManager does not require " +
         "this to be implemented, as write requests use a new approach.");
@@ -661,7 +662,7 @@ public interface OzoneManagerProtocol
 
   /**
    * Returns list of parts of a multipart upload key.
-   * @param volumeName
+   * @param volumeName volume name
    * @param bucketName
    * @param keyName
    * @param uploadID
@@ -674,7 +675,7 @@ public interface OzoneManagerProtocol
       int maxParts)  throws IOException;
 
   /**
-   * List in-flight uploads.
+   * List in-flight uploads in the given volume.
    * withPagination is for backward compatible as older listMultipartUploads does
    * not support pagination.
    */

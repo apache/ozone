@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.om.request.s3.security;
 
 import static java.util.Collections.emptySet;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -44,7 +45,6 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.security.symmetric.ManagedSecretKey;
 import org.apache.hadoop.hdds.security.symmetric.SecretKeySignerClient;
@@ -57,6 +57,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OMAuditLogger;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AssumeRoleRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AssumeRoleResponse;
@@ -123,6 +124,7 @@ public class TestS3AssumeRoleRequest {
 
     final OzoneConfiguration configuration = new OzoneConfiguration();
     when(ozoneManager.getConfiguration()).thenReturn(configuration);
+    when(ozoneManager.getS3StsMinDurationSeconds()).thenReturn(900);
     when(ozoneManager.isS3MultiTenancyEnabled()).thenReturn(false);
 
     final SecretKeySignerClient secretKeyClient = mock(SecretKeySignerClient.class);
@@ -246,6 +248,47 @@ public class TestS3AssumeRoleRequest {
     verify(accessAuthorizer).generateAssumeRoleSessionPolicy(
         any(org.apache.hadoop.ozone.security.acl.AssumeRoleRequest.class));
     assertMarkForAuditCalled(requestWithCredentials);
+  }
+
+  @Test
+  public void testValidDurationWithTestMinOverride() throws IOException {
+    when(ozoneManager.getS3StsMinDurationSeconds()).thenReturn(5);
+
+    final OMRequest omRequest = baseOmRequestBuilder()
+        .setAssumeRoleRequest(
+            AssumeRoleRequest.newBuilder()
+                .setRoleArn(ROLE_ARN_1)
+                .setRoleSessionName(SESSION_NAME)
+                .setDurationSeconds(5)
+                .setRequestId(REQUEST_ID)
+        ).build();
+
+    final S3AssumeRoleRequest request = new S3AssumeRoleRequest(omRequest, CLOCK);
+    final OMRequest preExecutedRequest = request.preExecute(ozoneManager);
+
+    assertLeaderGeneratedAssumeRoleFields(preExecutedRequest, 5);
+  }
+
+  @Test
+  public void testInvalidDurationBelowTestMinOverride() {
+    when(ozoneManager.getS3StsMinDurationSeconds()).thenReturn(5);
+
+    final OMRequest omRequest = baseOmRequestBuilder()
+        .setAssumeRoleRequest(
+            AssumeRoleRequest.newBuilder()
+                .setRoleArn(ROLE_ARN_1)
+                .setRoleSessionName(SESSION_NAME)
+                .setDurationSeconds(4)
+                .setRequestId(REQUEST_ID)
+        ).build();
+
+    final S3AssumeRoleRequest request = new S3AssumeRoleRequest(omRequest, CLOCK);
+    final OMException exception = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+
+    assertThat(exception.getResult()).isEqualTo(OMException.ResultCodes.INVALID_REQUEST);
+    assertEquals(
+        "Invalid Value: DurationSeconds must be a number between 5 and 43200 seconds", exception.getMessage());
+    assertMarkForAuditCalled(request);
   }
 
   @Test
@@ -697,7 +740,7 @@ public class TestS3AssumeRoleRequest {
 
     final Set<OzoneGrant> result = S3AssumeRoleRequest.resolveGrantsAgainstBucketLinks(
         grants, (volume, bucket) -> resolved(
-            volume, bucket, "s3v", "iceberg", Pair.of("s3v", "s3v-iceberg")));
+            volume, bucket, "s3v", "iceberg", new VolumeBucket("s3v", "s3v-iceberg")));
 
     final IOzoneObj linkBucket = obj(OzoneObj.ResourceType.BUCKET, "s3v", "s3v-iceberg", null);
     final Set<IOzoneObj> allObjects = allObjectsIn(result);
@@ -725,7 +768,7 @@ public class TestS3AssumeRoleRequest {
 
     final Set<OzoneGrant> result = S3AssumeRoleRequest.resolveGrantsAgainstBucketLinks(
         grants, (volume, bucket) -> resolved(
-            volume, bucket, "s3v", "iceberg", Pair.of("s3v", "s3v-iceberg")));
+            volume, bucket, "s3v", "iceberg", new VolumeBucket("s3v", "s3v-iceberg")));
 
     final IOzoneObj linkBucket = obj(OzoneObj.ResourceType.BUCKET, "s3v", "s3v-iceberg", null);
     final Set<IOzoneObj> allObjects = allObjectsIn(result);
@@ -750,7 +793,7 @@ public class TestS3AssumeRoleRequest {
 
     final Set<OzoneGrant> result = S3AssumeRoleRequest.resolveGrantsAgainstBucketLinks(
         grants, (volume, bucket) -> resolved(
-            volume, bucket, "tenantvol", "iceberg", Pair.of("s3v", "s3v-iceberg")));
+            volume, bucket, "tenantvol", "iceberg", new VolumeBucket("s3v", "s3v-iceberg")));
 
     final IOzoneObj linkBucket = obj(OzoneObj.ResourceType.BUCKET, "s3v", "s3v-iceberg", null);
     final IOzoneObj sourceVolume = obj(OzoneObj.ResourceType.VOLUME, "tenantvol", null, null);
@@ -807,7 +850,7 @@ public class TestS3AssumeRoleRequest {
 
     final Set<OzoneGrant> result = S3AssumeRoleRequest.resolveGrantsAgainstBucketLinks(
         grants, (volume, bucket) -> resolved(
-            volume, bucket, "s3v", "source", Pair.of("s3v", "linkA"), Pair.of("s3v", "linkB")));
+            volume, bucket, "s3v", "source", new VolumeBucket("s3v", "linkA"), new VolumeBucket("s3v", "linkB")));
 
     final IOzoneObj linkA = obj(OzoneObj.ResourceType.BUCKET, "s3v", "linkA", null);
     final IOzoneObj linkB = obj(OzoneObj.ResourceType.BUCKET, "s3v", "linkB", null);
@@ -829,7 +872,7 @@ public class TestS3AssumeRoleRequest {
 
     final Set<OzoneGrant> result = S3AssumeRoleRequest.resolveGrantsAgainstBucketLinks(
         grants, (volume, bucket) -> resolved(
-            volume, bucket, "tenant", "source", Pair.of("s3v", "linkA"), Pair.of("tenant", "linkB")));
+            volume, bucket, "tenant", "source", new VolumeBucket("s3v", "linkA"), new VolumeBucket("tenant", "linkB")));
 
     final IOzoneObj linkA = obj(OzoneObj.ResourceType.BUCKET, "s3v", "linkA", null);
     final IOzoneObj linkB = obj(OzoneObj.ResourceType.BUCKET, "tenant", "linkB", null);
@@ -854,8 +897,8 @@ public class TestS3AssumeRoleRequest {
                 obj(OzoneObj.ResourceType.KEY, "s3v", "s3v-iceberg", "*")),
             EnumSet.of(ACLType.READ), Collections.singleton("GetObject")));
 
-    when(ozoneManager.resolveBucketLink(Pair.of("s3v", "s3v-iceberg"), true, false))
-        .thenReturn(resolved("s3v", "s3v-iceberg", "s3v", "iceberg", Pair.of("s3v", "s3v-iceberg")));
+    when(ozoneManager.resolveBucketLink(new VolumeBucket("s3v", "s3v-iceberg"), true, false))
+        .thenReturn(resolved("s3v", "s3v-iceberg", "s3v", "iceberg", new VolumeBucket("s3v", "s3v-iceberg")));
 
     try (MockedStatic<IamSessionPolicyResolver> resolverMock = mockStatic(IamSessionPolicyResolver.class)) {
       resolverMock.when(() -> IamSessionPolicyResolver.resolve(
@@ -880,12 +923,11 @@ public class TestS3AssumeRoleRequest {
     assertThat(allObjects).contains(obj(OzoneObj.ResourceType.BUCKET, "s3v", "s3v-iceberg", null));
     assertThat(allObjects).doesNotContain(obj(OzoneObj.ResourceType.KEY, "s3v", "s3v-iceberg", "*"));
 
-    verify(ozoneManager).resolveBucketLink(Pair.of("s3v", "s3v-iceberg"), true, false);
+    verify(ozoneManager).resolveBucketLink(new VolumeBucket("s3v", "s3v-iceberg"), true, false);
   }
 
-  @SafeVarargs
   private static ResolvedBucket resolved(String requestedVol, String requestedBucket, String realVol, String realBucket,
-      Pair<String, String>... linkChain) {
+      VolumeBucket... linkChain) {
     return new ResolvedBucket(
         requestedVol, requestedBucket, realVol, realBucket, "owner",
         BucketLayout.OBJECT_STORE, Arrays.asList(linkChain));

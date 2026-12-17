@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.recon.chatbot.llm;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.inject.Inject;
 import com.google.inject.Singleton;
 import dev.langchain4j.agent.tool.ToolExecutionRequest;
@@ -227,7 +228,8 @@ public class LangChain4jDispatcher implements LLMClient {
    * Converts our internal {@link ToolSpec} list into LangChain4j {@link ToolSpecification}s,
    * mapping each parameter to a JSON-schema-like {@code {type: ...}} property.
    */
-  private List<ToolSpecification> toLangChain4jToolSpecs(List<ToolSpec> tools) {
+  @VisibleForTesting
+  static List<ToolSpecification> toLangChain4jToolSpecs(List<ToolSpec> tools) {
     List<ToolSpecification> toolSpecs = new ArrayList<>();
     for (ToolSpec spec : tools) {
       ToolSpecification.Builder specBuilder = ToolSpecification.builder()
@@ -236,15 +238,23 @@ public class LangChain4jDispatcher implements LLMClient {
       if (spec.getParametersSchema() != null && !spec.getParametersSchema().isEmpty()) {
         Map<String, Map<String, Object>> props = new HashMap<>();
         for (Map.Entry<String, Object> entry : spec.getParametersSchema().entrySet()) {
-          Map<String, Object> typeMap = new HashMap<>();
-          typeMap.put("type", entry.getValue());
-          props.put(entry.getKey(), typeMap);
+          Object raw = entry.getValue();
+          Map<String, Object> propSchema;
+          if (raw instanceof Map) {
+            propSchema = new HashMap<>((Map<String, Object>) raw);
+          } else {
+            propSchema = new HashMap<>();
+            propSchema.put("type", raw);
+          }
+          props.put(entry.getKey(), propSchema);
         }
-        ToolParameters toolParams = ToolParameters.builder()
+        ToolParameters.Builder paramsBuilder = ToolParameters.builder()
             .type("object")
-            .properties(props)
-            .build();
-        specBuilder.parameters(toolParams);
+            .properties(props);
+        if (spec.getRequired() != null && !spec.getRequired().isEmpty()) {
+          paramsBuilder.required(spec.getRequired());
+        }
+        specBuilder.parameters(paramsBuilder.build());
       }
       toolSpecs.add(specBuilder.build());
     }

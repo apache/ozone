@@ -20,9 +20,11 @@ package org.apache.hadoop.ozone;
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.NET_TOPOLOGY_NODE_SWITCH_MAPPING_IMPL_KEY;
 import static org.apache.hadoop.hdds.protocol.MockDatanodeDetails.randomDatanodeDetails;
 import static org.apache.hadoop.hdds.scm.net.NetConstants.ROOT_LEVEL;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -34,6 +36,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -43,6 +46,7 @@ import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline;
 import org.apache.hadoop.hdds.scm.ha.SCMContext;
 import org.apache.hadoop.hdds.scm.ha.SCMHAManagerStub;
+import org.apache.hadoop.hdds.scm.net.Node;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
 import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
@@ -94,7 +98,7 @@ public class TestOMSortDatanodes {
     config = new OzoneConfiguration();
     config.set(HddsConfigKeys.OZONE_METADATA_DIRS, dir.toString());
     config.set(NET_TOPOLOGY_NODE_SWITCH_MAPPING_IMPL_KEY,
-        StaticMapping.class.getName());
+        CountingStaticMapping.class.getName());
     config.set(OzoneConfigKeys.OZONE_NETWORK_TOPOLOGY_AWARE_READ_KEY, "true");
     List<DatanodeDetails> datanodes = new ArrayList<>(NODE_COUNT);
     List<String> nodeMapping = new ArrayList<>(NODE_COUNT);
@@ -127,8 +131,14 @@ public class TestOMSortDatanodes {
     keyManager = omTestManagers.getKeyManager();
 
     // A key whose only block is in a pipeline of all datanodes, so listStatus sorts all of them for the client.
+    // The pipeline nodes are deserialized from protobuf, as OM gets them from SCM: they are not linked into OM's
+    // cluster map.
     OMRequestTestUtils.addVolumeAndBucketToDB(VOLUME, BUCKET, om.getMetadataManager(), BucketLayout.LEGACY);
-    Pipeline pipeline = MockPipeline.createPipeline(new ArrayList<>(nodeManager.getAllNodes()));
+    List<DatanodeDetails> rpcNodes = new ArrayList<>();
+    for (DatanodeDetails dn : nodeManager.getAllNodes()) {
+      rpcNodes.add(DatanodeDetails.getFromProtoBuf(dn.getProtoBufMessage()));
+    }
+    Pipeline pipeline = MockPipeline.createPipeline(rpcNodes);
     OmKeyLocationInfo location = new OmKeyLocationInfo.Builder()
         .setBlockID(new BlockID(CONTAINER_ID, 1))
         .setPipeline(pipeline)
@@ -223,8 +233,7 @@ public class TestOMSortDatanodes {
   @Test
   public void sortDatanodesForWriteSortsRpcDeserializedPipeline() {
     // Pipeline nodes arrive from SCM over RPC as deserialized DatanodeDetails
-    // with no topology linkage; the write sort must resolve them to OM's cluster
-    // map, otherwise every node is equidistant (MAX) and the order is random.
+    // with no topology linkage; the write sort must still order them by rack.
     List<DatanodeDetails> rpcNodes = new ArrayList<>();
     for (DatanodeDetails dn : nodeManager.getAllNodes()) {
       rpcNodes.add(DatanodeDetails.getFromProtoBuf(dn.getProtoBufMessage()));
@@ -232,14 +241,16 @@ public class TestOMSortDatanodes {
     for (DatanodeDetails dn : nodeManager.getAllNodes()) {
       // The client address is normally an IP, but the sort must resolve a client
       // by either IP or hostname, so cover both.
+      Node ipClient = keyManager.resolveClientForWrite(dn.getIpAddress(), om.getClusterMap());
       List<? extends DatanodeDetails> byIp =
-          keyManager.sortDatanodesForWrite(rpcNodes, dn.getIpAddress(), om.getClusterMap());
+          keyManager.sortDatanodesForWrite(rpcNodes, dn.getIpAddress(), ipClient, om.getClusterMap());
       assertEquals(dn, byIp.get(0),
           "Source node should be sorted first for writes (IP client)");
       assertRackOrder(dn.getNetworkLocation(), byIp);
 
+      Node hostClient = keyManager.resolveClientForWrite(dn.getHostName(), om.getClusterMap());
       List<? extends DatanodeDetails> byHostname =
-          keyManager.sortDatanodesForWrite(rpcNodes, dn.getHostName(), om.getClusterMap());
+          keyManager.sortDatanodesForWrite(rpcNodes, dn.getHostName(), hostClient, om.getClusterMap());
       assertEquals(dn, byHostname.get(0),
           "Source node should be sorted first for writes (hostname client)");
       assertRackOrder(dn.getNetworkLocation(), byHostname);
@@ -247,28 +258,115 @@ public class TestOMSortDatanodes {
   }
 
   @Test
-  public void sortDatanodesForWriteKeepsOrderForStaleTopology() {
+  public void sortDatanodesForWriteSortsNodesMissingFromTopology() {
+    // Datanodes that OM's cluster map does not have yet are sorted by their network location.
     List<DatanodeDetails> nodes = new ArrayList<>();
-    nodes.add(randomDatanodeDetails());
-    nodes.addAll(nodeManager.getAllNodes());
+    for (String rack : EDGE_NODES.values()) {
+      DatanodeDetails missing = randomDatanodeDetails();
+      missing.setNetworkLocation(rack);
+      nodes.add(missing);
+    }
+    for (DatanodeDetails dn : nodeManager.getAllNodes()) {
+      nodes.add(rpcCopy(dn));
+    }
+    Node client = keyManager.resolveClientForWrite("edge0", om.getClusterMap());
+    assertNotNull(client);
 
-    List<? extends DatanodeDetails> sorted =
-        keyManager.sortDatanodesForWrite(nodes, "edge0", om.getClusterMap());
-
-    assertSame(nodes, sorted,
-        "Pipeline order should be preserved when a node is missing from the OM topology");
+    List<DatanodeDetails> sorted =
+        new ArrayList<>(keyManager.sortDatanodesForWrite(nodes, "edge0", client, om.getClusterMap()));
+    assertThat(sorted).containsExactlyInAnyOrderElementsOf(nodes);
+    assertRackOrder(EDGE_NODES.get("edge0"), sorted);
   }
 
   @Test
-  public void sortDatanodesForWriteKeepsOrderWhenClientUnresolved() {
-    List<? extends DatanodeDetails> nodes = nodeManager.getAllNodes();
-    List<DatanodeDetails> original = new ArrayList<>(nodes);
-    // A client that resolves to no known rack must NOT trigger a shuffle.
-    String unresolved = nodes.get(0).getIpAddress() + "X";
-    List<? extends DatanodeDetails> result =
-        keyManager.sortDatanodesForWrite(nodes, unresolved, om.getClusterMap());
-    assertEquals(original, result,
-        "Write pipeline order must be preserved when client is unresolved");
+  public void resolveClientForWriteReturnsNullWhenUnresolved() {
+    // A client that maps to no rack in the OM topology cannot be placed, so OM
+    // must report null and let the caller fall back to SCM.
+    String unresolved = nodeManager.getAllNodes().get(0).getIpAddress() + "X";
+    assertNull(keyManager.resolveClientForWrite(unresolved, om.getClusterMap()));
+  }
+
+  @Test
+  public void resolveClientForWriteAttachesNonDatanodeClientToItsRack() {
+    for (Map.Entry<String, String> entry : EDGE_NODES.entrySet()) {
+      Node client = keyManager.resolveClientForWrite(entry.getKey(), om.getClusterMap());
+      assertNotNull(client, "Edge client should resolve via the DNS-to-switch mapping");
+      assertEquals(entry.getValue(), client.getNetworkLocation());
+    }
+  }
+
+  @Test
+  public void sortDatanodesForWritePrefersPipelineDatanodeAsClient() {
+    // Resolve the client in the other rack so preferring the matching pipeline datanode is deterministic.
+    List<? extends DatanodeDetails> all = nodeManager.getAllNodes();
+    DatanodeDetails clientDn = all.get(0);
+    DatanodeDetails sameRack = null;
+    List<DatanodeDetails> otherRack = new ArrayList<>();
+    for (DatanodeDetails dn : all) {
+      if (dn.equals(clientDn)) {
+        continue;
+      }
+      if (dn.getNetworkLocation().equals(clientDn.getNetworkLocation())) {
+        if (sameRack == null) {
+          sameRack = dn;
+        }
+      } else if (otherRack.size() < 2) {
+        otherRack.add(dn);
+      }
+    }
+    assertNotNull(sameRack);
+    assertEquals(2, otherRack.size());
+    String otherRackEdge = "/rack0".equals(clientDn.getNetworkLocation()) ? "edge1" : "edge0";
+    Node otherRackClient = keyManager.resolveClientForWrite(otherRackEdge, om.getClusterMap());
+    assertNotNull(otherRackClient);
+    assertNotEquals(clientDn.getNetworkLocation(), otherRackClient.getNetworkLocation());
+
+    for (String address : new String[] {clientDn.getIpAddress(), clientDn.getHostName()}) {
+      // Without a matching datanode, sort relative to the supplied client.
+      List<DatanodeDetails> without = new ArrayList<>();
+      without.add(rpcCopy(sameRack));
+      without.add(rpcCopy(otherRack.get(0)));
+      without.add(rpcCopy(otherRack.get(1)));
+      List<? extends DatanodeDetails> sortedWithout =
+          keyManager.sortDatanodesForWrite(without, address, otherRackClient, om.getClusterMap());
+      assertNotNull(sortedWithout);
+      assertEquals(otherRackClient.getNetworkLocation(), sortedWithout.get(0).getNetworkLocation());
+
+      // A matching datanode takes precedence over the supplied client and sorts first.
+      List<DatanodeDetails> with = new ArrayList<>();
+      with.add(rpcCopy(otherRack.get(0)));
+      with.add(rpcCopy(sameRack));
+      with.add(rpcCopy(clientDn));
+      List<? extends DatanodeDetails> sortedWith =
+          keyManager.sortDatanodesForWrite(with, address, otherRackClient, om.getClusterMap());
+      assertNotNull(sortedWith);
+      assertEquals(clientDn, sortedWith.get(0));
+    }
+  }
+
+  @Test
+  public void resolveClientForWriteIsTheOnlyMappingLookup() {
+    List<? extends DatanodeDetails> all = nodeManager.getAllNodes();
+    CountingStaticMapping.RESOLVED_NAMES.set(0);
+    Node client = keyManager.resolveClientForWrite("edge0", om.getClusterMap());
+    assertNotNull(client);
+    assertEquals(1, CountingStaticMapping.RESOLVED_NAMES.get());
+
+    for (int start = 0; start + 3 <= all.size(); start += 3) {
+      List<DatanodeDetails> pipeline = new ArrayList<>();
+      for (DatanodeDetails dn : all.subList(start, start + 3)) {
+        pipeline.add(rpcCopy(dn));
+      }
+      assertNotNull(keyManager.sortDatanodesForWrite(pipeline, "edge0", client, om.getClusterMap()));
+    }
+    assertEquals(1, CountingStaticMapping.RESOLVED_NAMES.get(),
+        "sortDatanodesForWrite must not call the DNS-to-switch mapping");
+  }
+
+  // Simulate a pipeline node as OM receives it from SCM over RPC: same identity,
+  // no topology linkage.
+  private static DatanodeDetails rpcCopy(DatanodeDetails dn) {
+    return DatanodeDetails.getFromProtoBuf(dn.getProtoBufMessage());
   }
 
   private String nodeAddress(DatanodeDetails dn) {
@@ -276,5 +374,16 @@ public class TestOMSortDatanodes {
         HddsConfigKeys.HDDS_DATANODE_USE_DN_HOSTNAME,
         HddsConfigKeys.HDDS_DATANODE_USE_DN_HOSTNAME_DEFAULT);
     return useHostname ? dn.getHostName() : dn.getIpAddress();
+  }
+
+  /** StaticMapping that counts how many names were resolved. */
+  public static class CountingStaticMapping extends StaticMapping {
+    static final AtomicInteger RESOLVED_NAMES = new AtomicInteger();
+
+    @Override
+    public List<String> resolve(List<String> names) {
+      RESOLVED_NAMES.addAndGet(names.size());
+      return super.resolve(names);
+    }
   }
 }

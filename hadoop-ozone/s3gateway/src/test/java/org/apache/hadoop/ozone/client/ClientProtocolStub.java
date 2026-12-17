@@ -142,6 +142,17 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName) throws IOException {
+    return new S3KeyReadResult<>(headS3Object(bucketName, keyName), null);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName, int partNumber)
+      throws IOException {
+    return new S3KeyReadResult<>(headS3Object(bucketName, keyName, partNumber), null);
+  }
+
+  @Override
   public S3HeadObjectAttributes headS3ObjectAttributes(String bucketName, String keyName)
       throws IOException {
     OzoneBucket bucket = objectStoreStub.getS3Volume().getBucket(bucketName);
@@ -163,6 +174,18 @@ public class ClientProtocolStub implements ClientProtocol {
                                          int partNumber)
       throws IOException {
     return objectStoreStub.getS3Volume().getBucket(bucketName).getKey(keyName);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName)
+      throws IOException {
+    return new S3KeyReadResult<>(getS3KeyDetails(bucketName, keyName), null);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName,
+      int partNumber) throws IOException {
+    return new S3KeyReadResult<>(getS3KeyDetails(bucketName, keyName, partNumber), null);
   }
 
   @Override
@@ -525,11 +548,6 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
-  public void abortS3MultipartUpload(String bucketName, String keyName, String uploadID) throws IOException {
-    objectStoreStub.getS3Volume().getBucket(bucketName).abortMultipartUpload(keyName, uploadID);
-  }
-
-  @Override
   @SuppressWarnings("checkstyle:ParameterNumber")
   public OmMultipartUploadCompleteInfo completeMultipartUpload(String volumeName, String bucketName, String keyName,
       String uploadID, Map<Integer, String> partsMap, Long expectedDataGeneration, String expectedETag,
@@ -553,8 +571,9 @@ public class ClientProtocolStub implements ClientProtocol {
                                                      int partNumberMarker,
                                                      int maxParts)
       throws IOException {
-    return getBucket(volumeName, bucketName)
-        .listParts(keyName, uploadID, partNumberMarker, maxParts);
+    OzoneBucket bucket = volumeName == null
+        ? objectStoreStub.getS3Volume().getBucket(bucketName) : getBucket(volumeName, bucketName);
+    return bucket.listParts(keyName, uploadID, partNumberMarker, maxParts);
   }
 
   @Override
