@@ -106,6 +106,7 @@ public final class S3SecurityUtil {
 
           // HMAC signature and expiration were validated above.  Now validate AWS signature.
           validateSTSTokenAwsSignature(stsTokenIdentifier, omRequest);
+          S3ActionValidator.validate(omRequest, true);
           OzoneManager.setStsTokenIdentifier(stsTokenIdentifier);
           return;
         }
@@ -130,6 +131,7 @@ public final class S3SecurityUtil {
             + " request authorization failure: signatures do NOT match",
             INVALID_TOKEN);
       }
+      S3ActionValidator.validate(omRequest, false);
     }
   }
 

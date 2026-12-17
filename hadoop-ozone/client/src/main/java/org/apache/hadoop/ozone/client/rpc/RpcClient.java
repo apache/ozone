@@ -2671,9 +2671,37 @@ public class RpcClient implements ClientProtocol {
    */
   private OzoneInputStream getInputStreamWithRetryFunction(
       OmKeyInfo keyInfo, boolean requireFileSystemLayout) throws IOException {
-    return createInputStream(keyInfo, omKeyInfo -> getKeyInfo(omKeyInfo.getVolumeName(),
-        omKeyInfo.getBucketName(), omKeyInfo.getKeyName(), true,
-        requireFileSystemLayout));
+    return createInputStream(keyInfo, getKeyInfoRetryFunction(requireFileSystemLayout));
+  }
+
+  @VisibleForTesting
+  CheckedFunction<OmKeyInfo, OmKeyInfo, IOException> getKeyInfoRetryFunction(boolean requireFileSystemLayout) {
+    // CopyObject opens the source stream under GetObject, then reads it while PutObject is active for the destination.
+    // A block-read failure may trigger an OM metadata refresh, which must use the original GetObject action, so we need
+    // to preserve it.
+    final CheckedFunction<OmKeyInfo, OmKeyInfo, IOException> refreshFunction = omKeyInfo -> getKeyInfo(
+        omKeyInfo.getVolumeName(), omKeyInfo.getBucketName(), omKeyInfo.getKeyName(), true,
+        requireFileSystemLayout);
+    final ThreadLocal<S3Auth> s3CredentialsProvider = ozoneManagerClient.getS3CredentialsProvider();
+    final S3Auth capturedS3Auth = s3CredentialsProvider.get();
+    if (capturedS3Auth == null) {
+      return refreshFunction;
+    }
+
+    final String capturedS3Action = capturedS3Auth.getS3Action();
+    return omKeyInfo -> {
+      final S3Auth currentS3Auth = s3CredentialsProvider.get();
+      if (currentS3Auth == null) {
+        return refreshFunction.apply(omKeyInfo);
+      }
+      // The S3Auth instance can be shared with other request-context threads; only replace this thread's value.
+      s3CredentialsProvider.set(currentS3Auth.withS3Action(capturedS3Action));
+      try {
+        return refreshFunction.apply(omKeyInfo);
+      } finally {
+        s3CredentialsProvider.set(currentS3Auth);
+      }
+    };
   }
 
   @Override

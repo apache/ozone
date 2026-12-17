@@ -1103,7 +1103,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
             sourceKeyDetails, S3ConditionalRequest.PreconditionContext.COPY_SOURCE);
 
         final MessageDigest md5Digest = getMD5DigestInstance();
-        try (OzoneInputStream sourceObject = sourceKeyDetails.getContent();
+        // Open the UploadPartCopy source stream under GetObject so source read retries use that action for
+        // OM metadata refreshes.
+        try (OzoneInputStream sourceObject = runWithS3ActionString("GetObject", sourceKeyDetails::getContent);
              DigestInputStream sourceDigestInputStream =
                  new DigestInputStream(sourceObject, md5Digest)) {
           final long[] copyLengthHolder = new long[1];

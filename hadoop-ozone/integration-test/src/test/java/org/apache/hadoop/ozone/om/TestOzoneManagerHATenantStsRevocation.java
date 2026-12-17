@@ -102,7 +102,7 @@ public class TestOzoneManagerHATenantStsRevocation extends AbstractOzoneManagerH
           null, UUID.randomUUID().toString());
       proxy.setThreadLocalS3Auth(auth(oldToken.getAccessKeyId(), oldToken.getSecretAccessKey(), user,
           oldToken.getSessionToken()));
-      assertEquals(tenant, store.getVolume(tenant).getName());
+      assertEquals(tenant, store.getS3Volume().getName());
     } finally {
       proxy.clearThreadLocalS3Auth();
     }
@@ -120,13 +120,13 @@ public class TestOzoneManagerHATenantStsRevocation extends AbstractOzoneManagerH
       }, 100, 30000);
     }
     S3SecretValue replacement = store.tenantAssignUserAccessId(user, tenant, accessId);
-    assertRevoked(store, oldToken, user, tenant);
+    assertRevoked(store, oldToken, user);
 
     OzoneManager oldLeader = getCluster().waitForLeaderOM();
     getCluster().stopOzoneManager(oldLeader.getOMNodeId());
     OzoneManager newLeader = getCluster().waitForLeaderOM();
     assertEquals(cutoff, newLeader.getMetadataManager().getS3RevokedStsTokenTable().get(accessId));
-    assertRevoked(store, oldToken, user, tenant);
+    assertRevoked(store, oldToken, user);
     assertTrue(oldToken.getExpirationEpochSeconds() > Instant.now().getEpochSecond());
 
     try {
@@ -135,18 +135,18 @@ public class TestOzoneManagerHATenantStsRevocation extends AbstractOzoneManagerH
           "after-revoke", 900, null, UUID.randomUUID().toString());
       proxy.setThreadLocalS3Auth(auth(newToken.getAccessKeyId(), newToken.getSecretAccessKey(), user,
           newToken.getSessionToken()));
-      assertEquals(tenant, store.getVolume(tenant).getName());
+      assertEquals(tenant, store.getS3Volume().getName());
     } finally {
       proxy.clearThreadLocalS3Auth();
     }
   }
 
-  private void assertRevoked(ObjectStore store, AssumeRoleResponseInfo token, String user, String tenant)
+  private void assertRevoked(ObjectStore store, AssumeRoleResponseInfo token, String user)
       throws Exception {
     try {
       store.getClientProxy().setThreadLocalS3Auth(auth(token.getAccessKeyId(), token.getSecretAccessKey(), user,
           token.getSessionToken()));
-      OMException ex = assertThrows(OMException.class, () -> store.getVolume(tenant));
+      OMException ex = assertThrows(OMException.class, () -> store.getS3Volume());
       assertEquals(REVOKED_TOKEN, ex.getResult());
     } finally {
       store.getClientProxy().clearThreadLocalS3Auth();
@@ -159,6 +159,9 @@ public class TestOzoneManagerHATenantStsRevocation extends AbstractOzoneManagerH
         HmacSha256.sign(new SecretKeySpec(key, HmacSha256.ALGORITHM), STRING_TO_SIGN));
     S3Auth auth = new S3Auth(STRING_TO_SIGN, signature, accessId, user);
     auth.setSessionToken(token);
+    if (token != null) {
+      auth.setS3Action("ListAllMyBuckets");
+    }
     return auth;
   }
 

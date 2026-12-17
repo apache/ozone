@@ -200,6 +200,7 @@ public class TestS3ActionOverrideForOwnerVerification {
       s3AuthRef.set(invocationOnMock.getArgument(0));
       return null;
     }).when(clientProtocol).setThreadLocalS3Auth(any(S3Auth.class));
+    when(clientProtocol.getThreadLocalS3Auth()).thenAnswer(invocationOnMock -> s3AuthRef.get());
 
     when(client.getObjectStore()).thenReturn(objectStore);
     when(client.getProxy()).thenReturn(clientProtocol);
@@ -248,6 +249,7 @@ public class TestS3ActionOverrideForOwnerVerification {
       s3AuthRef.set(invocationOnMock.getArgument(0));
       return null;
     }).when(clientProtocol).setThreadLocalS3Auth(any(S3Auth.class));
+    when(clientProtocol.getThreadLocalS3Auth()).thenAnswer(invocationOnMock -> s3AuthRef.get());
 
     when(client.getObjectStore()).thenReturn(objectStore);
     when(client.getProxy()).thenReturn(clientProtocol);
@@ -306,6 +308,7 @@ public class TestS3ActionOverrideForOwnerVerification {
       s3AuthRef.set(invocationOnMock.getArgument(0));
       return null;
     }).when(clientProtocol).setThreadLocalS3Auth(any(S3Auth.class));
+    when(clientProtocol.getThreadLocalS3Auth()).thenAnswer(invocationOnMock -> s3AuthRef.get());
 
     when(client.getObjectStore()).thenReturn(objectStore);
     when(client.getProxy()).thenReturn(clientProtocol);
