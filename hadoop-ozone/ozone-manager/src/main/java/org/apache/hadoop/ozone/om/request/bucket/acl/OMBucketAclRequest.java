@@ -23,12 +23,12 @@ import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.util.List;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.AuditLogger;
+import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OzoneManager;
@@ -36,8 +36,10 @@ import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.util.AclOp;
+import org.apache.hadoop.ozone.om.request.util.AclRequestUtil;
 import org.apache.hadoop.ozone.om.request.util.ObjectParser;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.bucket.acl.OMBucketAclResponse;
@@ -57,6 +59,38 @@ public abstract class OMBucketAclRequest extends OMClientRequest {
   public OMBucketAclRequest(OMRequest omRequest, AclOp aclOp) {
     super(omRequest);
     omBucketAclOp = aclOp;
+  }
+
+  @Override
+  public OMRequest preExecute(OzoneManager ozoneManager) throws IOException {
+    final OMRequest omRequest = super.preExecute(ozoneManager);
+    OzoneObj obj = getObject();
+    try {
+      ObjectParser objectParser = new ObjectParser(getPath(), ObjectType.BUCKET);
+      ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
+          new VolumeBucket(objectParser.getVolume(), objectParser.getBucket()), this);
+      obj = resolvedBucket.update(obj);
+
+      // check Acl
+      if (ozoneManager.getAclsEnabled()) {
+        checkAcls(ozoneManager, OzoneObj.ResourceType.BUCKET,
+            OzoneObj.StoreType.OZONE, IAccessAuthorizer.ACLType.WRITE_ACL,
+            resolvedBucket.realVolume(), resolvedBucket.realBucket(), null);
+      }
+    } catch (IOException ex) {
+      Map<String, String> auditMap = obj.toAuditMap();
+      auditMap.put(OzoneConsts.ACL, getAcls().toString());
+      OMAction action = OMAction.SET_ACL;
+      if (omRequest.hasAddAclRequest()) {
+        action = OMAction.ADD_ACL;
+      } else if (omRequest.hasRemoveAclRequest()) {
+        action = OMAction.REMOVE_ACL;
+      }
+      markForAudit(ozoneManager.getAuditLogger(), buildAuditMessage(action, auditMap, ex, omRequest.getUserInfo()));
+      throw ex;
+    }
+    // Store the bucket that was checked: a link may point to another one when the request is applied.
+    return AclRequestUtil.setObject(omRequest, obj);
   }
 
   @Override
@@ -82,17 +116,9 @@ public abstract class OMBucketAclRequest extends OMClientRequest {
     try {
       ObjectParser objectParser = new ObjectParser(getPath(),
           ObjectType.BUCKET);
-      ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-          Pair.of(objectParser.getVolume(), objectParser.getBucket()));
-      volume = resolvedBucket.realVolume();
-      bucket = resolvedBucket.realBucket();
+      volume = objectParser.getVolume();
+      bucket = objectParser.getBucket();
 
-      // check Acl
-      if (ozoneManager.getAclsEnabled()) {
-        checkAcls(ozoneManager, OzoneObj.ResourceType.BUCKET,
-            OzoneObj.StoreType.OZONE, IAccessAuthorizer.ACLType.WRITE_ACL,
-            volume, bucket, null);
-      }
       mergeOmLockDetails(
           omMetadataManager.getLock().acquireWriteLock(BUCKET_LOCK, volume,
               bucket));

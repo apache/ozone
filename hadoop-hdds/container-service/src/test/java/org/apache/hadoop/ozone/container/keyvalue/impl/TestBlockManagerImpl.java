@@ -23,6 +23,7 @@ import static org.apache.hadoop.ozone.container.keyvalue.helpers.KeyValueContain
 import static org.apache.hadoop.ozone.container.keyvalue.impl.BlockManagerImpl.FULL_CHUNK;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -42,6 +43,7 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerExcep
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
+import org.apache.hadoop.ozone.container.common.helpers.SerializedBlockData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.interfaces.DBHandle;
 import org.apache.hadoop.ozone.container.common.utils.StorageVolumeUtil;
@@ -52,7 +54,6 @@ import org.apache.hadoop.ozone.container.common.volume.VolumeSet;
 import org.apache.hadoop.ozone.container.keyvalue.ContainerTestVersionInfo;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainer;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData;
-import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockChunks;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
@@ -197,51 +198,54 @@ public class TestBlockManagerImpl {
   }
 
   @ContainerTestVersionInfo.ContainerTest
-  public void testGetBlockChunks(ContainerTestVersionInfo versionInfo) throws Exception {
+  public void testGetSerializedBlock(ContainerTestVersionInfo versionInfo) throws Exception {
     initTest(versionInfo);
     // blockData1 has local ID 2 and BCSID 1
     blockManager.putBlock(keyValueContainer, blockData1);
-    final BlockID blockID = new BlockID(1L, 3L);
-    final BlockData block = new BlockData(blockID);
-    for (int i = 0; i < 4; i++) {
-      block.addChunk(new ChunkInfo(blockID.getLocalID() + "_chunk_" + i, i * 1024L, i < 3 ? 1024 : 100)
-          .getProtoBufMessage());
-    }
-    block.setBlockCommitSequenceId(5);
-    blockManager.putBlock(keyValueContainer, block);
-
-    final List<ContainerProtos.ChunkInfo> chunks = blockManager.getBlock(keyValueContainer, blockID).getChunks();
-    final BlockChunks blockChunks = blockManager.getBlockChunks(keyValueContainer, blockID, 1500, 1000);
-    assertEquals(3 * 1024 + 100, blockChunks.getBlockSize());
-    assertEquals(5, blockChunks.getBlockCommitSequenceId());
-    assertEquals(chunks.subList(1, 3), blockChunks.getChunks());
-    assertEquals(chunks.subList(3, 4), blockManager.getBlockChunks(keyValueContainer, blockID, 3100, 1).getChunks());
+    assertSameBlock(blockData1.getBlockID());
 
     // The same failures as getBlock
     StorageContainerException e = assertThrows(StorageContainerException.class,
-        () -> blockManager.getBlockChunks(keyValueContainer, new BlockID(1L, 4L), 0, 1));
+        () -> blockManager.getSerializedBlock(keyValueContainer, new BlockID(1L, 4L)));
     assertEquals(ContainerProtos.Result.NO_SUCH_BLOCK, e.getResult());
+    blockData.setBlockCommitSequenceId(5);
+    blockManager.putBlock(keyValueContainer, blockData);
     final BlockID newerBcsId = new BlockID(1L, 2L);
     newerBcsId.setBlockCommitSequenceId(3);
     e = assertThrows(StorageContainerException.class,
-        () -> blockManager.getBlockChunks(keyValueContainer, newerBcsId, 0, 1));
+        () -> blockManager.getSerializedBlock(keyValueContainer, newerBcsId));
     assertEquals(ContainerProtos.Result.BCSID_MISMATCH, e.getResult());
+    newerBcsId.setBlockCommitSequenceId(6);
+    e = assertThrows(StorageContainerException.class,
+        () -> blockManager.getSerializedBlock(keyValueContainer, newerBcsId));
+    assertEquals(ContainerProtos.Result.UNKNOWN_BCSID, e.getResult());
   }
 
   @ContainerTestVersionInfo.ContainerTest
-  public void testGetBlockChunksWithIncrementalChunkList(ContainerTestVersionInfo versionInfo) throws Exception {
+  public void testGetSerializedBlockWithIncrementalChunkList(ContainerTestVersionInfo versionInfo) throws Exception {
     initTest(versionInfo);
     Assumptions.assumeFalse(isSameSchemaVersion(schemaVersion, OzoneConsts.SCHEMA_V1));
+    final BlockID blockID = new BlockID(1, 2);
     final long chunkLimit = 4 * 1024 * 1024;
+    // only a partial chunk, hsync
+    blockManager.putBlock(keyValueContainer, createBlockData(1, 2, 1, 0, 1024, 1), false);
+    assertEquals(1024, assertSameBlock(blockID).getSize());
     // a full chunk and 1024 bytes, hsync
-    blockManager.putBlock(keyValueContainer, createBlockDataWithOneFullChunk(1, 2, 2, chunkLimit, 1024, 1), false);
+    blockManager.putBlock(keyValueContainer, createBlockDataWithOneFullChunk(1, 2, 2, chunkLimit, 1024, 2), false);
+    assertEquals(chunkLimit + 1024, assertSameBlock(blockID).getSize());
+    // end of block
+    blockManager.putBlock(keyValueContainer, createBlockData(1, 2, 2, chunkLimit, 2048, 3), true);
+    assertEquals(chunkLimit + 2048, assertSameBlock(blockID).getSize());
+  }
 
-    // The last chunk is in the last chunk info table, so all chunks are returned as getBlock does.
-    final BlockData expected = blockManager.getBlock(keyValueContainer, new BlockID(1, 2));
-    final BlockChunks blockChunks = blockManager.getBlockChunks(keyValueContainer, new BlockID(1, 2), 0, 1);
-    assertEquals(chunkLimit + 1024, blockChunks.getBlockSize());
-    assertEquals(1, blockChunks.getBlockCommitSequenceId());
-    assertEquals(expected.getChunks(), blockChunks.getChunks());
+  private SerializedBlockData assertSameBlock(BlockID blockID) throws IOException {
+    final BlockData expected = blockManager.getBlock(keyValueContainer, blockID);
+    final SerializedBlockData actual = blockManager.getSerializedBlock(keyValueContainer, blockID);
+    assertEquals(expected.getBlockID(), actual.getBlockID());
+    assertEquals(expected.getBlockCommitSequenceId(), actual.getBlockCommitSequenceId());
+    assertEquals(expected.getSize(), actual.getSize());
+    assertEquals(expected.getChunks(), actual.getChunks(0, Long.MAX_VALUE));
+    return actual;
   }
 
   @ContainerTestVersionInfo.ContainerTest
@@ -515,6 +519,62 @@ public class TestBlockManagerImpl {
     for (int i = 0; i < 4; i++) {
       assertEquals(chunkLimit, chunkInfos.get(i).getLen());
       assertEquals(chunkLimit * i, chunkInfos.get(i).getOffset());
+    }
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testFinalizeBlockMergesLastChunk(ContainerTestVersionInfo versionInfo) throws Exception {
+    initTest(versionInfo);
+    Assumptions.assumeFalse(isSameSchemaVersion(schemaVersion, OzoneConsts.SCHEMA_V1));
+    // simulates writing a full chunk + 1024 bytes, hsync, write another 1024 bytes, hsync, then finalize
+    long containerID = 1;
+    long blockNo = 2;
+    long chunkLimit = 4 * 1024 * 1024;
+    blockData1 = createBlockDataWithOneFullChunk(containerID, blockNo, 2, chunkLimit, 1024, 1);
+    blockManager.putBlock(keyValueContainer, blockData1, false);
+    BlockData blockData2 = createBlockData(containerID, blockNo, 2, chunkLimit, 2048, 2);
+    blockManager.putBlock(keyValueContainer, blockData2, false);
+
+    blockManager.finalizeBlock(keyValueContainer, new BlockID(containerID, blockNo));
+
+    // the last chunk should be moved from the last chunk info table to the block data table
+    KeyValueContainerData containerData = keyValueContainer.getContainerData();
+    String blockKey = containerData.getBlockKey(blockNo);
+    try (DBHandle db = BlockUtils.getDB(containerData, config)) {
+      assertEquals(blockNo, db.getStore().getFinalizeBlocksTable().get(blockKey));
+      assertNull(db.getStore().getLastChunkInfoTable().get(blockKey));
+      BlockData persisted = db.getStore().getBlockDataTable().get(blockKey);
+      assertEquals(chunkLimit + 2048, persisted.getSize());
+      assertEquals(2, persisted.getChunks().size());
+      assertEquals(2, persisted.getBlockCommitSequenceId());
+    }
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testPutBlockForClosedContainerWithLastChunkInfo(ContainerTestVersionInfo versionInfo) throws Exception {
+    initTest(versionInfo);
+    Assumptions.assumeFalse(isSameSchemaVersion(schemaVersion, OzoneConsts.SCHEMA_V1));
+    // simulates writing a full chunk + 1024 bytes, hsync, and the client stopping before the end of the block
+    long containerID = 1;
+    long blockNo = 2;
+    long chunkLimit = 4 * 1024 * 1024;
+    blockData1 = createBlockDataWithOneFullChunk(containerID, blockNo, 2, chunkLimit, 1024, 1);
+    blockManager.putBlock(keyValueContainer, blockData1, false);
+    keyValueContainer.close();
+
+    BlockID blockID = new BlockID(containerID, blockNo);
+    BlockData fullBlock = blockManager.getBlock(keyValueContainer, blockID);
+    assertEquals(chunkLimit + 1024, fullBlock.getSize());
+    KeyValueContainerData containerData = keyValueContainer.getContainerData();
+    String blockKey = containerData.getBlockKey(blockNo);
+    try (DBHandle db = BlockUtils.getDB(containerData, config)) {
+      // Reconciliation in older versions wrote the full chunk list but kept the last chunk info row.
+      db.getStore().getBlockDataTable().put(blockKey, fullBlock);
+      assertEquals(chunkLimit + 1024, blockManager.getBlock(keyValueContainer, blockID).getSize());
+
+      blockManager.putBlockForClosedContainer(keyValueContainer, fullBlock, false);
+      assertNull(db.getStore().getLastChunkInfoTable().get(blockKey));
+      assertEquals(chunkLimit + 1024, blockManager.getBlock(keyValueContainer, blockID).getSize());
     }
   }
 }

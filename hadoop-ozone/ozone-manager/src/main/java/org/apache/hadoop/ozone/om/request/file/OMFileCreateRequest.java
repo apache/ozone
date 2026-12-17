@@ -18,9 +18,6 @@
 package org.apache.hadoop.ozone.om.request.file;
 
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
-import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.DIRECTORY_EXISTS;
-import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.FILE_EXISTS;
-import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.FILE_EXISTS_IN_GIVENPATH;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type.CreateFile;
 
 import java.io.IOException;
@@ -35,6 +32,7 @@ import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.utils.UniqueId;
+import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
@@ -48,6 +46,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.request.key.OMKeyRequest;
+import org.apache.hadoop.ozone.om.request.util.OMMultipartUploadUtils;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
 import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
@@ -87,6 +86,14 @@ public class OMFileCreateRequest extends OMKeyRequest {
     Objects.requireNonNull(createFileRequest, "createFileRequest == null");
 
     KeyArgs keyArgs = createFileRequest.getKeyArgs();
+    if (!keyArgs.getKeyName().isEmpty()) {
+      String keyName = validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(), keyArgs.getKeyName(),
+          getBucketLayout());
+      keyArgs = keyArgs.toBuilder().setKeyName(keyName).build();
+    }
+    if (keyArgs.getIsMultipartKey()) {
+      OMMultipartUploadUtils.validateUploadId(keyArgs.getMultipartUploadID());
+    }
 
     OmUtils.verifyKeyNameWithSnapshotReservedWord(keyArgs.getKeyName());
     if (ozoneManager.getConfig().isKeyNameCharacterCheckEnabled()) {
@@ -135,7 +142,8 @@ public class OMFileCreateRequest extends OMKeyRequest {
         .setDataSize(requestedSize);
 
     newKeyArgs.addAllKeyLocations(omKeyLocationInfoList.stream()
-        .map(info -> info.getProtobuf(getOmRequest().getVersion()))
+        .map(info -> info.getProtobuf(
+            ClientVersion.deserialize(getOmRequest().getVersion())))
         .collect(Collectors.toList()));
 
     generateRequiredEncryptionInfo(keyArgs, newKeyArgs, ozoneManager);
@@ -219,7 +227,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
           pathInfo.getDirectoryResult();
 
       // Check if a file or directory exists with same key name.
-      checkDirectoryResult(keyName, isOverWrite, omDirectoryResult);
+      OMFileRequest.checkDirectoryResult(keyName, isOverWrite, omDirectoryResult);
 
       if (!isRecursive) {
         checkAllParentsExist(keyArgs, pathInfo);
@@ -282,7 +290,8 @@ public class OMFileCreateRequest extends OMKeyRequest {
 
       // Prepare response
       omResponse.setCreateFileResponse(CreateFileResponse.newBuilder()
-          .setKeyInfo(omKeyInfo.getNetworkProtobuf(getOmRequest().getVersion(),
+          .setKeyInfo(omKeyInfo.getNetworkProtobuf(
+              ClientVersion.deserialize(getOmRequest().getVersion()),
               keyArgs.getLatestVersionLocation()))
           .setID(clientID)
           .setOpenVersion(openVersion).build())
@@ -331,32 +340,6 @@ public class OMFileCreateRequest extends OMKeyRequest {
     }
 
     return omClientResponse;
-  }
-
-  /**
-   * Verify om directory result.
-   *
-   * @param keyName           key name
-   * @param isOverWrite       flag represents whether file can be overwritten
-   * @param omDirectoryResult directory result
-   * @throws OMException if file or directory or file exists in the given path
-   */
-  protected void checkDirectoryResult(String keyName, boolean isOverWrite,
-      OMFileRequest.OMDirectoryResult omDirectoryResult) throws OMException {
-    if (omDirectoryResult == FILE_EXISTS) {
-      if (!isOverWrite) {
-        throw new OMException("File " + keyName + " already exists",
-            OMException.ResultCodes.FILE_ALREADY_EXISTS);
-      }
-    } else if (omDirectoryResult == DIRECTORY_EXISTS) {
-      throw new OMException("Can not write to directory: " + keyName,
-          OMException.ResultCodes.NOT_A_FILE);
-    } else if (omDirectoryResult == FILE_EXISTS_IN_GIVENPATH) {
-      throw new OMException(
-          "Can not create file: " + keyName + " as there " +
-              "is already file in the given path",
-          OMException.ResultCodes.NOT_A_FILE);
-    }
   }
 
   /**

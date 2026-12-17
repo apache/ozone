@@ -23,6 +23,7 @@ import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_PIPELINE_ALLOCA
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_PIPELINE_DESTROY_TIMEOUT;
 import static org.apache.hadoop.hdds.scm.pipeline.Pipeline.PipelineState.ALLOCATED;
 import static org.apache.hadoop.hdds.scm.pipeline.Pipeline.PipelineState.OPEN;
+import static org.apache.hadoop.hdds.scm.upgrade.ScmUpgradeTestUtils.mockVersionManager;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATASTREAM_ENABLED;
 import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
 import static org.apache.ozone.test.MetricsAsserts.getMetrics;
@@ -45,6 +46,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -55,6 +57,7 @@ import java.io.IOException;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
@@ -62,6 +65,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import org.apache.hadoop.hdds.client.ChainedReplicationConfig;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -87,8 +91,10 @@ import org.apache.hadoop.hdds.scm.ha.SCMContext;
 import org.apache.hadoop.hdds.scm.ha.SCMHADBTransactionBuffer;
 import org.apache.hadoop.hdds.scm.ha.SCMHADBTransactionBufferStub;
 import org.apache.hadoop.hdds.scm.ha.SCMHAManagerStub;
+import org.apache.hadoop.hdds.scm.ha.SCMService.Event;
 import org.apache.hadoop.hdds.scm.ha.SCMServiceManager;
 import org.apache.hadoop.hdds.scm.metadata.SCMDBDefinition;
+import org.apache.hadoop.hdds.scm.net.NetworkTopologyImpl;
 import org.apache.hadoop.hdds.scm.node.DatanodeInfo;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
 import org.apache.hadoop.hdds.scm.node.NodeStatus;
@@ -98,12 +104,15 @@ import org.apache.hadoop.hdds.scm.safemode.SCMSafeModeManager.SafeModeStatus;
 import org.apache.hadoop.hdds.scm.server.SCMDatanodeHeartbeatDispatcher;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.server.events.EventQueue;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.db.DBStore;
 import org.apache.hadoop.hdds.utils.db.DBStoreBuilder;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.metrics2.MetricsRecordBuilder;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.container.common.SCMTestUtils;
+import org.apache.hadoop.ozone.container.upgrade.UpgradeUtils;
 import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ozone.test.GenericTestUtils.LogCapturer;
 import org.apache.ozone.test.MockClock;
@@ -170,7 +179,7 @@ public class TestPipelineManagerImpl {
         new EventQueue(),
         scmContext,
         serviceManager,
-        testClock);
+        testClock, mockVersionManager());
   }
 
   private PipelineManagerImpl createPipelineManager(
@@ -182,7 +191,7 @@ public class TestPipelineManagerImpl {
         new EventQueue(),
         SCMContext.emptyContext(),
         serviceManager,
-        new MockClock(Instant.now(), ZoneOffset.UTC));
+        new MockClock(Instant.now(), ZoneOffset.UTC), mockVersionManager());
   }
 
   @Test
@@ -236,6 +245,29 @@ public class TestPipelineManagerImpl {
       assertTrue(pipelineManager.getPipelines().isEmpty());
       assertFailsNotLeader(() -> pipelineManager.createPipeline(
               RatisReplicationConfig.getInstance(ReplicationFactor.THREE)));
+    }
+  }
+
+  @Test
+  public void testCreatePipelineIsTracedUnderTheCurrentSpan() throws Exception {
+    try (PipelineManagerImpl pipelineManager = createPipelineManager(true);
+         InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
+      TracingUtil.executeInNewSpan("request", () -> pipelineManager.createPipeline(
+          RatisReplicationConfig.getInstance(ReplicationFactor.THREE)));
+
+      collector.assertParent("PipelineManagerImpl.createPipeline", "request");
+      collector.assertNotError("PipelineManagerImpl.createPipeline");
+    }
+  }
+
+  @Test
+  public void testFailedCreatePipelineIsRecordedOnSpan() throws Exception {
+    try (PipelineManagerImpl pipelineManager = createPipelineManager(false);
+         InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
+      assertFailsNotLeader(() -> TracingUtil.executeInNewSpan("request", () -> pipelineManager.createPipeline(
+          RatisReplicationConfig.getInstance(ReplicationFactor.THREE))));
+
+      collector.assertExceptionRecorded("PipelineManagerImpl.createPipeline", SCMException.class);
     }
   }
 
@@ -595,6 +627,73 @@ public class TestPipelineManagerImpl {
   }
 
   @Test
+  public void testScrubContinuesAfterPipelineFailure() throws Exception {
+    PipelineManagerImpl pipelineManager = createPipelineManager(true);
+    BackgroundPipelineCreator creator = mockBackgroundPipelineCreator(pipelineManager);
+    for (int i = 0; i < 2; i++) {
+      Pipeline pipeline = pipelineManager.createPipeline(new ECReplicationConfig(3, 2));
+      pipelineManager.openPipeline(pipeline.getId());
+    }
+    // scrubPipelines iterates in this order, so the failing pipeline comes before the one that should be scrubbed.
+    List<Pipeline> pipelines = pipelineManager.getPipelines();
+    assertEquals(2, pipelines.size());
+    Pipeline failingPipeline = pipelines.get(0);
+    Pipeline otherPipeline = pipelines.get(1);
+
+    // "Unregister" a node from each pipeline.
+    for (Pipeline p : Arrays.asList(failingPipeline, otherPipeline)) {
+      DatanodeDetails dn = nodeManager.getNode(p.getNodes().get(0).getID());
+      if (dn != null) {
+        nodeManager.getClusterNetworkTopologyMap().remove(dn);
+      }
+    }
+    // Closing the pipeline fails because SCM does not know about its container.
+    pipelineManager.addContainerToPipeline(failingPipeline.getId(), ContainerID.valueOf(1));
+    long numPipelineCloseFailed = getLongCounter("NumPipelineCloseFailed",
+        getMetrics(SCMPipelineMetrics.class.getSimpleName()));
+
+    pipelineManager.scrubPipelines();
+
+    // The failure on one pipeline does not stop the other from being scrubbed.
+    assertEquals(OPEN, pipelineManager.getPipeline(failingPipeline.getId()).getPipelineState());
+    assertEquals(Pipeline.PipelineState.CLOSED, pipelineManager.getPipeline(otherPipeline.getId()).getPipelineState());
+    assertEquals(numPipelineCloseFailed + 1, getLongCounter("NumPipelineCloseFailed",
+        getMetrics(SCMPipelineMetrics.class.getSimpleName())));
+    // Replacement pipelines are requested after the scrubber closes pipelines.
+    verify(creator).notifyEventTriggered(Event.SCRUBBER_CLOSED_PIPELINES);
+    pipelineManager.close();
+  }
+
+  @Test
+  public void testScrubOnlyDeletingClosedPipelinesDoesNotTriggerCreator() throws Exception {
+    conf.setTimeDuration(OZONE_SCM_PIPELINE_DESTROY_TIMEOUT, 50, TimeUnit.SECONDS);
+    PipelineManagerImpl pipelineManager = createPipelineManager(true);
+    BackgroundPipelineCreator creator = mockBackgroundPipelineCreator(pipelineManager);
+    Pipeline pipeline = pipelineManager.createPipeline(RatisReplicationConfig.getInstance(ReplicationFactor.THREE));
+    pipelineManager.openPipeline(pipeline.getId());
+    pipelineManager.closePipeline(pipeline.getId());
+    testClock.set(Instant.now());
+    testClock.fastForward(60000);
+
+    pipelineManager.scrubPipelines();
+
+    // Deleting an already closed pipeline does not free up any pipeline limit.
+    assertFalse(pipelineManager.containsPipeline(pipeline.getId()));
+    verify(creator, never()).notifyEventTriggered(Event.SCRUBBER_CLOSED_PIPELINES);
+    pipelineManager.close();
+  }
+
+  /**
+   * Replaces the pipeline manager's background pipeline creator with a mock, after stopping the real one.
+   */
+  private BackgroundPipelineCreator mockBackgroundPipelineCreator(PipelineManagerImpl pipelineManager) {
+    pipelineManager.getBackgroundPipelineCreator().stop();
+    BackgroundPipelineCreator creator = mock(BackgroundPipelineCreator.class);
+    pipelineManager.setBackgroundPipelineCreator(creator);
+    return creator;
+  }
+
+  @Test
   public void testScrubPipelinesShouldFailOnFollower() throws Exception {
     conf.setTimeDuration(
         OZONE_SCM_PIPELINE_ALLOCATED_TIMEOUT, 10, TimeUnit.SECONDS);
@@ -639,6 +738,26 @@ public class TestPipelineManagerImpl {
     GenericTestUtils.waitFor(() -> !pipelineManager.getPipelines().isEmpty(),
         100, 10000);
     pipelineManager.close();
+  }
+
+  @Test
+  public void testChainedPipelineNotCreatedUntilSafeModePrecheck() throws Exception {
+    final List<DatanodeDetails> nodes = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      nodes.add(AbstractNCopyPipelineProviderTest.createDatanodeDetails(true));
+    }
+    nodeManager = new MockNodeManager(new NetworkTopologyImpl(conf), nodes, false, nodes.size());
+    scmContext.updateSafeModeStatus(SafeModeStatus.INITIAL);
+
+    try (PipelineManagerImpl pipelineManager = createPipelineManager(true)) {
+      final IOException e = assertThrows(IOException.class,
+          () -> pipelineManager.createPipeline(ChainedReplicationConfig.getInstance(ReplicationFactor.THREE)));
+      assertThat(e).hasMessageContaining("safe mode prechecks");
+
+      final ChainedReplicationConfig factorOne = ChainedReplicationConfig.getInstance(ReplicationFactor.ONE);
+      final Pipeline pipeline = pipelineManager.createPipeline(factorOne);
+      assertThat(pipelineManager.getPipelines(factorOne)).contains(pipeline);
+    }
   }
 
   @Test
@@ -1007,7 +1126,7 @@ public class TestPipelineManagerImpl {
         .setId(PipelineID.randomId())
         .build();
     pipelineManager.getStateManager().addPipeline(
-        pipeline.getProtobufMessage(ClientVersion.CURRENT_VERSION));
+        pipeline.getProtobufMessage(ClientVersion.CURRENT));
     return pipeline;
   }
 
@@ -1094,7 +1213,7 @@ public class TestPipelineManagerImpl {
           .setId(PipelineID.randomId())
           .build();
       pipelineManager.getStateManager().addPipeline(
-          ec.getProtobufMessage(ClientVersion.CURRENT_VERSION));
+          ec.getProtobufMessage(ClientVersion.CURRENT));
 
       pipelineManager.closePipelinesMissingDataStreamPort();
 
@@ -1114,7 +1233,7 @@ public class TestPipelineManagerImpl {
       for (int i = 0; i < 3; i++) {
         final DatanodeDetails portless = portlessDatanode(DatanodeID.randomID());
         nodeManager.register(new DatanodeInfo(portless,
-            NodeStatus.inServiceHealthy(), null,
+            NodeStatus.inServiceHealthy(), UpgradeUtils.defaultVersionProto(),
             HddsTestUtils.ROLL_INTERVAL_MS_DEFAULT), null, null);
         nodes.add(portless);
       }

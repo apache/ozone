@@ -26,6 +26,7 @@ import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Res
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CLOSED_CONTAINER_IO;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_ALREADY_EXISTS;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_INTERNAL_ERROR;
+import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_NOT_OPEN;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_UNHEALTHY;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.DELETE_ON_NON_EMPTY_CONTAINER;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.DELETE_ON_OPEN_CONTAINER;
@@ -61,7 +62,6 @@ import static org.apache.hadoop.ozone.OzoneConsts.INCREMENTAL_CHUNK_LIST;
 import static org.apache.hadoop.ozone.container.checksum.DNContainerOperationClient.createSingleNodePipeline;
 import static org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion.DEFAULT_LAYOUT;
 import static org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion.FILE_PER_BLOCK;
-import static org.apache.hadoop.ozone.container.keyvalue.helpers.BlockUtils.getBlockMapKey;
 import static org.apache.ratis.util.Preconditions.assertTrue;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -78,7 +78,9 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -92,7 +94,6 @@ import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -113,6 +114,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.PutSmallFi
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ReadBlockRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Type;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.WriteChunkRequestProto;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.ByteStringConversion;
 import org.apache.hadoop.hdds.scm.OzoneClientConfig;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
@@ -121,6 +123,7 @@ import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.storage.BlockInputStream;
 import org.apache.hadoop.hdds.scm.storage.BlockLocationInfo;
 import org.apache.hadoop.hdds.scm.storage.ChunkInputStream;
+import org.apache.hadoop.hdds.scm.utils.ClientCommandsUtils;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenIdentifier;
 import org.apache.hadoop.hdds.upgrade.HDDSLayoutFeature;
 import org.apache.hadoop.hdds.utils.FaultInjector;
@@ -143,6 +146,8 @@ import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerMetrics;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
+import org.apache.hadoop.ozone.container.common.helpers.ReadBlockContext;
+import org.apache.hadoop.ozone.container.common.helpers.SerializedBlockData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.impl.ContainerSet;
@@ -160,7 +165,6 @@ import org.apache.hadoop.ozone.container.common.utils.StorageVolumeUtil;
 import org.apache.hadoop.ozone.container.common.volume.HddsVolume;
 import org.apache.hadoop.ozone.container.common.volume.VolumeChoosingPolicyFactory;
 import org.apache.hadoop.ozone.container.common.volume.VolumeSet;
-import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockChunks;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockUtils;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.ChunkUtils;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.KeyValueContainerUtil;
@@ -175,6 +179,7 @@ import org.apache.hadoop.util.Time;
 import org.apache.ratis.statemachine.StateMachine;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.apache.ratis.thirdparty.io.grpc.Status;
+import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
 import org.apache.ratis.util.function.CheckedConsumer;
 import org.slf4j.Logger;
@@ -187,6 +192,14 @@ public class KeyValueHandler extends Handler {
 
   private static final Logger LOG = LoggerFactory.getLogger(
       KeyValueHandler.class);
+  /** ReadBlock response size used when the client does not choose one. */
+  private static final int DEFAULT_READ_BLOCK_RESPONSE_DATA_SIZE = 1 << 20;
+  /**
+   * Upper bound of the ReadBlock response size: the response must fit in the client's gRPC inbound message limit,
+   * {@link OzoneConsts#OZONE_SCM_CHUNK_MAX_SIZE}, together with its checksum list and envelope. The checksum list is
+   * at most 32 bytes per 8 KiB of data, so 1 MiB of headroom is enough.
+   */
+  static final int MAX_READ_BLOCK_RESPONSE_DATA_SIZE = OzoneConsts.OZONE_SCM_CHUNK_MAX_SIZE - (1 << 20);
 
   private final BlockManager blockManager;
   private final ChunkManager chunkManager;
@@ -200,8 +213,6 @@ public class KeyValueHandler extends Handler {
   private final Striped<Lock> containerCreationLocks;
   private final ContainerChecksumTreeManager checksumManager;
   private static FaultInjector injector;
-  // map temporarily carries the RandomAccessFile for short-circuit read requests
-  private final Map<String, RandomAccessFile> blockFileMap = new ConcurrentHashMap<>();
   private OzoneContainer ozoneContainer;
   private final Clock clock;
   // Not final so tests can substitute a stubbed factory to drive reconcileChunksPerBlock without a live peer.
@@ -337,7 +348,10 @@ public class KeyValueHandler extends Handler {
 
     switch (cmdType) {
     case CreateContainer:
-      return handler.handleCreateContainer(request, kvContainer);
+      // A request not sent through Ratis, e.g. EC, has no DispatcherContext.
+      final ReplicationType type = dispatcherContext != null ? dispatcherContext.getReplicationType()
+          : ContainerData.getDefaultReplicationType(request.getCreateContainer().getReplicaIndex());
+      return handler.handleCreateContainer(request, kvContainer, type);
     case ReadContainer:
       return handler.handleReadContainer(request, kvContainer);
     case UpdateContainer:
@@ -351,7 +365,7 @@ public class KeyValueHandler extends Handler {
     case PutBlock:
       return handler.handlePutBlock(request, kvContainer, dispatcherContext);
     case GetBlock:
-      return handler.handleGetBlock(request, kvContainer);
+      return handler.handleGetBlock(request, kvContainer, dispatcherContext);
     case DeleteBlock:
       return handler.handleDeleteBlock(request, kvContainer);
     case ListBlock:
@@ -439,9 +453,17 @@ public class KeyValueHandler extends Handler {
   /**
    * Handles Create Container Request. If successful, adds the container to
    * ContainerSet and sends an ICR to the SCM.
+   *
+   * A container should be created by the end-user via the ozone client only if it does NOT exist in both
+   * the ContainerSet nor the witness db. Another way to say this if a container ever existed on the DN,
+   * it should not be recreated to prevent double container open situations which can lead to data corruption.
+   *
+   * Containers can still be created if they are recovering.
+   *
+   * @param replicationType the {@link ReplicationType} of the pipeline creating the container.
    */
   ContainerCommandResponseProto handleCreateContainer(
-      ContainerCommandRequestProto request, KeyValueContainer kvContainer) {
+      ContainerCommandRequestProto request, KeyValueContainer kvContainer, ReplicationType replicationType) {
     if (!request.hasCreateContainer()) {
       if (LOG.isDebugEnabled()) {
         LOG.debug("Malformed Create Container request. trace ID: {}",
@@ -480,13 +502,11 @@ public class KeyValueHandler extends Handler {
         ContainerLayoutVersion.getConfiguredVersion(conf);
     KeyValueContainerData newContainerData = new KeyValueContainerData(
         containerID, layoutVersion, maxContainerSize, request.getPipelineID(),
-        getDatanodeId());
+        getDatanodeId(), replicationType, request.getCreateContainer().getReplicaIndex());
     State state = request.getCreateContainer().getState();
     if (state != null) {
       newContainerData.setState(state);
     }
-    newContainerData.setReplicaIndex(request.getCreateContainer()
-        .getReplicaIndex());
 
     // TODO: Add support to add metadataList to ContainerData. Add metadata
     // to container during creation.
@@ -498,6 +518,9 @@ public class KeyValueHandler extends Handler {
     containerIdLock.lock();
     try {
       if (containerSet.getContainer(containerID) == null) {
+        if (containerState != RECOVERING) {
+          containerSet.ensureContainerNotWitnessed(containerID);
+        }
         newContainer.create(volumeSet, volumeChoosingPolicy, clusterId);
         if (RECOVERING == newContainer.getContainerState()) {
           created = containerSet.addContainerByOverwriteMissingContainer(newContainer);
@@ -511,10 +534,13 @@ public class KeyValueHandler extends Handler {
         LOG.debug("Container already exists. container Id {}", containerID);
       }
     } catch (StorageContainerException ex) {
-      newContainerData.releaseCommitSpace();
       return ContainerUtils.logAndReturnError(LOG, ex, request);
     } finally {
       containerIdLock.unlock();
+      if (!created) {
+        // Release the space reserved when the volume was chosen, also on unchecked exceptions.
+        newContainerData.releaseCommitSpace();
+      }
     }
 
     if (created) {
@@ -696,6 +722,9 @@ public class KeyValueHandler extends Handler {
           dispatcherContext == null ? 0 : dispatcherContext.getLogIndex();
       blockData.setBlockCommitSequenceId(bcsId);
       blockManager.putBlock(kvContainer, blockData, endOfBlock);
+      if (request.getPutBlock().getSync()) {
+        kvContainer.flushAndSyncDB();
+      }
 
       blockDataProto = blockData.getProtoBufMessage();
 
@@ -835,7 +864,7 @@ public class KeyValueHandler extends Handler {
    * Handle Get Block operation. Calls BlockManager to process the request.
    */
   ContainerCommandResponseProto handleGetBlock(
-      ContainerCommandRequestProto request, KeyValueContainer kvContainer) {
+      ContainerCommandRequestProto request, KeyValueContainer kvContainer, DispatcherContext dispatcherContext) {
 
     if (!request.hasGetBlock()) {
       if (LOG.isDebugEnabled()) {
@@ -852,23 +881,23 @@ public class KeyValueHandler extends Handler {
       BlockID blockID = BlockID.getFromProtobuf(getBlock.getBlockID());
       BlockUtils.verifyReplicaIdx(kvContainer, blockID);
       responseData = blockManager.getBlock(kvContainer, blockID).getProtoBufMessage();
-      if (getBlock.hasRequestShortCircuitAccess() && getBlock.getRequestShortCircuitAccess()) {
+      // only the domain socket path can pass the opened file on, other transports get the block data only
+      if (getBlock.hasRequestShortCircuitAccess() && getBlock.getRequestShortCircuitAccess()
+          && DispatcherContext.op(dispatcherContext) == DispatcherContext.Op.HANDLE_SHORT_CIRCUIT_READ) {
         boolean domainSocketServerEnabled = ozoneContainer != null
             && ozoneContainer.getReadDomainSocketChannel() != null
             && ozoneContainer.getReadDomainSocketChannel().isStarted();
         if (domainSocketServerEnabled) {
           RandomAccessFile file = chunkManager.getShortCircuitFd(kvContainer, blockID);
           Preconditions.checkState(file != null);
-          String mapKey = getBlockMapKey(request);
-          blockFileMap.put(mapKey, file);
+          dispatcherContext.setShortCircuitBlockFile(file);
           shortCircuitGranted = true;
         }
       }
       final long numBytes = responseData.getSerializedSize();
+      metrics.incContainerBytesStats(Type.GetBlock, numBytes);
       if (shortCircuitGranted) {
         metrics.incContainerLocalBytesStats(Type.GetBlock, numBytes);
-      } else {
-        metrics.incContainerBytesStats(Type.GetBlock, numBytes);
       }
     } catch (StorageContainerException ex) {
       return ContainerUtils.logAndReturnError(LOG, ex, request);
@@ -879,20 +908,6 @@ public class KeyValueHandler extends Handler {
     }
 
     return getBlockDataResponse(request, responseData, shortCircuitGranted);
-  }
-
-  @Override
-  public RandomAccessFile getBlockFile(ContainerCommandRequestProto request) throws IOException {
-    if (request.getCmdType() != Type.GetBlock) {
-      throw new StorageContainerException("Request type mismatch, expected " +  Type.GetBlock +
-          ", received " + request.getCmdType(), ContainerProtos.Result.MALFORMED_REQUEST);
-    }
-    String mapKey = getBlockMapKey(request);
-    RandomAccessFile file = blockFileMap.remove(mapKey);
-    if (LOG.isDebugEnabled()) {
-      LOG.debug("File removed from blockFileMap for {}", mapKey);
-    }
-    return file;
   }
 
   /**
@@ -1104,7 +1119,9 @@ public class KeyValueHandler extends Handler {
 
       ChunkBuffer data = null;
       if (dispatcherContext == null) {
-        dispatcherContext = DispatcherContext.getHandleWriteChunk();
+        dispatcherContext = DispatcherContext.newBuilder(DispatcherContext.Op.HANDLE_WRITE_CHUNK)
+            .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(request))
+            .build();
       }
       final boolean isWrite = dispatcherContext.getStage().isWrite();
       if (isWrite) {
@@ -1263,7 +1280,9 @@ public class KeyValueHandler extends Handler {
       ChunkBuffer data = ChunkBuffer.wrap(
           putSmallFileReq.getData().asReadOnlyByteBufferList());
       if (dispatcherContext == null) {
-        dispatcherContext = DispatcherContext.getHandlePutSmallFile();
+        dispatcherContext = DispatcherContext.newBuilder(DispatcherContext.Op.HANDLE_PUT_SMALL_FILE)
+            .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(request))
+            .build();
       }
 
       BlockID blockID = blockData.getBlockID();
@@ -1395,6 +1414,9 @@ public class KeyValueHandler extends Handler {
     case UNHEALTHY:
       result = CONTAINER_UNHEALTHY;
       break;
+    case DELETED:
+      result = CONTAINER_NOT_OPEN;
+      break;
     case INVALID:
       result = INVALID_CONTAINER_STATE;
       break;
@@ -1438,6 +1460,10 @@ public class KeyValueHandler extends Handler {
     KeyValueContainer container = createNewContainer(targetTempContainerData);
     HddsVolume targetVolume = targetTempContainerData.getVolume();
     populateContainerPathFields(container, targetVolume);
+    // createNewContainer() builds the new data as OPEN state. Set it as RECOVERING, as a
+    // replication import does, so the data checksum and empty flag are checked and loaded.
+    // In the meanwhile, the container file on disk is of RECOVERING state too at this point.
+    container.getContainerData().setState(RECOVERING);
     container.importContainerData((KeyValueContainerData) targetTempContainerData);
     return container;
   }
@@ -1462,12 +1488,12 @@ public class KeyValueHandler extends Handler {
           container.getContainerState();
       // Move the container to CLOSING state only if it's OPEN/RECOVERING
       if (HddsUtils.isOpenToWriteState(state)) {
+        container.markContainerForClose();
         if (state == RECOVERING) {
           containerSet.removeRecoveringContainer(
               container.getContainerData().getContainerID());
           ContainerLogger.logRecovered(container.getContainerData());
         }
-        container.markContainerForClose();
         stateChanged = true;
       }
     } finally {
@@ -1629,6 +1655,11 @@ public class KeyValueHandler extends Handler {
       // Quasi close call is idempotent.
       if (state == State.QUASI_CLOSED) {
         return;
+      }
+      // CHAINED containers are closed directly; they cannot be quasi-closed.
+      if (container.getContainerData().getReplicationType() == ReplicationType.CHAINED) {
+        throw new StorageContainerException("Cannot quasi close CHAINED container #"
+            + container.getContainerData().getContainerID(), CONTAINER_INTERNAL_ERROR);
       }
       // The container has to be in CLOSING state.
       if (state != State.CLOSING) {
@@ -1972,9 +2003,12 @@ public class KeyValueHandler extends Handler {
         .build();
     // Under construction is set here, during BlockInputStream#initialize() it is used to update the block length.
     blkInfo.setUnderConstruction(true);
+    // Always verify peer data before using it to repair this replica, regardless of the client setting.
+    OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
+    clientConfig.setChecksumVerify(true);
     try (BlockInputStream blockInputStream = blockInputStreamFactory.createBlockInputStream(
         blkInfo, pipeline, blockToken, dnClient.getXceiverClientManager(),
-        null, conf.getObject(OzoneClientConfig.class))) {
+        null, clientConfig)) {
       // Initialize the BlockInputStream. Gets the blockData from the peer, sets the block length and
       // initializes ChunkInputStream for each chunk.
       blockInputStream.initialize();
@@ -2248,7 +2282,18 @@ public class KeyValueHandler extends Handler {
     // matching one, it means the client did not write any chunk into the block.
     // Since the putBlock request may fail, we don't know if the chunk exists,
     // thus we need to check it when receiving the request to delete such blocks
-    String[] chunkNames = getFilesWithPrefix(prefix, chunkDir);
+    String[] chunkNames;
+    // FILE_PER_BLOCK has one known file name. Keep listing for legacy layouts and unreadable directories.
+    if (layoutVersion == FILE_PER_BLOCK && chunkDir.isDirectory() && chunkDir.canRead()) {
+      try {
+        Files.readAttributes(chunkDir.toPath().resolve(prefix), BasicFileAttributes.class);
+        chunkNames = new String[]{prefix};
+      } catch (NoSuchFileException e) {
+        chunkNames = new String[0];
+      }
+    } else {
+      chunkNames = getFilesWithPrefix(prefix, chunkDir);
+    }
     if (chunkNames == null) {
       throw new IOException("Failed to list chunks under " + chunkDir
           + " for unreferenced block " + localID + " in container "
@@ -2281,7 +2326,7 @@ public class KeyValueHandler extends Handler {
   @Override
   public ContainerCommandResponseProto readBlock(
       ContainerCommandRequestProto request, Container kvContainer,
-      RandomAccessFileChannel blockFile,
+      ReadBlockContext readBlockContext,
       StreamObserver<ContainerCommandResponseProto> streamObserver) {
 
     if (kvContainer.getContainerData().getLayoutVersion() != FILE_PER_BLOCK) {
@@ -2298,7 +2343,7 @@ public class KeyValueHandler extends Handler {
     }
     try {
       final long startTime = Time.monotonicNow();
-      final long bytesRead = readBlockImpl(request, blockFile, kvContainer, streamObserver);
+      final long bytesRead = readBlockImpl(request, readBlockContext, kvContainer, streamObserver);
       KeyValueContainerData containerData = (KeyValueContainerData) kvContainer
           .getContainerData();
       HddsVolume volume = containerData.getVolume();
@@ -2312,6 +2357,8 @@ public class KeyValueHandler extends Handler {
       final StorageContainerException sce = new StorageContainerException(
           "Failed to readBlock " + request.getReadBlock(), ioe, IO_EXCEPTION);
       responseProto = ContainerUtils.logAndReturnError(LOG, sce, request);
+    } catch (StatusRuntimeException sre) {
+      throw sre;
     } catch (Exception e) {
       final StorageContainerException sce = new StorageContainerException(
           "Failed to readBlock " + request.getReadBlock(), e, CONTAINER_INTERNAL_ERROR);
@@ -2321,16 +2368,14 @@ public class KeyValueHandler extends Handler {
     return responseProto;
   }
 
-  private long readBlockImpl(ContainerCommandRequestProto request, RandomAccessFileChannel blockFile,
+  private long readBlockImpl(ContainerCommandRequestProto request, ReadBlockContext readBlockContext,
       Container kvContainer, StreamObserver<ContainerCommandResponseProto> streamObserver)
       throws IOException {
     final ReadBlockRequestProto readBlock = request.getReadBlock();
-    int responseDataSize = readBlock.getResponseDataSize();
-    if (responseDataSize == 0) {
-      responseDataSize = 1 << 20;
-    }
+    final int responseDataSize = boundResponseDataSize(readBlock.getResponseDataSize());
 
     final BlockID blockID = BlockID.getFromProtobuf(readBlock.getBlockID());
+    final RandomAccessFileChannel blockFile = readBlockContext.getBlockFile();
     if (!blockFile.isOpen()) {
       final File file = FILE_PER_BLOCK.getChunkFile(kvContainer.getContainerData(), blockID, "unused");
       blockFile.open(file);
@@ -2340,35 +2385,45 @@ public class KeyValueHandler extends Handler {
     BlockUtils.verifyReplicaIdx(kvContainer, blockID);
     BlockUtils.verifyBCSId(kvContainer, blockID);
 
-    // Parse only the chunks the request needs, not the checksums of every chunk in the block.
-    final BlockChunks blockChunks = getBlockManager().getBlockChunks(kvContainer, blockID, readBlock.getOffset(),
-        readBlock.getLength());
-    final long blockSize = blockChunks.getBlockSize();
-    if (readBlock.getOffset() >= blockSize) {
-      return rejectReadBlock(blockFile, streamObserver, Status.OUT_OF_RANGE.withDescription(
+    if (readBlock.getOffset() < 0 || readBlock.getLength() < 0) {
+      return rejectReadBlock(readBlockContext, streamObserver, Status.INVALID_ARGUMENT.withDescription(
+          "Negative offset " + readBlock.getOffset() + " or length " + readBlock.getLength() + " for " + blockID));
+    }
+
+    // Cached per stream; re-resolve when the range reaches the cached size, since the block may have grown.
+    SerializedBlockData blockData = readBlockContext.getCachedBlockData(blockID);
+    if (blockData == null || readBlock.getLength() >= blockData.getSize() - readBlock.getOffset()) {
+      blockData = getBlockManager().getSerializedBlock(kvContainer, blockID);
+      readBlockContext.cacheBlockData(blockData);
+    }
+    if (readBlock.getOffset() >= blockData.getSize()) {
+      return rejectReadBlock(readBlockContext, streamObserver, Status.OUT_OF_RANGE.withDescription(
           "Requested offset " + readBlock.getOffset() + " is beyond the end of block " + blockID + " with size "
-              + blockSize));
+              + blockData.getSize()));
     }
     final BlockReadCursor cursor = new BlockReadCursor(readBlock.getOffset(), readBlock.getLength(),
-        responseDataSize, blockChunks.getChunks());
-    final ByteBuffer buffer = ByteBuffer.allocate(cursor.responseDataSize());
-    blockFile.position(cursor.offset());
-    while (cursor.hasRemaining()) {
-      buffer.clear().limit(cursor.nextReadLength());
+        responseDataSize, blockData.getChunks(readBlock.getOffset(), readBlock.getLength()),
+        readBlock.getIncludeChecksums() || validateChunkChecksumData);
+    long bytesRead = 0;
+    while (cursor.hasNext()) {
+      final BlockReadCursor.ReadRange range = cursor.next();
+      // Reused across the stream's requests: gRPC serializes the response inside onNext, before the buffer is refilled.
+      final ByteBuffer buffer = readBlockContext.getReadBuffer(range.length());
+      blockFile.position(range.offset());
+      buffer.limit(range.length());
       blockFile.read(buffer);
       if (buffer.hasRemaining()) {
-        throw new EOFException("Unexpected end of block " + blockID + " at " + cursor.offset());
+        throw new EOFException("Unexpected end of block " + blockID + " at " + range.offset());
       }
+      bytesRead += range.length();
       buffer.flip();
-      final int readLength = buffer.remaining();
-      final List<ContainerProtos.ChunkInfo> chunks = cursor.chunksForRead(readLength);
       if (validateChunkChecksumData) {
-        Checksum.validateChecksums(buffer, cursor.offset(), 0, chunks);
+        Checksum.validateChecksums(buffer, range.offset(), 0, range.chunks());
       }
-      streamObserver.onNext(getReadBlockResponse(request, chunks, buffer, cursor.offset()));
-      cursor.advance(readLength);
+      streamObserver.onNext(
+          getReadBlockResponse(request, range.chunks(), buffer, range.offset(), byteBufferToByteString));
     }
-    return cursor.bytesRead();
+    return bytesRead;
   }
 
   /**
@@ -2376,11 +2431,20 @@ public class KeyValueHandler extends Handler {
    * and make the dispatcher scan the container. This ends the call from the datanode side, so also close the stream's
    * block file: GrpcXceiverService closes it only when the client ends the stream or a request throws.
    */
-  private static long rejectReadBlock(RandomAccessFileChannel blockFile,
+  private static long rejectReadBlock(ReadBlockContext readBlockContext,
       StreamObserver<ContainerCommandResponseProto> streamObserver, Status status) {
-    blockFile.close();
+    readBlockContext.close();
     streamObserver.onError(status.asRuntimeException());
     return 0;
+  }
+
+  /** The client chooses the response size, which is a uint32 and sizes a buffer kept for the stream: bound it. */
+  @VisibleForTesting
+  static int boundResponseDataSize(int responseDataSize) {
+    if (responseDataSize <= 0) {
+      return DEFAULT_READ_BLOCK_RESPONSE_DATA_SIZE;
+    }
+    return Math.min(responseDataSize, MAX_READ_BLOCK_RESPONSE_DATA_SIZE);
   }
 
   @Override
@@ -2530,12 +2594,10 @@ public class KeyValueHandler extends Handler {
           ContainerLogger.logDeleted(containerLocked.getContainerData(), force);
           KeyValueContainerUtil.removeContainer(keyValueContainerData, conf);
         } catch (IOException ioe) {
-          LOG.error("Failed to move container under " + hddsVolume
-              .getDeletedContainerDir());
-          String errorMsg =
-              "Failed to move container" + containerLocked.getContainerData()
-                  .getContainerID();
-          triggerVolumeScanAndThrowException(containerLocked, errorMsg,
+          LOG.error("Failed to delete container {} on volume {}", containerId, hddsVolume, ioe);
+          // Trigger a volume scan as exception occurred.
+          StorageVolumeUtil.onFailure(hddsVolume);
+          throw new StorageContainerException("Failed to delete container " + containerId, ioe,
               CONTAINER_INTERNAL_ERROR);
         }
       }

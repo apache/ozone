@@ -26,6 +26,8 @@ public final class ReconConstants {
 
   public static final String RECON_CONTAINER_KEY_DB = "recon-container-key.db";
 
+  public static final String RECON_REPLICA_HISTORY_DB = "recon-container-replica-history.db";
+
   public static final String CONTAINER_COUNT_KEY = "containerCount";
 
   public static final String RECON_OM_SNAPSHOT_DB = "om.snapshot.db";
@@ -48,6 +50,10 @@ public final class ReconConstants {
   public static final String RECON_QUERY_START_PREFIX = "startPrefix";
   public static final String RECON_QUERY_MAX_CONTAINER_ID = "maxContainerId";
   public static final String RECON_QUERY_MIN_CONTAINER_ID = "minContainerId";
+  public static final String RECON_QUERY_CONTAINER_ID = "containerId";
+  public static final String RECON_QUERY_COMPONENT = "component";
+  public static final String RECON_QUERY_UUID = "uuid";
+  public static final String RECON_QUERY_IP_ADDRESS = "ipAddress";
   public static final String RECON_OPEN_KEY_INCLUDE_NON_FSO = "includeNonFso";
   public static final String RECON_OPEN_KEY_INCLUDE_FSO = "includeFso";
   public static final String RECON_OM_INSIGHTS_DEFAULT_START_PREFIX = "/";

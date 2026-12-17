@@ -33,17 +33,22 @@ import java.security.MessageDigest;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.stream.Stream;
 import javax.ws.rs.container.ContainerRequestContext;
 import javax.ws.rs.core.MultivaluedHashMap;
 import javax.ws.rs.core.MultivaluedMap;
 import javax.ws.rs.core.UriInfo;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.signature.AWSSignatureProcessor.LowerCaseKeyStringMap;
-import org.apache.kerby.util.Hex;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -57,6 +62,32 @@ public class TestStringToSignProducer {
 
   private static final String DATETIME = StringToSignProducer.TIME_FORMATTER.
           format(LocalDateTime.now(ZoneOffset.UTC));
+
+  @Test
+  public void testHash() throws Exception {
+    final String expectedAbc =
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    final String expectedXyz =
+        "3608bca1e44ea6c4d268eb6db02260269892c0b42b86bbf1e77a6fa16c3c9282";
+
+    ExecutorService executor = Executors.newFixedThreadPool(3);
+    try {
+      List<Future<?>> futures = new ArrayList<>();
+      for (int i = 0; i < 3; i++) {
+        futures.add(executor.submit(() -> {
+          assertEquals(expectedAbc, StringToSignProducer.hash("abc"));
+          assertEquals(expectedAbc, StringToSignProducer.hash("abc"));
+          assertEquals(expectedXyz, StringToSignProducer.hash("xyz"));
+          return null;
+        }));
+      }
+      for (Future<?> future : futures) {
+        future.get();
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
 
   @Test
   public void test() throws Exception {
@@ -114,12 +145,31 @@ public class TestStringToSignProducer {
     assertEquals("AWS4-HMAC-SHA256\n"
             + DATETIME + "\n"
             + credentialDate + "/us-east-1/s3/aws4_request\n"
-            + Hex.encode(md.digest()).toLowerCase(),
+            + Hex.encodeHexString(md.digest()),
         signatureBase, "String to sign is invalid");
   }
 
-  @Test
-  public void testUrlEncodeInCanonicalRequest() {
+  private static Stream<Arguments> testUrlEncodeInCanonicalRequestInput() {
+    return Stream.of(
+        arguments("/bucket/a+b*c~d/foo bar", "/bucket/a%2Bb%2Ac~d/foo%20bar"),
+        arguments("", ""),
+        arguments("/", "/"),
+        arguments("//", "//"),
+        arguments("/bucket/", "/bucket/"),
+        arguments("//bucket/key", "//bucket/key"),
+        arguments("/bucket//key/", "/bucket//key/"),
+        arguments("/bucket/a/.././b", "/bucket/a/.././b"),
+        arguments("bucket/key", "bucket/key"),
+        // A literal %2F in the decoded path corresponds to %252F in the wire path.
+        arguments("/bucket/a%2Fb", "/bucket/a%252Fb"),
+        arguments("/bucket/雪/😀", "/bucket/%E9%9B%AA/%F0%9F%98%80"),
+        arguments("/bucket/?#", "/bucket/%3F%23")
+    );
+  }
+
+  @ParameterizedTest
+  @MethodSource("testUrlEncodeInCanonicalRequestInput")
+  public void testUrlEncodeInCanonicalRequest(String uri, String expectedCanonicalUri) {
     final Map<String, String> headers = new HashMap<>();
     headers.put("host", "example.com");
     headers.put("x-amz-content-sha256", UNSIGNED_PAYLOAD);
@@ -129,12 +179,12 @@ public class TestStringToSignProducer {
     queryParams.put("q+1*2~3", "v 4*5~6");
 
     final String canonicalRequest = StringToSignProducer.buildCanonicalRequest(
-        "GET", "/bucket/a+b*c~d/foo bar", "host;x-amz-content-sha256;x-amz-date",
+        "GET", uri, "host;x-amz-content-sha256;x-amz-date",
         headers, queryParams, UNSIGNED_PAYLOAD);
 
     assertEquals(
         "GET\n"
-            + "/bucket/a%2Bb%2Ac~d/foo%20bar\n"
+            + expectedCanonicalUri + "\n"
             + "q%2B1%2A2~3=v%204%2A5~6\n"
             + "host:example.com\n"
             + "x-amz-content-sha256:" + UNSIGNED_PAYLOAD + "\n"
@@ -196,7 +246,7 @@ public class TestStringToSignProducer {
     assertEquals("AWS4-HMAC-SHA256\n"
             + DATETIME + "\n"
             + credentialScope + "\n"
-            + Hex.encode(md.digest()).toLowerCase(),
+            + Hex.encodeHexString(md.digest()),
         StringToSignProducer.createSignatureBase(signatureInfo, context),
         "String to sign is invalid");
   }

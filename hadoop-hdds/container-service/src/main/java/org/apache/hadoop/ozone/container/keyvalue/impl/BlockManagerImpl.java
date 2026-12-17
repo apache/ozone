@@ -34,14 +34,13 @@ import org.apache.hadoop.hdds.upgrade.HDDSLayoutFeature;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
+import org.apache.hadoop.ozone.container.common.helpers.SerializedBlockData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerData;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.interfaces.DBHandle;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainer;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData;
-import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockChunks;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockUtils;
-import org.apache.hadoop.ozone.container.keyvalue.helpers.SerializedBlockData;
 import org.apache.hadoop.ozone.container.keyvalue.interfaces.BlockManager;
 import org.apache.hadoop.ozone.container.upgrade.VersionedDatanodeFeatures;
 import org.slf4j.Logger;
@@ -134,6 +133,10 @@ public class BlockManagerImpl implements BlockManager {
         }
 
         db.getStore().getBlockDataTable().putWithBatch(batch, containerData.getBlockKey(localID), data);
+        // data has the full chunk list. Delete the last chunk info row so that reads do not add the last chunk again.
+        if (db.getStore().getLastChunkInfoTable() != null) {
+          db.getStore().getLastChunkInfoTable().deleteWithBatch(batch, containerData.getBlockKey(localID));
+        }
         if (overwriteBcsId && blockBcsID > containerBcsID) {
           db.getStore().getMetadataTable().putWithBatch(batch, containerData.getBcsIdKey(), blockBcsID);
         }
@@ -338,9 +341,8 @@ public class BlockManagerImpl implements BlockManager {
           .initBatchOperation()) {
         db.getStore().getFinalizeBlocksTable().putWithBatch(batch,
             kvContainer.getContainerData().getBlockKey(localID), localID);
-        db.getStore().getBatchHandler().commitBatchOperation(batch);
-
         mergeLastChunkForBlockFinalization(blockId, db, kvContainer, batch, localID);
+        db.getStore().getBatchHandler().commitBatchOperation(batch);
       }
     }
   }
@@ -375,24 +377,18 @@ public class BlockManagerImpl implements BlockManager {
   }
 
   @Override
-  public BlockChunks getBlockChunks(Container container, BlockID blockID, long offset, long length)
-      throws IOException {
+  public SerializedBlockData getSerializedBlock(Container container, BlockID blockID) throws IOException {
     BlockUtils.verifyBCSId(container, blockID);
-    KeyValueContainerData containerData = (KeyValueContainerData) container.getContainerData();
-    final BlockChunks chunks;
+    final KeyValueContainerData containerData = (KeyValueContainerData) container.getContainerData();
     try (DBHandle db = BlockUtils.getDB(containerData, config)) {
       // This is a post condition that acts as a hint to the user.
       // Should never fail.
       Objects.requireNonNull(db, "db == null");
-      final SerializedBlockData serialized = db.getStore().getSerializedBlockDataTable()
-          .get(containerData.getBlockKey(blockID.getLocalID()));
-      chunks = serialized == null ? null : serialized.getChunks(offset, length);
+      final SerializedBlockData block = db.getStore().getSerializedBlockByID(blockID,
+          containerData.getBlockKey(blockID.getLocalID()));
+      verifyBlockBCSId(blockID, block.getBlockCommitSequenceId());
+      return block;
     }
-    if (chunks == null) {
-      return BlockChunks.of(getBlock(container, blockID));
-    }
-    verifyBlockBCSId(blockID, chunks.getBlockCommitSequenceId());
-    return chunks;
   }
 
   private static void verifyBlockBCSId(BlockID blockID, long existing) throws StorageContainerException {

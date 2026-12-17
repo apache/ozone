@@ -27,9 +27,9 @@ import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfoList;
+import org.apache.hadoop.ozone.container.common.helpers.SerializedBlockData;
 import org.apache.hadoop.ozone.container.common.interfaces.BlockIterator;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData;
-import org.apache.hadoop.ozone.container.keyvalue.helpers.SerializedBlockData;
 
 /**
  * Interface for interacting with datanode databases.
@@ -46,7 +46,7 @@ public interface DatanodeStore extends DBStoreManager {
   Table<String, BlockData> getBlockDataTable();
 
   /**
-   * The same table as {@link #getBlockDataTable()}, returning the values as stored, without parsing them.
+   * The same table as {@link #getBlockDataTable()}, without parsing the chunks of the values.
    *
    * @return Table
    */
@@ -96,6 +96,12 @@ public interface DatanodeStore extends DBStoreManager {
     BlockData blockData = getBlockDataTable().get(blockKey);
 
     return getCompleteBlockData(blockData, blockID, blockKey);
+  }
+
+  /** The same as {@link #getBlockByID}, without parsing the chunks. */
+  default SerializedBlockData getSerializedBlockByID(BlockID blockID, String blockKey) throws IOException {
+    final SerializedBlockData block = getSerializedBlockDataTable().get(blockKey);
+    return block != null ? block : SerializedBlockData.valueOf(getBlockByID(blockID, blockKey));
   }
 
   default BlockData getCompleteBlockData(BlockData blockData,

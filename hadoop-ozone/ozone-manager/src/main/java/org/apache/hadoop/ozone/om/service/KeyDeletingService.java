@@ -39,7 +39,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.StorageUnit;
@@ -135,11 +134,12 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
     return deletedKeyCount;
   }
 
-  Pair<Pair<Integer, Long>, Boolean> processKeyDeletes(Map<String, PurgedKey> keyBlocksList,
+  KeyPurgeResult processKeyDeletes(Map<String, PurgedKey> keyBlocksList,
       Map<String, RepeatedOmKeyInfo> keysToModify, List<String> renameEntries,
       String snapTableKey, UUID expectedPreviousSnapshotId) throws IOException {
+    TracingUtil.addAttributesToCurrentSpan("keyCount", keyBlocksList.size());
     long startTime = Time.monotonicNow();
-    Pair<Pair<Integer, Long>, Boolean> purgeResult = Pair.of(Pair.of(0, 0L), false);
+    KeyPurgeResult purgeResult = new KeyPurgeResult(0, 0L, false);
     
     // Filter out empty files (files with no blocks) before sending to SCM
     Map<String, PurgedKey> nonEmptyKeyBlocksList = keyBlocksList.entrySet().stream()
@@ -166,10 +166,10 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
       blockDeletionResults = new ArrayList<>();
       LOG.info("Skipping SCM call as all {} keys are empty", keyBlocksList.size());
     } else {
-      blockDeletionResults = TracingUtil.executeInNewSpan(
-          "deleteKeyBlocks",
-          () -> scmClient.deleteKeyBlocks(nonEmptyKeyBlocksList.values().stream()
-              .map(PurgedKey::getBlockGroup).collect(Collectors.toList())));
+      int blockGroupCount = nonEmptyKeyBlocksList.size();
+      TracingUtil.addAttributesToCurrentSpan("blockGroupCount", blockGroupCount);
+      blockDeletionResults = scmClient.deleteKeyBlocks(nonEmptyKeyBlocksList.values().stream()
+          .map(PurgedKey::getBlockGroup).collect(Collectors.toList()));
     }
 
     if (keyBlocksList.size() != nonEmptyKeyBlocksList.size()) {
@@ -195,7 +195,7 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
       int limit = getOzoneManager().getConfiguration().getInt(OMConfigKeys.OZONE_KEY_DELETING_LIMIT_PER_TASK,
           OMConfigKeys.OZONE_KEY_DELETING_LIMIT_PER_TASK_DEFAULT);
       LOG.info("Blocks for {} (out of {}) keys are deleted from DB in {} ms. Limit per task is {}.",
-          purgeResult.getKey().getKey(), blockDeletionResults.size(), Time.monotonicNow() - purgeStartTime, limit);
+          purgeResult.deletedCount(), blockDeletionResults.size(), Time.monotonicNow() - purgeStartTime, limit);
     }
     getPerfMetrics().setKeyDeletingServiceLatencyMs(Time.monotonicNow() - startTime);
     return purgeResult;
@@ -262,7 +262,7 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
    * @param keysToModify Updated list of RepeatedOmKeyInfo
    */
   @SuppressWarnings("checkstyle:MethodLength")
-  private Pair<Pair<Integer, Long>, Boolean> submitPurgeKeysRequest(
+  private KeyPurgeResult submitPurgeKeysRequest(
       List<DeleteBlockGroupResult> results,
       Map<String, PurgedKey> purgedKeys,
       Map<String, RepeatedOmKeyInfo> keysToModify,
@@ -333,7 +333,7 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
         keyToUpdate.setKey(keyToModify.getKey());
         List<OzoneManagerProtocolProtos.KeyInfo> keyInfos =
             keyToModify.getValue().getOmKeyInfoList().stream()
-                .map(k -> k.getProtobuf(ClientVersion.CURRENT_VERSION))
+                .map(k -> k.getProtobuf(ClientVersion.CURRENT))
                 .collect(Collectors.toList());
         keyToUpdate.addAllKeyInfos(keyInfos);
         keyToUpdate.setBucketId(keyToModify.getValue().getBucketId());
@@ -343,7 +343,7 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
 
     if (purgedKeyList.isEmpty() && keysToUpdateList.isEmpty() &&
         (renameEntriesToBeDeleted == null || renameEntriesToBeDeleted.isEmpty())) {
-      return Pair.of(Pair.of(deletedCount, deletedReplSize), purgeSuccess);
+      return new KeyPurgeResult(deletedCount, deletedReplSize, purgeSuccess);
     }
 
     int purgeKeyIndex = 0, updateIndex = 0, renameIndex = 0;
@@ -424,7 +424,7 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
       }
     }
 
-    return Pair.of(Pair.of(deletedCount, deletedReplSize), purgeSuccess);
+    return new KeyPurgeResult(deletedCount, deletedReplSize, purgeSuccess);
   }
 
   private boolean hasPendingItems(PurgeKeysRequest.Builder builder) {
@@ -453,7 +453,8 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
 
     OzoneManagerProtocolProtos.OMRequest omRequest =
         OzoneManagerProtocolProtos.OMRequest.newBuilder().setCmdType(OzoneManagerProtocolProtos.Type.PurgeKeys)
-            .setPurgeKeysRequest(requestBuilder.build()).setClientId(getClientId().toString()).build();
+            .setPurgeKeysRequest(requestBuilder.build()).setClientId(getClientId().toString())
+            .setTraceID(TracingUtil.exportCurrentSpan()).build();
 
     try {
       OzoneManagerProtocolProtos.OMResponse omResponse = submitRequest(omRequest);
@@ -619,21 +620,21 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
             // Validating if the previous snapshot is still the same before purging the blocks.
             SnapshotUtils.validatePreviousSnapshotId(currentSnapshotInfo, snapshotChainManager,
                 expectedPreviousSnapshotId);
-            Pair<Pair<Integer, Long>, Boolean> purgeResult = processKeyDeletes(purgedKeys,
+            KeyPurgeResult purgeResult = processKeyDeletes(purgedKeys,
                 pendingKeysDeletion.getKeysToModify(), renamedTableEntries, snapshotTableKey,
                 expectedPreviousSnapshotId);
-            remainNum -= purgeResult.getKey().getKey();
-            successStatus = purgeResult.getValue();
+            remainNum -= purgeResult.deletedCount();
+            successStatus = purgeResult.purgeSuccess();
             getMetrics().incrNumKeysProcessed(purgedKeys.size());
-            getMetrics().incrNumKeysSentForPurge(purgeResult.getKey().getKey());
+            getMetrics().incrNumKeysSentForPurge(purgeResult.deletedCount());
 
             DeletionStats statsToUpdate = currentSnapshotInfo == null ? aosDeletionStats : snapshotDeletionStats;
-            statsToUpdate.updateDeletionStats(purgeResult.getKey().getKey(), purgeResult.getKey().getValue(),
+            statsToUpdate.updateDeletionStats(purgeResult.deletedCount(), purgeResult.deletedReplSize(),
                 purgedKeys.size() + pendingKeysDeletion.getNotReclaimableKeyCount(),
                 pendingKeysDeletion.getNotReclaimableKeyCount()
             );
             if (successStatus) {
-              deletedKeyCount.addAndGet(purgeResult.getKey().getKey());
+              deletedKeyCount.addAndGet(purgeResult.deletedCount());
             }
           }
 
@@ -708,19 +709,22 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
           } else if (!isPreviousPurgeTransactionFlushed()) {
             return EmptyTaskResult.newResult();
           }
-          try (UncheckedAutoCloseableSupplier<OmSnapshot> omSnapshot = snapInfo == null ? null :
-              omSnapshotManager.getActiveSnapshot(snapInfo.getVolumeName(), snapInfo.getBucketName(),
-                  snapInfo.getName())) {
-            KeyManager keyManager = snapInfo == null ? getOzoneManager().getKeyManager()
-                : omSnapshot.get().getKeyManager();
-            processDeletedKeysForStore(snapInfo, keyManager, omSnapshot, remainNum);
-          }
+          final SnapshotInfo storeSnapInfo = snapInfo;
+          TracingUtil.executeInternalSpan("KeyDeletingService", () -> {
+            try (UncheckedAutoCloseableSupplier<OmSnapshot> omSnapshot = storeSnapInfo == null ? null :
+                omSnapshotManager.getActiveSnapshot(storeSnapInfo.getVolumeName(), storeSnapInfo.getBucketName(),
+                    storeSnapInfo.getName())) {
+              KeyManager keyManager = storeSnapInfo == null ? getOzoneManager().getKeyManager()
+                  : omSnapshot.get().getKeyManager();
+              processDeletedKeysForStore(storeSnapInfo, keyManager, omSnapshot, remainNum);
+            } catch (InterruptedException e) {
+              LOG.error("Interruption while running delete files background task for store {}.", storeSnapInfo, e);
+              Thread.currentThread().interrupt();
+            }
+          });
         } catch (IOException e) {
           LOG.error("Error while running delete files background task for store {}. Will retry at next run.",
               snapInfo, e);
-        } catch (InterruptedException e) {
-          LOG.error("Interruption while running delete files background task for store {}.", snapInfo, e);
-          Thread.currentThread().interrupt();
         }
       }
       // By design, no one cares about the results of this call back.
@@ -748,5 +752,12 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
       iteratedKeyCount.set(0L);
       notReclaimableKeyCount.set(0L);
     }
+  }
+
+  /**
+   * The number and replicated size of the purged keys paired with the purge success flag,
+   * used as the result of a key purge request submission by the key deleting service.
+   */
+  record KeyPurgeResult(int deletedCount, long deletedReplSize, boolean purgeSuccess) {
   }
 }

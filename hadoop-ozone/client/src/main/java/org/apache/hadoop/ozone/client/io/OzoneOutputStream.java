@@ -26,6 +26,7 @@ import java.util.Objects;
 import java.util.Optional;
 import org.apache.hadoop.crypto.CryptoOutputStream;
 import org.apache.hadoop.fs.Syncable;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartCommitUploadPartInfo;
 import org.apache.ratis.util.function.CheckedRunnable;
 
@@ -146,6 +147,12 @@ public class OzoneOutputStream extends ByteArrayStreamOutput
       return keyOutputStream.getModificationTime();
     }
     throw new IllegalStateException("OutputStream is not a KeyOutputStream: " + outputStream.getClass());
+  }
+
+  /** @return what OM returned on commit, empty if the key is not committed yet or is a multipart upload part */
+  public Optional<OmKeyCommitInfo> getCommitInfo() {
+    final KeyOutputStream keyOutputStream = getKeyOutputStream();
+    return keyOutputStream != null ? keyOutputStream.getCommitInfo() : Optional.empty();
   }
 
   public OutputStream getOutputStream() {
