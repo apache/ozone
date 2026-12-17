@@ -17,36 +17,22 @@
 
 package org.apache.hadoop.hdds.scm.pipeline;
 
-import static org.apache.hadoop.hdds.protocol.DatanodeDetails.Port.Name.RATIS_DATASTREAM;
-
 import com.google.common.annotations.VisibleForTesting;
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
-import java.util.Set;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
-import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
-import org.apache.hadoop.hdds.scm.PlacementPolicy;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
-import org.apache.hadoop.hdds.scm.container.ContainerReplica;
-import org.apache.hadoop.hdds.scm.events.SCMEvents;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.ha.SCMContext;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
 import org.apache.hadoop.hdds.scm.node.NodeStatus;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline.PipelineState;
-import org.apache.hadoop.hdds.scm.pipeline.leader.choose.algorithms.LeaderChoosePolicy;
-import org.apache.hadoop.hdds.scm.pipeline.leader.choose.algorithms.LeaderChoosePolicyFactory;
 import org.apache.hadoop.hdds.server.events.EventPublisher;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
-import org.apache.hadoop.ozone.protocol.commands.ClosePipelineCommand;
-import org.apache.hadoop.ozone.protocol.commands.CommandForDatanode;
-import org.apache.hadoop.ozone.protocol.commands.CreatePipelineCommand;
-import org.apache.ratis.protocol.exceptions.NotLeaderException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,19 +40,12 @@ import org.slf4j.LoggerFactory;
  * Implements Api for creating ratis pipelines.
  */
 public class RatisPipelineProvider
-    extends PipelineProvider<RatisReplicationConfig> {
+    extends NCopyPipelineProvider<RatisReplicationConfig> {
 
-  private static final Logger LOG =
-      LoggerFactory.getLogger(RatisPipelineProvider.class);
+  private static final Logger LOG = LoggerFactory.getLogger(RatisPipelineProvider.class);
 
-  private final EventPublisher eventPublisher;
-  private final PlacementPolicy placementPolicy;
   private final int pipelineNumberLimit;
   private final int datanodePipelineLimit;
-  private final LeaderChoosePolicy leaderChoosePolicy;
-  private final SCMContext scmContext;
-  private final long containerSizeBytes;
-  private final long minRatisVolumeSizeBytes;
   private final boolean isRatisStreamingEnabled;
 
   @VisibleForTesting
@@ -75,34 +54,16 @@ public class RatisPipelineProvider
                                ConfigurationSource conf,
                                EventPublisher eventPublisher,
                                SCMContext scmContext) {
-    super(nodeManager, stateManager);
-    this.eventPublisher = eventPublisher;
-    this.scmContext = scmContext;
-    this.placementPolicy = PipelinePlacementPolicyFactory
-        .getPolicy(nodeManager, stateManager, conf);
+    super(ReplicationType.RATIS, nodeManager, stateManager, conf, eventPublisher, scmContext);
     this.pipelineNumberLimit = conf.getInt(
         ScmConfigKeys.OZONE_SCM_RATIS_PIPELINE_LIMIT,
         ScmConfigKeys.OZONE_SCM_RATIS_PIPELINE_LIMIT_DEFAULT);
     this.datanodePipelineLimit = conf.getInt(
         ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT,
         ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT_DEFAULT);
-    this.containerSizeBytes = (long) conf.getStorageSize(
-        ScmConfigKeys.OZONE_SCM_CONTAINER_SIZE,
-        ScmConfigKeys.OZONE_SCM_CONTAINER_SIZE_DEFAULT,
-        StorageUnit.BYTES);
-    this.minRatisVolumeSizeBytes = (long) conf.getStorageSize(
-        ScmConfigKeys.OZONE_DATANODE_RATIS_VOLUME_FREE_SPACE_MIN,
-        ScmConfigKeys.OZONE_DATANODE_RATIS_VOLUME_FREE_SPACE_MIN_DEFAULT,
-        StorageUnit.BYTES);
     this.isRatisStreamingEnabled = conf.getBoolean(
         OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATASTREAM_ENABLED,
         OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATASTREAM_ENABLED_DEFAULT);
-    try {
-      leaderChoosePolicy = LeaderChoosePolicyFactory
-          .getPolicy(conf, nodeManager, stateManager);
-    } catch (Exception e) {
-      throw new RuntimeException(e);
-    }
   }
 
   private boolean exceedPipelineNumberLimit(RatisReplicationConfig replicationConfig) {
@@ -134,16 +95,35 @@ public class RatisPipelineProvider
     return false;
   }
 
-  @VisibleForTesting
-  public LeaderChoosePolicy getLeaderChoosePolicy() {
-    return leaderChoosePolicy;
-  }
-
-  @Override
-  public synchronized Pipeline create(RatisReplicationConfig replicationConfig)
+  /**
+   * Choose datanodes for a factor THREE RATIS pipeline, preferring the datanodes with the
+   * {@link DatanodeDetails.Port.Name#RATIS_DATASTREAM} port when Ratis streaming is enabled
+   * but falling back to all the datanodes.
+   * <p>
+   * The datanodes which have reached their pipeline limit are always excluded.
+   * Only RATIS pipelines are counted for the pipeline limit.
+   * When Ratis streaming is enabled, it first tries to choose only the datanodes with the port;
+   * if there are not enough such datanodes, it falls back to choosing from all the datanodes.
+   *
+   * @return the chosen datanodes, which may include datanodes without the port.
+   */
+  private List<DatanodeDetails> chooseThreeFactorDatanodesPreferDataStream(
+      List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes, int requiredNode)
       throws IOException {
-    return create(replicationConfig, Collections.emptyList(),
-        Collections.emptyList());
+    final List<DatanodeDetails> healthyNodes = getNodeManager().getNodes(NodeStatus.inServiceHealthy());
+    excludedNodes = excludeNodesReachedLimit(healthyNodes, excludedNodes);
+    // If the cluster does not support Ratis streaming, or if all nodes support it, no fallback will occur.
+    final List<DatanodeDetails> strictExcludedNodes = isRatisStreamingEnabled
+        ? excludeNonStreamNodes(healthyNodes, excludedNodes) : null;
+    if (strictExcludedNodes != null) {
+      try {
+        return chooseDatanodes(strictExcludedNodes, favoredNodes, requiredNode);
+      } catch (SCMException scmException) {
+        LOG.debug("Failed to allocate datanodes with strict exclusion (non-streaming nodes excluded)." +
+            " Falling back.", scmException);
+      }
+    }
+    return chooseDatanodes(excludedNodes, favoredNodes, requiredNode);
   }
 
   @Override
@@ -167,116 +147,15 @@ public class RatisPipelineProvider
         replicationConfig.getReplicationFactor();
     switch (factor) {
     case ONE:
-      dns = pickNodesNotUsed(replicationConfig, minRatisVolumeSizeBytes, containerSizeBytes);
+      dns = pickNodesNotUsed(replicationConfig, getMinRatisVolumeSizeBytes(), getContainerSizeBytes(), dn -> true);
       break;
     case THREE:
-      dns = chooseThreeFactorDatanodes(excludedNodes, favoredNodes, factor.getNumber());
-
+      dns = chooseThreeFactorDatanodesPreferDataStream(excludedNodes, favoredNodes, factor.getNumber());
       break;
     default:
       throw new IllegalStateException("Unknown factor: " + factor.name());
     }
 
-    DatanodeDetails suggestedLeader = leaderChoosePolicy.chooseLeader(dns);
-
-    Pipeline pipeline = newPipelineBuilder(RatisReplicationConfig.getInstance(factor), dns)
-        .setId(PipelineID.randomId())
-        .setSuggestedLeaderId(suggestedLeader != null ? suggestedLeader.getID() : null)
-        .build();
-
-    // Send command to datanodes to create pipeline
-    final CreatePipelineCommand createCommand = new CreatePipelineCommand(
-        pipeline.getId(), pipeline.getType(), factor, dns, suggestedLeader);
-    createCommand.setTerm(scmContext.getTermOfLeader());
-
-    dns.forEach(node -> {
-      LOG.info("Sending CreatePipelineCommand for pipeline:{} to datanode:{}",
-          pipeline.getId(), node);
-      eventPublisher.fireEvent(SCMEvents.DATANODE_COMMAND,
-          new CommandForDatanode<>(node, createCommand));
-    });
-
-    return pipeline;
-  }
-
-  @Override
-  public Pipeline create(RatisReplicationConfig replicationConfig,
-      List<DatanodeDetails> nodes) {
-    return newPipelineBuilder(replicationConfig, nodes)
-        .setId(PipelineID.randomId())
-        .build();
-  }
-
-  @Override
-  public Pipeline createForRead(
-      RatisReplicationConfig replicationConfig,
-      Set<ContainerReplica> replicas) {
-    // Use insecureRandomId for throwaway read pipeline IDs to avoid
-    // contention on the shared SecureRandom instance.
-    return newPipelineBuilder(replicationConfig, ContainerReplica.toDatanodeDetailsList(replicas))
-        .setId(PipelineID.insecureRandomId())
-        .build();
-  }
-
-  private List<DatanodeDetails> chooseThreeFactorDatanodes(
-      List<DatanodeDetails> excludedNodes, List<DatanodeDetails> favoredNodes, int requiredNode)
-      throws IOException {
-    final NodeManager nodeManager = getNodeManager();
-    final PipelineStateManager stateManager = getPipelineStateManager();
-    final List<DatanodeDetails> healthyNodes = nodeManager.getNodes(NodeStatus.inServiceHealthy());
-    excludedNodes = excludedNodes.isEmpty() ? null : excludedNodes;
-    List<DatanodeDetails> additionalExcludedNodes = null;
-    for (DatanodeDetails d : healthyNodes) {
-      final int count = PipelinePlacementPolicy.currentRatisThreePipelineCount(nodeManager, stateManager, d);
-      if (count >= nodeManager.pipelineLimit(d)) {
-        if (excludedNodes == null) {
-          excludedNodes = new ArrayList<>();
-        }
-        excludedNodes.add(d);
-      } else if (isRatisStreamingEnabled && !d.hasPort(RATIS_DATASTREAM)) {
-        if (additionalExcludedNodes == null) {
-          additionalExcludedNodes = new ArrayList<>();
-        }
-        additionalExcludedNodes.add(d);
-      }
-    }
-    // If the cluster does not support Ratis streaming, or if all nodes support it, no fallback will occur.
-    if (additionalExcludedNodes != null) {
-      if (excludedNodes != null) {
-        additionalExcludedNodes.addAll(excludedNodes);
-      }
-      try {
-        return placementPolicy.chooseDatanodes(additionalExcludedNodes,
-            favoredNodes, requiredNode, minRatisVolumeSizeBytes,
-            containerSizeBytes);
-      } catch (SCMException scmException) {
-        LOG.debug("Failed to allocate datanodes with strict exclusion (non-streaming nodes excluded)." +
-            " Falling back.", scmException);
-      }
-    }
-    return placementPolicy.chooseDatanodes(excludedNodes,
-          favoredNodes, requiredNode, minRatisVolumeSizeBytes,
-          containerSizeBytes);
-  }
-
-  /**
-   * Removes pipeline from SCM. Sends command to destroy pipeline on all
-   * the datanodes.
-   *
-   * @param pipeline            - Pipeline to be destroyed
-   * @throws NotLeaderException - Send datanode command while not leader
-   */
-  @Override
-  public void close(Pipeline pipeline) throws NotLeaderException {
-    final ClosePipelineCommand closeCommand =
-        new ClosePipelineCommand(pipeline.getId());
-    closeCommand.setTerm(scmContext.getTermOfLeader());
-    pipeline.getNodes().forEach(node -> {
-      final CommandForDatanode<?> datanodeCommand =
-          new CommandForDatanode<>(node, closeCommand);
-      LOG.info("Send pipeline:{} close command to datanode {}",
-          pipeline.getId(), node);
-      eventPublisher.fireEvent(SCMEvents.DATANODE_COMMAND, datanodeCommand);
-    });
+    return createPipeline(RatisReplicationConfig.getInstance(factor), dns);
   }
 }

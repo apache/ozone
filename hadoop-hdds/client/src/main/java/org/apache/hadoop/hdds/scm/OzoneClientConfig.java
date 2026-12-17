@@ -64,6 +64,23 @@ public class OzoneClientConfig {
           "temporarily for this period of time(seconds).",
       tags = { ConfigTag.CLIENT })
   private long shortCircuitReadDisableInterval = 60 * 10;
+
+  @Config(key = SHORT_CIRCUIT_PREFIX + "streams.cache.size",
+      defaultValue = "256",
+      type = ConfigType.INT,
+      description = "Maximum number of local block replicas (block metadata and open file descriptor) cached by " +
+          "a client for short-circuit read, so that reopening a cached block does not send GetBlock to the " +
+          "datanode again. Set to 0 will disable the stream cache. Only used when short-circuit read is enabled.",
+      tags = { ConfigTag.CLIENT })
+  private int shortCircuitBlockCacheSize = 256;
+
+  @Config(key = SHORT_CIRCUIT_PREFIX + "streams.cache.expiry",
+      defaultValue = "5m",
+      type = ConfigType.TIME,
+      description = "Time after it has been cached when a local block replica is removed from the short-circuit " +
+          "block cache. Set to 0 will disable the stream cache. Only used when short-circuit read is enabled.",
+      tags = { ConfigTag.CLIENT })
+  private Duration shortCircuitBlockCacheExpiry = Duration.ofMinutes(5);
   
   @Config(key = "ozone.client.stream.buffer.flush.size",
       defaultValue = "16MB",
@@ -344,10 +361,14 @@ public class OzoneClientConfig {
           tags = ConfigTag.CLIENT)
   private boolean enablePutblockPiggybacking = false;
 
-  @Config(key = "ozone.client.datastream.putblock.without.raft.enabled",
+  static final String OZONE_CLIENT_DATASTREAM_PUTBLOCK_WITHOUT_RAFT_ENABLED
+      = "ozone.client.datastream.putblock.without.raft.enabled";
+  @Config(key = OZONE_CLIENT_DATASTREAM_PUTBLOCK_WITHOUT_RAFT_ENABLED,
+      experimental = true,
       defaultValue = "false",
       type = ConfigType.BOOLEAN,
-      description = "When enabled, the PutBlock of a Ratis data stream is committed through the data stream " +
+      description = "WARNING: This is an experimental feature; use at your own risk. " +
+          "When enabled, the PutBlock of a Ratis data stream is committed through the data stream " +
           "instead of a separate WriteAsync PutBlock, so that it does not go through the Raft log: " +
           "StreamInitWithPutBlock is used so that datanodes commit PutBlock when the data stream closes, " +
           "and the PutBlock triggered by a flush in the middle of the stream is sent as a data stream command. " +
@@ -366,13 +387,17 @@ public class OzoneClientConfig {
   private int maxConcurrentWritePerKey = 1;
 
   @Config(key = "ozone.client.stream.read.pre-read-size",
-      defaultValue = "33554432",
-      type = ConfigType.LONG,
+      defaultValue = "131072,33554432",
+      type = ConfigType.STRING,
       tags = {ConfigTag.CLIENT},
-      description = "Size of the pre-read window for streaming reads: the number of bytes requested from the " +
-          "datanode ahead of the current read position. The window is refilled in bulk once the bytes requested " +
-          "ahead drop below half of this value. Set to 0 to disable pre-read.")
-  private long streamReadPreReadSize = 32L << 20;
+      description = "Size of the pre-read window for streaming reads, as min,max: the number of bytes requested from " +
+          "the datanode ahead of the current read position. The window starts at min after open and after a seek. " +
+          "It is refilled in bulk once the bytes requested ahead drop below half of its size, and each refill of a " +
+          "sequential read doubles it until it reaches max. A single value sets both min and max, which keeps the " +
+          "window at that size. Set to 0 to disable pre-read.")
+  private String streamReadPreReadSize = "131072,33554432";
+  private long streamReadMinPreReadSize = 128L << 10;
+  private long streamReadMaxPreReadSize = 32L << 20;
 
   @Config(key = "ozone.client.stream.read.response-data-size",
       defaultValue = "1048576",
@@ -417,6 +442,19 @@ public class OzoneClientConfig {
           "about 0.1 s in a new JVM, so it matters for short-lived clients such as YARN containers and CLI " +
           "commands. It needs a spare CPU core to help.")
   private boolean nettyWarmUpEnabled = true;
+
+  @Config(key = "ozone.client.metrics.mode",
+      defaultValue = "AUTO",
+      type = ConfigType.STRING,
+      tags = {ConfigTag.CLIENT},
+      description = "When the client starts the Hadoop metrics system for its metrics. " +
+          "ALWAYS: when the first datanode client is created (the behavior before HDDS-17351). " +
+          "AUTO: only if a metrics sink is configured for the xceiverclientmetrics prefix in " +
+          "hadoop-metrics2-xceiverclientmetrics.properties or hadoop-metrics2.properties. " +
+          "NEVER: never. In all modes the client metrics are registered, so a process that starts the metrics " +
+          "system itself (any Ozone service) publishes them. Starting it takes about 100 ms, which matters for " +
+          "short-lived clients such as YARN containers and CLI commands.")
+  private String metricsMode = MetricsMode.AUTO.name();
 
   @PostConstruct
   public void validate() {
@@ -480,12 +518,23 @@ public class OzoneClientConfig {
     }
     // Validate streaming read configurations.
     // Ensure pre-read size is non-negative. If it's invalid, reset to a sane default.
-    if (streamReadPreReadSize < 0) {
+    final String[] preReadSizes = streamReadPreReadSize.split(",");
+    Preconditions.checkArgument(preReadSizes.length <= 2,
+        "Invalid ozone.client.stream.read.pre-read-size = %s: expected a size or min,max", streamReadPreReadSize);
+    streamReadMinPreReadSize = Long.parseLong(preReadSizes[0].trim());
+    streamReadMaxPreReadSize = preReadSizes.length == 1 ? streamReadMinPreReadSize
+        : Long.parseLong(preReadSizes[1].trim());
+    if (streamReadMinPreReadSize < 0 || streamReadMaxPreReadSize < 0) {
       LOG.warn("Invalid ozone.client.stream.read.pre-read-size = {}. " +
-              "Resetting to default 32MB.",
+              "Resetting to default 128KB,32MB.",
           streamReadPreReadSize);
-      streamReadPreReadSize = 32L << 20; // 32MB
+      setStreamReadPreReadSize(128L << 10, 32L << 20);
     }
+    Preconditions.checkArgument(streamReadMinPreReadSize <= streamReadMaxPreReadSize,
+        "Invalid ozone.client.stream.read.pre-read-size = %s: min > max", streamReadPreReadSize);
+    // The window doubles from min, so it never grows from 0.
+    Preconditions.checkArgument(streamReadMinPreReadSize > 0 || streamReadMaxPreReadSize == 0,
+        "Invalid ozone.client.stream.read.pre-read-size = %s: min is 0 but max is not", streamReadPreReadSize);
 
     // Ensure response data size is positive.
     if (streamReadResponseDataSize <= 0) {
@@ -537,6 +586,22 @@ public class OzoneClientConfig {
 
   public void setShortCircuitReadDisableInterval(long value) {
     shortCircuitReadDisableInterval = value;
+  }
+
+  public int getShortCircuitBlockCacheSize() {
+    return shortCircuitBlockCacheSize;
+  }
+
+  public void setShortCircuitBlockCacheSize(int size) {
+    this.shortCircuitBlockCacheSize = size;
+  }
+
+  public Duration getShortCircuitBlockCacheExpiry() {
+    return shortCircuitBlockCacheExpiry;
+  }
+
+  public void setShortCircuitBlockCacheExpiry(Duration expiry) {
+    this.shortCircuitBlockCacheExpiry = expiry;
   }
 
   public long getStreamBufferFlushSize() {
@@ -681,6 +746,19 @@ public class OzoneClientConfig {
     this.checksumCombineMode = checksumCombineMode;
   }
 
+  public MetricsMode getMetricsMode() {
+    try {
+      return MetricsMode.valueOf(metricsMode);
+    } catch (IllegalArgumentException iae) {
+      LOG.warn("Bad client metrics mode: {}, using {}.", metricsMode, MetricsMode.AUTO);
+      return MetricsMode.AUTO;
+    }
+  }
+
+  public void setMetricsMode(MetricsMode metricsMode) {
+    this.metricsMode = metricsMode.name();
+  }
+
   public void setEcReconstructStripeReadPoolLimit(int poolLimit) {
     this.ecReconstructStripeReadPoolLimit = poolLimit;
   }
@@ -779,8 +857,12 @@ public class OzoneClientConfig {
     return pooledStreamsEnabled;
   }
 
-  public long getStreamReadPreReadSize() {
-    return streamReadPreReadSize;
+  public long getStreamReadMinPreReadSize() {
+    return streamReadMinPreReadSize;
+  }
+
+  public long getStreamReadMaxPreReadSize() {
+    return streamReadMaxPreReadSize;
   }
 
   public int getStreamReadResponseDataSize() {
@@ -792,7 +874,13 @@ public class OzoneClientConfig {
   }
 
   public void setStreamReadPreReadSize(long streamReadPreReadSize) {
-    this.streamReadPreReadSize = streamReadPreReadSize;
+    setStreamReadPreReadSize(streamReadPreReadSize, streamReadPreReadSize);
+  }
+
+  public void setStreamReadPreReadSize(long min, long max) {
+    this.streamReadPreReadSize = min + "," + max;
+    this.streamReadMinPreReadSize = min;
+    this.streamReadMaxPreReadSize = max;
   }
 
   public void setStreamReadResponseDataSize(int streamReadResponseDataSize) {
@@ -829,6 +917,15 @@ public class OzoneClientConfig {
   public enum ChecksumCombineMode {
     MD5MD5CRC,  // MD5 of block checksums, which are MD5 over chunk CRCs
     COMPOSITE_CRC  // Block/chunk-independent composite CRC
+  }
+
+  /**
+   * When the client starts the Hadoop metrics system, see ozone.client.metrics.mode.
+   */
+  public enum MetricsMode {
+    ALWAYS,
+    AUTO,
+    NEVER
   }
 
   /**

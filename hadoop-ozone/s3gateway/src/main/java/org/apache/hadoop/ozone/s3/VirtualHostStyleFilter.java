@@ -57,7 +57,6 @@ public class VirtualHostStyleFilter implements ContainerRequestFilter {
   private static final Logger LOG = LoggerFactory.getLogger(
       VirtualHostStyleFilter.class);
 
-  @Inject
   private OzoneConfiguration conf;
 
   private String[] domains;
@@ -65,11 +64,6 @@ public class VirtualHostStyleFilter implements ContainerRequestFilter {
   @Override
   public void filter(ContainerRequestContext requestContext) throws
       IOException {
-    domains = conf.getTrimmedStrings(OZONE_S3G_DOMAIN_NAME);
-    for (int i = 0; i < domains.length; i++) {
-      domains[i] = normalizeDomain(domains[i]);
-    }
-
     if (domains.length == 0) {
       // domains is not configured, might be it is path style.
       // So, do not continue further, just return.
@@ -125,9 +119,18 @@ public class VirtualHostStyleFilter implements ContainerRequestFilter {
     return wrapOS3Exception(S3ErrorTable.newError(INVALID_REQUEST).withMessage(message));
   }
 
-  @VisibleForTesting
+  @Inject
   public void setConfiguration(OzoneConfiguration config) {
     this.conf = config;
+    loadDomains();
+  }
+
+  private void loadDomains() {
+    String[] loaded = conf.getTrimmedStrings(OZONE_S3G_DOMAIN_NAME);
+    for (int i = 0; i < loaded.length; i++) {
+      loaded[i] = normalizeDomain(loaded[i]);
+    }
+    domains = loaded;
   }
 
   /**

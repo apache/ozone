@@ -66,6 +66,19 @@ public class OMBucketSetOwnerRequest extends OMClientRequest {
       throws IOException {
     final OMRequest omRequest = super.preExecute(ozoneManager);
 
+    if (ozoneManager.getAclsEnabled()) {
+      final BucketArgs bucketArgs = omRequest.getSetBucketPropertyRequest().getBucketArgs();
+      try {
+        checkAcls(ozoneManager, OzoneObj.ResourceType.BUCKET,
+            OzoneObj.StoreType.OZONE, IAccessAuthorizer.ACLType.WRITE_ACL,
+            bucketArgs.getVolumeName(), bucketArgs.getBucketName(), null);
+      } catch (IOException ex) {
+        markForAudit(ozoneManager.getAuditLogger(), buildAuditMessage(OMAction.SET_OWNER,
+            OmBucketArgs.getFromProtobuf(bucketArgs).toAuditMap(), ex, omRequest.getUserInfo()));
+        throw ex;
+      }
+    }
+
     long modificationTime = Time.now();
     OzoneManagerProtocolProtos.SetBucketPropertyRequest.Builder
         setBucketPropertyRequestBuilder = omRequest
@@ -116,13 +129,6 @@ public class OMBucketSetOwnerRequest extends OMClientRequest {
         OzoneConfigUtil.toDefaultReplicationConfig(bucketArgs.getDefaultReplicationConfig());
       }
       omBucketArgs = OmBucketArgs.getFromProtobuf(bucketArgs);
-
-      // check Acl
-      if (ozoneManager.getAclsEnabled()) {
-        checkAcls(ozoneManager, OzoneObj.ResourceType.BUCKET,
-            OzoneObj.StoreType.OZONE, IAccessAuthorizer.ACLType.WRITE_ACL,
-            volumeName, bucketName, null);
-      }
 
       // acquire lock.
       mergeOmLockDetails(omMetadataManager.getLock().acquireWriteLock(

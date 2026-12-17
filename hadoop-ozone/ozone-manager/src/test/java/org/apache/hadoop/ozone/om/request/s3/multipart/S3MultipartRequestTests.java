@@ -42,6 +42,7 @@ import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.audit.OMAction;
@@ -146,6 +147,16 @@ public class S3MultipartRequestTests {
   protected void finalizeMpuPartsTableSplit() {
     when(ozoneManager.getVersionManager()
         .isAllowed(OMLayoutFeature.MPU_PARTS_TABLE_SPLIT)).thenReturn(true);
+  }
+
+  /**
+   * Simulate a cluster that has finalized {@link OzoneManagerVersion#MULTIPART_PART_RENUMBERING}, so completing a
+   * multipart upload numbers its parts 1..N. Call it before preExecute of the complete request, which is where the
+   * decision is stamped into the request.
+   */
+  protected void finalizeMultipartPartRenumbering() {
+    when(ozoneManager.getVersionManager()
+        .isAllowed(OzoneManagerVersion.MULTIPART_PART_RENUMBERING)).thenReturn(true);
   }
 
   @AfterEach

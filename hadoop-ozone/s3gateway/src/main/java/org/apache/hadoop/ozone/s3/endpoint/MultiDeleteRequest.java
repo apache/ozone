@@ -23,6 +23,8 @@ import javax.xml.bind.annotation.XmlAccessType;
 import javax.xml.bind.annotation.XmlAccessorType;
 import javax.xml.bind.annotation.XmlElement;
 import javax.xml.bind.annotation.XmlRootElement;
+import javax.xml.bind.annotation.XmlTransient;
+import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 
 /**
@@ -38,6 +40,10 @@ public class MultiDeleteRequest {
 
   @XmlElement(name = "Object")
   private List<DeleteObject> objects = new ArrayList<>();
+
+  /** Hex MD5 of the raw request body. Not part of the Delete XML. */
+  @XmlTransient
+  private String bodyContentMD5;
 
   public boolean isQuiet() {
     return quiet;
@@ -56,6 +62,18 @@ public class MultiDeleteRequest {
     this.objects = objects;
   }
 
+  public boolean hasDeletePrecondition() {
+    return objects != null && objects.stream().anyMatch(DeleteObject::hasDeletePrecondition);
+  }
+
+  public String getBodyContentMD5() {
+    return bodyContentMD5;
+  }
+
+  public void setBodyContentMD5(String bodyContentMD5) {
+    this.bodyContentMD5 = bodyContentMD5;
+  }
+
   /**
    * JAXB entity for child element.
    */
@@ -69,11 +87,19 @@ public class MultiDeleteRequest {
     @XmlElement(name = "VersionId")
     private String versionId;
 
+    @XmlElement(name = OzoneConsts.ETAG)
+    private String eTag;
+
     public DeleteObject() {
     }
 
     public DeleteObject(String key) {
       this.key = key;
+    }
+
+    public DeleteObject(String key, String eTag) {
+      this.key = key;
+      this.eTag = eTag;
     }
 
     public String getKey() {
@@ -90,6 +116,18 @@ public class MultiDeleteRequest {
 
     public void setVersionId(String versionId) {
       this.versionId = versionId;
+    }
+
+    public String getETag() {
+      return eTag;
+    }
+
+    public void setETag(String eTagValue) {
+      this.eTag = eTagValue;
+    }
+
+    public boolean hasDeletePrecondition() {
+      return eTag != null;
     }
   }
 }

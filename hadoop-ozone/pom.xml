@@ -53,6 +53,7 @@
     <module>mini-cluster</module>
     <module>multitenancy-ranger</module>
     <module>ozone-manager</module>
+    <module>ozone-testcontainers</module>
     <module>ozonefs</module>
     <module>ozonefs-common</module>
     <module>recon</module>
@@ -122,13 +123,6 @@
       <modules>
         <module>ozonefs-hadoop2</module>
         <module>ozonefs-hadoop3</module>
-        <module>ozonefs-shaded</module>
-      </modules>
-    </profile>
-    <profile>
-      <id>go-offline</id>
-      <modules>
-        <module>ozonefs-hadoop2</module>
         <module>ozonefs-shaded</module>
       </modules>
     </profile>

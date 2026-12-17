@@ -30,7 +30,6 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.utils.ConnectionFailureUtils;
-import org.apache.hadoop.hdds.utils.LegacyHadoopConfigurationSource;
 import org.apache.hadoop.io.retry.FailoverProxyProvider;
 import org.apache.hadoop.io.retry.RetryPolicy;
 import org.apache.hadoop.io.retry.RetryPolicy.RetryAction.RetryDecision;
@@ -136,8 +135,7 @@ public abstract class OMFailoverProxyProviderBase<T> implements
    * @throws IOException if any error occurs while trying to get the proxy
    */
   protected T createOMProxy(InetSocketAddress omAddress) throws IOException {
-    Configuration hadoopConf =
-        LegacyHadoopConfigurationSource.asHadoopConfiguration(getConf());
+    Configuration hadoopConf = HddsUtils.getFailoverProxyConfiguration(getConf());
 
     RPC.setProtocolEngine(hadoopConf, getInterface(), ProtobufRpcEngine.class);
 
@@ -154,6 +152,11 @@ public abstract class OMFailoverProxyProviderBase<T> implements
         (int) OmUtils.getOMClientRpcTimeOut(getConf()),
         connectionRetryPolicy
     ).getProxy();
+  }
+
+  static boolean isSslConnectionFailure(Throwable cause) {
+    return cause instanceof OMException
+        && ((OMException) cause).getResult() == OMException.ResultCodes.SSL_CONNECTION_FAILURE;
   }
 
   protected synchronized boolean shouldFailover(Exception ex) {
@@ -301,6 +304,22 @@ public abstract class OMFailoverProxyProviderBase<T> implements
     };
 
     return retryPolicy;
+  }
+
+  /**
+   * Get the proxy object which should be used until the next failover event
+   * occurs. RPC proxy object is initialized lazily.
+   * @return the OM proxy object to invoke methods upon
+   */
+  @Override
+  public OMProxyInfo<T> getProxy() {
+    return createOMProxyIfNeeded(getCurrentProxyOMNodeId());
+  }
+
+  protected OMProxyInfo<T> createOMProxyIfNeeded(String nodeId) {
+    final OMProxyInfo<T> omProxyInfo = getOMProxyMap().get(nodeId);
+    omProxyInfo.createProxyIfNeeded(this::createOMProxy);
+    return omProxyInfo;
   }
 
   @Override

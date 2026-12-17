@@ -18,29 +18,44 @@
 package org.apache.hadoop.ozone.om.request.key;
 
 import static org.apache.hadoop.ozone.OzoneConsts.OZONE_URI_DELIMITER;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.when;
 
+import java.nio.file.InvalidPathException;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.apache.hadoop.ozone.OzoneAcl;
+import org.apache.hadoop.ozone.audit.AuditMessage;
+import org.apache.hadoop.ozone.audit.OMAction;
+import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.PrefixManagerImpl;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmPrefixInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
+import org.apache.hadoop.ozone.om.request.key.acl.prefix.OMPrefixAclRequest;
 import org.apache.hadoop.ozone.om.request.key.acl.prefix.OMPrefixAddAclRequest;
 import org.apache.hadoop.ozone.om.request.key.acl.prefix.OMPrefixRemoveAclRequest;
 import org.apache.hadoop.ozone.om.request.key.acl.prefix.OMPrefixSetAclRequest;
+import org.apache.hadoop.ozone.om.request.util.AclRequestUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AddAclRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
+import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.ozone.security.acl.OzoneObjInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * Tests Prefix ACL requests.
@@ -286,6 +301,94 @@ public class TestOMPrefixAclRequest extends OMKeyRequestTests {
 
     assertEquals(OzoneManagerProtocolProtos.Status.OK,
         omClientResponse1.getOMResponse().getStatus());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"AddAcl, ADD_ACL", "RemoveAcl, REMOVE_ACL", "SetAcl, SET_ACL"})
+  public void testPreExecuteAclDenialIsAudited(Type type, OMAction action) throws Exception {
+    String prefixName = addPrefix();
+
+    AuditMessage message = assertPreExecuteAclDenialIsAudited(
+        getOmPrefixAclRequest(createAclPrefixRequest(type, prefixName)), action);
+    assertThat(message.getFormattedMessage()).contains(volumeName, bucketName, prefixName, "bilbo");
+  }
+
+  @Test
+  public void testInvalidPathInAclCheck() throws Exception {
+    String prefixName = addPrefix();
+    failAclChecks(Collections.singletonMap(prefixName, new InvalidPathException(prefixName, "invalid in test")));
+
+    OMException e = assertThrows(OMException.class,
+        () -> preExecute(getOmPrefixAclRequest(createAclPrefixRequest(Type.AddAcl, prefixName))));
+    assertEquals(OMException.ResultCodes.INVALID_PATH, e.getResult());
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Type.class, names = {"AddAcl", "RemoveAcl", "SetAcl"})
+  public void testAclsCheckedOnlyInPreExecute(Type type) throws Exception {
+    String prefixName = addPrefix();
+    OmMetadataReader omMetadataReader = failAclChecks(Collections.emptyMap());
+
+    OMRequest preExecuted = preExecute(getOmPrefixAclRequest(createAclPrefixRequest(type, prefixName)));
+    verifyAclCheck(omMetadataReader, OzoneObj.ResourceType.PREFIX, ACLType.WRITE_ACL, prefixName);
+    clearInvocations(omMetadataReader);
+    getOmPrefixAclRequest(preExecuted).validateAndUpdateCache(ozoneManager, 2L);
+
+    verifyNoAclChecks(omMetadataReader);
+  }
+
+  @Test
+  public void testChangesPrefixInBucketCheckedInPreExecute() throws Exception {
+    String prefixName = addPrefix();
+    failAclChecks(Collections.emptyMap());
+    OMRequest linkRequest = AclRequestUtil.setObject(createAclPrefixRequest(Type.AddAcl, prefixName),
+        OzoneObjInfo.Builder.newBuilder()
+            .setVolumeName("link-volume")
+            .setBucketName("link-bucket")
+            .setPrefixName(prefixName)
+            .setResType(OzoneObj.ResourceType.PREFIX)
+            .setStoreType(OzoneObj.StoreType.OZONE)
+            .build());
+
+    OMRequest preExecuted = preExecuteThenReplaceLink(getOmPrefixAclRequest(linkRequest),
+        "link-volume", "link-bucket");
+    OMClientResponse response = getOmPrefixAclRequest(preExecuted).validateAndUpdateCache(ozoneManager, 2L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    assertThat(omMetadataManager.getPrefixTable().get(createPrefixObj(prefixName).getPath()).getAcls())
+        .contains(OzoneAcl.parseAcl("user:bilbo:rwdlncxy[ACCESS]"));
+  }
+
+  private String addPrefix() throws Exception {
+    PrefixManagerImpl prefixManager = new PrefixManagerImpl(ozoneManager, ozoneManager.getMetadataManager(), true);
+    when(ozoneManager.getPrefixManager()).thenReturn(prefixManager);
+    String prefixName = UUID.randomUUID() + OZONE_URI_DELIMITER;
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager);
+    OMRequestTestUtils.addPrefixToTable(volumeName, bucketName, prefixName, 1L, omMetadataManager);
+    return prefixName;
+  }
+
+  private OMRequest createAclPrefixRequest(Type type, String prefixName) {
+    OzoneAcl acl = OzoneAcl.parseAcl("user:bilbo:rwdlncxy[ACCESS]");
+    switch (type) {
+    case AddAcl:
+      return createAddAclPrefixRequest(prefixName, acl);
+    case RemoveAcl:
+      return createRemoveAclPrefixRequest(prefixName, acl);
+    default:
+      return createSetAclPrefixRequest(prefixName, Collections.singletonList(acl));
+    }
+  }
+
+  private static OMPrefixAclRequest getOmPrefixAclRequest(OMRequest request) {
+    switch (request.getCmdType()) {
+    case AddAcl:
+      return new OMPrefixAddAclRequest(request);
+    case RemoveAcl:
+      return new OMPrefixRemoveAclRequest(request);
+    default:
+      return new OMPrefixSetAclRequest(request);
+    }
   }
 
   /**

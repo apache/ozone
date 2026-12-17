@@ -17,6 +17,8 @@
 
 package org.apache.hadoop.ozone.client;
 
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_FS_FILE_PERMISSION_REPORTED;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_FS_FILE_PERMISSION_REPORTED_DEFAULT;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_REPLICATION;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_REPLICATION_TYPE;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_REPLICATION_TYPE_DEFAULT;
@@ -29,6 +31,7 @@ import java.io.IOException;
 import java.util.Objects;
 import java.util.Set;
 import org.apache.hadoop.fs.FileChecksum;
+import org.apache.hadoop.fs.permission.FsPermission;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationFactor;
 import org.apache.hadoop.hdds.client.ReplicationType;
@@ -177,6 +180,16 @@ public final class OzoneClientUtils {
         replication, config);
   }
 
+  public static short getReportedFilePermission(ConfigurationSource config) {
+    String value = config.get(OZONE_FS_FILE_PERMISSION_REPORTED, OZONE_FS_FILE_PERMISSION_REPORTED_DEFAULT);
+    try {
+      return new FsPermission(value).toShort();
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException("Invalid value '" + value + "' for " + OZONE_FS_FILE_PERMISSION_REPORTED
+          + ": expected an octal permission such as 600 or a symbolic one such as u=rw", e);
+    }
+  }
+
   /**
    * Gets the client side replication config by checking user passed values vs
    * client configured values.
@@ -256,6 +269,14 @@ public final class OzoneClientUtils {
   public static boolean isKeyErasureCode(BasicOmKeyInfo keyInfo) {
     return keyInfo.getReplicationConfig().getReplicationType() ==
         HddsProtos.ReplicationType.EC;
+  }
+
+  /**
+   * @return the EC policy name of the given replication config, or an empty string if it is not EC.
+   */
+  public static String getErasureCodingPolicyName(ReplicationConfig replicationConfig) {
+    return replicationConfig != null && replicationConfig.getReplicationType() == HddsProtos.ReplicationType.EC
+        ? replicationConfig.getReplication() : "";
   }
 
   public static boolean isKeyEncrypted(OmKeyInfo keyInfo) {
