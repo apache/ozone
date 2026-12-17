@@ -25,6 +25,7 @@ import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.transport.server.ratis.DispatcherContext;
+import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockChunks;
 
 /**
  * BlockManager is for performing key related operations on the container.
@@ -83,6 +84,20 @@ public interface BlockManager {
    * @throws IOException when BcsId is unknown or mismatched
    */
   BlockData getBlock(Container container, BlockID blockID) throws IOException;
+
+  /**
+   * Gets the chunks of an existing block that cover a range of it, parsing only those chunks when possible.
+   * The checks and failures are the same as {@link #getBlock(Container, BlockID)}.
+   *
+   * @param container - Container from which block needs to be fetched.
+   * @param blockID - BlockID of the Block.
+   * @param offset - Start of the range in the block.
+   * @param length - Length of the range.
+   * @return the block size and consecutive chunks that cover the range within the block;
+   *     all chunks if the range is empty or invalid.
+   * @throws IOException when BcsId is unknown or mismatched
+   */
+  BlockChunks getBlockChunks(Container container, BlockID blockID, long offset, long length) throws IOException;
 
 
   /**

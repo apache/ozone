@@ -27,16 +27,19 @@ import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.utils.MetadataKeyFilters;
 import org.apache.hadoop.hdds.utils.MetadataKeyFilters.KeyPrefixFilter;
 import org.apache.hadoop.hdds.utils.db.CodecException;
+import org.apache.hadoop.hdds.utils.db.DBColumnFamilyDefinition;
 import org.apache.hadoop.hdds.utils.db.DBProfile;
 import org.apache.hadoop.hdds.utils.db.DBStore;
 import org.apache.hadoop.hdds.utils.db.DBStoreBuilder;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.Table;
+import org.apache.hadoop.hdds.utils.db.cache.TableCache.CacheType;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedDBOptions;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfoList;
 import org.apache.hadoop.ozone.container.common.interfaces.BlockIterator;
 import org.apache.hadoop.ozone.container.common.statemachine.DatanodeConfiguration;
+import org.apache.hadoop.ozone.container.keyvalue.helpers.SerializedBlockData;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -49,6 +52,8 @@ public class AbstractDatanodeStore extends AbstractRDBStore<AbstractDatanodeDBDe
   private Table<String, Long> metadataTable;
 
   private Table<String, BlockData> blockDataTable;
+
+  private Table<String, SerializedBlockData> serializedBlockDataTable;
 
   private Table<String, BlockData> lastChunkInfoTable;
 
@@ -112,6 +117,10 @@ public class AbstractDatanodeStore extends AbstractRDBStore<AbstractDatanodeDBDe
     blockDataTable = new DatanodeTable<>(blockDataTableWithIterator);
     checkTableStatus(blockDataTable, blockDataTable.getName());
 
+    final DBColumnFamilyDefinition<String, BlockData> blockData = dbDefinition.getBlockDataColumnFamily();
+    serializedBlockDataTable = new DatanodeTable<>(dbStore.getTable(
+        blockData.getName(), blockData.getKeyCodec(), SerializedBlockData.getCodec(), CacheType.NO_CACHE));
+
     if (dbDefinition.getFinalizeBlocksColumnFamily() != null) {
       finalizeBlocksTableWithIterator =
           dbDefinition.getFinalizeBlocksColumnFamily().getTable(dbStore);
@@ -137,6 +146,11 @@ public class AbstractDatanodeStore extends AbstractRDBStore<AbstractDatanodeDBDe
   @Override
   public Table<String, BlockData> getBlockDataTable() {
     return blockDataTable;
+  }
+
+  @Override
+  public Table<String, SerializedBlockData> getSerializedBlockDataTable() {
+    return serializedBlockDataTable;
   }
 
   @Override

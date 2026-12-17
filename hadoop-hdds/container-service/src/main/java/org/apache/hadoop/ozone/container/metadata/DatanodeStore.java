@@ -29,6 +29,7 @@ import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfoList;
 import org.apache.hadoop.ozone.container.common.interfaces.BlockIterator;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData;
+import org.apache.hadoop.ozone.container.keyvalue.helpers.SerializedBlockData;
 
 /**
  * Interface for interacting with datanode databases.
@@ -43,6 +44,13 @@ public interface DatanodeStore extends DBStoreManager {
    * @return Table
    */
   Table<String, BlockData> getBlockDataTable();
+
+  /**
+   * The same table as {@link #getBlockDataTable()}, returning the values as stored, without parsing them.
+   *
+   * @return Table
+   */
+  Table<String, SerializedBlockData> getSerializedBlockDataTable();
 
   /**
    * A Table that keeps the metadata.

@@ -160,6 +160,7 @@ import org.apache.hadoop.ozone.container.common.utils.StorageVolumeUtil;
 import org.apache.hadoop.ozone.container.common.volume.HddsVolume;
 import org.apache.hadoop.ozone.container.common.volume.VolumeChoosingPolicyFactory;
 import org.apache.hadoop.ozone.container.common.volume.VolumeSet;
+import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockChunks;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockUtils;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.ChunkUtils;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.KeyValueContainerUtil;
@@ -2339,14 +2340,17 @@ public class KeyValueHandler extends Handler {
     BlockUtils.verifyReplicaIdx(kvContainer, blockID);
     BlockUtils.verifyBCSId(kvContainer, blockID);
 
-    final BlockData blockData = getBlockManager().getBlock(kvContainer, blockID);
-    if (readBlock.getOffset() >= blockData.getSize()) {
+    // Parse only the chunks the request needs, not the checksums of every chunk in the block.
+    final BlockChunks blockChunks = getBlockManager().getBlockChunks(kvContainer, blockID, readBlock.getOffset(),
+        readBlock.getLength());
+    final long blockSize = blockChunks.getBlockSize();
+    if (readBlock.getOffset() >= blockSize) {
       return rejectReadBlock(blockFile, streamObserver, Status.OUT_OF_RANGE.withDescription(
           "Requested offset " + readBlock.getOffset() + " is beyond the end of block " + blockID + " with size "
-              + blockData.getSize()));
+              + blockSize));
     }
     final BlockReadCursor cursor = new BlockReadCursor(readBlock.getOffset(), readBlock.getLength(),
-        responseDataSize, blockData.getChunks());
+        responseDataSize, blockChunks.getChunks());
     final ByteBuffer buffer = ByteBuffer.allocate(cursor.responseDataSize());
     blockFile.position(cursor.offset());
     while (cursor.hasRemaining()) {

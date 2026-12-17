@@ -39,7 +39,9 @@ import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.interfaces.DBHandle;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainer;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData;
+import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockChunks;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockUtils;
+import org.apache.hadoop.ozone.container.keyvalue.helpers.SerializedBlockData;
 import org.apache.hadoop.ozone.container.keyvalue.interfaces.BlockManager;
 import org.apache.hadoop.ozone.container.upgrade.VersionedDatanodeFeatures;
 import org.slf4j.Logger;
@@ -362,19 +364,43 @@ public class BlockManagerImpl implements BlockManager {
     BlockUtils.verifyBCSId(container, blockID);
     KeyValueContainerData containerData = (KeyValueContainerData) container
         .getContainerData();
-    long bcsId = blockID.getBlockCommitSequenceId();
     try (DBHandle db = BlockUtils.getDB(containerData, config)) {
       // This is a post condition that acts as a hint to the user.
       // Should never fail.
       Objects.requireNonNull(db, "db == null");
       BlockData blockData = getBlockByID(db, blockID, containerData);
-      long id = blockData.getBlockID().getBlockCommitSequenceId();
-      if (id < bcsId) {
-        throw new StorageContainerException(
-            "bcsId " + bcsId + " mismatches with existing block Id "
-                + id + " for block " + blockID + ".", BCSID_MISMATCH);
-      }
+      verifyBlockBCSId(blockID, blockData.getBlockCommitSequenceId());
       return blockData;
+    }
+  }
+
+  @Override
+  public BlockChunks getBlockChunks(Container container, BlockID blockID, long offset, long length)
+      throws IOException {
+    BlockUtils.verifyBCSId(container, blockID);
+    KeyValueContainerData containerData = (KeyValueContainerData) container.getContainerData();
+    final BlockChunks chunks;
+    try (DBHandle db = BlockUtils.getDB(containerData, config)) {
+      // This is a post condition that acts as a hint to the user.
+      // Should never fail.
+      Objects.requireNonNull(db, "db == null");
+      final SerializedBlockData serialized = db.getStore().getSerializedBlockDataTable()
+          .get(containerData.getBlockKey(blockID.getLocalID()));
+      chunks = serialized == null ? null : serialized.getChunks(offset, length);
+    }
+    if (chunks == null) {
+      return BlockChunks.of(getBlock(container, blockID));
+    }
+    verifyBlockBCSId(blockID, chunks.getBlockCommitSequenceId());
+    return chunks;
+  }
+
+  private static void verifyBlockBCSId(BlockID blockID, long existing) throws StorageContainerException {
+    final long bcsId = blockID.getBlockCommitSequenceId();
+    if (existing < bcsId) {
+      throw new StorageContainerException(
+          "bcsId " + bcsId + " mismatches with existing block Id "
+              + existing + " for block " + blockID + ".", BCSID_MISMATCH);
     }
   }
 
