@@ -150,15 +150,8 @@ public final class ContainerUtils {
   public static synchronized void writeDatanodeDetailsTo(
       DatanodeDetails datanodeDetails, File path, ConfigurationSource conf)
       throws IOException {
-    if (path.exists()) {
-      if (!path.delete() || !path.createNewFile()) {
-        throw new IOException("Unable to overwrite the datanode ID file.");
-      }
-    } else {
-      if (!path.getParentFile().exists() &&
-          !path.getParentFile().mkdirs()) {
-        throw new IOException("Unable to create datanode ID directories.");
-      }
+    if (!path.getParentFile().exists() && !path.getParentFile().mkdirs()) {
+      throw new IOException("Unable to create datanode ID directories.");
     }
     DatanodeIdYaml.createDatanodeIdFile(datanodeDetails, path, conf);
   }
