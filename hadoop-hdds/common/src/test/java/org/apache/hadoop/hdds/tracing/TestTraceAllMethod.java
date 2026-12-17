@@ -60,7 +60,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testConstructorKindIsUsed() throws Throwable {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       TraceAllMethod<Service> subject = new TraceAllMethod<>(new ServiceImpl(), SpanKind.CLIENT);
       assertEquals("normal", subject.invoke(null, Service.class.getMethod("normalMethod"), null));
       spans.assertKind("ServiceImpl.normalMethod", SpanKind.CLIENT);
@@ -69,7 +69,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testMethodAnnotationOverridesConstructorKind() throws Throwable {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       TraceAllMethod<Service> subject = new TraceAllMethod<>(new ServiceImpl(), SpanKind.SERVER);
       assertEquals("normal", subject.invoke(null, Service.class.getMethod("normalMethod"), null));
       assertEquals("local", subject.invoke(null, Service.class.getMethod("localMethod"), null));
@@ -80,7 +80,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testClassAnnotationSkipsInheritedMethods() throws Throwable {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       TraceAllMethod<Service> subject = new TraceAllMethod<>(new InternalServiceImpl(), SpanKind.CLIENT);
       assertEquals("normal", subject.invoke(null, Service.class.getMethod("normalMethod"), null));
       assertEquals("Internal x", subject.invoke(null, Service.class.getMethod("otherMethod", String.class),
@@ -92,7 +92,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testOverloadsResolveTheirOwnKind() throws Throwable {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       TraceAllMethod<OverloadedService> subject =
           new TraceAllMethod<>(new OverloadedServiceImpl(), SpanKind.CLIENT);
       assertEquals("a", subject.invoke(null, OverloadedService.class.getMethod("call", String.class),
@@ -106,7 +106,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testExceptionIsRecorded() {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       TraceAllMethod<Service> subject = new TraceAllMethod<>(new ServiceImpl(), SpanKind.CLIENT);
       IOException ex = assertThrows(IOException.class,
           () -> subject.invoke(null, Service.class.getMethod("tracedThrowingMethod"), null));
@@ -118,7 +118,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testUnsampledParentCreatesNoSpan() throws Throwable {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       ServiceImpl delegate = new ServiceImpl();
       TraceAllMethod<Service> subject = new TraceAllMethod<>(delegate, SpanKind.CLIENT);
       try (Scope ignored = parentSpan(TraceFlags.getDefault()).makeCurrent()) {
@@ -131,7 +131,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testSampledParentCreatesChildSpan() throws Throwable {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       TraceAllMethod<Service> subject = new TraceAllMethod<>(new ServiceImpl(), SpanKind.CLIENT);
       Span parent = parentSpan(TraceFlags.getSampled());
       try (Scope ignored = parent.makeCurrent()) {
@@ -145,7 +145,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testRepeatedCallsResolveSameMethod() throws Throwable {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       TraceAllMethod<Service> subject = new TraceAllMethod<>(new ServiceImpl(), SpanKind.SERVER);
       Method method = Service.class.getMethod("localMethod");
       assertEquals("local", subject.invoke(null, method, null));
@@ -159,7 +159,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testSpanKindIsPerProxyForSameDelegateClass() throws Throwable {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       Method method = Service.class.getMethod("normalMethod");
       new TraceAllMethod<Service>(new ServiceImpl(), SpanKind.CLIENT).invoke(null, method, null);
       new TraceAllMethod<Service>(new ServiceImpl(), SpanKind.SERVER).invoke(null, method, null);
@@ -170,7 +170,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testAnonymousDelegateUsesInterfaceName() throws Throwable {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       OverloadedService delegate = new OverloadedService() {
         @Override
         public String call(String name) {
@@ -196,7 +196,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testNonPublicDelegateClass() throws Throwable {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       List<String> delegate = Collections.unmodifiableList(Arrays.asList("a", "b"));
       assertFalse(Modifier.isPublic(delegate.getClass().getModifiers()));
       TraceAllMethod<List<String>> subject = new TraceAllMethod<>(delegate, SpanKind.INTERNAL);
@@ -207,7 +207,7 @@ public class TestTraceAllMethod {
 
   @Test
   public void testObjectMethodsGoToDelegate() throws Throwable {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       ServiceImpl delegate = new ServiceImpl();
       TraceAllMethod<Service> subject = new TraceAllMethod<>(delegate, SpanKind.CLIENT);
       assertEquals(delegate.toString(), subject.invoke(null, Object.class.getMethod("toString"), null));

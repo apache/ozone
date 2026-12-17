@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.protobuf.ServiceException;
 import io.opentelemetry.api.trace.SpanKind;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.utils.ProtocolMessageMetrics;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
@@ -38,7 +38,7 @@ public class TestOzoneProtocolMessageDispatcher {
 
   @Test
   public void testSuccessfulRequestIsNotError() throws ServiceException {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       assertEquals("response", dispatcher.processRequest("request", request -> "response", TestType.SUCCEED, null));
       spans.assertKind(TestType.SUCCEED.name(), SpanKind.SERVER);
       spans.assertNotError(TestType.SUCCEED.name());
@@ -47,7 +47,7 @@ public class TestOzoneProtocolMessageDispatcher {
 
   @Test
   public void testThrownExceptionMarksSpanError() {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       ServiceException ex = assertThrows(ServiceException.class, () -> dispatcher.processRequest("request",
           request -> {
             throw new ServiceException("request failed");
@@ -61,7 +61,7 @@ public class TestOzoneProtocolMessageDispatcher {
 
   @Test
   public void testRuntimeExceptionMarksSpanError() {
-    try (TestSpanCollector spans = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("test")) {
       assertThrows(IllegalStateException.class, () -> dispatcher.processRequest("request", request -> {
         throw new IllegalStateException("bug");
       }, TestType.FAIL, null));

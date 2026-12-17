@@ -54,7 +54,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.Table;
@@ -1250,7 +1250,7 @@ public class TestOMMetadataReader {
     final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
     final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       TracingUtil.executeInNewSpan("request",
           () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true));
 
@@ -1270,7 +1270,7 @@ public class TestOMMetadataReader {
         .thenThrow(new OMException("authorizer down", ResultCodes.INTERNAL_ERROR));
     final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       assertThrows(OMException.class, () -> TracingUtil.executeInNewSpan("request",
           () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true)));
 
@@ -1292,7 +1292,7 @@ public class TestOMMetadataReader {
         .thenThrow(new OMException("authorizer down", ResultCodes.INTERNAL_ERROR));
     final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       assertThrows(OMException.class, () -> TracingUtil.executeInNewSpan("request",
           () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true)));
 
