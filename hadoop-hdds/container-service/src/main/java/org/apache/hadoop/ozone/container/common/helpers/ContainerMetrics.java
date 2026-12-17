@@ -34,7 +34,9 @@ import org.apache.hadoop.metrics2.annotation.Metrics;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.MetricsRegistry;
 import org.apache.hadoop.metrics2.lib.MutableCounterLong;
+import org.apache.hadoop.metrics2.lib.MutableGaugeInt;
 import org.apache.hadoop.metrics2.lib.MutableQuantiles;
+import org.apache.hadoop.metrics2.lib.MutableStat;
 import org.apache.hadoop.ozone.util.ConcurrentMutableRate;
 import org.apache.hadoop.ozone.util.MetricUtil;
 
@@ -72,6 +74,15 @@ public class ContainerMetrics implements Closeable, MetricsSource {
   private final EnumMap<ContainerProtos.Type, MutableCounterLong> opsLocalBytesArray;
   private final EnumMap<ContainerProtos.Type, ConcurrentMutableRate> opsLocalLatencyNs;
   private final EnumMap<ContainerProtos.Type, ConcurrentMutableRate> opsLocalInQueueLatencyNs;
+
+  @Metric("Number of domain socket connections established")
+  private MutableCounterLong numLocalConnectionEstablished;
+  @Metric("Number of domain socket connections rejected because the connection limit is reached")
+  private MutableCounterLong numLocalConnectionRejected;
+  @Metric("Number of open domain socket connections")
+  private MutableGaugeInt numLocalConnectionOpen;
+  private final MutableStat localConnectionLifetimeMs;
+  private final MutableStat localConnectionRequests;
 
   // TODO: https://issues.apache.org/jira/browse/HDDS-13555
   @SuppressWarnings("PMD.SingularField")
@@ -123,6 +134,10 @@ public class ContainerMetrics implements Closeable, MetricsSource {
       opsLocalInQueueLatencyNs.put(type,
           new ConcurrentMutableRate("localInQueueLatencyNs" + type, type + " op", false));
     }
+    this.localConnectionLifetimeMs = registry.newStat("localConnectionLifetime",
+        "lifetime of closed domain socket connections", "Connections", "Ms", true);
+    this.localConnectionRequests = registry.newStat("localConnectionRequests",
+        "requests received by closed domain socket connections", "Connections", "Requests", true);
   }
 
   public static ContainerMetrics create(ConfigurationSource conf) {
@@ -194,6 +209,33 @@ public class ContainerMetrics implements Closeable, MetricsSource {
 
   public void incContainerLocalBytesStats(ContainerProtos.Type type, long bytes) {
     opsLocalBytesArray.get(type).incr(bytes);
+  }
+
+  public void incLocalConnectionEstablished() {
+    numLocalConnectionEstablished.incr();
+    numLocalConnectionOpen.incr();
+  }
+
+  public void incLocalConnectionRejected() {
+    numLocalConnectionRejected.incr();
+  }
+
+  public void localConnectionClosed(long lifetimeMs, long requests) {
+    numLocalConnectionOpen.decr();
+    localConnectionLifetimeMs.add(lifetimeMs);
+    localConnectionRequests.add(requests);
+  }
+
+  public long getLocalConnectionEstablished() {
+    return numLocalConnectionEstablished.value();
+  }
+
+  public long getLocalConnectionRejected() {
+    return numLocalConnectionRejected.value();
+  }
+
+  public int getLocalConnectionOpen() {
+    return numLocalConnectionOpen.value();
   }
 
   public void incClosedContainerBytesStats(ContainerProtos.Type type, long bytes) {

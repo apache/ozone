@@ -75,7 +75,8 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
   private int readTimeoutMs;
   private int writeTimeoutMs;
   private final ThreadPoolExecutor readExecutors;
-  // Requests of all connections that are dispatched and not yet answered. One connection may take half of them.
+  // Requests of all connections that are dispatched and not yet answered. One connection may take as many of them as
+  // the executor has threads.
   private final Semaphore responseSlots;
   private FaultInjector injector;
 
@@ -93,16 +94,17 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
       this.port = 0;
     }
     this.config = conf;
-    final int threadCountPerDisk =
-        conf.getObject(DatanodeConfiguration.class).getNumReadThreadPerVolume();
+    final DatanodeConfiguration dnConf = conf.getObject(DatanodeConfiguration.class);
+    final int threadCountPerDisk = dnConf.getNumReadThreadPerVolume();
     final int numberOfDisks = HddsServerUtil.getDatanodeStorageDirs(conf).size();
-    this.maxXceiverCount = threadCountPerDisk * numberOfDisks * 5;
+    this.maxXceiverCount = threadCountPerDisk * numberOfDisks;
     this.xceiverCount = new AtomicInteger(0);
     this.dispatcher = dispatcher;
     this.readExecutors = executor;
-    this.responseSlots = new Semaphore(2 * executor.getMaximumPoolSize());
+    final int maxResponseSlots = dnConf.getDomainSocketResponseSlotsFactor() * executor.getMaximumPoolSize();
+    this.responseSlots = new Semaphore(maxResponseSlots);
     this.metrics = metrics;
-    LOG.info("Max allowed {} xceiver", maxXceiverCount);
+    LOG.info("Max allowed {} xceiver, {} response slots", maxXceiverCount, maxResponseSlots);
     this.threadPrefix = datanodeDetails.threadNamePrefix() + XceiverServerDomainSocket.class.getSimpleName();
 
     if (domainSocketFactory.isServiceEnabled() && domainSocketFactory.isServiceReady()) {
@@ -214,6 +216,7 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
 
         // Make sure the xceiver count is not exceeded
         if (xceiverCount.get() > maxXceiverCount) {
+          metrics.incLocalConnectionRejected();
           throw new IOException("Xceiver count exceeds the limit " + maxXceiverCount);
         }
         Daemon daemon = new Daemon(

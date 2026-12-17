@@ -57,6 +57,7 @@ import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher;
 import org.apache.hadoop.ozone.container.common.transport.server.ratis.DispatcherContext;
 import org.apache.hadoop.util.Daemon;
 import org.apache.hadoop.util.LimitInputStream;
+import org.apache.hadoop.util.Time;
 import org.apache.ratis.thirdparty.com.google.protobuf.CodedInputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -112,8 +113,12 @@ final class Receiver implements Runnable {
     final AtomicLong opsHandled = new AtomicLong(0);
     TaskEntry entry = null;
     Thread writer = null;
+    long establishedTimeMs = -1;
+    Throwable closeCause = null;
     try {
       domainSocketServer.addPeer(peer, Thread.currentThread(), this);
+      establishedTimeMs = Time.monotonicNow();
+      metrics.incLocalConnectionEstablished();
       input = new DataInputStream(new BufferedInputStream(socketIn, bufferSize));
       Thread receiver = Thread.currentThread();
       writer = new Daemon(() -> writeResponses(receiver));
@@ -124,17 +129,8 @@ final class Receiver implements Runnable {
       // This optimistic behaviour allows the other end to reuse connections.
       // Setting keepalive timeout to 0 disable this behavior.
       do {
-        try {
-          entry = readRequest(input);
-        } catch (SocketTimeoutException | EOFException | ClosedChannelException e) {
-          // Since we optimistically expect the next request, it's quite normal to
-          // get EOF here.
-          if (LOG.isDebugEnabled()) {
-            LOG.debug("{} is closed with {} after received {} ops and handled {} ops.",
-                peer, e.getClass().getName(), opsReceived, opsHandled.get());
-          }
-          throw e;
-        }
+        // Since we optimistically expect the next request, it's quite normal to get EOF here.
+        entry = readRequest(input);
 
         inFlight.acquire();
         responseSlots.acquire();
@@ -144,6 +140,7 @@ final class Receiver implements Runnable {
         entry = null;
       } while (peer != null && !peer.isClosed());
     } catch (Throwable t) {
+      closeCause = t;
       // InterruptedException: the server is closing this connection while it waits for an in-flight slot
       if ((!(t instanceof SocketTimeoutException) && !(t instanceof EOFException))
           && !(t instanceof ClosedChannelException) && !(t instanceof InterruptedException)) {
@@ -166,6 +163,15 @@ final class Receiver implements Runnable {
       }
       if (input != null) {
         IOUtils.closeStream(input);
+      }
+      if (establishedTimeMs >= 0) {
+        final long lifetimeMs = Time.monotonicNow() - establishedTimeMs;
+        metrics.localConnectionClosed(lifetimeMs, opsReceived);
+        if (LOG.isDebugEnabled()) {
+          LOG.debug("{} is closed with {} after {} ms, received {} ops and handled {} ops.", peer,
+              closeCause == null ? "peer closed" : closeCause.getClass().getName(), lifetimeMs, opsReceived,
+              opsHandled.get());
+        }
       }
     }
   }

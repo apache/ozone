@@ -609,10 +609,13 @@ public class TestXceiverServerDomainSocket {
     List<DomainSocket> list = new ArrayList<>();
     GenericTestUtils.LogCapturer logCapturer =
         GenericTestUtils.LogCapturer.captureLogs(XceiverServerDomainSocket.LOG);
+    final long establishedBefore = metrics.getLocalConnectionEstablished();
+    final long rejectedBefore = metrics.getLocalConnectionRejected();
+    final int openBefore = metrics.getLocalConnectionOpen();
     try {
       server.start();
-      // test max allowed xceiver count(10 * 5)
-      int count = 51;
+      // test max allowed xceiver count(10)
+      int count = 11;
       for (int i = 1; i <= count; i++) {
         DomainSocket sock = factory.createSocket(readTimeout, writeTimeout, localhost);
         list.add(sock);
@@ -620,6 +623,9 @@ public class TestXceiverServerDomainSocket {
 
       Thread.sleep(5000);
       assertTrue(logCapturer.getOutput().contains("Xceiver count exceeds the limit " + (count - 1)));
+      assertEquals(count - 1, metrics.getLocalConnectionEstablished() - establishedBefore);
+      assertEquals(1, metrics.getLocalConnectionRejected() - rejectedBefore);
+      assertEquals(count - 1, metrics.getLocalConnectionOpen() - openBefore);
       DomainSocket lastSock = list.get(list.size() - 1);
       // although remote peer is already closed due to limit exhausted, sock.isOpen() is still true.
       // Only when client read/write socket stream, there will be exception or -1 returned.
@@ -655,6 +661,7 @@ public class TestXceiverServerDomainSocket {
       GenericTestUtils.waitFor(() -> Thread.getAllStackTraces().keySet().stream()
           .noneMatch(t -> t.getName().contains(XceiverServerDomainSocket.class.getSimpleName() + "@")), 100, 10000);
       assertThat(server.getXceiverCount()).isZero();
+      GenericTestUtils.waitFor(() -> metrics.getLocalConnectionOpen() == openBefore, 100, 10000);
     } finally {
       factory.close();
       server.stop();

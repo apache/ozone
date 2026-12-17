@@ -154,6 +154,9 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
   public static final Duration BLOCK_DELETE_COMMAND_WORKER_INTERVAL_DEFAULT = Duration.ofSeconds(2);
   public static final String STREAM_READ_FILE_IDLE_TIMEOUT_KEY = "hdds.datanode.stream.read.file.idle.timeout";
   public static final Duration STREAM_READ_FILE_IDLE_TIMEOUT_DEFAULT = Duration.ofMinutes(1);
+  public static final String DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_KEY =
+      "hdds.datanode.domain.socket.response.slots.factor";
+  public static final int DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_DEFAULT = 2;
 
   /**
    * Number of threads per volume that Datanode will use for chunk read.
@@ -175,6 +178,19 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
           + "only bounds the file descriptors pinned by idle streams."
   )
   private Duration streamReadFileIdleTimeout = STREAM_READ_FILE_IDLE_TIMEOUT_DEFAULT;
+
+  @Config(key = DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_KEY,
+      type = ConfigType.INT,
+      defaultValue = "2",
+      tags = {DATANODE},
+      description = "Limits the short-circuit read requests of all domain socket connections that are dispatched or "
+          + "whose responses wait to be written, as a multiple of the read chunk thread pool size "
+          + "(hdds.datanode.read.chunk.threads.per.volume times the number of volumes). Each such request may hold "
+          + "an open block file and its GetBlock response. One connection may have at most as many such requests as "
+          + "the pool has threads, so connections whose clients stop reading their responses delay the other domain "
+          + "socket connections only once they hold the whole limit. Must be at least 1."
+  )
+  private int domainSocketResponseSlotsFactor = DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_DEFAULT;
 
   /**
    * SO_BACKLOG value for the gRPC server socket.
@@ -915,6 +931,12 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
           CONTAINER_CLIENT_CACHE_STALE_THRESHOLD_MILLISECONDS_DEFAULT;
     }
 
+    if (domainSocketResponseSlotsFactor < 1) {
+      LOG.warn("{} must be at least 1 and was set to {}. Defaulting to {}", DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_KEY,
+          domainSocketResponseSlotsFactor, DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_DEFAULT);
+      domainSocketResponseSlotsFactor = DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_DEFAULT;
+    }
+
     validateMinFreeSpace();
   }
 
@@ -1235,6 +1257,14 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
 
   public void setNumReadThreadPerVolume(int threads) {
     this.numReadThreadPerVolume = threads;
+  }
+
+  public int getDomainSocketResponseSlotsFactor() {
+    return domainSocketResponseSlotsFactor;
+  }
+
+  public void setDomainSocketResponseSlotsFactor(int factor) {
+    this.domainSocketResponseSlotsFactor = factor;
   }
 
   public boolean getContainerSchemaV3Enabled() {
