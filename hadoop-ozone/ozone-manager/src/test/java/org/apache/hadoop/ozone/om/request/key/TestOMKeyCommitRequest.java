@@ -928,15 +928,29 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
   }
 
   @Test
-  public void testCommitWithoutRequestVersionSkipsBucketCheck() throws Exception {
+  public void testRejectOpenKeyWithDifferentBucketIdWithoutRequestVersion() throws Exception {
+    assumeFalse(getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED);
+    OMRequest request = doPreExecute(createCommitKeyRequest()).toBuilder().clearLayoutVersion().build();
+    OmBucketInfo bucket = OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager);
+    OmKeyInfo openKey = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig,
+        new OmKeyLocationInfoGroup(version, new ArrayList<>(), false)).setObjectID(bucket.getObjectID() + 1)
+        .setOpenBucketObjectID(bucket.getObjectID() - 1).build();
+    String openKeyName = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, clientID);
+    omMetadataManager.getOpenKeyTable(getBucketLayout()).put(openKeyName, openKey);
+
+    OMClientResponse response = getOmKeyCommitRequest(request).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(KEY_NOT_FOUND, response.getOMResponse().getStatus());
+  }
+
+  @Test
+  public void testCommitWithoutRequestVersionSkipsLegacyObjectIdCheck() throws Exception {
     assumeFalse(getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED);
     OMRequest request = doPreExecute(createCommitKeyRequest()).toBuilder().clearLayoutVersion().build();
     OmBucketInfo bucket = OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager);
     List<OmKeyLocationInfo> locations = request.getCommitKeyRequest().getKeyArgs().getKeyLocationsList().stream()
         .map(OmKeyLocationInfo::getFromProtobuf).collect(Collectors.toList());
     OmKeyInfo openKey = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig,
-        new OmKeyLocationInfoGroup(version, new ArrayList<>(), false)).setObjectID(bucket.getObjectID() + 1)
-        .setOpenBucketObjectID(bucket.getObjectID() - 1).build();
+        new OmKeyLocationInfoGroup(version, new ArrayList<>(), false)).setObjectID(bucket.getObjectID() - 1).build();
     openKey.appendNewBlocks(locations, false);
     String openKeyName = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, clientID);
     omMetadataManager.getOpenKeyTable(getBucketLayout()).put(openKeyName, openKey);
