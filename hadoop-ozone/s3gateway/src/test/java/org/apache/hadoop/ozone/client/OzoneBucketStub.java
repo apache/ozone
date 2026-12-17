@@ -779,6 +779,7 @@ public final class OzoneBucketStub extends OzoneBucket {
       throw new OMException(ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR);
     } else {
       final Map<Integer, Part> partsList = partList.get(key);
+      Map<Integer, Part> completedParts = new TreeMap<>();
 
       ByteArrayOutputStream output = new ByteArrayOutputStream();
 
@@ -797,10 +798,12 @@ public final class OzoneBucketStub extends OzoneBucket {
           throw new OMException(ResultCodes.INVALID_PART);
         } else {
           output.write(recordedPart.getContent());
+          completedParts.put(completedParts.size() + 1, recordedPart);
         }
         keyContents.put(key, output.toByteArray());
       }
 
+      partList.put(key, completedParts);
       Map<String, String> metadata = new HashMap<>(keyToMultipartUpload.get(key).getMetadata());
       metadata.put(ETAG, DigestUtils.sha256Hex(output.toByteArray()) + "-" + partsMap.size());
 

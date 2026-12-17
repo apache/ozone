@@ -1978,9 +1978,6 @@ message MultipartCommitUploadPartResponse {
 message MultipartUploadCompleteRequest {
     required KeyArgs keyArgs = 1;
     repeated Part partsList = 2;
-    // OM sets this to true in preExecute for new requests. Replaying a false
-    // or absent value preserves the original upload part numbers.
-    optional bool renumberParts = 3;
 }
 
 message MultipartUploadCompleteResponse {

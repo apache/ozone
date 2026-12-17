@@ -97,6 +97,33 @@ public class OmKeyLocationInfoGroup {
     return new ArrayList<>(locationVersionMap.get(version));
   }
 
+  /**
+   * Returns all blocks for the one-based position of a part in the completed object.
+   * Completion appends each part's blocks together in ascending upload number order, possibly with gaps.
+   */
+  public List<OmKeyLocationInfo> getBlocksForPart(int partNumber) {
+    List<OmKeyLocationInfo> blocks = new ArrayList<>();
+    int previousPartNumber = 0;
+    int position = 0;
+    for (OmKeyLocationInfo block : locationVersionMap.get(version)) {
+      int uploadPartNumber = block.getPartNumber();
+      if (uploadPartNumber <= 0) {
+        continue;
+      }
+      if (uploadPartNumber != previousPartNumber) {
+        previousPartNumber = uploadPartNumber;
+        position++;
+      }
+      if (position > partNumber) {
+        break;
+      }
+      if (position == partNumber) {
+        blocks.add(block);
+      }
+    }
+    return blocks;
+  }
+
   public long getVersion() {
     return version;
   }

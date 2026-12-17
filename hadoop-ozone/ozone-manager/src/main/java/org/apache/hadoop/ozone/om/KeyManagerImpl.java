@@ -640,12 +640,7 @@ public class KeyManagerImpl implements KeyManager {
     if (partNumberParam > 0) {
       OmKeyLocationInfoGroup latestLocationVersion = value.getLatestVersionLocations();
       if (latestLocationVersion != null && latestLocationVersion.isMultipartKey()) {
-        List<OmKeyLocationInfo> currentLocations = latestLocationVersion.getBlocksLatestVersionOnly()
-                .stream()
-                .filter(it -> it.getPartNumber() == partNumberParam)
-                .collect(Collectors.toList());
-
-        // Older completed objects can have gaps in their part numbers.
+        List<OmKeyLocationInfo> currentLocations = latestLocationVersion.getBlocksForPart(partNumberParam);
         if (currentLocations.isEmpty()) {
           throw new OMException("Cannot read part " + partNumberParam
               + " of key " + keyName + " because it does not exist",

@@ -144,9 +144,8 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       throw ex;
     }
 
-    // New completions always use consecutive numbers. Ignore any value supplied by the client.
     return getOmRequest().toBuilder().setCompleteMultiPartUploadRequest(
-        multipartUploadCompleteRequest.toBuilder().setKeyArgs(resolvedArgs).setRenumberParts(true))
+        multipartUploadCompleteRequest.toBuilder().setKeyArgs(resolvedArgs))
         .setUserInfo(getUserInfo()).build();
   }
 
@@ -330,7 +329,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
         List<OmKeyLocationInfo> partLocationInfos = new ArrayList<>();
         long dataSize = getMultipartDataSize(requestedVolume, requestedBucket,
                 keyName, ozoneKey, partKeyInfoMap, partsListSize,
-                partLocationInfos, partsList, multipartUploadCompleteRequest.getRenumberParts(), ozoneManager);
+                partLocationInfos, partsList, ozoneManager);
 
         // All parts have same replication information. Here getting from last
         // part.
@@ -682,7 +681,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       String requestedBucket, String keyName, String ozoneKey,
       OmMultipartKeyInfo.PartKeyInfoMap partKeyInfoMap,
       int partsListSize, List<OmKeyLocationInfo> partLocationInfos,
-      List<OzoneManagerProtocolProtos.Part> partsList, boolean renumberParts,
+      List<OzoneManagerProtocolProtos.Part> partsList,
       OzoneManager ozoneManager) throws OMException {
     long dataSize = 0;
     int currentPartCount = 0;
@@ -724,11 +723,9 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       OmKeyLocationInfoGroup currentKeyInfoGroup = currentPartKeyInfo
           .getKeyLocationVersions().get(0);
 
-      // Older Ratis entries with a false or absent flag must replay with the original upload part numbers.
-      final int finalPartNumber = renumberParts ? currentPartCount : partNumber;
+      // Persist the upload number for consistent Ratis replay. S3 reads address parts by position.
       currentKeyInfoGroup.getLocationLists().forEach(locationList -> {
-        locationList.forEach(
-            omKeyLocationInfo -> omKeyLocationInfo.setPartNumber(finalPartNumber));
+        locationList.forEach(omKeyLocationInfo -> omKeyLocationInfo.setPartNumber(partNumber));
         partLocationInfos.addAll(locationList);
       });
       dataSize += currentPartKeyInfo.getDataSize();

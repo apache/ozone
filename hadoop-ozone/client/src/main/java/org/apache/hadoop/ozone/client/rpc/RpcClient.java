@@ -2082,11 +2082,19 @@ public class RpcClient implements ClientProtocol {
     NavigableMap<Integer, Long> partSizes = Collections.emptyNavigableMap();
     if (locationGroup != null && locationGroup.isMultipartKey()) {
       partSizes = new TreeMap<>();
+      // Match the part positions used by GET and HEAD, even when the stored upload numbers have gaps.
+      int previousPartNumber = 0;
+      int position = 0;
       for (OmKeyLocationInfo location : locationGroup.getBlocksLatestVersionOnly()) {
-        int partNumber = location.getPartNumber();
-        if (partNumber > 0) {
-          partSizes.merge(partNumber, location.getLength(), Long::sum);
+        int uploadPartNumber = location.getPartNumber();
+        if (uploadPartNumber <= 0) {
+          continue;
         }
+        if (uploadPartNumber != previousPartNumber) {
+          previousPartNumber = uploadPartNumber;
+          position++;
+        }
+        partSizes.merge(position, location.getLength(), Long::sum);
       }
     }
     BucketLayout bucketLayout = keyInfoWithS3Context.getBucketLayout()
@@ -2106,13 +2114,14 @@ public class RpcClient implements ClientProtocol {
     } else {
       context = getS3KeyInfoWithVolumeContext(bucketName, keyName, isHeadOp);
       OmKeyInfo keyInfo = context.getKeyInfo();
-      List<OmKeyLocationInfo> filteredKeyLocationInfo = keyInfo
-          .getLatestVersionLocations().getBlocksLatestVersionOnly().stream()
-          .filter(omKeyLocationInfo -> omKeyLocationInfo.getPartNumber() ==
-                                       partNumber)
-          .collect(Collectors.toList());
-      keyInfo.updateLocationInfoList(filteredKeyLocationInfo, true, true);
-      keyInfo.setDataSize(filteredKeyLocationInfo.stream()
+      OmKeyLocationInfoGroup locations = keyInfo.getLatestVersionLocations();
+      List<OmKeyLocationInfo> partLocations = locations.getBlocksForPart(partNumber);
+      if (locations.isMultipartKey() && partLocations.isEmpty()) {
+        throw new OMException("Cannot read part " + partNumber + " of key " + keyName + " because it does not exist",
+            OMException.ResultCodes.INVALID_PART);
+      }
+      keyInfo.updateLocationInfoList(partLocations, true, true);
+      keyInfo.setDataSize(partLocations.stream()
           .mapToLong(OmKeyLocationInfo::getLength)
           .sum());
     }
