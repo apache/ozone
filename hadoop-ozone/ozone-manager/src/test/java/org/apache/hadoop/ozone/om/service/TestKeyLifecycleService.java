@@ -3766,35 +3766,29 @@ class TestKeyLifecycleService extends OzoneTestBase {
       assumeTrue(maxKeysProcessedPerState != 1);
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
-      GenericTestUtils.LogCapturer log =
-          GenericTestUtils.LogCapturer.captureLogs(
-              LoggerFactory.getLogger(KeyLifecycleService.class));
-      GenericTestUtils.LogCapturer requestLog =
-          GenericTestUtils.LogCapturer.captureLogs(
-              LoggerFactory.getLogger(OMKeysDeleteRequest.class));
       String keyPrefix = "key";
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "" : keyPrefix;
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
+      long initialDeleteFailures = om.getMetrics().getNumKeyLifecycleDeleteFails();
       // create keys
       List<OmKeyArgs> keyList =
           createKeys(volumeName, bucketName, bucketLayout, KEY_COUNT, 1, keyPrefix, null);
 
-      installInjectors(new FaultInjectorImpl(), new FaultInjectorImpl());
+      FaultInjectorImpl taskStart = new FaultInjectorImpl();
+      FaultInjectorImpl beforeDelete = new FaultInjectorImpl();
+      installInjectors(taskStart, beforeDelete);
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
       ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
-      Thread.sleep(SERVICE_INTERVAL);
-      KeyLifecycleService.getInjector(0).resume();
-
-      GenericTestUtils.waitFor(
-          () -> log.getOutput().contains(KEY_COUNT + " expired keys and 0 expired dirs found"),
-          WAIT_CHECK_INTERVAL, 10000);
+      taskStart.awaitPaused(10000);
+      taskStart.release();
+      beforeDelete.awaitPaused(10000);
 
       OmKeyArgs key = keyList.get(ThreadLocalRandom.current().nextInt(1, keyList.size()));
-      // delete/rename another key before send deletion requests
+      // Remove the original key after the scan but before OM receives the delete request.
       if (deleted) {
         writeClient.deleteKey(key);
       } else {
@@ -3802,14 +3796,9 @@ class TestKeyLifecycleService extends OzoneTestBase {
       }
       LOG.info("key {} is deleted or renamed", key.getKeyName());
 
-      Thread.sleep(SERVICE_INTERVAL);
-      KeyLifecycleService.getInjector(1).resume();
-      String expectedString = "Received a request to delete a Key does not exist /" + key.getVolumeName() + "/" +
-          key.getBucketName() + "/" + key.getKeyName();
-      GenericTestUtils.waitFor(() -> requestLog.getOutput().contains(expectedString), WAIT_CHECK_INTERVAL, 10000);
-      // How many candidates a task reports depends on whether the in-flight delete has landed when it
-      // starts, so assert on the outcome instead.
+      beforeDelete.release();
       GenericTestUtils.waitFor(() -> getKeyCount(bucketLayout) - initialKeyCount == 0, WAIT_CHECK_INTERVAL, 10000);
+      assertEquals(1, om.getMetrics().getNumKeyLifecycleDeleteFails() - initialDeleteFailures);
       assertEquals(KEY_COUNT, getDeletedKeyCount() - initialDeletedKeyCount);
       deleteLifecyclePolicy(volumeName, bucketName);
     }
