@@ -997,11 +997,12 @@ public class TestXceiverServerDomainSocket {
 
   /**
    * A connection whose responses are not read holds only its own threads. Requests of other connections are still
-   * answered, and the connection gets no more requests dispatched than the executor has threads.
+   * answered, and the connection gets no more requests dispatched than its in-flight limit.
    */
   @Test
   public void testUnreadResponsesDoNotDelayOtherConnections() throws Exception {
     conf.set(OzoneClientConfig.OZONE_DOMAIN_SOCKET_PATH, new File(dir, "ozone-socket").getAbsolutePath());
+    conf.setInt(DatanodeConfiguration.DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_KEY, 1);
     ContainerMetrics containerMetrics = ContainerMetrics.create(conf);
     DomainSocketFactory factory = DomainSocketFactory.getInstance(conf);
     XceiverServerDomainSocket server = new XceiverServerDomainSocket(MockDatanodeDetails.randomDatanodeDetails(),
@@ -1024,13 +1025,14 @@ public class TestXceiverServerDomainSocket {
       sendRequest(new DataOutputStream(other.getOutputStream()), getBlockRequest(1, false));
       assertEquals(ContainerProtos.Result.SUCCESS,
           receiveResponse(new DataInputStream(other.getInputStream())).getResult());
-      // the executor has one thread, so the second request waits until the first response is read
+      // the in-flight limit is one, so the second request waits until the first response is read
       assertThat(containerMetrics.getContainerLocalOpsMetrics(ContainerProtos.Type.Echo)).isEqualTo(1);
 
       DataInputStream unreadInput = new DataInputStream(unread.getInputStream());
       assertEquals(ContainerProtos.Result.SUCCESS, receiveResponse(unreadInput).getResult());
       assertEquals(ContainerProtos.Result.SUCCESS, receiveResponse(unreadInput).getResult());
     } finally {
+      conf.unset(DatanodeConfiguration.DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_KEY);
       factory.close();
       IOUtils.closeQuietly(unread);
       IOUtils.closeQuietly(other);

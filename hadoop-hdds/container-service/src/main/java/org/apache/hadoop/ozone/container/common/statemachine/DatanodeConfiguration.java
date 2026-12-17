@@ -157,6 +157,9 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
   public static final String DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_KEY =
       "hdds.datanode.domain.socket.response.slots.factor";
   public static final int DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_DEFAULT = 2;
+  public static final String DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_KEY =
+      "hdds.datanode.domain.socket.inflight.requests.per.connection";
+  public static final int DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_DEFAULT = 4;
 
   /**
    * Number of threads per volume that Datanode will use for chunk read.
@@ -186,11 +189,22 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
       description = "Limits the short-circuit read requests of all domain socket connections that are dispatched or "
           + "whose responses wait to be written, as a multiple of the read chunk thread pool size "
           + "(hdds.datanode.read.chunk.threads.per.volume times the number of volumes). Each such request may hold "
-          + "an open block file and its GetBlock response. One connection may have at most as many such requests as "
-          + "the pool has threads, so connections whose clients stop reading their responses delay the other domain "
-          + "socket connections only once they hold the whole limit. Must be at least 1."
+          + "an open block file and its GetBlock response. One connection may have at most "
+          + DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_KEY + " such requests, so connections whose clients stop "
+          + "reading their responses delay the other domain socket connections only once they hold the whole limit. "
+          + "Must be at least 1."
   )
   private int domainSocketResponseSlotsFactor = DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_DEFAULT;
+
+  @Config(key = DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_KEY,
+      type = ConfigType.INT,
+      defaultValue = "4",
+      tags = {DATANODE},
+      description = "The maximum number of short-circuit read requests of one domain socket connection that are "
+          + "dispatched or whose responses wait to be written. When the limit is reached, the datanode stops reading "
+          + "requests from the connection until one of its responses is written. Must be at least 1."
+  )
+  private int domainSocketInFlightRequestsPerConnection = DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_DEFAULT;
 
   /**
    * SO_BACKLOG value for the gRPC server socket.
@@ -937,6 +951,13 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
       domainSocketResponseSlotsFactor = DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_DEFAULT;
     }
 
+    if (domainSocketInFlightRequestsPerConnection < 1) {
+      LOG.warn("{} must be at least 1 and was set to {}. Defaulting to {}",
+          DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_KEY, domainSocketInFlightRequestsPerConnection,
+          DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_DEFAULT);
+      domainSocketInFlightRequestsPerConnection = DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_DEFAULT;
+    }
+
     validateMinFreeSpace();
   }
 
@@ -1265,6 +1286,14 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
 
   public void setDomainSocketResponseSlotsFactor(int factor) {
     this.domainSocketResponseSlotsFactor = factor;
+  }
+
+  public int getDomainSocketInFlightRequestsPerConnection() {
+    return domainSocketInFlightRequestsPerConnection;
+  }
+
+  public void setDomainSocketInFlightRequestsPerConnection(int requests) {
+    this.domainSocketInFlightRequestsPerConnection = requests;
   }
 
   public boolean getContainerSchemaV3Enabled() {

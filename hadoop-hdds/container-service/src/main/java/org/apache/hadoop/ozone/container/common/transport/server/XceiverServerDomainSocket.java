@@ -75,9 +75,10 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
   private int readTimeoutMs;
   private int writeTimeoutMs;
   private final ThreadPoolExecutor readExecutors;
-  // Requests of all connections that are dispatched and not yet answered. One connection may take as many of them as
-  // the executor has threads.
+  // Requests of all connections that are dispatched and not yet answered. One connection may take up to
+  // maxInFlightPerConnection of them.
   private final Semaphore responseSlots;
+  private final int maxInFlightPerConnection;
   private FaultInjector injector;
 
   /**
@@ -103,8 +104,10 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
     this.readExecutors = executor;
     final int maxResponseSlots = dnConf.getDomainSocketResponseSlotsFactor() * executor.getMaximumPoolSize();
     this.responseSlots = new Semaphore(maxResponseSlots);
+    this.maxInFlightPerConnection = dnConf.getDomainSocketInFlightRequestsPerConnection();
     this.metrics = metrics;
-    LOG.info("Max allowed {} xceiver, {} response slots", maxXceiverCount, maxResponseSlots);
+    LOG.info("Max allowed {} xceiver, {} response slots, {} in-flight requests per connection", maxXceiverCount,
+        maxResponseSlots, maxInFlightPerConnection);
     this.threadPrefix = datanodeDetails.threadNamePrefix() + XceiverServerDomainSocket.class.getSimpleName();
 
     if (domainSocketFactory.isServiceEnabled() && domainSocketFactory.isServiceReady()) {
@@ -332,6 +335,10 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
   @VisibleForTesting
   public void setContainerDispatcher(ContainerDispatcher containerDispatcher) {
     this.dispatcher = containerDispatcher;
+  }
+
+  int getMaxInFlightPerConnection() {
+    return maxInFlightPerConnection;
   }
 
   @VisibleForTesting

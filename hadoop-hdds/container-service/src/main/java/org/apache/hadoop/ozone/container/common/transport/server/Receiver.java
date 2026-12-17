@@ -79,8 +79,7 @@ final class Receiver implements Runnable {
   private DataInputStream input;
   // Responses wait here for this connection's writer thread, so a client that stops reading holds no executor thread.
   private final BlockingQueue<TaskEntry> responses = new LinkedBlockingQueue<>();
-  // Requests of this connection that are on the executor or in responses. With the executor's size as the limit, one
-  // connection keeps all of the executor's parallelism.
+  // Requests of this connection that are on the executor or in responses.
   private final Semaphore inFlight;
   // Shared by all connections of the server; bounds the block files and responses held for clients that do not read.
   private final Semaphore responseSlots;
@@ -101,7 +100,7 @@ final class Receiver implements Runnable {
     this.domainSocketServer = server;
     this.dispatcher = dispatcher;
     this.readExecutors = executor;
-    this.inFlight = new Semaphore(executor.getMaximumPoolSize());
+    this.inFlight = new Semaphore(server.getMaxInFlightPerConnection());
     this.responseSlots = responseSlots;
     this.metrics = metrics;
     this.bufferSize = conf.getObject(OzoneClientConfig.class).getShortCircuitBufferSize();
