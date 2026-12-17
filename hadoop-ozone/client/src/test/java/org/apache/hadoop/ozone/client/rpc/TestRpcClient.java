@@ -1307,6 +1307,29 @@ public class TestRpcClient {
     });
   }
 
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class, mode = EnumSource.Mode.EXCLUDE, names = "UNKNOWN_VERSION")
+  public void testMultipartObjectSizeForwardedWhenPresent(OzoneManagerVersion version) throws IOException {
+    List<OMRequest> requests = new ArrayList<>();
+    RpcClient client = createConditionalRequestClient(requests, version);
+    try {
+      for (Long size : Arrays.asList(null, 0L, 123L)) {
+        requests.clear();
+        IOException error = assertThrows(IOException.class, () -> client.completeMultipartUpload("vol", "bucket",
+            "key", "upload-id", Collections.singletonMap(1, "part-etag"), null, null, null, size));
+        assertEquals("request sent", error.getMessage());
+        assertThat(requests).hasSize(1);
+        KeyArgs args = requests.get(0).getCompleteMultiPartUploadRequest().getKeyArgs();
+        assertEquals(size != null, args.hasDataSize());
+        if (size != null) {
+          assertEquals(size.longValue(), args.getDataSize());
+        }
+      }
+    } finally {
+      client.close();
+    }
+  }
+
   private static ServiceInfo om(OzoneManagerVersion version) {
     return new ServiceInfo.Builder()
         .setNodeType(HddsProtos.NodeType.OM)
