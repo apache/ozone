@@ -819,9 +819,13 @@ public class ContainerStateMachine extends BaseStateMachine {
    */
   ByteBuffer streamCommand(ContainerCommandRequestProto streamInit, ByteBuffer command, DataChannel channel)
       throws IOException {
-    if (replicationType == RATIS) {
-      throw newUnsupportedException("streamCommand");
-    }
+    // TODO: Once SCM and client support CHAINED pipelines
+    //       Disallow streamCommand for RATIS as below.
+    //       if (replicationType == RATIS) {
+    //         throw newUnsupportedException("streamCommand");
+    //       }
+    //       and update TestContainerStateMachineStream (run as NonHATests$ContainerStateMachineStream)
+    //       which writes RATIS keys with datastreamPutBlockWithoutRaftEnabled=true.
 
     // unsafeWrap is okay since the command buffer can be modified after this method has returned.
     final ContainerCommandRequestProto request = ContainerCommandRequestMessage.toProto(
