@@ -30,6 +30,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.security.cert.X509Certificate;
 import java.util.List;
+import java.util.function.Function;
 import org.apache.hadoop.hdds.conf.Config;
 import org.apache.hadoop.hdds.conf.ConfigGroup;
 import org.apache.hadoop.hdds.conf.ConfigTag;
@@ -87,12 +88,18 @@ public class GrpcOmTransport implements OmTransport {
   public GrpcOmTransport(ConfigurationSource conf,
                           UserGroupInformation ugi, String omServiceId)
       throws IOException {
+    this(conf, ugi, omServiceId, null);
+  }
 
+  @VisibleForTesting
+  GrpcOmTransport(ConfigurationSource conf, UserGroupInformation ugi, String omServiceId,
+      Function<InetSocketAddress, Channel> channelFactory) throws IOException {
     secConfig = new SecurityConfig(conf);
     maxSize = conf.getInt(OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH,
         OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH_DEFAULT);
 
-    omFailoverProxyProvider = new GrpcOMFailoverProxyProvider(conf, ugi, omServiceId, this::createChannel);
+    omFailoverProxyProvider = new GrpcOMFailoverProxyProvider(conf, ugi, omServiceId,
+        channelFactory != null ? channelFactory : this::createChannel);
 
     boolean defaultFollowerReadEnabled = conf.getBoolean(
         OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY,
@@ -217,26 +224,12 @@ public class GrpcOmTransport implements OmTransport {
   }
 
   @VisibleForTesting
-  public void startClient(Channel testChannel) {
-    for (String nodeId : omFailoverProxyProvider.getOMProxyMap().getNodeIds()) {
-      startClient(nodeId, testChannel);
-    }
+  public GrpcOMFailoverProxyProvider getOmFailoverProxyProvider() {
+    return omFailoverProxyProvider;
   }
 
   @VisibleForTesting
-  public void startClient(String nodeId, Channel testChannel) {
-    omFailoverProxyProvider.setChannelForTesting(nodeId, testChannel);
+  public OMFollowerReadFailoverProxyProvider getOmFollowerReadFailoverProxyProvider() {
+    return followerReadFailoverProxyProvider;
   }
-
-  @VisibleForTesting
-  public void changeFollowerReadInitialProxy(String nodeId) {
-    followerReadFailoverProxyProvider.changeInitialProxyForTest(nodeId);
-  }
-
-  @VisibleForTesting
-  public void changeLeaderProxyForTest(String nodeId) {
-    omFailoverProxyProvider.setNextOmProxy(nodeId);
-    omFailoverProxyProvider.performFailover(null);
-  }
-
 }

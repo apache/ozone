@@ -25,19 +25,16 @@ import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OzoneManagerServiceGrpcBinding;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
-import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
 import org.apache.ratis.thirdparty.io.grpc.Server;
-import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.grpc.netty.NettyServerBuilder;
 import org.apache.ratis.thirdparty.io.grpc.stub.ServerCalls;
 
 /**
- * OM gRPC test servers on localhost ephemeral ports, and plaintext channels to them; {@link #close()} shuts all down.
+ * OM gRPC test servers on localhost ephemeral ports.
  * Ratis's shaded gRPC has no in-process transport, so tests use real loopback connections.
  */
 final class GrpcTestServers implements AutoCloseable {
   private final List<Server> servers = new ArrayList<>();
-  private final List<ManagedChannel> channels = new ArrayList<>();
 
   /** Starts a server for {@code handler} and returns its port. */
   int start(ServerCalls.UnaryMethod<OMRequest, OMResponse> handler) throws IOException {
@@ -50,26 +47,11 @@ final class GrpcTestServers implements AutoCloseable {
     return server.getPort();
   }
 
-  /** Starts a server for {@code handler} and returns a channel to it. */
-  ManagedChannel startAndConnect(ServerCalls.UnaryMethod<OMRequest, OMResponse> handler) throws IOException {
-    return connect(NettyChannelBuilder.forAddress("localhost", start(handler)));
-  }
-
-  ManagedChannel connect(NettyChannelBuilder builder) {
-    ManagedChannel channel = builder.usePlaintext().directExecutor().build();
-    channels.add(channel);
-    return channel;
-  }
-
   @Override
   public void close() throws InterruptedException {
-    for (ManagedChannel channel : channels) {
-      channel.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
-    }
     for (Server server : servers) {
       server.shutdownNow().awaitTermination(5, TimeUnit.SECONDS);
     }
-    channels.clear();
     servers.clear();
   }
 }
