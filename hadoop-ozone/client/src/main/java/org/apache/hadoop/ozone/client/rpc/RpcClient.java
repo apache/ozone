@@ -363,11 +363,7 @@ public class RpcClient implements ClientProtocol {
             LOG.error("Error closing KeyProvider with uri [" + uri + "]", t);
           }
         }).build();
-    long maxPoolSize = (long) conf.getStorageSize(
-        OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE,
-        OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE_DEFAULT,
-        StorageUnit.GB);
-    this.byteBufferPool = new BoundedElasticByteBufferPool(maxPoolSize);
+    this.byteBufferPool = new BoundedElasticByteBufferPool(getByteBufferPoolMaxSize(conf));
     this.blockInputStreamFactory = BlockInputStreamFactoryImpl
         .getInstance(byteBufferPool, ecReconstructExecutor, ecParallelReadExecutor);
     this.clientMetricsHandle = ContainerClientMetrics.acquireHandle();
@@ -407,6 +403,13 @@ public class RpcClient implements ClientProtocol {
     }
     LOG.trace("Ozone Manager version is {}", minOMVersion);
     return minOMVersion;
+  }
+
+  /** Returns the maximum size of the client's byte buffer pool in bytes, the unit of the pool's limit. */
+  @VisibleForTesting
+  static long getByteBufferPoolMaxSize(ConfigurationSource conf) {
+    return (long) conf.getStorageSize(OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE,
+        OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE_DEFAULT, StorageUnit.BYTES);
   }
 
   static boolean validateOmVersion(OzoneManagerVersion minimumVersion,

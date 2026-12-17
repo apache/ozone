@@ -17,8 +17,10 @@
 
 package org.apache.hadoop.ozone.client.rpc;
 
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_REFRESH_INTERVAL;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_REFRESH_INTERVAL_DEFAULT;
+import static org.apache.hadoop.ozone.client.rpc.RpcClient.getByteBufferPoolMaxSize;
 import static org.apache.hadoop.ozone.client.rpc.RpcClient.getOmVersion;
 import static org.apache.hadoop.ozone.client.rpc.RpcClient.validateOmVersion;
 import static org.apache.ozone.test.MetricsAsserts.assertQuantileGauges;
@@ -41,6 +43,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -70,6 +73,7 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.client.MockOmTransport;
 import org.apache.hadoop.ozone.client.MockXceiverClientFactory;
+import org.apache.hadoop.ozone.client.io.BoundedElasticByteBufferPool;
 import org.apache.hadoop.ozone.conf.OMClientConfig;
 import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -600,6 +604,25 @@ public class TestRpcClient {
       }
       return super.submitRequest(request);
     }
+  }
+
+  @Test
+  void testByteBufferPoolDefaultMaxSizeIsInBytes() {
+    long maxPoolSize = getByteBufferPoolMaxSize(new OzoneConfiguration());
+    assertEquals(16L * 1024 * 1024 * 1024, maxPoolSize);
+
+    BoundedElasticByteBufferPool pool = new BoundedElasticByteBufferPool(maxPoolSize);
+    ByteBuffer buffer = ByteBuffer.allocate(1024 * 1024);
+    pool.putBuffer(buffer);
+    assertEquals(buffer.capacity(), pool.getCurrentPoolSize());
+    assertSame(buffer, pool.getBuffer(false, buffer.capacity()));
+  }
+
+  @Test
+  void testByteBufferPoolConfiguredMaxSize() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE, "1MB");
+    assertEquals(1024 * 1024, getByteBufferPoolMaxSize(conf));
   }
 
   @Test
