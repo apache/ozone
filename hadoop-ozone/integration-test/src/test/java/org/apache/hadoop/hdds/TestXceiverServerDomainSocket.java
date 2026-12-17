@@ -398,7 +398,7 @@ public class TestXceiverServerDomainSocket {
       File volume = new File(dir, "dn-volume");
       server.setContainerDispatcher(createDispatcherAndPrepareData(volume, server, containerMetrics));
       server.start();
-      int count = 10;
+      int count = 5;
 
       Runnable task = () -> {
         DomainSocket sock = null;
@@ -601,7 +601,7 @@ public class TestXceiverServerDomainSocket {
   public void testMaxXceiverCount() throws Exception {
     conf.set(OzoneClientConfig.OZONE_DOMAIN_SOCKET_PATH, new File(dir, "ozone-socket").getAbsolutePath());
     DatanodeConfiguration datanodeConfiguration = conf.getObject(DatanodeConfiguration.class);
-    datanodeConfiguration.setNumReadThreadPerVolume(10);
+    datanodeConfiguration.setNumReadThreadPerVolume(1);
     conf.setFromObject(datanodeConfiguration);
     DomainSocketFactory factory = DomainSocketFactory.getInstance(conf);
     XceiverServerDomainSocket server = new XceiverServerDomainSocket(MockDatanodeDetails.randomDatanodeDetails(),
@@ -614,8 +614,8 @@ public class TestXceiverServerDomainSocket {
     final int openBefore = metrics.getLocalConnectionOpen();
     try {
       server.start();
-      // test max allowed xceiver count(10)
-      int count = 11;
+      // test max allowed xceiver count(5)
+      int count = 6;
       for (int i = 1; i <= count; i++) {
         DomainSocket sock = factory.createSocket(readTimeout, writeTimeout, localhost);
         list.add(sock);
@@ -631,7 +631,7 @@ public class TestXceiverServerDomainSocket {
       // Only when client read/write socket stream, there will be exception or -1 returned.
       assertTrue(lastSock.isOpen());
 
-      // write to first 10 sockets should be OK
+      // write to first 5 sockets should be OK
       for (int i = 0; i <= count - 2; i++) {
         DomainSocket sock = list.get(i);
         assertTrue(sock.isOpen());
@@ -1155,12 +1155,15 @@ public class TestXceiverServerDomainSocket {
   }
 
   /**
-   * The responses held for connections that do not read are bounded for the whole server, at twice the executor
-   * size. Once they take every slot, other connections wait until one of those responses is read.
+   * The responses held for connections that do not read are bounded for the whole server, at the max connection count
+   * times the response slots factor. Once they take every slot, other connections wait until one of those responses
+   * is read.
    */
   @Test
   public void testResponsesHeldForUnreadConnectionsAreBounded() throws Exception {
     conf.set(OzoneClientConfig.OZONE_DOMAIN_SOCKET_PATH, new File(dir, "ozone-socket").getAbsolutePath());
+    conf.setInt(DatanodeConfiguration.DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_KEY, 2);
+    conf.setInt(DatanodeConfiguration.DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_KEY, 1);
     ContainerMetrics containerMetrics = ContainerMetrics.create(conf);
     DomainSocketFactory factory = DomainSocketFactory.getInstance(conf);
     XceiverServerDomainSocket server = new XceiverServerDomainSocket(MockDatanodeDetails.randomDatanodeDetails(),
@@ -1170,12 +1173,13 @@ public class TestXceiverServerDomainSocket {
       server.setContainerDispatcher(
           createDispatcherAndPrepareData(new File(dir, "dn-volume"), server, containerMetrics));
       server.start();
-      // the executor has one thread, so two connections that do not read take both slots
-      for (int i = 0; i < 2; i++) {
-        DomainSocket unread = factory.createSocket(readTimeout, writeTimeout, localhost);
-        socks.add(unread);
-        sendRequest(new DataOutputStream(unread.getOutputStream()), getEchoRequest(MAX_ECHO_PAYLOAD_SIZE));
-      }
+      // the executor has one thread, so the server allows two connections and two slots. A connection that does not
+      // read takes both slots, still within its own in-flight limit.
+      DomainSocket unread = factory.createSocket(readTimeout, writeTimeout, localhost);
+      socks.add(unread);
+      DataOutputStream unreadOutput = new DataOutputStream(unread.getOutputStream());
+      sendRequest(unreadOutput, getEchoRequest(MAX_ECHO_PAYLOAD_SIZE));
+      sendRequest(unreadOutput, getEchoRequest(MAX_ECHO_PAYLOAD_SIZE));
       GenericTestUtils.waitFor(() -> containerMetrics.getContainerLocalOpsMetrics(ContainerProtos.Type.Echo) == 2,
           10, 5000);
 
@@ -1184,11 +1188,12 @@ public class TestXceiverServerDomainSocket {
       sendRequest(new DataOutputStream(other.getOutputStream()), getBlockRequest(1, false));
       DataInputStream otherInput = new DataInputStream(other.getInputStream());
       assertThatThrownBy(() -> receiveResponse(otherInput)).isInstanceOf(SocketTimeoutException.class);
-
       assertEquals(ContainerProtos.Result.SUCCESS,
           receiveResponse(new DataInputStream(socks.get(0).getInputStream())).getResult());
       assertEquals(ContainerProtos.Result.SUCCESS, receiveResponse(otherInput).getResult());
     } finally {
+      conf.unset(DatanodeConfiguration.DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_KEY);
+      conf.unset(DatanodeConfiguration.DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_KEY);
       factory.close();
       socks.forEach(IOUtils::closeQuietly);
       server.stop();

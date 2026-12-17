@@ -36,8 +36,8 @@ import org.apache.hadoop.metrics2.lib.MetricsRegistry;
 import org.apache.hadoop.metrics2.lib.MutableCounterLong;
 import org.apache.hadoop.metrics2.lib.MutableGaugeInt;
 import org.apache.hadoop.metrics2.lib.MutableQuantiles;
-import org.apache.hadoop.metrics2.lib.MutableStat;
 import org.apache.hadoop.ozone.util.ConcurrentMutableRate;
+import org.apache.hadoop.ozone.util.ConcurrentMutableStat;
 import org.apache.hadoop.ozone.util.MetricUtil;
 
 /**
@@ -81,11 +81,15 @@ public class ContainerMetrics implements Closeable, MetricsSource {
   private MutableCounterLong numLocalConnectionRejected;
   @Metric("Number of open domain socket connections")
   private MutableGaugeInt numLocalConnectionOpen;
-  private final MutableStat localConnectionLifetimeMs;
-  private final MutableStat localConnectionRequests;
+  private final ConcurrentMutableStat localConnectionLifetimeMs;
+  private final MutableQuantiles[] localConnectionLifetimeMsQuantiles;
+  private final ConcurrentMutableStat localConnectionRequests;
+  private final MutableQuantiles[] localConnectionRequestsQuantiles;
   /** Time a domain socket connection waits for an in-flight slot or a response slot, recorded only when it waits. */
   private final ConcurrentMutableRate localConnectionInFlightWaitNs;
+  private final MutableQuantiles[] localConnectionInFlightWaitNsQuantiles;
   private final ConcurrentMutableRate localConnectionResponseSlotWaitNs;
+  private final MutableQuantiles[] localConnectionResponseSlotWaitNsQuantiles;
 
   // TODO: https://issues.apache.org/jira/browse/HDDS-13555
   @SuppressWarnings("PMD.SingularField")
@@ -137,10 +141,26 @@ public class ContainerMetrics implements Closeable, MetricsSource {
       opsLocalInQueueLatencyNs.put(type,
           new ConcurrentMutableRate("localInQueueLatencyNs" + type, type + " op", false));
     }
-    this.localConnectionLifetimeMs = registry.newStat("localConnectionLifetime",
-        "lifetime of closed domain socket connections", "Connections", "Ms", true);
-    this.localConnectionRequests = registry.newStat("localConnectionRequests",
-        "requests received by closed domain socket connections", "Connections", "Requests", true);
+    this.localConnectionLifetimeMs = new ConcurrentMutableStat("localConnectionLifetime",
+        "lifetime of closed domain socket connections", "Connections", "Ms", false);
+    this.localConnectionRequests = new ConcurrentMutableStat("localConnectionRequests",
+        "requests received by closed domain socket connections", "Connections", "Requests", false);
+    this.localConnectionLifetimeMsQuantiles = new MutableQuantiles[len];
+    this.localConnectionRequestsQuantiles = new MutableQuantiles[len];
+    this.localConnectionInFlightWaitNsQuantiles = new MutableQuantiles[len];
+    this.localConnectionResponseSlotWaitNsQuantiles = new MutableQuantiles[len];
+    for (int j = 0; j < len; j++) {
+      int interval = intervals[j];
+      localConnectionLifetimeMsQuantiles[j] = registry.newQuantiles("localConnectionLifetime" + interval + "s",
+          "lifetime of closed domain socket connections", "Connections", "Ms", interval);
+      localConnectionRequestsQuantiles[j] = registry.newQuantiles("localConnectionRequests" + interval + "s",
+          "requests received by closed domain socket connections", "Connections", "Requests", interval);
+      localConnectionInFlightWaitNsQuantiles[j] = registry.newQuantiles("localConnectionInFlightWait" + interval + "s",
+          "time a domain socket connection waits for an in-flight request slot", "Waits", "Ns", interval);
+      localConnectionResponseSlotWaitNsQuantiles[j] = registry.newQuantiles(
+          "localConnectionResponseSlotWait" + interval + "s",
+          "time a domain socket connection waits for a server wide response slot", "Waits", "Ns", interval);
+    }
     this.localConnectionInFlightWaitNs = new ConcurrentMutableRate("localConnectionInFlightWaitNs",
         "time a domain socket connection waits for an in-flight request slot", false);
     this.localConnectionResponseSlotWaitNs = new ConcurrentMutableRate("localConnectionResponseSlotWaitNs",
@@ -165,6 +185,10 @@ public class ContainerMetrics implements Closeable, MetricsSource {
   @Override
   public void close() {
     opsLatQuantiles.values().forEach(MetricUtil::stop);
+    MetricUtil.stop(localConnectionLifetimeMsQuantiles);
+    MetricUtil.stop(localConnectionRequestsQuantiles);
+    MetricUtil.stop(localConnectionInFlightWaitNsQuantiles);
+    MetricUtil.stop(localConnectionResponseSlotWaitNsQuantiles);
   }
 
   @Override
@@ -180,6 +204,8 @@ public class ContainerMetrics implements Closeable, MetricsSource {
     for (ConcurrentMutableRate rate : opsLocalInQueueLatencyNs.values()) {
       rate.snapshot(builder, all);
     }
+    localConnectionLifetimeMs.snapshot(builder, all);
+    localConnectionRequests.snapshot(builder, all);
     localConnectionInFlightWaitNs.snapshot(builder, all);
     localConnectionResponseSlotWaitNs.snapshot(builder, all);
   }
@@ -233,14 +259,26 @@ public class ContainerMetrics implements Closeable, MetricsSource {
     numLocalConnectionOpen.decr();
     localConnectionLifetimeMs.add(lifetimeMs);
     localConnectionRequests.add(requests);
+    for (MutableQuantiles q : localConnectionLifetimeMsQuantiles) {
+      q.add(lifetimeMs);
+    }
+    for (MutableQuantiles q : localConnectionRequestsQuantiles) {
+      q.add(requests);
+    }
   }
 
   public void addLocalConnectionInFlightWaitNs(long nanoSeconds) {
     localConnectionInFlightWaitNs.add(nanoSeconds);
+    for (MutableQuantiles q : localConnectionInFlightWaitNsQuantiles) {
+      q.add(nanoSeconds);
+    }
   }
 
   public void addLocalConnectionResponseSlotWaitNs(long nanoSeconds) {
     localConnectionResponseSlotWaitNs.add(nanoSeconds);
+    for (MutableQuantiles q : localConnectionResponseSlotWaitNsQuantiles) {
+      q.add(nanoSeconds);
+    }
   }
 
   public long getLocalConnectionEstablished() {

@@ -159,7 +159,7 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
   public static final int DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_DEFAULT = 2;
   public static final String DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_KEY =
       "hdds.datanode.domain.socket.inflight.requests.per.connection";
-  public static final int DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_DEFAULT = 4;
+  public static final int DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_DEFAULT = 8;
   public static final String DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_KEY =
       "hdds.datanode.domain.socket.max.connections.factor";
   public static final int DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_DEFAULT = 5;
@@ -204,7 +204,7 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
 
   @Config(key = DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_KEY,
       type = ConfigType.INT,
-      defaultValue = "4",
+      defaultValue = "8",
       tags = {DATANODE},
       description = "The maximum number of short-circuit read requests of one domain socket connection that are "
           + "dispatched or whose responses wait to be written. When the limit is reached, the datanode stops reading "

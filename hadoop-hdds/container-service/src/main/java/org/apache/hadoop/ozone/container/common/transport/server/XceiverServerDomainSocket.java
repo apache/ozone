@@ -40,7 +40,6 @@ import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.storage.DomainPeer;
 import org.apache.hadoop.hdds.scm.storage.DomainSocketFactory;
 import org.apache.hadoop.hdds.utils.FaultInjector;
-import org.apache.hadoop.hdds.utils.HddsServerUtil;
 import org.apache.hadoop.net.unix.DomainSocket;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerMetrics;
@@ -104,13 +103,11 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
     }
     this.config = conf;
     final DatanodeConfiguration dnConf = conf.getObject(DatanodeConfiguration.class);
-    final int threadCountPerDisk = dnConf.getNumReadThreadPerVolume();
-    final int numberOfDisks = HddsServerUtil.getDatanodeStorageDirs(conf).size();
-    this.maxXceiverCount = threadCountPerDisk * numberOfDisks * dnConf.getDomainSocketMaxConnectionsFactor();
+    this.maxXceiverCount = executor.getMaximumPoolSize() * dnConf.getDomainSocketMaxConnectionsFactor();
     this.xceiverCount = new AtomicInteger(0);
     this.dispatcher = dispatcher;
     this.readExecutors = executor;
-    this.maxResponseSlots = dnConf.getDomainSocketResponseSlotsFactor() * executor.getMaximumPoolSize();
+    this.maxResponseSlots = maxXceiverCount * dnConf.getDomainSocketResponseSlotsFactor();
     this.responseSlots = new Semaphore(maxResponseSlots);
     this.maxInFlightPerConnection = dnConf.getDomainSocketInFlightRequestsPerConnection();
     this.slotWaitWarningThresholdNs = dnConf.getDomainSocketSlotWaitWarningThreshold().toNanos();

@@ -222,7 +222,9 @@ public final class DomainSocketFactory {
       sock.setAttribute(DomainSocket.RECEIVE_TIMEOUT, readTimeoutMs);
       sock.setAttribute(DomainSocket.SEND_TIMEOUT, writeTimeoutMs);
       success = true;
-      LOG.info("{} is created within {} ns", sock, System.nanoTime() - startTime);
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("{} is created within {} ns", sock, System.nanoTime() - startTime);
+      }
     } catch (IOException e) {
       LOG.error("Failed to create DomainSocket", e);
       throw e;
