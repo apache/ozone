@@ -189,63 +189,69 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     final PerformanceStringBuilder perf = context.getPerf();
     final long startNanos = context.getStartNanos();
 
-    final OzoneBucket bucket;
-    final Map<String, String> sseHeaders;
-    final long length;
-    final ReplicationConfig replicationConfig;
-    try {
-      bucket = context.getBucket();
-      sseHeaders = ServerSideEncryption.checkWrite(getHeaders(), bucket, keyPath);
-      length = getContentLength();
-      replicationConfig = StringUtils.isNotEmpty(uploadID) ? null : getReplicationConfig(bucket);
-    } catch (IOException | RuntimeException ex) {
-      recordPutFailure(uploadID, getHeaders().getHeaderString(COPY_SOURCE_HEADER), startNanos);
-      throw ex;
-    }
-
     if (StringUtils.isNotEmpty(uploadID)) {
-      return ServerSideEncryption.withHeaders(
-          MultipartUploadPart.upload(this, context, bucket, keyPath, uploadID, length, body), sseHeaders);
+      return handleMultipartPutRequest(context, keyPath, uploadID, body);
     }
 
-    final String copyHeader = getHeaders().getHeaderString(COPY_SOURCE_HEADER);
-    if (copyHeader != null) {
-      context.setAction(S3GAction.COPY_OBJECT);
-      return ServerSideEncryption.withHeaders(
-          ObjectCopy.copyObject(this, bucket, keyPath, copyHeader, replicationConfig, sseHeaders, perf),
-          sseHeaders);
-    }
-
-    return ServerSideEncryption.withHeaders(
-        putObjectOrDirectory(context, bucket, keyPath, length, replicationConfig, sseHeaders, body), sseHeaders);
-  }
-
-  private void recordPutFailure(String uploadID, String copyHeader, long startNanos) {
-    if (copyHeader != null) {
-      getMetrics().updateCopyObjectFailureStats(startNanos);
-    } else if (StringUtils.isNotEmpty(uploadID)) {
-      getMetrics().updateCreateMultipartKeyFailureStats(startNanos);
-    } else {
-      getMetrics().updateCreateKeyFailureStats(startNanos);
-    }
-  }
-
-  private Response putObjectOrDirectory(ObjectRequestContext context, OzoneBucket bucket, String keyPath,
-      long length, ReplicationConfig replicationConfig, Map<String, String> sseHeaders,
-      InputStream body) throws IOException {
+    String copyHeader = null;
     try {
+      OzoneBucket bucket = context.getBucket();
+      final Map<String, String> sseHeaders = ServerSideEncryption.checkWrite(getHeaders(), bucket, keyPath);
+      final long length = getContentLength();
+
+      copyHeader = getHeaders().getHeaderString(COPY_SOURCE_HEADER);
+      ReplicationConfig replicationConfig = getReplicationConfig(bucket);
+
+      if (copyHeader != null) {
+        // Copy object, as copy source available.
+        context.setAction(S3GAction.COPY_OBJECT);
+        return ServerSideEncryption.withHeaders(
+            ObjectCopy.copyObject(this, bucket, keyPath, copyHeader, replicationConfig, sseHeaders, perf),
+            sseHeaders);
+      }
+
       String amzDecodedLength = getHeaders().getHeaderString(DECODED_CONTENT_LENGTH_HEADER);
       S3ContentSha256Type payloadType =
           S3ContentSha256Type.fromHeaderValue(getHeaders().getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
       if (isDirectoryCreation(bucket, keyPath, length, amzDecodedLength, payloadType)) {
         context.setAction(S3GAction.CREATE_DIRECTORY);
-        return createDirectory(context, bucket, keyPath, length, body, amzDecodedLength, payloadType);
+        return ServerSideEncryption.withHeaders(
+            createDirectory(context, bucket, keyPath, length, body, amzDecodedLength, payloadType), sseHeaders);
       }
-      return putObject(context, bucket, keyPath, length, replicationConfig, sseHeaders, body);
+
+      return ServerSideEncryption.withHeaders(
+          putObject(context, bucket, keyPath, length, amzDecodedLength, replicationConfig, sseHeaders, body),
+          sseHeaders);
     } catch (IOException | RuntimeException ex) {
-      getMetrics().updateCreateKeyFailureStats(context.getStartNanos());
+      if (copyHeader != null) {
+        getMetrics().updateCopyObjectFailureStats(startNanos);
+      } else {
+        getMetrics().updateCreateKeyFailureStats(startNanos);
+      }
       throw ex;
     }
+  }
+
+  private Response handleMultipartPutRequest(ObjectRequestContext context, String keyPath, String uploadID,
+      InputStream body) throws IOException {
+    final String copyHeader = getHeaders().getHeaderString(COPY_SOURCE_HEADER);
+    final OzoneBucket bucket;
+    final Map<String, String> sseHeaders;
+    final long length;
+    try {
+      bucket = context.getBucket();
+      sseHeaders = ServerSideEncryption.checkWrite(getHeaders(), bucket, keyPath);
+      length = getContentLength();
+    } catch (IOException | RuntimeException ex) {
+      if (copyHeader != null) {
+        getMetrics().updateCopyObjectFailureStats(context.getStartNanos());
+      } else {
+        getMetrics().updateCreateMultipartKeyFailureStats(context.getStartNanos());
+      }
+      throw ex;
+    }
+    return ServerSideEncryption.withHeaders(
+        MultipartUploadPart.upload(this, context, bucket, keyPath, uploadID, copyHeader, length, body), sseHeaders);
   }
 
   private long getContentLength() {
@@ -293,11 +299,12 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     }
   }
 
+  @SuppressWarnings("checkstyle:ParameterNumber")
   private Response putObject(ObjectRequestContext context, OzoneBucket bucket, String keyPath, long length,
-      ReplicationConfig replicationConfig, Map<String, String> sseHeaders, InputStream body) throws IOException {
+      String amzDecodedLength, ReplicationConfig replicationConfig, Map<String, String> sseHeaders,
+      InputStream body) throws IOException {
     final PerformanceStringBuilder perf = context.getPerf();
     final long startNanos = context.getStartNanos();
-    final String amzDecodedLength = getHeaders().getHeaderString(DECODED_CONTENT_LENGTH_HEADER);
     final boolean enableEC = isECEnabled(bucket, replicationConfig);
 
     MultiDigestInputStream multiDigestInputStream = null;

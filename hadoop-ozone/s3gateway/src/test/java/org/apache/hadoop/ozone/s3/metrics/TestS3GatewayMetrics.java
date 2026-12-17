@@ -48,9 +48,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.core.StreamingOutput;
@@ -458,16 +460,64 @@ public class TestS3GatewayMetrics {
 
   @Test
   public void testUploadPartCopyFailureMetrics() throws Exception {
+    String uploadID = initiateMultipartUpload(bucketName, "dest");
     long oriCopyFailure = metrics.getCopyObjectFailure();
     long oriCreateKeyFailure = metrics.getCreateKeyFailure();
     long oriMpuFailure = metrics.getCreateMultipartKeyFailure();
 
     when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(bucketName + "/" + urlEncode(keyName));
-    assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> put(keyEndpoint, bucketName, "dest", 1, "random", ""));
+    assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> put(keyEndpoint, bucketName, "dest", 1, uploadID, ""));
 
     assertEquals(1L, metrics.getCopyObjectFailure() - oriCopyFailure);
     assertEquals(0L, metrics.getCreateKeyFailure() - oriCreateKeyFailure);
     assertEquals(0L, metrics.getCreateMultipartKeyFailure() - oriMpuFailure);
+  }
+
+  @Test
+  public void testCreateMultipartKeyFailureMissingBucket() {
+    long oriMpuFailure = metrics.getCreateMultipartKeyFailure();
+    long oriCreateKeyFailure = metrics.getCreateKeyFailure();
+    long oriCopyFailure = metrics.getCopyObjectFailure();
+
+    assertErrorResponse(S3ErrorTable.NO_SUCH_BUCKET,
+        () -> put(keyEndpoint, "missing-bucket", keyName, 1, "upload-id", CONTENT));
+
+    assertEquals(1L, metrics.getCreateMultipartKeyFailure() - oriMpuFailure);
+    assertEquals(0L, metrics.getCreateKeyFailure() - oriCreateKeyFailure);
+    assertEquals(0L, metrics.getCopyObjectFailure() - oriCopyFailure);
+  }
+
+  @Test
+  public void testUploadPartCopyEarlyValidationFailureMetrics() throws Exception {
+    String uploadID = initiateMultipartUpload(bucketName, "dest");
+    long oriCopyFailure = metrics.getCopyObjectFailure();
+    long oriCreateKeyFailure = metrics.getCreateKeyFailure();
+    long oriMpuFailure = metrics.getCreateMultipartKeyFailure();
+
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(bucketName + "/" + urlEncode(keyName));
+    when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(S3Consts.STREAMING_AWS4_HMAC_SHA256_PAYLOAD);
+    assertErrorResponse(S3ErrorTable.INVALID_ARGUMENT, () -> put(keyEndpoint, bucketName, "dest", 1, uploadID, ""));
+
+    assertEquals(1L, metrics.getCopyObjectFailure() - oriCopyFailure);
+    assertEquals(0L, metrics.getCreateKeyFailure() - oriCreateKeyFailure);
+    assertEquals(0L, metrics.getCreateMultipartKeyFailure() - oriMpuFailure);
+  }
+
+  @Test
+  public void testCreateMultipartKeyFailureInvalidPartNumber() throws Exception {
+    String uploadID = initiateMultipartUpload(bucketName, keyName);
+    long oriMpuFailure = metrics.getCreateMultipartKeyFailure();
+    long oriCreateKeyFailure = metrics.getCreateKeyFailure();
+    long oriCopyFailure = metrics.getCopyObjectFailure();
+
+    keyEndpoint.queryParamsForTest().set(QueryParams.UPLOAD_ID, uploadID);
+    keyEndpoint.queryParamsForTest().set(QueryParams.PART_NUMBER, "abc");
+    assertErrorResponse(S3ErrorTable.INVALID_ARGUMENT, () -> keyEndpoint.put(
+        bucketName, keyName, new ByteArrayInputStream(CONTENT.getBytes(StandardCharsets.UTF_8))));
+
+    assertEquals(1L, metrics.getCreateMultipartKeyFailure() - oriMpuFailure);
+    assertEquals(0L, metrics.getCreateKeyFailure() - oriCreateKeyFailure);
+    assertEquals(0L, metrics.getCopyObjectFailure() - oriCopyFailure);
   }
 
   @Test

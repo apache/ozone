@@ -40,7 +40,6 @@ import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.metrics.S3GatewayMetrics;
-import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.util.Time;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -196,7 +195,7 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static PartResult createMultipartKey(OzoneBucket ozoneBucket, String key,
+  static PartResult createMultipartKey(OzoneBucket ozoneBucket, String key,
       long length, int partNumber, String uploadID, int chunkSize,
       MultiDigestInputStream body, PerformanceStringBuilder perf, HttpHeaders headers,
       boolean derivedKeyPiggyBacking, Consumer<ByteBuffer> onKeyOpened)
@@ -211,10 +210,8 @@ final class ObjectEndpointStreaming {
           length, key)) {
         long metadataLatencyNs = METRICS.updatePutKeyMetadataStats(startNanos);
         writeGuard.onKeyOpened(onKeyOpened);
-        eTag = writeGuard.copyFromWithDigests(body, chunkSize, headers,
-            headers.getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
+        eTag = writeGuard.copyFromWithDigests(body, chunkSize, headers);
         putLength = writeGuard.getWrittenLength();
-        writeGuard.addPreCommit(() -> MultipartUploadPart.requirePartETag(writeGuard.getMetadata()));
         perf.appendMetaLatencyNanos(metadataLatencyNs);
         writeGuard.markTransferComplete();
       }

@@ -36,6 +36,8 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_HMAC_SHA25
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_TRAILER;
+import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
+import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -57,9 +59,6 @@ import org.apache.hadoop.hdds.client.ReplicationFactor;
 import org.apache.hadoop.hdds.client.ReplicationType;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
-import org.apache.hadoop.metrics2.AbstractMetric;
-import org.apache.hadoop.metrics2.MetricsRecord;
-import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.AuditLogger;
@@ -295,7 +294,7 @@ public class TestUploadWithStream {
   }
 
   @Test
-  public void testStreamingMultipartUploadMetrics() throws Exception {
+  public void testStreamingMultipartUploadSuccessMetrics() throws Exception {
     String uploadId = initiateMultipartUpload(rest, S3BUCKET, S3KEY);
     long oriSuccess = rest.getMetrics().getCreateMultipartKeySuccess();
     long oriBytes = getPutKeySuccessLength();
@@ -304,32 +303,28 @@ public class TestUploadWithStream {
 
     assertEquals(1L, rest.getMetrics().getCreateMultipartKeySuccess() - oriSuccess);
     assertEquals(S3_COPY_EXISTING_KEY_CONTENT.length(), getPutKeySuccessLength() - oriBytes);
+  }
 
-    // Pre-commit digest failure must not count bytes as successful or bump createKeyFailure.
+  @Test
+  public void testStreamingMultipartUploadDigestFailureMetrics() throws Exception {
+    String uploadId = initiateMultipartUpload(rest, S3BUCKET, S3KEY);
+    long oriSuccess = rest.getMetrics().getCreateMultipartKeySuccess();
     long oriFailure = rest.getMetrics().getCreateMultipartKeyFailure();
     long oriCreateKeyFailure = rest.getMetrics().getCreateKeyFailure();
-    long oriBytesBeforeFail = getPutKeySuccessLength();
+    long oriBytes = getPutKeySuccessLength();
     when(headers.getHeaderString(S3Consts.CHECKSUM_HEADER)).thenReturn("1B2M2Y8AsgTpgAmY7PhCfg==");
 
     assertErrorResponse(S3ErrorTable.BAD_DIGEST,
-        () -> put(rest, S3BUCKET, S3KEY, 2, uploadId, S3_COPY_EXISTING_KEY_CONTENT));
+        () -> put(rest, S3BUCKET, S3KEY, 1, uploadId, S3_COPY_EXISTING_KEY_CONTENT));
 
+    assertEquals(0L, rest.getMetrics().getCreateMultipartKeySuccess() - oriSuccess);
     assertEquals(1L, rest.getMetrics().getCreateMultipartKeyFailure() - oriFailure);
     assertEquals(0L, rest.getMetrics().getCreateKeyFailure() - oriCreateKeyFailure);
-    assertEquals(0L, getPutKeySuccessLength() - oriBytesBeforeFail);
+    assertEquals(0L, getPutKeySuccessLength() - oriBytes);
   }
 
   private long getPutKeySuccessLength() {
-    MetricsCollectorImpl collector = new MetricsCollectorImpl();
-    rest.getMetrics().getMetrics(collector, true);
-    for (MetricsRecord record : collector.getRecords()) {
-      for (AbstractMetric metric : record.metrics()) {
-        if ("PutKeySuccessLength".equals(metric.name())) {
-          return metric.value().longValue();
-        }
-      }
-    }
-    throw new AssertionError("PutKeySuccessLength metric not found");
+    return getLongCounter("PutKeySuccessLength", getMetrics(rest.getMetrics()));
   }
 
   private void createCopySourceKey(String eTag) throws IOException {

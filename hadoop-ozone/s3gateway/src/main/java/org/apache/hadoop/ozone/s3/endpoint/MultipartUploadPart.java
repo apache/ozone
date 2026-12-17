@@ -21,7 +21,6 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointBase.getMD5DigestInsta
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointBase.parseSourceHeader;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_UPLOAD;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_HEADER_RANGE;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.DECODED_CONTENT_LENGTH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER_MATCH_PATTERN;
@@ -58,7 +57,6 @@ import org.apache.hadoop.ozone.s3.endpoint.ObjectEndpoint.ObjectRequestContext;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.util.RangeHeader;
-import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import org.apache.hadoop.util.Time;
 
@@ -86,10 +84,10 @@ final class MultipartUploadPart {
     this.startNanos = Time.monotonicNowNanos();
   }
 
+  @SuppressWarnings("checkstyle:ParameterNumber")
   static Response upload(ObjectEndpoint endpoint, ObjectRequestContext context, OzoneBucket ozoneBucket,
-      String key, String uploadID, long length, InputStream body)
+      String key, String uploadID, String copyHeader, long length, InputStream body)
       throws IOException, OS3Exception {
-    final String copyHeader = endpoint.getHeaders().getHeaderString(COPY_SOURCE_HEADER);
     context.setAction(copyHeader == null
         ? S3GAction.CREATE_MULTIPART_KEY
         : S3GAction.CREATE_MULTIPART_KEY_BY_COPY);
@@ -166,7 +164,7 @@ final class MultipartUploadPart {
       metadataLatencyNs = endpoint.getMetrics().updatePutKeyMetadataStats(startNanos);
       writeGuard.onKeyOpened(derivedKey -> endpoint.attachChunkValidator(chunkInputStreamInfo, key, derivedKey));
       writeGuard.copyFromWithDigests(multiDigestInputStream, endpoint.getIOBufferSize(expectedLength),
-          endpoint.getHeaders(), endpoint.getHeaders().getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
+          endpoint.getHeaders());
       putLength = writeGuard.getWrittenLength();
       writeGuard.addPreCommit(() -> requirePartETag(writeGuard.getMetadata()));
       writeGuard.markTransferComplete();
@@ -176,8 +174,9 @@ final class MultipartUploadPart {
     endpoint.getMetrics().incPutKeySuccessLength(putLength);
     perf.appendSizeBytes(putLength);
     perf.appendMetaLatencyNanos(metadataLatencyNs);
+    final String eTag = resolvePartETag(commitInfo);
     endpoint.getMetrics().updateCreateMultipartKeySuccessStats(startNanos);
-    return Response.ok().header(HttpHeaders.ETAG, resolvePartETag(commitInfo)).build();
+    return Response.ok().header(HttpHeaders.ETAG, eTag).build();
   }
 
   private Response uploadPartCopy(int partNumber, String copyHeader) throws IOException {
@@ -196,10 +195,11 @@ final class MultipartUploadPart {
         "GetObject", () -> endpoint.getClientProtocol().getKeyDetails(
             ozoneBucket.getVolumeName(), sourceBucket, sourceKey));
     final String range = endpoint.getHeaders().getHeaderString(COPY_SOURCE_HEADER_RANGE);
-    final RangeHeader rangeHeader = parseCopyRange(range, sourceKeyDetails.getDataSize());
+    final long sourceSize = sourceKeyDetails.getDataSize();
+    final RangeHeader rangeHeader = parseCopyRange(range, sourceSize);
     final long length = rangeHeader != null
         ? rangeHeader.getEndOffset() - rangeHeader.getStartOffset() + 1
-        : sourceKeyDetails.getDataSize();
+        : sourceSize;
 
     S3ConditionalRequest.evaluatePreconditions(endpoint.getHeaders(), sourceBucket + "/" + sourceKey,
         sourceKeyDetails, S3ConditionalRequest.PreconditionContext.COPY_SOURCE);
@@ -218,14 +218,13 @@ final class MultipartUploadPart {
       // GetObject on the source and PutObject on the destination.
       copied = endpoint.runWithS3ActionString("PutObject",
           () -> writeCopiedPart(partNumber, length, sourceKeyDetails, sourceDigestInputStream));
+      endpoint.getMetrics().incCopyObjectSuccessLength(copied.copyLength);
+      perf.appendSizeBytes(copied.copyLength);
     }
 
-    endpoint.getMetrics().incCopyObjectSuccessLength(copied.copyLength);
-    perf.appendSizeBytes(copied.copyLength);
     perf.appendMetaLatencyNanos(copied.metadataLatencyNs);
-    endpoint.getMetrics().updateCopyObjectSuccessStats(startNanos);
-
     final String eTag = resolvePartETag(copied.commitInfo);
+    endpoint.getMetrics().updateCopyObjectSuccessStats(startNanos);
     final Instant lastModified = Instant.ofEpochMilli(copied.commitInfo.getModificationTime());
     return Response.ok(new CopyPartResult(eTag, lastModified)).build();
   }
@@ -307,7 +306,7 @@ final class MultipartUploadPart {
    * not just S3. This gateway-side check is an earlier, S3-native failure so
    * the client gets a clean S3 error instead of an OM INVALID_REQUEST.
    */
-  static void requirePartETag(Map<String, String> metadata) throws IOException {
+  private static void requirePartETag(Map<String, String> metadata) throws IOException {
     if (metadata == null || StringUtils.isBlank(metadata.get(OzoneConsts.ETAG))) {
       throw new IOException("S3 multipart upload part cannot be committed without an ETag");
     }
