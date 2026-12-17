@@ -222,7 +222,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       }
 
       return ServerSideEncryption.withHeaders(
-          putObject(context, bucket, keyPath, length, replicationConfig, sseHeaders, body), sseHeaders);
+          putObject(context, bucket, keyPath, length, amzDecodedLength, replicationConfig, sseHeaders, body),
+          sseHeaders);
     } catch (IOException | RuntimeException ex) {
       if (copyHeader != null) {
         getMetrics().updateCopyObjectFailureStats(startNanos);
@@ -278,11 +279,12 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     }
   }
 
+  @SuppressWarnings("checkstyle:ParameterNumber")
   private Response putObject(ObjectRequestContext context, OzoneBucket bucket, String keyPath, long length,
-      ReplicationConfig replicationConfig, Map<String, String> sseHeaders, InputStream body) throws IOException {
+      String amzDecodedLength, ReplicationConfig replicationConfig, Map<String, String> sseHeaders,
+      InputStream body) throws IOException {
     final PerformanceStringBuilder perf = context.getPerf();
     final long startNanos = context.getStartNanos();
-    final String amzDecodedLength = getHeaders().getHeaderString(DECODED_CONTENT_LENGTH_HEADER);
     final boolean enableEC = isECEnabled(bucket, replicationConfig);
 
     MultiDigestInputStream multiDigestInputStream = null;
