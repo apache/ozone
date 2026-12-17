@@ -92,8 +92,8 @@ public class BucketCrudHandler extends BucketOperationHandler {
     try {
       CreateBucketConfiguration configuration = readConfiguration(bucketName, body);
       boolean directoryBucket = isDirectoryBucketRequest(bucketName, configuration.getBucketType());
-      Map<String, String> tags =
-          validateAndGetTagging(configuration.getTags(), S3Tagging.Tag::getKey, S3Tagging.Tag::getValue, TAG_BUCKET_NUM_LIMIT);
+      Map<String, String> tags = validateAndGetTagging(configuration.getTags(), S3Tagging.Tag::getKey,
+          S3Tagging.Tag::getValue, TAG_BUCKET_NUM_LIMIT);
 
       if (directoryBucket) {
         try {
