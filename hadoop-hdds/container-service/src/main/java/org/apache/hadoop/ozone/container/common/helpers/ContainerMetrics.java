@@ -84,8 +84,8 @@ public class ContainerMetrics implements Closeable, MetricsSource {
   private final MutableStat localConnectionLifetimeMs;
   private final MutableStat localConnectionRequests;
   /** Time a domain socket connection waits for an in-flight slot or a response slot, recorded only when it waits. */
-  private final ConcurrentMutableRate localInFlightWaitNs;
-  private final ConcurrentMutableRate localResponseSlotWaitNs;
+  private final ConcurrentMutableRate localConnectionInFlightWaitNs;
+  private final ConcurrentMutableRate localConnectionResponseSlotWaitNs;
 
   // TODO: https://issues.apache.org/jira/browse/HDDS-13555
   @SuppressWarnings("PMD.SingularField")
@@ -141,9 +141,9 @@ public class ContainerMetrics implements Closeable, MetricsSource {
         "lifetime of closed domain socket connections", "Connections", "Ms", true);
     this.localConnectionRequests = registry.newStat("localConnectionRequests",
         "requests received by closed domain socket connections", "Connections", "Requests", true);
-    this.localInFlightWaitNs = new ConcurrentMutableRate("localInFlightWaitNs",
+    this.localConnectionInFlightWaitNs = new ConcurrentMutableRate("localConnectionInFlightWaitNs",
         "time a domain socket connection waits for an in-flight request slot", false);
-    this.localResponseSlotWaitNs = new ConcurrentMutableRate("localResponseSlotWaitNs",
+    this.localConnectionResponseSlotWaitNs = new ConcurrentMutableRate("localConnectionResponseSlotWaitNs",
         "time a domain socket connection waits for a server wide response slot", false);
   }
 
@@ -180,8 +180,8 @@ public class ContainerMetrics implements Closeable, MetricsSource {
     for (ConcurrentMutableRate rate : opsLocalInQueueLatencyNs.values()) {
       rate.snapshot(builder, all);
     }
-    localInFlightWaitNs.snapshot(builder, all);
-    localResponseSlotWaitNs.snapshot(builder, all);
+    localConnectionInFlightWaitNs.snapshot(builder, all);
+    localConnectionResponseSlotWaitNs.snapshot(builder, all);
   }
 
   public void incContainerOpsMetrics(ContainerProtos.Type type) {
@@ -235,12 +235,12 @@ public class ContainerMetrics implements Closeable, MetricsSource {
     localConnectionRequests.add(requests);
   }
 
-  public void addLocalInFlightWaitNs(long nanoSeconds) {
-    localInFlightWaitNs.add(nanoSeconds);
+  public void addLocalConnectionInFlightWaitNs(long nanoSeconds) {
+    localConnectionInFlightWaitNs.add(nanoSeconds);
   }
 
-  public void addLocalResponseSlotWaitNs(long nanoSeconds) {
-    localResponseSlotWaitNs.add(nanoSeconds);
+  public void addLocalConnectionResponseSlotWaitNs(long nanoSeconds) {
+    localConnectionResponseSlotWaitNs.add(nanoSeconds);
   }
 
   public long getLocalConnectionEstablished() {

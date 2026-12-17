@@ -163,6 +163,9 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
   public static final String DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_KEY =
       "hdds.datanode.domain.socket.max.connections.factor";
   public static final int DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_DEFAULT = 5;
+  public static final String DOMAIN_SOCKET_SLOT_WAIT_WARNING_THRESHOLD_KEY =
+      "hdds.datanode.domain.socket.slot.wait.warning.threshold";
+  public static final Duration DOMAIN_SOCKET_SLOT_WAIT_WARNING_THRESHOLD_DEFAULT = Duration.ofSeconds(5);
 
   /**
    * Number of threads per volume that Datanode will use for chunk read.
@@ -218,6 +221,17 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
           + "accepted beyond the limit is closed, and its client reads over gRPC instead. Must be at least 1."
   )
   private int domainSocketMaxConnectionsFactor = DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_DEFAULT;
+
+  @Config(key = DOMAIN_SOCKET_SLOT_WAIT_WARNING_THRESHOLD_KEY,
+      type = ConfigType.TIME,
+      defaultValue = "5s",
+      tags = {DATANODE},
+      description = "A domain socket connection that waits longer than this for an in-flight request slot ("
+          + DOMAIN_SOCKET_INFLIGHT_REQUESTS_PER_CONNECTION_KEY + ") or a response slot ("
+          + DOMAIN_SOCKET_RESPONSE_SLOTS_FACTOR_KEY + ") logs a warning. At most one such warning is logged every 10 "
+          + "seconds; the next one reports how many were suppressed and the longest suppressed wait."
+  )
+  private Duration domainSocketSlotWaitWarningThreshold = DOMAIN_SOCKET_SLOT_WAIT_WARNING_THRESHOLD_DEFAULT;
 
   /**
    * SO_BACKLOG value for the gRPC server socket.
@@ -977,6 +991,13 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
       domainSocketMaxConnectionsFactor = DOMAIN_SOCKET_MAX_CONNECTIONS_FACTOR_DEFAULT;
     }
 
+    if (domainSocketSlotWaitWarningThreshold.isNegative() || domainSocketSlotWaitWarningThreshold.isZero()) {
+      LOG.warn("{} must be greater than zero and was set to {}. Defaulting to {}",
+          DOMAIN_SOCKET_SLOT_WAIT_WARNING_THRESHOLD_KEY, domainSocketSlotWaitWarningThreshold,
+          DOMAIN_SOCKET_SLOT_WAIT_WARNING_THRESHOLD_DEFAULT);
+      domainSocketSlotWaitWarningThreshold = DOMAIN_SOCKET_SLOT_WAIT_WARNING_THRESHOLD_DEFAULT;
+    }
+
     validateMinFreeSpace();
   }
 
@@ -1321,6 +1342,14 @@ public class DatanodeConfiguration extends ReconfigurableConfig {
 
   public void setDomainSocketMaxConnectionsFactor(int factor) {
     this.domainSocketMaxConnectionsFactor = factor;
+  }
+
+  public Duration getDomainSocketSlotWaitWarningThreshold() {
+    return domainSocketSlotWaitWarningThreshold;
+  }
+
+  public void setDomainSocketSlotWaitWarningThreshold(Duration threshold) {
+    this.domainSocketSlotWaitWarningThreshold = threshold;
   }
 
   public boolean getContainerSchemaV3Enabled() {

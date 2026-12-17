@@ -132,8 +132,8 @@ final class Receiver implements Runnable {
         // Since we optimistically expect the next request, it's quite normal to get EOF here.
         entry = readRequest(input);
 
-        acquire(inFlight, metrics::addLocalInFlightWaitNs);
-        acquire(responseSlots, metrics::addLocalResponseSlotWaitNs);
+        acquire(inFlight, "an in-flight request slot", metrics::addLocalConnectionInFlightWaitNs);
+        acquire(responseSlots, "a response slot", metrics::addLocalConnectionResponseSlotWaitNs);
         readExecutors.submit(new ProcessRequestTask(entry, opsHandled));
         ++opsReceived;
         // reset request variable
@@ -306,11 +306,13 @@ final class Receiver implements Runnable {
     }
   }
 
-  private static void acquire(Semaphore semaphore, LongConsumer waitNs) throws InterruptedException {
+  private void acquire(Semaphore semaphore, String slot, LongConsumer waitNs) throws InterruptedException {
     if (!semaphore.tryAcquire()) {
       final long startNs = System.nanoTime();
       semaphore.acquire();
-      waitNs.accept(System.nanoTime() - startNs);
+      final long elapsedNs = System.nanoTime() - startNs;
+      waitNs.accept(elapsedNs);
+      domainSocketServer.warnIfSlowSlotWait(slot, peer, elapsedNs);
     }
   }
 
