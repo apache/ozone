@@ -58,6 +58,10 @@ import org.slf4j.LoggerFactory;
  */
 public final class OmKeyInfo extends WithParentObjectId
     implements CopyObject<OmKeyInfo>, WithTags {
+  public static final String RESERVED_USER_METADATA_KEY_PREFIX = "ozone-s3-internal-";
+  public static final String COMPLETED_UPLOAD_ID = RESERVED_USER_METADATA_KEY_PREFIX + "multipart-upload-id";
+  public static final String COMPLETED_UPLOAD_PARTS = RESERVED_USER_METADATA_KEY_PREFIX + "multipart-parts";
+
   private static final Logger LOG = LoggerFactory.getLogger(OmKeyInfo.class);
 
   private static final Codec<OmKeyInfo> CODEC = newCodec(true);

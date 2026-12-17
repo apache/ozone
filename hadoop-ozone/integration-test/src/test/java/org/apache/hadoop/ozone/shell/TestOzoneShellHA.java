@@ -182,7 +182,7 @@ public class TestOzoneShellHA {
     FileUtils.touch(testFile);
   }
 
-  static MiniOzoneHAClusterImpl startCluster(boolean followerReadEnabled) throws Exception {
+  private static MiniOzoneHAClusterImpl startCluster(boolean followerReadEnabled) throws Exception {
     // Init HA cluster
     omServiceId = uniqueObjectName("om-service-test");
     numOfOMs = 3;
@@ -248,7 +248,7 @@ public class TestOzoneShellHA {
     execute(cluster.getConf(), shell, args);
   }
 
-  static void execute(OzoneConfiguration conf, GenericCli shell, String[] args) {
+  private static void execute(OzoneConfiguration conf, GenericCli shell, String[] args) {
     LOG.info("Executing OzoneShell command with args {}", Arrays.asList(args));
     CommandLine cmd = shell.getCmd();
 

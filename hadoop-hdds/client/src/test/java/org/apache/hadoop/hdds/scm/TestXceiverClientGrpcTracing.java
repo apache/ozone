@@ -25,7 +25,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandResponseProto;
 import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -38,7 +38,7 @@ class TestXceiverClientGrpcTracing {
     ContainerCommandRequestProto request = request(ContainerProtos.Type.GetBlock)
         .setGetBlock(ContainerProtos.GetBlockRequestProto.newBuilder().setBlockID(blockID()))
         .build();
-    try (TestSpanCollector collector = TestSpanCollector.install("client");
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("client");
          XceiverClientGrpc client = newClient()) {
       client.sendCommand(request);
 
@@ -61,7 +61,7 @@ class TestXceiverClientGrpcTracing {
                     .setType(ContainerProtos.ChecksumType.NONE)
                     .setBytesPerChecksum(4))))
         .build();
-    try (TestSpanCollector collector = TestSpanCollector.install("client");
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("client");
          XceiverClientGrpc client = newClient()) {
       client.sendCommand(request);
 

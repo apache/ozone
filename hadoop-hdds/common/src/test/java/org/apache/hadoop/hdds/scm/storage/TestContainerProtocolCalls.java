@@ -47,7 +47,7 @@ import org.apache.hadoop.hdds.scm.XceiverClientReply;
 import org.apache.hadoop.hdds.scm.XceiverClientSpi;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.common.Checksum;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
@@ -92,7 +92,7 @@ public class TestContainerProtocolCalls {
 
   @Test
   void testReadBlockRequestCarriesTraceIdOfCurrentSpan() throws IOException {
-    try (TestSpanCollector ignored = TestSpanCollector.install("client")) {
+    try (InMemorySpanCollectorForTesting ignored = InMemorySpanCollectorForTesting.install("client")) {
       ContainerCommandRequestProto request = TracingUtil.executeInNewSpan("read", () -> {
         ContainerCommandRequestProto built = ContainerProtocolCalls.buildReadBlockCommandProto(
             new BlockID(1, 1), 0, 10, 10, true, null, pipelineWithVersion(VERSION));
@@ -106,7 +106,7 @@ public class TestContainerProtocolCalls {
 
   @Test
   void testReadBlockRequestIsRecordedOnCurrentSpan() throws IOException {
-    try (TestSpanCollector collector = TestSpanCollector.install("client")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("client")) {
       TracingUtil.executeInNewSpan("read", () -> ContainerProtocolCalls.buildReadBlockCommandProto(
           new BlockID(1, 2), 30, 10, 10, true, null, pipelineWithVersion(VERSION)));
 
@@ -177,16 +177,15 @@ public class TestContainerProtocolCalls {
   void writeVersionPreservesOriginalSerializedValueFromWire() throws IOException {
     // A datanode current version this (older) client cannot deserialize: it becomes
     // UNKNOWN_VERSION locally, but the original serialized int must still be forwarded.
-    DatanodeDetails dn = DatanodeDetails.getFromProtoBuf(
-        randomDatanodeDetails().getProtoBufMessage().toBuilder()
-            .setCurrentVersion(Integer.MAX_VALUE).build());
+    DatanodeDetails dn = datanodeWithSerializedVersion(Integer.MAX_VALUE);
     assertEquals(HDDSVersion.UNKNOWN_VERSION, dn.getCurrentVersion());
 
     Pipeline pipeline = Pipeline.newBuilder()
         .setId(PipelineID.randomId())
         .setState(Pipeline.PipelineState.OPEN)
         .setReplicationConfig(RatisReplicationConfig.getInstance(THREE))
-        .setNodes(Arrays.asList(dn, randomDatanodeDetails(), randomDatanodeDetails()))
+        .setNodes(Arrays.asList(dn, datanodeWithSerializedVersion(Integer.MAX_VALUE),
+            datanodeWithSerializedVersion(Integer.MAX_VALUE)))
         .build();
     BlockData blockData = BlockData.newBuilder()
         .setBlockID(DatanodeBlockID.newBuilder()
@@ -197,6 +196,11 @@ public class TestContainerProtocolCalls {
         ContainerProtocolCalls.getPutBlockRequest(pipeline, blockData, false, true, null);
 
     assertEquals(Integer.MAX_VALUE, request.getWritePipelineVersion());
+  }
+
+  private static DatanodeDetails datanodeWithSerializedVersion(int version) {
+    return DatanodeDetails.getFromProtoBuf(
+        randomDatanodeDetails().getProtoBufMessage().toBuilder().setCurrentVersion(version).build());
   }
 
   private static ContainerCommandResponseProto response(Type type) {

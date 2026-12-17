@@ -31,7 +31,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
 import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.ratis.client.RaftClient;
 import org.apache.ratis.client.api.AsyncApi;
 import org.apache.ratis.protocol.RaftClientReply;
@@ -47,7 +47,7 @@ class TestXceiverClientRatisTracing {
   @Test
   void testSpanEndsWhenReplyArrives() throws Exception {
     CompletableFuture<RaftClientReply> reply = new CompletableFuture<>();
-    try (TestSpanCollector collector = TestSpanCollector.install("client")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("client")) {
       clientReturning(reply).sendCommandAsync(putBlockRequest());
 
       assertTrue(collector.named(SPAN).isEmpty(), "the span must stay open until the reply arrives");
@@ -61,7 +61,7 @@ class TestXceiverClientRatisTracing {
   @Test
   void testFailedReplyIsRecordedOnSpan() throws Exception {
     CompletableFuture<RaftClientReply> reply = new CompletableFuture<>();
-    try (TestSpanCollector collector = TestSpanCollector.install("client")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("client")) {
       clientReturning(reply).sendCommandAsync(putBlockRequest());
 
       reply.completeExceptionally(new IOException("datanode is down"));
@@ -74,7 +74,7 @@ class TestXceiverClientRatisTracing {
   @Test
   void testRequestIsRecordedOnSpan() throws Exception {
     CompletableFuture<RaftClientReply> reply = new CompletableFuture<>();
-    try (TestSpanCollector collector = TestSpanCollector.install("client")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("client")) {
       clientReturning(reply).sendCommandAsync(writeChunkRequest());
       reply.complete(mock(RaftClientReply.class));
 
@@ -87,7 +87,7 @@ class TestXceiverClientRatisTracing {
 
   @Test
   void testConnectIsTraced() throws Exception {
-    try (TestSpanCollector collector = TestSpanCollector.install("client");
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("client");
          XceiverClientCreator creator = new XceiverClientCreator(new OzoneConfiguration())) {
       creator.releaseClient(creator.acquireClient(MockPipeline.createRatisPipeline()), false);
 
@@ -97,7 +97,7 @@ class TestXceiverClientRatisTracing {
 
   @Test
   void testSecurityConfigInitIsTraced() throws Exception {
-    try (TestSpanCollector collector = TestSpanCollector.install("client")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("client")) {
       XceiverClientRatis.newXceiverClientRatis(MockPipeline.createRatisPipeline(), new OzoneConfiguration());
 
       collector.assertNotError("SecurityConfig.init");

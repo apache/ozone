@@ -19,10 +19,16 @@ package org.apache.hadoop.ozone.om.request.s3.tenant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.nio.file.Path;
@@ -30,6 +36,8 @@ import java.util.Collections;
 import java.util.TreeSet;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
+import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.audit.AuditLogger;
@@ -108,6 +116,19 @@ public class TestOMTenantRevokeUserAccessIdRequest {
   }
 
   @Test
+  public void testRevokeUncachedSecretRemainsVisibleUntilFlushed() throws Exception {
+    secretManager.clearS3Cache(Collections.singletonList(0L));
+    assertNull(secretManager.cache().get(ACCESS_ID));
+    OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 2L);
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+    assertTrue(secretManager.cache().get(ACCESS_ID).isDeleted());
+    assertEquals(2L, secretManager.cache().get(ACCESS_ID).getTransactionLogIndex());
+    assertNull(secretManager.getSecret(ACCESS_ID));
+    assertNotNull(metadataManager.getSecret(ACCESS_ID));
+  }
+
+  @Test
   public void testRevokeRecordsCutoffThatSurvivesNewSecret() throws Exception {
     OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
     assertTrue(request.hasRevokeSTSTokenRequest());
@@ -147,6 +168,26 @@ public class TestOMTenantRevokeUserAccessIdRequest {
   @Test
   public void testFailedRevokeKeepsExistingCutoff() throws Exception {
     assertFailedRevokeKeepsCutoff(1L);
+  }
+
+  @Test
+  public void testFailedCutoffReadDoesNotUpdateCaches() throws Exception {
+    OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
+    @SuppressWarnings("unchecked")
+    Table<String, Long> revokedStsTokenTable = mock(Table.class);
+    when(revokedStsTokenTable.getIfExist(ACCESS_ID)).thenThrow(new RocksDatabaseException("Injected read failure"));
+    OmMetadataManagerImpl spyMetadataManager = spy(metadataManager);
+    doReturn(revokedStsTokenTable).when(spyMetadataManager).getS3RevokedStsTokenTable();
+    when(ozoneManager.getMetadataManager()).thenReturn(spyMetadataManager);
+
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 2L);
+
+    assertEquals(Status.INTERNAL_ERROR, response.getOMResponse().getStatus());
+    assertNotNull(metadataManager.getTenantAccessIdTable().get(ACCESS_ID));
+    assertTrue(metadataManager.getPrincipalToAccessIdsTable().get(USER).getAccessIds().contains(ACCESS_ID));
+    assertTrue(secretManager.hasS3Secret(ACCESS_ID));
+    verify(ozoneManager.getMultiTenantManager().getCacheOp(), never()).revokeUserAccessId(ACCESS_ID, TENANT);
+    verify(revokedStsTokenTable, never()).addCacheEntry(any(), any());
   }
 
   private void assertFailedRevokeKeepsCutoff(Long existing) throws Exception {

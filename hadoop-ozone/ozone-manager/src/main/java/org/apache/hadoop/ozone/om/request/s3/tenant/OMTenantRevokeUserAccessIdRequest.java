@@ -199,6 +199,11 @@ public class OMTenantRevokeUserAccessIdRequest extends OMClientRequest {
       OmDBUserPrincipalInfo principalInfo = omMetadataManager
           .getPrincipalToAccessIdsTable().getIfExist(userPrincipal);
       Objects.requireNonNull(principalInfo, "principalInfo == null");
+
+      // Read the cutoff before any cache is updated, since the read can fail.
+      final Long stsRevocationCutoff = S3SecretRequestHelper.getStsRevocationCutoff(
+          omMetadataManager, getOmRequest(), accessId);
+
       principalInfo.removeAccessId(accessId);
       CacheValue<OmDBUserPrincipalInfo> cacheValue =
           !principalInfo.getAccessIds().isEmpty()
@@ -214,12 +219,15 @@ public class OMTenantRevokeUserAccessIdRequest extends OMClientRequest {
           CacheValue.get(transactionLogIndex));
 
       S3SecretManager s3SecretManager = ozoneManager.getS3SecretManager();
-      s3SecretManager.invalidateCacheEntry(accessId);
+      s3SecretManager.doUnderLock(accessId, manager -> {
+        manager.invalidateCacheEntry(accessId, transactionLogIndex);
+        return null;
+      });
       // Update tenant cache
       multiTenantManager.getCacheOp().revokeUserAccessId(accessId, tenantId);
 
-      Long stsRevocationCutoff = S3SecretRequestHelper.updateStsRevocationCutoff(
-          omMetadataManager, getOmRequest(), accessId, transactionLogIndex);
+      S3SecretRequestHelper.addStsRevocationCutoffCacheEntry(
+          omMetadataManager, accessId, stsRevocationCutoff, transactionLogIndex);
 
       // Generate response
       omResponse.setTenantRevokeUserAccessIdResponse(

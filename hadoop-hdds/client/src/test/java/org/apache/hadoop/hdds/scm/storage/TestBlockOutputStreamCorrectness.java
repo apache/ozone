@@ -66,7 +66,7 @@ import org.apache.hadoop.hdds.scm.XceiverClientReply;
 import org.apache.hadoop.hdds.scm.XceiverClientSpi;
 import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.common.ChunkBuffer;
@@ -200,7 +200,7 @@ class TestBlockOutputStreamCorrectness {
 
   @Test
   void testFlushOnCloseIsTraced() throws IOException {
-    try (TestSpanCollector collector = TestSpanCollector.install("client")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("client")) {
       try (BlockOutputStream outputStream = createBlockOutputStream(new BufferPool(BUFFER_SIZE, 16))) {
         outputStream.write(DATA, 0, 1024);
       }

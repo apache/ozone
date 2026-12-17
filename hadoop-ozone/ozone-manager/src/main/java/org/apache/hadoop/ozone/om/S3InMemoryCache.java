@@ -19,9 +19,8 @@ package org.apache.hadoop.ozone.om;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 
@@ -42,8 +41,8 @@ public class S3InMemoryCache implements S3SecretCache {
   }
 
   @Override
-  public void invalidate(String id) {
-    cache.asMap().computeIfPresent(id, (k, secret) -> secret.deleted());
+  public void invalidate(String id, long transactionLogIndex) {
+    cache.put(id, S3SecretValue.of(id, "", transactionLogIndex).deleted());
   }
 
   /**
@@ -56,29 +55,9 @@ public class S3InMemoryCache implements S3SecretCache {
    */
   @Override
   public void clearCache(List<Long> flushedTransactionIds) {
-    // Create a map to store transactionLogIndex-to-cacheKey mappings
-    Map<Long, String> transactionIdToCacheKeys = new HashMap<>();
-
-    // Populate the mapping based on transactionLogIndex to kerberosId.
-    // So that we do not have to do nested iteration for every transactionId.
-    Set<String> cacheKeys = cache.asMap().keySet();
-    for (String cacheKey : cacheKeys) {
-      S3SecretValue secretValue = cache.getIfPresent(cacheKey);
-      if (secretValue != null) {
-        transactionIdToCacheKeys.put(secretValue.getTransactionLogIndex(),
-            cacheKey);
-      }
-    }
-
-    // Iterate over the provided transactionIds
-    for (Long transactionId : flushedTransactionIds) {
-      // Get the cache key associated with this transactionId
-      String cacheKey = transactionIdToCacheKeys.get(transactionId);
-      if (cacheKey != null) {
-        // Remove the cache entry for this cacheKey.
-        cache.invalidate(cacheKey);
-      }
-    }
+    Set<Long> flushedIndexes = new HashSet<>(flushedTransactionIds);
+    cache.asMap().forEach((key, value) -> cache.asMap().computeIfPresent(key,
+        (k, current) -> flushedIndexes.contains(current.getTransactionLogIndex()) ? null : current));
   }
 
   @Override
