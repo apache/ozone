@@ -222,12 +222,31 @@ public class TestOMTenantRevokeUserAccessIdRequest {
     OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 3L);
     assertEquals(Status.OK, response.getOMResponse().getStatus());
 
-    // Flushing the assign is skipped, since the revoke was applied after it.
+    // Flushing the assign writes the store, since the revoke is not stored yet, but keeps the revoke in the cache.
     secretManager.storeSecret(ACCESS_ID, assigned);
     assertNull(secretManager.getSecret(ACCESS_ID));
-    assertEquals("old-secret", metadataManager.getSecret(ACCESS_ID).getAwsSecret());
+    assertEquals("assigned-secret", metadataManager.getSecret(ACCESS_ID).getAwsSecret());
     commit(response);
     assertNull(metadataManager.getSecret(ACCESS_ID));
+  }
+
+  @Test
+  public void testRevokeWithoutBatcherRemovesSecretReassignedBeforeFlush() throws Exception {
+    useSecretManagerWithoutBatcher();
+    OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 2L);
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+    // A later reassignment is applied at 3, which a non-batch store writes only when it is flushed.
+    S3SecretValue reassigned = S3SecretValue.of(ACCESS_ID, "reassigned-secret", 3L);
+    secretManager.updateCache(ACCESS_ID, reassigned);
+
+    // The old secret must be removed, so a replayed reassignment after a restart does not find it.
+    commit(response);
+    assertNull(metadataManager.getSecret(ACCESS_ID));
+    assertEquals("reassigned-secret", secretManager.getSecret(ACCESS_ID).getAwsSecret());
+
+    secretManager.storeSecret(ACCESS_ID, reassigned);
+    assertEquals("reassigned-secret", metadataManager.getSecret(ACCESS_ID).getAwsSecret());
   }
 
   /** Uses a secret manager whose store has no batcher, like an external store, backed by the OM DB. */

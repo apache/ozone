@@ -330,10 +330,10 @@ public class TestS3GetSecretRequest {
     OMClientResponse revoked = new S3RevokeSecretRequest(revoke).validateAndUpdateCache(ozoneManager, 3);
     assertEquals(OzoneManagerProtocolProtos.Status.OK, revoked.getOMResponse().getStatus());
 
-    // Flushing the set is skipped, since the revoke was applied after it.
+    // Flushing the set writes the store, since the revoke is not stored yet, but keeps the revoke in the cache.
     manager.storeSecret(USER_ALICE, set);
     assertNull(manager.getSecret(USER_ALICE));
-    assertEquals("old", omMetadataManager.getSecret(USER_ALICE).getAwsSecret());
+    assertEquals("new", omMetadataManager.getSecret(USER_ALICE).getAwsSecret());
     try (BatchOperation batch = omMetadataManager.getStore().initBatchOperation()) {
       revoked.checkAndUpdateDB(omMetadataManager, batch);
       omMetadataManager.getStore().commitBatchOperation(batch);
@@ -373,6 +373,57 @@ public class TestS3GetSecretRequest {
 
     assertEquals(recreatedSecret, omMetadataManager.getSecret(USER_ALICE).getAwsSecret());
     assertEquals(recreatedSecret, manager.getSecret(USER_ALICE).getAwsSecret());
+  }
+
+  @Test
+  public void testFlushOfRevokeKeepsRecreatedSecretChangedBeforeFlushWithoutBatcher() throws IOException {
+    S3SecretManager manager = useSecretManagerWithoutBatcher(new AtomicBoolean());
+    manager.storeSecret(USER_ALICE, S3SecretValue.of(USER_ALICE, "old", 1));
+    manager.clearS3Cache(Collections.singletonList(1L));
+
+    // A revoke is applied at 2, a re-create at 3 and a set secret at 4, before any of them is flushed.
+    OMRequest revoke = new S3RevokeSecretRequest(revokeSecretRequest(USER_ALICE)).preExecute(ozoneManager);
+    OMClientResponse revoked = new S3RevokeSecretRequest(revoke).validateAndUpdateCache(ozoneManager, 2);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, revoked.getOMResponse().getStatus());
+    S3GetSecretRequest recreate = new S3GetSecretRequest(
+        new S3GetSecretRequest(s3GetSecretRequest(USER_ALICE)).preExecute(ozoneManager));
+    OMClientResponse recreated = recreate.validateAndUpdateCache(ozoneManager, 3);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, recreated.getOMResponse().getStatus());
+    String recreatedSecret = recreated.getOMResponse().getGetS3SecretResponse().getS3Secret().getAwsSecret();
+    manager.updateCache(USER_ALICE, S3SecretValue.of(USER_ALICE, "new", 4));
+
+    // Flushing the revoke must not remove the re-created secret, though the set replaced it in the cache.
+    try (BatchOperation batch = omMetadataManager.getStore().initBatchOperation()) {
+      revoked.checkAndUpdateDB(omMetadataManager, batch);
+      recreated.checkAndUpdateDB(omMetadataManager, batch);
+      omMetadataManager.getStore().commitBatchOperation(batch);
+    }
+    manager.clearS3Cache(Arrays.asList(2L, 3L));
+    assertEquals(recreatedSecret, omMetadataManager.getSecret(USER_ALICE).getAwsSecret());
+
+    // After a restart before the set is flushed, the replayed set finds the access ID.
+    manager = useSecretManagerWithoutBatcher(new AtomicBoolean());
+    assertTrue(manager.hasS3Secret(USER_ALICE));
+  }
+
+  @Test
+  public void testFlushOfSetBeforeLaterSetKeepsSecretAcrossRestartWithoutBatcher() throws IOException {
+    S3SecretManager manager = useSecretManagerWithoutBatcher(new AtomicBoolean());
+
+    // An access ID is assigned at 2 and its secret is set at 3, before either is flushed.
+    S3SecretValue assigned = S3SecretValue.of(USER_ALICE, "assigned", 2);
+    manager.updateCache(USER_ALICE, assigned);
+    manager.updateCache(USER_ALICE, S3SecretValue.of(USER_ALICE, "new", 3));
+
+    // Flushing the assign writes the store, since the set is not stored yet, but keeps the set in the cache.
+    manager.storeSecret(USER_ALICE, assigned);
+    manager.clearS3Cache(Collections.singletonList(2L));
+    assertEquals("new", manager.getSecret(USER_ALICE).getAwsSecret());
+    assertEquals("assigned", omMetadataManager.getSecret(USER_ALICE).getAwsSecret());
+
+    // After a restart before the set is flushed, the replayed set finds the access ID.
+    manager = useSecretManagerWithoutBatcher(new AtomicBoolean());
+    assertTrue(manager.hasS3Secret(USER_ALICE));
   }
 
   /** Uses a secret manager whose store has no batcher, like an external store, backed by the OM DB. */

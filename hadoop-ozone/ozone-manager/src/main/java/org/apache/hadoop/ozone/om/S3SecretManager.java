@@ -63,6 +63,12 @@ public interface S3SecretManager {
   void revokeSecret(String kerberosId) throws IOException;
 
   /**
+   * @return true if the store already holds a value written by a transaction later than the given one: a store
+   *     without batch support is written at apply time by S3GetSecretRequest, before earlier transactions are flushed.
+   */
+  boolean isStoredAfter(String kerberosId, long transactionLogIndex);
+
+  /**
    * Clear s3 secret cache when double buffer is flushed to the DB.
    */
   void clearS3Cache(List<Long> epochs);

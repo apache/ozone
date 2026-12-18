@@ -35,15 +35,18 @@ public class S3RevokeSecretResponse extends OMClientResponse {
 
   private final String kerberosID;
   private final Long stsRevocationCutoffMillis;
+  private final long transactionLogIndex;
   private final S3SecretManager s3SecretManager;
 
   public S3RevokeSecretResponse(@Nullable String kerberosID,
                                 @Nullable Long stsRevocationCutoffMillis,
+                                long transactionLogIndex,
                                 @Nonnull S3SecretManager s3SecretManager,
                                 @Nonnull OMResponse omResponse) {
     super(omResponse);
     this.kerberosID = kerberosID;
     this.stsRevocationCutoffMillis = stsRevocationCutoffMillis;
+    this.transactionLogIndex = transactionLogIndex;
     this.s3SecretManager = s3SecretManager;
   }
 
@@ -56,7 +59,7 @@ public class S3RevokeSecretResponse extends OMClientResponse {
       if (s3SecretManager.isBatchSupported()) {
         s3SecretManager.batcher().deleteWithBatch(batchOperation, kerberosID);
       } else {
-        S3SecretRequestHelper.revokeUnlessRecreated(s3SecretManager, kerberosID);
+        S3SecretRequestHelper.revokeUnlessRecreated(s3SecretManager, kerberosID, transactionLogIndex);
       }
       if (stsRevocationCutoffMillis != null) {
         omMetadataManager.getS3RevokedStsTokenTable().putWithBatch(batchOperation, kerberosID,

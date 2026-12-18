@@ -37,6 +37,7 @@ public class OMTenantRevokeUserAccessIdResponse extends OMClientResponse {
   private OmDBUserPrincipalInfo omDBUserPrincipalInfo;
   private S3SecretManager s3SecretManager;
   private Long stsRevocationCutoff;
+  private long transactionLogIndex;
 
   @SuppressWarnings("checkstyle:parameternumber")
   public OMTenantRevokeUserAccessIdResponse(@Nonnull OMResponse omResponse,
@@ -44,7 +45,8 @@ public class OMTenantRevokeUserAccessIdResponse extends OMClientResponse {
       @Nonnull String principal,
       @Nonnull OmDBUserPrincipalInfo omDBUserPrincipalInfo,
       @Nonnull S3SecretManager s3SecretManager,
-      Long stsRevocationCutoff
+      Long stsRevocationCutoff,
+      long transactionLogIndex
   ) {
     super(omResponse);
     this.principal = principal;
@@ -52,6 +54,7 @@ public class OMTenantRevokeUserAccessIdResponse extends OMClientResponse {
     this.omDBUserPrincipalInfo = omDBUserPrincipalInfo;
     this.s3SecretManager = s3SecretManager;
     this.stsRevocationCutoff = stsRevocationCutoff;
+    this.transactionLogIndex = transactionLogIndex;
   }
 
   /**
@@ -73,7 +76,7 @@ public class OMTenantRevokeUserAccessIdResponse extends OMClientResponse {
       if (s3SecretManager.isBatchSupported()) {
         s3SecretManager.batcher().deleteWithBatch(batchOperation, accessId);
       } else {
-        S3SecretRequestHelper.revokeUnlessRecreated(s3SecretManager, accessId);
+        S3SecretRequestHelper.revokeUnlessRecreated(s3SecretManager, accessId, transactionLogIndex);
       }
     }
 
