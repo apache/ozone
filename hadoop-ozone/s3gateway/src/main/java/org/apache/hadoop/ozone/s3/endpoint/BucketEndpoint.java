@@ -45,6 +45,7 @@ import javax.ws.rs.Produces;
 import javax.ws.rs.QueryParam;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
+import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.scm.client.HddsClientUtils;
 import org.apache.hadoop.ozone.audit.AuditEventStatus;
@@ -446,9 +447,8 @@ public class BucketEndpoint extends BucketOperationHandler {
               }
             } else {
               failedDeletes.add(d.getKey());
-              Error deleteError = new Error(d.getKey(), error.getCode(), error.getMessage());
-              deleteError.setVersionId(d.getVersionId());
-              result.addError(deleteError);
+              ResultCodes code = EnumUtils.getEnum(ResultCodes.class, error.getCode(), ResultCodes.INTERNAL_ERROR);
+              addError(result, d, S3ErrorTable.translateResultCode(code).getCode(), error.getMessage());
             }
           }
         }
