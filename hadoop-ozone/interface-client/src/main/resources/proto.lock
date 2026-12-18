@@ -7238,6 +7238,23 @@
             ]
           },
           {
+            "name": "LifecycleAbortInfo",
+            "fields": [
+              {
+                "id": 1,
+                "name": "abortTime",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "ruleId",
+                "type": "string",
+                "optional": true
+              }
+            ]
+          },
+          {
             "name": "MultipartInfoInitiateResponse",
             "fields": [
               {
@@ -7263,6 +7280,12 @@
                 "name": "multipartUploadID",
                 "type": "string",
                 "required": true
+              },
+              {
+                "id": 5,
+                "name": "lifecycleAbort",
+                "type": "LifecycleAbortInfo",
+                "optional": true
               }
             ]
           },
@@ -7710,6 +7733,12 @@
                 "id": 7,
                 "name": "ecReplicationConfig",
                 "type": "hadoop.hdds.ECReplicationConfig",
+                "optional": true
+              },
+              {
+                "id": 8,
+                "name": "lifecycleAbort",
+                "type": "LifecycleAbortInfo",
                 "optional": true
               }
             ]
