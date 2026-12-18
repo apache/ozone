@@ -65,6 +65,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
@@ -703,6 +704,21 @@ public final class OzoneBucketStub extends OzoneBucket {
       }
     }
     return keyErrorMap;
+  }
+
+  @Override
+  public Map<Integer, ErrorInfo> deleteKeyEntries(List<OmKeyEntry> entries, boolean quiet) throws IOException {
+    Map<Integer, ErrorInfo> errors = new HashMap<>();
+    // Apply the batch to the in-memory bucket in order so duplicate keys observe earlier deletes.
+    for (int i = 0; i < entries.size(); i++) {
+      OmKeyEntry key = entries.get(i);
+      try {
+        deleteKey(key.getKey(), key.getExpectedETag());
+      } catch (OMException ex) {
+        errors.put(i, new ErrorInfo(ex.getResult().name(), ex.getMessage()));
+      }
+    }
+    return errors;
   }
 
   @Override
