@@ -47,6 +47,7 @@ import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.ListKeysLightResult;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
+import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
@@ -163,6 +164,54 @@ public class TestOzoneManagerRequestHandler {
         .setCmdType(OzoneManagerProtocolProtos.Type.GetObjectLegalHold)
         .setAssumeS3Context(assumeContext)
         .setGetObjectLegalHoldRequest(OzoneManagerProtocolProtos.GetObjectLegalHoldRequest.newBuilder()
+            .setKeyArgs(OzoneManagerProtocolProtos.KeyArgs.newBuilder()
+                .setVolumeName("s3v").setBucketName("bucket").setKeyName("key")))
+        .build();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testGetObjectRetentionS3Context(boolean assumeContext) throws IOException {
+    OzoneManagerRequestHandler handler = getRequestHandler(10);
+    OzoneManager om = handler.getOzoneManager();
+    OMVersionManager versionManager = OMVersionManagerTestUtils.mockFinalizedOmVersionManager();
+    Mockito.when(om.getVersionManager()).thenReturn(versionManager);
+    ObjectRetention retention =
+        new ObjectRetention(OzoneManagerProtocolProtos.RetentionMode.GOVERNANCE, 1_800_000_000_000L, null);
+    Mockito.when(om.getObjectRetention(any())).thenReturn(retention);
+
+    OzoneManagerProtocolProtos.OMResponse response =
+        handler.handleReadRequest(getObjectRetentionRequest(assumeContext));
+
+    assertThat(response.getStatus()).isEqualTo(OzoneManagerProtocolProtos.Status.OK);
+    assertThat(response.getGetObjectRetentionResponse().getRetention()).isEqualTo(retention.toProto());
+    ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
+    Mockito.verify(om).getObjectRetention(args.capture());
+    assertThat(args.getValue().isAssumeS3Context()).isEqualTo(assumeContext);
+    assertThat(args.getValue().getBucketName()).isEqualTo("bucket");
+    assertThat(args.getValue().getKeyName()).isEqualTo("key");
+  }
+
+  @Test
+  void testGetObjectRetentionBeforeFinalization() throws IOException {
+    OzoneManagerRequestHandler handler = getRequestHandler(10);
+    OzoneManager om = handler.getOzoneManager();
+    OMVersionManager versionManager = OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager();
+    Mockito.when(om.getVersionManager()).thenReturn(versionManager);
+
+    OzoneManagerProtocolProtos.OMResponse response = handler.handleReadRequest(getObjectRetentionRequest(false));
+
+    assertThat(response.getStatus())
+        .isEqualTo(OzoneManagerProtocolProtos.Status.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
+    Mockito.verify(om, Mockito.never()).getObjectRetention(any());
+  }
+
+  private static OzoneManagerProtocolProtos.OMRequest getObjectRetentionRequest(boolean assumeContext) {
+    return OzoneManagerProtocolProtos.OMRequest.newBuilder()
+        .setClientId("test-client")
+        .setCmdType(OzoneManagerProtocolProtos.Type.GetObjectRetention)
+        .setAssumeS3Context(assumeContext)
+        .setGetObjectRetentionRequest(OzoneManagerProtocolProtos.GetObjectRetentionRequest.newBuilder()
             .setKeyArgs(OzoneManagerProtocolProtos.KeyArgs.newBuilder()
                 .setVolumeName("s3v").setBucketName("bucket").setKeyName("key")))
         .build();
