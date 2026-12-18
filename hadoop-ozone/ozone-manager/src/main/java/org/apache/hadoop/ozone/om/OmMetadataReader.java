@@ -38,6 +38,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine;
@@ -310,12 +311,21 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
       if (args.isRequireFileSystemLayout()) {
         validateFileSystemLayout(bucket);
       }
+      final String listPrefix;
       if (isAclEnabled) {
-        checkListStatusAcls(args, bucket, allowPartialPrefixes);
+        listPrefix = checkListStatusAcls(args, bucket, allowPartialPrefixes, recursive);
+      } else {
+        listPrefix = null;
       }
       metrics.incNumListStatus();
-      return keyManager.listStatus(args, recursive, startKey,
+
+      // STS + blank keyName: KeyManager paginates from startKey, not listPrefix. Client may pass a stale directory
+      // cursor (e.g. startKey dir/a) while listPrefix is dir/foo; dir/a sorts before dir/foo but both list parent dir/.
+      // Without clamp: list from dir/a → page might be dir/b, dir/foo1. With clamp: dir/foo → dir/foo1, dir/foo2.
+      final String clampedStartKey = getListStatusStartKey(args, bucket, listPrefix, startKey);
+      final List<OzoneFileStatus> statuses = keyManager.listStatus(args, recursive, clampedStartKey,
           maxListingPageSize, getClientAddress(), allowPartialPrefixes);
+      return filterListStatusByPrefix(statuses, listPrefix);
     } catch (Exception ex) {
       metrics.incNumListStatusFails();
       auditSuccess = false;
@@ -344,15 +354,22 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
       if (resolvedArgs.isRequireFileSystemLayout()) {
         validateFileSystemLayout(bucket);
       }
+      final String listPrefix;
       if (isAclEnabled) {
-        checkListStatusAcls(resolvedArgs, bucket, allowPartialPrefixes);
+        listPrefix = checkListStatusAcls(resolvedArgs, bucket, allowPartialPrefixes, recursive);
+      } else {
+        listPrefix = null;
       }
       metrics.incNumListStatus();
-      List<OzoneFileStatus> ozoneFileStatuses = keyManager.listStatus(
+      // STS + blank keyName: KeyManager paginates from startKey, not listPrefix. Client may pass a stale directory
+      // cursor (e.g. startKey dir/a) while listPrefix is dir/foo; dir/a sorts before dir/foo but both list parent dir/.
+      // Without clamp: list from dir/a → page might be dir/b, dir/foo1. With clamp: dir/foo → dir/foo1, dir/foo2.
+      final String clampedStartKey = getListStatusStartKey(resolvedArgs, bucket, listPrefix, startKey);
+      final List<OzoneFileStatus> ozoneFileStatuses = filterListStatusByPrefix(keyManager.listStatus(
           resolvedArgs, recursive,
-          startKey, maxListingPageSize, getClientAddress(),
-          allowPartialPrefixes, false);
-      List<OzoneFileStatusLight> lightStatuses = ozoneFileStatuses.stream()
+          clampedStartKey, maxListingPageSize, getClientAddress(),
+          allowPartialPrefixes, false), listPrefix);
+      final List<OzoneFileStatusLight> lightStatuses = ozoneFileStatuses.stream()
           .map(OzoneFileStatusLight::fromOzoneFileStatus)
           .collect(Collectors.toList());
       audit.logReadSuccess(buildAuditMessageForSuccess(
@@ -467,9 +484,7 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
         if (isStsS3Request()) {
           // Check with key null to ensure there is LIST permission on the bucket
           captureLatencyNs(
-              perfMetrics.getListKeysAclCheckLatencyNs(), () -> checkAcls(
-                  ResourceType.BUCKET, StoreType.OZONE, ACLType.LIST, bucket.realVolume(), bucket.realBucket(),
-                  null));
+              perfMetrics.getListKeysAclCheckLatencyNs(), () -> checkStsBucketListAcl(bucket));
           // With STS we must check acl on the prefix to be compliant with AWS
           final String aclKey = (keyPrefix == null || keyPrefix.isEmpty()) ? "*" : keyPrefix;
           captureLatencyNs(
@@ -948,13 +963,15 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
     return getS3Auth() != null && OzoneManager.getStsTokenIdentifier() != null;
   }
 
-  private void checkListStatusAcls(OmKeyArgs args, ResolvedBucket bucket, boolean allowPartialPrefixes)
-      throws IOException {
+  private String checkListStatusAcls(OmKeyArgs args, ResolvedBucket bucket, boolean allowPartialPrefixes,
+      boolean recursive) throws IOException {
     if (isStsS3Request()) {
+      final String aclKey = getStsListStatusAclKey(args, recursive);
+      checkStsBucketListAcl(bucket);
       checkAcls(
           ResourceType.KEY, StoreType.OZONE, ACLType.READ, bucket.realVolume(), bucket.realBucket(),
-          getStsListStatusAclKey(args));
-      return;
+          aclKey);
+      return getStsListPrefixToConfine(args);
     }
 
     // Listing the bucket root, or the keys matching a name prefix, also needs LIST on the bucket, as listKeys does.
@@ -962,15 +979,22 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
       checkAcls(ResourceType.BUCKET, StoreType.OZONE, ACLType.LIST, bucket, args.getKeyName());
     }
     checkAcls(getResourceType(args), StoreType.OZONE, ACLType.READ, bucket, args.getKeyName());
+    return null;
   }
 
-  private static String getStsListStatusAclKey(OmKeyArgs args) throws OMException {
+  private void checkStsBucketListAcl(ResolvedBucket bucket) throws IOException {
+    checkAcls(ResourceType.BUCKET, StoreType.OZONE, ACLType.LIST, bucket.realVolume(), bucket.realBucket(), null);
+  }
+
+  private static String getStsListStatusAclKey(OmKeyArgs args, boolean recursive) throws OMException {
     // When listPrefix is set (original S3 ListObjects prefix), authorize READ on that prefix for the whole listing,
     // including FSO traversal where keyName is an internal directory (e.g. userA) under prefix user.
     final String listPrefix = args.getListPrefix();
     final String keyName = args.getKeyName();
     if (StringUtils.isNotBlank(listPrefix)) {
-      if (StringUtils.isBlank(keyName) || isStsListPathUnderRequestPrefix(keyName, listPrefix)) {
+      if (isStsListPathWithinRequestPrefix(keyName, listPrefix) ||
+          (!recursive && (StringUtils.isBlank(keyName) ||
+              isStsListPathAncestor(keyName, listPrefix)))) {
         return listPrefix;
       }
       throw new OMException(
@@ -983,22 +1007,92 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
     return "*";
   }
 
+  private static String getStsListPrefixToConfine(OmKeyArgs args) {
+    final String listPrefix = args.getListPrefix();
+    final String keyName = args.getKeyName();
+    if (StringUtils.isNotBlank(listPrefix) &&
+        (StringUtils.isBlank(keyName) || isStsListPathAncestor(keyName, listPrefix))) {
+      return listPrefix;
+    }
+    return null;
+  }
+
+  /**
+   * STS-only effective continuation key for {@link KeyManager#listStatus}.
+   *
+   * <p>FSO listing uses {@code startKey} as a lexicographic cursor. The S3 gateway may pass a
+   * cursor from listing the parent directory (e.g. {@code dir/a}) while {@code listPrefix} confines
+   * the session to a nested prefix (e.g. {@code dir/foo}). When blank {@code keyName} causes FSO to
+   * infer the same directory from {@code startKey} as from {@code listPrefix}'s parent, and
+   * {@code startKey} sorts before {@code listPrefix}, clamp to {@code listPrefix} so pagination
+   * does not skip keys allowed under the STS prefix.
+   *
+   * <p>If the cursor implies a different directory than the prefix (e.g. prefix {@code root} and
+   * cursor {@code otherDir/file}), {@code startKey} is unchanged.
+   *
+   * @param listPrefix confinement prefix from {@link #getStsListPrefixToConfine}; null if not STS
+   * @return {@code max(startKey, listPrefix)} in the sense above, or {@code startKey} when ACL confinement is off
+   */
+  private static String getListStatusStartKey(OmKeyArgs args, ResolvedBucket bucket, String listPrefix,
+      String startKey) {
+    if (listPrefix == null) {
+      return startKey;
+    }
+    final String keyName = args.getKeyName();
+    final String listingKeyName;
+    // FSO infers the listing directory from startKey when keyName is blank.
+    if (bucket.bucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED && StringUtils.isBlank(keyName) &&
+        StringUtils.isNotBlank(startKey)) {
+      listingKeyName = OzoneFSUtils.getParentDir(startKey);
+    } else {
+      listingKeyName = keyName;
+    }
+    final String normalizedKeyName = OzoneFSUtils.removeTrailingSlashIfNeeded(
+        StringUtils.defaultString(listingKeyName));
+    if (Strings.CS.equals(OzoneFSUtils.getParentDir(listPrefix), normalizedKeyName) &&
+        Strings.CS.compare(startKey, listPrefix) < 0) {
+      return listPrefix;
+    }
+    return startKey;
+  }
+
+  /**
+   * STS-only post-filter: {@link KeyManager#listStatus} lists an FSO directory and may return keys
+   * outside the S3 ListObjects prefix (e.g. {@code user/foobar} when prefix is {@code user/foo/}).
+   * Drops entries whose key path does not start with {@code listPrefix} (S3 prefix semantics).
+   *
+   * @param listPrefix from {@link #getStsListPrefixToConfine}; null skips filtering
+   */
+  private static List<OzoneFileStatus> filterListStatusByPrefix(List<OzoneFileStatus> statuses, String listPrefix) {
+    if (listPrefix == null) {
+      return statuses;
+    }
+    return statuses.stream()
+        .filter(status -> status.getKeyInfo() != null && isWithinListPrefix(
+            status.getKeyInfo().getKeyName(), status.isDirectory(), listPrefix))
+        .collect(Collectors.toList());
+  }
+
+  // Directories are compared with a trailing slash so prefix "user/foo/" matches dir key "user/foo".
+  private static boolean isWithinListPrefix(String keyName, boolean directory, String listPrefix) {
+    final String keyPath = directory ? OzoneFSUtils.addTrailingSlashIfNeeded(keyName) : keyName;
+    return keyPath.startsWith(listPrefix);
+  }
+
   /**
    * For STS, {@code listPrefix} is the original S3 ListObjects prefix. Internal FSO listing may call
    * {@code listStatus} with {@code keyName} set to a subdirectory (e.g. userA) while the session policy
    * still authorizes only the request prefix (e.g. user). This returns true when {@code keyName} is the
-   * prefix itself, a key path under that prefix, or an ancestor directory on the way to a deeper prefix.
+   * prefix itself or a key path under that prefix.
    */
-  private static boolean isStsListPathUnderRequestPrefix(String keyName, String listPrefix) {
+  private static boolean isStsListPathWithinRequestPrefix(String keyName, String listPrefix) {
     if (StringUtils.isBlank(listPrefix) || StringUtils.isBlank(keyName)) {
       return false;
     }
-    if (keyName.equals(listPrefix)) {
-      return true;
-    }
-    if (keyName.startsWith(listPrefix)) {
-      return true;
-    }
+    return keyName.startsWith(listPrefix);
+  }
+
+  private static boolean isStsListPathAncestor(String keyName, String listPrefix) {
     return listPrefix.startsWith(OzoneFSUtils.addTrailingSlashIfNeeded(keyName));
   }
 
