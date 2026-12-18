@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.freon;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.util.ArrayList;
@@ -32,11 +33,12 @@ import org.apache.ozone.test.ClusterForTests;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import picocli.CommandLine;
 
 /**
- * Tests the {@code --buffer} option of Freon ockv and ockrw with MiniOzoneCluster.
+ * Tests the {@code --buffer} option of Freon ockv and ockrw, and ockv's {@code --skip-digest}, with MiniOzoneCluster.
  */
 public abstract class TestOzoneClientKeyReadBuffer implements ClusterForTests.TestCase {
 
@@ -53,46 +55,55 @@ public abstract class TestOzoneClientKeyReadBuffer implements ClusterForTests.Te
     }
   }
 
-  @ParameterizedTest
-  @ValueSource(ints = {0, BUFFER})
-  void ockvReadsEveryKey(int buffer) throws Exception {
+  @ParameterizedTest(name = "buffer={0}, skipDigest={1}")
+  @CsvSource({"0, false", BUFFER + ", false", "0, true", BUFFER + ", true"})
+  void ockvReadsEveryKey(int buffer, boolean skipDigest) throws Exception {
     byte[] content = DataTestUtil.createStringKey(bucket, "ockv/0", KEY_SIZE);
     for (int i = 1; i < KEYS; i++) {
       DataTestUtil.createKey(bucket, "ockv/" + i, content);
     }
 
-    BaseFreonGenerator subject = run(0, "ockv", "-v", bucket.getVolumeName(), "-b", bucket.getName(), "-p", "ockv",
-        "-n", String.valueOf(KEYS), "--buffer", String.valueOf(buffer));
+    BaseFreonGenerator subject = run(0, ockv("ockv", KEYS, buffer, skipDigest));
 
     assertEquals(KEYS, subject.getSuccessCount());
     assertEquals(0, subject.getFailureCount());
-    String used = buffer > 0 ? "key-read" : "key-validate";
-    String unused = buffer > 0 ? "key-validate" : "key-read";
+    String used = skipDigest ? "key-read" : "key-validate";
+    String unused = skipDigest ? "key-validate" : "key-read";
     assertEquals(KEYS, subject.getMetrics().timer(used).getCount());
     assertThat(subject.getMetrics().getTimers()).doesNotContainKey(unused);
   }
 
   @Test
-  void ockvBufferFailsOnLengthMismatch() throws Exception {
+  void ockvBufferStillValidatesDigest() throws Exception {
+    byte[] content = DataTestUtil.createStringKey(bucket, "digest/0", KEY_SIZE);
+    byte[] changed = Arrays.copyOf(content, KEY_SIZE);
+    changed[KEY_SIZE - 1]++;
+    DataTestUtil.createKey(bucket, "digest/1", changed);
+
+    BaseFreonGenerator subject = run(1, ockv("digest", 2, BUFFER, false));
+
+    assertEquals(1, subject.getFailureCount());
+  }
+
+  @ParameterizedTest(name = "buffer={0}")
+  @ValueSource(ints = {0, BUFFER})
+  void ockvSkipDigestFailsOnLengthMismatch(int buffer) throws Exception {
     byte[] content = DataTestUtil.createStringKey(bucket, "mismatch/0", KEY_SIZE);
     DataTestUtil.createKey(bucket, "mismatch/1", Arrays.copyOf(content, KEY_SIZE - 1));
 
-    BaseFreonGenerator subject = run(1, "ockv", "-v", bucket.getVolumeName(), "-b", bucket.getName(), "-p", "mismatch",
-        "-n", "2", "-t", "1", "--buffer", String.valueOf(BUFFER));
+    BaseFreonGenerator subject = run(1, ockv("mismatch", 2, buffer, true));
 
-    assertThat(subject.getFailureCount()).isPositive();
+    assertEquals(1, subject.getFailureCount());
   }
 
-  @ParameterizedTest
+  @ParameterizedTest(name = "buffer={0}")
   @ValueSource(ints = {0, BUFFER})
   void ockrwWritesAndReadsKeysOfSize(int buffer) throws Exception {
     String prefix = "ockrw" + buffer;
     BaseFreonGenerator writer = run(0, ockrw(prefix, buffer, KEY_SIZE, 0));
 
     assertEquals(KEYS, writer.getSuccessCount());
-    if (buffer > 0) {
-      assertEquals(KEYS, writer.getMetrics().timer("key-write").getCount());
-    }
+    assertEquals(KEYS, writer.getMetrics().timer("key-write").getCount());
     for (int i = 0; i < KEYS; i++) {
       assertEquals(KEY_SIZE, bucket.getKey(prefix + "/" + i).getDataSize());
     }
@@ -103,6 +114,32 @@ public abstract class TestOzoneClientKeyReadBuffer implements ClusterForTests.Te
     assertEquals(KEYS, reader.getSuccessCount());
     assertEquals(0, reader.getFailureCount());
     assertEquals(KEYS, reader.getMetrics().timer("key-read").getCount());
+    assertEquals((long) KEYS * (KEY_SIZE / 2), reader.getMetrics().counter("read-bytes").getCount());
+
+    // read more than each key holds: every read fails, with or without --buffer
+    List<String> tooLong = new ArrayList<>(Arrays.asList(ockrw(prefix, buffer, KEY_SIZE + 1, 100)));
+    tooLong.add("--fail-at-end");
+    BaseFreonGenerator shortReader = run(1, tooLong.toArray(new String[0]));
+
+    assertEquals(KEYS, shortReader.getFailureCount());
+  }
+
+  @ParameterizedTest(name = "buffer={0}")
+  @ValueSource(ints = {0, BUFFER})
+  void ockrwRejectsNegativeSize(int buffer) throws Exception {
+    String prefix = "negative" + buffer;
+    run(1, ockrw(prefix, buffer, -1, 0));
+
+    assertFalse(bucket.listKeys(prefix).hasNext(), "no keys should be created");
+  }
+
+  private String[] ockv(String prefix, int keys, int buffer, boolean skipDigest) {
+    List<String> args = new ArrayList<>(Arrays.asList("ockv", "-v", bucket.getVolumeName(), "-b", bucket.getName(),
+        "-p", prefix, "-n", String.valueOf(keys), "-t", "1", "--buffer", String.valueOf(buffer)));
+    if (skipDigest) {
+      args.add("--skip-digest");
+    }
+    return args.toArray(new String[0]);
   }
 
   private String[] ockrw(String prefix, int buffer, int size, int percentageRead) {
