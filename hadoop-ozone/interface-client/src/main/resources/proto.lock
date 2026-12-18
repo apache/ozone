@@ -5941,13 +5941,42 @@
                 "id": 3,
                 "name": "keys",
                 "type": "string",
-                "is_repeated": true
+                "is_repeated": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 4,
                 "name": "updateIDs",
                 "type": "uint64",
                 "is_repeated": true
+              },
+              {
+                "id": 5,
+                "name": "entries",
+                "type": "KeyEntry",
+                "is_repeated": true
+              }
+            ]
+          },
+          {
+            "name": "KeyEntry",
+            "fields": [
+              {
+                "id": 1,
+                "name": "key",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "expectedETag",
+                "type": "string",
+                "optional": true
               }
             ]
           },
@@ -5970,6 +5999,12 @@
                 "id": 3,
                 "name": "errorMsg",
                 "type": "string",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "index",
+                "type": "uint32",
                 "optional": true
               }
             ]
