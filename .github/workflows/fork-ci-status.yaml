@@ -38,7 +38,8 @@ concurrency:
 
 jobs:
   bridge:
-    if: github.repository_owner == 'apache'
+    # a skipped ping still triggers workflow_run
+    if: github.repository_owner == 'apache' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped')
     runs-on: ubuntu-slim
     timeout-minutes: 10
     steps:

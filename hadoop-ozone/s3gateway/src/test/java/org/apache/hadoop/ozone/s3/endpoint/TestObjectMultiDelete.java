@@ -81,6 +81,7 @@ import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -343,11 +344,12 @@ public class TestObjectMultiDelete {
     assertThat(listKeyNames(bucket)).doesNotContain("key1");
   }
 
-  @Test
-  public void multiDeleteAuditsOnlyFailedKeys() throws Exception {
+  @ParameterizedTest
+  @CsvSource({"ACCESS_DENIED, AccessDenied", "INTERNAL_ERROR, InternalError", "UNKNOWN_RESULT_CODE, InternalError"})
+  public void multiDeleteAuditsOnlyFailedKeys(String omCode, String s3Code) throws Exception {
     OzoneBucket bucket = mock(OzoneBucket.class);
     Map<String, ErrorInfo> undeletedKeys = new HashMap<>();
-    undeletedKeys.put("key2", new ErrorInfo("ACCESS_DENIED", "ACL check failed"));
+    undeletedKeys.put("key2", new ErrorInfo(omCode, "Delete failed"));
     undeletedKeys.put("key3", new ErrorInfo(ResultCodes.KEY_NOT_FOUND.name(), "Key does not exist"));
     when(bucket.deleteKeys(asList("key1", "key2", "key3"), true)).thenReturn(undeletedKeys);
 
@@ -360,6 +362,8 @@ public class TestObjectMultiDelete {
         .collect(Collectors.toList()));
     assertEquals(1, response.getErrors().size());
     assertEquals("key2", response.getErrors().get(0).getKey());
+    assertEquals(s3Code, response.getErrors().get(0).getCode());
+    assertEquals("Delete failed", response.getErrors().get(0).getMessage());
     assertEquals("[key2]", auditParams.get("failedDeletes"));
   }
 
