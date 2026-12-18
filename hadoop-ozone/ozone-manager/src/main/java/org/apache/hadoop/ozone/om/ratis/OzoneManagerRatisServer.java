@@ -54,7 +54,6 @@ import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.ratis.RatisHelper;
 import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.hdds.security.x509.certificate.client.CertificateClient;
-import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine.Server;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
@@ -179,7 +178,7 @@ public final class OzoneManagerRatisServer {
       LOG.info("Instantiating OM Ratis server with groupID: {} and peers: {}",
           raftGroupIdStr, raftPeersStr.substring(2));
     }
-    this.omStateMachine = getStateMachine(conf);
+    this.omStateMachine = getStateMachine();
 
     this.readOption = RaftServerConfigKeys.Read.option(serverProperties);
 
@@ -690,10 +689,8 @@ public final class OzoneManagerRatisServer {
   /**
    * Initializes and returns OzoneManager StateMachine.
    */
-  private OzoneManagerStateMachine getStateMachine(ConfigurationSource conf)
-      throws IOException {
-    return new OzoneManagerStateMachine(this,
-        TracingUtil.isTracingEnabled(conf));
+  private OzoneManagerStateMachine getStateMachine() throws IOException {
+    return new OzoneManagerStateMachine(this);
   }
 
   @VisibleForTesting

@@ -268,10 +268,6 @@ public class TestSCMRatisServerImpl {
       TracingUtil.executeInNewSpan("request", () -> scmRatisServer.submitRequest(request));
 
       collector.assertParent("SCMRatisServerImpl.submit.op", "request");
-      // The request is encoded inside the span, so the apply span on each SCM continues from it.
-      String traceID = SCMRatisRequest.decode(submitted.getValue().getMessage()).getTraceID();
-      TracingUtil.executeAsChildSpan("apply", traceID, () -> { });
-      collector.assertParent("apply", "SCMRatisServerImpl.submit.op");
     }
   }
 

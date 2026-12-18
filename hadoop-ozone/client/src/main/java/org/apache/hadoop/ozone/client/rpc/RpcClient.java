@@ -55,7 +55,6 @@ import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.SortedMap;
-import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -364,11 +363,7 @@ public class RpcClient implements ClientProtocol {
             LOG.error("Error closing KeyProvider with uri [" + uri + "]", t);
           }
         }).build();
-    long maxPoolSize = (long) conf.getStorageSize(
-        OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE,
-        OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE_DEFAULT,
-        StorageUnit.GB);
-    this.byteBufferPool = new BoundedElasticByteBufferPool(maxPoolSize);
+    this.byteBufferPool = new BoundedElasticByteBufferPool(getByteBufferPoolMaxSize(conf));
     this.blockInputStreamFactory = BlockInputStreamFactoryImpl
         .getInstance(byteBufferPool, ecReconstructExecutor, ecParallelReadExecutor);
     this.clientMetricsHandle = ContainerClientMetrics.acquireHandle();
@@ -408,6 +403,13 @@ public class RpcClient implements ClientProtocol {
     }
     LOG.trace("Ozone Manager version is {}", minOMVersion);
     return minOMVersion;
+  }
+
+  /** Returns the maximum size of the client's byte buffer pool in bytes, the unit of the pool's limit. */
+  @VisibleForTesting
+  static long getByteBufferPoolMaxSize(ConfigurationSource conf) {
+    return (long) conf.getStorageSize(OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE,
+        OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE_DEFAULT, StorageUnit.BYTES);
   }
 
   static boolean validateOmVersion(OzoneManagerVersion minimumVersion,
@@ -2094,16 +2096,8 @@ public class RpcClient implements ClientProtocol {
         getS3KeyInfoWithVolumeContext(bucketName, keyName, true);
     OmKeyInfo keyInfo = keyInfoWithS3Context.getKeyInfo();
     OmKeyLocationInfoGroup locationGroup = keyInfo.getLatestVersionLocations();
-    NavigableMap<Integer, Long> partSizes = Collections.emptyNavigableMap();
-    if (locationGroup != null && locationGroup.isMultipartKey()) {
-      partSizes = new TreeMap<>();
-      for (OmKeyLocationInfo location : locationGroup.getBlocksLatestVersionOnly()) {
-        int partNumber = location.getPartNumber();
-        if (partNumber > 0) {
-          partSizes.merge(partNumber, location.getLength(), Long::sum);
-        }
-      }
-    }
+    NavigableMap<Integer, Long> partSizes = locationGroup != null && locationGroup.isMultipartKey()
+        ? locationGroup.getPartSizes() : Collections.emptyNavigableMap();
     BucketLayout bucketLayout = keyInfoWithS3Context.getBucketLayout()
         .orElse(BucketLayout.DEFAULT);
     return new S3HeadObjectAttributes(OzoneKey.fromKeyInfo(keyInfo), partSizes, bucketLayout);
@@ -2121,13 +2115,14 @@ public class RpcClient implements ClientProtocol {
     } else {
       context = getS3KeyInfoWithVolumeContext(bucketName, keyName, isHeadOp);
       OmKeyInfo keyInfo = context.getKeyInfo();
-      List<OmKeyLocationInfo> filteredKeyLocationInfo = keyInfo
-          .getLatestVersionLocations().getBlocksLatestVersionOnly().stream()
-          .filter(omKeyLocationInfo -> omKeyLocationInfo.getPartNumber() ==
-                                       partNumber)
-          .collect(Collectors.toList());
-      keyInfo.updateLocationInfoList(filteredKeyLocationInfo, true, true);
-      keyInfo.setDataSize(filteredKeyLocationInfo.stream()
+      OmKeyLocationInfoGroup locations = keyInfo.getLatestVersionLocations();
+      List<OmKeyLocationInfo> partLocations = locations.getBlocksForPart(partNumber);
+      if (locations.isMultipartKey() && partLocations.isEmpty()) {
+        throw new OMException("Cannot read part " + partNumber + " of key " + keyName + " because it does not exist",
+            OMException.ResultCodes.INVALID_PART);
+      }
+      keyInfo.updateLocationInfoList(partLocations, true, true);
+      keyInfo.setDataSize(partLocations.stream()
           .mapToLong(OmKeyLocationInfo::getLength)
           .sum());
     }
@@ -2546,7 +2541,8 @@ public class RpcClient implements ClientProtocol {
         new OzoneMultipartUploadPartListParts(
             omMultipartUploadListParts.getReplicationConfig(),
             omMultipartUploadListParts.getNextPartNumberMarker(),
-            omMultipartUploadListParts.isTruncated());
+            omMultipartUploadListParts.isTruncated(),
+            omMultipartUploadListParts.getLifecycleAbortInfo());
 
     for (OmPartInfo omPartInfo : omMultipartUploadListParts.getPartInfoList()) {
       ozoneMultipartUploadPartListParts.addPart(

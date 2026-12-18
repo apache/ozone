@@ -17,8 +17,10 @@
 
 package org.apache.hadoop.ozone.client.rpc;
 
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_REFRESH_INTERVAL;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_REFRESH_INTERVAL_DEFAULT;
+import static org.apache.hadoop.ozone.client.rpc.RpcClient.getByteBufferPoolMaxSize;
 import static org.apache.hadoop.ozone.client.rpc.RpcClient.getOmVersion;
 import static org.apache.hadoop.ozone.client.rpc.RpcClient.validateOmVersion;
 import static org.apache.ozone.test.MetricsAsserts.assertQuantileGauges;
@@ -33,16 +35,21 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -70,12 +77,19 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.client.MockOmTransport;
 import org.apache.hadoop.ozone.client.MockXceiverClientFactory;
+import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
+import org.apache.hadoop.ozone.client.io.BoundedElasticByteBufferPool;
 import org.apache.hadoop.ozone.conf.OMClientConfig;
 import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfoEx;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
@@ -613,6 +627,25 @@ public class TestRpcClient {
   }
 
   @Test
+  void testByteBufferPoolDefaultMaxSizeIsInBytes() {
+    long maxPoolSize = getByteBufferPoolMaxSize(new OzoneConfiguration());
+    assertEquals(16L * 1024 * 1024 * 1024, maxPoolSize);
+
+    BoundedElasticByteBufferPool pool = new BoundedElasticByteBufferPool(maxPoolSize);
+    ByteBuffer buffer = ByteBuffer.allocate(1024 * 1024);
+    pool.putBuffer(buffer);
+    assertEquals(buffer.capacity(), pool.getCurrentPoolSize());
+    assertSame(buffer, pool.getBuffer(false, buffer.capacity()));
+  }
+
+  @Test
+  void testByteBufferPoolConfiguredMaxSize() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE, "1MB");
+    assertEquals(1024 * 1024, getByteBufferPoolMaxSize(conf));
+  }
+
+  @Test
   public void testCloseTwiceDoesNotWarn() throws IOException {
     RpcClient rpcClient = createRpcClient();
     GenericTestUtils.setLogLevel(RpcClient.class, Level.DEBUG);
@@ -754,6 +787,7 @@ public class TestRpcClient {
   void testMultipartListingS3Context(OzoneManagerVersion version, boolean s3Client, String volumeName)
       throws Exception {
     List<OMRequest> requests = new ArrayList<>();
+    LifecycleAbortInfo abortInfo = new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16Z"), "abort-7d");
     OmTransport transport = new MockOmTransport() {
       @Override
       public OMResponse submitRequest(OMRequest request) throws IOException {
@@ -772,7 +806,8 @@ public class TestRpcClient {
         if (request.getCmdType() == Type.ListMultiPartUploadParts) {
           return response.setListMultipartUploadPartsResponse(
               OzoneManagerProtocolProtos.MultipartUploadListPartsResponse.newBuilder()
-                  .setType(HddsProtos.ReplicationType.RATIS).setFactor(HddsProtos.ReplicationFactor.ONE)).build();
+                  .setType(HddsProtos.ReplicationType.RATIS).setFactor(HddsProtos.ReplicationFactor.ONE)
+                  .setLifecycleAbort(abortInfo.getProtobuf())).build();
         }
         throw new IOException("Unexpected request: " + request.getCmdType());
       }
@@ -795,7 +830,10 @@ public class TestRpcClient {
 
       assertThat(client.listMultipartUploads(volumeName, "bucket", "prefix/", "previous", "previous-upload", 2)
           .getUploads()).isEmpty();
-      assertThat(client.listParts(volumeName, "bucket", "key", "upload-id", 3, 2).getPartInfoList()).isEmpty();
+      OzoneMultipartUploadPartListParts listedParts = client.listParts(volumeName, "bucket", "key", "upload-id", 3, 2);
+      assertThat(listedParts.getPartInfoList()).isEmpty();
+      assertEquals(abortInfo.getAbortTime(), listedParts.getLifecycleAbortInfo().getAbortTime());
+      assertEquals(abortInfo.getRuleId(), listedParts.getLifecycleAbortInfo().getRuleId());
 
       assertThat(requests).hasSize(2);
       for (OMRequest request : requests) {
@@ -865,6 +903,35 @@ public class TestRpcClient {
       assertEquals("key", args.getKeyName());
       assertEquals("upload-id", args.getMultipartUploadID());
       verify(client, never()).getS3VolumeContext();
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
+  void testCompletedPartPositionsWithLegacyOm() throws Exception {
+    RpcClient client = createRpcClient();
+    try {
+      OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+      FieldUtils.writeField(client, "omVersion", OzoneManagerVersion.DEFAULT_VERSION, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+      List<OmKeyLocationInfo> blocks = Arrays.asList(
+          new OmKeyLocationInfo.Builder().setPartNumber(0).setLength(1).build(),
+          new OmKeyLocationInfo.Builder().setPartNumber(2).setLength(10).build(),
+          new OmKeyLocationInfo.Builder().setPartNumber(2).setLength(20).build(),
+          new OmKeyLocationInfo.Builder().setPartNumber(5).setLength(40).build());
+      OmKeyInfo key = new OmKeyInfo.Builder().setVolumeName("s3v").setBucketName("bucket").setKeyName("key")
+          .setReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE))
+          .setOmKeyLocationInfos(Collections.singletonList(new OmKeyLocationInfoGroup(0, blocks, true))).build();
+      when(om.getKeyInfo(any(OmKeyArgs.class), eq(true))).thenAnswer(invocation ->
+          KeyInfoWithVolumeContext.newBuilder().setKeyInfo(key.copyObject()).build());
+
+      assertThat(client.headS3ObjectAttributes("bucket", "key").getCompletedMultipartPartSizes())
+          .containsOnlyKeys(1, 2).containsEntry(1, 30L).containsEntry(2, 40L);
+      assertEquals(30L, client.headS3Object("bucket", "key", 1).getDataSize());
+      assertEquals(40L, client.headS3Object("bucket", "key", 2).getDataSize());
+      OMException ex = assertThrows(OMException.class, () -> client.headS3Object("bucket", "key", 5));
+      assertEquals(ResultCodes.INVALID_PART, ex.getResult());
     } finally {
       client.close();
     }
@@ -1294,7 +1361,7 @@ public class TestRpcClient {
 
   @ParameterizedTest
   @CsvSource({"ATOMIC_CREATE_IF_NOT_EXISTS, false", "CONDITIONAL_DELETE, false", "CONDITIONAL_DELETE_KEYS, true",
-      "MULTIPART_PART_RENUMBERING, true"})
+      "ZDU, true"})
   void testDeleteKeyEntriesOmVersion(OzoneManagerVersion version, boolean supportsEntries) throws IOException {
     List<OMRequest> requests = new ArrayList<>();
     List<String> keys = Arrays.asList("first", "second", "third");

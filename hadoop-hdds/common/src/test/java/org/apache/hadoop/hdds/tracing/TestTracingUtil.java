@@ -23,8 +23,6 @@ import static org.apache.hadoop.hdds.tracing.TracingUtil.createProxy;
 import static org.apache.hadoop.hdds.tracing.TracingUtil.exportCurrentSpan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -107,25 +105,6 @@ public class TestTracingUtil {
     MutableConfigurationSource config = new InMemoryConfigurationForTesting();
     config.setBoolean("ozone.tracing.enabled", true);
     return config;
-  }
-
-  private static String traceIdFromExportedCarrier(String parentCarrier) {
-    TracingUtil.TextExtractor extractor = new TracingUtil.TextExtractor();
-    String traceparent = extractor.get(parentCarrier, "traceparent");
-    assertNotNull(traceparent, "carrier missing traceparent: " + parentCarrier);
-    // W3C: 00-<traceId 32 hex>-<spanId 16 hex>-<flags 2 hex>
-    String[] parts = traceparent.split("-", 4);
-    assertEquals(4, parts.length, "bad traceparent: " + traceparent);
-    return parts[1];
-  }
-
-  private static String parentSpanIdFromExportedCarrier(String parentCarrier) {
-    TracingUtil.TextExtractor extractor = new TracingUtil.TextExtractor();
-    String traceparent = extractor.get(parentCarrier, "traceparent");
-    assertNotNull(traceparent, "carrier missing traceparent: " + parentCarrier);
-    String[] parts = traceparent.split("-", 4);
-    assertEquals(4, parts.length, "bad traceparent: " + traceparent);
-    return parts[2];
   }
 
   private static SpanKind spanKind(Span span) {
@@ -241,42 +220,6 @@ public class TestTracingUtil {
   }
 
   @Test
-  public void testExecuteAsChildSpanUsesImportedParentContext() throws Exception {
-    TracingUtil.initTracing("child-span", tracingEnabled().getObject(TracingConfig.class));
-    String parentCarrier;
-    try (TracingUtil.TraceCloseable ignored = TracingUtil.createActivatedSpan("parent")) {
-      parentCarrier = TracingUtil.exportCurrentSpan();
-    }
-
-    String expectedTraceId = traceIdFromExportedCarrier(parentCarrier);
-    String exportedParentSpanId = parentSpanIdFromExportedCarrier(parentCarrier);
-
-    TracingUtil.executeAsChildSpan("as-child", parentCarrier, () -> {
-      SpanContext ctx = Span.current().getSpanContext();
-      assertTrue(ctx.isValid());
-      assertEquals(expectedTraceId, ctx.getTraceId(),
-          "child should stay on the same trace as the exported parent context");
-      assertNotEquals(exportedParentSpanId, ctx.getSpanId(),
-          "child span id should differ from exported parent span id");
-    });
-  }
-
-  @Test
-  public void testExecuteAsChildSpanPropagatesException() throws Exception {
-    TracingUtil.initTracing("child-ex", tracingEnabled().getObject(TracingConfig.class));
-    String parentCarrier;
-    try (TracingUtil.TraceCloseable ignored = TracingUtil.createActivatedSpan("parent")) {
-      parentCarrier = TracingUtil.exportCurrentSpan();
-    }
-    IOException thrown = assertThrows(IOException.class,
-        () -> TracingUtil.executeAsChildSpan("failing", parentCarrier,
-            () -> {
-              throw new IOException("expected");
-            }));
-    assertEquals("expected", thrown.getMessage());
-  }
-
-  @Test
   public void testAddAttributesFromMapToCurrentSpan() {
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       Map<String, String> attributes = new HashMap<>();
@@ -317,22 +260,9 @@ public class TestTracingUtil {
       assertThrows(IOException.class, () -> TracingUtil.executeInNewSpan("supplier", () -> {
         throw new IOException("supplier failed");
       }));
-      Span parent = TracingUtil.createInternalSpan("parent");
-      try (Scope ignored = parent.makeCurrent()) {
-        String parentContext = TracingUtil.exportCurrentSpan();
-        assertThrows(IllegalStateException.class, () -> TracingUtil.executeAsChildSpan("runnable", parentContext,
-            () -> {
-              throw new IllegalStateException("runnable failed");
-            }));
-      } finally {
-        parent.end();
-      }
 
       collector.assertError("supplier", "supplier failed");
       collector.assertExceptionRecorded("supplier", IOException.class);
-      collector.assertError("runnable", "runnable failed");
-      collector.assertExceptionRecorded("runnable", IllegalStateException.class);
-      collector.assertNotError("parent");
     }
   }
 
@@ -666,10 +596,8 @@ public class TestTracingUtil {
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test", conf)) {
       TracingUtil.executeInternalSpan("root", () -> {
         TracingUtil.executeInternalSpan("child", () -> { });
-        TracingUtil.executeAsChildSpan("db", exportCurrentSpan(), () -> { });
       });
       collector.assertParent("child", "root");
-      collector.assertParent("db", "root");
     }
   }
 }
