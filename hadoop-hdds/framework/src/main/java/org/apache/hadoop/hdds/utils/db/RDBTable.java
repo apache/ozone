@@ -25,8 +25,11 @@ import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
+import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.hdds.utils.MetadataKeyFilters.KeyPrefixFilter;
 import org.apache.hadoop.hdds.utils.db.RocksDatabase.ColumnFamily;
+import org.apache.hadoop.hdds.utils.db.managed.ManagedReadOptions;
+import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksIterator;
 import org.apache.hadoop.util.Time;
 import org.rocksdb.ByteBufferGetStatus;
 import org.slf4j.Logger;
@@ -46,6 +49,7 @@ class RDBTable implements Table<byte[], byte[]> {
   private final RocksDatabase db;
   private final ColumnFamily family;
   private final RDBMetrics rdbMetrics;
+  private final ParallelScanConfig parallelScanConfig;
 
   /**
    * Constructs a TableStore.
@@ -55,9 +59,41 @@ class RDBTable implements Table<byte[], byte[]> {
    */
   RDBTable(RocksDatabase db, ColumnFamily family,
       RDBMetrics rdbMetrics) {
+    this(db, family, rdbMetrics, ParallelScanConfig.DISABLED);
+  }
+
+  RDBTable(RocksDatabase db, ColumnFamily family,
+      RDBMetrics rdbMetrics, ParallelScanConfig parallelScanConfig) {
     this.db = db;
     this.family = family;
     this.rdbMetrics = rdbMetrics;
+    this.parallelScanConfig = parallelScanConfig;
+  }
+
+  @Override
+  public long parallelScan(byte[] prefix, int numThreads, IteratorType type,
+      java.util.function.Consumer<KeyValue<byte[], byte[]>> consumer)
+      throws RocksDatabaseException {
+    return parallelScanWithResult(prefix, numThreads, type, consumer).getKeys();
+  }
+
+  RDBParallelScanner.Result parallelScanWithResult(byte[] prefix,
+      int numThreads,
+      java.util.function.Consumer<KeyValue<byte[], byte[]>> consumer)
+      throws RocksDatabaseException {
+    return parallelScanWithResult(prefix, numThreads, IteratorType.KEY_AND_VALUE, consumer);
+  }
+
+  RDBParallelScanner.Result parallelScanWithResult(byte[] prefix,
+      int numThreads, IteratorType type,
+      java.util.function.Consumer<KeyValue<byte[], byte[]>> consumer)
+      throws RocksDatabaseException {
+    return RDBParallelScanner.scan(db, family, prefix, numThreads, type,
+        parallelScanConfig, consumer);
+  }
+
+  RocksDatabase getDb() {
+    return db;
   }
 
   public ColumnFamily getColumnFamily() {
@@ -245,13 +281,29 @@ class RDBTable implements Table<byte[], byte[]> {
   @Override
   public KeyValueIterator<byte[], byte[]> iterator(byte[] prefix, IteratorType type)
       throws RocksDatabaseException {
-    return new RDBStoreByteArrayIterator(db.newIterator(family, false, prefixUpperBound(prefix)), this, prefix, type);
+    final ManagedReadOptions readOptions = RDBStoreAbstractIterator.newReadOptions(prefix, false);
+    ManagedRocksIterator rocksIterator = null;
+    try {
+      rocksIterator = db.newIterator(family, readOptions);
+      return new RDBStoreByteArrayIterator(rocksIterator, this, prefix, type, readOptions);
+    } catch (RocksDatabaseException | RuntimeException | Error e) {
+      IOUtils.closeAndSuppress(e, rocksIterator, readOptions);
+      throw e;
+    }
   }
 
   KeyValueIterator<CodecBuffer, CodecBuffer> iterator(
       CodecBuffer prefix, IteratorType type) throws RocksDatabaseException {
-    final byte[] upperBound = prefix == null ? null : prefixUpperBound(toArray(prefix.asReadOnlyByteBuffer()));
-    return new RDBStoreCodecBufferIterator(db.newIterator(family, false, upperBound), this, prefix, type);
+    final byte[] prefixBytes = prefix == null ? null : toArray(prefix.asReadOnlyByteBuffer());
+    final ManagedReadOptions readOptions = RDBStoreAbstractIterator.newReadOptions(prefixBytes, false);
+    ManagedRocksIterator rocksIterator = null;
+    try {
+      rocksIterator = db.newIterator(family, readOptions);
+      return new RDBStoreCodecBufferIterator(rocksIterator, this, prefix, type, readOptions);
+    } catch (RocksDatabaseException | RuntimeException | Error e) {
+      IOUtils.closeAndSuppress(e, rocksIterator, readOptions);
+      throw e;
+    }
   }
 
   /**
