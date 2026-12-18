@@ -20,7 +20,6 @@ package org.apache.hadoop.ozone.om.request.key;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.BUCKET_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
-import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.DELETE;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.WRITE;
@@ -50,6 +49,7 @@ import org.apache.hadoop.ozone.om.lock.OzoneLockStrategy;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeySetRetentionResponse;
+import org.apache.hadoop.ozone.om.upgrade.DisallowedUntilOmVersion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -75,6 +75,7 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
   }
 
   @Override
+  @DisallowedUntilOmVersion(OzoneManagerVersion.S3_OBJECT_LOCK)
   public OMRequest preExecute(OzoneManager ozoneManager) throws IOException {
     SetObjectRetentionRequest request = getOmRequest().getSetObjectRetentionRequest();
     KeyArgs args = request.getKeyArgs();
@@ -84,10 +85,6 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
     try {
       final OMRequest omRequest = super.preExecute(ozoneManager);
       userInfo = omRequest.getUserInfo();
-      if (!ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_OBJECT_LOCK)) {
-        throw new OMException("Object Lock retention is not supported before finalization",
-            NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
-      }
       if (!omRequest.hasSetObjectRetentionRequest()) {
         throw new OMException("Missing object retention request", INVALID_REQUEST);
       }
