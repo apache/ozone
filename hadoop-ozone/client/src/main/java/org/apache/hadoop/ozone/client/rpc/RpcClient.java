@@ -98,6 +98,7 @@ import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.hdds.utils.SlidingWindow.MonotonicClock;
 import org.apache.hadoop.io.ByteBufferPool;
 import org.apache.hadoop.io.Text;
+import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -422,18 +423,8 @@ public class RpcClient implements ClientProtocol {
     }
 
     // At least one OM must be present, but all OMs must meet the minimum version requirement.
-    boolean found = false;
-    for (ServiceInfo s: serviceInfoList) {
-      if (s.getNodeType() == HddsProtos.NodeType.OM) {
-        boolean meetsMinVersion = minimumVersion.isSupportedBy(s.getProtobuf().getOMVersion());
-        if (!meetsMinVersion) {
-          return false;
-        } else {
-          found = true;
-        }
-      }
-    }
-    return found;
+    return OmUtils.isSupportedByAllOms(minimumVersion,
+        serviceInfoList.stream().map(ServiceInfo::getProtobuf).collect(Collectors.toList()));
   }
 
   @Nonnull

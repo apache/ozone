@@ -1,0 +1,34 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Loses the reply of the first CommitKey that OM ran for each key whose name starts with grpc-lost-reply-,
+# like a connection that breaks before the reply arrives. Inject it into the S3 Gateway using GrpcOmTransport.
+# Each lost reply is written to /tmp/grpc-lost-commit-key-reply.log.
+
+RULE Lose reply of CommitKey sent over gRPC
+CLASS org.apache.hadoop.ozone.om.protocolPB.grpc.OzoneManagerServiceGrpcBinding
+METHOD submitRequest
+AT EXIT
+IF $2.getCmdType().name().equals("CommitKey")
+    && $!.getStatus().name().equals("OK")
+    && $2.getCommitKeyRequest().getKeyArgs().getKeyName().startsWith("grpc-lost-reply-")
+    && flag($2.getCommitKeyRequest().getKeyArgs().getKeyName())
+DO
+    traceOpen("grpc-lost-reply", "/tmp/grpc-lost-commit-key-reply.log");
+    traceln("grpc-lost-reply", "Lost reply of CommitKey " + $2.getCommitKeyRequest().getKeyArgs().getKeyName());
+    traceClose("grpc-lost-reply");
+    THROW new org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException(
+        org.apache.ratis.thirdparty.io.grpc.Status.UNAVAILABLE.withDescription("BYTEMAN: reply lost"))
+ENDRULE

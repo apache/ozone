@@ -24,33 +24,51 @@ import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESP
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_SERVICE_IDS_KEY;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.protobuf.ServiceException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.net.NoRouteToHostException;
+import java.net.ServerSocket;
+import java.net.UnknownHostException;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 import javax.net.ssl.SSLHandshakeException;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
+import org.apache.hadoop.ipc_.ClientId;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
+import org.apache.hadoop.ozone.om.protocolPB.grpc.ClientCallIdClientInterceptor;
+import org.apache.hadoop.ozone.om.protocolPB.grpc.ClientCallIdServerInterceptor;
+import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyHint;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyProto;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ozone.test.GenericTestUtils;
@@ -69,6 +87,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -83,6 +102,13 @@ public class TestS3GrpcOmTransport {
       LoggerFactory.getLogger(TestS3GrpcOmTransport.class);
 
   private static final String LEADER_OM_NODE_ID = "TestOM";
+
+  private static final int CLIENT_RETRY_ID = OzoneManagerVersion.GRPC_CLIENT_RETRY_ID.serialize();
+  private static final StatusRuntimeException CONNECTION_LOST =
+      Status.UNAVAILABLE.withDescription("connection lost").asRuntimeException();
+
+  private final AtomicInteger om0RequestCount = new AtomicInteger();
+  private final AtomicInteger om1RequestCount = new AtomicInteger();
 
   private final OMResponse omResponse = OMResponse.newBuilder()
       .setSuccess(true)
@@ -146,6 +172,9 @@ public class TestS3GrpcOmTransport {
 
   @AfterEach
   public void tearDown() throws InterruptedException {
+    if (client != null) {
+      client.shutdown();
+    }
     grpcServers.close();
   }
 
@@ -233,6 +262,9 @@ public class TestS3GrpcOmTransport {
 
     OMException e = assertThrows(OMException.class, () -> client.submitRequest(arbitraryOmRequest()));
     assertEquals(OMException.ResultCodes.TIMEOUT, e.getResult());
+    // S3 Gateway may return the message to the S3 client, so it must not be the gRPC error.
+    assertNull(e.getMessage());
+    assertInstanceOf(StatusRuntimeException.class, e.getCause());
     assertEquals(2, requestCount.get());
   }
 
@@ -658,6 +690,351 @@ public class TestS3GrpcOmTransport {
 
     assertThrows(IllegalStateException.class,
         () -> new GrpcOmTransport(conf, ugi, omServiceId));
+  }
+
+  @Test
+  public void testRetrySendsSameClientIdAndCallId() throws Exception {
+    configureHaOmService("om0", "om1");
+    List<String> calls = new CopyOnWriteArrayList<>();
+    List<byte[]> clientIds = new CopyOnWriteArrayList<>();
+    OMNotLeaderException notLeaderException =
+        new OMNotLeaderException(RaftPeerId.valueOf("om0"), RaftPeerId.valueOf("om1"), null);
+
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+    client.startClient("om0", startCallIdChannel((request, responseObserver) -> {
+      recordCall("om0", calls, clientIds);
+      responseObserver.onError(OMGrpcError.toStatusRuntimeException(notLeaderException));
+    }));
+    client.startClient("om1", startCallIdChannel((request, responseObserver) -> {
+      recordCall("om1", calls, clientIds);
+      responseObserver.onNext(newSuccessResponse("om1", request));
+      responseObserver.onCompleted();
+    }));
+    client.changeLeaderProxyForTest("om0");
+
+    client.submitRequest(writeRequest());
+    client.submitRequest(writeRequest());
+
+    // The resend keeps the call ID, and the second request gets a new call ID from the same client ID.
+    assertEquals(Arrays.asList("om0 1", "om1 1", "om1 2"), calls);
+    for (byte[] clientId : clientIds) {
+      assertEquals(ClientId.BYTE_LENGTH, clientId.length);
+      assertArrayEquals(clientIds.get(0), clientId);
+    }
+  }
+
+  @Test
+  public void testTransportsSendDifferentClientIds() throws Exception {
+    List<byte[]> clientIds = new CopyOnWriteArrayList<>();
+    ServerCalls.UnaryMethod<OMRequest, OMResponse> handler = (request, responseObserver) -> {
+      recordCall("om0", new CopyOnWriteArrayList<>(), clientIds);
+      responseObserver.onNext(newSuccessResponse("om0", request));
+      responseObserver.onCompleted();
+    };
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+    client.startClient(startCallIdChannel(handler));
+    GrpcOmTransport otherClient = new GrpcOmTransport(conf, ugi, omServiceId);
+    try {
+      otherClient.startClient(startCallIdChannel(handler));
+
+      client.submitRequest(writeRequest());
+      otherClient.submitRequest(writeRequest());
+    } finally {
+      otherClient.shutdown();
+    }
+
+    assertEquals(2, clientIds.size());
+    assertEquals(ClientId.BYTE_LENGTH, clientIds.get(0).length);
+    assertEquals(ClientId.BYTE_LENGTH, clientIds.get(1).length);
+    assertFalse(Arrays.equals(clientIds.get(0), clientIds.get(1)));
+  }
+
+  /** Checks the channels made by the transport, not by a test, send the client ID and call ID. */
+  @Test
+  public void testStartedChannelSendsClientIdAndCallId() throws Exception {
+    List<String> calls = new CopyOnWriteArrayList<>();
+    List<byte[]> clientIds = new CopyOnWriteArrayList<>();
+    int port = grpcServers.start((request, responseObserver) -> {
+      recordCall("om0", calls, clientIds);
+      responseObserver.onNext(newSuccessResponse("om0", request));
+      responseObserver.onCompleted();
+    }, new ClientCallIdServerInterceptor());
+    conf.set(OZONE_OM_ADDRESS_KEY, "localhost");
+    conf.setInt(OZONE_OM_GRPC_PORT_KEY, port);
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+
+    client.submitRequest(writeRequest());
+
+    assertEquals(Collections.singletonList("om0 1"), calls);
+    assertEquals(ClientId.BYTE_LENGTH, clientIds.get(0).length);
+  }
+
+  @Test
+  public void testReadIsResentBeforeOmSupportsClientRetryId() throws Exception {
+    startOmsWithOm0Failing(CONNECTION_LOST, Collections.emptyList());
+
+    client.submitRequest(OMRequest.newBuilder()
+        .setCmdType(Type.ListVolume)
+        .setVersion(CURRENT.serialize())
+        .setClientId("test")
+        .build());
+
+    assertEquals(1, om0RequestCount.get());
+    assertEquals(1, om1RequestCount.get());
+  }
+
+  /** Errors after which OM may have run the request. */
+  private static Stream<StatusRuntimeException> errorsAfterRequestMayHaveRun() {
+    return Stream.of(
+        CONNECTION_LOST,
+        Status.DEADLINE_EXCEEDED.asRuntimeException(),
+        Status.INTERNAL.asRuntimeException(),
+        Status.INTERNAL.withDescription("failed").asRuntimeException(),
+        OMGrpcError.toStatusRuntimeException(new IOException("failed")),
+        // Only an INTERNAL error can come from an OM before HDDS-17462.
+        Status.UNKNOWN.withDescription(new IOException(new OMNotLeaderException(RaftPeerId.valueOf("om0")))
+            .getMessage()).asRuntimeException());
+  }
+
+  @ParameterizedTest
+  @MethodSource("errorsAfterRequestMayHaveRun")
+  public void testWriteIsNotResentBeforeOmSupportsClientRetryId(StatusRuntimeException error) throws Exception {
+    startOmsWithOm0Failing(error, Collections.emptyList());
+
+    assertThrows(OMException.class, () -> client.submitRequest(writeRequest()));
+
+    assertEquals(1, om0RequestCount.get());
+    assertEquals(0, om1RequestCount.get());
+  }
+
+  @Test
+  public void testNextRequestGoesToNextOmAfterWriteIsNotResent() throws Exception {
+    startOmsWithOm0Failing(CONNECTION_LOST, Collections.emptyList());
+    assertThrows(OMException.class, () -> client.submitRequest(writeRequest()));
+
+    client.submitRequest(writeRequest());
+
+    assertEquals(1, om0RequestCount.get());
+    assertEquals(1, om1RequestCount.get());
+  }
+
+  /** An OM before HDDS-17462 describes its error as "class name: message", which is the only way to tell not leader. */
+  @Test
+  public void testWriteIsResentOnNotLeaderOfOldOmBeforeOmSupportsClientRetryId() throws Exception {
+    OMNotLeaderException notLeaderException = new OMNotLeaderException(RaftPeerId.valueOf("om0"));
+    startOmsWithOm0Failing(Status.INTERNAL.withDescription(new IOException(notLeaderException).getMessage())
+        .asRuntimeException(), Collections.emptyList());
+
+    client.submitRequest(writeRequest());
+
+    assertEquals(1, om0RequestCount.get());
+    assertEquals(1, om1RequestCount.get());
+  }
+
+  /** A gRPC error described as "text: text" is not taken for an error of an OM before HDDS-17462. */
+  @Test
+  public void testGrpcErrorWithColonIsNotOldOmError() throws Exception {
+    String description = "RST_STREAM closed stream. HTTP/2 error code: INTERNAL_ERROR";
+    startOmsWithOm0Failing(Status.INTERNAL.withDescription(description).asRuntimeException(), Collections.emptyList());
+
+    OMException e = assertThrows(OMException.class, () -> client.submitRequest(writeRequest()));
+
+    assertInstanceOf(StatusRuntimeException.class, e.getCause());
+    assertEquals(1, om0RequestCount.get());
+    assertEquals(0, om1RequestCount.get());
+  }
+
+  /** OM versions of a ServiceList, null for an OM that sends no version, in which not every OM supports it. */
+  private static Stream<List<Integer>> omVersionsWithoutClientRetryId() {
+    return Stream.of(
+        Collections.emptyList(),
+        Arrays.asList(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize(), CLIENT_RETRY_ID),
+        Arrays.asList(null, CLIENT_RETRY_ID));
+  }
+
+  @ParameterizedTest
+  @MethodSource("omVersionsWithoutClientRetryId")
+  public void testWriteIsNotResentWhenNotEveryOmSupportsClientRetryId(List<Integer> omVersions) throws Exception {
+    startOmsWithOm0Failing(CONNECTION_LOST, omVersions);
+    client.submitRequest(arbitraryOmRequest());
+
+    assertThrows(OMException.class, () -> client.submitRequest(writeRequest()));
+
+    assertEquals(1, om0RequestCount.get());
+    assertEquals(0, om1RequestCount.get());
+  }
+
+  /** OM versions of a ServiceList, in which every OM supports it, including one of a version unknown to the client. */
+  private static Stream<List<Integer>> omVersionsWithClientRetryId() {
+    return Stream.of(
+        Arrays.asList(CLIENT_RETRY_ID, CLIENT_RETRY_ID),
+        Arrays.asList(CLIENT_RETRY_ID, CLIENT_RETRY_ID + 1000));
+  }
+
+  @ParameterizedTest
+  @MethodSource("omVersionsWithClientRetryId")
+  public void testWriteIsResentWhenEveryOmSupportsClientRetryId(List<Integer> omVersions) throws Exception {
+    startOmsWithOm0Failing(CONNECTION_LOST, omVersions);
+    client.submitRequest(arbitraryOmRequest());
+
+    client.submitRequest(writeRequest());
+
+    assertEquals(1, om0RequestCount.get());
+    assertEquals(1, om1RequestCount.get());
+  }
+
+  @Test
+  public void testReplyOtherThanServiceListKeepsWhetherOmSupportsClientRetryId() throws Exception {
+    startOmsWithOm0Failing(CONNECTION_LOST, Arrays.asList(CLIENT_RETRY_ID, CLIENT_RETRY_ID));
+    client.submitRequest(arbitraryOmRequest());
+    // Resent to om1, whose CreateVolume reply does not list the OMs.
+    client.submitRequest(writeRequest());
+    client.changeLeaderProxyForTest("om0");
+
+    client.submitRequest(writeRequest());
+
+    assertEquals(2, om0RequestCount.get());
+    assertEquals(2, om1RequestCount.get());
+  }
+
+  @Test
+  public void testWriteIsNotResentAfterAnOmNoLongerSupportsClientRetryId() throws Exception {
+    List<Integer> omVersions = new CopyOnWriteArrayList<>(Arrays.asList(CLIENT_RETRY_ID, CLIENT_RETRY_ID));
+    startOmsWithOm0Failing(CONNECTION_LOST, omVersions);
+    client.submitRequest(arbitraryOmRequest());
+    client.submitRequest(writeRequest());
+    assertEquals(1, om0RequestCount.get());
+    assertEquals(1, om1RequestCount.get());
+
+    omVersions.set(0, OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize());
+    client.changeLeaderProxyForTest("om0");
+    client.submitRequest(arbitraryOmRequest());
+
+    assertThrows(OMException.class, () -> client.submitRequest(writeRequest()));
+    assertEquals(2, om0RequestCount.get());
+    assertEquals(1, om1RequestCount.get());
+  }
+
+  @Test
+  public void testWriteIsResentOnNotReadyLeaderBeforeOmSupportsClientRetryId() throws Exception {
+    configureHaOmService("om0", "om1");
+    conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10);
+    List<OMRequest> leaderRequests = new CopyOnWriteArrayList<>();
+
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+    client.startClient("om0", createNotReadyLeaderNodeChannel("om0", 1, leaderRequests));
+    client.startClient("om1", createNodeChannel("om1", om1RequestCount, new AtomicReference<>()));
+    client.changeLeaderProxyForTest("om0");
+
+    client.submitRequest(writeRequest());
+
+    assertEquals(2, leaderRequests.size());
+    assertEquals(0, om1RequestCount.get());
+  }
+
+  @ParameterizedTest
+  @ValueSource(classes = {NoRouteToHostException.class, UnknownHostException.class})
+  public void testWriteIsResentWhenOmCannotBeFound(Class<? extends IOException> errorClass) throws Exception {
+    configureHaOmService("om0", "om1");
+    conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10);
+    IOException cause = errorClass.getConstructor(String.class).newInstance("om0");
+
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+    client.startClient("om0", createClientSideFailingChannel(new AtomicInteger(), Status.UNAVAILABLE.withCause(cause)));
+    client.startClient("om1", createNodeChannel("om1", om1RequestCount, new AtomicReference<>()));
+    client.changeLeaderProxyForTest("om0");
+
+    client.submitRequest(writeRequest());
+
+    assertEquals(1, om1RequestCount.get());
+  }
+
+  @Test
+  public void testWriteIsResentWhenOmCannotBeReached() throws Exception {
+    configureHaOmService("om0", "om1");
+    conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10);
+    int closedPort;
+    try (ServerSocket socket = new ServerSocket(0)) {
+      closedPort = socket.getLocalPort();
+    }
+    List<String> calls = new CopyOnWriteArrayList<>();
+
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+    client.startClient("om0", grpcServers.connect(NettyChannelBuilder.forAddress("localhost", closedPort)
+        .intercept(new ClientCallIdClientInterceptor())));
+    client.startClient("om1", startCallIdChannel((request, responseObserver) -> {
+      recordCall("om1", calls, new CopyOnWriteArrayList<>());
+      responseObserver.onNext(newSuccessResponse("om1", request));
+      responseObserver.onCompleted();
+    }));
+    client.changeLeaderProxyForTest("om0");
+
+    client.submitRequest(writeRequest());
+
+    assertEquals(Collections.singletonList("om1 1"), calls);
+  }
+
+  /** @return a channel that sends the client ID and call ID to a server for {@code handler} that reads them. */
+  private ManagedChannel startCallIdChannel(ServerCalls.UnaryMethod<OMRequest, OMResponse> handler)
+      throws IOException {
+    int port = grpcServers.start(handler, new ClientCallIdServerInterceptor());
+    return grpcServers.connect(NettyChannelBuilder.forAddress("localhost", port)
+        .intercept(new ClientCallIdClientInterceptor()));
+  }
+
+  private static void recordCall(String nodeId, List<String> calls, List<byte[]> clientIds) {
+    calls.add(nodeId + " " + GrpcClientConstants.CALL_ID_CTX_KEY.get());
+    clientIds.add(GrpcClientConstants.CLIENT_ID_CTX_KEY.get());
+  }
+
+  /**
+   * Starts om0 as the leader, which lists OMs of {@code omVersions} and fails any other request with {@code error},
+   * and om1, which runs any request.
+   */
+  private void startOmsWithOm0Failing(StatusRuntimeException error, List<Integer> omVersions) throws IOException {
+    configureHaOmService("om0", "om1");
+    conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10);
+    client = new GrpcOmTransport(conf, ugi, omServiceId);
+    client.startClient("om0", startCallIdChannel((request, responseObserver) -> {
+      if (request.getCmdType() == Type.ServiceList) {
+        responseObserver.onNext(newServiceListResponse(omVersions));
+        responseObserver.onCompleted();
+        return;
+      }
+      om0RequestCount.incrementAndGet();
+      responseObserver.onError(error);
+    }));
+    client.startClient("om1", createNodeChannel("om1", om1RequestCount, new AtomicReference<>()));
+    client.changeLeaderProxyForTest("om0");
+  }
+
+  private static OMResponse newServiceListResponse(List<Integer> omVersions) {
+    // SCM has no OM version, so only the OMs must decide whether every OM supports a version.
+    ServiceListResponse.Builder serviceList = ServiceListResponse.newBuilder()
+        .addServiceInfo(ServiceInfo.newBuilder().setNodeType(HddsProtos.NodeType.SCM).setHostname("localhost"));
+    for (Integer omVersion : omVersions) {
+      ServiceInfo.Builder serviceInfo = ServiceInfo.newBuilder()
+          .setNodeType(HddsProtos.NodeType.OM)
+          .setHostname("localhost");
+      if (omVersion != null) {
+        serviceInfo.setOMVersion(omVersion);
+      }
+      serviceList.addServiceInfo(serviceInfo);
+    }
+    return OMResponse.newBuilder()
+        .setSuccess(true)
+        .setStatus(org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.OK)
+        .setCmdType(Type.ServiceList)
+        .setServiceListResponse(serviceList)
+        .build();
+  }
+
+  private static OMRequest writeRequest() {
+    return OMRequest.newBuilder()
+        .setCmdType(Type.CreateVolume)
+        .setVersion(CURRENT.serialize())
+        .setClientId("test")
+        .build();
   }
 
   private void configureHaOmService(String... nodeIds) {

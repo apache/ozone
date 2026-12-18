@@ -27,6 +27,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
 import org.apache.ratis.thirdparty.io.grpc.Server;
+import org.apache.ratis.thirdparty.io.grpc.ServerInterceptor;
+import org.apache.ratis.thirdparty.io.grpc.ServerInterceptors;
 import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.grpc.netty.NettyServerBuilder;
 import org.apache.ratis.thirdparty.io.grpc.stub.ServerCalls;
@@ -39,11 +41,12 @@ final class GrpcTestServers implements AutoCloseable {
   private final List<Server> servers = new ArrayList<>();
   private final List<ManagedChannel> channels = new ArrayList<>();
 
-  /** Starts a server for {@code handler} and returns its port. */
-  int start(ServerCalls.UnaryMethod<OMRequest, OMResponse> handler) throws IOException {
+  /** Starts a server for {@code handler}, behind {@code interceptors}, and returns its port. */
+  int start(ServerCalls.UnaryMethod<OMRequest, OMResponse> handler, ServerInterceptor... interceptors)
+      throws IOException {
     Server server = NettyServerBuilder.forAddress(new InetSocketAddress("localhost", 0))
         .directExecutor()
-        .addService(OzoneManagerServiceGrpcBinding.bindService(handler))
+        .addService(ServerInterceptors.intercept(OzoneManagerServiceGrpcBinding.bindService(handler), interceptors))
         .build()
         .start();
     servers.add(server);
