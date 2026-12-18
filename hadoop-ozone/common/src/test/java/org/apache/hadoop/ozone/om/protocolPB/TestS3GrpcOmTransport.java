@@ -23,6 +23,7 @@ import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESP
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_SERVICE_IDS_KEY;
+import static org.apache.hadoop.ozone.om.protocolPB.GrpcTestChannels.createChannel;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -39,7 +40,6 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Function;
 import javax.net.ssl.SSLHandshakeException;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
@@ -58,11 +58,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ratis.protocol.RaftPeerId;
-import org.apache.ratis.thirdparty.io.grpc.CallOptions;
 import org.apache.ratis.thirdparty.io.grpc.Channel;
-import org.apache.ratis.thirdparty.io.grpc.ClientCall;
-import org.apache.ratis.thirdparty.io.grpc.Metadata;
-import org.apache.ratis.thirdparty.io.grpc.MethodDescriptor;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.apache.ratis.thirdparty.io.grpc.stub.ServerCalls;
@@ -244,7 +240,7 @@ public class TestS3GrpcOmTransport {
     conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 50);
     AtomicInteger requestCount = new AtomicInteger();
     // Exhaust the first request's retries, then fail once more before succeeding on the second request.
-    client = createClient(createChannel(request -> {
+    client = createClient(createChannel("test", request -> {
       if (requestCount.incrementAndGet() <= maxFailoverAttempts + 2) {
         throw OMGrpcError.toStatusRuntimeException(new OMNotLeaderException(RaftPeerId.valueOf("om0")));
       }
@@ -644,7 +640,7 @@ public class TestS3GrpcOmTransport {
 
   private static Channel createNodeChannel(String nodeId, AtomicInteger requestCount,
       AtomicReference<OMRequest> lastRequest) {
-    return createChannel(request -> {
+    return createChannel("test", request -> {
       requestCount.incrementAndGet();
       lastRequest.set(request);
       return newSuccessResponse(nodeId, request);
@@ -653,7 +649,7 @@ public class TestS3GrpcOmTransport {
 
   /** An OM leader that is not ready for its first {@code notReadyCount} requests. */
   private static Channel createNotReadyLeaderNodeChannel(String nodeId, int notReadyCount, List<OMRequest> requests) {
-    return createChannel(request -> {
+    return createChannel("test", request -> {
       requests.add(request);
       if (requests.size() <= notReadyCount) {
         throw OMGrpcError.toStatusRuntimeException(new OMLeaderNotReadyException(nodeId + " is not ready"));
@@ -677,7 +673,7 @@ public class TestS3GrpcOmTransport {
   }
 
   private static Channel createFailingNodeChannel(AtomicInteger requestCount, StatusRuntimeException failure) {
-    return createChannel(request -> {
+    return createChannel("test", request -> {
       requestCount.incrementAndGet();
       throw failure;
     });
@@ -686,54 +682,6 @@ public class TestS3GrpcOmTransport {
   /** A channel failing client-side with {@code status}, preserving its Java cause (e.g. TLS handshake failure). */
   private static Channel createClientSideFailingChannel(AtomicInteger requestCount, Status status) {
     return createFailingNodeChannel(requestCount, status.asRuntimeException());
-  }
-
-  private static Channel createChannel(Function<OMRequest, OMResponse> handler) {
-    return new Channel() {
-      @Override
-      public <ReqT, RespT> ClientCall<ReqT, RespT> newCall(
-          MethodDescriptor<ReqT, RespT> methodDescriptor, CallOptions callOptions) {
-        return new ClientCall<ReqT, RespT>() {
-          private Listener<RespT> listener;
-
-          @Override
-          public void start(Listener<RespT> responseListener, Metadata headers) {
-            listener = responseListener;
-          }
-
-          @Override
-          public void request(int numMessages) {
-          }
-
-          @Override
-          public void cancel(String message, Throwable cause) {
-          }
-
-          @Override
-          public void halfClose() {
-          }
-
-          @Override
-          @SuppressWarnings("unchecked")
-          public void sendMessage(ReqT message) {
-            final OMResponse response;
-            try {
-              response = handler.apply((OMRequest) message);
-            } catch (StatusRuntimeException e) {
-              listener.onClose(e.getStatus(), e.getTrailers() != null ? e.getTrailers() : new Metadata());
-              return;
-            }
-            listener.onMessage((RespT) response);
-            listener.onClose(Status.OK, new Metadata());
-          }
-        };
-      }
-
-      @Override
-      public String authority() {
-        return "test";
-      }
-    };
   }
 
   private static OMRequest arbitraryOmRequest() {
