@@ -58,11 +58,8 @@ import org.apache.hadoop.ozone.s3.endpoint.ObjectEndpoint.ObjectRequestContext;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.util.RangeHeader;
-import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
-import org.apache.hadoop.ozone.s3.util.S3Utils;
 import org.apache.hadoop.util.Time;
-import org.apache.ratis.util.function.CheckedRunnable;
 
 /**
  * Handles multipart UploadPart and UploadPartCopy PUT operations.
@@ -162,18 +159,9 @@ final class MultipartUploadPart {
     try (S3ObjectWriteGuard writeGuard = new S3ObjectWriteGuard(ozoneOutputStream, expectedLength, key)) {
       metadataLatencyNs = endpoint.getMetrics().updatePutKeyMetadataStats(startNanos);
       writeGuard.onKeyOpened(derivedKey -> endpoint.attachChunkValidator(chunkInputStreamInfo, key, derivedKey));
-      putLength = writeGuard.copyFrom(multiDigestInputStream, endpoint.getIOBufferSize(expectedLength));
-      final byte[] digest = multiDigestInputStream.getMessageDigest(OzoneConsts.MD5_HASH).digest();
-      final String md5Hash = Hex.encodeHexString(digest);
-      final String clientContentMD5 = endpoint.getHeaders().getHeaderString(S3Consts.CHECKSUM_HEADER);
-      if (clientContentMD5 != null) {
-        final CheckedRunnable<IOException> checkContentMD5Hook = () ->
-            S3Utils.validateContentMD5(clientContentMD5, md5Hash, key);
-        writeGuard.addPreCommit(checkContentMD5Hook);
-      }
-      writeGuard.checkContentSha256(multiDigestInputStream,
-          endpoint.getHeaders().getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
-      writeGuard.getMetadata().put(OzoneConsts.ETAG, md5Hash);
+      writeGuard.copyFromWithDigests(multiDigestInputStream, endpoint.getIOBufferSize(expectedLength),
+          endpoint.getHeaders());
+      putLength = writeGuard.getWrittenLength();
       writeGuard.addPreCommit(() -> requirePartETag(writeGuard.getMetadata()));
       writeGuard.markTransferComplete();
     }
