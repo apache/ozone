@@ -46,7 +46,11 @@ public abstract class RatisBasedVersionManager extends ComponentVersionManager {
     }
   }
 
-  public void finalizeFromDBIfRequired(Table<String, String> finalizationStore) throws IOException {
+  /**
+   * Synchronized defensively: nothing should be accepting write requests and installing a snapshot at the same time,
+   * so this should never run concurrently with another finalization.
+   */
+  public final synchronized void finalizeFromDBIfRequired(Table<String, String> finalizationStore) throws IOException {
     // This call is expected to throw and crash the process if the apparent version in the DB is larger than our
     // software version, which we cannot support.
     ComponentVersion apparentVersionInDB = getApparentVersionInDB(finalizationStore);

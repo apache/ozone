@@ -47,6 +47,9 @@ import org.slf4j.LoggerFactory;
  *    admin. At this time all machines are running the new bits, and even though this component is finalized,
  *    different types of components may not be. Downgrade is not allowed after this point.
  *
+ * Finalization is serialized within this class rather than relying on callers (for example Ratis) to never invoke it
+ * concurrently. A caller that waits for another finalization to complete sees the versions it finalized as already
+ * finalized and does not finalize them again.
  */
 public abstract class ComponentVersionManager implements Closeable {
   // Apparent version may be updated during the finalization process.
@@ -99,7 +102,7 @@ public abstract class ComponentVersionManager implements Closeable {
    *
    * @param targetVersion The last version to finalize. Must be supported by the software version.
    */
-  public void finalizeUpgrade(ComponentVersion targetVersion) throws UpgradeException {
+  public final synchronized void finalizeUpgrade(ComponentVersion targetVersion) throws UpgradeException {
     if (!targetVersion.isSupportedBy(softwareVersion)) {
       throw new IllegalArgumentException("Cannot finalize to version " + targetVersion
           + " which is newer than software version " + softwareVersion + ".");
