@@ -90,8 +90,11 @@ class TestOMKeySetRetentionRequest extends OMKeyRequestTests {
   }
 
   @Test
-  void writesRetentionToCacheAndDb() throws Exception {
-    addBucket(true);
+  void bucketOwnerWritesRetentionToCacheAndDb() throws Exception {
+    addBucket(true, USER.getShortUserName());
+    when(ozoneManager.getAclsEnabled()).thenReturn(true);
+    when(ozoneManager.isAdmin(USER)).thenReturn(false);
+    when(ozoneManager.isOwner(USER, USER.getShortUserName())).thenCallRealMethod();
     addKey(null);
     OmKeyInfo original = getKey();
     ObjectRetention retention = fixed(GOVERNANCE, 5);
@@ -274,10 +277,15 @@ class TestOMKeySetRetentionRequest extends OMKeyRequestTests {
   }
 
   private void addBucket(boolean objectLockEnabled) throws Exception {
+    addBucket(objectLockEnabled, null);
+  }
+
+  private void addBucket(boolean objectLockEnabled, String owner) throws Exception {
     OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, omMetadataManager, OmBucketInfo.newBuilder()
         .setVolumeName(volumeName)
         .setBucketName(bucketName)
         .setBucketLayout(getBucketLayout())
+        .setOwner(owner)
         .setObjectLockEnabled(objectLockEnabled));
   }
 
