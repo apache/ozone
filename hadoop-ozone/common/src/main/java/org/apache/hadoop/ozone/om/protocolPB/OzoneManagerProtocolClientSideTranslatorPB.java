@@ -37,6 +37,7 @@ import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -82,6 +83,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -136,6 +138,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DBUpdat
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteBucketRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteBucketTaggingRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteLifecycleConfigurationRequest;
@@ -174,6 +177,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.InfoBuc
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.InfoVolumeRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.InfoVolumeResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleConfiguration;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ListBucketsRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ListBucketsResponse;
@@ -1084,31 +1088,49 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
   @Override
   public Map<String, ErrorInfo> deleteKeys(OmDeleteKeys deleteKeys, boolean quiet)
       throws IOException {
-    DeleteKeysRequest.Builder req = DeleteKeysRequest.newBuilder();
-    DeleteKeyArgs deletedKeys = DeleteKeyArgs.newBuilder()
-        .setBucketName(deleteKeys.getBucket())
-        .setVolumeName(deleteKeys.getVolume())
-        .addAllKeys(deleteKeys.getKeyNames()).build();
-    req.setDeleteKeys(deletedKeys);
+    DeleteKeyArgs args = DeleteKeyArgs.newBuilder().setBucketName(deleteKeys.getBucket())
+        .setVolumeName(deleteKeys.getVolume()).addAllKeys(deleteKeys.getKeyNames()).build();
+    Map<String, ErrorInfo> keyToErrors = new HashMap<>();
+    for (DeleteKeyError error : submitDeleteKeys(args, quiet)) {
+      keyToErrors.put(error.getKey(), new ErrorInfo(error.getErrorCode(), error.getErrorMsg()));
+    }
+    return keyToErrors;
+  }
+
+  @Override
+  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException {
+    DeleteKeyArgs.Builder builder = DeleteKeyArgs.newBuilder().setBucketName(bucketName).setVolumeName(volumeName);
+    for (OmKeyEntry entry : entries) {
+      KeyEntry.Builder key = builder.addEntriesBuilder().setKey(entry.getKey());
+      if (entry.getExpectedETag() != null) {
+        key.setExpectedETag(entry.getExpectedETag());
+      }
+    }
+    DeleteKeyArgs args = builder.build();
+    Map<Integer, ErrorInfo> errors = new HashMap<>();
+    for (DeleteKeyError error : submitDeleteKeys(args, quiet)) {
+      int index = error.getIndex();
+      if (!error.hasIndex() || index < 0 || index >= args.getEntriesCount() ||
+          !args.getEntries(index).getKey().equals(error.getKey())) {
+        throw new IOException("Invalid DeleteKeys error index for key " + error.getKey());
+      }
+      errors.put(index, new ErrorInfo(error.getErrorCode(), error.getErrorMsg()));
+    }
+    return errors;
+  }
+
+  private List<DeleteKeyError> submitDeleteKeys(DeleteKeyArgs args, boolean quiet) throws IOException {
     OMRequest omRequest = createOMRequest(Type.DeleteKeys)
-        .setDeleteKeysRequest(req)
+        .setDeleteKeysRequest(DeleteKeysRequest.newBuilder().setDeleteKeys(args))
         .build();
     OMResponse omResponse = submitRequest(omRequest);
 
-    Map<String, ErrorInfo> keyToErrors = new HashMap<>();
     if (quiet && omResponse.getStatus() == PARTIAL_DELETE) {
-      // PARTIAL_DELETE means the batch was processed and only some keys failed; those are reported per key
-      // in the returned map. Any other non-OK status means the whole request failed.
-      List<OzoneManagerProtocolProtos.DeleteKeyError> errors =
-          omResponse.getDeleteKeysResponse().getErrorsList();
-      for (OzoneManagerProtocolProtos.DeleteKeyError deleteKeyError : errors) {
-        keyToErrors.put(deleteKeyError.getKey(),
-            new ErrorInfo(deleteKeyError.getErrorCode(), deleteKeyError.getErrorMsg()));
-      }
-    } else {
-      handleError(omResponse);
+      return omResponse.getDeleteKeysResponse().getErrorsList();
     }
-    return keyToErrors;
+    handleError(omResponse);
+    return Collections.emptyList();
   }
 
   /**

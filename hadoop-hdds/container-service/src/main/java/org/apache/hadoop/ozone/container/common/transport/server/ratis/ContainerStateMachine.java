@@ -819,9 +819,13 @@ public class ContainerStateMachine extends BaseStateMachine {
    */
   ByteBuffer streamCommand(ContainerCommandRequestProto streamInit, ByteBuffer command, DataChannel channel)
       throws IOException {
-    if (replicationType == RATIS) {
-      throw newUnsupportedException("streamCommand");
-    }
+    // TODO: Once SCM and client support CHAINED pipelines
+    //       Disallow streamCommand for RATIS as below.
+    //       if (replicationType == RATIS) {
+    //         throw newUnsupportedException("streamCommand");
+    //       }
+    //       and update TestContainerStateMachineStream (run as NonHATests$ContainerStateMachineStream)
+    //       which writes RATIS keys with datastreamPutBlockWithoutRaftEnabled=true.
 
     // unsafeWrap is okay since the command buffer can be modified after this method has returned.
     final ContainerCommandRequestProto request = ContainerCommandRequestMessage.toProto(
@@ -1411,15 +1415,20 @@ public class ContainerStateMachine extends BaseStateMachine {
   public void notifyGroupRemove() {
     ratisServer.notifyGroupRemove(getGroupId());
     // Make best effort to quasi-close all the containers on group removal.
+    // CHAINED containers cannot be quasi-closed, so close them directly.
     // Containers already in terminal state like CLOSED or UNHEALTHY will not
     // be affected.
     for (Long cid : container2BCSIDMap.keySet()) {
       try {
         containerController.markContainerForClose(cid);
-        containerController.quasiCloseContainer(cid,
-            "Ratis group removed. Group id: " + getGroupId());
+        if (replicationType == CHAINED) {
+          containerController.closeContainer(cid);
+        } else {
+          containerController.quasiCloseContainer(cid,
+              "Ratis group removed. Group id: " + getGroupId());
+        }
       } catch (IOException e) {
-        LOG.debug("Failed to quasi-close container {}", cid);
+        LOG.debug("Failed to close {} container {}", replicationType, cid);
       }
     }
   }

@@ -447,18 +447,6 @@ abstract class ContainerStateMachineTests {
     verify(dispatcher, never()).dispatch(any(), any());
   }
 
-  @Test
-  public void testRatisStreamCommandUnsupported() throws Exception {
-    final KeyValueStreamDataChannel channel = mock(KeyValueStreamDataChannel.class);
-    final StateMachine.DataStream stream = setUpStream(stateMachine, channel, ContainerProtos.Type.StreamInit,
-        new AtomicReference<>());
-
-    final ExecutionException e = assertThrows(ExecutionException.class,
-        () -> stream.onCommand(newPutBlockCommand(), 0).get());
-    assertUnsupported(e.getCause());
-    verify(dispatcher, never()).dispatch(argThat(r -> r.getCmdType() == ContainerProtos.Type.PutBlock), any());
-  }
-
   private static void assertUnsupported(Throwable t) {
     final StorageContainerException sce = assertInstanceOf(StorageContainerException.class, t);
     assertEquals(ContainerProtos.Result.UNSUPPORTED_REQUEST, sce.getResult());
