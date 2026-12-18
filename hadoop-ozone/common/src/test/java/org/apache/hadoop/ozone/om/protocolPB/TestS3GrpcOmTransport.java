@@ -184,14 +184,16 @@ public class TestS3GrpcOmTransport {
     conf.setInt(OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY, 1);
     conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10);
 
-    AtomicInteger requestCount = new AtomicInteger();
+    AtomicInteger om0Count = new AtomicInteger();
+    AtomicInteger om1Count = new AtomicInteger();
     client = createClient(
-        createFailingNodeChannel(requestCount, Status.UNAVAILABLE.asRuntimeException()),
-        createFailingNodeChannel(requestCount, Status.UNAVAILABLE.asRuntimeException()));
+        createFailingNodeChannel(om0Count, Status.UNAVAILABLE.asRuntimeException()),
+        createFailingNodeChannel(om1Count, Status.UNAVAILABLE.asRuntimeException()));
 
     OMException e = assertThrows(OMException.class, () -> client.submitRequest(arbitraryOmRequest()));
     assertEquals(OMException.ResultCodes.TIMEOUT, e.getResult());
-    assertEquals(2, requestCount.get());
+    assertEquals(1, om0Count.get());
+    assertEquals(1, om1Count.get());
   }
 
   @Test
