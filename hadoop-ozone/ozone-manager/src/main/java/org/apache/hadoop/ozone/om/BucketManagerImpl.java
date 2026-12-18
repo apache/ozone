@@ -24,11 +24,11 @@ import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.B
 import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneAclUtil;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.ozone.security.acl.RequestContext;
@@ -155,8 +155,7 @@ public class BucketManagerImpl implements BucketManager {
         ozObject.getResourceType() == OzoneObj.ResourceType.PREFIX) {
       try {
         ResolvedBucket resolvedBucket =
-            ozoneManager.resolveBucketLink(
-            Pair.of(ozObject.getVolumeName(), ozObject.getBucketName()));
+            ozoneManager.resolveBucketLink(new VolumeBucket(ozObject.getVolumeName(), ozObject.getBucketName()));
         volume = resolvedBucket.realVolume();
         bucket = resolvedBucket.realBucket();
       } catch (IOException e) {

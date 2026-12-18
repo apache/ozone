@@ -54,6 +54,8 @@ public class ReconQueryExecutor {
    */
   public static final int MAX_RECORDS_PER_CALL = 1000;
 
+  private static final String CONTAINER_KEYS_TOOL = "api_v1_containers_keys";
+
   private final ReconEndpointRouter router;
 
   @Inject
@@ -84,6 +86,14 @@ public class ReconQueryExecutor {
 
     Response response = router.route(toolName, params);
     JsonNode jsonNode = ReconResponseUnwrapper.unwrap(response);
+
+    if (CONTAINER_KEYS_TOOL.equals(toolName) && jsonNode.has("totalCount")) {
+      // This response states how many keys the container has, so compare that with the keys returned.
+      // The generic count below would also count the block ids nested inside each key, and keys without
+      // OM metadata are skipped by the endpoint, so a short list also means an incomplete result.
+      int returned = jsonNode.path("keys").size();
+      return new ReconQueryResult(jsonNode, returned, jsonNode.path("totalCount").asLong() > returned, effective);
+    }
 
     int records = ChatbotUtils.estimateRecordCount(jsonNode);
     // Truncation is detected when the returned count equals the enforced cap.

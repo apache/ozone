@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.om.ratis;
 
+import static org.apache.hadoop.ozone.OzoneConsts.TRANSACTION_INFO_KEY;
 import static org.apache.hadoop.security.authentication.util.KerberosName.DEFAULT_MECHANISM;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -43,9 +44,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
+import org.apache.hadoop.hdds.utils.db.BatchOperation;
+import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
@@ -66,6 +70,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.authentication.util.KerberosName;
+import org.apache.ratis.server.protocol.TermIndex;
+import org.apache.ratis.util.ExitUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -103,6 +109,7 @@ class TestOzoneManagerDoubleBuffer {
   private File tempDir;
   private OzoneManagerDoubleBuffer.FlushNotifier flushNotifier;
   private OzoneManagerDoubleBuffer.FlushNotifier spyFlushNotifier;
+  private AtomicReference<TermIndex> lastAppliedIndex;
 
   @BeforeEach
   public void setup() throws IOException {
@@ -134,9 +141,11 @@ class TestOzoneManagerDoubleBuffer {
 
     flushNotifier = new OzoneManagerDoubleBuffer.FlushNotifier();
     spyFlushNotifier = spy(flushNotifier);
+    lastAppliedIndex = new AtomicReference<>();
     doubleBuffer = OzoneManagerDoubleBuffer.newBuilder()
         .setOmMetadataManager(omMetadataManager)
         .setS3SecretManager(secretManager)
+        .setUpdateLastAppliedIndex(lastAppliedIndex::set)
         .setMaxUnFlushedTransactionCount(1000)
         .setFlushNotifier(spyFlushNotifier)
         .build()
@@ -288,6 +297,44 @@ class TestOzoneManagerDoubleBuffer {
 
     // reset max
     bufferMetrics.setMaxNumberOfTransactionsFlushedInOneIteration(0);
+  }
+
+  @Test
+  public void testIOExceptionTerminatesWithoutCommittingOrAdvancing() throws Exception {
+    doubleBuffer.stopDaemon();
+    ExitUtils.clear();
+    ExitUtils.disableSystemExit();
+
+    OmMetadataManagerImpl metadataManager =
+        (OmMetadataManagerImpl) ozoneManager.getMetadataManager();
+    String key = UUID.randomUUID().toString();
+    OMClientResponse failingResponse = mock(OMClientResponse.class);
+    OMResponse omResponse = OMResponse.newBuilder()
+        .setCmdType(OzoneManagerProtocolProtos.Type.CreateSnapshot)
+        .setStatus(OzoneManagerProtocolProtos.Status.OK)
+        .setSuccess(true)
+        .build();
+    when(failingResponse.getOMResponse()).thenReturn(omResponse);
+    doAnswer(invocation -> {
+      BatchOperation batchOperation = invocation.getArgument(1);
+      metadataManager.getMetaTable().putWithBatch(batchOperation, key, "value");
+      throw new RocksDatabaseException("Injected checkpoint failure");
+    }).when(failingResponse).checkAndUpdateDB(any(), any());
+
+    doubleBuffer.add(failingResponse, TransactionInfo.getTermIndex(1));
+    try {
+      assertThrows(ExitUtils.ExitException.class,
+          doubleBuffer::flushCurrentBuffer);
+      // The first termination is the production path. With System.exit
+      // disabled, its ExitException reaches the outer catch and terminates again.
+      assertEquals(1, ExitUtils.getFirstExitException().getStatus());
+      assertNull(metadataManager.getMetaTable().get(key));
+      assertNull(metadataManager.getTransactionInfoTable().get(TRANSACTION_INFO_KEY));
+      assertNull(lastAppliedIndex.get());
+      assertEquals(0, doubleBuffer.getFlushedTransactionCountForTesting());
+    } finally {
+      ExitUtils.clear();
+    }
   }
 
   @Test

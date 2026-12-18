@@ -152,7 +152,7 @@
     <maven-source-plugin.version>3.4.0</maven-source-plugin.version>
     <maven-surefire-plugin.argLine>-Xmx8192m -XX:+HeapDumpOnOutOfMemoryError -XX:+IgnoreUnrecognizedVMOptions -XX:+EnableDynamicAgentLoading</maven-surefire-plugin.argLine>
     <maven-surefire-plugin.argLineAccessArgs />
-    <maven-surefire-plugin.version>3.5.2</maven-surefire-plugin.version>
+    <maven-surefire-plugin.version>3.5.6</maven-surefire-plugin.version>
     <maven-surefire-report-plugin.version>${maven-surefire-plugin.version}</maven-surefire-report-plugin.version>
     <maven.compiler.createMissingPackageInfoClass>false</maven.compiler.createMissingPackageInfoClass>
     <maven.compiler.release>${ozone.java.version.server}</maven.compiler.release>
@@ -187,17 +187,23 @@
     <proto-backwards-compatibility.version>1.0.7</proto-backwards-compatibility.version>
     <protobuf-maven-plugin.version>5.1.11</protobuf-maven-plugin.version>
     <protobuf.version>3.25.9</protobuf.version>
+    <!-- Predictive Test Selection: opt-in with -DptsEnabled=true; check.yml enables it for pull request builds -->
+    <ptsEnabled>false</ptsEnabled>
     <ranger.version>2.9.0</ranger.version>
     <!-- versions included in ratis-thirdparty, update in sync -->
     <ratis-thirdparty.grpc.version>1.82.4</ratis-thirdparty.grpc.version>
-    <ratis-thirdparty.netty.version>4.1.139.Final</ratis-thirdparty.netty.version>
+    <ratis-thirdparty.netty.version>4.1.141.Final</ratis-thirdparty.netty.version>
     <ratis-thirdparty.protobuf.version>3.25.9</ratis-thirdparty.protobuf.version>
-    <ratis.thirdparty.version>1.1.1</ratis.thirdparty.version>
+    <ratis.thirdparty.version>1.1.2</ratis.thirdparty.version>
     <ratis.version>3.3.1</ratis.version>
     <re2j.version>1.7</re2j.version>
     <reflections.version>0.10.2</reflections.version>
     <reload4j.version>1.2.27</reload4j.version>
     <restrict-imports.enforcer.version>3.0.1</restrict-imports.enforcer.version>
+    <!-- Upstream RocksDB source tag/tarball version (x.y.z). rocksdb.version (the rocksdbjni artifact) may carry an
+         extra packaging suffix such as 10.10.1.1, but upstream tags are published as x.y.z only (v10.10.1).
+         Keep in sync with rocksdb.version when upgrading. Used by hdds-rocks-native to download the sources. -->
+    <rocksdb.source.version>10.10.1</rocksdb.source.version>
     <rocksdb.version>10.10.1.1</rocksdb.version>
     <!-- version of org.eclipse.jetty.toolchain:jetty-servlet-api, the javax.servlet 4.0 API for Jetty EE8 -->
     <servlet-api.version>4.0.9</servlet-api.version>
@@ -2370,6 +2376,8 @@
                       <exclusion>org.apache.hadoop.hdds.scm.storage.LocalChunkInputStream</exclusion>
                       <exclusion>org.apache.hadoop.hdds.scm.XceiverClientShortCircuit</exclusion>
                       <exclusion>org.apache.hadoop.hdds.scm.storage.BlockInputStream</exclusion>
+                      <exclusion>org.apache.hadoop.hdds.scm.storage.ShortCircuitStreamCache</exclusion>
+                      <exclusion>org.apache.hadoop.hdds.scm.storage.TestShortCircuitStreamCache</exclusion>
                       <exclusion>org.apache.hadoop.hdds.TestXceiverServerDomainSocket</exclusion>
                     </exclusions>
                   </restrictImports>
@@ -2616,6 +2624,10 @@
               junit.jupiter.execution.parallel.mode.classes.default = same_thread
               junit.jupiter.execution.parallel.config.strategy = dynamic
               junit.jupiter.execution.parallel.config.dynamic.factor = 1</configurationParameters>
+            <predictiveSelection>
+              <enabled>${ptsEnabled}</enabled>
+              <fallbackToRegularExecutionOnMissingPrerequisites>true</fallbackToRegularExecutionOnMissingPrerequisites>
+            </predictiveSelection>
           </properties>
           <includes>
             <include>**/Test*.java</include>
@@ -2658,16 +2670,17 @@
         <artifactId>maven-site-plugin</artifactId>
         <version>${maven-site-plugin.version}</version>
       </plugin>
+      <!-- inherited=false per execution: on the plugin, children lose the ban-* rules -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-enforcer-plugin</artifactId>
-        <inherited>false</inherited>
         <executions>
           <execution>
             <id>enforce-property</id>
             <goals>
               <goal>enforce</goal>
             </goals>
+            <inherited>false</inherited>
             <configuration>
               <rules>
                 <requireProperty>
@@ -2864,6 +2877,7 @@
                   <goal>enforce</goal>
                 </goals>
                 <phase>package</phase>
+                <inherited>false</inherited>
               </execution>
             </executions>
           </plugin>
@@ -2985,6 +2999,7 @@
                 <goals>
                   <goal>enforce</goal>
                 </goals>
+                <inherited>false</inherited>
                 <configuration>
                   <rules>
                     <requireOS>
