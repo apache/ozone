@@ -90,6 +90,8 @@ public final class OzoneBucketStub extends OzoneBucket {
 
   private final Map<String, ObjectRetention> keyRetentions = new HashMap<>();
 
+  private final Map<String, Boolean> keyLegalHolds = new HashMap<>();
+
   private Map<String, Map<Integer, Part>> partList = new HashMap<>();
 
   private ArrayList<OzoneAcl> aclList = new ArrayList<>();
@@ -959,6 +961,18 @@ public final class OzoneBucketStub extends OzoneBucket {
   }
 
   @Override
+  public boolean getObjectLegalHold(String keyName) throws IOException {
+    if (!keyDetails.containsKey(keyName)) {
+      throw new OMException(ResultCodes.KEY_NOT_FOUND);
+    }
+    Boolean legalHold = keyLegalHolds.get(keyName);
+    if (legalHold == null) {
+      throw new OMException(ResultCodes.KEY_LEGAL_HOLD_NOT_FOUND);
+    }
+    return legalHold;
+  }
+
+  @Override
   public void putObjectTagging(String keyName, Map<String, String> tags) throws IOException {
     if (keyDetails.containsKey(keyName)) {
       OzoneKeyDetails ozoneKeyDetails = keyDetails.get(keyName);
@@ -977,6 +991,14 @@ public final class OzoneBucketStub extends OzoneBucket {
     } else {
       throw new OMException(ResultCodes.KEY_NOT_FOUND);
     }
+  }
+
+  @Override
+  public void setObjectLegalHold(String keyName, boolean hold) throws IOException {
+    if (!keyDetails.containsKey(keyName)) {
+      throw new OMException(ResultCodes.KEY_NOT_FOUND);
+    }
+    keyLegalHolds.put(keyName, hold);
   }
 
   @Override
