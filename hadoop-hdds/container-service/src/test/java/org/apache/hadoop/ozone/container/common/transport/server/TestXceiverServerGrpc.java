@@ -37,11 +37,15 @@ import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.container.ContainerTestHelper;
 import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher;
 import org.apache.ratis.thirdparty.io.grpc.InternalChannelz;
+import org.apache.ratis.thirdparty.io.grpc.InternalChannelz.ChannelStats;
 import org.apache.ratis.thirdparty.io.grpc.InternalChannelz.ServerStats;
 import org.apache.ratis.thirdparty.io.grpc.InternalInstrumented;
 import org.apache.ratis.thirdparty.io.grpc.InternalWithLogId;
 import org.apache.ratis.thirdparty.io.netty.channel.ChannelOption;
+import org.apache.ratis.thirdparty.io.netty.channel.WriteBufferWaterMark;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** Tests for {@link XceiverServerGrpc}'s connection settings. */
 class TestXceiverServerGrpc {
@@ -72,6 +76,37 @@ class TestXceiverServerGrpc {
     }
   }
 
+  @ParameterizedTest(name = "low={0}, high={1}")
+  @CsvSource({",, 524288, 1048576", "64KB, 128KB, 65536, 131072"})
+  void clientAppliesConfiguredWaterMark(String low, String high, int expectedLow, int expectedHigh) throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(OzoneConfigKeys.HDDS_CONTAINER_IPC_RANDOM_PORT, true);
+    if (low != null) {
+      conf.set("ozone.client.grpc.write-buffer-water-mark.low", low);
+      conf.set("ozone.client.grpc.write-buffer-water-mark.high", high);
+    }
+    Pipeline pipeline = MockPipeline.createSingleNodePipeline();
+    ContainerDispatcher dispatcher = mock(ContainerDispatcher.class);
+    when(dispatcher.dispatch(any(), any()))
+        .thenAnswer(invocation -> ContainerTestHelper.getCreateContainerResponse(invocation.getArgument(0)));
+    ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 60, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    XceiverServerGrpc server = new XceiverServerGrpc(pipeline.getFirstNode(), conf, executor, dispatcher, null);
+    server.start();
+    XceiverClientGrpc client = new XceiverClientGrpc(pipeline, conf);
+    try {
+      client.connect();
+      client.sendCommand(ContainerTestHelper.getCreateContainerRequest(ContainerTestHelper.getTestContainerID(),
+          pipeline));
+      assertThat(clientWaterMarks(server.getIPCPort()))
+          .hasSize(1)
+          .containsOnly(new WriteBufferWaterMark(expectedLow, expectedHigh).toString());
+    } finally {
+      client.close();
+      server.stop();
+      executor.shutdownNow();
+    }
+  }
+
   /**
    * NettyServerBuilder has no getter for child options, so this reads the options of the accepted connections from
    * gRPC's channelz. It relies on the Internal* channelz API and on how channelz formats an option value (toString()).
@@ -90,6 +125,24 @@ class TestXceiverServerGrpc {
         }
         if (((InetSocketAddress) stats.local).getPort() == port) {
           waterMarks.add(stats.socketOptions.others.get(ChannelOption.WRITE_BUFFER_WATER_MARK.name()));
+        }
+      }
+    }
+    return waterMarks;
+  }
+
+  /** @return the write-buffer watermarks of the client connections to port, as gRPC's channelz reports them */
+  private static List<String> clientWaterMarks(int port) throws ExecutionException, InterruptedException {
+    InternalChannelz channelz = InternalChannelz.instance();
+    List<String> waterMarks = new ArrayList<>();
+    for (InternalInstrumented<ChannelStats> channel : channelz.getRootChannels(0, 100).channels) {
+      for (InternalWithLogId subchannelId : channel.getStats().get().subchannels) {
+        InternalInstrumented<ChannelStats> subchannel = channelz.getSubchannel(InternalChannelz.id(subchannelId));
+        for (InternalWithLogId socket : subchannel.getStats().get().sockets) {
+          InternalChannelz.SocketStats stats = channelz.getSocket(InternalChannelz.id(socket)).getStats().get();
+          if (stats.remote instanceof InetSocketAddress && ((InetSocketAddress) stats.remote).getPort() == port) {
+            waterMarks.add(stats.socketOptions.others.get(ChannelOption.WRITE_BUFFER_WATER_MARK.name()));
+          }
         }
       }
     }
