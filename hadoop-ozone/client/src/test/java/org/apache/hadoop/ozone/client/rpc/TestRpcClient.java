@@ -17,8 +17,10 @@
 
 package org.apache.hadoop.ozone.client.rpc;
 
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_REFRESH_INTERVAL;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_REFRESH_INTERVAL_DEFAULT;
+import static org.apache.hadoop.ozone.client.rpc.RpcClient.getByteBufferPoolMaxSize;
 import static org.apache.hadoop.ozone.client.rpc.RpcClient.getOmVersion;
 import static org.apache.hadoop.ozone.client.rpc.RpcClient.validateOmVersion;
 import static org.apache.ozone.test.MetricsAsserts.assertQuantileGauges;
@@ -41,8 +43,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -70,10 +74,13 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.client.MockOmTransport;
 import org.apache.hadoop.ozone.client.MockXceiverClientFactory;
+import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
+import org.apache.hadoop.ozone.client.io.BoundedElasticByteBufferPool;
 import org.apache.hadoop.ozone.conf.OMClientConfig;
 import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
@@ -613,6 +620,25 @@ public class TestRpcClient {
   }
 
   @Test
+  void testByteBufferPoolDefaultMaxSizeIsInBytes() {
+    long maxPoolSize = getByteBufferPoolMaxSize(new OzoneConfiguration());
+    assertEquals(16L * 1024 * 1024 * 1024, maxPoolSize);
+
+    BoundedElasticByteBufferPool pool = new BoundedElasticByteBufferPool(maxPoolSize);
+    ByteBuffer buffer = ByteBuffer.allocate(1024 * 1024);
+    pool.putBuffer(buffer);
+    assertEquals(buffer.capacity(), pool.getCurrentPoolSize());
+    assertSame(buffer, pool.getBuffer(false, buffer.capacity()));
+  }
+
+  @Test
+  void testByteBufferPoolConfiguredMaxSize() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE, "1MB");
+    assertEquals(1024 * 1024, getByteBufferPoolMaxSize(conf));
+  }
+
+  @Test
   public void testCloseTwiceDoesNotWarn() throws IOException {
     RpcClient rpcClient = createRpcClient();
     GenericTestUtils.setLogLevel(RpcClient.class, Level.DEBUG);
@@ -754,6 +780,7 @@ public class TestRpcClient {
   void testMultipartListingS3Context(OzoneManagerVersion version, boolean s3Client, String volumeName)
       throws Exception {
     List<OMRequest> requests = new ArrayList<>();
+    LifecycleAbortInfo abortInfo = new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16Z"), "abort-7d");
     OmTransport transport = new MockOmTransport() {
       @Override
       public OMResponse submitRequest(OMRequest request) throws IOException {
@@ -772,7 +799,8 @@ public class TestRpcClient {
         if (request.getCmdType() == Type.ListMultiPartUploadParts) {
           return response.setListMultipartUploadPartsResponse(
               OzoneManagerProtocolProtos.MultipartUploadListPartsResponse.newBuilder()
-                  .setType(HddsProtos.ReplicationType.RATIS).setFactor(HddsProtos.ReplicationFactor.ONE)).build();
+                  .setType(HddsProtos.ReplicationType.RATIS).setFactor(HddsProtos.ReplicationFactor.ONE)
+                  .setLifecycleAbort(abortInfo.getProtobuf())).build();
         }
         throw new IOException("Unexpected request: " + request.getCmdType());
       }
@@ -795,7 +823,10 @@ public class TestRpcClient {
 
       assertThat(client.listMultipartUploads(volumeName, "bucket", "prefix/", "previous", "previous-upload", 2)
           .getUploads()).isEmpty();
-      assertThat(client.listParts(volumeName, "bucket", "key", "upload-id", 3, 2).getPartInfoList()).isEmpty();
+      OzoneMultipartUploadPartListParts listedParts = client.listParts(volumeName, "bucket", "key", "upload-id", 3, 2);
+      assertThat(listedParts.getPartInfoList()).isEmpty();
+      assertEquals(abortInfo.getAbortTime(), listedParts.getLifecycleAbortInfo().getAbortTime());
+      assertEquals(abortInfo.getRuleId(), listedParts.getLifecycleAbortInfo().getRuleId());
 
       assertThat(requests).hasSize(2);
       for (OMRequest request : requests) {

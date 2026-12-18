@@ -33,6 +33,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -55,6 +56,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketDeletedBytes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
@@ -69,6 +71,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBuck
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectTaggingResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLocation;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.MultipartInfoInitiateResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListResponse;
@@ -640,6 +643,30 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
     assertThat(bytes.getPurgeableDirs()).isEqualTo(4L);
     assertThat(bytes.getPurgeableKeyBytes()).isEqualTo(-1L);
     assertThat(bytes.getPurgeableDirBytes()).isEqualTo(-1L);
+  }
+
+  @Test
+  void testInitiateMultipartUploadLifecycleAbortInfo() throws IOException {
+    LifecycleAbortInfo abortInfo = new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16Z"), "abort-7d");
+    MultipartInfoInitiateResponse.Builder response = MultipartInfoInitiateResponse.newBuilder()
+        .setVolumeName("vol")
+        .setBucketName("bucket")
+        .setKeyName("key")
+        .setMultipartUploadID("upload-id");
+    OMResponse.Builder omResponse = OMResponse.newBuilder()
+        .setCmdType(Type.InitiateMultiPartUpload)
+        .setStatus(Status.OK)
+        .setSuccess(true);
+    when(omTransport.submitRequest(any(OMRequest.class))).thenReturn(
+        omResponse.setInitiateMultiPartUploadResponse(response).build(),
+        omResponse.setInitiateMultiPartUploadResponse(response.setLifecycleAbort(abortInfo.getProtobuf())).build());
+
+    // OM does not set the field when no rule applies, and an older OM never sets it.
+    assertThat(pb.initiateMultipartUpload(keyArgs()).getLifecycleAbortInfo()).isNull();
+
+    LifecycleAbortInfo fromResponse = pb.initiateMultipartUpload(keyArgs()).getLifecycleAbortInfo();
+    assertThat(fromResponse.getAbortTime()).isEqualTo(abortInfo.getAbortTime());
+    assertThat(fromResponse.getRuleId()).isEqualTo(abortInfo.getRuleId());
   }
 
   private static final class CapturingTransport implements OmTransport {
