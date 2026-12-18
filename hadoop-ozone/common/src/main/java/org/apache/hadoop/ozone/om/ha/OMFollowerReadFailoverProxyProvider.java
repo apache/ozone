@@ -34,6 +34,7 @@ import java.util.stream.Collectors;
 import org.apache.hadoop.io.retry.FailoverProxyProvider;
 import org.apache.hadoop.io.retry.RetryPolicy;
 import org.apache.hadoop.io_.retry.RetryProxy;
+import org.apache.hadoop.ipc_.RpcNoSuchProtocolException;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
@@ -77,7 +78,7 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
 
   /** The read consistency hint used when follower read is enabled. */
   private final ReadConsistencyHint followerReadConsistency;
-  /** The read consistency hint used when follower read is disabled or when follower read fails. */
+  /** The default hint for requests that start on the leader path. */
   private final ReadConsistencyHint leaderReadConsistency;
 
   /**
@@ -141,9 +142,35 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
     return leaderProxy.getRetryPolicy(maxFailovers);
   }
 
+  /**
+   * Choose the default hint before entering the retry loop. A follower read keeps its hint on leader fallback
+   * and all retries. Disabling follower reads only changes the default for subsequent requests.
+   */
   public OzoneManagerProtocolPB newProxy(int maxFailovers) {
-    return (OzoneManagerProtocolPB) RetryProxy.create(
-        OzoneManagerProtocolPB.class, this, getRetryPolicy(maxFailovers));
+    return new ReadConsistencyProxy(maxFailovers);
+  }
+
+  /** Applies the request's consistency hint before the retry proxy selects an OM. */
+  protected class ReadConsistencyProxy implements OzoneManagerProtocolPB {
+    private final OzoneManagerProtocolPB retryProxy;
+
+    ReadConsistencyProxy(int maxFailovers) {
+      retryProxy = (OzoneManagerProtocolPB) RetryProxy.create(OzoneManagerProtocolPB.class,
+          OMFollowerReadFailoverProxyProvider.this, getRetryPolicy(maxFailovers));
+    }
+
+    OzoneManagerProtocolPB getRetryProxy() {
+      return retryProxy;
+    }
+
+    @Override
+    public OMResponse submitRequest(RpcController controller, OMRequest request) throws ServiceException {
+      if (request == null) {
+        // Reject invalid requests before entering the retry loop.
+        throw new ServiceException(new RpcNoSuchProtocolException("OMRequest == null"));
+      }
+      return retryProxy.submitRequest(controller, addReadConsistencyHint(request, shouldUseFollowerRead(request)));
+    }
   }
 
   @Override
@@ -283,11 +310,13 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
   protected class FollowerReadProxy implements OzoneManagerProtocolPB, Closeable {
 
     @Override
-    public OMResponse submitRequest(RpcController controller, OMRequest omRequest) throws ServiceException {
+    public OMResponse submitRequest(RpcController controller, OMRequest request) throws ServiceException {
       lastProxy = null;
-      if (shouldUseFollowerRead(omRequest)) {
-        final OMRequest followerRequest = addReadConsistencyHint(omRequest, true);
-        final ReadConsistency readConsistency = getReadConsistency(followerRequest);
+      final boolean followerRead = shouldUseFollowerRead(request);
+      // Direct calls through getProxy() bypass ReadConsistencyProxy and may still need a default hint.
+      final OMRequest omRequest = addReadConsistencyHint(request, followerRead);
+      if (followerRead) {
+        final ReadConsistency readConsistency = getReadConsistency(omRequest);
         int failedCount = 0;
         for (int i = 0; i < getOMNodeCount(); i++) {
           final String nodeId = selectFollowerReadNodeId(readConsistency);
@@ -296,16 +325,16 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
           }
           final OMProxyInfo<OzoneManagerProtocolPB> current = leaderProxy.createOMProxyIfNeeded(nodeId);
           LOG.debug("Attempting to service submitRequest with cmdType {} using proxy {}",
-              followerRequest.getCmdType(), current.proxyInfo);
+              omRequest.getCmdType(), current.proxyInfo);
           try {
-            final OMResponse response = current.getProxy().submitRequest(controller, followerRequest);
+            final OMResponse response = current.getProxy().submitRequest(controller, omRequest);
             lastProxy = current;
             LOG.debug("Invocation of submitRequest with cmdType {} using {} was successful",
-                followerRequest.getCmdType(), current.proxyInfo);
+                omRequest.getCmdType(), current.proxyInfo);
             return response;
           } catch (Throwable failure) {
             LOG.debug("Invocation of submitRequest with cmdType {} using proxy {} failed",
-                followerRequest.getCmdType(), current.proxyInfo, failure);
+                omRequest.getCmdType(), current.proxyInfo, failure);
             if (!(failure instanceof Exception)) {
               throw toServiceException(failure);
             }
@@ -361,12 +390,12 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
               // should also fail the call.
               LOG.debug("Invocation with cmdType {} returned exception on [{}] that cannot be retried; "
                       + "{} failure(s) so far",
-                  followerRequest.getCmdType(), current.proxyInfo, failedCount, e);
+                  omRequest.getCmdType(), current.proxyInfo, failedCount, e);
               throw toServiceException(e);
             } else {
               failedCount++;
               LOG.warn("Invocation with cmdType {} returned exception on [{}]; {} failure(s) so far",
-                  followerRequest.getCmdType(), current.proxyInfo, failedCount, e);
+                  omRequest.getCmdType(), current.proxyInfo, failedCount, e);
               changeFollowerReadNodeId(nodeId);
             }
           }
@@ -389,8 +418,7 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
       LOG.debug("Using leader-based failoverProxy to service submitRequest");
       final OMProxyInfo<OzoneManagerProtocolPB> currentLeaderProxy = leaderProxy.getProxy();
       try {
-        OMResponse response = currentLeaderProxy.getProxy()
-            .submitRequest(controller, addReadConsistencyHint(omRequest, false));
+        OMResponse response = currentLeaderProxy.getProxy().submitRequest(controller, omRequest);
         lastProxy = currentLeaderProxy;
         return response;
       } catch (Throwable e) {

@@ -17,17 +17,12 @@
 
 package org.apache.hadoop.ozone.om.ha;
 
-import com.google.protobuf.RpcController;
-import com.google.protobuf.ServiceException;
 import java.io.IOException;
 import org.apache.hadoop.ipc_.Client.ConnectionId;
 import org.apache.hadoop.ipc_.RPC;
-import org.apache.hadoop.ipc_.RpcNoSuchProtocolException;
 import org.apache.hadoop.ipc_.RpcProxy;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 
 /**
  * Hadoop RPC {@link OMFollowerReadFailoverProxyProvider} that implements {@link RpcProxy}
@@ -57,7 +52,7 @@ public class HadoopRpcOMFollowerReadFailoverProxyProvider extends OMFollowerRead
    * <p>
    * Proxy/provider structure:
    * <pre>{@code
-   * ReadConsistencyProxy
+   * HadoopRpcReadConsistencyProxy
    * └── RetryProxy
    *     └── HadoopRpcOMFollowerReadFailoverProxyProvider
    *         ├── HadoopRpcFollowerReadProxy
@@ -66,7 +61,7 @@ public class HadoopRpcOMFollowerReadFailoverProxyProvider extends OMFollowerRead
    */
   @Override
   public OzoneManagerProtocolPB newProxy(int maxFailovers) {
-    return new ReadConsistencyProxy(super.newProxy(maxFailovers));
+    return new HadoopRpcReadConsistencyProxy(maxFailovers);
   }
 
   private class HadoopRpcFollowerReadProxy extends FollowerReadProxy implements RpcProxy {
@@ -80,29 +75,14 @@ public class HadoopRpcOMFollowerReadFailoverProxyProvider extends OMFollowerRead
     }
   }
 
-  private class ReadConsistencyProxy implements OzoneManagerProtocolPB, RpcProxy {
-    private final OzoneManagerProtocolPB retryProxy;
-
-    ReadConsistencyProxy(OzoneManagerProtocolPB retryProxy) {
-      this.retryProxy = retryProxy;
-    }
-
-    @Override
-    public OMResponse submitRequest(RpcController controller, OMRequest request) throws ServiceException {
-      return retryProxy.submitRequest(controller, applyReadConsistency(request));
-    }
-
-    private OMRequest applyReadConsistency(OMRequest request) throws ServiceException {
-      if (request == null) {
-        // Reject invalid requests before entering the retry loop.
-        throw new ServiceException(new RpcNoSuchProtocolException("OMRequest == null"));
-      }
-      return addReadConsistencyHint(request, shouldUseFollowerRead(request));
+  private class HadoopRpcReadConsistencyProxy extends ReadConsistencyProxy implements RpcProxy {
+    HadoopRpcReadConsistencyProxy(int maxFailovers) {
+      super(maxFailovers);
     }
 
     @Override
     public ConnectionId getConnectionId() {
-      return RPC.getConnectionIdForProxy(retryProxy);
+      return RPC.getConnectionIdForProxy(getRetryProxy());
     }
 
     @Override
