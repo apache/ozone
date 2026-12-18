@@ -54,8 +54,6 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
-import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
-import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
@@ -331,21 +329,6 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     assertEquals(Status.OK, response.getStatus());
     assertNull(getFileStatus("p/d/"));
     assertNull(getFileStatus("p/"));
-  }
-
-  @Test
-  public void testS3RequestDeletesRecursivelyBeforeFinalization() throws Exception {
-    addFile("a/b", "file");
-    OMVersionManager versionManager = OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager();
-    when(ozoneManager.getVersionManager()).thenReturn(versionManager);
-
-    OMResponse response = deleteKeys(true, "a/");
-
-    // An older OM deletes recursively, and until finalization every OM has to apply the request the same way.
-    assertEquals(Status.OK, response.getStatus());
-    for (String key : Arrays.asList("a/", "a/b/", "a/b/file")) {
-      assertNull(getFileStatus(key), key);
-    }
   }
 
   /**

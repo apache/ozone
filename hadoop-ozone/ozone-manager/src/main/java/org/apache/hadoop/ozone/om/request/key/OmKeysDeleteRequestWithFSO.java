@@ -31,7 +31,6 @@ import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
@@ -141,13 +140,10 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       return Pair.of(quotaReleased, emptyKeys);
     }
 
-    // S3 has no directories, so a request of S3 Gateway, which is the one that carries S3 authentication, deletes a
-    // directory only if the rest of the request leaves it empty. The files are marked above; check each subdirectory
-    // before its parent, so that the parent sees it deleted as well.
-    // An older OM deletes recursively, so do the same until finalization, as every OM has to apply a request alike.
-    final boolean recursive = !getOmRequest().hasS3Authentication()
-        || !ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.NON_RECURSIVE_DELETE_KEYS);
+    // OFS relies on recursive bucket deletion. S3 Gateway may delete a directory only if the batch leaves it empty.
+    final boolean recursive = !getOmRequest().hasS3Authentication();
     if (!recursive) {
+      // Process subdirectories before their parents so each parent sees its deleted children.
       dirList.sort(Comparator.comparingInt((OmKeyInfo dir) -> OzoneFSUtils.getFileCount(dir.getKeyName())).reversed());
     }
     // All directories are in the bucket of the request. Look it up and scan the table caches once for the whole
