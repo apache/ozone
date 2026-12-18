@@ -20,7 +20,6 @@ package org.apache.hadoop.ozone.om.protocolPB;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH_DEFAULT;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
 import java.io.IOException;
@@ -215,12 +214,10 @@ public class GrpcOmTransport implements OmTransport {
     }
   }
 
-  @VisibleForTesting
   public GrpcOMFailoverProxyProvider getOmFailoverProxyProvider() {
     return omFailoverProxyProvider;
   }
 
-  @VisibleForTesting
   public OMFollowerReadFailoverProxyProvider getOmFollowerReadFailoverProxyProvider() {
     return followerReadFailoverProxyProvider;
   }
