@@ -34,6 +34,7 @@ import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.IOmMetadataReader;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
+import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.OzoneManagerUtils;
@@ -130,6 +131,8 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
     String bucket = args.getBucketName();
     String key = args.getKeyName();
     OMMetadataManager metadata = ozoneManager.getMetadataManager();
+    OMMetrics omMetrics = ozoneManager.getMetrics();
+    omMetrics.incNumPutObjectRetention();
     OzoneLockStrategy lockStrategy = getOzoneLockStrategy(ozoneManager);
     OMResponse.Builder response = OmResponseUtil.getOMResponseBuilder(omRequest);
     Map<String, String> auditMap = buildKeyArgsAuditMap(args);
@@ -181,6 +184,7 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
           response.setSetObjectRetentionResponse(SetObjectRetentionResponse.getDefaultInstance()).build(),
           updated, getBucketLayout());
     } catch (IOException e) {
+      omMetrics.incNumPutObjectRetentionFails();
       exception = e;
       result = new OMKeySetRetentionResponse(createErrorOMResponse(response, e), getBucketLayout());
     } finally {
