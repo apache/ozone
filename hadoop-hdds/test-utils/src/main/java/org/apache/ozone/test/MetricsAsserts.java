@@ -30,6 +30,10 @@ import static org.mockito.Mockito.when;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.metrics2.AbstractMetric;
 import org.apache.hadoop.metrics2.MetricsCollector;
 import org.apache.hadoop.metrics2.MetricsInfo;
@@ -138,6 +142,40 @@ public final class MetricsAsserts {
       values.put(metric.name(), metric.value());
     }
     return values;
+  }
+
+  /** Run concurrent adds and assert NumOps equals threads * addsPerThread. */
+  public static void assertConcurrentAddsAreCountedExactly(
+      MetricsSource source, String numOpsMetricName, Runnable addOnce)
+      throws InterruptedException {
+    int threads = 14;
+    int addsPerThread = 1000;
+    CountDownLatch start = new CountDownLatch(1);
+    CountDownLatch done = new CountDownLatch(threads);
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    try {
+      for (int t = 0; t < threads; t++) {
+        pool.submit(() -> {
+          try {
+            start.await();
+            for (int i = 0; i < addsPerThread; i++) {
+              addOnce.run();
+            }
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          } finally {
+            done.countDown();
+          }
+        });
+      }
+      start.countDown();
+      assertThat(done.await(30, TimeUnit.SECONDS)).isTrue();
+    } finally {
+      pool.shutdown();
+    }
+
+    assertThat(collectMetrics(source).get(numOpsMetricName).longValue())
+        .isEqualTo((long) threads * addsPerThread);
   }
 
   private static class InfoWithSameName implements ArgumentMatcher<MetricsInfo> {

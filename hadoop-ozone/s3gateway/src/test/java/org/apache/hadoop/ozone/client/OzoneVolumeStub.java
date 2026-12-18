@@ -129,7 +129,7 @@ public final class OzoneVolumeStub extends OzoneVolume {
             RatisReplicationConfig.getInstance(
                 HddsProtos.ReplicationFactor.THREE)))
         .setBucketLayout(bucketArgs.getBucketLayout())
-        .setStorageType(bucketArgs.getStorageType())
+        .setStorageType(bucketArgs.getStorageType() == null ? StorageType.DEFAULT : bucketArgs.getStorageType())
         .setVersioning(bucketArgs.getVersioning())
         .setOwner(bucketArgs.getOwner())
         .setEncryptionKeyName(bucketArgs.getEncryptionKey())

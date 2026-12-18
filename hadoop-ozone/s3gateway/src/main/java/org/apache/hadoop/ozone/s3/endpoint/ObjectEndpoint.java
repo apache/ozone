@@ -27,6 +27,8 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_UPLOAD;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.ABORT_DATE_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.ABORT_RULE_ID_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.ACCEPT_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CONTENT_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_HEADER;
@@ -48,6 +50,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
 import com.google.common.collect.ImmutableMap;
+import jakarta.annotation.Nullable;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -100,7 +103,10 @@ import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartCommitUploadPartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
@@ -298,25 +304,26 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       long putLength;
       final String md5Hash;
+      final Optional<LifecycleExpirationInfo> lifecycleExpiration;
       if (isDatastreamEnabled() && !enableEC && length > getDatastreamMinLength()) {
         perf.appendStreamMode();
-        Pair<String, Long> keyWriteResult = ObjectEndpointStreaming
+        PutResult keyWriteResult = ObjectEndpointStreaming
             .put(bucket, keyPath, length, replicationConfig, getChunkSize(),
                 customMetadata, tags, multiDigestInputStream, getHeaders(),
                 signatureInfo.isSignPayload(), perf, writeConditions,
                 wantDerivedKey,
                 derivedKey -> attachChunkValidator(chunkInputStreamInfo, keyPath, derivedKey));
-        md5Hash = keyWriteResult.getKey();
-        putLength = keyWriteResult.getValue();
+        md5Hash = keyWriteResult.getMd5Hash();
+        putLength = keyWriteResult.getSize();
+        lifecycleExpiration = keyWriteResult.getLifecycleExpiration();
       } else {
         final String amzContentSha256Header =
             validateSignatureHeader(getHeaders(), keyPath, signatureInfo.isSignPayload());
         final long expectedLength = length;
-        try (S3ObjectWriteGuard output =
-            new S3ObjectWriteGuard(openKeyForPut(
-                bucket.getVolumeName(), bucketName, keyPath, expectedLength,
-                replicationConfig, customMetadata, tags, writeConditions, wantDerivedKey),
-                expectedLength, keyPath)) {
+        final OzoneOutputStream keyOutput = openKeyForPut(
+            bucket.getVolumeName(), bucketName, keyPath, expectedLength,
+            replicationConfig, customMetadata, tags, writeConditions, wantDerivedKey);
+        try (S3ObjectWriteGuard output = new S3ObjectWriteGuard(keyOutput, expectedLength, keyPath)) {
           long metadataLatencyNs =
               getMetrics().updatePutKeyMetadataStats(startNanos);
           perf.appendMetaLatencyNanos(metadataLatencyNs);
@@ -337,15 +344,17 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           output.checkContentSha256(multiDigestInputStream, amzContentSha256Header);
           output.markTransferComplete();
         }
+        lifecycleExpiration = keyOutput.getCommitInfo().flatMap(OmKeyCommitInfo::getLifecycleExpiration);
       }
       getMetrics().incPutKeySuccessLength(putLength);
       perf.appendSizeBytes(putLength);
       long opLatencyNs = getMetrics().updateCreateKeySuccessStats(startNanos);
       perf.appendOpLatencyNanos(opLatencyNs);
-      return ServerSideEncryption.withHeaders(Response.ok()
+      ResponseBuilder responseBuilder = Response.ok()
           .header(HttpHeaders.ETAG, wrapInQuotes(md5Hash))
-          .status(HttpStatus.SC_OK)
-          .build(), sseHeaders);
+          .status(HttpStatus.SC_OK);
+      addExpirationIfAny(responseBuilder, lifecycleExpiration);
+      return ServerSideEncryption.withHeaders(responseBuilder.build(), sseHeaders);
     } catch (IOException | RuntimeException ex) {
       if (copyHeader != null) {
         getMetrics().updateCopyObjectFailureStats(startNanos);
@@ -491,7 +500,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       addStoredObjectHeaders(responseBuilder, keyDetails);
 
       addLastModifiedDate(responseBuilder, keyDetails);
-      addExpirationIfAny(responseBuilder, readResult);
+      addExpirationIfAny(responseBuilder, readResult.getLifecycleExpiration());
       addTagCountIfAny(responseBuilder, keyDetails);
       addCustomMetadataHeaders(responseBuilder, keyDetails);
       ServerSideEncryption.readHeaders(keyDetails).forEach(responseBuilder::header);
@@ -541,8 +550,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
    * As in AWS S3, the rule ID is URL-encoded. The header is omitted if the expiry year has more than four digits,
    * which the RFC 1123 date cannot represent.
    */
-  static void addExpirationIfAny(ResponseBuilder responseBuilder, S3KeyReadResult<?> readResult) {
-    readResult.getLifecycleExpiration()
+  static void addExpirationIfAny(ResponseBuilder responseBuilder, Optional<LifecycleExpirationInfo> expiration) {
+    expiration
         .flatMap(ObjectEndpoint::formatExpirationHeader)
         .ifPresent(value -> responseBuilder.header(EXPIRATION_HEADER, value));
   }
@@ -558,6 +567,23 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     } catch (UnsupportedEncodingException e) {
       throw new IllegalStateException("UTF-8 encoding is not supported", e);
     }
+  }
+
+  /**
+   * Adds the x-amz-abort-date and x-amz-abort-rule-id headers of a multipart upload that a bucket lifecycle rule
+   * aborts. Either both headers are added or none: an abort time after year 9999 cannot be written as an HTTP-date.
+   */
+  static void addAbortHeadersIfAny(ResponseBuilder responseBuilder, @Nullable LifecycleAbortInfo abortInfo) {
+    if (abortInfo == null) {
+      return;
+    }
+    ZonedDateTime abortTime = abortInfo.getAbortTime().atZone(ZoneId.of(OzoneConsts.OZONE_TIME_ZONE));
+    if (abortTime.getYear() > 9999) {
+      return;
+    }
+    responseBuilder
+        .header(ABORT_DATE_HEADER, RFC1123Util.FORMAT.format(abortTime))
+        .header(ABORT_RULE_ID_HEADER, abortInfo.getRuleId());
   }
 
   /**
@@ -769,7 +795,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     addStoredObjectHeaders(response, key);
 
     addLastModifiedDate(response, key);
-    addExpirationIfAny(response, readResult);
+    addExpirationIfAny(response, readResult.getLifecycleExpiration());
     addTagCountIfAny(response, key);
     addCustomMetadataHeaders(response, key);
     ServerSideEncryption.readHeaders(key).forEach(response::header);
@@ -881,8 +907,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       auditWriteSuccess(context.getAction());
       getMetrics().updateInitMultipartUploadSuccessStats(startNanos);
-      return ServerSideEncryption.withHeaders(Response.status(Status.OK).entity(
-          multipartUploadInitiateResponse).build(), sseHeaders);
+      ResponseBuilder responseBuilder = Response.status(Status.OK).entity(multipartUploadInitiateResponse);
+      addAbortHeadersIfAny(responseBuilder, multipartInfo.getLifecycleAbortInfo());
+      return ServerSideEncryption.withHeaders(responseBuilder.build(), sseHeaders);
     } catch (OMException ex) {
       auditWriteFailure(context.getAction(), ex);
       getMetrics().updateInitMultipartUploadFailureStats(startNanos);
@@ -1347,6 +1374,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       if (StringUtils.isEmpty(metadataCopyDirective) || metadataCopyDirective.equals(CopyDirective.COPY.name())) {
         // The custom metadata will be copied from the source key
         customMetadata = new HashMap<>(sourceKeyDetails.getMetadata());
+        customMetadata.remove(OmKeyInfo.COMPLETED_UPLOAD_ID);
+        customMetadata.remove(OmKeyInfo.COMPLETED_UPLOAD_PARTS);
       } else if (metadataCopyDirective.equals(CopyDirective.REPLACE.name())) {
         // Replace the metadata with the metadata form the request headers
         customMetadata = getCustomMetadataFromHeaders(getHeaders().getRequestHeaders());
