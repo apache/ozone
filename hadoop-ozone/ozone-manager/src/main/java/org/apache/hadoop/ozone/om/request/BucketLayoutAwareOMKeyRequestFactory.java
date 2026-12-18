@@ -56,6 +56,7 @@ import org.apache.hadoop.ozone.om.request.s3.multipart.S3MultipartUploadCommitPa
 import org.apache.hadoop.ozone.om.request.s3.multipart.S3MultipartUploadCommitPartRequestWithFSO;
 import org.apache.hadoop.ozone.om.request.s3.multipart.S3MultipartUploadCompleteRequest;
 import org.apache.hadoop.ozone.om.request.s3.multipart.S3MultipartUploadCompleteRequestWithFSO;
+import org.apache.hadoop.ozone.om.request.s3.objectlock.S3PutObjectLegalHoldRequest;
 import org.apache.hadoop.ozone.om.request.s3.tagging.S3DeleteObjectTaggingRequest;
 import org.apache.hadoop.ozone.om.request.s3.tagging.S3DeleteObjectTaggingRequestWithFSO;
 import org.apache.hadoop.ozone.om.request.s3.tagging.S3PutObjectTaggingRequest;
@@ -209,6 +210,9 @@ public final class BucketLayoutAwareOMKeyRequestFactory {
     addRequestClass(Type.DeleteObjectTagging,
         S3DeleteObjectTaggingRequestWithFSO.class,
         BucketLayout.FILE_SYSTEM_OPTIMIZED);
+
+    // PutObjectLegalHold: Object Lock only supports OBJECT_STORE buckets.
+    addRequestClass(Type.PutObjectLegalHold, S3PutObjectLegalHoldRequest.class, BucketLayout.OBJECT_STORE);
 
   }
 
