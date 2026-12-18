@@ -100,7 +100,6 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
       if (ozoneManager.getAclsEnabled()) {
         checkRetentionAccess(ozoneManager, bucket, resolved);
       }
-      validateObjectLockBucket(bucket);
 
       SetObjectRetentionRequest.Builder prepared = request.toBuilder()
           .setKeyArgs(resolved)

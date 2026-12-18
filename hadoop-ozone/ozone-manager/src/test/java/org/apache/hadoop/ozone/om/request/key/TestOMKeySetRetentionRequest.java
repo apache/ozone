@@ -198,8 +198,8 @@ class TestOMKeySetRetentionRequest extends OMKeyRequestTests {
   @Test
   void rejectsBucketWithoutObjectLock() throws Exception {
     addBucket(false);
-    OMException error = assertThrows(OMException.class, () -> prepare(fixed(GOVERNANCE, 5), false));
-    assertEquals(OMException.ResultCodes.INVALID_REQUEST, error.getResult());
+
+    assertEquals(INVALID_REQUEST, apply(fixed(GOVERNANCE, 5), false, 2));
   }
 
   @ParameterizedTest
