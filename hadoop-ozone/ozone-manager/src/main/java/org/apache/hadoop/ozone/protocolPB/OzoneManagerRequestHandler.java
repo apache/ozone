@@ -1079,6 +1079,9 @@ public class OzoneManagerRequestHandler implements RequestHandler {
     response.setNextPartNumberMarker(
         omMultipartUploadListParts.getNextPartNumberMarker());
     response.setIsTruncated(omMultipartUploadListParts.isTruncated());
+    if (omMultipartUploadListParts.getLifecycleAbortInfo() != null) {
+      response.setLifecycleAbort(omMultipartUploadListParts.getLifecycleAbortInfo().getProtobuf());
+    }
 
     return response.addAllPartsList(partInfoList).build();
 
