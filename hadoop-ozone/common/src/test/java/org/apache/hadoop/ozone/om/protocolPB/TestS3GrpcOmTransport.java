@@ -280,27 +280,35 @@ public class TestS3GrpcOmTransport {
 
   @Test
   public void testNotLeaderExceptionGoesToSuggestedLeader() throws Exception {
-    configureHaOmService("om0", "om1", "om2");
+    List<String> configured = Arrays.asList("om0", "om1", "om2");
+    configureHaOmService(configured.toArray(new String[0]));
+    Channel[] channels = new Channel[configured.size()];
+    client = createClient(channels);
 
-    AtomicInteger om0Count = new AtomicInteger();
-    AtomicInteger om1Count = new AtomicInteger();
+    // The provider shuffles the OMs. Skip the next round-robin candidate when suggesting a leader.
+    List<String> order = new ArrayList<>(client.getOmFailoverProxyProvider().getOMProxyMap().getNodeIds());
+    String initial = order.get(0);
+    String suggestedLeader = order.get(2);
+    setInitialLeader(initial);
+
+    int initialIndex = configured.indexOf(initial);
+    int leaderIndex = configured.indexOf(suggestedLeader);
+    AtomicInteger initialCount = new AtomicInteger();
+    AtomicInteger skippedCount = new AtomicInteger();
     AtomicInteger leaderRequestCount = new AtomicInteger();
     OMNotLeaderException notLeaderException =
-        new OMNotLeaderException(RaftPeerId.valueOf("om0"), RaftPeerId.valueOf("om2"), null);
-
-    client = createClient(
-        createNotLeaderNodeChannel(om0Count, notLeaderException),
-        createNotLeaderNodeChannel(om1Count, notLeaderException),
-        createNodeChannel("om2", leaderRequestCount, new AtomicReference<>()));
-    setInitialLeader("om0");
+        new OMNotLeaderException(RaftPeerId.valueOf(initial), RaftPeerId.valueOf(suggestedLeader), null);
+    channels[initialIndex] = createNotLeaderNodeChannel(initialCount, notLeaderException);
+    channels[configured.indexOf(order.get(1))] = createNotLeaderNodeChannel(skippedCount, notLeaderException);
+    channels[leaderIndex] = createNodeChannel(suggestedLeader, leaderRequestCount, new AtomicReference<>());
     assertTrue(channelFactoryPorts.isEmpty());
 
     OMResponse response = client.submitRequest(arbitraryOmRequest());
 
-    assertEquals(Arrays.asList(BASE_PORT, BASE_PORT + 2), channelFactoryPorts);
-    assertEquals("om2", response.getLeaderOMNodeId());
-    assertEquals(1, om0Count.get());
-    assertEquals(0, om1Count.get());
+    assertEquals(Arrays.asList(BASE_PORT + initialIndex, BASE_PORT + leaderIndex), channelFactoryPorts);
+    assertEquals(suggestedLeader, response.getLeaderOMNodeId());
+    assertEquals(1, initialCount.get());
+    assertEquals(0, skippedCount.get());
     assertEquals(1, leaderRequestCount.get());
   }
 
