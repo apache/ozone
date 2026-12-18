@@ -220,6 +220,7 @@ import software.amazon.awssdk.services.s3.model.PutBucketTaggingRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectTaggingRequest;
+import software.amazon.awssdk.services.s3.model.S3Error;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.model.Tag;
@@ -1049,6 +1050,41 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
     assertThrows(NoSuchKeyException.class, () -> s3Client.headObject(
         b -> b.bucket(bucketName).key(keyName)));
+  }
+
+  @ParameterizedTest
+  @EnumSource(BucketLayout.class)
+  public void testDeleteObjectsWithMixedETags(BucketLayout layout) throws Exception {
+    final String bucketName = getBucketName();
+    try (OzoneClient client = cluster.newClient()) {
+      client.getObjectStore().getS3Volume().createBucket(bucketName,
+          BucketArgs.newBuilder().setBucketLayout(layout).build());
+    }
+    String staleETag = s3Client.putObject(
+        b -> b.bucket(bucketName).key("overwritten"), RequestBody.fromString("old")).eTag();
+    String currentETag = s3Client.putObject(
+        b -> b.bucket(bucketName).key("overwritten"), RequestBody.fromString("new")).eTag();
+    String matchingETag = s3Client.putObject(
+        b -> b.bucket(bucketName).key("match"), RequestBody.fromString("match")).eTag();
+    s3Client.putObject(b -> b.bucket(bucketName).key("plain"), RequestBody.fromString("plain"));
+    s3Client.putObject(b -> b.bucket(bucketName).key("wildcard"), RequestBody.fromString("wildcard"));
+
+    DeleteObjectsResponse response = s3Client.deleteObjects(b -> b.bucket(bucketName).delete(d -> d.objects(
+        ObjectIdentifier.builder().key("overwritten").eTag(staleETag).build(),
+        ObjectIdentifier.builder().key("plain").build(),
+        ObjectIdentifier.builder().key("match").eTag(matchingETag).build(),
+        ObjectIdentifier.builder().key("missing-with-condition").eTag("*").build(),
+        ObjectIdentifier.builder().key("wildcard").eTag("*").build(),
+        ObjectIdentifier.builder().key("missing").build())));
+
+    assertThat(response.deleted()).extracting(DeletedObject::key)
+        .containsExactlyInAnyOrder("plain", "match", "wildcard", "missing");
+    assertThat(response.errors()).extracting(S3Error::key)
+        .containsExactlyInAnyOrder("overwritten", "missing-with-condition");
+    assertThat(response.errors()).extracting(S3Error::code).containsOnly("PreconditionFailed");
+    List<S3Object> remaining = s3Client.listObjectsV2(b -> b.bucket(bucketName)).contents();
+    assertThat(remaining).extracting(S3Object::key).containsExactly("overwritten");
+    assertEquals(currentETag, remaining.get(0).eTag());
   }
 
   @Test

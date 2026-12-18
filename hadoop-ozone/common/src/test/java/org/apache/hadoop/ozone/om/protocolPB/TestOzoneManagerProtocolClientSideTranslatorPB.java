@@ -57,6 +57,7 @@ import org.apache.hadoop.ozone.om.helpers.BucketDeletedBytes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AllocateBlockResponse;
@@ -582,6 +583,20 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
     assertThat(errors).hasSize(1).containsKey("key2");
     assertThat(errors.get("key2").getCode()).isEqualTo(ResultCodes.ACCESS_DENIED.name());
     assertThat(errors.get("key2").getMessage()).isEqualTo("ACL check failed");
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {-1, 0, 2})
+  void testDeleteKeysRejectsErrorForWrongEntry(int index) throws IOException {
+    List<OmKeyEntry> entries = Arrays.asList(new OmKeyEntry("key1", null), new OmKeyEntry("key2", null));
+    DeleteKeyError error = DeleteKeyError.newBuilder().setKey("key2").setIndex(index)
+        .setErrorCode(ResultCodes.ETAG_MISMATCH.name()).build();
+    when(omTransport.submitRequest(any(OMRequest.class))).thenReturn(
+        OMResponse.newBuilder().setCmdType(Type.DeleteKeys).setStatus(Status.PARTIAL_DELETE).setSuccess(false)
+            .setDeleteKeysResponse(DeleteKeysResponse.newBuilder().setStatus(false).addErrors(error)).build());
+
+    assertThatThrownBy(() -> pb.deleteKeyEntries("vol", "bucket", entries, true))
+        .isInstanceOf(IOException.class).hasMessageContaining("Invalid DeleteKeys error index");
   }
 
   @Test
