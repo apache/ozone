@@ -47,6 +47,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.commons.lang3.RandomUtils;
 import org.apache.hadoop.hdds.HddsConfigKeys;
@@ -72,12 +73,17 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs.Builder;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
+import org.apache.hadoop.ozone.om.helpers.OmLCAbortIncompleteMultipartUpload;
+import org.apache.hadoop.ozone.om.helpers.OmLCFilter;
+import org.apache.hadoop.ozone.om.helpers.OmLCRule;
+import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUpload;
@@ -89,6 +95,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
+import org.apache.hadoop.ozone.om.service.KeyLifecycleServiceConfig;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.apache.ozone.test.OzoneTestBase;
@@ -126,6 +133,8 @@ class TestKeyManagerUnit extends OzoneTestBase {
     ExitUtils.disableSystemExit();
     OzoneConfiguration configuration = new OzoneConfiguration();
     configuration.set(HddsConfigKeys.OZONE_METADATA_DIRS, testDir.toString());
+    // ListParts returns the lifecycle abort info only while the lifecycle service is enabled.
+    configuration.setBoolean(KeyLifecycleServiceConfig.Keys.ENABLED, true);
     containerClient = mock(StorageContainerLocationInternalInterface.class);
     blockClient = mock(ScmBlockLocationProtocol.class);
     InnerNode.Factory factory = InnerNodeImpl.FACTORY;
@@ -189,6 +198,7 @@ class TestKeyManagerUnit extends OzoneTestBase {
 
     assertEquals(0,
         omMultipartUploadListParts.getPartInfoList().size());
+    assertNull(omMultipartUploadListParts.getLifecycleAbortInfo());
   }
 
   @Test
@@ -244,6 +254,65 @@ class TestKeyManagerUnit extends OzoneTestBase {
     assertEquals(5,
         omMultipartUploadListParts.getPartInfoList().size());
 
+  }
+
+  @Test
+  public void listPartsReturnsLifecycleAbortInfo() throws IOException {
+    final String volume = volumeName();
+    final String bucket = "bucketForAbortInfo";
+    final String key = "dir/key1";
+    createBucket(metadataManager, volume, bucket);
+    // A rule with a tag filter, so that ListParts has to read the tags of the upload from its open key.
+    OmLCRule rule = new OmLCRule.Builder()
+        .setId("abort-tagged")
+        .setEnabled(true)
+        .setFilter(new OmLCFilter.Builder().setTag("env", "dev").build())
+        .setAction(new OmLCAbortIncompleteMultipartUpload.Builder().setDaysAfterInitiation(7).build())
+        .build();
+    String bucketKey = metadataManager.getBucketKey(volume, bucket);
+    OmLifecycleConfiguration configuration = new OmLifecycleConfiguration.Builder()
+        .setVolume(volume)
+        .setBucket(bucket)
+        .setBucketLayout(BucketLayout.DEFAULT)
+        .setCreationTime(Time.now())
+        .addRule(rule)
+        .build();
+    metadataManager.getLifecycleConfigurationTable().put(bucketKey, configuration);
+
+    OmMultipartInfo omMultipartInfo = writeClient.initiateMultipartUpload(new OmKeyArgs.Builder()
+        .setVolumeName(volume)
+        .setBucketName(bucket)
+        .setKeyName(key)
+        .setReplicationConfig(RatisReplicationConfig.getInstance(ReplicationFactor.THREE))
+        .setAcls(new ArrayList<>())
+        .setOwnerName(UserGroupInformation.getCurrentUser().getShortUserName())
+        .addTag("env", "dev")
+        .build());
+    LifecycleAbortInfo listPartsAbortInfo =
+        writeClient.listParts(volume, bucket, key, omMultipartInfo.getUploadID(), 0, 10).getLifecycleAbortInfo();
+
+    Instant abortTime = Instant.ofEpochMilli(metadataManager.getMultipartInfoTable()
+        .get(metadataManager.getMultipartKey(volume, bucket, key, omMultipartInfo.getUploadID()))
+        .getCreationTime() + TimeUnit.DAYS.toMillis(7));
+    assertEquals(abortTime, omMultipartInfo.getLifecycleAbortInfo().getAbortTime());
+    assertEquals("abort-tagged", omMultipartInfo.getLifecycleAbortInfo().getRuleId());
+    assertEquals(abortTime, listPartsAbortInfo.getAbortTime());
+    assertEquals("abort-tagged", listPartsAbortInfo.getRuleId());
+
+    // An upload in the legacy format is returned by another branch of ListParts.
+    final String legacyKey = "dir/key2";
+    String legacyUploadID = addinitMultipartUploadToCache(volume, bucket, legacyKey).getUploadID();
+    OmKeyInfo legacyOpenKey = OMRequestTestUtils.createOmKeyInfo(volume, bucket, legacyKey,
+        RatisReplicationConfig.getInstance(ReplicationFactor.THREE)).addTag("env", "dev").build();
+    OMRequestTestUtils.addMultipartKeyToOpenKeyTable(false, legacyOpenKey, legacyUploadID, 0L, metadataManager);
+    assertEquals("abort-tagged",
+        writeClient.listParts(volume, bucket, legacyKey, legacyUploadID, 0, 10).getLifecycleAbortInfo().getRuleId());
+
+    // A failed lookup only leaves the abort info out. Here the stored configuration does not pass validation, as it
+    // has the same rule twice; the lifecycle service skips such a configuration, so the rule aborts no upload.
+    metadataManager.getLifecycleConfigurationTable().put(bucketKey, OmLifecycleConfiguration.getFromProtobuf(
+        configuration.getProtobuf().toBuilder().addRules(configuration.getProtobuf().getRules(0)).build()));
+    assertNull(writeClient.listParts(volume, bucket, legacyKey, legacyUploadID, 0, 10).getLifecycleAbortInfo());
   }
 
   private String volumeName() {
