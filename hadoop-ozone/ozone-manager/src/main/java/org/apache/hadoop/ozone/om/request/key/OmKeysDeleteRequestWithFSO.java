@@ -18,12 +18,9 @@
 package org.apache.hadoop.ozone.om.request.key;
 
 import static org.apache.hadoop.ozone.OzoneConsts.DELETED_HSYNC_KEY;
-import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.OK;
-import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.PARTIAL_DELETE;
 
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.apache.commons.lang3.tuple.Pair;
@@ -34,7 +31,6 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
-import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleScanState;
@@ -161,27 +157,10 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
   }
 
   @Nonnull @Override
-  protected OMClientResponse getOmClientResponse(OzoneManager ozoneManager,
-      List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList,
-      OzoneManagerProtocolProtos.OMResponse.Builder omResponse,
-      OzoneManagerProtocolProtos.DeleteKeyArgs.Builder unDeletedKeys,
-      Map<String, ErrorInfo> keyToErrors,
-      boolean deleteStatus, OmBucketInfo omBucketInfo, long volumeId, Map<String,
-      OmKeyInfo> openKeyInfoMap, OmLifecycleScanState state) {
-    OMClientResponse omClientResponse;
-    List<OzoneManagerProtocolProtos.DeleteKeyError> deleteKeyErrors = new ArrayList<>();
-    for (Map.Entry<String, ErrorInfo>  key : keyToErrors.entrySet()) {
-      deleteKeyErrors.add(OzoneManagerProtocolProtos.DeleteKeyError.newBuilder()
-          .setKey(key.getKey()).setErrorCode(key.getValue().getCode())
-          .setErrorMsg(key.getValue().getMessage()).build());
-    }
-    omClientResponse = new OMKeysDeleteResponseWithFSO(omResponse
-        .setDeleteKeysResponse(
-            OzoneManagerProtocolProtos.DeleteKeysResponse.newBuilder()
-                .setStatus(deleteStatus).setUnDeletedKeys(unDeletedKeys).addAllErrors(deleteKeyErrors))
-        .setStatus(deleteStatus ? OK : PARTIAL_DELETE).setSuccess(deleteStatus)
-        .build(), omKeyInfoList, dirList,
-        omBucketInfo.copyObject(), volumeId, openKeyInfoMap, state);
-    return omClientResponse;
+  protected OMClientResponse getOmClientResponse(List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList,
+      OzoneManagerProtocolProtos.OMResponse omResponse, OmBucketInfo omBucketInfo, long volumeId,
+      Map<String, OmKeyInfo> openKeyInfoMap, OmLifecycleScanState state) {
+    return new OMKeysDeleteResponseWithFSO(omResponse, omKeyInfoList, dirList, omBucketInfo.copyObject(), volumeId,
+        openKeyInfoMap, state);
   }
 }
