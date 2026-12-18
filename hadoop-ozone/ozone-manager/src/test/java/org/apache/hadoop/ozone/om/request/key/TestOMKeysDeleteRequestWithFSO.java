@@ -229,7 +229,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   public void testS3RequestKeepsNonEmptyDirectories() throws Exception {
     addFile("a/b", "file");
 
-    OMResponse response = deleteWithS3Authentication("a/", "a/b/");
+    OMResponse response = deleteKeys(true, "a/", "a/b/");
 
     // S3 has no directories, so a non-empty one is not an object that could not be deleted.
     assertEquals(Status.OK, response.getStatus());
@@ -242,11 +242,23 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   }
 
   @Test
+  public void testNonS3RequestDeletesDirectoryRecursively() throws Exception {
+    addFile("a/b", "file");
+
+    OMResponse response = deleteKeys(false, "a/");
+
+    assertEquals(Status.OK, response.getStatus());
+    for (String key : Arrays.asList("a/", "a/b/", "a/b/file")) {
+      assertNull(getFileStatus(key), key);
+    }
+  }
+
+  @Test
   public void testS3RequestDeletesDirectoriesEmptiedByTheRequest() throws Exception {
     addFile("a/b", "file");
 
     // A listing returns each directory before its contents.
-    OMResponse response = deleteWithS3Authentication("a/", "a/b/", "a/b/file");
+    OMResponse response = deleteKeys(true, "a/", "a/b/", "a/b/file");
 
     assertEquals(Status.OK, response.getStatus());
     for (String key : Arrays.asList("a/", "a/b/", "a/b/file")) {
@@ -258,7 +270,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   public void testS3RequestDeletesFileWithoutDirectories() throws Exception {
     addFile("a/b", "file");
 
-    OMResponse response = deleteWithS3Authentication("a/b/file");
+    OMResponse response = deleteKeys(true, "a/b/file");
 
     assertEquals(Status.OK, response.getStatus());
     assertNull(getFileStatus("a/b/file"));
@@ -283,7 +295,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
         omMetadataManager.getBucketId(volumeName, bucketName), parentId, "file");
     omMetadataManager.getKeyTable(getBucketLayout()).addCacheEntry(new CacheKey<>(fileKey), CacheValue.get(1L, file));
 
-    OMResponse response = deleteWithS3Authentication("p/", "p/d/");
+    OMResponse response = deleteKeys(true, "p/", "p/d/");
 
     assertEquals(Status.OK, response.getStatus());
     assertNotNull(getFileStatus("p/"));
@@ -313,7 +325,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     doReturn(dirTableEvictedAfterScan).when(metadataManager).getDirectoryTable();
     when(ozoneManager.getMetadataManager()).thenReturn(metadataManager);
 
-    OMResponse response = deleteWithS3Authentication("p/", "p/d/");
+    OMResponse response = deleteKeys(true, "p/", "p/d/");
 
     // Every OM has to delete p/, whether or not it has evicted p/d/ by then.
     assertEquals(Status.OK, response.getStatus());
@@ -327,7 +339,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     OMVersionManager versionManager = OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager();
     when(ozoneManager.getVersionManager()).thenReturn(versionManager);
 
-    OMResponse response = deleteWithS3Authentication("a/");
+    OMResponse response = deleteKeys(true, "a/");
 
     // An older OM deletes recursively, and until finalization every OM has to apply the request the same way.
     assertEquals(Status.OK, response.getStatus());
@@ -353,15 +365,15 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     OMRequestTestUtils.addFileToKeyTable(false, false, fileName, file, -1, 50, omMetadataManager);
   }
 
-  /** Deletes the keys with a request that carries S3 authentication, as every request of S3 Gateway does. */
-  private OMResponse deleteWithS3Authentication(String... keys) throws Exception {
-    OMRequest request = OMRequest.newBuilder().setClientId(UUID.randomUUID().toString()).setCmdType(DeleteKeys)
-        .setS3Authentication(S3Authentication.getDefaultInstance())
+  private OMResponse deleteKeys(boolean s3, String... keys) throws Exception {
+    OMRequest.Builder request = OMRequest.newBuilder().setClientId(UUID.randomUUID().toString()).setCmdType(DeleteKeys)
         .setDeleteKeysRequest(DeleteKeysRequest.newBuilder()
             .setDeleteKeys(DeleteKeyArgs.newBuilder()
-                .setVolumeName(volumeName).setBucketName(bucketName).addAllKeys(Arrays.asList(keys))))
-        .build();
-    OMClientResponse response = getOmKeysDeleteRequest(request).validateAndUpdateCache(ozoneManager, 100L);
+                .setVolumeName(volumeName).setBucketName(bucketName).addAllKeys(Arrays.asList(keys))));
+    if (s3) {
+      request.setS3Authentication(S3Authentication.getDefaultInstance());
+    }
+    OMClientResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
     try (BatchOperation batchOperation = omMetadataManager.getStore().initBatchOperation()) {
       response.checkAndUpdateDB(omMetadataManager, batchOperation);
       omMetadataManager.getStore().commitBatchOperation(batchOperation);
