@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -923,8 +924,7 @@ public final class OMFileRequest {
   public static boolean hasChildren(OmKeyInfo omKeyInfo,
                                     OMMetadataManager metaMgr)
       throws IOException {
-    return checkSubDirectoryExists(omKeyInfo, metaMgr) ||
-        checkSubFileExists(omKeyInfo, metaMgr);
+    return hasChildren(omKeyInfo, metaMgr, Collections.emptySet());
   }
 
   /**
@@ -940,8 +940,8 @@ public final class OMFileRequest {
       return true;
     }
     final String seekInDB = metaMgr.getOzonePathKey(volumeId, bucketId, objectId, "");
-    return hasSubDirectoryInDB(metaMgr.getDirectoryTable(), seekInDB, objectId)
-        || hasSubFileInDB(metaMgr.getFileTable(), seekInDB, objectId);
+    return hasSubDirectoryInDB(metaMgr.getDirectoryTable(), seekInDB, objectId, Collections.emptySet())
+        || hasSubFileInDB(metaMgr.getFileTable(), seekInDB, objectId, Collections.emptySet());
   }
 
   /**
@@ -965,8 +965,15 @@ public final class OMFileRequest {
     }
   }
 
-  private static boolean checkSubDirectoryExists(OmKeyInfo omKeyInfo,
-      OMMetadataManager metaMgr) throws IOException {
+  /** Ignore FSO paths already deleted by earlier entries in the batch but still visible in the cache and DB. */
+  public static boolean hasChildren(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr, Set<String> deletedPaths)
+      throws IOException {
+    return checkSubDirectoryExists(omKeyInfo, metaMgr, deletedPaths) ||
+        checkSubFileExists(omKeyInfo, metaMgr, deletedPaths);
+  }
+
+  private static boolean checkSubDirectoryExists(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr,
+      Set<String> deletedPaths) throws IOException {
     // Check all dirTable cache for any sub paths.
     Table dirTable = metaMgr.getDirectoryTable();
     Iterator<Map.Entry<CacheKey<String>, CacheValue<OmDirectoryInfo>>>
@@ -979,8 +986,8 @@ public final class OMFileRequest {
       if (cacheOmDirInfo == null) {
         continue;
       }
-      if (isImmediateChild(cacheOmDirInfo.getParentObjectID(),
-              omKeyInfo.getObjectID())) {
+      if (isImmediateChild(cacheOmDirInfo.getParentObjectID(), omKeyInfo.getObjectID()) &&
+          !deletedPaths.contains(cacheOmDirInfo.getPath())) {
         return true; // found a sub path directory
       }
     }
@@ -991,11 +998,11 @@ public final class OMFileRequest {
     // Check dirTable entries for any sub paths.
     String seekDirInDB = metaMgr.getOzonePathKey(volumeId, bucketId,
             omKeyInfo.getObjectID(), "");
-    return hasSubDirectoryInDB(metaMgr.getDirectoryTable(), seekDirInDB, omKeyInfo.getObjectID());
+    return hasSubDirectoryInDB(metaMgr.getDirectoryTable(), seekDirInDB, omKeyInfo.getObjectID(), deletedPaths);
   }
 
   private static boolean hasSubDirectoryInDB(Table<String, OmDirectoryInfo> dirTable, String seekDirInDB,
-      long parentId) throws IOException {
+      long parentId, Set<String> deletedPaths) throws IOException {
     try (TableIterator<String, ? extends
         Table.KeyValue<String, OmDirectoryInfo>>
             iterator = dirTable.iterator(seekDirInDB)) {
@@ -1013,7 +1020,7 @@ public final class OMFileRequest {
         // The iterator is a point-in-time view of the DB, so the child may have been deleted since it was opened.
         // isExist first looks in the cache, where an unflushed delete leaves a marker, and then reads the DB again,
         // which covers a delete that the double buffer has flushed and evicted from the cache in the meantime.
-        if (!dirTable.isExist(dbKey)) {
+        if (deletedPaths.contains(dirInfo.getPath()) || !dirTable.isExist(dbKey)) {
           continue;
         }
 
@@ -1024,8 +1031,7 @@ public final class OMFileRequest {
     return false; // no sub paths found
   }
 
-  private static boolean checkSubFileExists(OmKeyInfo omKeyInfo,
-                                            OMMetadataManager metaMgr)
+  private static boolean checkSubFileExists(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr, Set<String> deletedPaths)
       throws IOException {
     BucketLayout bucketLayout =
         getBucketLayout(metaMgr, omKeyInfo.getVolumeName(),
@@ -1042,8 +1048,8 @@ public final class OMFileRequest {
       if (cacheOmFileInfo == null) {
         continue;
       }
-      if (isImmediateChild(cacheOmFileInfo.getParentObjectID(),
-              omKeyInfo.getObjectID())) {
+      if (isImmediateChild(cacheOmFileInfo.getParentObjectID(), omKeyInfo.getObjectID()) &&
+          !deletedPaths.contains(cacheOmFileInfo.getPath())) {
         return true; // found a sub path file
       }
     }
@@ -1054,11 +1060,11 @@ public final class OMFileRequest {
     // Check fileTable entries for any sub paths.
     String seekFileInDB = metaMgr.getOzonePathKey(volumeId, bucketId,
             omKeyInfo.getObjectID(), "");
-    return hasSubFileInDB(metaMgr.getKeyTable(bucketLayout), seekFileInDB, omKeyInfo.getObjectID());
+    return hasSubFileInDB(metaMgr.getKeyTable(bucketLayout), seekFileInDB, omKeyInfo.getObjectID(), deletedPaths);
   }
 
-  private static boolean hasSubFileInDB(Table<String, OmKeyInfo> fileTable, String seekFileInDB, long parentId)
-      throws IOException {
+  private static boolean hasSubFileInDB(Table<String, OmKeyInfo> fileTable, String seekFileInDB, long parentId,
+      Set<String> deletedPaths) throws IOException {
     try (TableIterator<String, Table.KeyValue<String, OmKeyInfo>>
             iterator = fileTable.iterator(seekFileInDB)) {
 
@@ -1073,7 +1079,7 @@ public final class OMFileRequest {
         }
 
         // Same as in hasSubDirectoryInDB: the child may have been deleted since the iterator was opened.
-        if (!fileTable.isExist(dbKey)) {
+        if (deletedPaths.contains(fileInfo.getPath()) || !fileTable.isExist(dbKey)) {
           continue;
         }
 

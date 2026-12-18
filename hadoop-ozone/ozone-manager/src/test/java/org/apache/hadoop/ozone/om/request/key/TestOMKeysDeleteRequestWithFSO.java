@@ -24,8 +24,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
@@ -38,10 +40,13 @@ import java.util.Map;
 import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
+import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
+import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
@@ -55,6 +60,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RequestSource;
@@ -62,7 +68,10 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authe
 import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.rocksdb.RocksDBException;
 
 /**
  * Class tests OMKeysDeleteRequestWithFSO.
@@ -125,6 +134,83 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     OmKeysDeleteRequestWithFSO omKeysDeleteRequest =
         new OmKeysDeleteRequestWithFSO(omRequest, getBucketLayout());
     checkDeleteKeysResponse(omKeysDeleteRequest);
+  }
+
+  @Test
+  void testDirectoryReadFailureAbortsBatch() throws Exception {
+    createPreRequisites();
+    Table<String, OmDirectoryInfo> directories = spy(omMetadataManager.getDirectoryTable());
+    when(omMetadataManager.getDirectoryTable()).thenReturn(directories);
+    doThrow(new RocksDatabaseException("Directory scan failed", new RocksDBException("Read failed")))
+        .when(directories).iterator(anyString());
+    OMRequest.Builder request = getOmRequest().toBuilder();
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("dir0/file0"))
+        .addEntries(KeyEntry.newBuilder().setKey("dir1/"))
+        .addEntries(KeyEntry.newBuilder().setKey("dir2/file2").setExpectedETag("*"));
+    OMKeysDeleteRequest delete = getOmKeysDeleteRequest(request.build());
+
+    OzoneManagerProtocolProtos.OMResponse response = delete.validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
+
+    assertEquals(Status.METADATA_ERROR, response.getStatus());
+    assertEquals(0, response.getDeleteKeysResponse().getErrorsCount());
+    assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "dir0/file0"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testMixedDeletePreservesNonEmptyDirectory(boolean denyConditionalKey) throws Exception {
+    createPreRequisites();
+    if (denyConditionalKey) {
+      OMException denied = new OMException("Denied", OMException.ResultCodes.PERMISSION_DENIED);
+      failAclChecks(Collections.singletonMap("dir1/file1", denied));
+    }
+    OMRequest.Builder request = getOmRequest().toBuilder();
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("dir0/"))
+        .addEntries(KeyEntry.newBuilder().setKey("dir1/file1").setExpectedETag("expected"));
+    OMRequest checked = preExecute(getOmKeysDeleteRequest(request.build()));
+    OMKeysDeleteRequest delete = getOmKeysDeleteRequest(checked);
+
+    OzoneManagerProtocolProtos.OMResponse response = delete.validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
+
+    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    assertEquals(2, response.getDeleteKeysResponse().getErrorsCount());
+    assertEquals("DIRECTORY_NOT_EMPTY", response.getDeleteKeysResponse().getErrors(0).getErrorCode());
+    if (denyConditionalKey) {
+      assertEquals("ACCESS_DENIED", response.getDeleteKeysResponse().getErrors(1).getErrorCode());
+    }
+    assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "dir0/file0"));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, current, OK", "true, current, OK", "false, stale, PARTIAL_DELETE"})
+  void testMixedDeleteChildBeforeParent(boolean cacheFile, String eTag, Status expectedStatus) throws Exception {
+    when(ozoneManager.getDefaultReplicationConfig()).thenReturn(RatisReplicationConfig.getInstance(ONE));
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    long dirId = OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, "parent/dir", omMetadataManager);
+    OmKeyInfo child = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, "child", replicationConfig)
+        .setParentObjectID(dirId).setObjectID(dirId + 1).addMetadata(OzoneConsts.ETAG, "current").build();
+    String fileKey = OMRequestTestUtils.addFileToKeyTable(false, cacheFile, "child", child, -1, 50L, omMetadataManager);
+    DeleteKeyArgs.Builder keys = DeleteKeyArgs.newBuilder().setVolumeName(volumeName).setBucketName(bucketName)
+        .addEntries(KeyEntry.newBuilder().setKey("parent/dir/child").setExpectedETag(eTag))
+        .addEntries(KeyEntry.newBuilder().setKey("parent/dir/"))
+        .addEntries(KeyEntry.newBuilder().setKey("parent/"));
+    OMRequest request = OMRequest.newBuilder().setClientId(UUID.randomUUID().toString()).setCmdType(DeleteKeys)
+        .setDeleteKeysRequest(DeleteKeysRequest.newBuilder().setDeleteKeys(keys)).build();
+    OMKeysDeleteRequest delete = getOmKeysDeleteRequest(request);
+
+    OzoneManagerProtocolProtos.OMResponse response = delete.validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
+
+    assertEquals(expectedStatus, response.getStatus());
+    if (expectedStatus == Status.OK) {
+      assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(fileKey));
+      assertNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "parent/"));
+      assertEquals(3, ozoneManager.getMetrics().getNumKeyDeletes());
+    } else {
+      assertEquals(3, response.getDeleteKeysResponse().getErrorsCount());
+      assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "parent/dir/child"));
+    }
   }
 
   @Test

@@ -168,7 +168,6 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.management.ObjectName;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.crypto.key.KeyProvider;
@@ -5550,34 +5549,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     return new ResolvedBucket(requested.getVolumeName(), requested.getBucketName(), resolved, linkChain);
   }
 
-  // TODO : The Pair overloads below are for callers not yet migrated to VolumeBucket.
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested)
-      throws IOException {
-    return resolveBucketLink(toVolumeBucket(requested));
-  }
-
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-      OMClientRequest omClientRequest)
-      throws IOException {
-    return resolveBucketLink(toVolumeBucket(requested), omClientRequest);
-  }
-
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-                                          boolean allowDanglingBuckets) throws IOException {
-    return resolveBucketLink(toVolumeBucket(requested), allowDanglingBuckets);
-  }
-
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-                                          boolean allowDanglingBuckets,
-                                          boolean aclEnabled)
-      throws IOException {
-    return resolveBucketLink(toVolumeBucket(requested), allowDanglingBuckets, aclEnabled);
-  }
-
-  private static VolumeBucket toVolumeBucket(Pair<String, String> volumeAndBucket) {
-    return new VolumeBucket(volumeAndBucket.getLeft(), volumeAndBucket.getRight());
-  }
-
   private OmBucketInfo resolveBucketLink(
       VolumeBucket volumeAndBucket,
       Set<VolumeBucket> visited,
@@ -5707,6 +5678,12 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
           "configured by S3Gateway");
     }
     if (!metadataManager.getVolumeTable().isExist(dbVolumeKey)) {
+      if (TransactionInfo.readTransactionInfo(metadataManager) != null) {
+        // Not a new DB: volumes change only through the Ratis log, a write here would apply on this OM alone.
+        LOG.warn("Volume {} required for S3Gateway operations does not exist, create it with ozone sh volume create.",
+            s3VolumeName);
+        return;
+      }
       // the highest transaction ID is reserved for this operation.
       long transactionID = MAX_TRXN_ID + 1;
       long objectID = OmUtils.addEpochToTxId(metadataManager.getOmEpoch(),

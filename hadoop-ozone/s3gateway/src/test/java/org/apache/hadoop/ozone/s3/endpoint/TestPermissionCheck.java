@@ -199,7 +199,7 @@ public class TestPermissionCheck {
 
     final MultiDeleteResponse response = bucketEndpoint.multiDelete("BucketName", "keyName", request);
     assertEquals(1, response.getErrors().size());
-    assertEquals("ACCESS_DENIED", response.getErrors().get(0).getCode());
+    assertEquals(S3ErrorTable.ACCESS_DENIED.getCode(), response.getErrors().get(0).getCode());
   }
 
   @ParameterizedTest
