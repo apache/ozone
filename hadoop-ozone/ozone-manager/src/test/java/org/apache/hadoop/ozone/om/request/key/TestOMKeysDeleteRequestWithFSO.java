@@ -277,17 +277,23 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   public void testS3RequestKeepsDirectoryWithUnflushedChild() throws Exception {
     long parentId = addParents("p");
     OmDirectoryInfo subDir = OMRequestTestUtils.createOmDirectoryInfo("d", parentId + 1, parentId);
-    OMRequestTestUtils.addDirKeyToDirTable(false, subDir, volumeName, bucketName, 1L, omMetadataManager);
+    String subDirKey =
+        OMRequestTestUtils.addDirKeyToDirTable(false, subDir, volumeName, bucketName, 1L, omMetadataManager);
     OmKeyInfo file = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, "file", replicationConfig)
         .setObjectID(parentId + 2).setParentObjectID(parentId).build();
-    String fileKey = omMetadataManager.getOzonePathKey(omMetadataManager.getVolumeId(volumeName),
-        omMetadataManager.getBucketId(volumeName, bucketName), parentId, "file");
+    long volumeId = omMetadataManager.getVolumeId(volumeName);
+    long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
+    String fileKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, parentId, "file");
     omMetadataManager.getFileTable().addCacheEntry(fileKey, file, 1L);
     assertEquals(Map.of(parentId, Set.of(file.getObjectID())), omMetadataManager.getCachedChildren(Set.of(parentId)));
 
     OMResponse response = deleteKeys(true, "p/", "p/d/");
 
     assertEquals(Status.OK, response.getStatus());
+    assertEquals(1, ozoneManager.getMetrics().getNumKeyDeletes());
+    String parentKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, bucketId, "p");
+    assertNotNull(omMetadataManager.getDirectoryTable().getSkipCache(parentKey));
+    assertNull(omMetadataManager.getDirectoryTable().getSkipCache(subDirKey));
     assertNotNull(getFileStatus("p/"));
     assertNotNull(getFileStatus("p/file"));
     assertNull(getFileStatus("p/d/"));

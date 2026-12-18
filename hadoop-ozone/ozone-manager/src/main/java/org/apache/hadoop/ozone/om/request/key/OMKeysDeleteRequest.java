@@ -378,7 +378,10 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       Set<OmKeyInfo> nonEmptyDirs = new HashSet<>();
       Pair<Long, Integer> quotaReleasedEmptyKeys = markKeysAsDeletedInCache(conditional, trxnLogIndex, omKeyInfoList,
           dirList, nonEmptyDirs, omMetadataManager, openKeyInfoMap);
-      deleteKeysInfo.removeAll(nonEmptyDirs);
+      if (!nonEmptyDirs.isEmpty()) {
+        dirList.removeAll(nonEmptyDirs);
+        deleteKeysInfo.removeAll(nonEmptyDirs);
+      }
       omBucketInfo.decrUsedBytes(quotaReleasedEmptyKeys.getKey(), true);
       // For empty keyInfos the quota should be released and not added to namespace.
       omBucketInfo.decrUsedNamespace(omKeyInfoList.size() + dirList.size() -
@@ -526,7 +529,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
 
   /**
    * Marks the keys to delete as deleted in the table cache.
-   * A directory that an S3 request leaves non-empty is moved from dirList to nonEmptyDirs instead.
+   * Records directories that an S3 request leaves non-empty in nonEmptyDirs.
    */
   protected Pair<Long, Integer> markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
       List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,

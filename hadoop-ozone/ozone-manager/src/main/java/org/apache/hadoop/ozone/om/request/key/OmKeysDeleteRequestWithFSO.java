@@ -23,7 +23,6 @@ import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.util.Comparator;
 import java.util.List;
-import java.util.ListIterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -153,11 +152,10 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
     final OmKeyInfo anyDir = dirList.get(0);
     final long volumeId = omMetadataManager.getVolumeId(anyDir.getVolumeName());
     final long bucketId = omMetadataManager.getBucketId(anyDir.getVolumeName(), anyDir.getBucketName());
-    for (ListIterator<OmKeyInfo> dirs = dirList.listIterator(); dirs.hasNext();) {
-      final OmKeyInfo dirInfo = dirs.next();
+    for (int i = 0; i < dirList.size(); i++) {
+      final OmKeyInfo dirInfo = dirList.get(i);
       if (isUnconditionalS3Request &&
           OMFileRequest.hasChildren(dirInfo, omMetadataManager, volumeId, bucketId, cachedChildren)) {
-        dirs.remove();
         nonEmptyDirs.add(dirInfo);
         continue;
       }
@@ -179,7 +177,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
           .setUpdateID(trxnLogIndex)
           .build();
       quotaReleased += sumBlockLengths(updatedDirInfo);
-      dirs.set(updatedDirInfo);
+      dirList.set(i, updatedDirInfo);
     }
     return Pair.of(quotaReleased, emptyKeys);
   }
