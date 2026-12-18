@@ -57,6 +57,7 @@ import org.apache.hadoop.ozone.om.OMPerformanceMetrics;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
@@ -65,6 +66,7 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleScanState;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
+import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
 import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
@@ -79,6 +81,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteK
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RequestSource;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.ozone.request.validation.RequestProcessingPhase;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
@@ -170,7 +173,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           perfMetrics.setDeleteKeysAclCheckLatencyNs(Time.monotonicNowNanos() - startNanosAclCheck);
         } catch (IOException | InvalidPathException ex) {
           LOG.warn("ACL check failed for key {}/{}/{}: {}", volumeName, bucketName, keyName, ex.getMessage());
-          checkedRequest.addAclCheckErrors(createAclCheckError(ozoneManager, volumeName, bucketName, keyName));
+          checkedRequest.addAclCheckErrors(createAclCheckError(ozoneManager, volumeName, bucketName, keyName, ex));
           continue;
         }
         checkedArgs.addKeys(keyName);
@@ -186,18 +189,29 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
    * A missing key is reported as such even if the user may not delete it, because S3 treats it as deleted.
    */
   private DeleteKeyError createAclCheckError(OzoneManager ozoneManager, String volumeName, String bucketName,
-      String keyName) {
+      String keyName, Exception failure) {
     boolean missing;
     try {
       missing = getOmKeyInfo(ozoneManager, ozoneManager.getMetadataManager(), volumeName, bucketName, keyName) == null;
     } catch (IOException | InvalidPathException ex) {
       missing = false;
     }
+    ErrorInfo error = missing ? new ErrorInfo(KEY_NOT_FOUND.name(), "Key does not exist") : getDeleteError(failure);
     return DeleteKeyError.newBuilder()
         .setKey(keyName)
-        .setErrorCode(missing ? KEY_NOT_FOUND.name() : OMException.ResultCodes.ACCESS_DENIED.name())
-        .setErrorMsg(missing ? "Key does not exist" : "ACL check failed")
+        .setErrorCode(error.getCode())
+        .setErrorMsg(error.getMessage())
         .build();
+  }
+
+  private static ErrorInfo getDeleteError(Exception ex) {
+    Status status = OzoneManagerRatisUtils.exceptionToResponseStatus(ex);
+    return switch (status) {
+    case ACCESS_DENIED, PERMISSION_DENIED, UNAUTHORIZED, INVALID_TOKEN, REVOKED_TOKEN ->
+        new ErrorInfo(ResultCodes.ACCESS_DENIED.name(), "ACL check failed");
+    case INTERNAL_ERROR, METADATA_ERROR -> new ErrorInfo(ResultCodes.INTERNAL_ERROR.name(), "Failed to delete key");
+    default -> new ErrorInfo(status.name(), Objects.toString(ex.getMessage(), ""));
+    };
   }
 
   private static void validateUpdateIDCount(DeleteKeyArgs args) throws OMException {
@@ -316,8 +330,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           LOG.error("Failed to get the status of Key: {}", objectKey, ex);
           deleteKeys.remove(keyName);
           unDeletedKeys.addKeys(keyName);
-          keyToError.put(keyName,
-              new ErrorInfo(OMException.ResultCodes.INTERNAL_ERROR.name(), "Failed to get key status"));
+          keyToError.put(keyName, getDeleteError(ex));
         }
       }
 

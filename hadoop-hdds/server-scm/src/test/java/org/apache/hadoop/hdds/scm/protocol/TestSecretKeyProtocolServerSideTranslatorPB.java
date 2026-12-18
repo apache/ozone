@@ -30,8 +30,8 @@ import org.apache.hadoop.hdds.protocol.proto.SCMSecretKeyProtocolProtos.Status;
 import org.apache.hadoop.hdds.protocol.proto.SCMSecretKeyProtocolProtos.Type;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.security.exception.SCMSecretKeyException;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.OzoneTracingAttributes;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
 import org.apache.hadoop.hdds.utils.ProtocolMessageMetrics;
 import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,7 +61,7 @@ class TestSecretKeyProtocolServerSideTranslatorPB {
   void testSuccessfulResponseLeavesServerSpanWithoutStatus() throws Exception {
     SCMSecretKeyRequest request = SCMSecretKeyRequest.newBuilder().setCmdType(Type.GetAllSecretKeys).build();
 
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       assertEquals(Status.OK, service.submitRequest(null, request).getStatus());
       collector.assertNotError("GetAllSecretKeys");
       collector.assertNoAttribute("GetAllSecretKeys", OzoneTracingAttributes.ERROR_STATUS);
@@ -73,7 +73,7 @@ class TestSecretKeyProtocolServerSideTranslatorPB {
     when(impl.getCurrentSecretKey()).thenThrow(
         new SCMSecretKeyException("not initialized", SCMSecretKeyException.ErrorCode.SECRET_KEY_NOT_INITIALIZED));
 
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       SCMSecretKeyResponse response = service.submitRequest(null, REQUEST);
       assertEquals(Status.SECRET_KEY_NOT_INITIALIZED, response.getStatus());
       collector.assertError("GetCurrentSecretKey", "not initialized");
@@ -87,7 +87,7 @@ class TestSecretKeyProtocolServerSideTranslatorPB {
   void testRethrownExceptionIsRecordedOnlyByDispatcher() throws Exception {
     when(impl.getCurrentSecretKey()).thenThrow(new StateMachineException("apply failed"));
 
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       assertThrows(ServiceException.class, () -> service.submitRequest(null, REQUEST));
       collector.assertExceptionRecorded("GetCurrentSecretKey", ServiceException.class);
       collector.assertNoAttribute("GetCurrentSecretKey", OzoneTracingAttributes.ERROR_STATUS);

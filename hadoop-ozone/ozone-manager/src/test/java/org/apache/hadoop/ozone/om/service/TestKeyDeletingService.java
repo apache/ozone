@@ -84,7 +84,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.server.ServerUtils;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.utils.db.DBConfigFromFile;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.common.BlockGroup;
@@ -1645,7 +1645,8 @@ class TestKeyDeletingService extends OzoneTestBase {
 
     @Test
     void testPurgeRequestCarriesTraceIdWhenInternalTracingOn() throws Exception {
-      try (TestSpanCollector collector = TestSpanCollector.install("OzoneManager", tracingConf(true))) {
+      try (InMemorySpanCollectorForTesting collector =
+          InMemorySpanCollectorForTesting.install("OzoneManager", tracingConf(true))) {
         String purgeTraceId = capturePurgeRequestTraceId();
         assertEquals(collector.traceParent("KeyDeletingService"), purgeTraceId);
       }
@@ -1653,7 +1654,8 @@ class TestKeyDeletingService extends OzoneTestBase {
 
     @Test
     void testPurgeRequestHasNoTraceIdWhenInternalTracingOff() throws Exception {
-      try (TestSpanCollector collector = TestSpanCollector.install("OzoneManager", tracingConf(false))) {
+      try (InMemorySpanCollectorForTesting collector =
+          InMemorySpanCollectorForTesting.install("OzoneManager", tracingConf(false))) {
         assertEquals("", capturePurgeRequestTraceId());
         assertThat(collector.named("KeyDeletingService")).isEmpty();
         assertThat(collector.named("ScmBlockLocationProtocol.deleteKeyBlocks")).isEmpty();

@@ -22,7 +22,7 @@ import static org.mockito.Mockito.when;
 
 import org.apache.hadoop.crypto.key.KeyProvider;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketEncryptionInfoProto;
 import org.junit.jupiter.api.Test;
@@ -43,7 +43,7 @@ public class TestBekInfoUtils {
     when(metadata.getCipher()).thenReturn("AES/CTR/NoPadding");
     when(kmsProvider.getMetadata("key1")).thenReturn(metadata);
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       TracingUtil.executeInNewSpan("request", () -> BekInfoUtils.getBekInfo(kmsProvider, BEK));
 
       collector.assertParent("BekInfoUtils.getBekInfo", "request");

@@ -77,6 +77,7 @@ import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -170,6 +171,31 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     OMKeysDeleteRequest omKeysDeleteRequest =
         new OMKeysDeleteRequest(omRequest, getBucketLayout());
     checkDeleteKeysResponseForFailure(omKeysDeleteRequest, Status.PARTIAL_DELETE, sourceType);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "PERMISSION_DENIED, Denied, ACCESS_DENIED, ACL check failed",
+      "ACCESS_DENIED, Denied, ACCESS_DENIED, ACL check failed",
+      "INTERNAL_ERROR, Lookup failed, INTERNAL_ERROR, Failed to delete key",
+      "METADATA_ERROR, Lookup failed, INTERNAL_ERROR, Failed to delete key",
+      "INVALID_KEY_NAME, Invalid key name, INVALID_KEY_NAME, Invalid key name",
+      "INVALID_REQUEST, , INVALID_REQUEST, ''"
+  })
+  void testDeleteKeysErrorCodes(OMException.ResultCodes failure, String message, String expectedCode,
+      String expectedMessage) throws Exception {
+    createPreRequisites();
+    String key = deleteKeyList.get(0);
+    failAclChecks(Collections.singletonMap(key, new OMException(message, failure)));
+
+    OMRequest checked = preExecute(getOmKeysDeleteRequest(omRequest));
+    OMResponse response = getOmKeysDeleteRequest(checked).validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
+
+    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    assertThat(response.getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode, DeleteKeyError::getErrorMsg)
+        .containsExactly(tuple(key, expectedCode, expectedMessage));
+    assertEquals(deleteKeyList.size() - 1, ozoneManager.getMetrics().getNumKeyDeletes());
   }
 
   @Test
@@ -420,7 +446,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
         .containsExactlyInAnyOrder(
             tuple("missing", KEY_NOT_FOUND.name()),
             tuple(deniedKey, OMException.ResultCodes.ACCESS_DENIED.name()),
-            tuple(invalidKey, OMException.ResultCodes.ACCESS_DENIED.name()));
+            tuple(invalidKey, OMException.ResultCodes.INVALID_PATH.name()));
     assertNotNull(getKeyInfo(deniedKey));
     assertNotNull(getKeyInfo(invalidKey));
     for (String key : allowedKeys) {
