@@ -85,9 +85,10 @@ public class TestObjectNotImplemented {
         && !QueryParams.LEGAL_HOLD.equals(subresource) && !QueryParams.RETENTION.equals(subresource));
   }
 
-  /** Same as {@link #subresources()}, except PutObjectLegalHold, which is implemented. */
+  /** Same as {@link #subresources()}, except PutObjectLegalHold and PutObjectRetention, which are implemented. */
   private static Stream<String> putSubresources() {
-    return subresources().filter(subresource -> !QueryParams.LEGAL_HOLD.equals(subresource));
+    return subresources().filter(subresource -> !QueryParams.LEGAL_HOLD.equals(subresource)
+        && !QueryParams.RETENTION.equals(subresource));
   }
 
   @ParameterizedTest
@@ -96,10 +97,6 @@ public class TestObjectNotImplemented {
     objectEndpoint.queryParamsForTest().set(subresource, "");
 
     assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED, () -> get(objectEndpoint, BUCKET_NAME, KEY_NAME));
-  }
-
-  private static Stream<String> putSubresources() {
-    return subresources().filter(subresource -> !QueryParams.RETENTION.equals(subresource));
   }
 
   @ParameterizedTest
