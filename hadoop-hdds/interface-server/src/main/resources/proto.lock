@@ -208,12 +208,6 @@
                 "name": "method",
                 "type": "Method",
                 "optional": true
-              },
-              {
-                "id": 3,
-                "name": "traceID",
-                "type": "string",
-                "optional": true
               }
             ]
           },
@@ -903,10 +897,6 @@
               {
                 "name": "STATEMACHINE_TRANSACTION_FAILED",
                 "integer": 3
-              },
-              {
-                "name": "DATANODE_RESTARTED",
-                "integer": 4
               }
             ]
           },
@@ -959,13 +949,7 @@
               },
               {
                 "name": "finalizeNewLayoutVersionCommand",
-                "integer": 9,
-                "options": [
-                  {
-                    "name": "deprecated",
-                    "value": "true"
-                  }
-                ]
+                "integer": 9
               },
               {
                 "name": "refreshVolumeUsageInfo",
@@ -978,10 +962,6 @@
               {
                 "name": "reconcileContainerCommand",
                 "integer": 12
-              },
-              {
-                "name": "finalizeNewDatanodeVersionCommand",
-                "integer": 13
               }
             ]
           },
@@ -1112,23 +1092,6 @@
             ]
           },
           {
-            "name": "DatanodeVersionProto",
-            "fields": [
-              {
-                "id": 1,
-                "name": "apparentVersion",
-                "type": "uint32",
-                "optional": true
-              },
-              {
-                "id": 2,
-                "name": "softwareVersion",
-                "type": "uint32",
-                "optional": true
-              }
-            ]
-          },
-          {
             "name": "SCMVersionRequestProto"
           },
           {
@@ -1179,18 +1142,6 @@
                 "id": 5,
                 "name": "dataNodeLayoutVersion",
                 "type": "LayoutVersionProto",
-                "optional": true,
-                "options": [
-                  {
-                    "name": "deprecated",
-                    "value": "true"
-                  }
-                ]
-              },
-              {
-                "id": 6,
-                "name": "datanodeVersion",
-                "type": "DatanodeVersionProto",
                 "optional": true
               }
             ]
@@ -1303,24 +1254,12 @@
                 "id": 9,
                 "name": "dataNodeLayoutVersion",
                 "type": "LayoutVersionProto",
-                "optional": true,
-                "options": [
-                  {
-                    "name": "deprecated",
-                    "value": "true"
-                  }
-                ]
+                "optional": true
               },
               {
                 "id": 10,
                 "name": "commandQueueReport",
                 "type": "CommandQueueReportProto",
-                "optional": true
-              },
-              {
-                "id": 11,
-                "name": "datanodeVersion",
-                "type": "DatanodeVersionProto",
                 "optional": true
               }
             ]
@@ -1519,18 +1458,6 @@
               {
                 "id": 12,
                 "name": "fsAvailable",
-                "type": "uint64",
-                "optional": true,
-                "options": [
-                  {
-                    "name": "default",
-                    "value": "0"
-                  }
-                ]
-              },
-              {
-                "id": 13,
-                "name": "openContainerCount",
                 "type": "uint64",
                 "optional": true,
                 "options": [
@@ -1986,13 +1913,7 @@
                 "id": 10,
                 "name": "finalizeNewLayoutVersionCommandProto",
                 "type": "FinalizeNewLayoutVersionCommandProto",
-                "optional": true,
-                "options": [
-                  {
-                    "name": "deprecated",
-                    "value": "true"
-                  }
-                ]
+                "optional": true
               },
               {
                 "id": 11,
@@ -2010,12 +1931,6 @@
                 "id": 13,
                 "name": "reconcileContainerCommandProto",
                 "type": "ReconcileContainerCommandProto",
-                "optional": true
-              },
-              {
-                "id": 14,
-                "name": "finalizeNewDatanodeVersionCommandProto",
-                "type": "FinalizeNewDatanodeVersionCommandProto",
                 "optional": true
               },
               {
@@ -2236,13 +2151,7 @@
                 "id": 2,
                 "name": "sources",
                 "type": "DatanodeDetailsProto",
-                "is_repeated": true,
-                "options": [
-                  {
-                    "name": "deprecated",
-                    "value": "true"
-                  }
-                ]
+                "is_repeated": true
               },
               {
                 "id": 3,
@@ -2273,12 +2182,6 @@
                     "value": "NORMAL"
                   }
                 ]
-              },
-              {
-                "id": 7,
-                "name": "apparentVersion",
-                "type": "uint32",
-                "optional": true
               }
             ]
           },
@@ -2320,12 +2223,6 @@
                 "name": "cmdId",
                 "type": "int64",
                 "required": true
-              },
-              {
-                "id": 7,
-                "name": "apparentVersion",
-                "type": "uint32",
-                "optional": true
               }
             ]
           },
@@ -2496,23 +2393,6 @@
             ]
           },
           {
-            "name": "FinalizeNewDatanodeVersionCommandProto",
-            "fields": [
-              {
-                "id": 1,
-                "name": "expectedSoftwareVersion",
-                "type": "uint32",
-                "optional": true
-              },
-              {
-                "id": 2,
-                "name": "cmdId",
-                "type": "int64",
-                "optional": true
-              }
-            ]
-          },
-          {
             "name": "ReconcileContainerCommandProto",
             "fields": [
               {
@@ -2526,12 +2406,6 @@
                 "name": "peers",
                 "type": "DatanodeDetailsProto",
                 "is_repeated": true
-              },
-              {
-                "id": 3,
-                "name": "apparentVersion",
-                "type": "uint32",
-                "optional": true
               }
             ]
           }
@@ -2606,14 +2480,6 @@
               {
                 "name": "GetClusterTree",
                 "integer": 16
-              },
-              {
-                "name": "FinalizeUpgrade",
-                "integer": 17
-              },
-              {
-                "name": "QueryUpgradeStatus",
-                "integer": 18
               }
             ]
           },
@@ -2891,18 +2757,6 @@
                 "name": "getClusterTreeRequest",
                 "type": "GetClusterTreeRequestProto",
                 "optional": true
-              },
-              {
-                "id": 17,
-                "name": "finalizeUpgradeRequest",
-                "type": "FinalizeUpgradeRequestProto",
-                "optional": true
-              },
-              {
-                "id": 18,
-                "name": "queryUpgradeStatusRequest",
-                "type": "QueryUpgradeStatusRequestProto",
-                "optional": true
               }
             ]
           },
@@ -2991,18 +2845,6 @@
                 "id": 16,
                 "name": "getClusterTreeResponse",
                 "type": "GetClusterTreeResponseProto",
-                "optional": true
-              },
-              {
-                "id": 17,
-                "name": "finalizeUpgradeResponse",
-                "type": "FinalizeUpgradeResponseProto",
-                "optional": true
-              },
-              {
-                "id": 18,
-                "name": "queryUpgradeStatusResponse",
-                "type": "QueryUpgradeStatusResponseProto",
                 "optional": true
               }
             ]
@@ -3234,40 +3076,6 @@
                 "id": 1,
                 "name": "clusterTree",
                 "type": "InnerNode",
-                "required": true
-              }
-            ]
-          },
-          {
-            "name": "FinalizeUpgradeRequestProto",
-            "fields": [
-              {
-                "id": 1,
-                "name": "force",
-                "type": "bool",
-                "optional": true,
-                "options": [
-                  {
-                    "name": "default",
-                    "value": "false"
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "name": "FinalizeUpgradeResponseProto"
-          },
-          {
-            "name": "QueryUpgradeStatusRequestProto"
-          },
-          {
-            "name": "QueryUpgradeStatusResponseProto",
-            "fields": [
-              {
-                "id": 1,
-                "name": "status",
-                "type": "hadoop.hdds.UpgradeStatus",
                 "required": true
               }
             ]

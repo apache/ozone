@@ -7532,12 +7532,6 @@
                 "name": "partsList",
                 "type": "Part",
                 "is_repeated": true
-              },
-              {
-                "id": 3,
-                "name": "renumberParts",
-                "type": "bool",
-                "optional": true
               }
             ]
           },

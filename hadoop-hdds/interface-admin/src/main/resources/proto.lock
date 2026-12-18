@@ -219,22 +219,6 @@
               {
                 "name": "SuppressContainer",
                 "integer": 48
-              },
-              {
-                "name": "GetPeerUpgradeStatus",
-                "integer": 49
-              },
-              {
-                "name": "GetExistingContainersInBatch",
-                "integer": 50
-              },
-              {
-                "name": "SubmitContainerIdExport",
-                "integer": 51
-              },
-              {
-                "name": "GetContainerIdExportStatus",
-                "integer": 52
               }
             ]
           },
@@ -286,23 +270,6 @@
               {
                 "name": "errorPipelineAlreadyExists",
                 "integer": 2
-              }
-            ]
-          },
-          {
-            "name": "GetContainerIdExportStatusResponseProto.ExecutionState",
-            "enum_fields": [
-              {
-                "name": "RUNNING",
-                "integer": 1
-              },
-              {
-                "name": "SUCCEEDED",
-                "integer": 2
-              },
-              {
-                "name": "FAILED",
-                "integer": 3
               }
             ]
           }
@@ -621,30 +588,6 @@
                 "id": 52,
                 "name": "suppressContainerRequest",
                 "type": "SuppressContainerRequestProto",
-                "optional": true
-              },
-              {
-                "id": 53,
-                "name": "getPeerUpgradeStatusRequest",
-                "type": "GetPeerUpgradeStatusRequestProto",
-                "optional": true
-              },
-              {
-                "id": 54,
-                "name": "getExistingContainersInBatchRequest",
-                "type": "GetExistingContainersInBatchRequestProto",
-                "optional": true
-              },
-              {
-                "id": 55,
-                "name": "submitContainerIdExportRequest",
-                "type": "SubmitContainerIdExportRequestProto",
-                "optional": true
-              },
-              {
-                "id": 56,
-                "name": "getContainerIdExportStatusRequest",
-                "type": "GetContainerIdExportStatusRequestProto",
                 "optional": true
               }
             ]
@@ -980,30 +923,6 @@
                 "id": 52,
                 "name": "suppressContainerResponse",
                 "type": "SuppressContainerResponseProto",
-                "optional": true
-              },
-              {
-                "id": 53,
-                "name": "getPeerUpgradeStatusResponse",
-                "type": "GetPeerUpgradeStatusResponseProto",
-                "optional": true
-              },
-              {
-                "id": 54,
-                "name": "getExistingContainersInBatchResponse",
-                "type": "GetExistingContainersInBatchResponseProto",
-                "optional": true
-              },
-              {
-                "id": 55,
-                "name": "submitContainerIdExportResponse",
-                "type": "SubmitContainerIdExportResponseProto",
-                "optional": true
-              },
-              {
-                "id": 56,
-                "name": "getContainerIdExportStatusResponse",
-                "type": "GetContainerIdExportStatusResponseProto",
                 "optional": true
               }
             ]
@@ -2049,20 +1968,6 @@
             ]
           },
           {
-            "name": "GetPeerUpgradeStatusRequestProto"
-          },
-          {
-            "name": "GetPeerUpgradeStatusResponseProto",
-            "fields": [
-              {
-                "id": 1,
-                "name": "scmSoftwareVersion",
-                "type": "int32",
-                "optional": true
-              }
-            ]
-          },
-          {
             "name": "ContainerTokenSecretProto",
             "fields": [
               {
@@ -2639,186 +2544,6 @@
                 "id": 1,
                 "name": "failedContainerIDs",
                 "type": "int64",
-                "is_repeated": true
-              }
-            ]
-          },
-          {
-            "name": "SubmitContainerIdExportRequestProto",
-            "fields": [
-              {
-                "id": 1,
-                "name": "startContainerID",
-                "type": "ContainerID",
-                "optional": true
-              },
-              {
-                "id": 2,
-                "name": "lifecycleState",
-                "type": "LifeCycleState",
-                "optional": true
-              },
-              {
-                "id": 3,
-                "name": "healthState",
-                "type": "string",
-                "optional": true
-              },
-              {
-                "id": 4,
-                "name": "maxRows",
-                "type": "int64",
-                "optional": true
-              },
-              {
-                "id": 5,
-                "name": "batchSize",
-                "type": "int32",
-                "optional": true
-              },
-              {
-                "id": 6,
-                "name": "partSize",
-                "type": "int32",
-                "optional": true
-              },
-              {
-                "id": 7,
-                "name": "requestId",
-                "type": "string",
-                "optional": true
-              }
-            ]
-          },
-          {
-            "name": "SubmitContainerIdExportResponseProto",
-            "fields": [
-              {
-                "id": 1,
-                "name": "jobId",
-                "type": "string",
-                "optional": true
-              }
-            ]
-          },
-          {
-            "name": "GetContainerIdExportStatusRequestProto",
-            "fields": [
-              {
-                "id": 1,
-                "name": "jobId",
-                "type": "string",
-                "optional": true
-              }
-            ]
-          },
-          {
-            "name": "GetContainerIdExportStatusResponseProto",
-            "fields": [
-              {
-                "id": 1,
-                "name": "jobId",
-                "type": "string",
-                "optional": true
-              },
-              {
-                "id": 2,
-                "name": "state",
-                "type": "ExecutionState",
-                "optional": true
-              },
-              {
-                "id": 3,
-                "name": "lifecycleState",
-                "type": "LifeCycleState",
-                "optional": true
-              },
-              {
-                "id": 4,
-                "name": "healthState",
-                "type": "string",
-                "optional": true
-              },
-              {
-                "id": 5,
-                "name": "maxRows",
-                "type": "int64",
-                "optional": true
-              },
-              {
-                "id": 6,
-                "name": "batchSize",
-                "type": "int32",
-                "optional": true
-              },
-              {
-                "id": 7,
-                "name": "partSize",
-                "type": "int32",
-                "optional": true
-              },
-              {
-                "id": 8,
-                "name": "idsWritten",
-                "type": "int64",
-                "optional": true
-              },
-              {
-                "id": 9,
-                "name": "elapsedMs",
-                "type": "int64",
-                "optional": true
-              },
-              {
-                "id": 10,
-                "name": "tarPath",
-                "type": "string",
-                "optional": true
-              },
-              {
-                "id": 11,
-                "name": "errorMessage",
-                "type": "string",
-                "optional": true
-              },
-              {
-                "id": 12,
-                "name": "startContainerID",
-                "type": "ContainerID",
-                "optional": true
-              },
-              {
-                "id": 13,
-                "name": "scmHostname",
-                "type": "string",
-                "optional": true
-              },
-              {
-                "id": 14,
-                "name": "scmNodeId",
-                "type": "string",
-                "optional": true
-              }
-            ]
-          },
-          {
-            "name": "GetExistingContainersInBatchRequestProto",
-            "fields": [
-              {
-                "id": 1,
-                "name": "containerIDs",
-                "type": "int64",
-                "is_repeated": true
-              }
-            ]
-          },
-          {
-            "name": "GetExistingContainersInBatchResponseProto",
-            "fields": [
-              {
-                "id": 1,
-                "name": "containers",
-                "type": "ContainerInfoProto",
                 "is_repeated": true
               }
             ]
