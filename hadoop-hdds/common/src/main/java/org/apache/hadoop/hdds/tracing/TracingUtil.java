@@ -480,13 +480,13 @@ public final class TracingUtil {
           .startSpan();
     }
 
+    initPendingSdk();
     W3CTraceContextPropagator propagator = W3CTraceContextPropagator.getInstance();
     Context extract = propagator.extract(Context.current(), encodedParent, TextExtractor.INSTANCE);
     SpanContext remote = Span.fromContext(extract).getSpanContext();
     if (remote.isValid() && !remote.isSampled()) {
       return Span.wrap(remote);
     }
-    initPendingSdk();
     return tracer.spanBuilder(name)
         .setParent(extract)
         .setSpanKind(spanKind)
