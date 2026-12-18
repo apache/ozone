@@ -253,7 +253,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   public void testS3RequestDeletesDirectoriesEmptiedByTheRequest() throws Exception {
     addFile("a/b", "file");
 
-    // A listing returns each directory before its contents.
+    // Use S3 listing order to verify that OM deletes a/b/ before checking whether a/ is empty.
     OMResponse response = deleteKeys(true, "a/", "a/b/", "a/b/file");
 
     assertEquals(Status.OK, response.getStatus());

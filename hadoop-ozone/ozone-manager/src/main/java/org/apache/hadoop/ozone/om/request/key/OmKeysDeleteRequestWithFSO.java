@@ -26,7 +26,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
@@ -89,7 +88,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
   }
 
   @Override
-  protected Pair<Long, Integer> markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
+  protected DeletedKeysQuota markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
       List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
       OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
     long quotaReleased = 0L;
@@ -136,7 +135,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
     }
 
     if (dirList.isEmpty()) {
-      return Pair.of(quotaReleased, emptyKeys);
+      return new DeletedKeysQuota(quotaReleased, emptyKeys);
     }
 
     // OFS relies on recursive bucket deletion. Conditional batches already checked directories in request order.
@@ -179,7 +178,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       quotaReleased += sumBlockLengths(updatedDirInfo);
       dirList.set(i, updatedDirInfo);
     }
-    return Pair.of(quotaReleased, emptyKeys);
+    return new DeletedKeysQuota(quotaReleased, emptyKeys);
   }
 
   @Nonnull @Override

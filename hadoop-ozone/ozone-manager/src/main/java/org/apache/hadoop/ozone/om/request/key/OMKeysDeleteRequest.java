@@ -48,7 +48,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
@@ -376,17 +375,17 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
 
       Map<String, OmKeyInfo> openKeyInfoMap = new HashMap<>();
       Set<OmKeyInfo> nonEmptyDirs = new HashSet<>();
-      Pair<Long, Integer> quotaReleasedEmptyKeys = markKeysAsDeletedInCache(conditional, trxnLogIndex, omKeyInfoList,
-          dirList, nonEmptyDirs, omMetadataManager, openKeyInfoMap);
+      DeletedKeysQuota deletedKeysQuota = markKeysAsDeletedInCache(conditional, trxnLogIndex, omKeyInfoList, dirList,
+          nonEmptyDirs, omMetadataManager, openKeyInfoMap);
       if (!nonEmptyDirs.isEmpty()) {
         dirList.removeAll(nonEmptyDirs);
         deleteKeysInfo.removeAll(nonEmptyDirs);
       }
-      omBucketInfo.decrUsedBytes(quotaReleasedEmptyKeys.getKey(), true);
+      omBucketInfo.decrUsedBytes(deletedKeysQuota.quotaReleased(), true);
       // For empty keyInfos the quota should be released and not added to namespace.
       omBucketInfo.decrUsedNamespace(omKeyInfoList.size() + dirList.size() -
-              quotaReleasedEmptyKeys.getValue(), true);
-      omBucketInfo.decrUsedNamespace(quotaReleasedEmptyKeys.getValue(), false);
+              deletedKeysQuota.emptyKeys(), true);
+      omBucketInfo.decrUsedNamespace(deletedKeysQuota.emptyKeys(), false);
 
       OmLifecycleScanState state = null;
       if (sourceType == RequestSource.LIFECYCLE && deleteKeyRequest.hasScanState()) {
@@ -531,7 +530,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
    * Marks the keys to delete as deleted in the table cache.
    * Records directories that an S3 request leaves non-empty in nonEmptyDirs.
    */
-  protected Pair<Long, Integer> markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
+  protected DeletedKeysQuota markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
       List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
       OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
     int emptyKeys = 0;
@@ -567,7 +566,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         }
       }
     }
-    return Pair.of(quotaReleased, emptyKeys);
+    return new DeletedKeysQuota(quotaReleased, emptyKeys);
   }
 
   protected void addKeyToAppropriateList(List<OmKeyInfo> omKeyInfoList,
@@ -629,5 +628,12 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       }
     }
     return req;
+  }
+
+  /**
+   * The quota released by the deleted keys paired with the number of empty keys among them
+   * used as the result of markKeysAsDeletedInCache.
+   */
+  protected record DeletedKeysQuota(long quotaReleased, int emptyKeys) {
   }
 }
