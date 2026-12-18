@@ -55,5 +55,6 @@ jobs:
             HDDS-15728
             HDDS-15945-worm
           check-name: build-branch (fork)
+          guide-url: https://github.com/apache/ozone/blob/master/.github/fork-ci.md
           recent-hours: 6
           sweep-minutes: '15'
