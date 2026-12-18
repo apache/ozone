@@ -30,7 +30,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.security.cert.X509Certificate;
 import java.util.List;
-import java.util.function.Function;
 import org.apache.hadoop.hdds.conf.Config;
 import org.apache.hadoop.hdds.conf.ConfigGroup;
 import org.apache.hadoop.hdds.conf.ConfigTag;
@@ -50,7 +49,6 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRespo
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ratis.thirdparty.io.grpc.Channel;
 import org.apache.ratis.thirdparty.io.grpc.Context;
-import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.apache.ratis.thirdparty.io.grpc.netty.GrpcSslContexts;
@@ -88,18 +86,12 @@ public class GrpcOmTransport implements OmTransport {
   public GrpcOmTransport(ConfigurationSource conf,
                           UserGroupInformation ugi, String omServiceId)
       throws IOException {
-    this(conf, ugi, omServiceId, null);
-  }
 
-  @VisibleForTesting
-  GrpcOmTransport(ConfigurationSource conf, UserGroupInformation ugi, String omServiceId,
-      Function<InetSocketAddress, Channel> channelFactory) throws IOException {
     secConfig = new SecurityConfig(conf);
     maxSize = conf.getInt(OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH,
         OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH_DEFAULT);
 
-    omFailoverProxyProvider = new GrpcOMFailoverProxyProvider(conf, ugi, omServiceId,
-        channelFactory != null ? channelFactory : this::createChannel);
+    omFailoverProxyProvider = new GrpcOMFailoverProxyProvider(conf, ugi, omServiceId, this::createChannel);
 
     boolean defaultFollowerReadEnabled = conf.getBoolean(
         OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY,
@@ -123,7 +115,7 @@ public class GrpcOmTransport implements OmTransport {
     this.rpcProxy = OzoneManagerProtocolPB.newProxy(followerReadFailoverProxyProvider, maxFailovers);
   }
 
-  private ManagedChannel createChannel(InetSocketAddress address) {
+  Channel createChannel(InetSocketAddress address) {
     NettyChannelBuilder channelBuilder =
         NettyChannelBuilder.forAddress(address.getHostString(), address.getPort())
             .proxyDetector(uri -> null)

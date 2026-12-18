@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -632,10 +633,13 @@ public class TestS3GrpcOmTransport {
   }
 
   private GrpcOmTransport createClient(Channel... channels) throws IOException {
-    return new GrpcOmTransport(conf, ugi, omServiceId, address -> {
-      channelFactoryPorts.add(address.getPort());
-      return channels[address.getPort() - BASE_PORT];
-    });
+    return new GrpcOmTransport(conf, ugi, omServiceId) {
+      @Override
+      Channel createChannel(InetSocketAddress address) {
+        channelFactoryPorts.add(address.getPort());
+        return channels[address.getPort() - BASE_PORT];
+      }
+    };
   }
 
   private static Channel createNodeChannel(String nodeId, AtomicInteger requestCount,
