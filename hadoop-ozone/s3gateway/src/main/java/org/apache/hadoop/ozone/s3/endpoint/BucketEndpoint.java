@@ -32,7 +32,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -51,7 +50,6 @@ import javax.ws.rs.core.Response;
 import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.scm.client.HddsClientUtils;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.AuditEventStatus;
 import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.audit.S3GAction;
@@ -436,7 +434,7 @@ public class BucketEndpoint extends BucketOperationHandler {
       long startNanos = context.getStartNanos();
       try {
         S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
-        errors = conditional ? bucket.deleteKeyEntries(entries, true) : deleteNonRecursively(bucket, keyNames);
+        errors = conditional ? bucket.deleteKeyEntries(entries, true) : bucket.deleteKeys(keyNames, true);
         getMetrics().updateDeleteKeySuccessStats(startNanos);
       } catch (IOException ex) {
         getMetrics().updateDeleteKeyFailureStats(startNanos);
@@ -459,7 +457,8 @@ public class BucketEndpoint extends BucketOperationHandler {
       ResultCodes code = error == null ? null
           : EnumUtils.getEnum(ResultCodes.class, error.getCode(), ResultCodes.INTERNAL_ERROR);
       boolean missing = code == ResultCodes.KEY_NOT_FOUND;
-      if (error == null || (missing && !object.hasDeletePrecondition()) || code == ResultCodes.DIRECTORY_NOT_EMPTY) {
+      if (error == null || (missing && !object.hasDeletePrecondition()) ||
+          (conditional && code == ResultCodes.DIRECTORY_NOT_EMPTY)) {
         if (!request.isQuiet()) {
           DeletedObject deleted = new DeletedObject(object.getKey());
           deleted.setVersionId(object.getVersionId());
@@ -482,30 +481,6 @@ public class BucketEndpoint extends BucketOperationHandler {
     }
 
     return result;
-  }
-
-  /**
-   * Deletes the keys, but never a non-empty directory of an FSO bucket. DeleteKeys of an OzoneManager older than
-   * {@link OzoneManagerVersion#NON_RECURSIVE_DELETE_KEYS} would delete such a directory with everything under it,
-   * so the keys of an FSO bucket are then deleted one by one, as before HDDS-10572.
-   *
-   * @return key name to error for each key that could not be deleted
-   */
-  private Map<String, ErrorInfo> deleteNonRecursively(OzoneBucket bucket, List<String> keys) throws IOException {
-    // Only FSO buckets have directories.
-    if (OzoneManagerVersion.NON_RECURSIVE_DELETE_KEYS.isSupportedBy(getClientProtocol().getOmVersion())
-        || !bucket.getBucketLayout().isFileSystemOptimized()) {
-      return bucket.deleteKeys(keys, true);
-    }
-    final Map<String, ErrorInfo> errors = new HashMap<>();
-    for (String key : keys) {
-      try {
-        bucket.deleteKey(key);
-      } catch (OMException e) {
-        errors.put(key, new ErrorInfo(e.getResult().name(), e.getMessage()));
-      }
-    }
-    return errors;
   }
 
   private void validateDeleteContentMD5(String bucketName, MultiDeleteRequest request) throws OS3Exception {

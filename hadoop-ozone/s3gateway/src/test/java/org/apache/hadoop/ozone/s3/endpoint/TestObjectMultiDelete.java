@@ -41,7 +41,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyString;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -63,7 +62,6 @@ import java.util.stream.Stream;
 import javax.ws.rs.core.HttpHeaders;
 import javax.xml.bind.JAXBException;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.client.ObjectStore;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
@@ -71,9 +69,7 @@ import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
-import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
-import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.s3.endpoint.MultiDeleteRequest.DeleteObject;
@@ -372,37 +368,6 @@ public class TestObjectMultiDelete {
   }
 
   @Test
-  public void multiDeleteWithOlderOmDeletesFsoKeysOneByOne() throws Exception {
-    OzoneBucket bucket = mock(OzoneBucket.class);
-    when(bucket.getBucketLayout()).thenReturn(BucketLayout.FILE_SYSTEM_OPTIMIZED);
-    doThrow(new OMException("Directory is not empty", ResultCodes.DIRECTORY_NOT_EMPTY)).when(bucket).deleteKey("key2");
-    doThrow(new OMException("Permission denied", ResultCodes.PERMISSION_DENIED)).when(bucket).deleteKey("key3");
-
-    MultiDeleteResponse response = newEndpointFor(bucket, new HashMap<>(), OzoneManagerVersion.CONDITIONAL_DELETE)
-        .multiDelete("b1", "", threeKeyRequest());
-
-    // DeleteKeys of such an OzoneManager would delete a non-empty directory with everything under it.
-    verify(bucket).deleteKey("key1");
-    assertThat(response.getDeletedObjects()).extracting(DeletedObject::getKey).containsExactly("key1", "key2");
-    assertThat(response.getErrors())
-        .extracting(MultiDeleteResponse.Error::getKey, MultiDeleteResponse.Error::getCode)
-        .containsExactly(tuple("key3", ACCESS_DENIED.getCode()));
-  }
-
-  @Test
-  public void multiDeleteWithOlderOmSendsOneRequestForObsBucket() throws Exception {
-    OzoneBucket bucket = mock(OzoneBucket.class);
-    when(bucket.getBucketLayout()).thenReturn(BucketLayout.OBJECT_STORE);
-    when(bucket.deleteKeys(any(), anyBoolean())).thenReturn(new HashMap<>());
-
-    newEndpointFor(bucket, new HashMap<>(), OzoneManagerVersion.CONDITIONAL_DELETE)
-        .multiDelete("b1", "", threeKeyRequest());
-
-    // Only FSO buckets have directories.
-    verify(bucket).deleteKeys(asList("key1", "key2", "key3"), true);
-  }
-
-  @Test
   public void multiDeleteAuditsAllKeysWhenDeleteFails() throws Exception {
     OzoneBucket bucket = mock(OzoneBucket.class);
     when(bucket.deleteKeys(any(), anyBoolean())).thenThrow(new IOException("Ozone Manager is unavailable"));
@@ -614,14 +579,7 @@ public class TestObjectMultiDelete {
   }
 
   private BucketEndpoint newEndpointFor(OzoneBucket bucket, Map<String, String> auditParams) throws IOException {
-    return newEndpointFor(bucket, auditParams, OzoneManagerVersion.SOFTWARE_VERSION);
-  }
-
-  private BucketEndpoint newEndpointFor(OzoneBucket bucket, Map<String, String> auditParams,
-      OzoneManagerVersion omVersion) throws IOException {
-    ClientProtocol clientProtocol = mock(ClientProtocol.class);
-    when(clientProtocol.getOmVersion()).thenReturn(omVersion);
-    return newEndpointFor(bucket, clientProtocol, auditParams);
+    return newEndpointFor(bucket, mock(ClientProtocol.class), auditParams);
   }
 
   private BucketEndpoint newEndpointFor(OzoneBucket bucket, ClientProtocol clientProtocol,
