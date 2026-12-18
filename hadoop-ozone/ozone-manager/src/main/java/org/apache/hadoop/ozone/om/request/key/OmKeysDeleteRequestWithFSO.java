@@ -26,7 +26,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
@@ -89,7 +88,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
   }
 
   @Override
-  protected Pair<Long, Integer> markKeysAsDeletedInCache(
+  protected DeletedKeysQuota markKeysAsDeletedInCache(
       OzoneManager ozoneManager, long trxnLogIndex, List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList,
       OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
     long quotaReleased = 0L;
@@ -157,7 +156,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       quotaReleased += sumBlockLengths(updatedDirInfo);
       dirList.set(i, updatedDirInfo);
     }
-    return Pair.of(quotaReleased, emptyKeys);
+    return new DeletedKeysQuota(quotaReleased, emptyKeys);
   }
 
   @Nonnull @Override

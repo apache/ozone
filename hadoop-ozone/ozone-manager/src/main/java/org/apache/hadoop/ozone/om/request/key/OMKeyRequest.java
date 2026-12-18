@@ -54,7 +54,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension.EncryptedKeyVersion;
 import org.apache.hadoop.fs.FileEncryptionInfo;
 import org.apache.hadoop.hdds.client.BlockID;
@@ -1299,7 +1298,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
    * @param referenceKey OmKeyInfo
    * @param keysToBeFiltered RepeatedOmKeyInfo
    */
-  protected Pair<Map<OmKeyInfo, List<OmKeyLocationInfo>>, Integer> filterOutBlocksStillInUse(OmKeyInfo referenceKey,
+  protected FilteredBlocks filterOutBlocksStillInUse(OmKeyInfo referenceKey,
       RepeatedOmKeyInfo keysToBeFiltered) {
 
     LOG.debug("Before block filtering, keysToBeFiltered = {}",
@@ -1396,7 +1395,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
     // Intentional extra space for alignment
     LOG.debug("After block filtering,  keysToBeFiltered = {}",
         keysToBeFiltered);
-    return Pair.of(filteredOutBlocks, emptyKeyRemovedCount);
+    return new FilteredBlocks(filteredOutBlocks, emptyKeyRemovedCount);
   }
 
   protected void validateEncryptionKeyInfo(OmBucketInfo bucketInfo, KeyArgs keyArgs) throws OMException {
@@ -1506,5 +1505,12 @@ public abstract class OMKeyRequest extends OMClientRequest {
         .clearExpectedETag()
         .clearExcludedETag()
         .build();
+  }
+
+  /**
+   * The blocks filtered out of each key paired with the number of keys removed because all their blocks were
+   * filtered out.
+   */
+  protected record FilteredBlocks(Map<OmKeyInfo, List<OmKeyLocationInfo>> blocks, int emptyKeysRemoved) {
   }
 }
