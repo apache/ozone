@@ -31,8 +31,6 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -57,7 +55,6 @@ import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
-import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.snapshot.diff.SnapshotDiffValueParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -927,11 +924,7 @@ public final class OMFileRequest {
     return hasChildren(omKeyInfo, metaMgr, Collections.emptySet());
   }
 
-  /**
-   * Same as {@link #hasChildren(OmKeyInfo, OMMetadataManager)} for a directory of an FSO bucket, but takes the
-   * children in the table caches from {@link #getCachedChildren(OMMetadataManager)} and the IDs of the volume and
-   * bucket from the caller, so that checking many directories scans the caches and looks up the bucket only once.
-   */
+  /** Checks an FSO directory using the batch's cached children and the DB. */
   public static boolean hasChildren(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr, long volumeId, long bucketId,
       Map<Long, Set<Long>> cachedChildren) throws IOException {
     final long objectId = omKeyInfo.getObjectID();
@@ -942,27 +935,6 @@ public final class OMFileRequest {
     final String seekInDB = metaMgr.getOzonePathKey(volumeId, bucketId, objectId, "");
     return hasSubDirectoryInDB(metaMgr.getDirectoryTable(), seekInDB, objectId, Collections.emptySet())
         || hasSubFileInDB(metaMgr.getFileTable(), seekInDB, objectId, Collections.emptySet());
-  }
-
-  /**
-   * Returns the object IDs of the entries of the directory and file table caches that are not marked deleted, by
-   * parent object ID.
-   */
-  public static Map<Long, Set<Long>> getCachedChildren(OMMetadataManager metaMgr) {
-    final Map<Long, Set<Long>> children = new HashMap<>();
-    addCachedChildren(metaMgr.getDirectoryTable(), children);
-    addCachedChildren(metaMgr.getFileTable(), children);
-    return children;
-  }
-
-  private static <T extends WithParentObjectId> void addCachedChildren(Table<String, T> table,
-      Map<Long, Set<Long>> children) {
-    for (Iterator<Map.Entry<CacheKey<String>, CacheValue<T>>> it = table.cacheIterator(); it.hasNext();) {
-      final T value = it.next().getValue().getCacheValue();
-      if (value != null) {
-        children.computeIfAbsent(value.getParentObjectID(), parentId -> new HashSet<>()).add(value.getObjectID());
-      }
-    }
   }
 
   /** Ignore FSO paths already deleted by earlier entries in the batch but still visible in the cache and DB. */

@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
@@ -89,10 +90,9 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
   }
 
   @Override
-  protected Pair<Long, Integer> markKeysAsDeletedInCache(
-      OzoneManager ozoneManager, long trxnLogIndex, List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList,
-      List<OmKeyInfo> nonEmptyDirs, OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap)
-      throws IOException {
+  protected Pair<Long, Integer> markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
+      List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
+      OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
     long quotaReleased = 0L;
     int emptyKeys = 0;
     // Mark all keys which can be deleted, in cache as deleted.
@@ -140,22 +140,23 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       return Pair.of(quotaReleased, emptyKeys);
     }
 
-    // OFS relies on recursive bucket deletion. S3 Gateway may delete a directory only if the batch leaves it empty.
-    final boolean recursive = !getOmRequest().hasS3Authentication();
-    if (!recursive) {
+    // OFS relies on recursive bucket deletion. Conditional batches already checked directories in request order.
+    final boolean isUnconditionalS3Request = getOmRequest().hasS3Authentication() && !conditional;
+    Map<Long, Set<Long>> cachedChildren = Map.of();
+    if (isUnconditionalS3Request) {
       // Process subdirectories before their parents so each parent sees its deleted children.
       dirList.sort(Comparator.comparingInt((OmKeyInfo dir) -> OzoneFSUtils.getFileCount(dir.getKeyName())).reversed());
+      Set<Long> parentIds = dirList.stream().map(OmKeyInfo::getObjectID).collect(Collectors.toSet());
+      cachedChildren = omMetadataManager.getCachedChildren(parentIds);
     }
-    // All directories are in the bucket of the request. Look it up and scan the table caches once for the whole
-    // request, not once for each directory.
+
     final OmKeyInfo anyDir = dirList.get(0);
     final long volumeId = omMetadataManager.getVolumeId(anyDir.getVolumeName());
     final long bucketId = omMetadataManager.getBucketId(anyDir.getVolumeName(), anyDir.getBucketName());
-    final Map<Long, Set<Long>> cachedChildren = recursive ? null : OMFileRequest.getCachedChildren(omMetadataManager);
-    // Mark directory keys.
     for (ListIterator<OmKeyInfo> dirs = dirList.listIterator(); dirs.hasNext();) {
       final OmKeyInfo dirInfo = dirs.next();
-      if (!recursive && OMFileRequest.hasChildren(dirInfo, omMetadataManager, volumeId, bucketId, cachedChildren)) {
+      if (isUnconditionalS3Request &&
+          OMFileRequest.hasChildren(dirInfo, omMetadataManager, volumeId, bucketId, cachedChildren)) {
         dirs.remove();
         nonEmptyDirs.add(dirInfo);
         continue;
@@ -165,13 +166,10 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
 
       final String dbDirKey = omMetadataManager.getOzonePathKey(
           volumeId, bucketId, parentId, dirName);
-      if (!recursive) {
-        // Once deleted, the directory no longer counts as a child of its parent. Do not read the cache again for
-        // this: it may have evicted the directory since the scan, and not on every OM.
-        final Set<Long> siblings = cachedChildren.get(parentId);
-        if (siblings != null) {
-          siblings.remove(dirInfo.getObjectID());
-        }
+      // Update the snapshot because the double buffer may have evicted this directory on some OMs since the scan.
+      final Set<Long> siblings = cachedChildren.get(parentId);
+      if (siblings != null) {
+        siblings.remove(dirInfo.getObjectID());
       }
       omMetadataManager.getDirectoryTable()
           .addCacheEntry(new CacheKey<>(dbDirKey),

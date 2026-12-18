@@ -1467,10 +1467,6 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertThat(remaining.isTruncated()).isFalse();
   }
 
-  /**
-   * S3 has no directories, so DeleteObjects with a {@code dir/} key that names no object deletes nothing.
-   * On an FSO bucket such a key resolves to a directory, and deleting it must not delete the objects under it.
-   */
   @Test
   public void testDeleteObjectsKeepsNonEmptyFsoDirectory() throws Exception {
     final String bucketName = getBucketName();
@@ -1481,7 +1477,6 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     final DeleteObjectsResponse deleted = s3Client.deleteObjects(b -> b.bucket(bucketName).delete(d -> d.objects(
         ObjectIdentifier.builder().key("c/d2/").build(), ObjectIdentifier.builder().key("c/").build())));
 
-    // AWS S3 reports a key that names no object as deleted
     assertThat(deleted.errors()).isEmpty();
     assertThat(deleted.deleted()).extracting(DeletedObject::key).containsExactlyInAnyOrder("c/d2/", "c/");
     for (String keyName : keyNames) {
@@ -1489,10 +1484,6 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     }
   }
 
-  /**
-   * Tools like S3A {@code rm -r} list a prefix and delete every key listed. On an FSO bucket the listing has a
-   * {@code dir/} entry for each directory, before its contents, and DeleteObjects must delete them all.
-   */
   @Test
   public void testDeleteObjectsDeletesFsoDirectoriesWithTheirContents() throws Exception {
     final String bucketName = getBucketName();

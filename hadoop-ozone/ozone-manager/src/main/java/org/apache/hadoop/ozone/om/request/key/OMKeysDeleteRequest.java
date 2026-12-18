@@ -375,12 +375,9 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
 
       Map<String, OmKeyInfo> openKeyInfoMap = new HashMap<>();
-      List<OmKeyInfo> nonEmptyDirs = new ArrayList<>();
-      // Mark all keys which can be deleted, in cache as deleted.
-      Pair<Long, Integer> quotaReleasedEmptyKeys =
-          markKeysAsDeletedInCache(ozoneManager, trxnLogIndex, omKeyInfoList,
-              dirList, nonEmptyDirs, omMetadataManager, openKeyInfoMap);
-      // Not an error: only S3 requests keep a non-empty directory, and for S3 it is not an object of the bucket.
+      Set<OmKeyInfo> nonEmptyDirs = new HashSet<>();
+      Pair<Long, Integer> quotaReleasedEmptyKeys = markKeysAsDeletedInCache(conditional, trxnLogIndex, omKeyInfoList,
+          dirList, nonEmptyDirs, omMetadataManager, openKeyInfoMap);
       deleteKeysInfo.removeAll(nonEmptyDirs);
       omBucketInfo.decrUsedBytes(quotaReleasedEmptyKeys.getKey(), true);
       // For empty keyInfos the quota should be released and not added to namespace.
@@ -531,10 +528,9 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
    * Marks the keys to delete as deleted in the table cache.
    * A directory that an S3 request leaves non-empty is moved from dirList to nonEmptyDirs instead.
    */
-  protected Pair<Long, Integer> markKeysAsDeletedInCache(OzoneManager ozoneManager,
-      long trxnLogIndex, List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, List<OmKeyInfo> nonEmptyDirs,
-      OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap)
-          throws IOException {
+  protected Pair<Long, Integer> markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
+      List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
+      OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
     int emptyKeys = 0;
     long quotaReleased = 0;
     for (OmKeyInfo omKeyInfo : omKeyInfoList) {
