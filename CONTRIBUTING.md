@@ -99,17 +99,19 @@ For large feature development changes, we use a process called "Ozone Enhancemen
 We use GitHub pull requests for contributing changes to the repository. The main workflow is as follows:
 
   1. Fork [`apache/ozone`](https://github.com/apache/ozone) repository (first time) and clone it to your local machine
-  2. Enable the `build-branch` GitHub Actions workflow (defined in `.github/workflows/post-commit.yml`) in your fork
+  2. Enable the `build-branch` GitHub Actions workflow (defined in `.github/workflows/post-commit.yml`) in your fork (see the [fork CI guide](.github/fork-ci.md))
   3. Ensure a Jira issue corresponding to the change exists in the [HDDS project](https://issues.apache.org/jira/projects/HDDS/) (eg. HDDS-1234)
      * Please search Jira before creating a new issue, someone might have already reported the same.
      * If this is your first issue, you might not be able to assign it to yourself.  If so, please make a comment in the issue, indicating that your are working on it.
   4. Create a local branch for your contribution (eg. `git checkout -b HDDS-1234`)
+     * Preferably [start from a tested commit](.github/fork-ci.md#start-from-a-tested-commit) of `master`.
   5. Make your changes locally.
      * For complex changes, committing each logical part is recommended.
      * Start commit messages with the Jira ID, e.g. `HDDS-1234. Fix snapshot purge regression`.
      * If you include non-trivial content created using generative AI tooling, disclose it in each commit's message as `Co-authored-by: TOOL (MODEL)` (see [ASF Generative Tooling Guidance](https://www.apache.org/legal/generative-tooling.html) for details).  Validate changes proposed by the tools before relying on it.
   6. Push your changes to your fork of Ozone
   7. Wait for the `build-branch` workflow to complete successfully for your commit.
+     * If no run starts, see [If the check finds no run](.github/fork-ci.md#if-the-check-finds-no-run).
   8. Create a pull request for your changes
      * Use the Jira ID and summary as the PR title, e.g. `HDDS-1234. Fix snapshot purge regression`.
      * Please include the Jira link, problem description and testing instruction (follow the [template](https://github.com/apache/ozone/blob/master/.github/pull_request_template.md))

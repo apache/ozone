@@ -24,6 +24,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import java.io.IOException;
 import java.time.Instant;
 import javax.ws.rs.core.Response;
+import javax.ws.rs.core.Response.ResponseBuilder;
 import javax.ws.rs.core.Response.Status;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.ozone.audit.AuditLogger;
@@ -32,6 +33,7 @@ import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.util.S3StorageType;
@@ -136,11 +138,13 @@ class MultipartKeyHandler extends ObjectOperationHandler {
       throws IOException, OS3Exception {
 
     ListPartsResponse resp = new ListPartsResponse();
+    LifecycleAbortInfo abortInfo;
 
     try {
       OzoneMultipartUploadPartListParts parts =
           getClientProtocol().listParts(volumeName, bucketName, key, uploadId,
               partNumberMarker, maxParts);
+      abortInfo = parts.getLifecycleAbortInfo();
 
       resp.setBucket(bucketName);
       resp.setKey(key);
@@ -179,6 +183,8 @@ class MultipartKeyHandler extends ObjectOperationHandler {
     }
 
     perf.appendCount(resp.getPartList().size());
-    return Response.status(Status.OK).entity(resp).build();
+    ResponseBuilder responseBuilder = Response.status(Status.OK).entity(resp);
+    ObjectEndpoint.addAbortHeadersIfAny(responseBuilder, abortInfo);
+    return responseBuilder.build();
   }
 }

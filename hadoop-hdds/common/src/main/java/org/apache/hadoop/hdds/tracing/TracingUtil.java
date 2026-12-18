@@ -679,15 +679,6 @@ public final class TracingUtil {
   }
 
   /**
-   * Execute a new function as a child span of the parent.
-   */
-  public static <E extends Exception> void executeAsChildSpan(String spanName,
-      String parentName, CheckedRunnable<E> runnable) throws E {
-    Span span = TracingUtil.importAndCreateSpan(spanName, parentName);
-    executeInSpan(span, runnable);
-  }
-
-  /**
    * Create an active span with auto-close at finish.
    * <p>
    * This is a simplified way to use span as there is no way to add any tag

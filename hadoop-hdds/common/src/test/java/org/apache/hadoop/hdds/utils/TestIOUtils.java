@@ -17,13 +17,28 @@
 
 package org.apache.hadoop.hdds.utils;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Properties;
+import org.apache.ratis.util.AtomicFileOutputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Tests for {@link IOUtils}.
  */
 class TestIOUtils {
+
+  @TempDir
+  private File tempDir;
 
   @Test
   void closeQuietlyNull() {
@@ -31,4 +46,36 @@ class TestIOUtils {
     IOUtils.closeQuietly(out);
   }
 
+  @Test
+  void writePropertiesToFileRoundTrip() throws IOException {
+    File file = new File(tempDir, "VERSION");
+    Properties properties = new Properties();
+    properties.setProperty("clusterID", "CID-1");
+
+    IOUtils.writePropertiesToFile(file, properties);
+
+    assertEquals(properties, IOUtils.readPropertiesFromFile(file));
+    assertFalse(AtomicFileOutputStream.getTemporaryFile(file).exists());
+  }
+
+  @Test
+  void failedWritePropertiesToFileKeepsOriginal() throws IOException {
+    File file = new File(tempDir, "VERSION");
+    Properties original = new Properties();
+    original.setProperty("clusterID", "CID-1");
+    IOUtils.writePropertiesToFile(file, original);
+
+    IOException failure = new IOException("No space left on device");
+    Properties failing = new Properties() {
+      @Override
+      public void store(OutputStream out, String comments) throws IOException {
+        out.write("clusterID=".getBytes(StandardCharsets.UTF_8));
+        throw failure;
+      }
+    };
+
+    assertSame(failure, assertThrows(IOException.class, () -> IOUtils.writePropertiesToFile(file, failing)));
+    assertEquals(original, IOUtils.readPropertiesFromFile(file));
+    assertFalse(AtomicFileOutputStream.getTemporaryFile(file).exists());
+  }
 }
