@@ -55,7 +55,6 @@ import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.SortedMap;
-import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -2094,24 +2093,8 @@ public class RpcClient implements ClientProtocol {
         getS3KeyInfoWithVolumeContext(bucketName, keyName, true);
     OmKeyInfo keyInfo = keyInfoWithS3Context.getKeyInfo();
     OmKeyLocationInfoGroup locationGroup = keyInfo.getLatestVersionLocations();
-    NavigableMap<Integer, Long> partSizes = Collections.emptyNavigableMap();
-    if (locationGroup != null && locationGroup.isMultipartKey()) {
-      partSizes = new TreeMap<>();
-      // Match the part positions used by GET and HEAD, even when the stored upload numbers have gaps.
-      int previousPartNumber = 0;
-      int position = 0;
-      for (OmKeyLocationInfo location : locationGroup.getBlocksLatestVersionOnly()) {
-        int uploadPartNumber = location.getPartNumber();
-        if (uploadPartNumber <= 0) {
-          continue;
-        }
-        if (uploadPartNumber != previousPartNumber) {
-          previousPartNumber = uploadPartNumber;
-          position++;
-        }
-        partSizes.merge(position, location.getLength(), Long::sum);
-      }
-    }
+    NavigableMap<Integer, Long> partSizes = locationGroup != null && locationGroup.isMultipartKey()
+        ? locationGroup.getPartSizes() : Collections.emptyNavigableMap();
     BucketLayout bucketLayout = keyInfoWithS3Context.getBucketLayout()
         .orElse(BucketLayout.DEFAULT);
     return new S3HeadObjectAttributes(OzoneKey.fromKeyInfo(keyInfo), partSizes, bucketLayout);

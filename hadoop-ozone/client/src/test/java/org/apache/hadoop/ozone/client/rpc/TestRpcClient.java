@@ -893,6 +893,7 @@ public class TestRpcClient {
       FieldUtils.writeField(client, "omVersion", OzoneManagerVersion.DEFAULT_VERSION, true);
       FieldUtils.writeField(client, "ozoneManagerClient", om, true);
       List<OmKeyLocationInfo> blocks = Arrays.asList(
+          new OmKeyLocationInfo.Builder().setPartNumber(0).setLength(1).build(),
           new OmKeyLocationInfo.Builder().setPartNumber(2).setLength(10).build(),
           new OmKeyLocationInfo.Builder().setPartNumber(2).setLength(20).build(),
           new OmKeyLocationInfo.Builder().setPartNumber(5).setLength(40).build());
@@ -904,6 +905,7 @@ public class TestRpcClient {
 
       assertThat(client.headS3ObjectAttributes("bucket", "key").getCompletedMultipartPartSizes())
           .containsOnlyKeys(1, 2).containsEntry(1, 30L).containsEntry(2, 40L);
+      assertEquals(30L, client.headS3Object("bucket", "key", 1).getDataSize());
       assertEquals(40L, client.headS3Object("bucket", "key", 2).getDataSize());
       OMException ex = assertThrows(OMException.class, () -> client.headS3Object("bucket", "key", 5));
       assertEquals(ResultCodes.INVALID_PART, ex.getResult());
