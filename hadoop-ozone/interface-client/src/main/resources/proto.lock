@@ -140,6 +140,18 @@
                 "name": "columnFamily",
                 "type": "string",
                 "required": true
+              },
+              {
+                "id": 2,
+                "name": "bottommostLevelCompaction",
+                "type": "int32",
+                "optional": true,
+                "options": [
+                  {
+                    "name": "default",
+                    "value": "0"
+                  }
+                ]
               }
             ]
           },
@@ -193,6 +205,20 @@
                 "optional": true
               }
             ]
+          },
+          {
+            "name": "GetPeerUpgradeStatusRequest"
+          },
+          {
+            "name": "GetPeerUpgradeStatusResponse",
+            "fields": [
+              {
+                "id": 1,
+                "name": "omSoftwareVersion",
+                "type": "int32",
+                "optional": true
+              }
+            ]
           }
         ],
         "services": [
@@ -218,6 +244,11 @@
                 "name": "triggerSnapshotDefrag",
                 "in_type": "TriggerSnapshotDefragRequest",
                 "out_type": "TriggerSnapshotDefragResponse"
+              },
+              {
+                "name": "getPeerUpgradeStatus",
+                "in_type": "GetPeerUpgradeStatusRequest",
+                "out_type": "GetPeerUpgradeStatusResponse"
               }
             ]
           }
@@ -642,6 +673,78 @@
               {
                 "name": "SubmitSnapshotDiff",
                 "integer": 143
+              },
+              {
+                "name": "PutBucketTagging",
+                "integer": 144
+              },
+              {
+                "name": "GetBucketTagging",
+                "integer": 145
+              },
+              {
+                "name": "DeleteBucketTagging",
+                "integer": 146
+              },
+              {
+                "name": "SetLifecycleConfiguration",
+                "integer": 147
+              },
+              {
+                "name": "GetLifecycleConfiguration",
+                "integer": 148
+              },
+              {
+                "name": "DeleteLifecycleConfiguration",
+                "integer": 149
+              },
+              {
+                "name": "GetLifecycleServiceStatus",
+                "integer": 150
+              },
+              {
+                "name": "SetLifecycleServiceStatus",
+                "integer": 151
+              },
+              {
+                "name": "SaveLifecycleScanState",
+                "integer": 152
+              },
+              {
+                "name": "AssumeRole",
+                "integer": 153
+              },
+              {
+                "name": "RevokeSTSToken",
+                "integer": 154
+              },
+              {
+                "name": "DeleteRevokedSTSTokens",
+                "integer": 155
+              },
+              {
+                "name": "GetCallerIdentity",
+                "integer": 156
+              },
+              {
+                "name": "SnapshotCount",
+                "integer": 157
+              },
+              {
+                "name": "GetBucketDeletedBytes",
+                "integer": 158
+              },
+              {
+                "name": "StartFinalizeUpgrade",
+                "integer": 159
+              },
+              {
+                "name": "QueryUpgradeStatus",
+                "integer": 160
+              },
+              {
+                "name": "CompleteFinalizeUpgrade",
+                "integer": 161
               }
             ]
           },
@@ -1060,6 +1163,22 @@
               {
                 "name": "ATOMIC_WRITE_CONFLICT",
                 "integer": 101
+              },
+              {
+                "name": "LIFECYCLE_CONFIGURATION_NOT_FOUND",
+                "integer": 102
+              },
+              {
+                "name": "UPDATE_ID_NOT_MATCH",
+                "integer": 103
+              },
+              {
+                "name": "REVOKED_TOKEN",
+                "integer": 104
+              },
+              {
+                "name": "MALFORMED_POLICY_DOCUMENT",
+                "integer": 105
               }
             ]
           },
@@ -1237,6 +1356,23 @@
             ]
           },
           {
+            "name": "RequestSource",
+            "enum_fields": [
+              {
+                "name": "USER",
+                "integer": 1
+              },
+              {
+                "name": "LIFECYCLE",
+                "integer": 2
+              },
+              {
+                "name": "TRASH",
+                "integer": 3
+              }
+            ]
+          },
+          {
             "name": "OMTokenProto.Type",
             "enum_fields": [
               {
@@ -1246,6 +1382,10 @@
               {
                 "name": "S3AUTHINFO",
                 "integer": 2
+              },
+              {
+                "name": "S3_STS_TOKEN",
+                "integer": 3
               }
             ]
           },
@@ -1337,7 +1477,13 @@
               },
               {
                 "name": "OBJECT_ID_MAP_GEN_FSO",
-                "integer": 4
+                "integer": 4,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "name": "DIFF_REPORT_GEN",
@@ -1447,6 +1593,12 @@
                 "id": 7,
                 "name": "readConsistencyHint",
                 "type": "ReadConsistencyHint",
+                "optional": true
+              },
+              {
+                "id": 8,
+                "name": "assumeS3Context",
+                "type": "bool",
                 "optional": true
               },
               {
@@ -1627,31 +1779,61 @@
                 "id": 54,
                 "name": "finalizeUpgradeRequest",
                 "type": "FinalizeUpgradeRequest",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 55,
                 "name": "finalizeUpgradeProgressRequest",
                 "type": "FinalizeUpgradeProgressRequest",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 56,
                 "name": "prepareRequest",
                 "type": "PrepareRequest",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 57,
                 "name": "prepareStatusRequest",
                 "type": "PrepareStatusRequest",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 58,
                 "name": "cancelPrepareRequest",
                 "type": "CancelPrepareRequest",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 61,
@@ -2072,6 +2254,120 @@
                 "name": "submitSnapshotDiffRequest",
                 "type": "SubmitSnapshotDiffRequest",
                 "optional": true
+              },
+              {
+                "id": 145,
+                "name": "putBucketTaggingRequest",
+                "type": "PutBucketTaggingRequest",
+                "optional": true
+              },
+              {
+                "id": 146,
+                "name": "getBucketTaggingRequest",
+                "type": "GetBucketTaggingRequest",
+                "optional": true
+              },
+              {
+                "id": 147,
+                "name": "deleteBucketTaggingRequest",
+                "type": "DeleteBucketTaggingRequest",
+                "optional": true
+              },
+              {
+                "id": 148,
+                "name": "setLifecycleConfigurationRequest",
+                "type": "SetLifecycleConfigurationRequest",
+                "optional": true
+              },
+              {
+                "id": 149,
+                "name": "getLifecycleConfigurationRequest",
+                "type": "GetLifecycleConfigurationRequest",
+                "optional": true
+              },
+              {
+                "id": 150,
+                "name": "deleteLifecycleConfigurationRequest",
+                "type": "DeleteLifecycleConfigurationRequest",
+                "optional": true
+              },
+              {
+                "id": 151,
+                "name": "getLifecycleServiceStatusRequest",
+                "type": "GetLifecycleServiceStatusRequest",
+                "optional": true
+              },
+              {
+                "id": 152,
+                "name": "setLifecycleServiceStatusRequest",
+                "type": "SetLifecycleServiceStatusRequest",
+                "optional": true
+              },
+              {
+                "id": 153,
+                "name": "saveLifecycleScanStateRequest",
+                "type": "SaveLifecycleScanStateRequest",
+                "optional": true
+              },
+              {
+                "id": 154,
+                "name": "assumeRoleRequest",
+                "type": "AssumeRoleRequest",
+                "optional": true
+              },
+              {
+                "id": 155,
+                "name": "revokeSTSTokenRequest",
+                "type": "RevokeSTSTokenRequest",
+                "optional": true
+              },
+              {
+                "id": 156,
+                "name": "deleteRevokedSTSTokensRequest",
+                "type": "DeleteRevokedSTSTokensRequest",
+                "optional": true
+              },
+              {
+                "id": 157,
+                "name": "updateAssumeRoleRequest",
+                "type": "UpdateAssumeRoleRequest",
+                "optional": true
+              },
+              {
+                "id": 158,
+                "name": "getCallerIdentityRequest",
+                "type": "GetCallerIdentityRequest",
+                "optional": true
+              },
+              {
+                "id": 159,
+                "name": "snapshotCountRequest",
+                "type": "SnapshotCountRequest",
+                "optional": true
+              },
+              {
+                "id": 160,
+                "name": "getBucketDeletedBytesRequest",
+                "type": "GetBucketDeletedBytesRequest",
+                "optional": true
+              },
+              {
+                "id": 161,
+                "name": "startFinalizeUpgradeRequest",
+                "type": "StartFinalizeUpgradeRequest",
+                "optional": true
+              },
+              {
+                "id": 162,
+                "name": "queryUpgradeStatusRequest",
+                "type": "QueryUpgradeStatusRequest",
+                "optional": true
+              },
+              {
+                "id": 163,
+                "name": "completeFinalizeUpgradeRequest",
+                "type": "CompleteFinalizeUpgradeRequest",
+                "optional": true
               }
             ]
           },
@@ -2292,31 +2588,61 @@
                 "id": 54,
                 "name": "finalizeUpgradeResponse",
                 "type": "FinalizeUpgradeResponse",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 55,
                 "name": "finalizeUpgradeProgressResponse",
                 "type": "FinalizeUpgradeProgressResponse",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 56,
                 "name": "prepareResponse",
                 "type": "PrepareResponse",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 57,
                 "name": "prepareStatusResponse",
                 "type": "PrepareStatusResponse",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 58,
                 "name": "cancelPrepareResponse",
                 "type": "CancelPrepareResponse",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 61,
@@ -2712,6 +3038,120 @@
                 "id": 143,
                 "name": "submitSnapshotDiffResponse",
                 "type": "SubmitSnapshotDiffResponse",
+                "optional": true
+              },
+              {
+                "id": 144,
+                "name": "putBucketTaggingResponse",
+                "type": "PutBucketTaggingResponse",
+                "optional": true
+              },
+              {
+                "id": 145,
+                "name": "getBucketTaggingResponse",
+                "type": "GetBucketTaggingResponse",
+                "optional": true
+              },
+              {
+                "id": 146,
+                "name": "deleteBucketTaggingResponse",
+                "type": "DeleteBucketTaggingResponse",
+                "optional": true
+              },
+              {
+                "id": 147,
+                "name": "setLifecycleConfigurationResponse",
+                "type": "SetLifecycleConfigurationResponse",
+                "optional": true
+              },
+              {
+                "id": 148,
+                "name": "getLifecycleConfigurationResponse",
+                "type": "GetLifecycleConfigurationResponse",
+                "optional": true
+              },
+              {
+                "id": 149,
+                "name": "deleteLifecycleConfigurationResponse",
+                "type": "DeleteLifecycleConfigurationResponse",
+                "optional": true
+              },
+              {
+                "id": 150,
+                "name": "getLifecycleServiceStatusResponse",
+                "type": "GetLifecycleServiceStatusResponse",
+                "optional": true
+              },
+              {
+                "id": 151,
+                "name": "setLifecycleServiceStatusResponse",
+                "type": "SetLifecycleServiceStatusResponse",
+                "optional": true
+              },
+              {
+                "id": 152,
+                "name": "saveLifecycleScanStateResponse",
+                "type": "SaveLifecycleScanStateResponse",
+                "optional": true
+              },
+              {
+                "id": 153,
+                "name": "assumeRoleResponse",
+                "type": "AssumeRoleResponse",
+                "optional": true
+              },
+              {
+                "id": 154,
+                "name": "revokeSTSTokenResponse",
+                "type": "RevokeSTSTokenResponse",
+                "optional": true
+              },
+              {
+                "id": 155,
+                "name": "deleteRevokedSTSTokensResponse",
+                "type": "DeleteRevokedSTSTokensResponse",
+                "optional": true
+              },
+              {
+                "id": 156,
+                "name": "getCallerIdentityResponse",
+                "type": "GetCallerIdentityResponse",
+                "optional": true
+              },
+              {
+                "id": 157,
+                "name": "snapshotCountResponse",
+                "type": "SnapshotCountResponse",
+                "optional": true
+              },
+              {
+                "id": 158,
+                "name": "getBucketDeletedBytesResponse",
+                "type": "GetBucketDeletedBytesResponse",
+                "optional": true
+              },
+              {
+                "id": 159,
+                "name": "startFinalizeUpgradeResponse",
+                "type": "StartFinalizeUpgradeResponse",
+                "optional": true
+              },
+              {
+                "id": 160,
+                "name": "queryUpgradeStatusResponse",
+                "type": "QueryUpgradeStatusResponse",
+                "optional": true
+              },
+              {
+                "id": 161,
+                "name": "completeFinalizeUpgradeResponse",
+                "type": "CompleteFinalizeUpgradeResponse",
+                "optional": true
+              },
+              {
+                "id": 162,
+                "name": "userPrincipal",
+                "type": "string",
                 "optional": true
               }
             ]
@@ -3371,6 +3811,12 @@
                 "name": "snapshotUsedNamespace",
                 "type": "uint64",
                 "optional": true
+              },
+              {
+                "id": 23,
+                "name": "tags",
+                "type": "hadoop.hdds.KeyValue",
+                "is_repeated": true
               }
             ]
           },
@@ -3558,6 +4004,12 @@
                 "name": "bekInfo",
                 "type": "BucketEncryptionInfoProto",
                 "optional": true
+              },
+              {
+                "id": 13,
+                "name": "tags",
+                "type": "hadoop.hdds.KeyValue",
+                "is_repeated": true
               }
             ]
           },
@@ -3836,6 +4288,12 @@
                 "id": 14,
                 "name": "largestEntryKey",
                 "type": "string",
+                "optional": true
+              },
+              {
+                "id": 15,
+                "name": "ordered",
+                "type": "bool",
                 "optional": true
               }
             ]
@@ -4322,6 +4780,18 @@
                 "name": "expectedETag",
                 "type": "string",
                 "optional": true
+              },
+              {
+                "id": 25,
+                "name": "excludedETag",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 26,
+                "name": "partIv",
+                "type": "bytes",
+                "optional": true
               }
             ]
           },
@@ -4375,6 +4845,12 @@
                     "value": "-1"
                   }
                 ]
+              },
+              {
+                "id": 10,
+                "name": "partIv",
+                "type": "bytes",
+                "optional": true
               }
             ]
           },
@@ -4627,6 +5103,12 @@
                 "id": 22,
                 "name": "expectedDataGeneration",
                 "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 23,
+                "name": "partIv",
+                "type": "bytes",
                 "optional": true
               }
             ]
@@ -5072,6 +5554,18 @@
                 "name": "allowPartialPrefix",
                 "type": "bool",
                 "optional": true
+              },
+              {
+                "id": 6,
+                "name": "listPrefix",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 7,
+                "name": "requireFileSystemLayout",
+                "type": "bool",
+                "optional": true
               }
             ]
           },
@@ -5083,6 +5577,12 @@
                 "name": "statuses",
                 "type": "OzoneFileStatusProto",
                 "is_repeated": true
+              },
+              {
+                "id": 2,
+                "name": "isTruncated",
+                "type": "bool",
+                "optional": true
               }
             ]
           },
@@ -5094,6 +5594,12 @@
                 "name": "statuses",
                 "type": "OzoneFileStatusProtoLight",
                 "is_repeated": true
+              },
+              {
+                "id": 2,
+                "name": "isTruncated",
+                "type": "bool",
+                "optional": true
               }
             ]
           },
@@ -5110,6 +5616,12 @@
                 "id": 2,
                 "name": "clientID",
                 "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 3,
+                "name": "derivedKeyPiggyBacking",
+                "type": "bool",
                 "optional": true
               }
             ]
@@ -5133,6 +5645,12 @@
                 "id": 4,
                 "name": "openVersion",
                 "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "derivedKey",
+                "type": "bytes",
                 "optional": true
               }
             ]
@@ -5185,6 +5703,12 @@
                 "name": "assumeS3Context",
                 "type": "bool",
                 "optional": true
+              },
+              {
+                "id": 3,
+                "name": "requireFileSystemLayout",
+                "type": "bool",
+                "optional": true
               }
             ]
           },
@@ -5206,6 +5730,35 @@
               {
                 "id": 3,
                 "name": "UserPrincipal",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "bucketLayout",
+                "type": "BucketLayoutProto",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "lifecycleExpiration",
+                "type": "LifecycleExpirationInfo",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "LifecycleExpirationInfo",
+            "fields": [
+              {
+                "id": 1,
+                "name": "expiryTime",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "ruleId",
                 "type": "string",
                 "optional": true
               }
@@ -5240,6 +5793,12 @@
               {
                 "id": 3,
                 "name": "renameKeysMap",
+                "type": "RenameKeysMap",
+                "is_repeated": true
+              },
+              {
+                "id": 4,
+                "name": "aclDeniedRenameKeys",
                 "type": "RenameKeysMap",
                 "is_repeated": true
               }
@@ -5293,6 +5852,18 @@
                 "name": "toKeyName",
                 "type": "string",
                 "required": true
+              },
+              {
+                "id": 3,
+                "name": "updateID",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "requireFileSystemOptimized",
+                "type": "bool",
+                "optional": true
               }
             ]
           },
@@ -5307,6 +5878,12 @@
                 "name": "keyArgs",
                 "type": "KeyArgs",
                 "required": true
+              },
+              {
+                "id": 2,
+                "name": "updateID",
+                "type": "uint64",
+                "optional": true
               }
             ]
           },
@@ -5318,6 +5895,30 @@
                 "name": "deleteKeys",
                 "type": "DeleteKeyArgs",
                 "optional": true
+              },
+              {
+                "id": 2,
+                "name": "sourceType",
+                "type": "RequestSource",
+                "optional": true,
+                "options": [
+                  {
+                    "name": "default",
+                    "value": "USER"
+                  }
+                ]
+              },
+              {
+                "id": 3,
+                "name": "scanState",
+                "type": "LifecycleScanState",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "aclCheckErrors",
+                "type": "DeleteKeyError",
+                "is_repeated": true
               }
             ]
           },
@@ -5340,7 +5941,42 @@
                 "id": 3,
                 "name": "keys",
                 "type": "string",
+                "is_repeated": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
+              },
+              {
+                "id": 4,
+                "name": "updateIDs",
+                "type": "uint64",
                 "is_repeated": true
+              },
+              {
+                "id": 5,
+                "name": "entries",
+                "type": "KeyEntry",
+                "is_repeated": true
+              }
+            ]
+          },
+          {
+            "name": "KeyEntry",
+            "fields": [
+              {
+                "id": 1,
+                "name": "key",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "expectedETag",
+                "type": "string",
+                "optional": true
               }
             ]
           },
@@ -5363,6 +5999,12 @@
                 "id": 3,
                 "name": "errorMsg",
                 "type": "string",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "index",
+                "type": "uint32",
                 "optional": true
               }
             ]
@@ -5815,6 +6457,42 @@
                 "name": "secretKeyId",
                 "type": "string",
                 "optional": true
+              },
+              {
+                "id": 17,
+                "name": "roleArn",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 18,
+                "name": "originalAccessKeyId",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 19,
+                "name": "secretAccessKey",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 20,
+                "name": "sessionPolicy",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 21,
+                "name": "assumedRoleId",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 22,
+                "name": "assumedRoleUserArn",
+                "type": "string",
+                "optional": true
               }
             ]
           },
@@ -5946,7 +6624,21 @@
             ]
           },
           {
-            "name": "CommitKeyResponse"
+            "name": "CommitKeyResponse",
+            "fields": [
+              {
+                "id": 1,
+                "name": "modificationTime",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "lifecycleExpiration",
+                "type": "LifecycleExpirationInfo",
+                "optional": true
+              }
+            ]
           },
           {
             "name": "AllocateBlockRequest",
@@ -6105,6 +6797,64 @@
             ]
           },
           {
+            "name": "StartFinalizeUpgradeRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "force",
+                "type": "bool",
+                "optional": true,
+                "options": [
+                  {
+                    "name": "default",
+                    "value": "false"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "StartFinalizeUpgradeResponse"
+          },
+          {
+            "name": "CompleteFinalizeUpgradeRequest"
+          },
+          {
+            "name": "CompleteFinalizeUpgradeResponse"
+          },
+          {
+            "name": "QueryUpgradeStatusRequest"
+          },
+          {
+            "name": "QueryUpgradeStatusResponse",
+            "fields": [
+              {
+                "id": 1,
+                "name": "clusterFinalizationStatus",
+                "type": "hadoop.hdds.FinalizationStatus",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "hddsStatus",
+                "type": "hadoop.hdds.UpgradeStatus",
+                "optional": true
+              },
+              {
+                "id": 3,
+                "name": "omFinalizationStatus",
+                "type": "hadoop.hdds.FinalizationStatus",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "omApparentVersion",
+                "type": "uint32",
+                "optional": true
+              }
+            ]
+          },
+          {
             "name": "FinalizeUpgradeProgressRequest",
             "fields": [
               {
@@ -6117,13 +6867,25 @@
                 "id": 2,
                 "name": "takeover",
                 "type": "bool",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 3,
                 "name": "readonly",
                 "type": "bool",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               }
             ]
           },
@@ -6145,7 +6907,13 @@
                 "id": 1,
                 "name": "args",
                 "type": "PrepareRequestArgs",
-                "required": true
+                "required": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               }
             ]
           },
@@ -6161,6 +6929,10 @@
                   {
                     "name": "default",
                     "value": "300"
+                  },
+                  {
+                    "name": "deprecated",
+                    "value": "true"
                   }
                 ]
               },
@@ -6173,6 +6945,10 @@
                   {
                     "name": "default",
                     "value": "5"
+                  },
+                  {
+                    "name": "deprecated",
+                    "value": "true"
                   }
                 ]
               }
@@ -6185,7 +6961,13 @@
                 "id": 1,
                 "name": "txnID",
                 "type": "uint64",
-                "required": true
+                "required": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               }
             ]
           },
@@ -6196,7 +6978,13 @@
                 "id": 1,
                 "name": "txnID",
                 "type": "uint64",
-                "required": true
+                "required": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               }
             ]
           },
@@ -6213,7 +7001,13 @@
                 "id": 2,
                 "name": "currentTxnIndex",
                 "type": "uint64",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               }
             ]
           },
@@ -6278,6 +7072,70 @@
                 "name": "keyInfo",
                 "type": "KeyInfo",
                 "is_repeated": true
+              }
+            ]
+          },
+          {
+            "name": "GetBucketDeletedBytesRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "bucketPath",
+                "type": "string",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "GetBucketDeletedBytesResponse",
+            "fields": [
+              {
+                "id": 1,
+                "name": "snapshotTrappedBytes",
+                "type": "uint64",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "purgeableBytes",
+                "type": "uint64",
+                "required": true
+              },
+              {
+                "id": 3,
+                "name": "snapshotTrappedKeys",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "purgeableKeys",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "snapshotTrappedDirs",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 6,
+                "name": "purgeableDirs",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 7,
+                "name": "purgeableKeyBytes",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 8,
+                "name": "purgeableDirBytes",
+                "type": "uint64",
+                "optional": true
               }
             ]
           },
@@ -6370,6 +7228,29 @@
                 "name": "keyArgs",
                 "type": "KeyArgs",
                 "required": true
+              },
+              {
+                "id": 2,
+                "name": "schemaVersion",
+                "type": "uint32",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "LifecycleAbortInfo",
+            "fields": [
+              {
+                "id": 1,
+                "name": "abortTime",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "ruleId",
+                "type": "string",
+                "optional": true
               }
             ]
           },
@@ -6399,6 +7280,12 @@
                 "name": "multipartUploadID",
                 "type": "string",
                 "required": true
+              },
+              {
+                "id": 5,
+                "name": "lifecycleAbort",
+                "type": "LifecycleAbortInfo",
+                "optional": true
               }
             ]
           },
@@ -6622,6 +7509,12 @@
                 "name": "eTag",
                 "type": "string",
                 "optional": true
+              },
+              {
+                "id": 3,
+                "name": "modificationTime",
+                "type": "uint64",
+                "optional": true
               }
             ]
           },
@@ -6834,6 +7727,12 @@
                 "id": 7,
                 "name": "ecReplicationConfig",
                 "type": "hadoop.hdds.ECReplicationConfig",
+                "optional": true
+              },
+              {
+                "id": 8,
+                "name": "lifecycleAbort",
+                "type": "LifecycleAbortInfo",
                 "optional": true
               }
             ]
@@ -7496,6 +8395,17 @@
             ]
           },
           {
+            "name": "SnapshotCountRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "bucketFilter",
+                "type": "string",
+                "optional": true
+              }
+            ]
+          },
+          {
             "name": "SnapshotDiffRequest",
             "fields": [
               {
@@ -7596,6 +8506,12 @@
               {
                 "id": 8,
                 "name": "disableNativeDiff",
+                "type": "bool",
+                "optional": true
+              },
+              {
+                "id": 9,
+                "name": "ordered",
                 "type": "bool",
                 "optional": true
               }
@@ -8084,6 +9000,70 @@
             ]
           },
           {
+            "name": "SnapshotBucketCount",
+            "fields": [
+              {
+                "id": 1,
+                "name": "volumeName",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "bucketName",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 3,
+                "name": "active",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "deleted",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "total",
+                "type": "uint64",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "SnapshotCountResponse",
+            "fields": [
+              {
+                "id": 1,
+                "name": "active",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "deleted",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 3,
+                "name": "total",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "buckets",
+                "type": "SnapshotBucketCount",
+                "is_repeated": true
+              }
+            ]
+          },
+          {
             "name": "SnapshotDiffResponse",
             "fields": [
               {
@@ -8363,6 +9343,60 @@
                 "name": "accessId",
                 "type": "string",
                 "optional": true
+              },
+              {
+                "id": 4,
+                "name": "sessionToken",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "resolvedStsSessionPolicy",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 6,
+                "name": "resolvedStsRoleArn",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 7,
+                "name": "resolvedStsOriginalAccessKeyId",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 8,
+                "name": "resolvedStsTempAccessKeyId",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 9,
+                "name": "resolvedStsSecretKeyId",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 10,
+                "name": "s3Action",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 11,
+                "name": "resolvedStsAssumedRoleId",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 12,
+                "name": "resolvedStsAssumedRoleUserArn",
+                "type": "string",
+                "optional": true
               }
             ]
           },
@@ -8391,6 +9425,12 @@
                 "id": 4,
                 "name": "force",
                 "type": "bool",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "modificationTime",
+                "type": "uint64",
                 "optional": true
               }
             ]
@@ -8533,6 +9573,24 @@
                     "value": "false"
                   }
                 ]
+              },
+              {
+                "id": 6,
+                "name": "diffSnapshotUsedBytes",
+                "type": "int64",
+                "optional": true
+              },
+              {
+                "id": 7,
+                "name": "diffSnapshotUsedNamespace",
+                "type": "int64",
+                "optional": true
+              },
+              {
+                "id": 8,
+                "name": "bucketObjectID",
+                "type": "uint64",
+                "optional": true
               }
             ]
           },
@@ -8658,6 +9716,213 @@
             "name": "DeleteObjectTaggingResponse"
           },
           {
+            "name": "AssumeRoleRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "roleArn",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "roleSessionName",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 3,
+                "name": "durationSeconds",
+                "type": "int32",
+                "optional": true,
+                "options": [
+                  {
+                    "name": "default",
+                    "value": "3600"
+                  }
+                ]
+              },
+              {
+                "id": 4,
+                "name": "awsIamSessionPolicy",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "requestId",
+                "type": "string",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "AssumeRoleResponse",
+            "fields": [
+              {
+                "id": 1,
+                "name": "accessKeyId",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "secretAccessKey",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 3,
+                "name": "sessionToken",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 4,
+                "name": "expirationEpochSeconds",
+                "type": "uint64",
+                "required": true
+              },
+              {
+                "id": 5,
+                "name": "assumedRoleId",
+                "type": "string",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "UpdateAssumeRoleRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "roleArn",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "roleSessionName",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 3,
+                "name": "durationSeconds",
+                "type": "int32",
+                "required": true
+              },
+              {
+                "id": 4,
+                "name": "awsIamSessionPolicy",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "requestId",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 6,
+                "name": "tempAccessKeyId",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 7,
+                "name": "secretAccessKey",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 8,
+                "name": "roleId",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 9,
+                "name": "sessionToken",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 10,
+                "name": "expirationEpochSeconds",
+                "type": "uint64",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "RevokeSTSTokenRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "originalAccessKeyId",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "revocationTimeMillis",
+                "type": "uint64",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "RevokeSTSTokenResponse"
+          },
+          {
+            "name": "DeleteRevokedSTSTokensRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "originalAccessKeyId",
+                "type": "string",
+                "is_repeated": true
+              },
+              {
+                "id": 2,
+                "name": "purgeBeforeMillis",
+                "type": "uint64",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "DeleteRevokedSTSTokensResponse"
+          },
+          {
+            "name": "GetCallerIdentityRequest"
+          },
+          {
+            "name": "GetCallerIdentityResponse",
+            "fields": [
+              {
+                "id": 1,
+                "name": "account",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "arn",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 3,
+                "name": "userId",
+                "type": "string",
+                "optional": true
+              }
+            ]
+          },
+          {
             "name": "ReadConsistencyHint",
             "fields": [
               {
@@ -8692,6 +9957,514 @@
                 ]
               }
             ]
+          },
+          {
+            "name": "LifecycleFilterTag",
+            "fields": [
+              {
+                "id": 1,
+                "name": "key",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "value",
+                "type": "string",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "LifecycleRuleAndOperator",
+            "fields": [
+              {
+                "id": 1,
+                "name": "prefix",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "tags",
+                "type": "LifecycleFilterTag",
+                "is_repeated": true
+              }
+            ]
+          },
+          {
+            "name": "LifecycleFilter",
+            "fields": [
+              {
+                "id": 1,
+                "name": "prefix",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "tag",
+                "type": "LifecycleFilterTag",
+                "optional": true
+              },
+              {
+                "id": 3,
+                "name": "andOperator",
+                "type": "LifecycleRuleAndOperator",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "LifecycleExpiration",
+            "fields": [
+              {
+                "id": 1,
+                "name": "days",
+                "type": "uint32",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "date",
+                "type": "string",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "AbortIncompleteMultipartUpload",
+            "fields": [
+              {
+                "id": 1,
+                "name": "daysAfterInitiation",
+                "type": "uint32",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "LifecycleRule",
+            "fields": [
+              {
+                "id": 1,
+                "name": "id",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "enabled",
+                "type": "bool",
+                "required": true
+              },
+              {
+                "id": 3,
+                "name": "action",
+                "type": "LifecycleAction",
+                "is_repeated": true
+              },
+              {
+                "id": 4,
+                "name": "prefix",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "filter",
+                "type": "LifecycleFilter",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "LifecycleAction",
+            "fields": [
+              {
+                "id": 1,
+                "name": "expiration",
+                "type": "LifecycleExpiration",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "abortIncompleteMultipartUpload",
+                "type": "AbortIncompleteMultipartUpload",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "LifecycleConfiguration",
+            "fields": [
+              {
+                "id": 1,
+                "name": "volume",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "bucket",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 3,
+                "name": "bucketLayout",
+                "type": "BucketLayoutProto",
+                "required": true
+              },
+              {
+                "id": 4,
+                "name": "creationTime",
+                "type": "uint64",
+                "required": true
+              },
+              {
+                "id": 5,
+                "name": "rules",
+                "type": "LifecycleRule",
+                "is_repeated": true
+              },
+              {
+                "id": 6,
+                "name": "objectID",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 7,
+                "name": "updateID",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 8,
+                "name": "bucketObjectID",
+                "type": "uint64",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "SetLifecycleConfigurationRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "lifecycleConfiguration",
+                "type": "LifecycleConfiguration",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "SetLifecycleConfigurationResponse"
+          },
+          {
+            "name": "GetLifecycleConfigurationRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "volumeName",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "bucketName",
+                "type": "string",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "GetLifecycleConfigurationResponse",
+            "fields": [
+              {
+                "id": 1,
+                "name": "lifecycleConfiguration",
+                "type": "LifecycleConfiguration",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "DeleteLifecycleConfigurationRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "volumeName",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "bucketName",
+                "type": "string",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "DeleteLifecycleConfigurationResponse"
+          },
+          {
+            "name": "OMGrpcErrorProto",
+            "fields": [
+              {
+                "id": 1,
+                "name": "notLeader",
+                "type": "NotLeader",
+                "oneof_parent": "error"
+              },
+              {
+                "id": 2,
+                "name": "leaderNotReady",
+                "type": "LeaderNotReady",
+                "oneof_parent": "error"
+              },
+              {
+                "id": 3,
+                "name": "readIndexFailed",
+                "type": "ReadIndexFailed",
+                "oneof_parent": "error"
+              },
+              {
+                "id": 4,
+                "name": "readFailed",
+                "type": "ReadFailed",
+                "oneof_parent": "error"
+              }
+            ],
+            "messages": [
+              {
+                "name": "NotLeader",
+                "fields": [
+                  {
+                    "id": 1,
+                    "name": "message",
+                    "type": "string",
+                    "optional": true
+                  },
+                  {
+                    "id": 2,
+                    "name": "suggestedLeaderNodeId",
+                    "type": "string",
+                    "optional": true
+                  }
+                ]
+              },
+              {
+                "name": "LeaderNotReady",
+                "fields": [
+                  {
+                    "id": 1,
+                    "name": "message",
+                    "type": "string",
+                    "optional": true
+                  }
+                ]
+              },
+              {
+                "name": "ReadIndexFailed",
+                "fields": [
+                  {
+                    "id": 1,
+                    "name": "message",
+                    "type": "string",
+                    "optional": true
+                  }
+                ]
+              },
+              {
+                "name": "ReadFailed",
+                "fields": [
+                  {
+                    "id": 1,
+                    "name": "message",
+                    "type": "string",
+                    "optional": true
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "GetLifecycleServiceStatusRequest"
+          },
+          {
+            "name": "GetLifecycleServiceStatusResponse",
+            "fields": [
+              {
+                "id": 1,
+                "name": "isEnabled",
+                "type": "bool",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "isSuspended",
+                "type": "bool",
+                "optional": true
+              },
+              {
+                "id": 3,
+                "name": "runningBuckets",
+                "type": "string",
+                "is_repeated": true
+              }
+            ]
+          },
+          {
+            "name": "SetLifecycleServiceStatusRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "suspend",
+                "type": "bool",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "SetLifecycleServiceStatusResponse"
+          },
+          {
+            "name": "LifecycleScanState",
+            "fields": [
+              {
+                "id": 1,
+                "name": "bucketKey",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "bucketObjID",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 3,
+                "name": "lifecycleConfigurationUpdateID",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "scanStartTime",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "scanEndTime",
+                "type": "uint64",
+                "optional": true
+              },
+              {
+                "id": 6,
+                "name": "lastScannedKey",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 7,
+                "name": "lastScannedDir",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 8,
+                "name": "lastScannedDirKey",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 9,
+                "name": "lastScannedMpuKey",
+                "type": "string",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "SaveLifecycleScanStateRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "state",
+                "type": "LifecycleScanState",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "SaveLifecycleScanStateResponse"
+          },
+          {
+            "name": "PutBucketTaggingRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "bucketArgs",
+                "type": "BucketArgs",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "modificationTime",
+                "type": "uint64",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "PutBucketTaggingResponse"
+          },
+          {
+            "name": "GetBucketTaggingRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "bucketArgs",
+                "type": "BucketArgs",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "GetBucketTaggingResponse",
+            "fields": [
+              {
+                "id": 1,
+                "name": "tags",
+                "type": "hadoop.hdds.KeyValue",
+                "is_repeated": true
+              }
+            ]
+          },
+          {
+            "name": "DeleteBucketTaggingRequest",
+            "fields": [
+              {
+                "id": 1,
+                "name": "bucketArgs",
+                "type": "BucketArgs",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "modificationTime",
+                "type": "uint64",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "DeleteBucketTaggingResponse"
           }
         ],
         "services": [

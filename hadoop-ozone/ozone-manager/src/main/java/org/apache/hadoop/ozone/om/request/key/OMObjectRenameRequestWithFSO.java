@@ -23,6 +23,7 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_A_FILE;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_SUPPORTED_OPERATION;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.RENAME_OPEN_FILE;
 import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.DIRECTORY_EXISTS;
 import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.FILE_EXISTS;
@@ -30,7 +31,6 @@ import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryR
 
 import java.io.IOException;
 import java.nio.file.Paths;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.apache.hadoop.hdds.utils.db.Table;
@@ -48,6 +48,9 @@ import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
+import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
+import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
+import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMObjectRenameResponseWithFSO;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
@@ -56,6 +59,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRespo
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeyResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
+import org.apache.hadoop.ozone.request.validation.RequestProcessingPhase;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.ratis.util.function.CheckedSupplier;
@@ -79,31 +84,58 @@ public class OMObjectRenameRequestWithFSO extends OMKeyRenameRequestWithFSO {
 
   @Override
   public OMRequest preExecute(OzoneManager ozoneManager) throws IOException {
-    final OMRequest omRequest = super.preExecute(ozoneManager);
-
     // Keeps the request out of the Ratis log until every OM handles it in this class.
     if (!ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_RENAME_OBJECT)) {
       throw new OMException("Object rename is not supported until OM is finalized to "
-          + OzoneManagerVersion.S3_RENAME_OBJECT + ".", NOT_SUPPORTED_OPERATION);
+          + OzoneManagerVersion.S3_RENAME_OBJECT + ".", NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
     }
-    // The names as sent: normalization drops a trailing slash, which would rename the file of that name instead.
-    RenameKeyRequest renameKeyRequest = getOmRequest().getRenameKeyRequest();
-    for (String keyName : Arrays.asList(renameKeyRequest.getKeyArgs().getKeyName(), renameKeyRequest.getToKeyName())) {
-      if (keyName.endsWith(OzoneConsts.OM_KEY_PREFIX)) {
-        throw new OMException("Object rename requires file names, but got: " + keyName, INVALID_KEY_NAME);
-      }
+    return super.preExecute(ozoneManager);
+  }
+
+  /**
+   * Rejects S3 object rename requests before OM is finalized to {@link OzoneManagerVersion#S3_RENAME_OBJECT},
+   * before S3 volume lookup, bucket layout checks, or ACL evaluation run.
+   */
+  @RequestFeatureValidator(
+      conditions = ValidationCondition.CLUSTER_NEEDS_FINALIZATION,
+      processingPhase = RequestProcessingPhase.PRE_PROCESS,
+      requestType = Type.RenameKey
+  )
+  public static OMRequest disallowObjectRenamePriorFinalization(
+      OMRequest req, ValidationContext ctx) throws OMException {
+    if (!ctx.versionManager().isAllowed(OzoneManagerVersion.S3_RENAME_OBJECT)
+        && req.getRenameKeyRequest().getObjectRename()) {
+      throw new OMException("Object rename is not supported until OM is finalized to "
+          + OzoneManagerVersion.S3_RENAME_OBJECT + ".", NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
     }
-    // The normalized names: the file system rename takes an empty destination for the bucket itself.
-    String fromKeyName = omRequest.getRenameKeyRequest().getKeyArgs().getKeyName();
-    String toKeyName = omRequest.getRenameKeyRequest().getToKeyName();
-    if (fromKeyName.isEmpty() || toKeyName.isEmpty()) {
-      throw new OMException("Object rename requires file names, but got source: " + fromKeyName + ", destination: "
-          + toKeyName, INVALID_KEY_NAME);
+    return req;
+  }
+
+  @Override
+  protected String extractSrcKey(KeyArgs keyArgs) throws OMException {
+    rejectTrailingSlash(keyArgs.getKeyName());
+    String srcKey = super.extractSrcKey(keyArgs);
+    OmUtils.verifyKeyNameWithSnapshotReservedWordForDeletion(srcKey);
+    return srcKey;
+  }
+
+  @Override
+  protected String extractDstKey(RenameKeyRequest request) throws OMException {
+    rejectTrailingSlash(request.getToKeyName());
+    String dstKey = super.extractDstKey(request);
+    // The file system rename takes an empty destination for the bucket itself; object rename requires file names.
+    if (dstKey.isEmpty()) {
+      throw new OMException("Object rename requires non-empty file names.", INVALID_KEY_NAME);
     }
-    // As key delete and key create do for the names reserved for snapshots.
-    OmUtils.verifyKeyNameWithSnapshotReservedWordForDeletion(fromKeyName);
-    OmUtils.verifyKeyNameWithSnapshotReservedWord(toKeyName);
-    return omRequest;
+    OmUtils.verifyKeyNameWithSnapshotReservedWord(dstKey);
+    return dstKey;
+  }
+
+  private static void rejectTrailingSlash(String rawKeyName) throws OMException {
+    // Check raw name before normalization drops a trailing slash, which would rename the file of that name instead.
+    if (rawKeyName.endsWith(OzoneConsts.OM_KEY_PREFIX)) {
+      throw new OMException("Object rename requires file names, but got: " + rawKeyName, INVALID_KEY_NAME);
+    }
   }
 
   /**
@@ -148,18 +180,21 @@ public class OMObjectRenameRequestWithFSO extends OMKeyRenameRequestWithFSO {
     String fromKeyName = keyArgs.getKeyName();
     String toKeyName = renameKeyRequest.getToKeyName();
 
-    OzoneFileStatus fromKeyFileStatus = getRenameSource(ozoneManager, renameKeyRequest);
-    if (fromKeyFileStatus.isDirectory()) {
-      throw new OMException("Key not found " + fromKeyName, KEY_NOT_FOUND);
-    }
-    OmKeyInfo fromKeyValue = fromKeyFileStatus.getKeyInfo();
-    validateIfMatchETag(keyArgs, fromKeyValue);
-
+    validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
     OmBucketInfo bucketInfo = getBucketInfo(omMetadataManager, volumeName, bucketName);
     if (bucketInfo.getIsVersionEnabled()) {
       throw new OMException("Object rename is not supported in versioned bucket " + bucketName,
           NOT_SUPPORTED_OPERATION);
     }
+
+    OzoneFileStatus fromKeyFileStatus = OMFileRequest.getOMKeyInfoIfExists(
+        omMetadataManager, volumeName, bucketName, fromKeyName, 0, ozoneManager.getDefaultReplicationConfig());
+    if (fromKeyFileStatus == null || fromKeyFileStatus.isDirectory()) {
+      throw new OMException("Key not found " + fromKeyName, KEY_NOT_FOUND);
+    }
+    OmKeyInfo fromKeyValue = fromKeyFileStatus.getKeyInfo();
+    validateRenameSource(renameKeyRequest, fromKeyValue);
+    validateIfMatchETag(keyArgs, fromKeyValue);
 
     if (fromKeyName.equals(toKeyName)) {
       // The destination is the source: nothing to apply, so the caller skips the write lock entirely.

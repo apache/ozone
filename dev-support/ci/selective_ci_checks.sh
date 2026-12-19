@@ -501,6 +501,7 @@ function check_needs_pyunit() {
     start_end::group_start "Check if pyunit is needed"
     local pattern_array=(
         "^dev-support/ci/.*\.py$"
+        "^dev-support/release/.*\.py$"
         "^hadoop-ozone/dev-support/checks/pyunit.sh"
     )
     filter_changed_files

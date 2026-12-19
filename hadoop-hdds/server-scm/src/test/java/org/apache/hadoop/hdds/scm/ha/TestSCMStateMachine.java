@@ -68,7 +68,7 @@ import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.scm.server.upgrade.FinalizationStateManager;
 import org.apache.hadoop.hdds.scm.server.upgrade.ScmVersionManager;
 import org.apache.hadoop.hdds.scm.upgrade.FinalizationStateManagerTestImpl;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
@@ -503,7 +503,7 @@ public class TestSCMStateMachine {
     SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
     SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, succeedingInvoker());
 
-    try (TestSpanCollector spans = TestSpanCollector.install("scm-state-machine-test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("scm-state-machine-test")) {
       // Encoded under a span like SCMRatisServerImpl#submitRequest does. Ratis then applies it on its own threads,
       // which is simulated here by applying outside of the span.
       TransactionContext trx = TracingUtil.executeInNewSpan("submit", () -> newTransaction(RequestType.PIPELINE, 7));
@@ -520,7 +520,7 @@ public class TestSCMStateMachine {
     SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
     SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, succeedingInvoker());
 
-    try (TestSpanCollector spans = TestSpanCollector.install("scm-state-machine-test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("scm-state-machine-test")) {
       applyingStateMachine.applyTransaction(newTransaction(RequestType.PIPELINE, 7)).get();
 
       spans.assertNoSpan("SCMStateMachine.applyTransaction");
@@ -535,7 +535,7 @@ public class TestSCMStateMachine {
         .thenThrow(new SCMException("rejected", ResultCodes.FAILED_TO_FIND_CONTAINER));
     SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, invoker);
 
-    try (TestSpanCollector spans = TestSpanCollector.install("scm-state-machine-test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("scm-state-machine-test")) {
       TransactionContext trx = TracingUtil.executeInNewSpan("submit", () -> newTransaction(RequestType.PIPELINE, 3));
 
       assertTrue(applyingStateMachine.applyTransaction(trx).isCompletedExceptionally());
@@ -595,7 +595,7 @@ public class TestSCMStateMachine {
   @Test
   public void testFlushFailureIsRecordedOnTheApplySpan() throws Exception {
     ExitUtils.disableSystemExit();
-    try (TestSpanCollector spans = TestSpanCollector.install("scm-state-machine-test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("scm-state-machine-test")) {
       SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
       doThrow(new IllegalStateException("injected flush failure")).when(buffer).flushIfPendingLimitReached();
       SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, succeedingInvoker());
@@ -613,7 +613,7 @@ public class TestSCMStateMachine {
   @Test
   public void testUnexpectedApplyFailureIsRecordedOnTheApplySpan() throws Exception {
     ExitUtils.disableSystemExit();
-    try (TestSpanCollector spans = TestSpanCollector.install("scm-state-machine-test")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("scm-state-machine-test")) {
       SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
       ScmInvoker<?> invoker = mock(ScmInvoker.class);
       when(invoker.invokeLocal(anyString(), any())).thenThrow(new IllegalStateException("unexpected"));

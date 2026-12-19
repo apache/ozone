@@ -35,7 +35,6 @@ import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.when;
 
 import java.util.UUID;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
@@ -44,6 +43,7 @@ import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.snapshot.SnapshotRequestAndResponseTests;
@@ -100,8 +100,8 @@ public class TestOMSnapshotDeleteRequest extends SnapshotRequestAndResponseTests
     when(getOzoneManager().isOwner(any(), any())).thenReturn(true);
     String resolvedBucketName = getBucketName() + "1";
     String resolvedVolumeName = getVolumeName() + "1";
-    when(getOzoneManager().resolveBucketLink(any(Pair.class), any(OMClientRequest.class)))
-        .thenAnswer(i -> new ResolvedBucket(i.getArgument(0), Pair.of(resolvedVolumeName, resolvedBucketName),
+    when(getOzoneManager().resolveBucketLink(any(VolumeBucket.class), any(OMClientRequest.class)))
+        .thenAnswer(i -> new ResolvedBucket(i.getArgument(0), new VolumeBucket(resolvedVolumeName, resolvedBucketName),
             "owner", BucketLayout.FILE_SYSTEM_OPTIMIZED));
     OMRequest omRequest = deleteSnapshotRequest(getVolumeName(),
         getBucketName(), deleteSnapshotName);

@@ -93,6 +93,17 @@ public final class RDBBatchOperation implements BatchOperation {
       return buffer.isDirect() ? new Bytes(buffer.asReadOnlyByteBuffer()) : new Bytes(buffer.getArray());
     }
 
+    /** Non-consuming {@link Bytes} view/copy for read-only lookups against {@code FamilyCache.ops}. */
+    static Bytes copyForLookup(CodecBuffer buffer) {
+      if (buffer.isDirect()) {
+        return new Bytes(buffer.asReadOnlyByteBuffer());
+      }
+      ByteBuffer readOnly = buffer.asReadOnlyByteBuffer();
+      byte[] copy = new byte[readOnly.remaining()];
+      readOnly.get(copy);
+      return new Bytes(copy);
+    }
+
     Bytes(ByteBuffer buffer) {
       Objects.requireNonNull(buffer, "buffer == null");
       assertTrue(buffer.isDirect(), "buffer must be direct");
@@ -332,6 +343,13 @@ public final class RDBBatchOperation implements BatchOperation {
         overwriteIfExists(new DeleteOp(key));
       }
 
+      Boolean isPutPending(CodecBuffer key) {
+        try (Bytes keyBytes = Bytes.copyForLookup(key)) {
+          SingleKeyOp op = ops.get(keyBytes);
+          return op == null ? null : op instanceof PutOp;
+        }
+      }
+
       String putString(int keySize, int valueSize) {
         return String.format("put(key: %s, value: %s), #put=%s",
             byteSize2String(keySize), byteSize2String(valueSize), putCount);
@@ -359,6 +377,11 @@ public final class RDBBatchOperation implements BatchOperation {
 
     void delete(ColumnFamily family, CodecBuffer key) {
       name2cache.computeIfAbsent(family.getName(), k -> new FamilyCache(family)).delete(key);
+    }
+
+    Boolean isPutPending(ColumnFamily family, CodecBuffer key) {
+      FamilyCache cache = name2cache.get(family.getName());
+      return cache == null ? null : cache.isPutPending(key);
     }
 
     /** Prepare batch write for the entire cache. */
@@ -448,5 +471,15 @@ public final class RDBBatchOperation implements BatchOperation {
   public void put(ColumnFamily family, byte[] key, byte[] value) {
     opCache.put(family, DIRECT_CODEC_BUFFER_CODEC.fromPersistedFormat(key),
         DIRECT_CODEC_BUFFER_CODEC.fromPersistedFormat(value));
+  }
+
+  Boolean isPutPending(ColumnFamily family, CodecBuffer key) {
+    return opCache.isPutPending(family, key);
+  }
+
+  Boolean isPutPending(ColumnFamily family, byte[] key) {
+    try (CodecBuffer keyBuffer = DIRECT_CODEC_BUFFER_CODEC.fromPersistedFormat(key)) {
+      return opCache.isPutPending(family, keyBuffer);
+    }
   }
 }

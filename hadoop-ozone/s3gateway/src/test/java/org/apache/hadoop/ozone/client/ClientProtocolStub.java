@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.client;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
 import java.util.Collections;
@@ -47,6 +48,7 @@ import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -443,6 +445,12 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
+  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException {
+    return getBucket(volumeName, bucketName).deleteKeyEntries(entries, quiet);
+  }
+
+  @Override
   public void renameKey(String volumeName, String bucketName,
                         String fromKeyName, String toKeyName)
       throws IOException {
@@ -455,7 +463,7 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
-  public void renameObject(String volumeName, String bucketName, String fromKeyName, String toKeyName,
+  public void renameObject(@Nullable String volumeName, String bucketName, String fromKeyName, String toKeyName,
       RenameObjectOptions options) throws IOException {
     ((OzoneBucketStub) getBucket(volumeName, bucketName)).renameObject(fromKeyName, toKeyName,
         options.getExpectedSourceETag(), options.getExpectedDestinationGeneration());

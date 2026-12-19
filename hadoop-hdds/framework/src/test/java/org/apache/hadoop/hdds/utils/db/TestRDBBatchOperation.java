@@ -19,6 +19,8 @@ package org.apache.hadoop.hdds.utils.db;
 
 import static org.apache.hadoop.hdds.StringUtils.string2Bytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
@@ -206,6 +208,67 @@ public class TestRDBBatchOperation {
               "Expected same keys");
           assertEquals(kv1.getValue().asReadOnlyByteBuffer(), kv2.getValue().asReadOnlyByteBuffer(),
               "Expected same keys");
+        }
+      }
+    }
+  }
+
+  @Test
+  public void testIsExistWithBatch() throws IOException {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    String tableName = "test";
+    try (DBStore dbStore = getDBStore(conf, "ExistWithBatch.db", tableName)) {
+      Table<String, String> table = dbStore.getTable(tableName, StringCodec.get(), StringCodec.get());
+      Table<byte[], byte[]> rawTable = dbStore.getTable(tableName);
+      table.put("committed", "v0");
+
+      try (BatchOperation batch = dbStore.initBatchOperation()) {
+        assertTrue(table.isExistWithBatch(batch, "committed"));
+        assertFalse(table.isExistWithBatch(batch, "pending"));
+        assertTrue(rawTable.isExistWithBatch(batch, string2Bytes("committed")));
+        assertFalse(rawTable.isExistWithBatch(batch, string2Bytes("pending")));
+
+        table.putWithBatch(batch, "pending", "v1");
+        assertTrue(table.isExistWithBatch(batch, "pending"));
+        assertTrue(rawTable.isExistWithBatch(batch, string2Bytes("pending")));
+
+        table.deleteWithBatch(batch, "pending");
+        assertFalse(table.isExistWithBatch(batch, "pending"));
+        assertFalse(rawTable.isExistWithBatch(batch, string2Bytes("pending")));
+
+        table.deleteWithBatch(batch, "committed");
+        assertFalse(table.isExistWithBatch(batch, "committed"));
+        assertFalse(rawTable.isExistWithBatch(batch, string2Bytes("committed")));
+
+        table.putWithBatch(batch, "committed", "v2");
+        assertTrue(table.isExistWithBatch(batch, "committed"));
+        assertTrue(rawTable.isExistWithBatch(batch, string2Bytes("committed")));
+      }
+
+      // Verify direct and heap CodecBuffer keys are neither released nor consumed across pending hits and DB fallbacks.
+      for (boolean direct : new boolean[]{true, false}) {
+        CodecBufferCodec codec = CodecBufferCodec.get(direct);
+        Table<CodecBuffer, CodecBuffer> bufTable = dbStore.getTable(tableName, codec, codec);
+        try (BatchOperation batch = dbStore.initBatchOperation();
+             CodecBuffer committedKey = codec.fromPersistedFormat(string2Bytes("committed"));
+             CodecBuffer pendingKey = codec.fromPersistedFormat(string2Bytes("buf-pending-" + direct));
+             CodecBuffer absentKey = codec.fromPersistedFormat(string2Bytes("buf-absent-" + direct))) {
+          int committedLen = committedKey.readableBytes();
+          int pendingLen = pendingKey.readableBytes();
+          int absentLen = absentKey.readableBytes();
+
+          assertTrue(bufTable.isExistWithBatch(batch, committedKey));
+          assertFalse(bufTable.isExistWithBatch(batch, absentKey));
+          assertEquals(committedLen, committedKey.readableBytes());
+          assertEquals(absentLen, absentKey.readableBytes());
+
+          rawTable.putWithBatch(batch, string2Bytes("buf-pending-" + direct), string2Bytes("v1"));
+          assertTrue(bufTable.isExistWithBatch(batch, pendingKey));
+          assertEquals(pendingLen, pendingKey.readableBytes());
+
+          rawTable.deleteWithBatch(batch, string2Bytes("committed"));
+          assertFalse(bufTable.isExistWithBatch(batch, committedKey));
+          assertEquals(committedLen, committedKey.readableBytes());
         }
       }
     }

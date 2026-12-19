@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.client.protocol;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
@@ -57,6 +58,7 @@ import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -752,6 +754,10 @@ public interface ClientProtocol {
                                     List<String> keyNameList, boolean quiet)
       throws IOException;
 
+  /** Returns failures by zero-based request index, including for repeated key names. */
+  Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException;
+
   /**
    * Renames an existing key within a bucket.
    * @param volumeName Name of the Volume
@@ -780,12 +786,13 @@ public interface ClientProtocol {
    * parent directories of the destination are created, and directories cannot be renamed.
    *
    * @param volumeName Name of the Volume, or null to let OM resolve the S3 volume of the caller
-   * @param options the conditions of the rename
+   * @param options the conditions of the rename (must not be null)
    * @throws OMException with NOT_SUPPORTED_OPERATION if OM is older than OzoneManagerVersion.S3_RENAME_OBJECT,
-   *     the resolved bucket layout is not FILE_SYSTEM_OPTIMIZED or the bucket has versioning enabled, and with
-   *     RENAME_OPEN_FILE if the source or the destination is an hsync'ed open file
+   *     the resolved bucket layout is not FILE_SYSTEM_OPTIMIZED or the bucket has versioning enabled, with
+   *     NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION if OM has not finalized OzoneManagerVersion.S3_RENAME_OBJECT, and
+   *     with RENAME_OPEN_FILE if the source or the destination is an hsync'ed open file
    */
-  void renameObject(String volumeName, String bucketName, String fromKeyName, String toKeyName,
+  void renameObject(@Nullable String volumeName, String bucketName, String fromKeyName, String toKeyName,
       RenameObjectOptions options) throws IOException;
 
   /**

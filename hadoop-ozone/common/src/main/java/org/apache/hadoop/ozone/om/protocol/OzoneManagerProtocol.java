@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.om.protocol;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.List;
@@ -44,6 +45,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -267,10 +269,10 @@ public interface OzoneManagerProtocol
    *
    * @param args the key to commit
    * @param clientID the client identification
-   * @return the modification time of the committed key in epoch milliseconds
+   * @return the modification time and lifecycle expiration of the committed key
    * @throws IOException
    */
-  default long commitKey(OmKeyArgs args, long clientID)
+  default OmKeyCommitInfo commitKey(OmKeyArgs args, long clientID)
       throws IOException {
     throw new UnsupportedOperationException("OzoneManager does not require " +
         "this to be implemented, as write requests use a new approach.");
@@ -360,13 +362,19 @@ public interface OzoneManagerProtocol
   /**
    * Renames a file within a bucket with S3 RenameObject semantics: an existing destination file is replaced, missing
    * parent directories of the destination are created, and directories cannot be renamed.
+   * <p>
+   * Callers must verify that the target Ozone Manager supports {@code OzoneManagerVersion.S3_RENAME_OBJECT} before
+   * invoking this low-level RPC: an older server ignores the {@code objectRename} and {@code expectedToKeyGeneration}
+   * fields on {@code RenameKeyRequest} and executes a filesystem rename instead. High-level clients should use
+   * {@code ClientProtocol.renameObject}, which performs capability negotiation.
    *
    * @param args the args of the source key; its expectedETag and expectedDataGeneration, if set, must match the source
    * @param toKeyName New name to be used for the Key
    * @param expectedToKeyGeneration if not null, the generation the destination must have;
    *     {@code OzoneConsts.EXPECTED_GEN_CREATE_IF_ABSENT} requires that the destination does not exist
    */
-  default void renameObject(OmKeyArgs args, String toKeyName, Long expectedToKeyGeneration) throws IOException {
+  default void renameObject(OmKeyArgs args, String toKeyName, @Nullable Long expectedToKeyGeneration)
+      throws IOException {
     throw new UnsupportedOperationException("OzoneManager does not require " +
         "this to be implemented, as write requests use a new approach.");
   }

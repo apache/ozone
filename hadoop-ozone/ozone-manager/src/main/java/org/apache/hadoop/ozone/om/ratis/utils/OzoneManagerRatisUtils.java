@@ -36,6 +36,7 @@ import org.apache.hadoop.hdds.security.x509.certificate.client.CertificateClient
 import org.apache.hadoop.hdds.server.ServerUtils;
 import org.apache.hadoop.hdds.utils.HAUtils;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.OzoneManagerUtils;
@@ -44,6 +45,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.request.BucketLayoutAwareOMKeyRequestFactory;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.bucket.OMBucketCreateRequest;
@@ -133,14 +135,27 @@ public final class OzoneManagerRatisUtils {
   }
 
   /**
-   * Create OMClientRequest which encapsulates the OMRequest.
+   * Create OMClientRequest which encapsulates the OMRequest for leader-side preparation.
    * @param omRequest
    * @return OMClientRequest
    * @throws IOException
    */
-  @SuppressWarnings("checkstyle:methodlength")
   public static OMClientRequest createClientRequest(OMRequest omRequest,
       OzoneManager ozoneManager) throws IOException {
+    return createClientRequest(omRequest, ozoneManager, false);
+  }
+
+  /**
+   * Create OMClientRequest for applying a committed Ratis log entry.
+   */
+  public static OMClientRequest createClientRequestForApply(OMRequest omRequest,
+      OzoneManager ozoneManager) throws IOException {
+    return createClientRequest(omRequest, ozoneManager, true);
+  }
+
+  @SuppressWarnings("checkstyle:methodlength")
+  private static OMClientRequest createClientRequest(OMRequest omRequest,
+      OzoneManager ozoneManager, boolean forApply) throws IOException {
 
     // Handling of exception by createClientRequest(OMRequest, OzoneManger):
     // Either the code will take FSO or non FSO path, both classes has a
@@ -321,7 +336,13 @@ public final class OzoneManagerRatisUtils {
       break;
     case RenameKey:
       keyArgs = omRequest.getRenameKeyRequest().getKeyArgs();
-      if (omRequest.getAssumeS3Context()) {
+      // During apply, only honor objectRename when the leader-stamped layoutVersion supports S3_RENAME_OBJECT,
+      // so upgraded followers and post-finalization replays match an older leader that treated it as a file system
+      // rename. On leader-side preparation, ignore any client-supplied layoutVersion.
+      boolean objectRename = omRequest.getRenameKeyRequest().getObjectRename()
+          && (!forApply || (omRequest.hasLayoutVersion()
+              && OzoneManagerVersion.S3_RENAME_OBJECT.isSupportedBy((int) omRequest.getLayoutVersion().getVersion())));
+      if (!forApply && objectRename && omRequest.getAssumeS3Context()) {
         // Resolve before choosing the bucket layout and write the resolved volume to Ratis.
         keyArgs = keyArgs.toBuilder().setVolumeName(
             ozoneManager.getS3VolumeContext().getOmVolumeArgs().getVolume()).build();
@@ -330,8 +351,8 @@ public final class OzoneManagerRatisUtils {
       }
       volumeName = keyArgs.getVolumeName();
       bucketName = keyArgs.getBucketName();
-      if (omRequest.getRenameKeyRequest().getObjectRename()) {
-        return createObjectRenameRequest(omRequest, volumeName, bucketName, ozoneManager);
+      if (objectRename) {
+        return createObjectRenameRequest(omRequest, volumeName, bucketName, ozoneManager, forApply);
       }
       break;
     case RenameKeys:
@@ -422,9 +443,21 @@ public final class OzoneManagerRatisUtils {
    * of the bucket is different by the time the request is applied.
    */
   private static OMClientRequest createObjectRenameRequest(OMRequest omRequest, String volumeName,
-      String bucketName, OzoneManager ozoneManager) throws IOException {
-    BucketLayout bucketLayout =
-        OzoneManagerUtils.getBucketLayout(ozoneManager.getMetadataManager(), volumeName, bucketName);
+      String bucketName, OzoneManager ozoneManager, boolean forApply) throws IOException {
+    BucketLayout bucketLayout;
+    if (forApply) {
+      // Links are resolved in preExecute; check the stored bucket directly so a bucket replaced by a link between
+      // preExecute and apply fails with a recoverable OM error rather than hitting the FSO INTERNAL_ERROR guard.
+      OmBucketInfo bucketInfo = OzoneManagerUtils.getBucketInfo(
+          ozoneManager.getMetadataManager(), volumeName, bucketName);
+      if (bucketInfo.isLink()) {
+        throw new OMException("Bucket: " + bucketName + " is a link bucket and cannot be applied directly for "
+            + "object rename.", OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+      }
+      bucketLayout = bucketInfo.getBucketLayout();
+    } else {
+      bucketLayout = OzoneManagerUtils.getBucketLayout(ozoneManager.getMetadataManager(), volumeName, bucketName);
+    }
     if (!bucketLayout.isFileSystemOptimized()) {
       throw new OMException("Bucket: " + bucketName + " has layout: " + bucketLayout + ", but object rename requires "
           + BucketLayout.FILE_SYSTEM_OPTIMIZED + ".", OMException.ResultCodes.NOT_SUPPORTED_OPERATION);

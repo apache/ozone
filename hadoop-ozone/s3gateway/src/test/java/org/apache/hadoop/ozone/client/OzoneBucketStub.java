@@ -36,6 +36,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -62,6 +63,9 @@ import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
@@ -93,6 +97,7 @@ public final class OzoneBucketStub extends OzoneBucket {
   private ReplicationConfig replicationConfig;
   private Map<String, OzoneLifecycleConfiguration> lifecyclesMap = new HashMap<>();
   private byte[] derivedKey;
+  private LifecycleExpirationInfo lifecycleExpiration;
 
   public static Builder newBuilder() {
     return new Builder();
@@ -190,6 +195,11 @@ public final class OzoneBucketStub extends OzoneBucket {
                 UserGroupInformation.getCurrentUser().getShortUserName(),
                 tags
             ));
+          }
+
+          @Override
+          public Optional<OmKeyCommitInfo> getCommitInfo() {
+            return Optional.of(new OmKeyCommitInfo(getModificationTime(), lifecycleExpiration));
           }
         };
 
@@ -358,6 +368,11 @@ public final class OzoneBucketStub extends OzoneBucket {
 
           @Override
           public void flush() throws IOException {
+          }
+
+          @Override
+          public Optional<OmKeyCommitInfo> getCommitInfo() {
+            return Optional.of(new OmKeyCommitInfo(getModificationTime(), lifecycleExpiration));
           }
         };
 
@@ -715,6 +730,21 @@ public final class OzoneBucketStub extends OzoneBucket {
   }
 
   @Override
+  public Map<Integer, ErrorInfo> deleteKeyEntries(List<OmKeyEntry> entries, boolean quiet) throws IOException {
+    Map<Integer, ErrorInfo> errors = new HashMap<>();
+    // Apply the batch to the in-memory bucket in order so duplicate keys observe earlier deletes.
+    for (int i = 0; i < entries.size(); i++) {
+      OmKeyEntry key = entries.get(i);
+      try {
+        deleteKey(key.getKey(), key.getExpectedETag());
+      } catch (OMException ex) {
+        errors.put(i, new ErrorInfo(ex.getResult().name(), ex.getMessage()));
+      }
+    }
+    return errors;
+  }
+
+  @Override
   public void renameKey(String fromKeyName, String toKeyName)
       throws IOException {
     throw new UnsupportedOperationException();
@@ -788,6 +818,7 @@ public final class OzoneBucketStub extends OzoneBucket {
       throw new OMException(ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR);
     } else {
       final Map<Integer, Part> partsList = partList.get(key);
+      Map<Integer, Part> completedParts = new TreeMap<>();
 
       ByteArrayOutputStream output = new ByteArrayOutputStream();
 
@@ -806,10 +837,12 @@ public final class OzoneBucketStub extends OzoneBucket {
           throw new OMException(ResultCodes.INVALID_PART);
         } else {
           output.write(recordedPart.getContent());
+          completedParts.put(completedParts.size() + 1, recordedPart);
         }
         keyContents.put(key, output.toByteArray());
       }
 
+      partList.put(key, completedParts);
       Map<String, String> metadata = new HashMap<>(keyToMultipartUpload.get(key).getMetadata());
       metadata.put(ETAG, DigestUtils.sha256Hex(output.toByteArray()) + "-" + partsMap.size());
 
@@ -1069,6 +1102,11 @@ public final class OzoneBucketStub extends OzoneBucket {
     }
   }
 
+  /** Sets the lifecycle expiration that OM would return on commit for keys written to this bucket. */
+  public void setLifecycleExpiration(LifecycleExpirationInfo lifecycleExpiration) {
+    this.lifecycleExpiration = lifecycleExpiration;
+  }
+
   @Override
   public void setLifecycleConfiguration(
       OmLifecycleConfiguration lifecycleConfiguration) throws IOException {
@@ -1186,6 +1224,11 @@ public final class OzoneBucketStub extends OzoneBucket {
     }
 
     @Override
+    public Optional<OmKeyCommitInfo> getCommitInfo() {
+      return Optional.empty();
+    }
+
+    @Override
     public void setPreCommits(List<CheckedRunnable<IOException>> preCommits) {
       this.preCommits = preCommits != null ? preCommits : Collections.emptyList();
     }
@@ -1239,6 +1282,11 @@ public final class OzoneBucketStub extends OzoneBucket {
     @Override
     public long getModificationTime() {
       return modificationTime;
+    }
+
+    @Override
+    public Optional<OmKeyCommitInfo> getCommitInfo() {
+      return Optional.empty();
     }
 
     @Override

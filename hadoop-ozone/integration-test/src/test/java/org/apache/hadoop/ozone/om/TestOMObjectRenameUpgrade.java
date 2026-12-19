@@ -21,6 +21,7 @@ import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor
 import static org.apache.hadoop.ozone.om.OMUpgradeTestUtils.waitForFinalization;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_SUPPORTED_OPERATION;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -85,7 +86,7 @@ class TestOMObjectRenameUpgrade {
   void setup() throws Exception {
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.setInt(OMStorage.TESTING_INIT_APPARENT_VERSION_KEY,
-        OzoneManagerVersion.MULTIPART_PART_RENUMBERING.serialize());
+        OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize());
     conf.set(OMConfigKeys.OZONE_OM_UPGRADE_FINALIZATION_CHECK_INTERVAL, "10ms");
     // The client asks for the OM version again soon after the finalization.
     conf.set(OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_REFRESH_INTERVAL, "10ms");
@@ -125,7 +126,7 @@ class TestOMObjectRenameUpgrade {
     OmKeyArgs fromKeyArgs = new OmKeyArgs.Builder().setVolumeName(volumeName).setBucketName(BUCKET_NAME)
         .setKeyName(FROM_KEY).build();
     e = assertThrows(OMException.class, () -> omClient.renameObject(fromKeyArgs, TO_KEY, null));
-    assertEquals(NOT_SUPPORTED_OPERATION, e.getResult());
+    assertEquals(NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, e.getResult());
 
     assertEquals(FROM_KEY, bucket.getKey(FROM_KEY).getName());
   }

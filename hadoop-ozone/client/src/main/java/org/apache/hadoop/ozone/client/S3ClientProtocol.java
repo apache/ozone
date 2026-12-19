@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.client;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
@@ -46,6 +47,7 @@ import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -414,6 +416,12 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
+  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException {
+    return delegate.deleteKeyEntries(volumeName, bucketName, entries, quiet);
+  }
+
+  @Override
   public void renameKey(String volumeName, String bucketName, String fromKeyName, String toKeyName) throws IOException {
     delegate.renameKey(volumeName, bucketName, fromKeyName, toKeyName);
   }
@@ -425,7 +433,7 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
-  public void renameObject(String volumeName, String bucketName, String fromKeyName, String toKeyName,
+  public void renameObject(@Nullable String volumeName, String bucketName, String fromKeyName, String toKeyName,
       RenameObjectOptions options) throws IOException {
     delegate.renameObject(volumeName, bucketName, fromKeyName, toKeyName, options);
   }
