@@ -435,6 +435,26 @@ public class OzoneClientConfig {
           "commands. It needs a spare CPU core to help.")
   private boolean nettyWarmUpEnabled = true;
 
+  @Config(key = "ozone.client.grpc.write-buffer-water-mark.low",
+      defaultValue = "512KB",
+      type = ConfigType.SIZE,
+      tags = {ConfigTag.CLIENT},
+      description = "Low write-buffer watermark of the client's gRPC channels to the datanodes' standalone port, "
+          + "which carry EC writes and reads. Once the channel has more than the high watermark queued, it is "
+          + "unwritable until the queue drains below the low watermark. Must not be larger than "
+          + "ozone.client.grpc.write-buffer-water-mark.high.")
+  private int grpcWriteBufferLowWaterMark = 512 << 10;
+
+  @Config(key = "ozone.client.grpc.write-buffer-water-mark.high",
+      defaultValue = "1MB",
+      type = ConfigType.SIZE,
+      tags = {ConfigTag.CLIENT},
+      description = "High write-buffer watermark of the client's gRPC channels to the datanodes' standalone port, "
+          + "which carry EC writes and reads. The channel turns unwritable each time this much is queued, and each "
+          + "turn costs a writability change and a socket write; with Netty's default of 64KB, a 1MB EC cell costs "
+          + "16. It is also about how much the client queues per busy channel.")
+  private int grpcWriteBufferHighWaterMark = 1 << 20;
+
   @Config(key = "ozone.client.metrics.mode",
       defaultValue = "AUTO",
       type = ConfigType.STRING,
@@ -528,6 +548,11 @@ public class OzoneClientConfig {
     Preconditions.checkArgument(streamReadMinPreReadSize > 0 || streamReadMaxPreReadSize == 0,
         "Invalid ozone.client.stream.read.pre-read-size = %s: min is 0 but max is not", streamReadPreReadSize);
 
+    Preconditions.checkArgument(
+        0 <= grpcWriteBufferLowWaterMark && grpcWriteBufferLowWaterMark <= grpcWriteBufferHighWaterMark,
+        "Invalid ozone.client.grpc.write-buffer-water-mark: low (%s) must be between 0 and high (%s)",
+        grpcWriteBufferLowWaterMark, grpcWriteBufferHighWaterMark);
+
     // Ensure response data size is positive.
     if (streamReadResponseDataSize <= 0) {
       LOG.warn("Invalid ozone.client.stream.read.response-data-size = {}. " +
@@ -558,6 +583,14 @@ public class OzoneClientConfig {
 
   public void setNettyWarmUpEnabled(boolean nettyWarmUpEnabled) {
     this.nettyWarmUpEnabled = nettyWarmUpEnabled;
+  }
+
+  public int getGrpcWriteBufferLowWaterMark() {
+    return grpcWriteBufferLowWaterMark;
+  }
+
+  public int getGrpcWriteBufferHighWaterMark() {
+    return grpcWriteBufferHighWaterMark;
   }
 
   public void setShortCircuit(boolean enabled) {
