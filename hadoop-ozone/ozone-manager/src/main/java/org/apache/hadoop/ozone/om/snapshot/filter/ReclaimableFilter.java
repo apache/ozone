@@ -100,66 +100,72 @@ public abstract class ReclaimableFilter<V>
     this.lockedSnapshotIds = new ArrayList<>(numberOfPreviousSnapshotsFromChain + 1);
   }
 
-  private List<SnapshotInfo> getLastNSnapshotInChain(String volume, String bucket) throws IOException {
+  private static void collectPreviousSnapshots(OzoneManager ozoneManager, SnapshotChainManager snapshotChainManager,
+      SnapshotInfo currentSnapshotInfo, String volume, String bucket, int count, List<SnapshotInfo> snapshots)
+      throws IOException {
     if (currentSnapshotInfo != null &&
         (!currentSnapshotInfo.getVolumeName().equals(volume) || !currentSnapshotInfo.getBucketName().equals(bucket))) {
       throw new IOException("Volume and Bucket name for snapshot : " + currentSnapshotInfo + " do not match " +
           "against the volume: " + volume + " and bucket: " + bucket + " of the key.");
     }
-    tmpValidationSnapshotInfos.clear();
+    snapshots.clear();
     SnapshotInfo snapshotInfo = currentSnapshotInfo == null
         ? SnapshotUtils.getLatestSnapshotInfo(volume, bucket, ozoneManager, snapshotChainManager)
         : SnapshotUtils.getPreviousSnapshot(ozoneManager, snapshotChainManager, currentSnapshotInfo);
-    while (tmpValidationSnapshotInfos.size() < numberOfPreviousSnapshotsFromChain) {
+    while (snapshots.size() < count) {
+      snapshots.add(snapshotInfo);
+      if (snapshotInfo != null && snapshots.size() < count) {
+        snapshotInfo = SnapshotUtils.getPreviousSnapshot(ozoneManager, snapshotChainManager, snapshotInfo);
+      }
+    }
+    Collections.reverse(snapshots);
+  }
+
+  private List<SnapshotInfo> getLastNSnapshotInChain(String volume, String bucket) throws IOException {
+    collectPreviousSnapshots(ozoneManager, snapshotChainManager, currentSnapshotInfo, volume, bucket,
+        numberOfPreviousSnapshotsFromChain, tmpValidationSnapshotInfos);
+    for (SnapshotInfo snapshotInfo : tmpValidationSnapshotInfos) {
       // If changes made to the snapshot have not been flushed to disk, throw exception immediately.
       // Next run of garbage collection would process the snapshot.
       if (!OmSnapshotManager.areSnapshotChangesFlushedToDB(ozoneManager.getMetadataManager(), snapshotInfo)) {
         throw new IOException("Changes made to the snapshot: " + snapshotInfo + " have not been flushed to the disk.");
       }
-      tmpValidationSnapshotInfos.add(snapshotInfo);
-      snapshotInfo = snapshotInfo == null ? null
-          : SnapshotUtils.getPreviousSnapshot(ozoneManager, snapshotChainManager, snapshotInfo);
     }
-
-    // Reversing list to get the correct order in chain. To ensure locking order is as per the chain ordering.
-    Collections.reverse(tmpValidationSnapshotInfos);
     return tmpValidationSnapshotInfos;
   }
 
-  private boolean validateExistingLastNSnapshotsInChain(String volume, String bucket) throws IOException {
-    List<SnapshotInfo> expectedLastNSnapshotsInChain = getLastNSnapshotInChain(volume, bucket);
+  private static UUID snapshotId(SnapshotInfo info) {
+    return info == null ? null : info.getSnapshotId();
+  }
+
+  private boolean matchesOpenSnapshots(List<SnapshotInfo> expectedLastNSnapshotsInChain) {
     if (expectedLastNSnapshotsInChain.size() != previousOmSnapshots.size()) {
       return false;
     }
     for (int i = 0; i < expectedLastNSnapshotsInChain.size(); i++) {
-      SnapshotInfo snapshotInfo = expectedLastNSnapshotsInChain.get(i);
       UncheckedAutoCloseableSupplier<OmSnapshot> omSnapshot = previousOmSnapshots.get(i);
-      UUID snapshotId = snapshotInfo == null ? null : snapshotInfo.getSnapshotId();
       UUID existingOmSnapshotId = omSnapshot == null ? null : omSnapshot.get().getSnapshotID();
-      if (!Objects.equals(snapshotId, existingOmSnapshotId)) {
+      if (!Objects.equals(snapshotId(expectedLastNSnapshotsInChain.get(i)), existingOmSnapshotId)) {
         return false;
       }
     }
     return true;
   }
 
-  // Initialize the last N snapshots in the chain by acquiring locks. Throw IOException if it fails.
-  private void initializePreviousSnapshotsFromChain(String volume, String bucket) throws IOException {
+  // Open the last N snapshots in the chain, taking GC locks only if the caller does not already hold them.
+  private void initializePreviousSnapshotsFromChain(String volume, String bucket, List<SnapshotInfo> expected,
+      boolean acquireLocks) throws IOException {
     close();
     try {
-      // Acquire lock on last N snapshot & current snapshot(AOS if it is null).
-      List<SnapshotInfo> expectedLastNSnapshotsInChain = getLastNSnapshotInChain(volume, bucket);
-      for (SnapshotInfo snapshotInfo : expectedLastNSnapshotsInChain) {
-        lockedSnapshotIds.add(snapshotInfo == null ? null : snapshotInfo.getSnapshotId());
+      if (acquireLocks) {
+        expected.forEach(info -> lockedSnapshotIds.add(snapshotId(info)));
+        lockedSnapshotIds.add(snapshotId(currentSnapshotInfo));
+        if (!snapshotIdLocks.acquireLock(lockedSnapshotIds).isLockAcquired()) {
+          throw new IOException(
+              "Lock acquisition failed for last N snapshots: " + expected + ", " + currentSnapshotInfo);
+        }
       }
-      // currentSnapshotInfo will be null for AOS.
-      lockedSnapshotIds.add(currentSnapshotInfo == null ? null : currentSnapshotInfo.getSnapshotId());
-
-      if (!snapshotIdLocks.acquireLock(lockedSnapshotIds).isLockAcquired()) {
-        throw new IOException("Lock acquisition failed for last N snapshots: " +
-            expectedLastNSnapshotsInChain + ", " + currentSnapshotInfo);
-      }
-      for (SnapshotInfo snapshotInfo : expectedLastNSnapshotsInChain) {
+      for (SnapshotInfo snapshotInfo : expected) {
         if (snapshotInfo != null) {
           // Fail operation if any of the previous snapshots are not active.
           previousOmSnapshots.add(omSnapshotManager.getActiveSnapshot(snapshotInfo.getVolumeName(),
@@ -192,17 +198,24 @@ public abstract class ReclaimableFilter<V>
   }
 
   @Override
-  public synchronized Boolean apply(Table.KeyValue<String, V> keyValue) throws IOException {
+  public Boolean apply(Table.KeyValue<String, V> keyValue) throws IOException {
+    return apply(keyValue, null);
+  }
+
+  public synchronized Boolean apply(Table.KeyValue<String, V> keyValue, SnapshotLocks gcLocks) throws IOException {
     String volume = getVolumeName(keyValue);
     String bucket = getBucketName(keyValue);
-    // If existing snapshotIds don't match then close all snapshots and reopen the previous N snapshots.
-    if (!validateExistingLastNSnapshotsInChain(volume, bucket) || !snapshotIdLocks.isLockAcquired()) {
-      initializePreviousSnapshotsFromChain(volume, bucket);
+    List<SnapshotInfo> expected = getLastNSnapshotInChain(volume, bucket);
+    if (gcLocks != null) {
+      gcLocks.validate(volume, bucket, currentSnapshotInfo, expected);
+    }
+    if (!matchesOpenSnapshots(expected) || (gcLocks == null && !snapshotIdLocks.isLockAcquired())) {
+      initializePreviousSnapshotsFromChain(volume, bucket, expected, gcLocks == null);
     }
     boolean isReclaimable = (bucketInfo == null) || isReclaimable(keyValue);
     // This is to ensure the reclamation ran on the same previous snapshot and no change occurred in the chain
     // while processing the entry.
-    return isReclaimable && validateExistingLastNSnapshotsInChain(volume, bucket);
+    return isReclaimable && matchesOpenSnapshots(getLastNSnapshotInChain(volume, bucket));
   }
 
   protected abstract String getVolumeName(Table.KeyValue<String, V> keyValue) throws IOException;
@@ -229,7 +242,9 @@ public abstract class ReclaimableFilter<V>
   }
 
   private void cleanup() {
-    this.snapshotIdLocks.releaseLock();
+    if (snapshotIdLocks.isLockAcquired()) {
+      snapshotIdLocks.releaseLock();
+    }
     closeSnapshotDbHandles();
     previousSnapshotInfos.clear();
     lockedSnapshotIds.clear();
@@ -265,5 +280,67 @@ public abstract class ReclaimableFilter<V>
 
   List<UncheckedAutoCloseableSupplier<OmSnapshot>> getPreviousOmSnapshots() {
     return previousOmSnapshots;
+  }
+
+  /**
+   * GC locks shared by the directory and file filters for a single bucket batch.
+   * Snapshot DB handles are still opened lazily by the individual filters.
+   * Only the acquiring thread may close the scope, after any borrowing workers have finished.
+   */
+  public static final class SnapshotLocks implements AutoCloseable {
+    private final MultiSnapshotLocks locks;
+    private final String volume;
+    private final String bucket;
+    private final UUID currentId;
+    private final List<UUID> previousIds = new ArrayList<>();
+
+    SnapshotLocks(OzoneManager om, SnapshotChainManager chain, SnapshotInfo current,
+        IOzoneManagerLock lock, String volume, String bucket, int count) throws IOException {
+      this.volume = volume;
+      this.bucket = bucket;
+      this.currentId = snapshotId(current);
+      List<SnapshotInfo> previous = new ArrayList<>(count);
+      collectPreviousSnapshots(om, chain, current, volume, bucket, count, previous);
+      previous.forEach(info -> previousIds.add(snapshotId(info)));
+      List<UUID> idsToLock = new ArrayList<>(previousIds);
+      idsToLock.add(currentId);
+      locks = new MultiSnapshotLocks(lock, SNAPSHOT_GC_LOCK, false, idsToLock.size());
+      if (!locks.acquireLock(idsToLock).isLockAcquired()) {
+        throw new IOException("Could not acquire snapshot GC locks for " + volume + "/" + bucket);
+      }
+      boolean valid = false;
+      try {
+        collectPreviousSnapshots(om, chain, current, volume, bucket, count, previous);
+        validate(volume, bucket, current, previous);
+        valid = true;
+      } finally {
+        if (!valid) {
+          close();
+        }
+      }
+    }
+
+    private void validate(String volumeName, String bucketName, SnapshotInfo current, List<SnapshotInfo> previous)
+        throws IOException {
+      int offset = previousIds.size() - previous.size();
+      if (locks.isLockAcquired() && volume.equals(volumeName) && bucket.equals(bucketName)
+          && Objects.equals(currentId, snapshotId(current)) && offset >= 0) {
+        int i = 0;
+        while (i < previous.size() && Objects.equals(previousIds.get(offset + i), snapshotId(previous.get(i)))) {
+          i++;
+        }
+        if (i == previous.size()) {
+          return;
+        }
+      }
+      throw new IOException("Snapshot chain changed while holding GC locks for " + volumeName + "/" + bucketName);
+    }
+
+    @Override
+    public void close() {
+      if (locks.isLockAcquired()) {
+        locks.releaseLock();
+      }
+    }
   }
 }
