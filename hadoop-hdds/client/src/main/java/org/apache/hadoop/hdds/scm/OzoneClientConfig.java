@@ -219,9 +219,10 @@ public class OzoneClientConfig {
   @Config(key = "ozone.client.bytes.per.checksum",
       defaultValue = "16KB",
       type = ConfigType.SIZE,
-      description = "Checksum will be computed for every bytes per checksum "
-          + "number of bytes and stored sequentially. The minimum value for "
-          + "this config is 8KB.",
+      description = "Number of bytes covered by each checksum. The writer stores this interval in each chunk. "
+          + "Changing it affects only new writes. The default is 16KB and the minimum is 8KB. "
+          + "Checksum verification requires reading whole intervals. Smaller intervals can reduce the extra data "
+          + "read for small ranges, but increase the number of checksums stored and returned by GetBlock.",
       tags = {ConfigTag.CLIENT, ConfigTag.CRYPTO_COMPLIANCE})
   private int bytesPerChecksum = 16 * 1024;
 
