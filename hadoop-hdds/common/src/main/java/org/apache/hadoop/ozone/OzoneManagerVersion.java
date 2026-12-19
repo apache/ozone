@@ -76,6 +76,7 @@ public enum OzoneManagerVersion implements ComponentVersion {
   S3_DERIVED_KEY(16, "OzoneManager version that returns derived S3 signing keys for chunk verification"),
   // Conditional delete predates ZDU; pre-ZDU versions must not be added after 2.3.0 is released.
   CONDITIONAL_DELETE(17, "OzoneManager version that supports conditional key deletion"),
+  CONDITIONAL_DELETE_KEYS(18, "OzoneManager version that supports expected ETags in DeleteKeys"),
   ZDU(100, "OzoneManager version that supports zero downtime upgrade"),
   LIST_STATUS_REJECTS_OBS(101,
       "OzoneManager version that rejects listStatus on OBJECT_STORE buckets "
@@ -105,11 +106,7 @@ public enum OzoneManagerVersion implements ComponentVersion {
           + "so file system clients no longer need the client-side InfoBucket "
           + "layout check for rename"),
 
-  MULTIPART_PART_RENUMBERING(107,
-      "OzoneManager version that numbers the parts of a completed multipart upload 1..N, "
-          + "regardless of the part numbers used to upload them"),
-
-  OPEN_KEY_BUCKET_ID(108, "OzoneManager version that validates the bucket of an open key"),
+  OPEN_KEY_BUCKET_ID(107, "OzoneManager version that validates the bucket of an open key"),
   UNKNOWN_VERSION(-1, "Used when a version cannot be deserialized to any version recognized by this" +
       " component, which may indicate it came from a component in a newer version");
 

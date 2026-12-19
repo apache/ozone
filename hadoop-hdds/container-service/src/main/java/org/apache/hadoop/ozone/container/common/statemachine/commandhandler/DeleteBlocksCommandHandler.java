@@ -438,9 +438,10 @@ public class DeleteBlocksCommandHandler implements CommandHandler {
       };
       updateCommandStatus(cmd.getContext(), cmd.getCmd(), statusUpdater, LOG);
       long endTime = Time.monotonicNow();
-      this.opsLatencyMs.add(endTime - startTime);
-      LOG.info("Sending deletion ACK to SCM, successTransactionCount = {}," +
-          "failedTransactionCount = {}, time elapsed = {}", successCount, failedCount, opsLatencyMs);
+      long elapsed = endTime - startTime;
+      this.opsLatencyMs.add(elapsed);
+      LOG.info("Finished processing block deletion command, successTransactionCount = {}," +
+          "failedTransactionCount = {}, time elapsed = {}ms", successCount, failedCount, elapsed);
       invocationCount++;
     }
   }

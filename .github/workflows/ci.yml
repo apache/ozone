@@ -43,7 +43,7 @@ env:
   # JAVA_VERSION, MAVEN_ARGS and MAVEN_OPTS are duplicated in several workflows, please keep in sync
   JAVA_VERSION: 25 # JDK version used by CI build and tests; should match the JDK version in apache/ozone-runner image
   MAVEN_ARGS: --batch-mode --settings ${{ github.workspace }}/dev-support/ci/maven-settings.xml -Ddevelocity.user.config=${{ github.workspace }}/.mvn/develocity-asf.xml
-  MAVEN_OPTS: -Daether.connector.http.connectionMaxTtl=25 -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.intervalMax=30000
+  MAVEN_OPTS: -Daether.transport.http.connectionMaxTtl=25 -Daether.transport.http.retryHandler.count=5 -Daether.transport.http.retryHandler.intervalMax=30000 -Daether.transport.http.retryHandler.serviceUnavailable=502,503,504
   MVNW_VERBOSE: true
   OZONE_WITH_COVERAGE: ${{ github.event_name != 'pull_request' }}
 
@@ -142,7 +142,7 @@ jobs:
       needs-npm-cache: true
       ratis-args: ${{ inputs.ratis_args }}
       script: build
-      script-args: ${{ needs.build-info.outputs.build-args }} -T 1C
+      script-args: ${{ needs.build-info.outputs.build-args }} -T 1C -Dorg.slf4j.simpleLogger.showThreadName=true
       sha: ${{ needs.build-info.outputs.sha }}
       timeout-minutes: 60
       with-coverage: ${{ fromJSON(needs.build-info.outputs.with-coverage) }}
@@ -193,7 +193,7 @@ jobs:
       ratis-args: ${{ inputs.ratis_args }}
       runner: ${{ matrix.os }}
       script: compile
-      script-args: "-Pdist -DskipRecon -Dmaven.javadoc.failOnWarnings -Dozone.java.version.server=${{ matrix.java }} -T 1C"
+      script-args: "-Pdist -DskipRecon -Dmaven.javadoc.failOnWarnings -Dozone.java.version.server=${{ matrix.java }} -T 1C -Dorg.slf4j.simpleLogger.showThreadName=true"
       sha: ${{ needs.build-info.outputs.sha }}
       split: ${{ matrix.java }}
       timeout-minutes: 60
@@ -334,7 +334,7 @@ jobs:
         exclude:
           - suite: xcompat/test-old.sh
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 9
 
   # acceptance (compat-old), split by old Ozone version
   compat-old:
@@ -363,7 +363,7 @@ jobs:
       matrix:
         version: ${{ fromJson(needs.build-info.outputs.acceptance-versions) }}
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 4
 
   kubernetes:
     needs:

@@ -32,6 +32,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.STATE;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.common.annotations.VisibleForTesting;
 import jakarta.annotation.Nullable;
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -44,11 +45,13 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerType;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto;
+import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
 import org.apache.hadoop.ozone.container.common.volume.HddsVolume;
 import org.apache.ratis.util.Preconditions;
@@ -78,6 +81,9 @@ public abstract class ContainerData {
 
   // Path to Physical file system where chunks are stored.
   private String chunksPath;
+
+  // Chunks directory resolved and validated once from chunksPath, cached for reads. Not serialized.
+  private transient volatile File chunksDirFile;
 
   // State of the Container
   private ContainerDataProto.State state;
@@ -236,8 +242,8 @@ public abstract class ContainerData {
     ContainerDataProto.State oldState = this.state;
     this.state = state;
 
-    if ((oldState == ContainerDataProto.State.OPEN) &&
-        (state != oldState)) {
+    // Space is reserved only while the container accepts writes.
+    if (state != oldState && HddsUtils.isOpenToWriteState(oldState)) {
       releaseCommitSpace();
     }
   }
@@ -280,6 +286,24 @@ public abstract class ContainerData {
    */
   public void setChunksPath(String chunkPath) {
     this.chunksPath = chunkPath;
+    this.chunksDirFile = null;
+  }
+
+  /**
+   * Returns the chunks directory, validated by {@link ContainerUtils#getChunkDir(ContainerData)} on the first call
+   * and cached until {@link #setChunksPath(String)}.
+   *
+   * @return the resolved chunks directory
+   * @throws StorageContainerException if the chunks directory cannot be resolved
+   */
+  @JsonIgnore
+  public File getChunksDirForRead() throws StorageContainerException {
+    File dir = chunksDirFile;
+    if (dir == null) {
+      dir = ContainerUtils.getChunkDir(this);
+      chunksDirFile = dir;
+    }
+    return dir;
   }
 
   /**
@@ -397,8 +421,8 @@ public abstract class ContainerData {
     //we don't expect duplicate calls
     Preconditions.assertTrue(!committedSpace);
 
-    // Only Open Containers have Committed Space
-    if (myState != ContainerDataProto.State.OPEN) {
+    // Only OPEN and RECOVERING containers accept writes and reserve space
+    if (!HddsUtils.isOpenToWriteState(myState)) {
       return;
     }
 

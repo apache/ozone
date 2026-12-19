@@ -45,7 +45,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.crypto.key.KeyProvider;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension;
 import org.apache.hadoop.hdds.client.DefaultReplicationConfig;
@@ -66,6 +65,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.OpenKeySession;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -681,7 +681,7 @@ class TestBucketManagerImpl extends OzoneTestBase {
     when(omSpy.getAclsEnabled()).thenReturn(false);
 
     OMException omEx = assertThrows(OMException.class,
-        () -> omSpy.resolveBucketLink(Pair.of(targetVolume, "dangling-link")));
+        () -> omSpy.resolveBucketLink(new VolumeBucket(targetVolume, "dangling-link")));
     assertEquals(ResultCodes.VOLUME_NOT_FOUND, omEx.getResult());
     assertThat(omEx.getMessage()).contains("Cannot follow bucket link");
   }
@@ -705,7 +705,7 @@ class TestBucketManagerImpl extends OzoneTestBase {
     when(omSpy.getAclsEnabled()).thenReturn(false);
 
     OMException omEx = assertThrows(OMException.class,
-        () -> omSpy.resolveBucketLink(Pair.of(targetVolume, "dangling-link-bucket")));
+        () -> omSpy.resolveBucketLink(new VolumeBucket(targetVolume, "dangling-link-bucket")));
     assertEquals(ResultCodes.BUCKET_NOT_FOUND, omEx.getResult());
     assertThat(omEx.getMessage()).contains("Cannot follow bucket link");
   }

@@ -24,11 +24,11 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
 import org.apache.hadoop.security.token.Token;
 
@@ -137,7 +137,7 @@ public final class OzoneManagerUtils {
       OMMetadataManager metadataManager,
       String volName,
       String buckName,
-      Set<Pair<String, String>> visited)
+      Set<VolumeBucket> visited)
       throws IOException {
 
     OmBucketInfo buckInfo =
@@ -147,7 +147,7 @@ public final class OzoneManagerUtils {
     // source bucket.
     if (buckInfo.isLink()) {
       // Check if this bucket was already visited - to avoid loops
-      if (!visited.add(Pair.of(volName, buckName))) {
+      if (!visited.add(new VolumeBucket(volName, buckName))) {
         throw new OMException("Detected loop in bucket links. Bucket name: " +
             buckName + ", Volume name: " + volName,
             DETECTED_LOOP_IN_BUCKET_LINKS);
