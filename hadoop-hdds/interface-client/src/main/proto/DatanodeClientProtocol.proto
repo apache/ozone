@@ -337,6 +337,15 @@ message BlockData {
   optional int64 size = 5;
 }
 
+// BlockDataProtoLight is a BlockData whose chunks are not parsed, with the same field indices as BlockData.
+// A datanode reads a stored BlockData as this message, to parse only the chunks that a read needs.
+message BlockDataProtoLight {
+  required DatanodeBlockID blockID = 1;
+  repeated KeyValue metadata = 3;
+  repeated bytes chunks = 4; // each one is a serialized ChunkInfo
+  optional int64 size = 5;
+}
+
 // Block Messages.
 message PutBlockRequestProto {
   required BlockData blockData = 1;
@@ -439,6 +448,12 @@ message ChunkInfo {
   repeated KeyValue metadata = 4;
   required ChecksumData checksumData =5;
   optional bytes stripeChecksum = 6;
+}
+
+// ChunkInfoProtoLight is a lightweight subset of the ChunkInfo message, with the same field indices as ChunkInfo.
+message ChunkInfoProtoLight {
+  required uint64 offset = 2;
+  required uint64 len = 3;
 }
 
 message ChunkInfoList {

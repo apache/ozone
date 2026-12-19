@@ -233,6 +233,15 @@ public class TestBlockManagerImpl {
     // a full chunk and 1024 bytes, hsync
     blockManager.putBlock(keyValueContainer, createBlockDataWithOneFullChunk(1, 2, 2, chunkLimit, 1024, 2), false);
     assertEquals(chunkLimit + 1024, assertSameBlock(blockID).getSize());
+    // the last chunk is also in the block data table, as container reconciliation in old versions left it
+    final KeyValueContainerData containerData = keyValueContainer.getContainerData();
+    try (DBHandle db = BlockUtils.getDB(containerData, config)) {
+      final String blockKey = containerData.getBlockKey(2);
+      final BlockData partial = db.getStore().getBlockDataTable().get(blockKey);
+      db.getStore().getBlockDataTable().put(blockKey, blockManager.getBlock(keyValueContainer, blockID));
+      assertEquals(chunkLimit + 1024, assertSameBlock(blockID).getSize());
+      db.getStore().getBlockDataTable().put(blockKey, partial);
+    }
     // end of block
     blockManager.putBlock(keyValueContainer, createBlockData(1, 2, 2, chunkLimit, 2048, 3), true);
     assertEquals(chunkLimit + 2048, assertSameBlock(blockID).getSize());

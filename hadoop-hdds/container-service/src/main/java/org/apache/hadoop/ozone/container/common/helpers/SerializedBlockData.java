@@ -19,132 +19,79 @@ package org.apache.hadoop.ozone.container.common.helpers;
 
 import static org.apache.hadoop.ozone.OzoneConsts.INCREMENTAL_CHUNK_LIST;
 
-import java.io.IOException;
+import com.google.common.base.Preconditions;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ChunkInfo;
-import org.apache.hadoop.hdds.utils.db.ByteArrayCodec;
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ChunkInfoProtoLight;
 import org.apache.hadoop.hdds.utils.db.Codec;
 import org.apache.hadoop.hdds.utils.db.CodecException;
 import org.apache.hadoop.hdds.utils.db.DelegatedCodec;
-import org.apache.ratis.thirdparty.com.google.protobuf.CodedInputStream;
-import org.apache.ratis.thirdparty.com.google.protobuf.ExtensionRegistryLite;
+import org.apache.hadoop.hdds.utils.db.Proto3Codec;
+import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
+import org.apache.ratis.thirdparty.com.google.protobuf.DiscardUnknownFieldsParser;
 import org.apache.ratis.thirdparty.com.google.protobuf.InvalidProtocolBufferException;
-import org.apache.ratis.thirdparty.com.google.protobuf.WireFormat;
+import org.apache.ratis.thirdparty.com.google.protobuf.Parser;
 
 /**
- * A {@link BlockData} in its stored form, with an index of its chunks.
- * Most of it is chunk checksums, which are parsed only for the chunks that {@link #getChunks} returns.
- * <pre>
- *   bytes          | blockID, metadata |  chunk 0  |  chunk 1  |  chunk 2  | size |
- *                                      ^           ^           ^
- *   chunkPositions                     p0          p1          p2
- *   chunkOffsets   0, end of chunk 0, end of chunk 1, end of chunk 2 (the block size)
- * </pre>
+ * A {@link BlockData} that parses a chunk when {@link #getChunks} first returns it.
+ * Most of a BlockData is chunk checksums, so a read parses only the chunks that cover its range.
  */
 public final class SerializedBlockData {
-  private static final Codec<SerializedBlockData> CODEC =
-      DelegatedCodec.decodeOnly(ByteArrayCodec.get(), SerializedBlockData::parse, SerializedBlockData.class);
+  private static final Codec<SerializedBlockData> CODEC = DelegatedCodec.decodeOnly(
+      // allow InvalidProtocolBufferException as the codec of BlockData does
+      Proto3Codec.get(ContainerProtos.BlockDataProtoLight.getDefaultInstance(), true),
+      SerializedBlockData::getFromProtoBuf, SerializedBlockData.class);
+  /** Reads the offset and the length of a chunk, and skips its checksums. */
+  private static final Parser<ChunkInfoProtoLight> CHUNK_RANGE_PARSER =
+      DiscardUnknownFieldsParser.wrap(ChunkInfoProtoLight.parser());
 
-  private static final int BLOCK_ID_TAG =
-      tag(ContainerProtos.BlockData.BLOCKID_FIELD_NUMBER, WireFormat.WIRETYPE_LENGTH_DELIMITED);
-  private static final int METADATA_TAG =
-      tag(ContainerProtos.BlockData.METADATA_FIELD_NUMBER, WireFormat.WIRETYPE_LENGTH_DELIMITED);
-  private static final int CHUNK_TAG =
-      tag(ContainerProtos.BlockData.CHUNKS_FIELD_NUMBER, WireFormat.WIRETYPE_LENGTH_DELIMITED);
-  private static final int SIZE_TAG = tag(ContainerProtos.BlockData.SIZE_FIELD_NUMBER, WireFormat.WIRETYPE_VARINT);
-  private static final int CHUNK_OFFSET_TAG = tag(ChunkInfo.OFFSET_FIELD_NUMBER, WireFormat.WIRETYPE_VARINT);
-  private static final int CHUNK_LEN_TAG = tag(ChunkInfo.LEN_FIELD_NUMBER, WireFormat.WIRETYPE_VARINT);
-
-  private final byte[] bytes;
-  private BlockID blockID;
-  private boolean incrementalChunkList;
-  private int chunkCount;
-  private int[] chunkPositions = new int[16];
-  private int[] chunkSizes = new int[16];
-  private long[] chunkOffsets = new long[17];
+  private final BlockID blockID;
+  private final boolean incrementalChunkList;
+  private final Chunk[] chunks;
+  /** [0, end of chunk 0, end of chunk 1, ..., the block size]. */
+  private final long[] chunkOffsets;
   /** Whether each chunk starts where the previous one ends and none is empty, so that chunkOffsets can be searched. */
-  private boolean contiguous = true;
+  private final boolean contiguous;
 
-  private SerializedBlockData(byte[] bytes) throws IOException {
-    this.bytes = bytes;
-    boolean hasSize = false;
-    long size = 0;
-    final CodedInputStream in = CodedInputStream.newInstance(bytes);
-    for (int tag; (tag = in.readTag()) != 0;) {
-      if (tag == CHUNK_TAG) {
-        indexChunk(in);
-      } else if (tag == BLOCK_ID_TAG) {
-        blockID = BlockID.getFromProtobuf(
-            in.readMessage(ContainerProtos.DatanodeBlockID.parser(), ExtensionRegistryLite.getEmptyRegistry()));
-      } else if (tag == METADATA_TAG) {
-        incrementalChunkList |= INCREMENTAL_CHUNK_LIST.equals(
-            in.readMessage(ContainerProtos.KeyValue.parser(), ExtensionRegistryLite.getEmptyRegistry()).getKey());
-      } else if (tag == SIZE_TAG) {
-        hasSize = true;
-        size = in.readInt64();
-      } else {
-        in.skipField(tag);
-      }
-    }
-    if (blockID == null) {
-      throw new InvalidProtocolBufferException("Missing blockID");
-    }
-    if (hasSize && size != getSize()) {
-      throw new CodecException("Size mismatch: size (=" + size + ") != sum of chunks (=" + getSize()
-          + ") for block " + blockID);
-    }
-    chunkPositions = Arrays.copyOf(chunkPositions, chunkCount);
-    chunkSizes = Arrays.copyOf(chunkSizes, chunkCount);
-    chunkOffsets = Arrays.copyOf(chunkOffsets, chunkCount + 1);
+  private SerializedBlockData(BlockID blockID, boolean incrementalChunkList, Chunk[] chunks, long[] chunkOffsets,
+      boolean contiguous) {
+    this.blockID = blockID;
+    this.incrementalChunkList = incrementalChunkList;
+    this.chunks = chunks;
+    this.chunkOffsets = chunkOffsets;
+    this.contiguous = contiguous;
   }
 
-  private void indexChunk(CodedInputStream in) throws IOException {
-    final int size = in.readRawVarint32();
-    final int position = in.getTotalBytesRead();
-    final int oldLimit = in.pushLimit(size);
-    long offset = -1;
-    long length = -1;
-    for (int tag; (tag = in.readTag()) != 0;) {
-      if (tag == CHUNK_OFFSET_TAG) {
-        offset = in.readUInt64();
-      } else if (tag == CHUNK_LEN_TAG) {
-        length = in.readUInt64();
-      } else {
-        in.skipField(tag);
-      }
-    }
-    in.popLimit(oldLimit);
-    if (offset < 0 || length < 0) {
-      throw new InvalidProtocolBufferException("Missing offset or len in chunk " + chunkCount);
-    }
-
-    if (chunkCount == chunkPositions.length) {
-      chunkPositions = Arrays.copyOf(chunkPositions, 2 * chunkCount);
-      chunkSizes = Arrays.copyOf(chunkSizes, 2 * chunkCount);
-      chunkOffsets = Arrays.copyOf(chunkOffsets, 2 * chunkCount + 1);
-    }
-    contiguous &= offset == chunkOffsets[chunkCount] && length > 0;
-    chunkPositions[chunkCount] = position;
-    chunkSizes[chunkCount] = size;
-    chunkOffsets[chunkCount + 1] = chunkOffsets[chunkCount] + length;
-    chunkCount++;
-  }
-
-  private static SerializedBlockData parse(byte[] bytes) throws CodecException {
-    try {
-      return new SerializedBlockData(bytes);
-    } catch (InvalidProtocolBufferException e) {
-      // the same as the codec of BlockData, for backward compatibility with Schema One
+  private static SerializedBlockData getFromProtoBuf(ContainerProtos.BlockDataProtoLight data) throws CodecException {
+    if (data == null) {
       return null;
-    } catch (CodecException e) {
-      throw e;
-    } catch (IOException e) {
-      throw new CodecException("Failed to parse BlockData", e);
     }
+    final Chunk[] chunks = new Chunk[data.getChunksCount()];
+    final long[] offsets = new long[chunks.length + 1];
+    boolean contiguous = true;
+    for (int i = 0; i < chunks.length; i++) {
+      final ChunkInfoProtoLight chunk;
+      try {
+        chunk = CHUNK_RANGE_PARSER.parseFrom(data.getChunks(i));
+      } catch (InvalidProtocolBufferException e) {
+        return null;
+      }
+      chunks[i] = new Chunk(data.getChunks(i));
+      contiguous &= chunk.getOffset() == offsets[i] && chunk.getLen() > 0;
+      offsets[i + 1] = offsets[i] + chunk.getLen();
+    }
+    final BlockID blockID = BlockID.getFromProtobuf(data.getBlockID());
+    if (data.hasSize() && data.getSize() != offsets[chunks.length]) {
+      throw new CodecException("Size mismatch: size (=" + data.getSize() + ") != sum of chunks (="
+          + offsets[chunks.length] + ") for block " + blockID);
+    }
+    final boolean incrementalChunkList = data.getMetadataList().stream()
+        .anyMatch(metadata -> INCREMENTAL_CHUNK_LIST.equals(metadata.getKey()));
+    return new SerializedBlockData(blockID, incrementalChunkList, chunks, offsets, contiguous);
   }
 
   public static Codec<SerializedBlockData> getCodec() {
@@ -152,12 +99,7 @@ public final class SerializedBlockData {
   }
 
   public static SerializedBlockData valueOf(BlockData blockData) throws CodecException {
-    return parse(BlockData.getCodec().toPersistedFormat(blockData));
-  }
-
-  /** The wire format tag, the same as WireFormat.makeTag, which is not public. */
-  private static int tag(int fieldNumber, int wireType) {
-    return fieldNumber << 3 | wireType;
+    return CODEC.fromPersistedFormat(BlockData.getCodec().toPersistedFormat(blockData));
   }
 
   public BlockID getBlockID() {
@@ -173,11 +115,39 @@ public final class SerializedBlockData {
   }
 
   public long getSize() {
-    return chunkOffsets[chunkCount];
+    return chunkOffsets[chunks.length];
   }
 
   /**
-   * Parse the chunks that cover a range of the block, or the chunk that contains the offset if the length is 0.
+   * @param lastChunk the entry of this block in the last chunk info table.
+   * @return this block with the last chunk of its incremental chunk list and the BCSID of that chunk,
+   *     the same as DatanodeStoreWithIncrementalChunkList#getCompleteBlockData.
+   */
+  public SerializedBlockData withLastChunk(BlockData lastChunk) throws InvalidProtocolBufferException {
+    Preconditions.checkState(lastChunk.getChunks().size() == 1);
+    final ChunkInfo chunk = lastChunk.getChunks().get(0);
+    final int count = chunks.length;
+    if (count > 0) {
+      final ChunkInfo stored = chunks[count - 1].get();
+      if (stored.getOffset() >= chunk.getOffset()) {
+        // a stale entry: see DatanodeStoreWithIncrementalChunkList#reconcilePartialChunks
+        return this;
+      }
+      Preconditions.checkState(stored.getOffset() + stored.getLen() == chunk.getOffset(),
+          "chunk offset does not match");
+    }
+    final BlockID id = new BlockID(blockID);
+    id.setBlockCommitSequenceId(lastChunk.getBlockCommitSequenceId());
+    final Chunk[] allChunks = Arrays.copyOf(chunks, count + 1);
+    allChunks[count] = new Chunk(chunk);
+    final long[] offsets = Arrays.copyOf(chunkOffsets, count + 2);
+    offsets[count + 1] = offsets[count] + chunk.getLen();
+    return new SerializedBlockData(id, incrementalChunkList, allChunks, offsets,
+        contiguous && chunk.getOffset() == offsets[count] && chunk.getLen() > 0);
+  }
+
+  /**
+   * Get the chunks that cover a range of the block, or the chunk that contains the offset if the length is 0.
    * All chunks are returned if they are not contiguous.
    *
    * @param offset the start of the range, which must be within the block.
@@ -185,20 +155,42 @@ public final class SerializedBlockData {
    */
   public List<ChunkInfo> getChunks(long offset, long length) throws InvalidProtocolBufferException {
     int first = 0;
-    int last = chunkCount - 1;
+    int last = chunks.length - 1;
     if (contiguous) {
       first = findChunk(offset);
       last = findChunk(offset + Math.max(1, Math.min(length, getSize() - offset)) - 1);
     }
-    final List<ChunkInfo> chunks = new ArrayList<>(last - first + 1);
+    final List<ChunkInfo> range = new ArrayList<>(last - first + 1);
     for (int i = first; i <= last; i++) {
-      chunks.add(ChunkInfo.parser().parseFrom(bytes, chunkPositions[i], chunkSizes[i]));
+      range.add(chunks[i].get());
     }
-    return chunks;
+    return range;
   }
 
   private int findChunk(long offset) {
-    final int index = Arrays.binarySearch(chunkOffsets, 0, chunkCount, offset);
+    final int index = Arrays.binarySearch(chunkOffsets, 0, chunks.length, offset);
     return index >= 0 ? index : -index - 2;
+  }
+
+  /** A chunk in its stored form until a read first needs it, and in its parsed form from then on. */
+  private static final class Chunk {
+    private ByteString serialized;
+    private ChunkInfo parsed;
+
+    private Chunk(ByteString serialized) {
+      this.serialized = serialized;
+    }
+
+    private Chunk(ChunkInfo parsed) {
+      this.parsed = parsed;
+    }
+
+    private synchronized ChunkInfo get() throws InvalidProtocolBufferException {
+      if (parsed == null) {
+        parsed = ChunkInfo.parseFrom(serialized);
+        serialized = null;
+      }
+      return parsed;
+    }
   }
 }

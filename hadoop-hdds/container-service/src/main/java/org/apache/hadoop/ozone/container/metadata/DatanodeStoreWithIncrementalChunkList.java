@@ -57,11 +57,11 @@ public class DatanodeStoreWithIncrementalChunkList extends AbstractDatanodeStore
   @Override
   public SerializedBlockData getSerializedBlockByID(BlockID blockID, String blockKey) throws IOException {
     final SerializedBlockData block = getSerializedBlockDataTable().get(blockKey);
-    if (block != null && !(block.hasIncrementalChunkList() && getLastChunkInfoTable().isExist(blockKey))) {
-      return block;
+    if (block == null) {
+      return SerializedBlockData.valueOf(getBlockByID(blockID, blockKey));
     }
-    // The last chunk is in the last chunk info table.
-    return SerializedBlockData.valueOf(getBlockByID(blockID, blockKey));
+    final BlockData lastChunk = block.hasIncrementalChunkList() ? getLastChunkInfoTable().get(blockKey) : null;
+    return lastChunk != null ? block.withLastChunk(lastChunk) : block;
   }
 
   @Override

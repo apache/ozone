@@ -21,6 +21,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.INCREMENTAL_CHUNK_LIST;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -102,10 +103,42 @@ class TestSerializedBlockData {
   }
 
   @Test
-  void testIncrementalChunkList() throws Exception {
-    final BlockData block = newBlock("64,20");
+  void testChunkIsParsedOnce() throws Exception {
+    final SerializedBlockData serialized = SerializedBlockData.valueOf(newBlock("64,64,20"));
+    final ChunkInfo chunk = serialized.getChunks(70, 10).get(0);
+    assertSame(chunk, serialized.getChunks(100, 1).get(0));
+    assertSame(chunk, serialized.getChunks(0, 148).get(1));
+  }
+
+  @Test
+  void testWithLastChunk() throws Exception {
+    final BlockData block = newBlock("64,64");
     block.addMetadata(INCREMENTAL_CHUNK_LIST, "");
-    assertTrue(SerializedBlockData.valueOf(block).hasIncrementalChunkList());
+    final SerializedBlockData serialized = SerializedBlockData.valueOf(block);
+    assertTrue(serialized.hasIncrementalChunkList());
+    final ChunkInfo parsed = serialized.getChunks(0, 1).get(0);
+
+    final BlockData lastChunk = new BlockData(new BlockID(1, 2));
+    lastChunk.setBlockCommitSequenceId(9);
+    lastChunk.addChunk(newChunk(2, 128, 20, ChecksumType.CRC32, BYTES_PER_CHECKSUM));
+    final SerializedBlockData complete = serialized.withLastChunk(lastChunk);
+    assertEquals(148, complete.getSize());
+    assertEquals(9, complete.getBlockCommitSequenceId());
+    assertEquals(lastChunk.getChunks(), complete.getChunks(130, 100));
+    assertEquals(3, complete.getChunks(0, 148).size());
+    assertSame(parsed, complete.getChunks(0, 1).get(0));
+    assertEquals(128, serialized.getSize());
+    assertEquals(3, serialized.getBlockCommitSequenceId());
+
+    // an entry for a chunk that the block already has is ignored
+    assertSame(complete, complete.withLastChunk(lastChunk));
+    final BlockData mismatch = new BlockData(new BlockID(1, 2));
+    mismatch.addChunk(newChunk(2, 130, 20, ChecksumType.CRC32, BYTES_PER_CHECKSUM));
+    assertThrows(IllegalStateException.class, () -> serialized.withLastChunk(mismatch));
+
+    final BlockData empty = newBlock("");
+    lastChunk.setChunks(Arrays.asList(newChunk(0, 0, 20, ChecksumType.CRC32, BYTES_PER_CHECKSUM)));
+    assertEquals(lastChunk.getChunks(), SerializedBlockData.valueOf(empty).withLastChunk(lastChunk).getChunks(0, 1));
   }
 
   @Test
