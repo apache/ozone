@@ -1732,7 +1732,7 @@ public class SCMClientProtocolServer implements
 
     try {
       EligibilityResult result = ReconciliationEligibilityHandler.isEligibleForReconciliation(containerID,
-          getScm().getContainerManager());
+          getScm().getContainerManager(), getScm().getScmNodeManager());
       if (!result.isOk()) {
         switch (result.getResult()) {
         case OK:
@@ -1745,6 +1745,7 @@ public class SCMClientProtocolServer implements
         case INELIGIBLE_REPLICATION_TYPE:
         case NOT_ENOUGH_REQUIRED_NODES:
         case NO_REPLICAS_FOUND:
+        case NO_ELIGIBLE_TARGETS:
           throw new SCMException(result.toString(), ResultCodes.UNSUPPORTED_OPERATION);
         default:
           throw new SCMException("Unknown reconciliation eligibility result " + result, ResultCodes.INTERNAL_ERROR);
@@ -1821,8 +1822,10 @@ public class SCMClientProtocolServer implements
       // Jobs are kept in memory by the SCM leader that started them, so after a leader change the new leader does
       // not know them either.
       final IOException ex = new NonRetriableException("Container ID export job not found: " + jobId
-          + ". It may have been evicted, or this SCM may have restarted or taken over as leader after the SCM that"
-          + " started the job, since only that SCM knows the job. Submit the export again.");
+          + ". Only the SCM that ran a job knows it, so the job may have been evicted, or this SCM may have restarted"
+          + " or taken over as leader since. A finished export may still be on the SCM that ran it: before submitting"
+          + " the export again, look for a file named *_job" + jobId + ".tar.gz in the exports directory under the"
+          + " SCM DB directory of each SCM.");
       AUDIT.logReadFailure(buildAuditMessageForFailure(SCMAction.GET_CONTAINER_ID_EXPORT_STATUS, auditMap, ex));
       throw ex;
     }
@@ -1830,6 +1833,9 @@ public class SCMClientProtocolServer implements
     final GetContainerIdExportStatusResponseProto.Builder status = jobStatus.toBuilder();
     if (scm.getHostname() != null) {
       status.setScmHostname(scm.getHostname());
+    }
+    if (scm.getSCMNodeId() != null) {
+      status.setScmNodeId(scm.getSCMNodeId());
     }
     return status.build();
   }

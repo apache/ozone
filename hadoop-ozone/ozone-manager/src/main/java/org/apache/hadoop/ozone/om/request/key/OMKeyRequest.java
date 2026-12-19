@@ -33,6 +33,8 @@ import static org.apache.hadoop.util.Time.monotonicNow;
 
 import com.google.common.base.Preconditions;
 import com.google.protobuf.ByteString;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
@@ -52,7 +54,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension.EncryptedKeyVersion;
 import org.apache.hadoop.fs.FileEncryptionInfo;
 import org.apache.hadoop.hdds.client.BlockID;
@@ -69,6 +70,7 @@ import org.apache.hadoop.hdds.scm.net.NetworkTopology;
 import org.apache.hadoop.hdds.scm.net.Node;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenIdentifier;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ipc_.Server;
@@ -99,6 +101,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneAclUtil;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.lock.OzoneLockStrategy;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMClientRequestUtils;
@@ -372,11 +375,18 @@ public abstract class OMKeyRequest extends OMClientRequest {
         new PrivilegedExceptionAction<EncryptedKeyVersion >() {
           @Override
           public EncryptedKeyVersion run() throws IOException {
-            try {
+            final Span span = TracingUtil.createInternalSpan("KeyProviderCryptoExtension.generateEncryptedKey");
+            try (Scope ignored = span.makeCurrent()) {
               return ozoneManager.getKmsProvider()
                   .generateEncryptedKey(ezKeyName);
             } catch (GeneralSecurityException e) {
+              TracingUtil.recordError(span, e);
               throw new IOException(e);
+            } catch (IOException e) {
+              TracingUtil.recordError(span, e);
+              throw e;
+            } finally {
+              span.end();
             }
           }
         });
@@ -795,7 +805,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
       // volume/bucket. It takes the lock of each bucket it reads, so it must be called without holding a bucket lock.
       if (bucketInfo != null && bucketInfo.isLink()) {
         final ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-            Pair.of(keyArgs.getVolumeName(), keyArgs.getBucketName()));
+            new VolumeBucket(keyArgs.getVolumeName(), keyArgs.getBucketName()));
 
         bucketInfo = omMetadataManager.getBucketTable().get(
             omMetadataManager.getBucketKey(resolvedBucket.realVolume(), resolvedBucket.realBucket()));
@@ -831,7 +841,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
     if (ozoneManager.getKmsProvider() != null) {
       // Resolved before taking a bucket lock, see generateRequiredEncryptionInfo.
       final ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-          Pair.of(keyArgs.getVolumeName(), keyArgs.getBucketName()));
+          new VolumeBucket(keyArgs.getVolumeName(), keyArgs.getBucketName()));
       final String realVolume = resolvedBucket.realVolume();
       final String realBucket = resolvedBucket.realBucket();
       mergeOmLockDetails(omMetadataManager.getLock().acquireReadLock(BUCKET_LOCK, realVolume, realBucket));
@@ -1288,7 +1298,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
    * @param referenceKey OmKeyInfo
    * @param keysToBeFiltered RepeatedOmKeyInfo
    */
-  protected Pair<Map<OmKeyInfo, List<OmKeyLocationInfo>>, Integer> filterOutBlocksStillInUse(OmKeyInfo referenceKey,
+  protected FilteredBlocks filterOutBlocksStillInUse(OmKeyInfo referenceKey,
       RepeatedOmKeyInfo keysToBeFiltered) {
 
     LOG.debug("Before block filtering, keysToBeFiltered = {}",
@@ -1385,7 +1395,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
     // Intentional extra space for alignment
     LOG.debug("After block filtering,  keysToBeFiltered = {}",
         keysToBeFiltered);
-    return Pair.of(filteredOutBlocks, emptyKeyRemovedCount);
+    return new FilteredBlocks(filteredOutBlocks, emptyKeyRemovedCount);
   }
 
   protected void validateEncryptionKeyInfo(OmBucketInfo bucketInfo, KeyArgs keyArgs) throws OMException {
@@ -1443,11 +1453,12 @@ public abstract class OMKeyRequest extends OMClientRequest {
    */
   protected void validateIfMatchETag(KeyArgs keyArgs, OmKeyInfo dbKeyInfo)
       throws OMException {
-    if (!keyArgs.hasExpectedETag()) {
-      return;
+    if (keyArgs.hasExpectedETag()) {
+      validateIfMatchETag(keyArgs.getExpectedETag(), dbKeyInfo);
     }
+  }
 
-    String expectedETag = keyArgs.getExpectedETag();
+  protected static void validateIfMatchETag(String expectedETag, OmKeyInfo dbKeyInfo) throws OMException {
     if (dbKeyInfo == null) {
       throw new OMException("Key not found for If-Match",
           OMException.ResultCodes.KEY_NOT_FOUND);
@@ -1495,5 +1506,12 @@ public abstract class OMKeyRequest extends OMClientRequest {
         .clearExpectedETag()
         .clearExcludedETag()
         .build();
+  }
+
+  /**
+   * The blocks filtered out of each key paired with the number of keys removed because all their blocks were
+   * filtered out.
+   */
+  protected record FilteredBlocks(Map<OmKeyInfo, List<OmKeyLocationInfo>> blocks, int emptyKeysRemoved) {
   }
 }

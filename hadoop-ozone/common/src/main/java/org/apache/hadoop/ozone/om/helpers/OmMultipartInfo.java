@@ -17,6 +17,8 @@
 
 package org.apache.hadoop.ozone.om.helpers;
 
+import jakarta.annotation.Nullable;
+
 /**
  * Class which holds information about the response of initiate multipart
  * upload request.
@@ -27,6 +29,7 @@ public class OmMultipartInfo {
   private String bucketName;
   private String keyName;
   private String uploadID;
+  private LifecycleAbortInfo lifecycleAbortInfo;
 
   /**
    * Construct OmMultipartInfo object which holds information about the
@@ -41,6 +44,12 @@ public class OmMultipartInfo {
     this.bucketName = bucket;
     this.keyName = key;
     this.uploadID = id;
+  }
+
+  public OmMultipartInfo(String volume, String bucket, String key, String id,
+      @Nullable LifecycleAbortInfo lifecycleAbortInfo) {
+    this(volume, bucket, key, id);
+    this.lifecycleAbortInfo = lifecycleAbortInfo;
   }
 
   /**
@@ -76,5 +85,14 @@ public class OmMultipartInfo {
    */
   public String getUploadID() {
     return uploadID;
+  }
+
+  /**
+   * Returns when the multipart upload becomes eligible for abort under the bucket lifecycle configuration, or null
+   * if no rule applies to it.
+   */
+  @Nullable
+  public LifecycleAbortInfo getLifecycleAbortInfo() {
+    return lifecycleAbortInfo;
   }
 }

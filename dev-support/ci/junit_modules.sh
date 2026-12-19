@@ -19,12 +19,29 @@
 # shellcheck source=dev-support/ci/lib/_script_init.sh
 . dev-support/ci/lib/_script_init.sh
 
+# Longest ones first, since only a limited number of splits run at a time
+SLOW="
+ozone-manager
+ozone-integration-test-recon
+hdds-server-scm
+ozone-recon
+hdds-container-service
+hdds-server-framework
+ozone-integration-test-tools
+ozone-integration-test-freon
+ozone-s3gateway
+ozone-integration-test-s3
+"
+
 # output modules with any Java tests, except the "main" ozone-integration-test
-MODULES=$(find * -type d -path '*/src/test/java' | sed 's@/src/test/java@@' \
+ALL=$(find * -type d -path '*/src/test/java' | sed 's@/src/test/java@@' \
     | xargs -I{} grep -m1 '^  <artifactId>' {}/pom.xml \
     | cut -f2 -d'<' | cut -f2 -d'>' \
     | grep -v '^ozone-integration-test$' \
     | sort -u)
+FIRST=$(echo "${SLOW}" | grep -Fx -f <(echo "${ALL}") || true)
+REST=$(echo "${ALL}" | grep -Fxv -f <(echo "${FIRST}"))
+MODULES="${FIRST} ${REST}"
 
 initialization::ga_output modules \
     "$(initialization::parameters_to_json ${MODULES})"
