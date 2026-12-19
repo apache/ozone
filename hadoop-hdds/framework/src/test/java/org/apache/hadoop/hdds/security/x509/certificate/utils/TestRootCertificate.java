@@ -116,6 +116,27 @@ public class TestRootCertificate {
   }
 
   @Test
+  public void testLongSubject() throws Exception {
+    String subject = "scm@ozone-scm-0.ozone-scm-headless.ozone-namespace.svc.cluster.local";
+    KeyPair keyPair = new HDDSKeyGenerator(securityConfig).generateKey();
+
+    X509Certificate certificate = SelfSignedCertificate.newBuilder()
+        .setBeginDate(ZonedDateTime.now())
+        .setEndDate(ZonedDateTime.now().plusYears(1))
+        .setClusterID(UUID.randomUUID().toString())
+        .setScmID(UUID.randomUUID().toString())
+        .setSubject(subject)
+        .setKey(keyPair)
+        .setConfiguration(securityConfig)
+        .makeCA()
+        .build();
+
+    String subjectDN = certificate.getSubjectDN().toString();
+    assertTrue(subjectDN.endsWith("CN=" + CertificateSignRequest.shortenCommonName(subject)), subjectDN);
+    certificate.verify(keyPair.getPublic());
+  }
+
+  @Test
   public void testCACert(@TempDir Path basePath) throws Exception {
     ZonedDateTime notBefore = ZonedDateTime.now();
     ZonedDateTime notAfter = notBefore.plusYears(1);
