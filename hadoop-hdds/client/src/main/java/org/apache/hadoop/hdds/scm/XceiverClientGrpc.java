@@ -423,6 +423,7 @@ public class XceiverClientGrpc extends XceiverClientSpi {
       DatanodeDetails datanode) throws IOException {
     return TracingUtil.executeInNewSpan(getSpanName(request), SpanKind.CLIENT,
         () -> {
+          addRequestAttributesToCurrentSpan(request);
           final ContainerCommandRequestProto requestWithTraceID = withTraceIDAndVersion(request);
           try {
             return sendCommandToDatanode(requestWithTraceID, validators, datanode);
@@ -452,7 +453,10 @@ public class XceiverClientGrpc extends XceiverClientSpi {
       ContainerCommandRequestProto request, List<Validator> validators)
       throws IOException {
     return TracingUtil.executeInNewSpan(getSpanName(request), SpanKind.CLIENT,
-        () -> sendCommandWithRetry(withTraceIDAndVersion(request), validators));
+        () -> {
+          addRequestAttributesToCurrentSpan(request);
+          return sendCommandWithRetry(withTraceIDAndVersion(request), validators);
+        });
   }
 
   private static String getSpanName(ContainerCommandRequestProto request) {

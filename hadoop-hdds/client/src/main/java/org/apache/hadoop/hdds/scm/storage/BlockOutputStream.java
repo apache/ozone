@@ -56,6 +56,7 @@ import org.apache.hadoop.hdds.scm.XceiverClientReply;
 import org.apache.hadoop.hdds.scm.XceiverClientSpi;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.common.Checksum;
 import org.apache.hadoop.ozone.common.ChecksumData;
 import org.apache.hadoop.ozone.common.ChunkBuffer;
@@ -634,7 +635,7 @@ public class BlockOutputStream extends OutputStream {
         && bufferPool != null && bufferPool.getSize() > 0
         && (!streamBufferArgs.isStreamBufferFlushDelay() ||
             unflushedLength() >= streamBufferArgs.getStreamBufferSize())) {
-      handleFlush(false);
+      TracingUtil.executeInNewSpan("BlockOutputStream.handleFlush", () -> handleFlush(false));
     }
   }
 
@@ -784,7 +785,7 @@ public class BlockOutputStream extends OutputStream {
   public void close() throws IOException {
     if (xceiverClientFactory != null && xceiverClient != null) {
       if (bufferPool != null && bufferPool.getSize() > 0) {
-        handleFlush(true);
+        TracingUtil.executeInNewSpan("BlockOutputStream.handleFlush", () -> handleFlush(true));
         // TODO: Turn the below buffer empty check on when Standalone pipeline
         // is removed in the write path in tests
         // Preconditions.checkArgument(buffer.position() == 0);

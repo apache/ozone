@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.shell;
 import io.opentelemetry.api.trace.SpanKind;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.cli.GenericCli;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -104,9 +105,30 @@ public abstract class Shell extends GenericCli {
       return 0;
     }
 
-    String spanName = spec.name() + " " + String.join(" ", parseResult.originalArgs());
-    return TracingUtil.execute("shell", spanName, SpanKind.INTERNAL, getOzoneConf(),
-        () -> new CommandLine.RunLast().execute(parseResult));
+    return TracingUtil.execute("shell", commandName(parseResult), SpanKind.INTERNAL, getOzoneConf(), () -> {
+      TracingUtil.addAttributesToCurrentSpan("cli.args", commandArgs(parseResult));
+      return new CommandLine.RunLast().execute(parseResult);
+    });
+  }
+
+  /** @return the sub-command that runs, for example {@code ozone sh key put}, without options and arguments. */
+  static String commandName(CommandLine.ParseResult parseResult) {
+    return subcommandToRun(parseResult).commandSpec().qualifiedName();
+  }
+
+  /** @return the arguments of the sub-command that runs; options are left out, as they can be secrets. */
+  static String commandArgs(CommandLine.ParseResult parseResult) {
+    return subcommandToRun(parseResult).matchedPositionals().stream().distinct()
+        .flatMap(positional -> positional.stringValues().stream())
+        .collect(Collectors.joining(" "));
+  }
+
+  private static CommandLine.ParseResult subcommandToRun(CommandLine.ParseResult parseResult) {
+    CommandLine.ParseResult command = parseResult;
+    while (command.hasSubcommand()) {
+      command = command.subcommand();
+    }
+    return command;
   }
 
   private void installBatchExceptionHandler() {

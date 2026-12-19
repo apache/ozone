@@ -63,4 +63,28 @@ public class TestOzoneFsShell {
       System.setErr(oldErr);
     }
   }
+
+  @Test
+  public void testCommandNameIsTheCommandWithoutArguments() {
+    String[] argv = {"-put", "/tmp/file", "ofs://om/vol1/bucket1/key1"};
+
+    assertEquals("ozone fs -put", OzoneFsShell.commandName(argv));
+    assertEquals("/tmp/file ofs://om/vol1/bucket1/key1", OzoneFsShell.commandArgs(argv));
+  }
+
+  @Test
+  public void testGenericOptionsAreNotRecorded() {
+    String[] argv = {"-D", "fs.secret.key=abc", "-Dother=def", "-conf", "ozone-site.xml", "-ls", "-R", "ofs://om/vol1"};
+
+    assertEquals("ozone fs -ls", OzoneFsShell.commandName(argv));
+    assertEquals("-R ofs://om/vol1", OzoneFsShell.commandArgs(argv));
+  }
+
+  @Test
+  public void testCommandNameWithoutCommand() {
+    assertEquals("ozone fs", OzoneFsShell.commandName(new String[0]));
+    assertEquals("", OzoneFsShell.commandArgs(new String[0]));
+    assertEquals("ozone fs", OzoneFsShell.commandName(new String[] {"-D", "a=b"}));
+    assertEquals("", OzoneFsShell.commandArgs(new String[] {"-fs"}));
+  }
 }
