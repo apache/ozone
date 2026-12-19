@@ -67,6 +67,7 @@ import org.apache.hadoop.util.Time;
 import org.apache.ratis.thirdparty.io.netty.buffer.ByteBuf;
 import org.apache.ratis.thirdparty.io.netty.buffer.PooledByteBufAllocator;
 import org.apache.ratis.thirdparty.io.netty.handler.stream.ChunkedNioFile;
+import org.apache.ratis.thirdparty.io.netty.util.ReferenceCountUtil;
 import org.apache.ratis.util.AutoCloseableLock;
 import org.apache.ratis.util.function.CheckedFunction;
 import org.slf4j.Logger;
@@ -319,17 +320,25 @@ public final class ChunkUtils {
   private static List<ByteBuf> readDataNettyChunkedNioFile(
       File file, int chunkSize, long offset, long length, HddsVolume volume) throws StorageContainerException {
     final List<ByteBuf> buffers = new ArrayList<>(Math.toIntExact((length - 1) / chunkSize) + 1);
-    readData(file, offset, length, channel -> {
-      final ChunkedNioFile f = new ChunkedNioFile(channel, offset, length, chunkSize);
-      long readLen = 0;
-      while (readLen < length) {
-        final ByteBuf buf = f.readChunk(PooledByteBufAllocator.DEFAULT);
-        readLen += buf.readableBytes();
-        buffers.add(buf);
+    try {
+      readData(file, offset, length, channel -> {
+        final ChunkedNioFile f = new ChunkedNioFile(channel, offset, length, chunkSize);
+        long readLen = 0;
+        while (readLen < length) {
+          final ByteBuf buf = f.readChunk(PooledByteBufAllocator.DEFAULT);
+          readLen += buf.readableBytes();
+          buffers.add(buf);
+        }
+        return readLen;
+      }, volume);
+      return buffers;
+    } catch (Throwable e) {
+      for (ByteBuf buf : buffers) {
+        ReferenceCountUtil.release(buf);
       }
-      return readLen;
-    }, volume);
-    return buffers;
+      buffers.clear();
+      throw e;
+    }
   }
 
   /**
