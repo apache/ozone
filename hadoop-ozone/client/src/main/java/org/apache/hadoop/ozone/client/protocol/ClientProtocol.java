@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.client.protocol;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
@@ -779,6 +780,20 @@ public interface ClientProtocol {
    */
   void renameKey(String volumeName, String bucketName, String fromKeyName,
       String toKeyName, boolean requireFileSystemOptimized) throws IOException;
+
+  /**
+   * Renames a file within a bucket with S3 RenameObject semantics: an existing destination file is replaced, missing
+   * parent directories of the destination are created, and directories cannot be renamed.
+   *
+   * @param volumeName Name of the Volume, or null to let OM resolve the S3 volume of the caller
+   * @param options the conditions of the rename (must not be null)
+   * @throws OMException with NOT_SUPPORTED_OPERATION if OM is older than OzoneManagerVersion.S3_RENAME_OBJECT,
+   *     the resolved bucket layout is not FILE_SYSTEM_OPTIMIZED or the bucket has versioning enabled, with
+   *     NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION if OM has not finalized OzoneManagerVersion.S3_RENAME_OBJECT, and
+   *     with RENAME_OPEN_FILE if the source or the destination is an hsync'ed open file
+   */
+  void renameObject(@Nullable String volumeName, String bucketName, String fromKeyName, String toKeyName,
+      RenameObjectOptions options) throws IOException;
 
   /**
    * Renames existing keys within a bucket.

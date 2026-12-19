@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.client;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
@@ -38,6 +39,7 @@ import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.client.protocol.ListStatusLightOptions;
+import org.apache.hadoop.ozone.client.protocol.RenameObjectOptions;
 import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
 import org.apache.hadoop.ozone.om.helpers.CallerIdentityInfo;
 import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
@@ -428,6 +430,12 @@ final class S3ClientProtocol implements ClientProtocol {
   public void renameKey(String volumeName, String bucketName, String fromKeyName, String toKeyName,
       boolean requireFileSystemOptimized) throws IOException {
     delegate.renameKey(volumeName, bucketName, fromKeyName, toKeyName, requireFileSystemOptimized);
+  }
+
+  @Override
+  public void renameObject(@Nullable String volumeName, String bucketName, String fromKeyName, String toKeyName,
+      RenameObjectOptions options) throws IOException {
+    delegate.renameObject(volumeName, bucketName, fromKeyName, toKeyName, options);
   }
 
   @Override

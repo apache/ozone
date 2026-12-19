@@ -53,6 +53,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameK
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeyResponse;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
+import org.apache.ratis.util.function.CheckedSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -98,9 +99,10 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
                 OMException.ResultCodes.INVALID_KEY_NAME);
       }
 
-      PreparedRename prepared = prepareRename(ozoneManager, renameKeyRequest);
+      CheckedSupplier<OMClientResponse, IOException> rename =
+          prepare(ozoneManager, renameKeyRequest, omResponse, trxnLogIndex);
 
-      if (prepared != null) {
+      if (rename != null) {
         // Phase 2 (bucket write lock): re-check the source, then apply the cache mutations. The lock
         // is held only for this mutation tail, so bucket read-lock holders still observe each
         // transaction atomically (all mutations or none), but are no longer blocked for the Phase 1
@@ -109,9 +111,7 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
             .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
         acquiredLock = getOmLockDetails().isLockAcquired();
 
-        omClientResponse = renameKey(prepared, fromKeyName,
-            keyArgs.getModificationTime(), ozoneManager, omResponse,
-            trxnLogIndex);
+        omClientResponse = rename.get();
       } else {
         // Nothing to rename, so reply with a response that changes no table.
         omClientResponse = new DummyOMClientResponse(
@@ -136,6 +136,20 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
 
     auditAndLogResult(ozoneManager, renameKeyRequest, auditMap, exception, result);
     return omClientResponse;
+  }
+
+  /**
+   * Phase 1 of the rename, without the bucket lock; see {@link #prepareRename}.
+   *
+   * @return Phase 2, which the caller runs under the bucket write lock, or {@code null} when there is nothing to
+   *         apply
+   */
+  protected CheckedSupplier<OMClientResponse, IOException> prepare(OzoneManager ozoneManager,
+      RenameKeyRequest renameKeyRequest, OMResponse.Builder omResponse, long trxnLogIndex) throws IOException {
+    PreparedRename prepared = prepareRename(ozoneManager, renameKeyRequest);
+    KeyArgs keyArgs = renameKeyRequest.getKeyArgs();
+    return prepared == null ? null : () -> renameKey(prepared, keyArgs.getKeyName(),
+        keyArgs.getModificationTime(), ozoneManager, omResponse, trxnLogIndex);
   }
 
   /**
@@ -180,22 +194,9 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
       throw new OMException("Key not found " + fromKeyName, KEY_NOT_FOUND);
     }
 
-    if (renameKeyRequest.hasUpdateID()) {
-      if (fromKeyFileStatus.getKeyInfo().getUpdateID() != renameKeyRequest.getUpdateID()) {
-        throw new OMException("UpdateID does not match. Key: " + fromKeyName +
-            ", Expected UpdateID: " + fromKeyFileStatus.getKeyInfo().getUpdateID() +
-            ", Given UpdateID: " + renameKeyRequest.getUpdateID(), OMException.ResultCodes.UPDATE_ID_NOT_MATCH);
-      }
-    }
-
-    if (fromKeyFileStatus.getKeyInfo().isHsync()) {
-      throw new OMException("Open file cannot be renamed since it is " +
-          "hsync'ed: volumeName=" + volumeName + ", bucketName=" +
-          bucketName + ", key=" + fromKeyName, RENAME_OPEN_FILE);
-    }
-
     // source existed
     OmKeyInfo fromKeyValue = fromKeyFileStatus.getKeyInfo();
+    validateRenameSource(renameKeyRequest, fromKeyValue);
     boolean isRenameDirectory = fromKeyFileStatus.isDirectory();
 
     // case-2) Cannot rename a directory to its own subdirectory
@@ -284,6 +285,25 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
 
     return new PreparedRename(fromKeyValue, isRenameDirectory, renameToParent, renameToKeyName,
         fromKeyParent);
+  }
+
+  /**
+   * Validates the update ID (if expected) and hsync state of the resolved rename source.
+   */
+  protected static void validateRenameSource(RenameKeyRequest renameKeyRequest, OmKeyInfo fromKeyValue)
+      throws OMException {
+    KeyArgs keyArgs = renameKeyRequest.getKeyArgs();
+    String fromKeyName = keyArgs.getKeyName();
+    if (renameKeyRequest.hasUpdateID() && fromKeyValue.getUpdateID() != renameKeyRequest.getUpdateID()) {
+      throw new OMException("UpdateID does not match. Key: " + fromKeyName +
+          ", Expected UpdateID: " + fromKeyValue.getUpdateID() +
+          ", Given UpdateID: " + renameKeyRequest.getUpdateID(), OMException.ResultCodes.UPDATE_ID_NOT_MATCH);
+    }
+    if (fromKeyValue.isHsync()) {
+      throw new OMException("Open file cannot be renamed since it is " +
+          "hsync'ed: volumeName=" + keyArgs.getVolumeName() + ", bucketName=" +
+          keyArgs.getBucketName() + ", key=" + fromKeyName, RENAME_OPEN_FILE);
+    }
   }
 
   /**

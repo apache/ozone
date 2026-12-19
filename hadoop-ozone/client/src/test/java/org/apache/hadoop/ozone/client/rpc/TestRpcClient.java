@@ -31,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -79,8 +80,10 @@ import org.apache.hadoop.ozone.client.MockOmTransport;
 import org.apache.hadoop.ozone.client.MockXceiverClientFactory;
 import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
 import org.apache.hadoop.ozone.client.io.BoundedElasticByteBufferPool;
+import org.apache.hadoop.ozone.client.protocol.RenameObjectOptions;
 import org.apache.hadoop.ozone.conf.OMClientConfig;
 import org.apache.hadoop.ozone.om.OmClientMetrics;
+import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
@@ -104,6 +107,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
@@ -516,6 +520,63 @@ public class TestRpcClient {
       assertThat(reachedOm).hasMessage("Reached OM after version check");
       assertEquals(s3AuthCheck, transport.lastObjectTaggingRequest.getAssumeS3Context());
       assertEquals(2, transport.serviceInfoCalls.get());
+    } finally {
+      client.close();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class, names = {"RENAME_KEY_REJECTS_NON_FSO", "S3_RENAME_OBJECT"})
+  void testRenameObjectOmVersion(OzoneManagerVersion version) throws Exception {
+    List<OMRequest> requests = new ArrayList<>();
+    RpcClient client = createConditionalRequestClient(requests, version);
+    try {
+      RenameObjectOptions options = RenameObjectOptions.newBuilder().setExpectedSourceETag("etag")
+          .setExpectedSourceGeneration(3L).setExpectedDestinationGeneration(5L).build();
+      IOException error = assertThrows(IOException.class,
+          () -> client.renameObject(null, "bucket", "from", "to", options));
+      if (OzoneManagerVersion.S3_RENAME_OBJECT.isSupportedBy(version)) {
+        assertThat(error).hasMessage("request sent");
+        assertThat(requests).hasSize(1);
+        assertThat(requests.get(0).getAssumeS3Context()).isTrue();
+        RenameKeyRequest rename = requests.get(0).getRenameKeyRequest();
+        assertThat(rename.getObjectRename()).isTrue();
+        assertThat(rename.getKeyArgs().getExpectedETag()).isEqualTo("etag");
+        assertThat(rename.getUpdateID()).isEqualTo(3);
+        assertThat(rename.getExpectedToKeyGeneration()).isEqualTo(5);
+      } else {
+        // An older OM would ignore objectRename and rename with file system semantics.
+        assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, assertInstanceOf(OMException.class, error).getResult());
+        assertThat(requests).isEmpty();
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
+  void testRenameObjectValidation() throws Exception {
+    List<OMRequest> requests = new ArrayList<>();
+    OzoneConfiguration conf = new OzoneConfiguration();
+    OmConfig omConfig = conf.getObject(OmConfig.class);
+    omConfig.setKeyNameCharacterCheckEnabled(true);
+    conf.setFromObject(omConfig);
+    RpcClient client = createConditionalRequestClient(requests, OzoneManagerVersion.S3_RENAME_OBJECT, conf);
+    RenameObjectOptions options = RenameObjectOptions.newBuilder().build();
+    try {
+      OMException invalidKey = assertThrows(OMException.class,
+          () -> client.renameObject("vol", "bucket", "from", "to#invalid", options));
+      assertEquals(ResultCodes.INVALID_KEY_NAME, invalidKey.getResult());
+
+      assertThrows(NullPointerException.class, () -> client.renameObject("vol", "bucket", null, "to", options));
+      assertThrows(NullPointerException.class, () -> client.renameObject("vol", "bucket", "from", null, options));
+      assertThrows(NullPointerException.class, () -> client.renameObject("vol", "bucket", "from", "to", null));
+      assertThat(requests).isEmpty();
+
+      assertThrows(IllegalArgumentException.class,
+          () -> RenameObjectOptions.newBuilder().setExpectedSourceGeneration(-1L));
+      assertThrows(IllegalArgumentException.class,
+          () -> RenameObjectOptions.newBuilder().setExpectedDestinationGeneration(-1L));
     } finally {
       client.close();
     }
@@ -1445,6 +1506,11 @@ public class TestRpcClient {
 
   private static RpcClient createConditionalRequestClient(List<OMRequest> requests, OzoneManagerVersion version)
       throws IOException {
+    return createConditionalRequestClient(requests, version, new OzoneConfiguration());
+  }
+
+  private static RpcClient createConditionalRequestClient(List<OMRequest> requests, OzoneManagerVersion version,
+      OzoneConfiguration conf) throws IOException {
     return createRpcClient(new MockOmTransport() {
       @Override
       public OMResponse submitRequest(OMRequest request) throws IOException {
@@ -1454,13 +1520,13 @@ public class TestRpcClient {
               .build();
         }
         if (request.getCmdType() == Type.DeleteKey || request.getCmdType() == Type.DeleteKeys ||
-            request.getCmdType() == Type.CompleteMultiPartUpload) {
+            request.getCmdType() == Type.CompleteMultiPartUpload || request.getCmdType() == Type.RenameKey) {
           requests.add(request);
           throw new IOException("request sent");
         }
         return super.submitRequest(request);
       }
-    });
+    }, conf);
   }
 
   private static ServiceInfo om(OzoneManagerVersion version) {
