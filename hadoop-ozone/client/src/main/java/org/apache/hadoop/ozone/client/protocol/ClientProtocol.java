@@ -59,6 +59,7 @@ import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -771,6 +772,10 @@ public interface ClientProtocol {
   Map<String, ErrorInfo> deleteKeys(String volumeName, String bucketName,
                                     List<String> keyNameList, boolean quiet)
       throws IOException;
+
+  /** Returns failures by zero-based request index, including for repeated key names. */
+  Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException;
 
   /**
    * Renames an existing key within a bucket.

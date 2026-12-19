@@ -17,9 +17,11 @@
 
 package org.apache.hadoop.ozone.container.common.transport.server.ratis;
 
+import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_DATANODE_ID_DIR;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -33,23 +35,25 @@ import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.apache.hadoop.hdds.HDDSVersion;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.PipelineCreateInfoProto;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.PipelineAction;
 import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.container.common.ContainerTestUtils;
-import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.impl.ContainerSet;
 import org.apache.hadoop.ozone.container.common.statemachine.StateContext;
-import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainer;
-import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData;
+import org.apache.hadoop.ozone.container.metadata.WitnessedContainerMetadataStore;
+import org.apache.hadoop.ozone.container.metadata.WitnessedContainerMetadataStoreImpl;
 import org.apache.hadoop.ozone.container.ozoneimpl.ContainerController;
 import org.apache.hadoop.ozone.container.upgrade.DatanodeVersionManager;
 import org.apache.hadoop.ozone.container.upgrade.VersionedDatanodeFeatures;
@@ -65,7 +69,7 @@ import org.junit.jupiter.params.provider.EnumSource;
  * Test that {@link XceiverServerRatis#addGroup} passes the {@link ReplicationType} to {@link ContainerStateMachine},
  * and that {@link XceiverServerRatis#removeGroup(RaftGroupId, org.apache.ratis.grpc.GrpcTlsConfig)}
  * removes the group from the peers only for {@link ReplicationType#RATIS},
- * and that the {@link ReplicationType} is restored from the containers on restart,
+ * and that the {@link ReplicationType} is restored from the persisted {@link ReplicationType} on restart,
  * and that the {@link ReplicationType#CHAINED} pipelines are closed after restart.
  */
 public class TestXceiverServerRatisReplicationType {
@@ -75,33 +79,47 @@ public class TestXceiverServerRatisReplicationType {
   private File peerDir;
   @TempDir
   private File restartDir;
+  @TempDir
+  private File dbDir;
+  @TempDir
+  private File serverDbDir;
+  @TempDir
+  private File peerDbDir;
   private DatanodeDetails dn;
   private XceiverServerRatis server;
   private XceiverServerRatis peerServer;
+  private final List<WitnessedContainerMetadataStore> stores = new ArrayList<>();
 
   @BeforeEach
   void setup() throws Exception {
     dn = MockPipeline.createPipeline(1).getFirstNode();
-    server = newServer(dn, dir);
+    server = newServer(dn, dir, serverDbDir);
   }
 
-  private static XceiverServerRatis newServer(DatanodeDetails datanode, File storageDir) throws Exception {
+  private XceiverServerRatis newServer(DatanodeDetails datanode, File storageDir, File storeDir) throws Exception {
     final OzoneConfiguration conf = new OzoneConfiguration();
     conf.set(OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATANODE_STORAGE_DIR, storageDir.getAbsolutePath());
     conf.setBoolean(OzoneConfigKeys.HDDS_CONTAINER_RATIS_IPC_RANDOM_PORT, true);
-    final XceiverServerRatis s = ContainerTestUtils.newXceiverServerRatis(datanode, conf);
+    // CHAINED groups require the PipelineCreateInfoTable of a witnessed container DB
+    conf.set(OZONE_SCM_DATANODE_ID_DIR, storeDir.getAbsolutePath());
+    final WitnessedContainerMetadataStore store = WitnessedContainerMetadataStoreImpl.get(conf);
+    stores.add(store);
+    final ContainerController controller = new ContainerController(
+        ContainerSet.newRwContainerSet(store, 1000), Collections.emptyMap());
     // start() updates the ports of the datanode to the actual ports
-    s.start();
-    return s;
+    return newServer(datanode, conf, controller, null);
   }
 
   @AfterEach
-  void teardown() {
+  void teardown() throws Exception {
     if (server != null) {
       server.stop();
     }
     if (peerServer != null) {
       peerServer.stop();
+    }
+    for (WitnessedContainerMetadataStore store : stores) {
+      store.stop();
     }
   }
 
@@ -145,7 +163,7 @@ public class TestXceiverServerRatisReplicationType {
   @EnumSource(value = ReplicationType.class, names = {"RATIS", "CHAINED"})
   void testRemoveGroup(ReplicationType type) throws Exception {
     final DatanodeDetails peerDn = MockPipeline.createPipeline(1).getFirstNode();
-    peerServer = newServer(peerDn, peerDir);
+    peerServer = newServer(peerDn, peerDir, peerDbDir);
 
     final PipelineID pipelineID = PipelineID.randomId();
     final RaftGroupId groupId = pipelineID.getGroupId();
@@ -177,41 +195,66 @@ public class TestXceiverServerRatisReplicationType {
     final OzoneConfiguration conf = new OzoneConfiguration();
     conf.set(OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATANODE_STORAGE_DIR, restartDir.getAbsolutePath());
     conf.setBoolean(OzoneConfigKeys.HDDS_CONTAINER_RATIS_IPC_RANDOM_PORT, true);
-    final ContainerSet containerSet = ContainerSet.newReadOnlyContainerSet(1000);
-    final ContainerController controller = new ContainerController(containerSet, Collections.emptyMap());
-    final DatanodeDetails datanode = MockPipeline.createPipeline(1).getFirstNode();
-    final PipelineID pipelineID = PipelineID.randomId();
-    // a CHAINED pipeline without any container
-    final PipelineID noContainer = PipelineID.randomId();
-
-    XceiverServerRatis s = newServer(datanode, conf, controller, null);
+    conf.set(OZONE_SCM_DATANODE_ID_DIR, dbDir.getAbsolutePath());
+    final WitnessedContainerMetadataStore store = WitnessedContainerMetadataStoreImpl.get(conf);
     try {
-      s.addGroup(pipelineID, type, Collections.singletonList(datanode), Collections.singletonList(0));
-      s.addGroup(noContainer, ReplicationType.CHAINED, Collections.singletonList(datanode),
-          Collections.singletonList(0));
+      testRestart(type, conf, store);
     } finally {
-      s.stop();
+      store.stop();
+    }
+  }
+
+  private void testRestart(ReplicationType type, OzoneConfiguration conf, WitnessedContainerMetadataStore store)
+      throws Exception {
+    final Table<PipelineID, PipelineCreateInfoProto> table = store.getPipelineCreateInfoTable();
+    final ContainerController controller = new ContainerController(
+        ContainerSet.newRwContainerSet(store, 1000), Collections.emptyMap());
+    final DatanodeDetails datanode = MockPipeline.createPipeline(1).getFirstNode();
+    // no container is needed: the type is persisted when the group is added
+    final PipelineID pipelineID = PipelineID.randomId();
+
+    final XceiverServerRatis first = newServer(datanode, conf, controller, null);
+    try {
+      first.addGroup(pipelineID, type, Collections.singletonList(datanode), Collections.singletonList(0));
+      // only CHAINED is persisted
+      assertEquals(type == ReplicationType.CHAINED ? type : null, getReplicationType(table, pipelineID));
+
+      // adding an existing group fails but keeps the persisted type
+      assertThrows(IOException.class, () -> first.addGroup(pipelineID, type,
+          Collections.singletonList(datanode), Collections.singletonList(0)));
+      assertEquals(type == ReplicationType.CHAINED ? type : null, getReplicationType(table, pipelineID));
+    } finally {
+      first.stop();
     }
 
-    // a container created in the pipeline, i.e. loaded from its .container file on restart
-    final KeyValueContainerData data = new KeyValueContainerData(1L, ContainerLayoutVersion.FILE_PER_BLOCK,
-        1024, pipelineID.getId().toString(), datanode.getUuidString(), type, 0);
-    containerSet.addContainer(new KeyValueContainer(data, conf));
+    // a stale entry of a group that does not exist, e.g. the datanode crashed while adding the group
+    final PipelineID stale = PipelineID.randomId();
+    table.put(stale, PipelineCreateInfoProto.newBuilder().setReplicationType(ReplicationType.CHAINED).build());
 
     // restart: the group is reloaded from the Ratis storage
     final StateContext context = mock(StateContext.class, RETURNS_DEEP_STUBS);
-    s = newServer(datanode, conf, controller, context);
+    final XceiverServerRatis s = newServer(datanode, conf, controller, context);
     try {
       assertReplicationType(type, pipelineID, s);
-      // the type is unknown without a container
-      assertReplicationType(ReplicationType.RATIS, noContainer, s);
       // only CHAINED pipelines are closed
       verify(context, type == ReplicationType.CHAINED ? times(1) : never())
           .addPipelineActionIfAbsent(argThat(a -> isClose(a, pipelineID)));
-      verify(context, never()).addPipelineActionIfAbsent(argThat(a -> isClose(a, noContainer)));
+      // the stale entry is deleted
+      assertNull(table.get(stale));
+
+      // removing the group deletes the persisted type
+      s.removeGroup(pipelineID.getGroupId(), null);
+      assertFalse(hasGroup(s, pipelineID.getGroupId()));
+      assertNull(table.get(pipelineID));
     } finally {
       s.stop();
     }
+  }
+
+  private static ReplicationType getReplicationType(Table<PipelineID, PipelineCreateInfoProto> table,
+      PipelineID pipelineID) throws IOException {
+    final PipelineCreateInfoProto info = table.get(pipelineID);
+    return info == null ? null : info.getReplicationType();
   }
 
   private static boolean isClose(PipelineAction action, PipelineID pipelineID) {

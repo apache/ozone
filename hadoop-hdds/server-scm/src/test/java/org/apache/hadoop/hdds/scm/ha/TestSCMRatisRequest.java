@@ -32,7 +32,7 @@ import java.util.List;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.protocol.proto.SCMRatisProtocol;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
@@ -59,7 +59,7 @@ public class TestSCMRatisRequest {
   @Test
   public void testEncodeAndDecodeTraceID() throws Exception {
     SCMRatisRequest request = SCMRatisRequest.of(PIPELINE, "test", new Class[0]);
-    try (TestSpanCollector ignored = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting ignored = InMemorySpanCollectorForTesting.install("test")) {
       TracingUtil.executeInNewSpan("submit", () -> {
         String traceID = TracingUtil.exportCurrentSpan();
         Message message = request.encode();

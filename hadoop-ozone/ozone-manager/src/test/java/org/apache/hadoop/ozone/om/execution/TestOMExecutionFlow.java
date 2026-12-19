@@ -38,7 +38,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.ipc_.RPC;
@@ -247,7 +247,7 @@ class TestOMExecutionFlow {
         .setUserInfo(UserInfo.newBuilder().setUserName("user").setRemoteAddress("127.0.0.1"))
         .build();
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       TracingUtil.executeInNewSpan("request", () -> new OMExecutionFlow(ozoneManager).submit(request, true));
 
       collector.assertParent("preExecute", "request");
@@ -277,7 +277,7 @@ class TestOMExecutionFlow {
         .setUserInfo(UserInfo.newBuilder().setUserName("user").setRemoteAddress("127.0.0.1"))
         .build();
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       new OMExecutionFlow(ozoneManager).submit(request, true);
 
       collector.assertError("submitToRatis", "");
@@ -300,7 +300,7 @@ class TestOMExecutionFlow {
         .setUserInfo(UserInfo.newBuilder().setUserName("user").setRemoteAddress("127.0.0.1"))
         .build();
 
-    try (TestSpanCollector collector = TestSpanCollector.install("om")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
       assertThrows(ServiceException.class, () -> new OMExecutionFlow(ozoneManager).submit(request, true));
 
       collector.assertError("submitToRatis", "ratis down");

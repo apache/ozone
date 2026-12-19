@@ -389,11 +389,11 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
 
     // Leader before CONDITIONAL_DELETE_BY_MODIFICATION_TIME stamps its apparent version into the request.
     OMVersionManager olderLeaderVersionManager = mock(OMVersionManager.class);
-    when(olderLeaderVersionManager.getApparentVersion()).thenReturn(OzoneManagerVersion.MULTIPART_PART_RENUMBERING);
+    when(olderLeaderVersionManager.getApparentVersion()).thenReturn(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO);
     when(ozoneManager.getVersionManager()).thenReturn(olderLeaderVersionManager);
     OMRequest modifiedOmRequest =
         doPreExecute(withExpectedModificationTime(createDeleteKeyRequest(), KEY_MODIFICATION_TIME + 1_000L));
-    assertEquals(OzoneManagerVersion.MULTIPART_PART_RENUMBERING.serialize(),
+    assertEquals(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize(),
         modifiedOmRequest.getLayoutVersion().getVersion());
 
     // Upgraded follower applies it either pre-finalization or during replay after finalization.
