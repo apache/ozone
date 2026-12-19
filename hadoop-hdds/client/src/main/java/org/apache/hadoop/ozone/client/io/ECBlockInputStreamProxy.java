@@ -119,7 +119,7 @@ public class ECBlockInputStreamProxy extends BlockExtendedInputStream {
     this.failedLocations = failedLocations;
 
     setReaderType();
-    createBlockReader();
+    blockReader = createBlockReader(reconstructionReader);
   }
 
   private synchronized void setReaderType() {
@@ -132,12 +132,12 @@ public class ECBlockInputStreamProxy extends BlockExtendedInputStream {
     }
   }
 
-  private void createBlockReader() {
-    if (reconstructionReader) {
+  private BlockExtendedInputStream createBlockReader(boolean reconstruct) {
+    if (reconstruct) {
       XceiverClientManager.getXceiverClientMetrics()
           .incECReconstructionTotal();
     }
-    blockReader = ecBlockInputStreamFactory.create(reconstructionReader,
+    return ecBlockInputStreamFactory.create(reconstruct,
         failedLocations, repConfig, blockInfo,
         xceiverClientFactory, refreshFunction, config);
   }
@@ -250,12 +250,27 @@ public class ECBlockInputStreamProxy extends BlockExtendedInputStream {
     if (badLocations != null) {
       failedLocations.addAllAbsent(badLocations);
     }
-    blockReader.close();
-    reconstructionReader = true;
-    createBlockReader();
-    if (lastPosition != 0) {
-      blockReader.seek(lastPosition);
+    BlockExtendedInputStream replacement = createBlockReader(true);
+    boolean positioned = false;
+    try {
+      if (lastPosition != 0) {
+        replacement.seek(lastPosition);
+      }
+      positioned = true;
+      blockReader.close();
+    } catch (IOException | RuntimeException e) {
+      if (!positioned) {
+        XceiverClientManager.getXceiverClientMetrics().incECReconstructionFailsTotal();
+      }
+      try {
+        replacement.close();
+      } catch (IOException | RuntimeException closeFailure) {
+        e.addSuppressed(closeFailure);
+      }
+      throw e;
     }
+    reconstructionReader = true;
+    blockReader = replacement;
   }
 
   /**
@@ -283,7 +298,7 @@ public class ECBlockInputStreamProxy extends BlockExtendedInputStream {
     try {
       blockReader.seek(pos);
     } catch (IOException e) {
-      if (reconstructionReader) {
+      if (reconstructionReader || pos < 0 || pos > getLength()) {
         throw e;
       }
       failoverToReconstructionRead(null, pos);
@@ -291,7 +306,7 @@ public class ECBlockInputStreamProxy extends BlockExtendedInputStream {
   }
 
   @Override
-  public void close() throws IOException {
+  public synchronized void close() throws IOException {
     if (blockReader != null) {
       blockReader.close();
     }
