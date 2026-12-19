@@ -151,7 +151,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
 
     assertEquals(Status.METADATA_ERROR, response.getStatus());
     assertEquals(0, response.getDeleteKeysResponse().getErrorsCount());
-    assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "dir0/file0"));
+    assertNotNull(getKeyInfo(delete, "dir0/file0"));
   }
 
   @ParameterizedTest
@@ -177,7 +177,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     if (denyConditionalKey) {
       assertEquals("ACCESS_DENIED", response.getDeleteKeysResponse().getErrors(1).getErrorCode());
     }
-    assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "dir0/file0"));
+    assertNotNull(getKeyInfo(delete, "dir0/file0"));
   }
 
   @ParameterizedTest
@@ -202,11 +202,11 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     verify(omMetadataManager, never()).getCachedChildren(anySet());
     if (expectedStatus == Status.OK) {
       assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(fileKey));
-      assertNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "parent/"));
+      assertNull(getKeyInfo(delete, "parent/"));
       assertEquals(3, ozoneManager.getMetrics().getNumKeyDeletes());
     } else {
       assertEquals(3, response.getDeleteKeysResponse().getErrorsCount());
-      assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "parent/dir/child"));
+      assertNotNull(getKeyInfo(delete, "parent/dir/child"));
     }
   }
 
@@ -351,7 +351,8 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   }
 
   private OzoneFileStatus getFileStatus(String keyName) throws IOException {
-    return OMFileRequest.getOMKeyInfoIfExists(omMetadataManager, volumeName, bucketName, keyName, 0, replicationConfig);
+    return new OMFileRequest(omMetadataManager).getOMKeyInfoIfExists(
+        volumeName, bucketName, keyName, 0, replicationConfig);
   }
 
   @Override

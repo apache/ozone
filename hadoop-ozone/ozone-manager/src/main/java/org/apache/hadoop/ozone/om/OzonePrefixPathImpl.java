@@ -74,8 +74,7 @@ public class OzonePrefixPathImpl implements OzonePrefixPath {
     if (pathStatus != null && pathStatus.isDirectory()) {
       // set recursive access check to true if this directory contains
       // sub-directories or sub-files.
-      checkRecursiveAccess = OMFileRequest.hasChildren(
-          pathStatus.getKeyInfo(), keyManager.getMetadataManager());
+      checkRecursiveAccess = new OMFileRequest(keyManager.getMetadataManager()).hasChildren(pathStatus.getKeyInfo());
     }
   }
 

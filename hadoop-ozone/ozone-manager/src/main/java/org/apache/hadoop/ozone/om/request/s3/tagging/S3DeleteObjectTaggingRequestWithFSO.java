@@ -92,9 +92,8 @@ public class S3DeleteObjectTaggingRequestWithFSO extends S3DeleteObjectTaggingRe
 
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
-      OzoneFileStatus keyStatus = OMFileRequest.getOMKeyInfoIfExists(
-          omMetadataManager, volumeName, bucketName, keyName, 0,
-          ozoneManager.getDefaultReplicationConfig());
+      OzoneFileStatus keyStatus = new OMFileRequest(omMetadataManager).getOMKeyInfoIfExists(
+          volumeName, bucketName, keyName, 0, ozoneManager.getDefaultReplicationConfig());
 
       if (keyStatus == null) {
         throw new OMException("Key not found. Key: " + keyName, ResultCodes.KEY_NOT_FOUND);

@@ -52,9 +52,9 @@ public class TestOMSetTimesRequestWithFSO extends TestOMSetTimesRequest {
 
     long mtime = 2000;
     executeAndReturn(mtime);
-    OzoneFileStatus keyStatus = OMFileRequest.getOMKeyInfoIfExists(
-        omMetadataManager, volumeName, bucketName, keyName, 0,
-        ozoneManager.getDefaultReplicationConfig());
+    OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
+    OzoneFileStatus keyStatus = fileRequest.getOMKeyInfoIfExists(
+        volumeName, bucketName, keyName, 0, ozoneManager.getDefaultReplicationConfig());
     assertNotNull(keyStatus);
     assertTrue(keyStatus.isDirectory());
     long keyMtime = keyStatus.getKeyInfo().getModificationTime();
@@ -62,9 +62,8 @@ public class TestOMSetTimesRequestWithFSO extends TestOMSetTimesRequest {
 
     long newMtime = -1;
     executeAndReturn(newMtime);
-    keyStatus = OMFileRequest.getOMKeyInfoIfExists(
-        omMetadataManager, volumeName, bucketName, keyName, 0,
-        ozoneManager.getDefaultReplicationConfig());
+    keyStatus = fileRequest.getOMKeyInfoIfExists(
+        volumeName, bucketName, keyName, 0, ozoneManager.getDefaultReplicationConfig());
     assertNotNull(keyStatus);
     assertTrue(keyStatus.isDirectory());
     keyMtime = keyStatus.getKeyInfo().getModificationTime();
@@ -84,9 +83,9 @@ public class TestOMSetTimesRequestWithFSO extends TestOMSetTimesRequest {
     keyName = PARENT_DIR + "/" + FILE_NAME;
     long mtime = 2000;
     executeAndReturn(mtime);
-    OzoneFileStatus keyStatus = OMFileRequest.getOMKeyInfoIfExists(
-        omMetadataManager, volumeName, bucketName, keyName, 0,
-        ozoneManager.getDefaultReplicationConfig());
+    OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
+    OzoneFileStatus keyStatus = fileRequest.getOMKeyInfoIfExists(
+        volumeName, bucketName, keyName, 0, ozoneManager.getDefaultReplicationConfig());
     assertNotNull(keyStatus);
     assertTrue(keyStatus.isFile());
     OmKeyInfo omKeyInfo = omMetadataManager.getKeyTable(getBucketLayout())
@@ -96,9 +95,8 @@ public class TestOMSetTimesRequestWithFSO extends TestOMSetTimesRequest {
     assertEquals(mtime, keyMtime);
     long newMtime = -1;
     executeAndReturn(newMtime);
-    keyStatus = OMFileRequest.getOMKeyInfoIfExists(
-        omMetadataManager, volumeName, bucketName, keyName, 0,
-        ozoneManager.getDefaultReplicationConfig());
+    keyStatus = fileRequest.getOMKeyInfoIfExists(
+        volumeName, bucketName, keyName, 0, ozoneManager.getDefaultReplicationConfig());
     omKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(tableKey);
     assertEquals(omKeyInfo.getKeyName(), FILE_NAME);
     assertTrue(keyStatus.isFile());

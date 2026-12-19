@@ -191,7 +191,7 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
       OMFileRequest.OMPathInfo pathInfo = null;
       if (bucketInfo != null && bucketInfo.getBucketLayout()
           .shouldNormalizePaths(ozoneManager.getEnableFileSystemPaths())) {
-        pathInfo = OMFileRequest.verifyFilesInPath(omMetadataManager,
+        pathInfo = new OMFileRequest(omMetadataManager).verifyFilesInPath(
             volumeName, bucketName, keyName, Paths.get(keyName));
       }
       final ReplicationConfig replicationConfig = OzoneConfigUtil

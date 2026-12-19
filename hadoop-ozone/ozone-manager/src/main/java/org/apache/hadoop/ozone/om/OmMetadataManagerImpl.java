@@ -705,7 +705,7 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
             bucket);
     long parentId;
     try {
-      parentId = OMFileRequest.getParentID(volumeId, bucketId, key, this);
+      parentId = new OMFileRequest(this).getParentID(volumeId, bucketId, key);
     } catch (final Exception e) {
       // It is possible we miss directories and exception is thrown.
       // see https://issues.apache.org/jira/browse/HDDS-11784
