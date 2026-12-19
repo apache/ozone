@@ -19,7 +19,9 @@ package org.apache.hadoop.ozone.freon;
 
 import static org.apache.hadoop.ozone.freon.KeyGeneratorUtil.FILE_DIR_SEPARATOR;
 
+import com.codahale.metrics.Counter;
 import com.codahale.metrics.Timer;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -87,7 +89,7 @@ public class OzoneClientKeyReadWriteListOps extends BaseFreonGenerator
   @CommandLine.Option(names = {"--size"},
           description = "Object size (in bytes) " +
                   "to read/write. If user sets a read size which is larger"
-                  + " than the key size, it only reads bytes up to key size.",
+                  + " than the key size, the read fails.",
           defaultValue = "1")
   private int objectSizeInBytes;
 
@@ -131,13 +133,27 @@ public class OzoneClientKeyReadWriteListOps extends BaseFreonGenerator
   )
   private String omServiceID = null;
 
+  @CommandLine.Option(names = {"--buffer"},
+      description = "Read and write each object in calls of this many bytes, through one reused buffer per thread"
+          + " for reads and one random buffer of this size for the written content: constant memory per thread,"
+          + " like TestDFSIO's -bufferSize. 0 reads each object into a new array of its size and writes one"
+          + " object-sized random array in one call.",
+      defaultValue = "0")
+  private int ioBufferSize;
+
+  private final ThreadLocal<byte[]> readBuffer = ThreadLocal.withInitial(() -> new byte[ioBufferSize]);
+
   private Timer timer;
+  private Timer readTimer;
+  private Timer writeTimer;
+  private Counter readBytes;
 
   private OzoneClient[] ozoneClients;
 
   private int clientCount;
 
   private byte[] keyContent;
+  private ContentGenerator contentGenerator;
 
   private static final Logger LOG =
           LoggerFactory.getLogger(OzoneClientKeyReadWriteListOps.class);
@@ -148,6 +164,12 @@ public class OzoneClientKeyReadWriteListOps extends BaseFreonGenerator
 
   @Override
   public Void call() throws Exception {
+    if (ioBufferSize < 0) {
+      throw new IllegalArgumentException("--buffer must not be negative");
+    }
+    if (objectSizeInBytes < 0) {
+      throw new IllegalArgumentException("--size must not be negative");
+    }
     init();
     OzoneConfiguration ozoneConfiguration = createOzoneConfiguration();
     clientCount =  getThreadNo();
@@ -160,7 +182,12 @@ public class OzoneClientKeyReadWriteListOps extends BaseFreonGenerator
       ensureVolumeAndBucketExist(ozoneClients[0], volumeName, bucketName);
 
       timer = getMetrics().timer("key-read-write-list");
-      if (objectSizeInBytes >= 0) {
+      readTimer = getMetrics().timer("key-read");
+      writeTimer = getMetrics().timer("key-write");
+      readBytes = getMetrics().counter("read-bytes");
+      if (ioBufferSize > 0) {
+        contentGenerator = new ContentGenerator(objectSizeInBytes, ioBufferSize);
+      } else {
         keyContent = RandomUtils.secure().randomBytes(objectSizeInBytes);
       }
       if (kg == null) {
@@ -186,10 +213,14 @@ public class OzoneClientKeyReadWriteListOps extends BaseFreonGenerator
       try {
         switch (taskType) {
         case READ_TASK:
-          processReadTasks(keyName, ozoneClients[clientIndex]);
+          try (Timer.Context ignored = readTimer.time()) {
+            processReadTasks(keyName, ozoneClients[clientIndex]);
+          }
           break;
         case WRITE_TASK:
-          processWriteTasks(keyName, ozoneClients[clientIndex]);
+          try (Timer.Context ignored = writeTimer.time()) {
+            processWriteTasks(keyName, ozoneClients[clientIndex]);
+          }
           break;
         case LIST_TASK:
           processListTasks(ozoneClients[clientIndex]);
@@ -214,7 +245,22 @@ public class OzoneClientKeyReadWriteListOps extends BaseFreonGenerator
             getKeyDetails(volumeName, bucketName, keyName);
     if (!readMetadataOnly) {
       try (InputStream input = keyDetails.getContent()) {
-        byte[] ignored = IOUtils.readFully(input, objectSizeInBytes);
+        if (ioBufferSize > 0) {
+          byte[] buffer = readBuffer.get();
+          long remaining = objectSizeInBytes;
+          while (remaining > 0) {
+            int n = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+            if (n == -1) {
+              throw new EOFException("Read " + (objectSizeInBytes - remaining) + " bytes of " + keyName
+                  + ", expected " + objectSizeInBytes);
+            }
+            remaining -= n;
+            readBytes.inc(n);
+          }
+        } else {
+          byte[] ignored = IOUtils.readFully(input, objectSizeInBytes);
+          readBytes.inc(objectSizeInBytes);
+        }
       }
     }
   }
@@ -224,7 +270,11 @@ public class OzoneClientKeyReadWriteListOps extends BaseFreonGenerator
     try (OutputStream out = ozoneClient.getProxy().createKey(
         volumeName, bucketName, keyName, objectSizeInBytes, null,
         new HashMap<>())) {
-      out.write(keyContent);
+      if (ioBufferSize > 0) {
+        contentGenerator.write(out);
+      } else {
+        out.write(keyContent);
+      }
     }
   }
 
