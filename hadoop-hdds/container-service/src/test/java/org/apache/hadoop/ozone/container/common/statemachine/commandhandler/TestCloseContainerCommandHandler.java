@@ -36,6 +36,7 @@ import java.util.concurrent.TimeoutException;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerNotFoundException;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
@@ -78,18 +79,21 @@ public class TestCloseContainerCommandHandler {
 
   public void initLayoutVersion(ContainerLayoutVersion layout)
       throws Exception {
-    this.layoutVersion = layout;
-    init();
+    initLayoutVersion(layout, ReplicationType.RATIS);
   }
 
-  private void init() throws Exception {
+  private void initLayoutVersion(ContainerLayoutVersion layout, ReplicationType type) throws Exception {
+    this.layoutVersion = layout;
+    init(type);
+  }
+
+  private void init(ReplicationType type) throws Exception {
     OzoneConfiguration conf = new OzoneConfiguration();
     context = ContainerTestUtils.getMockContext(randomDatanodeDetails(), conf);
     pipelineID = PipelineID.randomId();
 
-    KeyValueContainerData data = new KeyValueContainerData(CONTAINER_ID,
-        layoutVersion, GB,
-        pipelineID.getId().toString(), null);
+    KeyValueContainerData data = new KeyValueContainerData(CONTAINER_ID, layoutVersion, GB,
+        pipelineID.getId().toString(), null, type, 0);
 
     container = new KeyValueContainer(data, conf);
     containerSet = newContainerSet();
@@ -206,6 +210,31 @@ public class TestCloseContainerCommandHandler {
         .quasiCloseContainer(eq(container), any());
     verify(containerHandler, never())
         .closeContainer(container);
+  }
+
+  @ContainerLayoutTestInfo.ContainerTest
+  public void closeChainedContainerWithPipeline(ContainerLayoutVersion layout) throws Exception {
+    initLayoutVersion(layout, ReplicationType.CHAINED);
+    // close a CHAINED container directly even if its pipeline exists
+    subject.handle(closeWithKnownPipeline(), ozoneContainer, context, null);
+    waitTillFinishExecution(subject);
+
+    verify(containerHandler).markContainerForClose(container);
+    verify(writeChannel, never()).submitRequest(any(), any());
+    verify(containerHandler, never()).quasiCloseContainer(eq(container), any());
+    verify(containerHandler).closeContainer(container);
+  }
+
+  @ContainerLayoutTestInfo.ContainerTest
+  public void closeChainedContainerWithoutPipeline(ContainerLayoutVersion layout) throws Exception {
+    initLayoutVersion(layout, ReplicationType.CHAINED);
+    // close a CHAINED container directly, never quasi-close it, even without the force flag
+    subject.handle(closeWithUnknownPipeline(), ozoneContainer, context, null);
+    waitTillFinishExecution(subject);
+
+    verify(writeChannel, never()).submitRequest(any(), any());
+    verify(containerHandler, never()).quasiCloseContainer(eq(container), any());
+    verify(containerHandler).closeContainer(container);
   }
 
   @ContainerLayoutTestInfo.ContainerTest

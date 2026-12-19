@@ -41,6 +41,7 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.ACCEPT_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CONTENT_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_HEADER_PREFIX;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPIRATION_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MATCH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_NONE_MATCH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_UNMODIFIED_SINCE_HEADER;
@@ -53,7 +54,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -61,6 +67,7 @@ import java.io.OutputStream;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.Optional;
 import java.util.stream.Stream;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MultivaluedHashMap;
@@ -72,6 +79,9 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
+import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.util.RFC1123Util;
@@ -84,6 +94,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.stubbing.Answer;
 
 /**
  * Test head object.
@@ -165,7 +176,8 @@ public class TestObjectHead {
         uploadPart(keyEndpoint, bucketName, RANGE_KEY, 2, uploadId, RANGE_CONTENT);
     completeMultipartUpload(keyEndpoint, bucketName, RANGE_KEY, uploadId, singletonList(part));
     keyEndpoint.queryParamsForTest().unset(S3Consts.QueryParams.UPLOAD_ID);
-    keyEndpoint.queryParamsForTest().setInt(S3Consts.QueryParams.PART_NUMBER, 2);
+    // The only completed part was uploaded as part 2.
+    keyEndpoint.queryParamsForTest().setInt(S3Consts.QueryParams.PART_NUMBER, 1);
     assertSucceeds(() -> keyEndpoint.head(bucketName, RANGE_KEY));
 
     keyEndpoint.queryParamsForTest().set(S3Consts.QueryParams.PART_NUMBER, partNumber);
@@ -448,6 +460,57 @@ public class TestObjectHead {
         Arguments.of("bytes=0-" + Long.MAX_VALUE, HttpStatus.SC_PARTIAL_CONTENT, 10L, "bytes 0-9/10"),
         Arguments.of("bytes=0-9223372036854775808", HttpStatus.SC_OK, 10L, null),
         Arguments.of("bytes=0-99999999999999999999", HttpStatus.SC_OK, 10L, null));
+  }
+
+  @Test
+  public void testHeadObjectExpiration() throws Exception {
+    createKey("key1");
+    assertNull(keyEndpoint.head(bucketName, "key1").getHeaderString(EXPIRATION_HEADER));
+
+    OzoneClient client = spy(keyEndpoint.getClient());
+    ClientProtocol proxy = spy(client.getProxy());
+    doReturn(proxy).when(client).getProxy();
+    Answer<S3KeyReadResult<?>> withExpiration = invocation -> {
+      S3KeyReadResult<?> result = (S3KeyReadResult<?>) invocation.callRealMethod();
+      return new S3KeyReadResult<>(result.getKey(),
+          new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), "rule1"));
+    };
+    doAnswer(withExpiration).when(proxy).headS3ObjectWithExpiration(anyString(), anyString());
+    doAnswer(withExpiration).when(proxy).headS3ObjectWithExpiration(anyString(), anyString(), anyInt());
+    ObjectEndpoint endpoint = EndpointBuilder.newObjectEndpointBuilder()
+        .setClient(client)
+        .setHeaders(headers)
+        .build();
+
+    assertEquals("expiry-date=\"Fri, 27 Nov 2026 00:00:00 GMT\", rule-id=\"rule1\"",
+        endpoint.head(bucketName, "key1").getHeaderString(EXPIRATION_HEADER));
+  }
+
+  @Test
+  public void testExpirationHeaderRuleIdIsUrlEncoded() throws Exception {
+    assertThat(expirationHeader("rule1")).endsWith("rule-id=\"rule1\"");
+    // As in AWS S3, a space is encoded as %20, not +.
+    assertThat(expirationHeader("expire logs/a+b")).endsWith("rule-id=\"expire%20logs%2Fa%2Bb\"");
+    assertThat(expirationHeader("a\"b\\c")).endsWith("rule-id=\"a%22b%5Cc\"");
+    assertThat(expirationHeader("rule\r\n1")).endsWith("rule-id=\"rule%0D%0A1\"");
+  }
+
+  @Test
+  public void testExpirationHeaderOmittedForYearAfter9999() throws Exception {
+    assertThat(expirationHeader(Instant.parse("9999-12-31T00:00:00Z"), "rule1"))
+        .startsWith("expiry-date=\"Fri, 31 Dec 9999 00:00:00 GMT\"");
+    // A rule like Days=9999999 is valid, but RFC 1123 dates only have four-digit years.
+    assertNull(expirationHeader(Instant.parse("+10000-01-01T00:00:00Z"), "rule1"));
+  }
+
+  private static String expirationHeader(String ruleId) throws Exception {
+    return expirationHeader(Instant.parse("2026-11-27T00:00:00Z"), ruleId);
+  }
+
+  private static String expirationHeader(Instant expiryTime, String ruleId) throws Exception {
+    Response.ResponseBuilder responseBuilder = Response.ok();
+    ObjectEndpoint.addExpirationIfAny(responseBuilder, Optional.of(new LifecycleExpirationInfo(expiryTime, ruleId)));
+    return responseBuilder.build().getHeaderString(EXPIRATION_HEADER);
   }
 
   private byte[] createKey(String keyPath) throws IOException {

@@ -741,9 +741,11 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     if (configurator.getScmNodeManager() != null) {
       scmNodeManager = configurator.getScmNodeManager();
     } else {
-      scmNodeManager = new SCMNodeManager(conf, scmStorageConfig, eventQueue,
+      final SCMNodeManager nodeManager = new SCMNodeManager(conf, scmStorageConfig, eventQueue,
           clusterMap, scmContext, versionManager,
           this::resolveNodeLocation);
+      reconfigurationHandler.register(nodeManager.getChainedPipelineConfig());
+      scmNodeManager = nodeManager;
     }
 
     placementMetrics = SCMContainerPlacementMetrics.create();
@@ -769,7 +771,8 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
               eventQueue,
               scmContext,
               serviceManager,
-              systemClock
+              systemClock,
+              versionManager
               );
     }
 
@@ -1545,7 +1548,8 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
           getClientRpcAddress()));
     }
 
-    scmHAMetrics = SCMHAMetrics.create(getScmId(), scmContext);
+    scmHAMetrics = SCMHAMetrics.create(getScmId(), scmContext,
+        scmHAManager.asSCMHADBTransactionBuffer());
     scmHAManager.start();
 
     ms = HddsServerUtil

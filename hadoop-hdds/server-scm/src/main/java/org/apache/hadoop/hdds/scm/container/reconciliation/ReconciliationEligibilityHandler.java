@@ -17,10 +17,13 @@
 
 package org.apache.hadoop.hdds.scm.container.reconciliation;
 
+import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
+import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto.State;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
@@ -28,12 +31,19 @@ import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerManager;
 import org.apache.hadoop.hdds.scm.container.ContainerNotFoundException;
 import org.apache.hadoop.hdds.scm.container.ContainerReplica;
+import org.apache.hadoop.hdds.scm.node.NodeManager;
+import org.apache.hadoop.hdds.scm.node.NodeStatus;
+import org.apache.hadoop.hdds.scm.node.states.NodeNotFoundException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Determines whether a container is eligible for reconciliation based on its state, replica states, replication
- * type, and replication factor.
+ * type, replication factor, and the status of the datanodes holding its replicas.
  */
 public final class ReconciliationEligibilityHandler {
+  private static final Logger LOG = LoggerFactory.getLogger(ReconciliationEligibilityHandler.class);
+
   public static final Set<HddsProtos.LifeCycleState> ELIGIBLE_CONTAINER_STATES =
       EnumSet.of(HddsProtos.LifeCycleState.CLOSED, HddsProtos.LifeCycleState.QUASI_CLOSED);
   public static final Set<State> ELIGIBLE_REPLICA_STATES =
@@ -45,7 +55,7 @@ public final class ReconciliationEligibilityHandler {
   private ReconciliationEligibilityHandler() { }
 
   public static EligibilityResult isEligibleForReconciliation(
-      ContainerID containerID, ContainerManager containerManager) {
+      ContainerID containerID, ContainerManager containerManager, NodeManager nodeManager) {
     ContainerInfo container;
     Set<ContainerReplica> replicas;
     try {
@@ -95,7 +105,48 @@ public final class ReconciliationEligibilityHandler {
               "containers with more than 1 required node.", containerID, repConfig.getRequiredNodes()));
     }
 
-    return new EligibilityResult(Result.OK, "Container %s is eligible for reconciliation." + containerID);
+    Set<DatanodeDetails> targets = new HashSet<>();
+    Set<DatanodeDetails> peers = new HashSet<>();
+    for (ContainerReplica replica : replicas) {
+      DatanodeDetails datanode = replica.getDatanodeDetails();
+      final NodeStatus status;
+      try {
+        status = nodeManager.getNodeStatus(datanode);
+      } catch (NodeNotFoundException ex) {
+        LOG.warn("Skipping datanode {} for reconciliation of container {} since its status is unknown.",
+            datanode, containerID);
+        continue;
+      }
+      if (isTarget(status)) {
+        targets.add(datanode);
+      }
+      if (isPeer(status)) {
+        peers.add(datanode);
+      }
+    }
+    if (targets.isEmpty()) {
+      return new EligibilityResult(Result.NO_ELIGIBLE_TARGETS,
+          String.format("Cannot reconcile container %s because none of its replicas are on a healthy in-service " +
+              "datanode.", containerID));
+    }
+
+    return new EligibilityResult(Result.OK, "Container %s is eligible for reconciliation." + containerID,
+        targets, peers);
+  }
+
+  /**
+   * Whether a datanode with this status should receive a reconcile command for its replica.
+   */
+  private static boolean isTarget(NodeStatus status) {
+    return status.isHealthy() && status.isInService();
+  }
+
+  /**
+   * Whether targets may contact a datanode with this status for its replica. Transitioning datanodes remain peers so
+   * other replicas can recover any unique data before the datanode leaves.
+   */
+  private static boolean isPeer(NodeStatus status) {
+    return status.isHealthy() && (status.isInService() || status.isDecommissioning() || status.isEnteringMaintenance());
   }
 
   /**
@@ -108,7 +159,8 @@ public final class ReconciliationEligibilityHandler {
     INELIGIBLE_REPLICA_STATES,
     INELIGIBLE_REPLICATION_TYPE,
     NOT_ENOUGH_REQUIRED_NODES,
-    NO_REPLICAS_FOUND
+    NO_REPLICAS_FOUND,
+    NO_ELIGIBLE_TARGETS
   }
 
   /**
@@ -117,14 +169,38 @@ public final class ReconciliationEligibilityHandler {
   public static final class EligibilityResult {
     private final Result result;
     private final String message;
+    private final Set<DatanodeDetails> targets;
+    private final Set<DatanodeDetails> peers;
 
     private EligibilityResult(Result result, String message) {
+      this(result, message, Collections.emptySet(), Collections.emptySet());
+    }
+
+    private EligibilityResult(Result result, String message, Set<DatanodeDetails> targets,
+        Set<DatanodeDetails> peers) {
       this.result = result;
       this.message = message;
+      this.targets = targets;
+      this.peers = peers;
     }
 
     public Result getResult() {
       return result;
+    }
+
+    /**
+     * Datanodes that should receive a reconcile command. Empty unless the result is OK.
+     */
+    Set<DatanodeDetails> getTargets() {
+      return targets;
+    }
+
+    /**
+     * Datanodes that targets may contact for their replicas, including the targets themselves. Empty unless the
+     * result is OK.
+     */
+    Set<DatanodeDetails> getPeers() {
+      return peers;
     }
 
     public boolean isOk() {

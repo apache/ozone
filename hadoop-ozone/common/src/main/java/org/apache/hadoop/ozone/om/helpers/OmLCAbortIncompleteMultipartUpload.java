@@ -33,7 +33,6 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Lifecyc
  */
 public final class OmLCAbortIncompleteMultipartUpload implements OmLCAction {
   private final Integer daysAfterInitiation;
-  private long daysInMilli;
 
   private OmLCAbortIncompleteMultipartUpload() {
     throw new UnsupportedOperationException("Default constructor is not supported. Use Builder.");
@@ -56,9 +55,19 @@ public final class OmLCAbortIncompleteMultipartUpload implements OmLCAction {
    */
   public boolean shouldAbort(long creationTimestamp) {
     ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-    ZonedDateTime dateTime = ZonedDateTime.ofInstant(
-        Instant.ofEpochMilli(creationTimestamp + daysInMilli), ZoneOffset.UTC);
+    ZonedDateTime dateTime = ZonedDateTime.ofInstant(getAbortTime(creationTimestamp), ZoneOffset.UTC);
     return now.isAfter(dateTime);
+  }
+
+  /**
+   * Returns when a multipart upload created at the given time becomes eligible for abort under this action, for both
+   * the x-amz-abort-date header and the actual abort: the creation time plus DaysAfterInitiation, where a day is 24
+   * hours. Unlike AWS S3, the time is not rounded up to the next midnight UTC.
+   *
+   * @param creationTimestamp The creation time of the multipart upload in milliseconds since epoch
+   */
+  public Instant getAbortTime(long creationTimestamp) {
+    return Instant.ofEpochMilli(creationTimestamp + TimeUnit.DAYS.toMillis(daysAfterInitiation));
   }
 
   @Override
@@ -87,8 +96,6 @@ public final class OmLCAbortIncompleteMultipartUpload implements OmLCAction {
           "must be a positive integer greater than zero.",
           OMException.ResultCodes.INVALID_REQUEST);
     }
-
-    daysInMilli = TimeUnit.DAYS.toMillis(daysAfterInitiation);
   }
 
   @Override

@@ -108,7 +108,7 @@ public final class OzoneVolumeStub extends OzoneVolume {
   }
 
   @Override
-  public void createBucket(String bucketName) throws OMException {
+  public void createBucket(String bucketName) throws IOException {
     createBucket(bucketName, new BucketArgs.Builder()
         .setStorageType(StorageType.DEFAULT)
         .setVersioning(false)
@@ -116,12 +116,12 @@ public final class OzoneVolumeStub extends OzoneVolume {
   }
 
   @Override
-  public void createBucket(String bucketName, BucketArgs bucketArgs) throws OMException {
+  public void createBucket(String bucketName, BucketArgs bucketArgs) throws IOException {
     if (buckets.containsKey(bucketName)) {
       throw new OMException("", OMException.ResultCodes.BUCKET_ALREADY_EXISTS);
     }
 
-    buckets.put(bucketName, OzoneBucketStub.newBuilder()
+    OzoneBucket bucket = OzoneBucketStub.newBuilder()
         .setVolumeName(getName())
         .setName(bucketName)
         .setOwner(bucketArgs.getOwner())
@@ -129,12 +129,14 @@ public final class OzoneVolumeStub extends OzoneVolume {
             RatisReplicationConfig.getInstance(
                 HddsProtos.ReplicationFactor.THREE)))
         .setBucketLayout(bucketArgs.getBucketLayout())
-        .setStorageType(bucketArgs.getStorageType())
+        .setStorageType(bucketArgs.getStorageType() == null ? StorageType.DEFAULT : bucketArgs.getStorageType())
         .setVersioning(bucketArgs.getVersioning())
         .setOwner(bucketArgs.getOwner())
         .setEncryptionKeyName(bucketArgs.getEncryptionKey())
         .setCreationTime(Time.now())
-        .build());
+        .build();
+    bucket.putBucketTagging(bucketArgs.getTags());
+    buckets.put(bucketName, bucket);
   }
 
   @Override

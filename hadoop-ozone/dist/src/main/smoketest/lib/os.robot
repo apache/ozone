@@ -67,11 +67,17 @@ List All Processes
     ${output} =    Execute    ps aux
     [return]    ${output}
 
-File ${file} Filtered By ${filter} Should
-    [arguments]    @{args}
+File ${file} Filtered By ${filter}
     File Should Exist    ${file}
+    ${content} =    Get File    ${file}
+    Log    ${content}
     ${output} =    Execute    cat ${file} | ${filter}
     Log    ${output}
+    [return]    ${output}
+
+File ${file} Filtered By ${filter} Should
+    [arguments]    @{args}
+    ${output} =    File ${file} Filtered By ${filter}
     FOR    ${keyword}    ${arg}    IN    @{args}
         Run Keyword    Should ${keyword}    ${output}    ${arg}
     END

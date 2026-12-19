@@ -78,7 +78,10 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.Maps;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.PrivilegedExceptionAction;
@@ -103,7 +106,6 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension.EncryptedKeyVersion;
@@ -122,6 +124,7 @@ import org.apache.hadoop.hdds.scm.net.NodeImpl;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.storage.BlockLocationInfo;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenSecretManager;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.BackgroundService;
 import org.apache.hadoop.hdds.utils.db.StringCodec;
 import org.apache.hadoop.hdds.utils.db.Table;
@@ -140,6 +143,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketEncryptionKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -158,6 +162,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
@@ -537,10 +542,17 @@ public class KeyManagerImpl implements KeyManager {
         new PrivilegedExceptionAction<EncryptedKeyVersion>() {
           @Override
           public EncryptedKeyVersion run() throws IOException {
-            try {
+            final Span span = TracingUtil.createInternalSpan("KeyProviderCryptoExtension.generateEncryptedKey");
+            try (Scope ignored = span.makeCurrent()) {
               return getKMSProvider().generateEncryptedKey(ezKeyName);
             } catch (GeneralSecurityException e) {
+              TracingUtil.recordError(span, e);
               throw new IOException(e);
+            } catch (IOException e) {
+              TracingUtil.recordError(span, e);
+              throw e;
+            } finally {
+              span.end();
             }
           }
         });
@@ -630,13 +642,7 @@ public class KeyManagerImpl implements KeyManager {
     if (partNumberParam > 0) {
       OmKeyLocationInfoGroup latestLocationVersion = value.getLatestVersionLocations();
       if (latestLocationVersion != null && latestLocationVersion.isMultipartKey()) {
-        List<OmKeyLocationInfo> currentLocations = latestLocationVersion.getBlocksLatestVersionOnly()
-                .stream()
-                .filter(it -> it.getPartNumber() == partNumberParam)
-                .collect(Collectors.toList());
-
-        // A requested part number that has no blocks does not exist in this
-        // object (part numbers may be non-contiguous), so it is out of range.
+        List<OmKeyLocationInfo> currentLocations = latestLocationVersion.getBlocksForPart(partNumberParam);
         if (currentLocations.isEmpty()) {
           throw new OMException("Cannot read part " + partNumberParam
               + " of key " + keyName + " because it does not exist",
@@ -1127,6 +1133,7 @@ public class KeyManagerImpl implements KeyManager {
   }
 
   @Override
+  @SuppressWarnings("methodlength")
   public OmMultipartUploadListParts listParts(String volumeName,
       String bucketName, String keyName, String uploadID,
       int partNumberMarker, int maxParts)  throws IOException {
@@ -1157,6 +1164,8 @@ public class KeyManagerImpl implements KeyManager {
         throw new OMException("No Such Multipart upload exists for this key.",
             ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR);
       } else {
+        LifecycleAbortInfo lifecycleAbortInfo =
+            getLifecycleAbortInfo(volumeName, bucketName, keyName, uploadID, bucketLayout, multipartKeyInfo);
         if (multipartKeyInfo.getSchemaVersion()
             == OmMultipartKeyInfo.SPLIT_PARTS_TABLE_SCHEMA_VERSION) {
           SortedMap<Integer, OmMultipartPartInfo> parts =
@@ -1186,7 +1195,7 @@ public class KeyManagerImpl implements KeyManager {
           OmMultipartUploadListParts listParts =
               new OmMultipartUploadListParts(
                   multipartKeyInfo.getReplicationConfig(),
-                  nextPartNumberMarker, isTruncated);
+                  nextPartNumberMarker, isTruncated, lifecycleAbortInfo);
           listParts.addPartList(omPartInfoList);
           return listParts;
         }
@@ -1260,7 +1269,7 @@ public class KeyManagerImpl implements KeyManager {
         }
         OmMultipartUploadListParts omMultipartUploadListParts =
             new OmMultipartUploadListParts(replicationConfig,
-                nextPartNumberMarker, isTruncated);
+                nextPartNumberMarker, isTruncated, lifecycleAbortInfo);
         omMultipartUploadListParts.addPartList(omPartInfoList);
         return omMultipartUploadListParts;
       }
@@ -1277,6 +1286,20 @@ public class KeyManagerImpl implements KeyManager {
       metadataManager.getLock().releaseReadLock(BUCKET_LOCK, volumeName,
           bucketName);
     }
+  }
+
+  /**
+   * Returns when the multipart upload becomes eligible for abort under the bucket lifecycle configuration, for the
+   * S3 x-amz-abort-date and x-amz-abort-rule-id headers.
+   */
+  @Nullable
+  private LifecycleAbortInfo getLifecycleAbortInfo(String volumeName, String bucketName, String keyName,
+      String uploadID, BucketLayout bucketLayout, OmMultipartKeyInfo multipartKeyInfo) {
+    // The tags of a multipart upload are in its open key.
+    return OMMultipartUploadUtils.getLifecycleAbortInfo(ozoneManager, volumeName, bucketName, keyName,
+        multipartKeyInfo.getCreationTime(),
+        () -> metadataManager.getOpenKeyTable(bucketLayout).get(OMMultipartUploadUtils.getMultipartOpenKey(
+            volumeName, bucketName, keyName, uploadID, metadataManager, bucketLayout)), LOG);
   }
 
   private String getPartName(PartKeyInfo partKeyInfo, String volName,
@@ -1310,7 +1333,7 @@ public class KeyManagerImpl implements KeyManager {
   public List<OzoneAcl> getAcl(OzoneObj obj) throws IOException {
     validateOzoneObj(obj);
     ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-        Pair.of(obj.getVolumeName(), obj.getBucketName()));
+        new VolumeBucket(obj.getVolumeName(), obj.getBucketName()));
     String volume = resolvedBucket.realVolume();
     String bucket = resolvedBucket.realBucket();
     String keyName = obj.getKeyName();
@@ -1358,7 +1381,7 @@ public class KeyManagerImpl implements KeyManager {
     ResolvedBucket resolvedBucket;
     try {
       resolvedBucket = ozoneManager.resolveBucketLink(
-          Pair.of(ozObject.getVolumeName(), ozObject.getBucketName()));
+          new VolumeBucket(ozObject.getVolumeName(), ozObject.getBucketName()));
     } catch (IOException e) {
       throw new OMException("Failed to resolveBucketLink:", e, INTERNAL_ERROR);
     }
@@ -2302,8 +2325,8 @@ public class KeyManagerImpl implements KeyManager {
         metrics.getAllocateBlockSortDatanodesLatencyNs(), () -> {
           // A pipeline datanode matching the client is at distance zero from
           // itself, so it sorts first; the rack-level client cannot do that.
-          final Node pipelineClient = findClientInPipeline(clientMachine, nodes, clusterMap);
-          return sortByClusterMapDistance(clusterMap, pipelineClient != null ? pipelineClient : client, nodes);
+          final Node pipelineClient = findClientInPipeline(clientMachine, nodes);
+          return clusterMap.sortByDistanceCost(pipelineClient != null ? pipelineClient : client, nodes, nodes.size());
         });
   }
 
@@ -2312,56 +2335,20 @@ public class KeyManagerImpl implements KeyManager {
     return ozoneManager.getConfig().isSortDatanodesForWriteEnabled();
   }
 
-  /**
-   * Sort a pipeline's nodes by topology distance to the client. The nodes come
-   * from SCM over RPC, so they are deserialized {@link DatanodeDetails} with no
-   * parent/level: the topology treats them as unknown (distance
-   * {@link Integer#MAX_VALUE}) and the order comes out random. Look each node
-   * up in OM's cluster map to get the topology-linked instance, sort those,
-   * then map the order back to the original nodes.
-   *
-   * @return the sorted nodes, or null when a node is missing from the cluster map
-   */
-  private List<? extends DatanodeDetails> sortByClusterMapDistance(
-      NetworkTopology clusterMap, Node client,
-      List<? extends DatanodeDetails> nodes) {
-    final List<Node> topologyNodes = new ArrayList<>(nodes.size());
-    final Map<String, DatanodeDetails> nodeByPath = new HashMap<>();
-    for (DatanodeDetails node : nodes) {
-      final Node resolved = clusterMap.getNode(node.getNetworkFullPath());
-      if (resolved == null) {
-        return null;
-      }
-      topologyNodes.add(resolved);
-      nodeByPath.put(resolved.getNetworkFullPath(), node);
-    }
-    final List<Node> sorted =
-        clusterMap.sortByDistanceCost(client, topologyNodes, topologyNodes.size());
-    final List<DatanodeDetails> result = new ArrayList<>(sorted.size());
-    for (Node node : sorted) {
-      result.add(nodeByPath.get(node.getNetworkFullPath()));
-    }
-    return result;
-  }
-
   private Node getClientNode(String clientMachine,
       List<? extends DatanodeDetails> nodes, NetworkTopology clusterMap) {
-    final Node pipelineClient = findClientInPipeline(clientMachine, nodes, clusterMap);
+    final Node pipelineClient = findClientInPipeline(clientMachine, nodes);
     return pipelineClient != null ? pipelineClient : getOtherNode(clientMachine, clusterMap);
   }
 
-  private Node findClientInPipeline(String clientMachine,
-      List<? extends DatanodeDetails> nodes, NetworkTopology clusterMap) {
+  private Node findClientInPipeline(String clientMachine, List<? extends DatanodeDetails> nodes) {
     for (DatanodeDetails node : nodes) {
       // Match by either IP or hostname, like SCM's getNodesByAddress. clientMachine
       // may be a hostname on the read path; the streaming-write remoteAddress is
       // typically an IP. Matching both covers use.datanode.hostname either way.
       if (clientMachine.equals(node.getIpAddress())
           || clientMachine.equals(node.getHostName())) {
-        // The pipeline nodes are RPC-deserialized and not linked into OM's
-        // cluster map; prefer the map's instance so distance can be computed.
-        final Node resolved = clusterMap.getNode(node.getNetworkFullPath());
-        return resolved != null ? resolved : node;
+        return node;
       }
     }
     return null;
