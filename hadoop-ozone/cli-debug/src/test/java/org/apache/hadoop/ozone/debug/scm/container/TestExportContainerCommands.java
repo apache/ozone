@@ -275,6 +275,61 @@ class TestExportContainerCommands {
     assertTrue(result.clients.isEmpty());
   }
 
+  @Test
+  void testWatchFailsTheCommandWhenTheJobIsCancelled() throws Exception {
+    final Result result = run(client -> {
+      stubSubmit(client, "job-1");
+      when(client.getContainerIdExportStatus("job-1")).thenReturn(status("job-1", ExecutionState.CANCELLED)
+          .setIdsWritten(5).setTarPath("/data/exports/job-1.tar.gz").build());
+    }, "--scm", SCM, "--health-state", "MISSING", "--watch", "1");
+
+    assertNotEquals(0, result.exitCode);
+    assertContains(err(), "job-1 was cancelled, so the export is partial");
+    assertContains(out(), "state=CANCELLED");
+  }
+
+  @Test
+  void testCancelOfACancelledJobShowsThePartialTar() throws Exception {
+    final Result result = run(client -> when(client.cancelContainerIdExport("job-1")).thenReturn(
+        status("job-1", ExecutionState.CANCELLED).setIdsWritten(5).setTarPath("/data/exports/job-1.tar.gz").build()),
+        "cancel", "--scm", SCM, "--job-id", "job-1");
+
+    assertEquals(0, result.exitCode, err());
+    assertContains(out(), "tarPath=/data/exports/job-1.tar.gz");
+    assertContains(out(), "the export is partial");
+  }
+
+  @Test
+  void testCancelWithoutJobIdCancelsTheRunningJob() throws Exception {
+    final Result result = run(client -> when(client.cancelContainerIdExport(isNull())).thenReturn(
+        status("job-7", ExecutionState.RUNNING).build()),
+        "cancel", "--scm", SCM);
+
+    assertEquals(0, result.exitCode, err());
+    assertContains(out(), "Cancel requested for container ID export job job-7");
+    assertContains(out(), "--job-id job-7");
+  }
+
+  @Test
+  void testCancelOfAFinishedJobSaysThereIsNothingToCancel() throws Exception {
+    final Result result = run(client -> when(client.cancelContainerIdExport("job-1")).thenReturn(
+        status("job-1", ExecutionState.SUCCEEDED).build()),
+        "cancel", "--scm", SCM, "--job-id", "job-1");
+
+    assertEquals(0, result.exitCode, err());
+    assertContains(out(), "already finished (SUCCEEDED); nothing to cancel");
+  }
+
+  @Test
+  void testCancelOfAnUnknownJobFails() throws Exception {
+    final Result result = run(client -> when(client.cancelContainerIdExport("gone")).thenThrow(
+        new NonRetriableException("Container ID export job not found: gone")),
+        "cancel", "--scm", SCM, "--job-id", "gone");
+
+    assertNotEquals(0, result.exitCode);
+    assertContains(err(), "Container ID export job not found: gone");
+  }
+
   private static void stubSubmit(ContainerOperationClient client, String jobId) throws Exception {
     when(client.submitContainerIdExport(any(), any(), any(), anyLong(), anyInt(), anyInt(), any()))
         .thenReturn(jobId);

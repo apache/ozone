@@ -93,6 +93,7 @@ message ScmContainerLocationRequest {
   optional GetExistingContainersInBatchRequestProto getExistingContainersInBatchRequest = 54;
   optional SubmitContainerIdExportRequestProto submitContainerIdExportRequest = 55;
   optional GetContainerIdExportStatusRequestProto getContainerIdExportStatusRequest = 56;
+  optional CancelContainerIdExportRequestProto cancelContainerIdExportRequest = 57;
 }
 
 message ScmContainerLocationResponse {
@@ -157,6 +158,7 @@ message ScmContainerLocationResponse {
   optional GetExistingContainersInBatchResponseProto getExistingContainersInBatchResponse = 54;
   optional SubmitContainerIdExportResponseProto submitContainerIdExportResponse = 55;
   optional GetContainerIdExportStatusResponseProto getContainerIdExportStatusResponse = 56;
+  optional GetContainerIdExportStatusResponseProto cancelContainerIdExportResponse = 57;
 
   enum Status {
     OK = 1;
@@ -220,6 +222,7 @@ enum Type {
   GetExistingContainersInBatch = 50;
   SubmitContainerIdExport = 51;
   GetContainerIdExportStatus = 52;
+  CancelContainerIdExport = 53;
 }
 
 /**
@@ -784,11 +787,16 @@ message GetContainerIdExportStatusRequestProto {
   optional string jobId = 1;
 }
 
+message CancelContainerIdExportRequestProto {
+  optional string jobId = 1;
+}
+
 message GetContainerIdExportStatusResponseProto {
   enum ExecutionState {
     RUNNING = 1;
     SUCCEEDED = 2;
     FAILED = 3;
+    CANCELLED = 4;
   }
 
   optional string jobId = 1;
