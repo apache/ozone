@@ -369,6 +369,7 @@ message SCMCommandProto {
   optional int64 term = 15;
   optional string encodedToken = 16;
   optional int64 deadlineMsSinceEpoch = 17;
+  optional string traceID = 18;
 }
 
 /**

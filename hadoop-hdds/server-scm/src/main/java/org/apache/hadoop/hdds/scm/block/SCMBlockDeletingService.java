@@ -22,6 +22,7 @@ import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_BLOCK_DELETING_SERVI
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import io.opentelemetry.api.trace.Span;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -49,6 +50,7 @@ import org.apache.hadoop.hdds.scm.node.NodeManager;
 import org.apache.hadoop.hdds.scm.node.NodeStatus;
 import org.apache.hadoop.hdds.scm.node.states.NodeNotFoundException;
 import org.apache.hadoop.hdds.server.events.EventPublisher;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.BackgroundService;
 import org.apache.hadoop.hdds.utils.BackgroundTask;
 import org.apache.hadoop.hdds.utils.BackgroundTaskQueue;
@@ -182,47 +184,11 @@ public class SCMBlockDeletingService extends BackgroundService
             return EmptyTaskResult.newResult();
           }
 
-          Set<Long> processedTxIDs = new HashSet<>();
-          for (Map.Entry<DatanodeID, List<DeletedBlocksTransaction>> entry :
-              transactions.getDatanodeTransactionMap().entrySet()) {
-            DatanodeID dnId = entry.getKey();
-            List<DeletedBlocksTransaction> dnTXs = entry.getValue();
-            if (!dnTXs.isEmpty()) {
-              Set<Long> dnTxSet = dnTXs.stream()
-                  .map(DeletedBlocksTransaction::getTxID)
-                  .collect(Collectors.toSet());
-              long blocksToDn =
-                  transactions.getNumberOfBlocksForDatanode(dnId);
-              processedTxIDs.addAll(dnTxSet);
-              DeleteBlocksCommand command = new DeleteBlocksCommand(dnTXs);
-              command.setTerm(scmContext.getTermOfLeader());
-              deletedBlockLog.recordTransactionCreated(dnId, command.getId(),
-                  dnTxSet);
-              eventPublisher.fireEvent(SCMEvents.DATANODE_COMMAND,
-                  new CommandForDatanode<>(dnId, command));
-              metrics.incrNumBlockDeletionSentDN(dnId, blocksToDn);
-              metrics.incrBlockDeletionCommandSent();
-              metrics.incrBlockDeletionTransactionsOnDatanodes(dnTXs.size());
-              metrics.incrDNCommandsSent(dnId, 1);
-              if (LOG.isDebugEnabled()) {
-                LOG.debug(
-                    "Added delete block command for datanode {} in the queue,"
-                        + " number of delete block transactions: {}{}", dnId,
-                    dnTXs.size(), LOG.isTraceEnabled() ?
-                        ", TxID list: " + String.join(",",
-                            transactions.getTransactionIDList(dnId)) : "");
-              }
-            }
-          }
-          metrics.incrTotalBlockSentToDNForDeletion(transactions.getBlocksDeleted());
-          LOG.info("Totally added {} blocks to be deleted for"
-              + " {} datanodes / {} totalnodes, limit per iteration : {} blocks, task elapsed time: {}ms",
-              transactions.getBlocksDeleted(),
-              transactions.getDatanodeTransactionMap().size(),
-              included.size(),
-              blockDeletionLimit,
-              Time.monotonicNow() - startTime);
-          deletedBlockLog.incrementCount(new ArrayList<>(processedTxIDs));
+          TracingUtil.executeInternalSpan("SCMBlockDeletingService", () -> {
+            Span.current().setAttribute("dnCount", transactions.getDatanodeTransactionMap().size());
+            Span.current().setAttribute("blockCount", transactions.getBlocksDeleted());
+            dispatchDeleteBlockCommands(transactions, included, blockDeletionLimit, startTime);
+          });
         } catch (NotLeaderException nle) {
           LOG.warn("Skip current run, since not leader any more.", nle);
         } catch (NodeNotFoundException e) {
@@ -237,8 +203,57 @@ public class SCMBlockDeletingService extends BackgroundService
         }
       }
 
-
       return EmptyTaskResult.newResult();
+    }
+
+    private void dispatchDeleteBlockCommands(DatanodeDeletedBlockTransactions transactions,
+        Set<DatanodeDetails> included, int blockDeletionLimit, long startTime)
+        throws IOException {
+      Set<Long> processedTxIDs = new HashSet<>();
+      int txCount = 0;
+      for (Map.Entry<DatanodeID, List<DeletedBlocksTransaction>> entry :
+          transactions.getDatanodeTransactionMap().entrySet()) {
+        DatanodeID dnId = entry.getKey();
+        List<DeletedBlocksTransaction> dnTXs = entry.getValue();
+        if (!dnTXs.isEmpty()) {
+          Set<Long> dnTxSet = dnTXs.stream()
+              .map(DeletedBlocksTransaction::getTxID)
+              .collect(Collectors.toSet());
+          long blocksToDn =
+              transactions.getNumberOfBlocksForDatanode(dnId);
+          processedTxIDs.addAll(dnTxSet);
+          txCount += dnTXs.size();
+          DeleteBlocksCommand command = new DeleteBlocksCommand(dnTXs);
+          command.setTerm(scmContext.getTermOfLeader());
+          command.setTraceID(TracingUtil.exportCurrentSpan());
+          deletedBlockLog.recordTransactionCreated(dnId, command.getId(),
+              dnTxSet);
+          eventPublisher.fireEvent(SCMEvents.DATANODE_COMMAND,
+              new CommandForDatanode<>(dnId, command));
+          metrics.incrNumBlockDeletionSentDN(dnId, blocksToDn);
+          metrics.incrBlockDeletionCommandSent();
+          metrics.incrBlockDeletionTransactionsOnDatanodes(dnTXs.size());
+          metrics.incrDNCommandsSent(dnId, 1);
+          if (LOG.isDebugEnabled()) {
+            LOG.debug(
+                "Added delete block command for datanode {} in the queue,"
+                    + " number of delete block transactions: {}{}", dnId,
+                dnTXs.size(), LOG.isTraceEnabled() ?
+                    ", TxID list: " + String.join(",",
+                        transactions.getTransactionIDList(dnId)) : "");
+          }
+        }
+      }
+      Span.current().setAttribute("txCount", txCount);
+      metrics.incrTotalBlockSentToDNForDeletion(transactions.getBlocksDeleted());
+      LOG.info("Totally added {} blocks to be deleted for"
+          + " {} datanodes / {} totalnodes, limit per iteration : {}blocks, task elapsed time: {}ms",
+          transactions.getBlocksDeleted(),
+          transactions.getDatanodeTransactionMap().size(),
+          included.size(),
+          blockDeletionLimit,
+          Time.monotonicNow() - startTime);
+      deletedBlockLog.incrementCount(new ArrayList<>(processedTxIDs));
     }
   }
 
