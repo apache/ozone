@@ -27,6 +27,7 @@ import static org.apache.hadoop.ozone.container.ContainerTestHelper.getDummyComm
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -198,6 +199,23 @@ public class TestContainerUtils {
     // The recreated file can be read normally and contains the correct UUID
     DatanodeDetails finalDetails = ContainerUtils.readDatanodeDetailsFrom(datanodeIdFile, conf);
     assertEquals(datanodeUuid, finalDetails.getUuidString());
+  }
+
+  @Test
+  public void failedRewriteKeepsDatanodeIdFile(@TempDir File tempDir) throws IOException {
+    DatanodeDetails details = randomDatanodeDetails();
+    details.setCurrentVersion(HDDSVersion.DEFAULT_VERSION);
+    details.setPersistedOpState(HddsProtos.NodeOperationalState.IN_MAINTENANCE);
+    File file = new File(tempDir, "datanode.id");
+    ContainerUtils.writeDatanodeDetailsTo(details, file, conf);
+
+    DatanodeDetails failing = mock(DatanodeDetails.class);
+    IllegalStateException failure = new IllegalStateException("injected");
+    when(failing.getUuidString()).thenThrow(failure);
+
+    assertSame(failure, assertThrows(IllegalStateException.class,
+        () -> ContainerUtils.writeDatanodeDetailsTo(failing, file, conf)));
+    assertDetailsEquals(details, ContainerUtils.readDatanodeDetailsFrom(file, conf));
   }
 
   private void assertWriteRead(@TempDir File tempDir,
