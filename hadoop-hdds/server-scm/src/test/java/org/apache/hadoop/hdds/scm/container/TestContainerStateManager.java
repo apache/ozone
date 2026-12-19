@@ -35,11 +35,15 @@ import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Clock;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
@@ -70,6 +74,7 @@ import org.apache.hadoop.hdds.scm.server.SCMDatanodeHeartbeatDispatcher;
 import org.apache.hadoop.hdds.server.events.EventPublisher;
 import org.apache.hadoop.hdds.utils.db.DBStore;
 import org.apache.hadoop.hdds.utils.db.DBStoreBuilder;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.protocol.commands.CommandForDatanode;
 import org.apache.hadoop.ozone.protocol.commands.DeleteContainerCommand;
 import org.junit.jupiter.api.AfterEach;
@@ -499,6 +504,92 @@ public class TestContainerStateManager {
   }
 
   @Test
+  public void testReinitializeKeepsReplicasOfRemainingContainers() throws Exception {
+    Table<ContainerID, ContainerInfo> containerTable = SCMDBDefinition.CONTAINERS.getTable(dbStore);
+    ContainerInfo kept = closedContainer(1);
+    ContainerInfo removed = closedContainer(2);
+    containerTable.put(kept.containerID(), kept);
+    containerTable.put(removed.containerID(), removed);
+    containerStateManager.reinitialize(containerTable);
+    DatanodeDetails d1 = MockDatanodeDetails.randomDatanodeDetails();
+    DatanodeDetails d2 = MockDatanodeDetails.randomDatanodeDetails();
+    DatanodeDetails d3 = MockDatanodeDetails.randomDatanodeDetails();
+    addReplica(kept, d1);
+    addReplica(kept, d2);
+    addReplica(kept, d3);
+    addReplica(removed, d1);
+
+    // The installed DB no longer has one container and has a new one.
+    ContainerInfo added = closedContainer(3);
+    containerTable.delete(removed.containerID());
+    containerTable.put(added.containerID(), added);
+    containerStateManager.reinitialize(containerTable);
+
+    assertThat(containerStateManager.getContainerReplicas(kept.containerID()))
+        .extracting(ContainerReplica::getDatanodeDetails)
+        .containsExactlyInAnyOrder(d1, d2, d3);
+    assertThat(containerStateManager.getContainerReplicas(added.containerID())).isEmpty();
+    assertThat(containerStateManager.getContainer(removed.containerID())).isNull();
+    assertThat(containerStateManager.getContainerReplicas(removed.containerID())).isNull();
+  }
+
+  @Test
+  public void testReplicaUpdateDuringReinitializeIsNotLost() throws Exception {
+    Table<ContainerID, ContainerInfo> containerTable = SCMDBDefinition.CONTAINERS.getTable(dbStore);
+    ContainerInfo closed = closedContainer(1);
+    ContainerInfo open = new ContainerInfo.Builder()
+        .setContainerID(2)
+        .setState(HddsProtos.LifeCycleState.OPEN)
+        .setPipelineID(pipeline.getId())
+        .setOwner("scm")
+        .setReplicationConfig(RatisReplicationConfig.getInstance(ReplicationFactor.THREE))
+        .build();
+    containerTable.put(closed.containerID(), closed);
+    containerTable.put(open.containerID(), open);
+    containerStateManager.reinitialize(containerTable);
+    DatanodeDetails d1 = MockDatanodeDetails.randomDatanodeDetails();
+    DatanodeDetails d2 = MockDatanodeDetails.randomDatanodeDetails();
+    addReplica(closed, d1);
+    addReplica(closed, d2);
+    ContainerReplica removedReplica = containerStateManager.getContainerReplicas(closed.containerID()).stream()
+        .filter(r -> r.getDatanodeDetails().equals(d1))
+        .findFirst().get();
+
+    // Hold the next reinitialize while it loads the open container, after the closed one.
+    CountDownLatch loading = new CountDownLatch(1);
+    CountDownLatch resume = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      loading.countDown();
+      assertThat(resume.await(10, TimeUnit.SECONDS)).isTrue();
+      return null;
+    }).when(pipelineManager).addContainerToPipelineSCMStart(pipeline.getId(), open.containerID());
+    CompletableFuture<Void> reinitialize = CompletableFuture.runAsync(() -> {
+      try {
+        containerStateManager.reinitialize(containerTable);
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    });
+    try {
+      assertThat(loading.await(10, TimeUnit.SECONDS)).isTrue();
+      // A datanode reports that its replica of the closed container is gone.
+      // The container table is loaded without the stripe locks, so the report is not blocked by the reload.
+      Thread reportHandler = new Thread(() -> containerStateManager.removeContainerReplica(removedReplica));
+      reportHandler.start();
+      reportHandler.join(10000);
+      assertEquals(Thread.State.TERMINATED, reportHandler.getState());
+      resume.countDown();
+      reinitialize.get(10, TimeUnit.SECONDS);
+    } finally {
+      resume.countDown();
+    }
+
+    assertThat(containerStateManager.getContainerReplicas(closed.containerID()))
+        .extracting(ContainerReplica::getDatanodeDetails)
+        .containsExactly(d2);
+  }
+
+  @Test
   public void testSequenceIdOnStateUpdate() throws Exception {
     ContainerID containerID = ContainerID.valueOf(3L);
     long sequenceId = 100L;
@@ -545,6 +636,16 @@ public class TestContainerStateManager {
         .setDatanodeDetails(node)
         .build();
     containerStateManager.updateContainerReplica(replica);
+  }
+
+  private static ContainerInfo closedContainer(long id) {
+    return new ContainerInfo.Builder()
+        .setContainerID(id)
+        .setState(HddsProtos.LifeCycleState.CLOSED)
+        .setSequenceId(100L)
+        .setOwner("scm")
+        .setReplicationConfig(RatisReplicationConfig.getInstance(ReplicationFactor.THREE))
+        .build();
   }
 
   private ContainerInfo allocateContainer()
