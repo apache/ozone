@@ -847,6 +847,23 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testCreateBucketWithTags() {
+    final String bucketName = getBucketName();
+    s3Client.createBucket(b -> b.bucket(bucketName)
+        .createBucketConfiguration(c -> c.tags(
+            Tag.builder().key("tag-key1").value("tag-value1").build(),
+            Tag.builder().key("tag-key2").value("tag-value2").build())));
+
+    GetBucketTaggingResponse taggingResult = s3Client.getBucketTagging(
+        GetBucketTaggingRequest.builder().bucket(bucketName).build());
+    Map<String, String> actualTags = taggingResult.tagSet().stream()
+        .collect(Collectors.toMap(Tag::key, Tag::value));
+    assertEquals(2, actualTags.size());
+    assertEquals("tag-value1", actualTags.get("tag-key1"));
+    assertEquals("tag-value2", actualTags.get("tag-key2"));
+  }
+
+  @Test
   public void testGetObjectWithMalformedReadConsistencyHeader() {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();
@@ -1465,6 +1482,41 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertThat(remaining.versions()).isEmpty();
     assertThat(remaining.deleteMarkers()).isEmpty();
     assertThat(remaining.isTruncated()).isFalse();
+  }
+
+  @Test
+  public void testDeleteObjectsKeepsNonEmptyFsoDirectory() throws Exception {
+    final String bucketName = getBucketName();
+    final List<String> keyNames = Arrays.asList("c/d2/file1.txt", "c/other.txt");
+    createFsoBucket(bucketName);
+    keyNames.forEach(k -> s3Client.putObject(b -> b.bucket(bucketName).key(k), RequestBody.fromString("bar")));
+
+    final DeleteObjectsResponse deleted = s3Client.deleteObjects(b -> b.bucket(bucketName).delete(d -> d.objects(
+        ObjectIdentifier.builder().key("c/d2/").build(), ObjectIdentifier.builder().key("c/").build())));
+
+    assertThat(deleted.errors()).isEmpty();
+    assertThat(deleted.deleted()).extracting(DeletedObject::key).containsExactlyInAnyOrder("c/d2/", "c/");
+    for (String keyName : keyNames) {
+      assertDoesNotThrow(() -> s3Client.headObject(b -> b.bucket(bucketName).key(keyName)));
+    }
+  }
+
+  @Test
+  public void testDeleteObjectsDeletesFsoDirectoriesWithTheirContents() throws Exception {
+    final String bucketName = getBucketName();
+    createFsoBucket(bucketName);
+    for (String keyName : Arrays.asList("dir/file1.txt", "dir/sub/file2.txt")) {
+      s3Client.putObject(b -> b.bucket(bucketName).key(keyName), RequestBody.fromString("bar"));
+    }
+    final List<String> listed = s3Client.listObjectsV2(b -> b.bucket(bucketName)).contents().stream()
+        .map(S3Object::key).collect(Collectors.toList());
+    assertThat(listed).containsExactly("dir/", "dir/file1.txt", "dir/sub/", "dir/sub/file2.txt");
+
+    final DeleteObjectsResponse deleted = s3Client.deleteObjects(b -> b.bucket(bucketName).delete(d -> d.objects(
+        listed.stream().map(k -> ObjectIdentifier.builder().key(k).build()).collect(Collectors.toList()))));
+
+    assertThat(deleted.errors()).isEmpty();
+    assertThat(s3Client.listObjectsV2(b -> b.bucket(bucketName)).contents()).isEmpty();
   }
 
   @Test

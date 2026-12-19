@@ -642,15 +642,7 @@ public class KeyManagerImpl implements KeyManager {
     if (partNumberParam > 0) {
       OmKeyLocationInfoGroup latestLocationVersion = value.getLatestVersionLocations();
       if (latestLocationVersion != null && latestLocationVersion.isMultipartKey()) {
-        List<OmKeyLocationInfo> currentLocations = latestLocationVersion.getBlocksLatestVersionOnly()
-                .stream()
-                .filter(it -> it.getPartNumber() == partNumberParam)
-                .collect(Collectors.toList());
-
-        // A requested part number that has no blocks does not exist in this
-        // object, so it is out of range. Once MULTIPART_PART_RENUMBERING is
-        // finalized, parts are renumbered to 1..N at completion; keys completed
-        // before that may still carry non-contiguous part numbers.
+        List<OmKeyLocationInfo> currentLocations = latestLocationVersion.getBlocksForPart(partNumberParam);
         if (currentLocations.isEmpty()) {
           throw new OMException("Cannot read part " + partNumberParam
               + " of key " + keyName + " because it does not exist",

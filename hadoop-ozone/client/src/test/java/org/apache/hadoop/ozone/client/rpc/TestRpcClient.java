@@ -35,12 +35,15 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -80,9 +83,13 @@ import org.apache.hadoop.ozone.conf.OMClientConfig;
 import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfoEx;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
@@ -902,6 +909,35 @@ public class TestRpcClient {
   }
 
   @Test
+  void testCompletedPartPositionsWithLegacyOm() throws Exception {
+    RpcClient client = createRpcClient();
+    try {
+      OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+      FieldUtils.writeField(client, "omVersion", OzoneManagerVersion.DEFAULT_VERSION, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+      List<OmKeyLocationInfo> blocks = Arrays.asList(
+          new OmKeyLocationInfo.Builder().setPartNumber(0).setLength(1).build(),
+          new OmKeyLocationInfo.Builder().setPartNumber(2).setLength(10).build(),
+          new OmKeyLocationInfo.Builder().setPartNumber(2).setLength(20).build(),
+          new OmKeyLocationInfo.Builder().setPartNumber(5).setLength(40).build());
+      OmKeyInfo key = new OmKeyInfo.Builder().setVolumeName("s3v").setBucketName("bucket").setKeyName("key")
+          .setReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE))
+          .setOmKeyLocationInfos(Collections.singletonList(new OmKeyLocationInfoGroup(0, blocks, true))).build();
+      when(om.getKeyInfo(any(OmKeyArgs.class), eq(true))).thenAnswer(invocation ->
+          KeyInfoWithVolumeContext.newBuilder().setKeyInfo(key.copyObject()).build());
+
+      assertThat(client.headS3ObjectAttributes("bucket", "key").getCompletedMultipartPartSizes())
+          .containsOnlyKeys(1, 2).containsEntry(1, 30L).containsEntry(2, 40L);
+      assertEquals(30L, client.headS3Object("bucket", "key", 1).getDataSize());
+      assertEquals(40L, client.headS3Object("bucket", "key", 2).getDataSize());
+      OMException ex = assertThrows(OMException.class, () -> client.headS3Object("bucket", "key", 5));
+      assertEquals(ResultCodes.INVALID_PART, ex.getResult());
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
   void testAbortMultipartUploadValidatesArguments() throws Exception {
     RpcClient client = createRpcClient();
     try {
@@ -1325,7 +1361,7 @@ public class TestRpcClient {
 
   @ParameterizedTest
   @CsvSource({"ATOMIC_CREATE_IF_NOT_EXISTS, false", "CONDITIONAL_DELETE, false", "CONDITIONAL_DELETE_KEYS, true",
-      "MULTIPART_PART_RENUMBERING, true"})
+      "ZDU, true"})
   void testDeleteKeyEntriesOmVersion(OzoneManagerVersion version, boolean supportsEntries) throws IOException {
     List<OMRequest> requests = new ArrayList<>();
     List<String> keys = Arrays.asList("first", "second", "third");

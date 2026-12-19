@@ -20,17 +20,20 @@ package org.apache.hadoop.ozone.om.protocolPB;
 import static org.apache.hadoop.ozone.ClientVersion.CURRENT;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH_DEFAULT;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_SERVICE_IDS_KEY;
+import static org.apache.hadoop.ozone.om.protocolPB.GrpcTestServers.mockChannel;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.google.protobuf.ServiceException;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.FutureTask;
@@ -44,6 +47,7 @@ import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
+import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -55,34 +59,26 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ratis.protocol.RaftPeerId;
-import org.apache.ratis.thirdparty.io.grpc.CallOptions;
 import org.apache.ratis.thirdparty.io.grpc.Channel;
-import org.apache.ratis.thirdparty.io.grpc.ClientCall;
-import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
-import org.apache.ratis.thirdparty.io.grpc.Metadata;
-import org.apache.ratis.thirdparty.io.grpc.MethodDescriptor;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
-import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.grpc.stub.ServerCalls;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Tests for GrpcOmTransport client.
  */
 public class TestS3GrpcOmTransport {
   private final GrpcTestServers grpcServers = new GrpcTestServers();
-
-  private static final Logger LOG =
-      LoggerFactory.getLogger(TestS3GrpcOmTransport.class);
+  private final List<Integer> channelFactoryPorts = new ArrayList<>();
 
   private static final String LEADER_OM_NODE_ID = "TestOM";
+  private static final int BASE_PORT = 19880;
 
   private final OMResponse omResponse = OMResponse.newBuilder()
       .setSuccess(true)
@@ -92,61 +88,43 @@ public class TestS3GrpcOmTransport {
       .setCmdType(Type.AllocateBlock)
       .build();
 
-  private boolean doFailover = false;
-  private boolean completeFailover = true;
-  private int failoverCount;
+  private final AtomicInteger serverRequestCount = new AtomicInteger();
 
   private OzoneConfiguration conf;
 
   private String omServiceId;
   private UserGroupInformation ugi;
-  private ManagedChannel channel;
-
-  private int serverPort;
 
   private final ServerCalls.UnaryMethod<OMRequest, OMResponse> serviceImpl = (request, responseObserver) -> {
-    try {
-      if (doFailover) {
-        if (completeFailover) {
-          doFailover = false;
-        }
-        failoverCount++;
-        throw createNotLeaderException();
-      } else {
-        responseObserver.onNext(omResponse);
-        responseObserver.onCompleted();
-      }
-    } catch (Throwable e) {
-      responseObserver.onError(OMGrpcError.toStatusRuntimeException(e.getCause()));
-    }
+    serverRequestCount.incrementAndGet();
+    responseObserver.onNext(omResponse);
+    responseObserver.onCompleted();
   };
 
   private GrpcOmTransport client;
 
-  private ServiceException createNotLeaderException() {
-    RaftPeerId raftPeerId = RaftPeerId.getRaftPeerId("testNodeId");
-
-    OMNotLeaderException notLeaderException =
-        new OMNotLeaderException(raftPeerId);
-    LOG.debug(notLeaderException.getMessage());
-    return new ServiceException(notLeaderException);
-  }
-
   @BeforeEach
   public void setUp() throws Exception {
-    failoverCount = 0;
-    serverPort = grpcServers.start(serviceImpl);
-    channel = grpcServers.connect(NettyChannelBuilder.forAddress("localhost", serverPort));
-
     omServiceId = "";
     conf = new OzoneConfiguration();
     ugi = UserGroupInformation.getCurrentUser();
-    doFailover = false;
   }
 
   @AfterEach
-  public void tearDown() throws InterruptedException {
-    grpcServers.close();
+  public void tearDown() throws IOException, InterruptedException {
+    try {
+      if (client != null) {
+        client.close();
+      }
+    } finally {
+      grpcServers.close();
+    }
+  }
+
+  private GrpcOmTransport createRealClient() throws IOException {
+    configureHaOmService("om0");
+    conf.setInt(ConfUtils.addKeySuffixes(OZONE_OM_GRPC_PORT_KEY, omServiceId, "om0"), grpcServers.start(serviceImpl));
+    return new GrpcOmTransport(conf, ugi, omServiceId);
   }
 
   @Test
@@ -160,8 +138,7 @@ public class TestS3GrpcOmTransport {
         .setServiceListRequest(req)
         .build();
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient(channel);
+    client = createRealClient();
 
     final OMResponse resp = client.submitRequest(omRequest);
     assertEquals(resp.getStatus(), org.apache.hadoop.ozone.protocol
@@ -171,53 +148,33 @@ public class TestS3GrpcOmTransport {
 
   @Test
   public void testGrpcFailoverProxy() throws Exception {
-    ServiceListRequest req = ServiceListRequest.newBuilder().build();
+    configureHaOmService("om0", "om1");
+    AtomicInteger firstCount = new AtomicInteger();
+    AtomicInteger leaderCount = new AtomicInteger();
+    client = createClient(
+        createNotLeaderNodeChannel(firstCount, new OMNotLeaderException(RaftPeerId.valueOf("om0"))),
+        createNodeChannel("om1", leaderCount, new AtomicReference<>()));
+    setInitialLeader("om0");
 
-    final OMRequest omRequest = OMRequest.newBuilder()
-        .setCmdType(Type.ServiceList)
-        .setVersion(CURRENT.serialize())
-        .setClientId("test")
-        .setServiceListRequest(req)
-        .build();
+    OMResponse response = client.submitRequest(arbitraryOmRequest());
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient(channel);
-
-    doFailover = true;
-    // first invocation generates a NotALeaderException
-    // failover is performed and request is internally retried
-    // second invocation request to server succeeds
-    final OMResponse resp = client.submitRequest(omRequest);
-    assertEquals(resp.getStatus(), org.apache.hadoop.ozone.protocol
-        .proto.OzoneManagerProtocolProtos.Status.OK);
-    assertEquals(resp.getLeaderOMNodeId(), LEADER_OM_NODE_ID);
+    assertEquals(org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.OK, response.getStatus());
+    assertEquals("om1", response.getLeaderOMNodeId());
+    assertEquals(1, firstCount.get());
+    assertEquals(1, leaderCount.get());
   }
 
   @Test
   public void testGrpcFailoverProxyExhaustRetry() throws Exception {
-    final int expectedFailoverCount = 1;
-    ServiceListRequest req = ServiceListRequest.newBuilder().build();
-
-    final OMRequest omRequest = OMRequest.newBuilder()
-        .setCmdType(Type.ServiceList)
-        .setVersion(CURRENT.serialize())
-        .setClientId("test")
-        .setServiceListRequest(req)
-        .build();
-
+    configureHaOmService("om0");
     conf.setInt(OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY, 0);
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient(channel);
+    AtomicInteger requestCount = new AtomicInteger();
+    client = createClient(
+        createNotLeaderNodeChannel(requestCount, new OMNotLeaderException(RaftPeerId.valueOf("om0"))));
 
-    doFailover = true;
-    // first invocation generates a NotALeaderException
-    // failover is performed and request is internally retried
-    // OMFailoverProvider returns Fail retry due to #attempts >
-    // max failovers
-
-    OMException e = assertThrows(OMException.class, () -> client.submitRequest(omRequest));
+    OMException e = assertThrows(OMException.class, () -> client.submitRequest(arbitraryOmRequest()));
     assertEquals(OMException.ResultCodes.INTERNAL_ERROR, e.getResult());
-    assertEquals(expectedFailoverCount, failoverCount);
+    assertEquals(1, requestCount.get());
   }
 
   @Test
@@ -226,14 +183,16 @@ public class TestS3GrpcOmTransport {
     conf.setInt(OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY, 1);
     conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10);
 
-    AtomicInteger requestCount = new AtomicInteger();
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createFailingNodeChannel(requestCount, Status.UNAVAILABLE.asRuntimeException()));
-    client.startClient("om1", createFailingNodeChannel(requestCount, Status.UNAVAILABLE.asRuntimeException()));
+    AtomicInteger om0Count = new AtomicInteger();
+    AtomicInteger om1Count = new AtomicInteger();
+    client = createClient(
+        createFailingNodeChannel(om0Count, Status.UNAVAILABLE.asRuntimeException()),
+        createFailingNodeChannel(om1Count, Status.UNAVAILABLE.asRuntimeException()));
 
     OMException e = assertThrows(OMException.class, () -> client.submitRequest(arbitraryOmRequest()));
     assertEquals(OMException.ResultCodes.TIMEOUT, e.getResult());
-    assertEquals(2, requestCount.get());
+    assertEquals(1, om0Count.get());
+    assertEquals(1, om1Count.get());
   }
 
   @Test
@@ -242,8 +201,7 @@ public class TestS3GrpcOmTransport {
     conf.setInt(OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY, 2);
     conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10000);
     AtomicInteger requestCount = new AtomicInteger();
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createClientSideFailingChannel(requestCount, Status.UNAVAILABLE));
+    client = createClient(createClientSideFailingChannel(requestCount, Status.UNAVAILABLE));
 
     FutureTask<Boolean> request = new FutureTask<>(() -> {
       assertThrows(InterruptedIOException.class, () -> client.submitRequest(arbitraryOmRequest()));
@@ -267,9 +225,9 @@ public class TestS3GrpcOmTransport {
 
     AtomicInteger requestCount = new AtomicInteger();
     Status failure = Status.UNAVAILABLE.withCause(new SSLHandshakeException("test"));
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createClientSideFailingChannel(requestCount, failure));
-    client.startClient("om1", createClientSideFailingChannel(requestCount, failure));
+    client = createClient(
+        createClientSideFailingChannel(requestCount, failure),
+        createClientSideFailingChannel(requestCount, failure));
 
     OMException e = assertThrows(OMException.class, () -> client.submitRequest(arbitraryOmRequest()));
     assertEquals(OMException.ResultCodes.SSL_CONNECTION_FAILURE, e.getResult());
@@ -279,23 +237,23 @@ public class TestS3GrpcOmTransport {
   @Test
   public void testGrpcFailoverProxyCalculatesFailoverCountPerRequest() throws Exception {
     final int maxFailoverAttempts = 2;
-    final int expectedRequest2FailoverAttemptsCount = 1;
-    doFailover = true;
-    completeFailover = false;
+    configureHaOmService("om0");
     conf.setInt(OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY, maxFailoverAttempts);
     conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 50);
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient(channel);
+    AtomicInteger requestCount = new AtomicInteger();
+    // Exhaust the first request's retries, then fail once more before succeeding on the second request.
+    client = createClient(mockChannel("test", request -> {
+      if (requestCount.incrementAndGet() <= maxFailoverAttempts + 2) {
+        throw OMGrpcError.toStatusRuntimeException(new OMNotLeaderException(RaftPeerId.valueOf("om0")));
+      }
+      return newSuccessResponse("om0", request);
+    }));
 
-    assertThrows(Exception.class, () -> client.submitRequest(arbitraryOmRequest()));
-    assertEquals(maxFailoverAttempts + 1, failoverCount);
+    assertThrows(OMException.class, () -> client.submitRequest(arbitraryOmRequest()));
+    assertEquals(maxFailoverAttempts + 1, requestCount.get());
 
-    failoverCount = 0;
-    completeFailover = true;
-    //No exception this time
     client.submitRequest(arbitraryOmRequest());
-
-    assertEquals(expectedRequest2FailoverAttemptsCount, failoverCount);
+    assertEquals(maxFailoverAttempts + 3, requestCount.get());
   }
 
   @Test
@@ -310,39 +268,46 @@ public class TestS3GrpcOmTransport {
         .build();
 
     conf.setInt(OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH, 1);
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    int maxSize = conf.getInt(OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH,
-        OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH_DEFAULT);
-    channel = grpcServers.connect(NettyChannelBuilder.forAddress("localhost", serverPort)
-        .maxInboundMessageSize(maxSize));
-    client.startClient(channel);
+    client = createRealClient();
 
-    // The response is longer than the 1-byte limit, causing a
-    // RESOURCE_EXHAUSTED exception from the client channel.
-    // This exception should cause failover to NOT retry,
-    // rather to fail.
-    assertThrows(Exception.class, () -> client.submitRequest(omRequest));
-    assertEquals(0, failoverCount);
+    OMException failure = assertThrows(OMException.class, () -> client.submitRequest(omRequest));
+    assertEquals(OMException.ResultCodes.INTERNAL_ERROR, failure.getResult());
+    StatusRuntimeException cause = assertInstanceOf(StatusRuntimeException.class, failure.getCause());
+    assertEquals(Status.Code.RESOURCE_EXHAUSTED, cause.getStatus().getCode());
+    assertEquals(1, serverRequestCount.get());
   }
 
   @Test
   public void testNotLeaderExceptionGoesToSuggestedLeader() throws Exception {
-    configureHaOmService("om0", "om1", "om2");
+    List<String> configured = Arrays.asList("om0", "om1", "om2");
+    configureHaOmService(configured.toArray(new String[0]));
+    Channel[] channels = new Channel[configured.size()];
+    client = createClient(channels);
 
-    AtomicInteger notLeaderCount = new AtomicInteger();
+    // The provider shuffles the OMs. Skip the next round-robin candidate when suggesting a leader.
+    List<String> order = new ArrayList<>(client.getOmFailoverProxyProvider().getOMProxyMap().getNodeIds());
+    String initial = order.get(0);
+    String suggestedLeader = order.get(2);
+    setInitialLeader(initial);
+
+    int initialIndex = configured.indexOf(initial);
+    int leaderIndex = configured.indexOf(suggestedLeader);
+    AtomicInteger initialCount = new AtomicInteger();
+    AtomicInteger skippedCount = new AtomicInteger();
     AtomicInteger leaderRequestCount = new AtomicInteger();
     OMNotLeaderException notLeaderException =
-        new OMNotLeaderException(RaftPeerId.valueOf("om0"), RaftPeerId.valueOf("om2"), null);
+        new OMNotLeaderException(RaftPeerId.valueOf(initial), RaftPeerId.valueOf(suggestedLeader), null);
+    channels[initialIndex] = createNotLeaderNodeChannel(initialCount, notLeaderException);
+    channels[configured.indexOf(order.get(1))] = createNotLeaderNodeChannel(skippedCount, notLeaderException);
+    channels[leaderIndex] = createNodeChannel(suggestedLeader, leaderRequestCount, new AtomicReference<>());
+    assertTrue(channelFactoryPorts.isEmpty());
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createNotLeaderNodeChannel(notLeaderCount, notLeaderException));
-    client.startClient("om1", createNotLeaderNodeChannel(notLeaderCount, notLeaderException));
-    client.startClient("om2", createNodeChannel("om2", leaderRequestCount, new AtomicReference<>()));
-    client.changeLeaderProxyForTest("om0");
+    OMResponse response = client.submitRequest(arbitraryOmRequest());
 
-    client.submitRequest(arbitraryOmRequest());
-
-    assertEquals(1, notLeaderCount.get());
+    assertEquals(Arrays.asList(BASE_PORT + initialIndex, BASE_PORT + leaderIndex), channelFactoryPorts);
+    assertEquals(suggestedLeader, response.getLeaderOMNodeId());
+    assertEquals(1, initialCount.get());
+    assertEquals(0, skippedCount.get());
     assertEquals(1, leaderRequestCount.get());
   }
 
@@ -355,13 +320,11 @@ public class TestS3GrpcOmTransport {
     AtomicInteger followerRequestCount = new AtomicInteger();
     AtomicReference<OMRequest> leaderRequest = new AtomicReference<>();
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createNodeChannel("om0",
-        leaderRequestCount, leaderRequest));
-    client.startClient("om1", createNodeChannel("om1",
-        followerRequestCount, new AtomicReference<>()));
-    client.changeLeaderProxyForTest("om0");
-    client.changeFollowerReadInitialProxy("om0");
+    client = createClient(
+        createNodeChannel("om0", leaderRequestCount, leaderRequest),
+        createNodeChannel("om1", followerRequestCount, new AtomicReference<>()));
+    setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om0");
 
     OMRequest request = OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -386,13 +349,11 @@ public class TestS3GrpcOmTransport {
     AtomicInteger followerRequestCount = new AtomicInteger();
     AtomicReference<OMRequest> leaderRequest = new AtomicReference<>();
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createNodeChannel("om0",
-        leaderRequestCount, leaderRequest));
-    client.startClient("om1", createNodeChannel("om1",
-        followerRequestCount, new AtomicReference<>()));
-    client.changeLeaderProxyForTest("om0");
-    client.changeFollowerReadInitialProxy("om1");
+    client = createClient(
+        createNodeChannel("om0", leaderRequestCount, leaderRequest),
+        createNodeChannel("om1", followerRequestCount, new AtomicReference<>()));
+    setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om1");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.CreateVolume)
@@ -414,13 +375,11 @@ public class TestS3GrpcOmTransport {
     AtomicInteger followerRequestCount = new AtomicInteger();
     AtomicReference<OMRequest> followerRequest = new AtomicReference<>();
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createNodeChannel("om0",
-        new AtomicInteger(), new AtomicReference<>()));
-    client.startClient("om1", createNodeChannel("om1",
-        followerRequestCount, followerRequest));
-    client.changeLeaderProxyForTest("om0");
-    client.changeFollowerReadInitialProxy("om1");
+    client = createClient(
+        createNodeChannel("om0", new AtomicInteger(), new AtomicReference<>()),
+        createNodeChannel("om1", followerRequestCount, followerRequest));
+    setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om1");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -445,13 +404,11 @@ public class TestS3GrpcOmTransport {
     AtomicInteger followerRequestCount = new AtomicInteger();
     AtomicReference<OMRequest> leaderRequest = new AtomicReference<>();
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createNodeChannel("om0",
-        leaderRequestCount, leaderRequest));
-    client.startClient("om1", createNodeChannel("om1",
-        followerRequestCount, new AtomicReference<>()));
-    client.changeLeaderProxyForTest("om0");
-    client.changeFollowerReadInitialProxy("om1");
+    client = createClient(
+        createNodeChannel("om0", leaderRequestCount, leaderRequest),
+        createNodeChannel("om1", followerRequestCount, new AtomicReference<>()));
+    setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om1");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -494,12 +451,11 @@ public class TestS3GrpcOmTransport {
     AtomicInteger followerRequestCount = new AtomicInteger();
     AtomicReference<OMRequest> followerRequest = new AtomicReference<>();
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createNodeChannel("om0",
-        leaderRequestCount, new AtomicReference<>()));
-    client.startClient("om1", createNodeChannel("om1", followerRequestCount, followerRequest));
-    client.changeLeaderProxyForTest("om0");
-    client.changeFollowerReadInitialProxy("om0");
+    client = createClient(
+        createNodeChannel("om0", leaderRequestCount, new AtomicReference<>()),
+        createNodeChannel("om1", followerRequestCount, followerRequest));
+    setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om0");
 
     OMRequest.Builder request = OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -531,13 +487,11 @@ public class TestS3GrpcOmTransport {
     AtomicReference<OMRequest> leaderRequest = new AtomicReference<>();
     AtomicReference<OMRequest> followerRequest = new AtomicReference<>();
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createNodeChannel("om0",
-        leaderRequestCount, leaderRequest));
-    client.startClient("om1", createNodeChannel("om1",
-        followerRequestCount, followerRequest));
-    client.changeLeaderProxyForTest("om0");
-    client.changeFollowerReadInitialProxy("om1");
+    client = createClient(
+        createNodeChannel("om0", leaderRequestCount, leaderRequest),
+        createNodeChannel("om1", followerRequestCount, followerRequest));
+    setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om1");
 
     OMRequest request = OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -561,33 +515,44 @@ public class TestS3GrpcOmTransport {
         followerRequest.get().getReadConsistencyHint().getReadConsistency());
   }
 
-  @Test
-  public void testFollowerReadFallsBackToLeaderOnNotLeaderException() throws Exception {
+  @ParameterizedTest
+  @CsvSource({"LINEARIZABLE_ALLOW_FOLLOWER, false", "LOCAL_LEASE, false", "LOCAL_LEASE, true"})
+  public void testFollowerReadFallsBackToLeaderOnNotLeaderException(ReadConsistency consistency, boolean explicitHint)
+      throws Exception {
     conf.setBoolean(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
+    conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10);
+    if (!explicitHint) {
+      conf.setEnum(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, consistency);
+    }
     configureHaOmService("om0", "om1");
 
-    AtomicInteger leaderRequestCount = new AtomicInteger();
+    List<OMRequest> leaderRequests = new CopyOnWriteArrayList<>();
     AtomicInteger followerRequestCount = new AtomicInteger();
-    AtomicReference<OMRequest> leaderRequest = new AtomicReference<>();
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createNodeChannel("om0",
-        leaderRequestCount, leaderRequest));
-    client.startClient("om1", createNotLeaderNodeChannel(followerRequestCount,
-        new OMNotLeaderException(RaftPeerId.valueOf("om1"))));
-    client.changeLeaderProxyForTest("om0");
-    client.changeFollowerReadInitialProxy("om1");
+    client = createClient(
+        createNotReadyLeaderNodeChannel("om0", 1, leaderRequests),
+        createNotLeaderNodeChannel(followerRequestCount, new OMNotLeaderException(RaftPeerId.valueOf("om1"))));
+    setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om1");
 
-    client.submitRequest(OMRequest.newBuilder()
-        .setCmdType(Type.ListVolume)
-        .setVersion(CURRENT.serialize())
-        .setClientId("test")
-        .build());
+    OMRequest request = OMRequest.newBuilder().setCmdType(Type.ListVolume).setVersion(CURRENT.serialize())
+        .setClientId("test").build();
+    ReadConsistencyHint hint = consistency.getHint();
+    if (explicitHint) {
+      hint = hint.toBuilder().setLocalLeaseContext(ReadConsistencyHint.LocalLeaseContext.newBuilder()
+          .setLogLimit(10).setLeaseTimeMs(100)).build();
+    }
+    client.submitRequest(explicitHint ? request.toBuilder().setReadConsistencyHint(hint).build() : request);
 
     assertEquals(1, followerRequestCount.get());
-    assertEquals(1, leaderRequestCount.get());
-    assertEquals(ReadConsistencyProto.DEFAULT,
-        leaderRequest.get().getReadConsistencyHint().getReadConsistency());
+    assertEquals(2, leaderRequests.size());
+    assertEquals(hint, leaderRequests.get(0).getReadConsistencyHint());
+    assertEquals(hint, leaderRequests.get(1).getReadConsistencyHint());
+
+    client.submitRequest(request);
+    assertEquals(1, followerRequestCount.get());
+    assertEquals(3, leaderRequests.size());
+    assertEquals(ReadConsistency.DEFAULT.getHint(), leaderRequests.get(2).getReadConsistencyHint());
   }
 
   @Test
@@ -598,10 +563,10 @@ public class TestS3GrpcOmTransport {
     List<OMRequest> leaderRequests = new CopyOnWriteArrayList<>();
     AtomicInteger otherRequestCount = new AtomicInteger();
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createNotReadyLeaderNodeChannel("om0", 2, leaderRequests));
-    client.startClient("om1", createNodeChannel("om1", otherRequestCount, new AtomicReference<>()));
-    client.changeLeaderProxyForTest("om0");
+    client = createClient(
+        createNotReadyLeaderNodeChannel("om0", 2, leaderRequests),
+        createNodeChannel("om1", otherRequestCount, new AtomicReference<>()));
+    setInitialLeader("om0");
 
     OMResponse response = client.submitRequest(arbitraryOmRequest());
 
@@ -619,11 +584,11 @@ public class TestS3GrpcOmTransport {
     List<OMRequest> leaderRequests = new CopyOnWriteArrayList<>();
     AtomicInteger otherRequestCount = new AtomicInteger();
 
-    client = new GrpcOmTransport(conf, ugi, omServiceId);
-    client.startClient("om0", createNotReadyLeaderNodeChannel("om0", 2, leaderRequests));
-    client.startClient("om1", createNodeChannel("om1", otherRequestCount, new AtomicReference<>()));
-    client.changeLeaderProxyForTest("om0");
-    client.changeFollowerReadInitialProxy("om0");
+    client = createClient(
+        createNotReadyLeaderNodeChannel("om0", 2, leaderRequests),
+        createNodeChannel("om1", otherRequestCount, new AtomicReference<>()));
+    setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om0");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -669,33 +634,42 @@ public class TestS3GrpcOmTransport {
       conf.set(ConfUtils.addKeySuffixes(OZONE_OM_ADDRESS_KEY, omServiceId,
           nodeIds[i]), "localhost");
       conf.setInt(ConfUtils.addKeySuffixes(OZONE_OM_GRPC_PORT_KEY, omServiceId,
-          nodeIds[i]), 19880 + i);
+          nodeIds[i]), BASE_PORT + i);
     }
   }
 
-  private ManagedChannel createNodeChannel(String nodeId,
-      AtomicInteger requestCount, AtomicReference<OMRequest> lastRequest)
-      throws IOException {
-    return grpcServers.startAndConnect((request, responseObserver) -> {
+  private void setInitialLeader(String nodeId) {
+    client.getOmFailoverProxyProvider().setNextOmProxy(nodeId);
+    client.getOmFailoverProxyProvider().performFailover(null);
+  }
+
+  private GrpcOmTransport createClient(Channel... channels) throws IOException {
+    return new GrpcOmTransport(conf, ugi, omServiceId) {
+      @Override
+      Channel createChannel(InetSocketAddress address) {
+        channelFactoryPorts.add(address.getPort());
+        return channels[address.getPort() - BASE_PORT];
+      }
+    };
+  }
+
+  private static Channel createNodeChannel(String nodeId, AtomicInteger requestCount,
+      AtomicReference<OMRequest> lastRequest) {
+    return mockChannel("test", request -> {
       requestCount.incrementAndGet();
       lastRequest.set(request);
-      responseObserver.onNext(newSuccessResponse(nodeId, request));
-      responseObserver.onCompleted();
+      return newSuccessResponse(nodeId, request);
     });
   }
 
   /** An OM leader that is not ready for its first {@code notReadyCount} requests. */
-  private ManagedChannel createNotReadyLeaderNodeChannel(String nodeId, int notReadyCount,
-      List<OMRequest> requests) throws IOException {
-    return grpcServers.startAndConnect((request, responseObserver) -> {
+  private static Channel createNotReadyLeaderNodeChannel(String nodeId, int notReadyCount, List<OMRequest> requests) {
+    return mockChannel("test", request -> {
       requests.add(request);
       if (requests.size() <= notReadyCount) {
-        responseObserver.onError(OMGrpcError.toStatusRuntimeException(
-            new OMLeaderNotReadyException(nodeId + " is not ready")));
-        return;
+        throw OMGrpcError.toStatusRuntimeException(new OMLeaderNotReadyException(nodeId + " is not ready"));
       }
-      responseObserver.onNext(newSuccessResponse(nodeId, request));
-      responseObserver.onCompleted();
+      return newSuccessResponse(nodeId, request);
     });
   }
 
@@ -708,55 +682,21 @@ public class TestS3GrpcOmTransport {
         .build();
   }
 
-  private ManagedChannel createNotLeaderNodeChannel(AtomicInteger requestCount,
-      OMNotLeaderException notLeaderException) throws IOException {
+  private static Channel createNotLeaderNodeChannel(AtomicInteger requestCount,
+      OMNotLeaderException notLeaderException) {
     return createFailingNodeChannel(requestCount, OMGrpcError.toStatusRuntimeException(notLeaderException));
   }
 
-  private ManagedChannel createFailingNodeChannel(AtomicInteger requestCount, StatusRuntimeException failure)
-      throws IOException {
-    return grpcServers.startAndConnect((request, responseObserver) -> {
+  private static Channel createFailingNodeChannel(AtomicInteger requestCount, StatusRuntimeException failure) {
+    return mockChannel("test", request -> {
       requestCount.incrementAndGet();
-      responseObserver.onError(failure);
+      throw failure;
     });
   }
 
   /** A channel failing client-side with {@code status}, preserving its Java cause (e.g. TLS handshake failure). */
   private static Channel createClientSideFailingChannel(AtomicInteger requestCount, Status status) {
-    return new Channel() {
-      @Override
-      public <ReqT, RespT> ClientCall<ReqT, RespT> newCall(
-          MethodDescriptor<ReqT, RespT> methodDescriptor, CallOptions callOptions) {
-        return new ClientCall<ReqT, RespT>() {
-          @Override
-          public void start(Listener<RespT> responseListener, Metadata headers) {
-            requestCount.incrementAndGet();
-            responseListener.onClose(status, new Metadata());
-          }
-
-          @Override
-          public void request(int numMessages) {
-          }
-
-          @Override
-          public void cancel(String message, Throwable cause) {
-          }
-
-          @Override
-          public void halfClose() {
-          }
-
-          @Override
-          public void sendMessage(ReqT message) {
-          }
-        };
-      }
-
-      @Override
-      public String authority() {
-        return "test";
-      }
-    };
+    return createFailingNodeChannel(requestCount, status.asRuntimeException());
   }
 
   private static OMRequest arbitraryOmRequest() {

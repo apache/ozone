@@ -55,7 +55,6 @@ import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.SortedMap;
-import java.util.TreeMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -673,6 +672,10 @@ public class RpcClient implements ClientProtocol {
             + " not support Erasure Coded replication.");
       }
     }
+    if (!bucketArgs.getTags().isEmpty() && !OzoneManagerVersion.S3_BUCKET_TAGGING_API.isSupportedBy(getOmVersion())) {
+      throw new OMException("OzoneManager does not support S3 bucket tagging API",
+          OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
 
     final String owner;
     // If S3 auth exists, set owner name to the short user name derived from the
@@ -701,6 +704,7 @@ public class RpcClient implements ClientProtocol {
         .setBucketName(bucketName)
         .setIsVersionEnabled(isVersionEnabled)
         .addAllMetadata(bucketArgs.getMetadata())
+        .setTags(bucketArgs.getTags())
         .setStorageType(storageType)
         .setSourceVolume(bucketArgs.getSourceVolume())
         .setSourceBucket(bucketArgs.getSourceBucket())
@@ -2097,16 +2101,8 @@ public class RpcClient implements ClientProtocol {
         getS3KeyInfoWithVolumeContext(bucketName, keyName, true);
     OmKeyInfo keyInfo = keyInfoWithS3Context.getKeyInfo();
     OmKeyLocationInfoGroup locationGroup = keyInfo.getLatestVersionLocations();
-    NavigableMap<Integer, Long> partSizes = Collections.emptyNavigableMap();
-    if (locationGroup != null && locationGroup.isMultipartKey()) {
-      partSizes = new TreeMap<>();
-      for (OmKeyLocationInfo location : locationGroup.getBlocksLatestVersionOnly()) {
-        int partNumber = location.getPartNumber();
-        if (partNumber > 0) {
-          partSizes.merge(partNumber, location.getLength(), Long::sum);
-        }
-      }
-    }
+    NavigableMap<Integer, Long> partSizes = locationGroup != null && locationGroup.isMultipartKey()
+        ? locationGroup.getPartSizes() : Collections.emptyNavigableMap();
     BucketLayout bucketLayout = keyInfoWithS3Context.getBucketLayout()
         .orElse(BucketLayout.DEFAULT);
     return new S3HeadObjectAttributes(OzoneKey.fromKeyInfo(keyInfo), partSizes, bucketLayout);
@@ -2124,13 +2120,14 @@ public class RpcClient implements ClientProtocol {
     } else {
       context = getS3KeyInfoWithVolumeContext(bucketName, keyName, isHeadOp);
       OmKeyInfo keyInfo = context.getKeyInfo();
-      List<OmKeyLocationInfo> filteredKeyLocationInfo = keyInfo
-          .getLatestVersionLocations().getBlocksLatestVersionOnly().stream()
-          .filter(omKeyLocationInfo -> omKeyLocationInfo.getPartNumber() ==
-                                       partNumber)
-          .collect(Collectors.toList());
-      keyInfo.updateLocationInfoList(filteredKeyLocationInfo, true, true);
-      keyInfo.setDataSize(filteredKeyLocationInfo.stream()
+      OmKeyLocationInfoGroup locations = keyInfo.getLatestVersionLocations();
+      List<OmKeyLocationInfo> partLocations = locations.getBlocksForPart(partNumber);
+      if (locations.isMultipartKey() && partLocations.isEmpty()) {
+        throw new OMException("Cannot read part " + partNumber + " of key " + keyName + " because it does not exist",
+            OMException.ResultCodes.INVALID_PART);
+      }
+      keyInfo.updateLocationInfoList(partLocations, true, true);
+      keyInfo.setDataSize(partLocations.stream()
           .mapToLong(OmKeyLocationInfo::getLength)
           .sum());
     }

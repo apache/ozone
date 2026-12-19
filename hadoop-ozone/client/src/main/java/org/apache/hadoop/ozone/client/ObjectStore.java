@@ -21,8 +21,10 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Strings;
 import java.io.IOException;
 import java.net.URI;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import org.apache.commons.lang3.StringUtils;
@@ -133,13 +135,23 @@ public class ObjectStore {
    * @throws IOException - On failure, throws an exception like Bucket exists.
    */
   public void createS3Bucket(String bucketName) throws IOException {
+    createS3Bucket(bucketName, Collections.emptyMap());
+  }
+
+  /**
+   * Creates an S3 bucket with the given tags.
+   * @param bucketName - S3 bucket Name.
+   * @param tags - S3 tags of the bucket.
+   * @throws IOException - On failure, throws an exception like Bucket exists.
+   */
+  public void createS3Bucket(String bucketName, Map<String, String> tags) throws IOException {
     OzoneVolume volume = getS3Volume();
     // Backwards compatibility:
     // When OM is pre-finalized for the bucket layout feature, it will block
     // the creation of all bucket types except legacy. If OBS bucket creation
     // fails for this reason, retry with legacy bucket layout.
     try {
-      createS3Bucket(volume, bucketName, s3BucketLayout);
+      createS3Bucket(volume, bucketName, s3BucketLayout, tags);
     } catch (OMException ex) {
       if (ex.getResult() ==
           OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION) {
@@ -148,7 +160,7 @@ public class ObjectStore {
                 "pre-finalized for bucket layouts. Retrying creation with a " +
                 "{} bucket.",
             s3BucketLayout, fallbackLayout);
-        createS3Bucket(volume, bucketName, fallbackLayout);
+        createS3Bucket(volume, bucketName, fallbackLayout, tags);
       } else {
         throw ex;
       }
@@ -163,13 +175,25 @@ public class ObjectStore {
    * @throws IOException - On failure, throws an exception like Bucket exists.
    */
   public void createS3Bucket(String bucketName, BucketLayout bucketLayout) throws IOException {
-    Objects.requireNonNull(bucketLayout, "bucketLayout == null");
-    createS3Bucket(getS3Volume(), bucketName, bucketLayout);
+    createS3Bucket(bucketName, bucketLayout, Collections.emptyMap());
   }
 
-  private static void createS3Bucket(OzoneVolume volume, String bucketName, BucketLayout bucketLayout)
+  /**
+   * Creates an S3 bucket with the given layout and tags.
+   * @param bucketName - S3 bucket Name.
+   * @param bucketLayout - Layout of the bucket.
+   * @param tags - S3 tags of the bucket.
+   * @throws IOException - On failure, throws an exception like Bucket exists.
+   */
+  public void createS3Bucket(String bucketName, BucketLayout bucketLayout, Map<String, String> tags)
       throws IOException {
-    volume.createBucket(bucketName, BucketArgs.newBuilder().setBucketLayout(bucketLayout).build());
+    Objects.requireNonNull(bucketLayout, "bucketLayout == null");
+    createS3Bucket(getS3Volume(), bucketName, bucketLayout, tags);
+  }
+
+  private static void createS3Bucket(OzoneVolume volume, String bucketName, BucketLayout bucketLayout,
+      Map<String, String> tags) throws IOException {
+    volume.createBucket(bucketName, BucketArgs.newBuilder().setBucketLayout(bucketLayout).addAllTags(tags).build());
   }
 
   public OzoneBucket getS3Bucket(String bucketName) throws IOException {

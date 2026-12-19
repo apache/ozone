@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.om.ha;
 
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
@@ -82,6 +83,7 @@ import org.apache.ratis.protocol.exceptions.ReadException;
 import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
@@ -431,18 +433,29 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
     verifyNoInteractions((Object[]) proxies);
   }
 
-  @Test
-  void testConsistencyHintSurvivesRetryAfterFollowerReadDisabled() throws Exception {
-    setupProxyProvider(2);
+  @ParameterizedTest
+  @CsvSource({"LINEARIZABLE_ALLOW_FOLLOWER, false", "LOCAL_LEASE, false", "LOCAL_LEASE, true"})
+  void testConsistencyHintSurvivesRetryAfterFollowerReadDisabled(ReadConsistency consistency, boolean explicitHint)
+      throws Exception {
+    OzoneConfiguration config = new OzoneConfiguration();
+    config.setBoolean(OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
+    if (!explicitHint) {
+      config.setEnum(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, consistency);
+    }
+    setupProxyProvider(3, config);
+    // The third OM rejects the follower read. The leader proxy tries the first OM before reaching the second.
+    proxyProvider.changeInitialProxyForTest(omNodeIds[2]);
+    omNodeAnswers[2].isFollowerReadSupported = false;
     omNodeAnswers[0].isFollowerReadSupported = false;
     omNodeAnswers[1].isLeader = true;
 
-    doRead();
+    doRead(explicitHint ? consistency : null);
 
     assertHandledBy(1);
     assertFalse(proxyProvider.isOmServiceSupportsFollowerRead());
-    assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(),
-        omNodeAnswers[1].lastRequest.getReadConsistencyHint());
+    assertEquals(consistency.getHint(), omNodeAnswers[2].lastRequest.getReadConsistencyHint());
+    assertEquals(omNodeAnswers[2].lastRequest, omNodeAnswers[0].lastRequest);
+    assertEquals(omNodeAnswers[2].lastRequest, omNodeAnswers[1].lastRequest);
 
     doRead();
     assertEquals(ReadConsistency.DEFAULT.getHint(), omNodeAnswers[1].lastRequest.getReadConsistencyHint());
@@ -600,8 +613,9 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
 
     // Wrap the leader-based failover proxy provider with follower read proxy provider
     boolean defaultFollowerReadEnabled = config.getBoolean(OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
-    proxyProvider = new HadoopRpcOMFollowerReadFailoverProxyProvider(
-        underlyingProxyProvider, ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER,
+    ReadConsistency followerConsistency = config.getEnum(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY,
+        ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER);
+    proxyProvider = new HadoopRpcOMFollowerReadFailoverProxyProvider(underlyingProxyProvider, followerConsistency,
         ReadConsistency.DEFAULT, defaultFollowerReadEnabled);
     assertTrue(proxyProvider.isOmServiceSupportsFollowerRead());
     // Wrap the follower read proxy provider in retry proxy to allow automatic failover

@@ -48,8 +48,6 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.ImmutablePair;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.fs.SafeModeAction;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -98,6 +96,7 @@ import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.helpers.TenantStateList;
 import org.apache.hadoop.ozone.om.helpers.TenantUserInfoValue;
 import org.apache.hadoop.ozone.om.helpers.TenantUserList;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
@@ -871,19 +870,19 @@ public class OzoneManagerRequestHandler implements RequestHandler {
     }
 
     // Put volume and bucket pairs into a set to avoid duplicates.
-    HashSet<Pair<String, String>> volumeBucketSet = new HashSet<>();
+    HashSet<VolumeBucket> volumeBucketSet = new HashSet<>();
     List<KeyInfo> keys = resp.getListKeysResponse().getKeyInfoList();
     for (KeyInfo key : keys) {
       if (key.hasVolumeName() && key.hasBucketName()) {
         volumeBucketSet.add(
-            new ImmutablePair<>(key.getVolumeName(), key.getBucketName()));
+            new VolumeBucket(key.getVolumeName(), key.getBucketName()));
       }
     }
 
-    for (Pair<String, String> volumeBucket : volumeBucketSet) {
+    for (VolumeBucket volumeBucket : volumeBucketSet) {
       // If any of the buckets have a non legacy layout, then the client is
       // not compatible with the response.
-      if (!ctx.getBucketLayout(volumeBucket.getLeft(), volumeBucket.getRight())
+      if (!ctx.getBucketLayout(volumeBucket.getVolumeName(), volumeBucket.getBucketName())
           .isLegacy()) {
         resp = resp.toBuilder()
             .setStatus(Status.NOT_SUPPORTED_OPERATION)
@@ -944,21 +943,21 @@ public class OzoneManagerRequestHandler implements RequestHandler {
     // Add the volume and bucket pairs to a set to avoid duplicates.
     List<RepeatedKeyInfo> repeatedKeys =
         resp.getListTrashResponse().getDeletedKeysList();
-    HashSet<Pair<String, String>> volumeBucketSet = new HashSet<>();
+    HashSet<VolumeBucket> volumeBucketSet = new HashSet<>();
 
     for (RepeatedKeyInfo repeatedKey : repeatedKeys) {
       for (KeyInfo key : repeatedKey.getKeyInfoList()) {
         if (key.hasVolumeName() && key.hasBucketName()) {
           volumeBucketSet.add(
-              new ImmutablePair<>(key.getVolumeName(), key.getBucketName()));
+              new VolumeBucket(key.getVolumeName(), key.getBucketName()));
         }
       }
     }
 
     // If any of the keys is present inside a bucket using a non LEGACY bucket
     // layout, then the client needs to be upgraded before proceeding.
-    for (Pair<String, String> volumeBucket : volumeBucketSet) {
-      if (!ctx.getBucketLayout(volumeBucket.getLeft(), volumeBucket.getRight())
+    for (VolumeBucket volumeBucket : volumeBucketSet) {
+      if (!ctx.getBucketLayout(volumeBucket.getVolumeName(), volumeBucket.getBucketName())
           .isLegacy()) {
         resp = resp.toBuilder()
             .setStatus(Status.NOT_SUPPORTED_OPERATION)
@@ -1477,22 +1476,22 @@ public class OzoneManagerRequestHandler implements RequestHandler {
     // Add the volume and bucket pairs to a set to avoid duplicate entries.
     List<OzoneFileStatusProto> statuses =
         resp.getListStatusResponse().getStatusesList();
-    HashSet<Pair<String, String>> volumeBucketSet = new HashSet<>();
+    HashSet<VolumeBucket> volumeBucketSet = new HashSet<>();
 
     for (OzoneFileStatusProto status : statuses) {
       KeyInfo keyInfo = status.getKeyInfo();
       if (keyInfo.hasVolumeName() && keyInfo.hasBucketName()) {
         volumeBucketSet.add(
-            new ImmutablePair<>(keyInfo.getVolumeName(),
+            new VolumeBucket(keyInfo.getVolumeName(),
                 keyInfo.getBucketName()));
       }
     }
 
     // If any of the keys are present in a bucket with a non LEGACY bucket
     // layout, then the client needs to be upgraded before proceeding.
-    for (Pair<String, String> volumeBucket : volumeBucketSet) {
-      if (!ctx.getBucketLayout(volumeBucket.getLeft(),
-          volumeBucket.getRight()).isLegacy()) {
+    for (VolumeBucket volumeBucket : volumeBucketSet) {
+      if (!ctx.getBucketLayout(volumeBucket.getVolumeName(),
+          volumeBucket.getBucketName()).isLegacy()) {
         resp = resp.toBuilder()
             .setStatus(Status.NOT_SUPPORTED_OPERATION)
             .setMessage("The list of keys is present in a bucket using bucket"
