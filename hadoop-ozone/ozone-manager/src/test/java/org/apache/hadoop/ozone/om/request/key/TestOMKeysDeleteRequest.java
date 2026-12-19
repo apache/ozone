@@ -52,6 +52,8 @@ import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
+import org.apache.hadoop.ozone.ClientVersion;
+import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OmMetadataReader;
@@ -68,6 +70,8 @@ import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
+import org.apache.hadoop.ozone.om.request.validation.RequestValidations;
+import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
@@ -75,6 +79,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleScanState;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -85,6 +90,7 @@ import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -110,18 +116,18 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     createPreRequisites();
     when(ozoneManager.getS3VolumeContext()).thenReturn(new S3VolumeContext(
         OmVolumeArgs.newBuilder().setVolume(volumeName).setOwnerName("owner").setAdminName("admin").build(), "owner"));
-    OMRequest original = getOmRequest();
-    original = original.toBuilder().setAssumeS3Context(assumeS3Context).setDeleteKeysRequest(
-        original.getDeleteKeysRequest().toBuilder().setDeleteKeys(original.getDeleteKeysRequest().getDeleteKeys()
-            .toBuilder().setVolumeName(assumeS3Context ? "s3v" : volumeName))).build();
+    OMRequest.Builder original = getOmRequest().toBuilder().setAssumeS3Context(assumeS3Context);
+    DeleteKeyArgs.Builder args = original.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys();
+    args.setVolumeName(assumeS3Context ? "s3v" : volumeName);
+    getDeleteKeyList().forEach(key -> args.addEntries(KeyEntry.newBuilder().setKey(key)));
 
     OMKeysDeleteRequest resolved =
-        (OMKeysDeleteRequest) OzoneManagerRatisUtils.createClientRequest(original, ozoneManager);
+        (OMKeysDeleteRequest) OzoneManagerRatisUtils.createClientRequest(original.build(), ozoneManager);
     assertThat(resolved.getBucketLayout()).isEqualTo(getBucketLayout());
     OMRequest replicated = resolved.preExecute(ozoneManager).toBuilder().clearAssumeS3Context().build();
     assertThat(replicated.getDeleteKeysRequest().getDeleteKeys().getVolumeName()).isEqualTo(volumeName);
-    assertThat(replicated.getDeleteKeysRequest().getDeleteKeys().getKeysList())
-        .containsExactlyElementsOf(getDeleteKeyList());
+    assertThat(replicated.getDeleteKeysRequest().getDeleteKeys().getEntriesList())
+        .extracting(KeyEntry::getKey).containsExactlyElementsOf(getDeleteKeyList());
     OMKeysDeleteRequest replayed =
         (OMKeysDeleteRequest) OzoneManagerRatisUtils.createClientRequest(replicated, ozoneManager);
     assertThat(replayed.getBucketLayout()).isEqualTo(getBucketLayout());
@@ -226,6 +232,31 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     checkDeleteKeysResponseForFailure(omKeysDeleteRequest, Status.PARTIAL_DELETE, sourceType);
   }
 
+  @ParameterizedTest
+  @CsvSource({
+      "PERMISSION_DENIED, Denied, ACCESS_DENIED, ACL check failed",
+      "ACCESS_DENIED, Denied, ACCESS_DENIED, ACL check failed",
+      "INTERNAL_ERROR, Lookup failed, INTERNAL_ERROR, Failed to delete key",
+      "METADATA_ERROR, Lookup failed, INTERNAL_ERROR, Failed to delete key",
+      "INVALID_KEY_NAME, Invalid key name, INVALID_KEY_NAME, Invalid key name",
+      "INVALID_REQUEST, , INVALID_REQUEST, ''"
+  })
+  void testDeleteKeysErrorCodes(OMException.ResultCodes failure, String message, String expectedCode,
+      String expectedMessage) throws Exception {
+    createPreRequisites();
+    String key = deleteKeyList.get(0);
+    failAclChecks(Collections.singletonMap(key, new OMException(message, failure)));
+
+    OMRequest checked = preExecute(getOmKeysDeleteRequest(omRequest));
+    OMResponse response = getOmKeysDeleteRequest(checked).validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
+
+    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    assertThat(response.getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode, DeleteKeyError::getErrorMsg)
+        .containsExactly(tuple(key, expectedCode, expectedMessage));
+    assertEquals(deleteKeyList.size() - 1, ozoneManager.getMetrics().getNumKeyDeletes());
+  }
+
   @Test
   public void testPartialDeletePublishesBucketUsage() throws Exception {
     createPreRequisites();
@@ -302,6 +333,161 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
 
   protected long expectedNamespaceReleasedOnPartialDelete() {
     return KEY_COUNT;
+  }
+
+  @Test
+  void testPlainDeleteKeyEntries() throws Exception {
+    createPreRequisites();
+    OMRequest.Builder request = omRequest.toBuilder();
+    DeleteKeyArgs.Builder args = request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys();
+    deleteKeyList.forEach(key -> args.addEntries(KeyEntry.newBuilder().setKey(key)));
+    checkDeleteKeysResponse(getOmKeysDeleteRequest(request.build()));
+  }
+
+  @Test
+  void testConditionalDeleteKeys() throws Exception {
+    createPreRequisites();
+    String match = addKeyWithETag("match", "one");
+    String mismatch = addKeyWithETag("mismatch", "two");
+    String emptyCondition = addKeyWithETag("empty-condition", "current");
+    String unconditional = addKeyWithETag("unconditional", null);
+    String noETag = addKeyWithETag("no-etag", null);
+    String wildcard = addKeyWithETag("wildcard", "three");
+    OMRequest.Builder request = omRequest.toBuilder();
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("match").setExpectedETag("one"))
+        .addEntries(KeyEntry.newBuilder().setKey("mismatch").setExpectedETag("wrong"))
+        .addEntries(KeyEntry.newBuilder().setKey("empty-condition").setExpectedETag(""))
+        .addEntries(KeyEntry.newBuilder().setKey("unconditional"))
+        .addEntries(KeyEntry.newBuilder().setKey("no-etag").setExpectedETag("expected"))
+        .addEntries(KeyEntry.newBuilder().setKey("wildcard").setExpectedETag("*"))
+        .addEntries(KeyEntry.newBuilder().setKey("missing").setExpectedETag("*"));
+
+    OMClientResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(Status.PARTIAL_DELETE, response.getOMResponse().getStatus());
+    assertThat(response.getOMResponse().getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
+        .containsExactlyInAnyOrder(tuple("mismatch", "ETAG_MISMATCH"), tuple("no-etag", "ETAG_NOT_AVAILABLE"),
+            tuple("empty-condition", "ETAG_MISMATCH"), tuple("missing", "KEY_NOT_FOUND"));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(match));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(unconditional));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(wildcard));
+    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(mismatch));
+    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(emptyCondition));
+    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(noETag));
+    assertEquals(3, omMetrics.getNumKeyDeletes());
+    assertEquals(4, omMetrics.getNumKeyDeletesFails());
+  }
+
+  @Test
+  void testDuplicateEntriesObservePriorSuccessfulDeletes() throws Exception {
+    createPreRequisites();
+    String dbKey = addKeyWithETag("key", "current");
+    String plainKey = addKeyWithETag("plain", "current");
+    OMRequest.Builder request = omRequest.toBuilder();
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("key").setExpectedETag("stale"))
+        .addEntries(KeyEntry.newBuilder().setKey("plain"))
+        .addEntries(KeyEntry.newBuilder().setKey("key").setExpectedETag("current"))
+        .addEntries(KeyEntry.newBuilder().setKey("key").setExpectedETag("current"))
+        .addEntries(KeyEntry.newBuilder().setKey("plain").setExpectedETag("*"))
+        .addEntries(KeyEntry.newBuilder().setKey("key"));
+    OmMetadataReader reader = failAclChecks(Collections.emptyMap());
+    OMRequest checked = preExecute(getOmKeysDeleteRequest(request.build()));
+
+    OMClientResponse response = getOmKeysDeleteRequest(checked).validateAndUpdateCache(ozoneManager, 100L);
+
+    verifyAclCheck(reader, OzoneObj.ResourceType.KEY, ACLType.DELETE, "key");
+    verifyAclCheck(reader, OzoneObj.ResourceType.KEY, ACLType.DELETE, "plain");
+    assertEquals(Status.PARTIAL_DELETE, response.getOMResponse().getStatus());
+    List<DeleteKeyError> errors = response.getOMResponse().getDeleteKeysResponse().getErrorsList();
+    assertThat(errors).allMatch(DeleteKeyError::hasIndex);
+    assertThat(errors).extracting(DeleteKeyError::getIndex, DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
+        .containsExactly(tuple(0, "key", "ETAG_MISMATCH"), tuple(3, "key", "KEY_NOT_FOUND"),
+            tuple(4, "plain", "KEY_NOT_FOUND"));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(dbKey));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(plainKey));
+    assertEquals(2, omMetrics.getNumKeyDeletes());
+    assertEquals(3, omMetrics.getNumKeyDeletesFails());
+  }
+
+  @Test
+  void testAclErrorsKeepOriginalEntryIndices() throws Exception {
+    createPreRequisites();
+    String denied = addKeyWithETag("denied", "current");
+    String allowed = addKeyWithETag("allowed", "current");
+    OMException denial = new OMException("Denied", PERMISSION_DENIED);
+    OmMetadataReader reader = failAclChecks(Collections.singletonMap("denied", denial));
+    DeleteKeyArgs.Builder args = DeleteKeyArgs.newBuilder().setVolumeName(volumeName).setBucketName(bucketName)
+        .addEntries(KeyEntry.newBuilder().setKey("allowed").setExpectedETag("stale"))
+        .addEntries(KeyEntry.newBuilder().setKey("denied"))
+        .addEntries(KeyEntry.newBuilder().setKey("allowed").setExpectedETag("current"))
+        .addEntries(KeyEntry.newBuilder().setKey("denied").setExpectedETag("*"))
+        .addEntries(KeyEntry.newBuilder().setKey("allowed").setExpectedETag("*"));
+    OMRequest checked = preExecute(getOmKeysDeleteRequest(deleteKeysRequest(args)));
+    clearInvocations(reader);
+
+    OMResponse response = getOmKeysDeleteRequest(checked).validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
+
+    verifyNoAclChecks(reader);
+    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    assertThat(response.getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getIndex, DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
+        .containsExactly(tuple(0, "allowed", "ETAG_MISMATCH"), tuple(1, "denied", "ACCESS_DENIED"),
+            tuple(3, "denied", "ACCESS_DENIED"), tuple(4, "allowed", "KEY_NOT_FOUND"));
+    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(denied));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(allowed));
+  }
+
+  private String addKeyWithETag(String key, String eTag) throws Exception {
+    OmKeyInfo.Builder builder = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, key, replicationConfig);
+    if (eTag != null) {
+      builder.addMetadata(OzoneConsts.ETAG, eTag);
+    }
+    if (getBucketLayout().isFileSystemOptimized()) {
+      builder.setParentObjectID(omMetadataManager.getBucketId(volumeName, bucketName));
+      return OMRequestTestUtils.addFileToKeyTable(false, false, key, builder.build(), -1, 50L, omMetadataManager);
+    }
+    String dbKey = omMetadataManager.getOzoneKey(volumeName, bucketName, key);
+    omMetadataManager.getKeyTable(getBucketLayout()).put(dbKey, builder.build());
+    return dbKey;
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testEntriesRejectLegacyFields(boolean withUpdateIDs) throws Exception {
+    createPreRequisites();
+    OMRequest.Builder request = omRequest.toBuilder();
+    DeleteKeyArgs.Builder args = request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder();
+    args.addEntries(KeyEntry.newBuilder().setKey("key").setExpectedETag("*"));
+    if (withUpdateIDs) {
+      args.clearKeys().addUpdateIDs(1L);
+    }
+    OMException ex = assertThrows(OMException.class, () -> preExecute(getOmKeysDeleteRequest(request.build())));
+    assertEquals(OMException.ResultCodes.INVALID_REQUEST, ex.getResult());
+    OMClientResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(Status.INVALID_REQUEST, response.getOMResponse().getStatus());
+    assertEquals(0, omMetrics.getNumKeyDeletes());
+  }
+
+  @Test
+  void testDeleteKeyEntriesBeforeFinalization() throws Exception {
+    createPreRequisites();
+    String dbKey = addKeyWithETag("key", "current");
+    OMRequest.Builder request = omRequest.toBuilder().setVersion(ClientVersion.CURRENT.serialize());
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("key").setExpectedETag("current"));
+    OMVersionManager versions = OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager();
+    when(ozoneManager.getVersionManager()).thenReturn(versions);
+    RequestValidations validations = new RequestValidations().fromPackage(OMKeysDeleteRequest.class.getPackageName())
+        .withinContext(ValidationContext.of(versions, omMetadataManager)).load();
+
+    OMRequest validated = validations.validateRequest(request.build());
+    OMClientResponse response = getOmKeysDeleteRequest(validated).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(dbKey));
   }
 
   @ParameterizedTest
@@ -474,7 +660,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
         .containsExactlyInAnyOrder(
             tuple("missing", KEY_NOT_FOUND.name()),
             tuple(deniedKey, OMException.ResultCodes.ACCESS_DENIED.name()),
-            tuple(invalidKey, OMException.ResultCodes.ACCESS_DENIED.name()));
+            tuple(invalidKey, OMException.ResultCodes.INVALID_PATH.name()));
     assertNotNull(getKeyInfo(deniedKey));
     assertNotNull(getKeyInfo(invalidKey));
     for (String key : allowedKeys) {
@@ -551,6 +737,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
       List<DeleteKeyError> keyErrors = omClientResponse.getOMResponse().getDeleteKeysResponse()
           .getErrorsList();
       assertEquals(1, keyErrors.size());
+      assertFalse(keyErrors.get(0).hasIndex());
       assertEquals("dummy", unDeletedKeys.getKeys(0));
       switch (sourceType) {
       case USER:

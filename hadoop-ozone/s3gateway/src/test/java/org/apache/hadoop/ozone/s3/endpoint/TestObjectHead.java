@@ -176,7 +176,8 @@ public class TestObjectHead {
         uploadPart(keyEndpoint, bucketName, RANGE_KEY, 2, uploadId, RANGE_CONTENT);
     completeMultipartUpload(keyEndpoint, bucketName, RANGE_KEY, uploadId, singletonList(part));
     keyEndpoint.queryParamsForTest().unset(S3Consts.QueryParams.UPLOAD_ID);
-    keyEndpoint.queryParamsForTest().setInt(S3Consts.QueryParams.PART_NUMBER, 2);
+    // The only completed part was uploaded as part 2.
+    keyEndpoint.queryParamsForTest().setInt(S3Consts.QueryParams.PART_NUMBER, 1);
     assertSucceeds(() -> keyEndpoint.head(bucketName, RANGE_KEY));
 
     keyEndpoint.queryParamsForTest().set(S3Consts.QueryParams.PART_NUMBER, partNumber);

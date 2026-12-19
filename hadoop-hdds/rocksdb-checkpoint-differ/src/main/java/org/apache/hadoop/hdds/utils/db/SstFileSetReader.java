@@ -113,18 +113,23 @@ public class SstFileSetReader {
 
       @Override
       protected void init() throws CodecException {
-        this.options = new ManagedOptions();
-        this.readOptions = new ManagedReadOptions();
-        if (Objects.nonNull(lowerBound)) {
-          this.lowerBoundSLice = new ManagedSlice(
-              StringCodec.get().toPersistedFormat(lowerBound));
-          readOptions.setIterateLowerBound(lowerBoundSLice);
-        }
+        try {
+          this.options = new ManagedOptions();
+          this.readOptions = new ManagedReadOptions();
+          if (Objects.nonNull(lowerBound)) {
+            this.lowerBoundSLice = new ManagedSlice(
+                StringCodec.get().toPersistedFormat(lowerBound));
+            readOptions.setIterateLowerBound(lowerBoundSLice);
+          }
 
-        if (Objects.nonNull(upperBound)) {
-          this.upperBoundSlice = new ManagedSlice(
-              StringCodec.get().toPersistedFormat(upperBound));
-          readOptions.setIterateUpperBound(upperBoundSlice);
+          if (Objects.nonNull(upperBound)) {
+            this.upperBoundSlice = new ManagedSlice(
+                StringCodec.get().toPersistedFormat(upperBound));
+            readOptions.setIterateUpperBound(upperBoundSlice);
+          }
+        } catch (CodecException e) {
+          IOUtils.closeQuietly(options, readOptions, lowerBoundSLice, upperBoundSlice);
+          throw e;
         }
       }
 
@@ -158,12 +163,17 @@ public class SstFileSetReader {
 
       @Override
       protected void init() {
-        this.options = new ManagedOptions();
-        if (lowerBound != null && lowerBound.length > 0) {
-          this.lowerBoundSlice = new ManagedSlice(lowerBound);
-        }
-        if (upperBound != null && upperBound.length > 0) {
-          this.upperBoundSlice = new ManagedSlice(upperBound);
+        try {
+          this.options = new ManagedOptions();
+          if (lowerBound != null && lowerBound.length > 0) {
+            this.lowerBoundSlice = new ManagedSlice(lowerBound);
+          }
+          if (upperBound != null && upperBound.length > 0) {
+            this.upperBoundSlice = new ManagedSlice(upperBound);
+          }
+        } catch (RuntimeException e) {
+          IOUtils.closeQuietly(options, lowerBoundSlice, upperBoundSlice);
+          throw e;
         }
       }
 
@@ -192,14 +202,19 @@ public class SstFileSetReader {
 
       @Override
       protected void init() throws CodecException {
-        this.options = new ManagedOptions();
-        if (Objects.nonNull(lowerBound)) {
-          this.lowerBoundSlice = new ManagedSlice(
-              StringCodec.get().toPersistedFormat(lowerBound));
-        }
-        if (Objects.nonNull(upperBound)) {
-          this.upperBoundSlice = new ManagedSlice(
-              StringCodec.get().toPersistedFormat(upperBound));
+        try {
+          this.options = new ManagedOptions();
+          if (Objects.nonNull(lowerBound)) {
+            this.lowerBoundSlice = new ManagedSlice(
+                StringCodec.get().toPersistedFormat(lowerBound));
+          }
+          if (Objects.nonNull(upperBound)) {
+            this.upperBoundSlice = new ManagedSlice(
+                StringCodec.get().toPersistedFormat(upperBound));
+          }
+        } catch (CodecException e) {
+          IOUtils.closeQuietly(options, lowerBoundSlice, upperBoundSlice);
+          throw e;
         }
       }
 

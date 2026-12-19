@@ -69,6 +69,7 @@ run cp -p "${ROOT}/hadoop-ozone/recon/src/main/resources/webapps/recon/ozone-rec
 run cp -p "${ROOT}/README.md" .
 run cp -p "${ROOT}/HISTORY.md" .
 run cp -p "${ROOT}/SECURITY.md" .
+run cp -p "${ROOT}/THREAT_MODEL.md" .
 run cp -p "${ROOT}/CONTRIBUTING.md" .
 
 run mkdir -p ./share/ozone/classpath

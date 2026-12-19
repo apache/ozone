@@ -18,6 +18,10 @@
 package org.apache.hadoop.ozone.om.protocolPB;
 
 import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadList;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadListParts;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
@@ -30,6 +34,13 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadCon
  * when communicating with Ozone Manager.
  */
 public interface OzoneManagerClientProtocol extends OzoneManagerProtocol {
+  /**
+   * Returns failures by zero-based request index, including for repeated key names.
+   * @param assumeS3Context if true, OM resolves the S3 volume and ignores the given volume name.
+   */
+  Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet, boolean assumeS3Context) throws IOException;
+
   /**
    * Lists the parts of a multipart upload.
    * @param assumeS3Context if true, OM resolves the S3 volume and ignores the given volume name.

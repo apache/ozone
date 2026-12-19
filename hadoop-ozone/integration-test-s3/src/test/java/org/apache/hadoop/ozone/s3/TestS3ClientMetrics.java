@@ -47,6 +47,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.DeleteObjectsResponse;
+import software.amazon.awssdk.services.s3.model.DeletedObject;
+import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
+import software.amazon.awssdk.services.s3.model.S3Error;
 
 /** Verifies backend client metrics through real S3 HTTP requests. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -109,6 +113,56 @@ class TestS3ClientMetrics extends ClusterForTests<MiniOzoneCluster> {
       String jmx = adminResponse("/jmx?qry=Hadoop:service=*,name=OmClientMetrics");
       return jmx.contains("CommitKeyLatencyNsNumOps") && jmx.contains("GetKeyInfoLatencyNsNumOps");
     }, 100, 30_000);
+  }
+
+  @Test
+  void conditionalDeleteObjectsUsesOneBatch() {
+    String eTag = s3.putObject(b -> b.bucket(BUCKET).key("match"), RequestBody.fromString("one")).eTag();
+    s3.putObject(b -> b.bucket(BUCKET).key("unconditional"), RequestBody.fromString("two"));
+    s3.putObject(b -> b.bucket(BUCKET).key("keep"), RequestBody.fromString("three"));
+
+    long singles = count(Type.DeleteKey);
+    long batches = count(Type.DeleteKeys);
+    DeleteObjectsResponse response = s3.deleteObjects(b -> b.bucket(BUCKET).delete(d -> d.objects(
+        ObjectIdentifier.builder().key("match").eTag(eTag).build(),
+        ObjectIdentifier.builder().key("unconditional").build(),
+        ObjectIdentifier.builder().key("keep").eTag(eTag).build())));
+
+    assertThat(count(Type.DeleteKey)).isEqualTo(singles);
+    assertThat(count(Type.DeleteKeys)).isEqualTo(batches + 1);
+    assertThat(response.deleted()).extracting(DeletedObject::key).containsExactly("match", "unconditional");
+    assertThat(response.errors()).singleElement().satisfies(error -> {
+      assertThat(error.key()).isEqualTo("keep");
+      assertThat(error.code()).isEqualTo("PreconditionFailed");
+    });
+    assertThat(s3.getObjectAsBytes(b -> b.bucket(BUCKET).key("keep")).asUtf8String()).isEqualTo("three");
+  }
+
+  @Test
+  void duplicateDeleteObjectsUsesOneBatch() {
+    RequestBody body = RequestBody.fromString("current");
+    String eTag = s3.putObject(b -> b.bucket(BUCKET).key("stale-first"), body).eTag();
+    s3.putObject(b -> b.bucket(BUCKET).key("match-first"), body);
+    s3.putObject(b -> b.bucket(BUCKET).key("both-match"), body);
+
+    long singles = count(Type.DeleteKey);
+    long batches = count(Type.DeleteKeys);
+    DeleteObjectsResponse response = s3.deleteObjects(b -> b.bucket(BUCKET).delete(d -> d.objects(
+        ObjectIdentifier.builder().key("stale-first").eTag("stale").build(),
+        ObjectIdentifier.builder().key("match-first").eTag(eTag).build(),
+        ObjectIdentifier.builder().key("both-match").eTag(eTag).build(),
+        ObjectIdentifier.builder().key("stale-first").eTag(eTag).build(),
+        ObjectIdentifier.builder().key("both-match").eTag(eTag).build(),
+        ObjectIdentifier.builder().key("match-first").eTag("stale").build())));
+
+    assertThat(count(Type.DeleteKey)).isEqualTo(singles);
+    assertThat(count(Type.DeleteKeys)).isEqualTo(batches + 1);
+    assertThat(response.deleted()).extracting(DeletedObject::key)
+        .containsExactly("match-first", "both-match", "stale-first");
+    assertThat(response.errors()).extracting(S3Error::key).containsExactly("stale-first", "both-match", "match-first");
+    assertThat(response.errors()).extracting(S3Error::code).containsOnly("PreconditionFailed");
+    assertThat(s3.listObjectsV2(b -> b.bucket(BUCKET)).contents()).extracting(o -> o.key())
+        .doesNotContain("stale-first", "match-first", "both-match");
   }
 
   private void assertIncreased(Type type, long before) {
