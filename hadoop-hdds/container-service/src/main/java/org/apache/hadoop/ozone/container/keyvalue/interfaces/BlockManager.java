@@ -23,6 +23,7 @@ import java.util.List;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
+import org.apache.hadoop.ozone.container.common.helpers.SerializedBlockData;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.transport.server.ratis.DispatcherContext;
 
@@ -83,6 +84,16 @@ public interface BlockManager {
    * @throws IOException when BcsId is unknown or mismatched
    */
   BlockData getBlock(Container container, BlockID blockID) throws IOException;
+
+  /**
+   * The same as {@link #getBlock(Container, BlockID)}, without parsing the chunks of the block.
+   *
+   * @param container - Container from which block needs to be fetched.
+   * @param blockID - BlockID of the Block.
+   * @return Block Data in its stored form.
+   * @throws IOException when BcsId is unknown or mismatched
+   */
+  SerializedBlockData getSerializedBlock(Container container, BlockID blockID) throws IOException;
 
 
   /**
