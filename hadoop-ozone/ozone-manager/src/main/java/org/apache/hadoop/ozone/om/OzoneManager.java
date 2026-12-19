@@ -2454,9 +2454,9 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     if (omRatisSnapshotProvider == null) {
       omRatisSnapshotProvider = new OmRatisSnapshotProvider(
           configuration, omRatisSnapshotDir, peerNodesMap);
-    } else {
-      omRatisSnapshotProvider.addNewPeerNode(newOMNodeDetails);
     }
+    // The provider copies peerNodesMap, which does not contain the new OM yet.
+    omRatisSnapshotProvider.addNewPeerNode(newOMNodeDetails);
     omRatisServer.addRaftPeer(newOMNodeDetails);
     peerNodesMap.put(newOMNodeId, newOMNodeDetails);
     LOG.info("Added OM {}: {} to the Peer list.", newOMNodeId, newOMNodeDetails);

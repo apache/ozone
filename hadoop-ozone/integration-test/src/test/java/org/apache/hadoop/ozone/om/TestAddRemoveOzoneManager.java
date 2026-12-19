@@ -41,6 +41,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -163,6 +164,12 @@ public class TestAddRemoveOzoneManager {
       assertThat(getCurrentPeersFromRaftConf(om.getOmRatisServer()))
           .withFailMessage("New OM node " + nodeId + " not present in " + om.getOMNodeId() + "'s RaftConf")
           .contains(nodeId);
+      if (!om.getOMNodeId().equals(nodeId)) {
+        // Needed to download a checkpoint from the new OM once it becomes leader.
+        Map<?, ?> snapshotPeers = (Map<?, ?>) FieldUtils.readField(om.getOmSnapshotProvider(), "peerNodesMap", true);
+        assertTrue(snapshotPeers.containsKey(nodeId),
+            "New OM node " + nodeId + " not present in " + om.getOMNodeId() + "'s snapshot provider");
+      }
     }
 
     OzoneManager newOM = cluster.getOzoneManager(nodeId);
