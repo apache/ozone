@@ -35,7 +35,6 @@ import java.util.concurrent.Callable;
 import java.util.stream.Collectors;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.cli.AbstractSubcommand;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -184,7 +183,7 @@ public class ContainerToKeyMapping extends AbstractSubcommand implements Callabl
   }
 
   private void retrieve(String dbPath, Set<Long> containerIds) {
-    Map<Long, Pair<Long, String>> bucketVolMap = new HashMap<>();
+    Map<Long, PathNode> bucketVolMap = new HashMap<>();
     // Build dir tree for FSO keys only if we need full paths
     if (!onlyFileNames) {
       try {
@@ -224,7 +223,7 @@ public class ContainerToKeyMapping extends AbstractSubcommand implements Callabl
   }
 
   private void processFSOKeys(Set<Long> containerIds, Map<Long, List<String>> containerToKeysMap,
-      Map<Long, Long> unreferencedCountMap, Map<Long, Pair<Long, String>> bucketVolMap) {
+      Map<Long, Long> unreferencedCountMap, Map<Long, PathNode> bucketVolMap) {
     try (TableIterator<String, Table.KeyValue<String, OmKeyInfo>> fileIterator = fileTable.iterator()) {
       
       while (fileIterator.hasNext()) {
@@ -397,7 +396,7 @@ public class ContainerToKeyMapping extends AbstractSubcommand implements Callabl
     return keyContainers;
   }
 
-  private void prepareDirIdTree(Map<Long, Pair<Long, String>> bucketVolMap) throws Exception {
+  private void prepareDirIdTree(Map<Long, PathNode> bucketVolMap) throws Exception {
     // Add bucket volume tree
     try (TableIterator<String, Table.KeyValue<String, OmBucketInfo>> bucketIterator = bucketTable.iterator()) {
       
@@ -412,8 +411,8 @@ public class ContainerToKeyMapping extends AbstractSubcommand implements Callabl
           continue;
         }
 
-        bucketVolMap.put(bucketInfo.getObjectID(), Pair.of(volumeId, bucketInfo.getBucketName()));
-        bucketVolMap.putIfAbsent(volumeId, Pair.of(null, volumeName));
+        bucketVolMap.put(bucketInfo.getObjectID(), new PathNode(volumeId, bucketInfo.getBucketName()));
+        bucketVolMap.putIfAbsent(volumeId, new PathNode(null, volumeName));
       }
     }
 
@@ -429,7 +428,7 @@ public class ContainerToKeyMapping extends AbstractSubcommand implements Callabl
     }
   }
 
-  private String reconstructFullPath(OmKeyInfo keyInfo, Map<Long, Pair<Long, String>> bucketVolMap,
+  private String reconstructFullPath(OmKeyInfo keyInfo, Map<Long, PathNode> bucketVolMap,
       Map<Long, Long> unreferencedCountMap, Set<Long> keyContainers) throws Exception {
     StringBuilder sb = new StringBuilder(keyInfo.getKeyName());
     Long prvParent = keyInfo.getParentObjectID();
@@ -437,9 +436,9 @@ public class ContainerToKeyMapping extends AbstractSubcommand implements Callabl
     while (prvParent != null) {
       // Check reached for bucket volume level
       if (bucketVolMap.containsKey(prvParent)) {
-        Pair<Long, String> nameParentPair = bucketVolMap.get(prvParent);
-        sb.insert(0, nameParentPair.getValue() + OM_KEY_PREFIX);
-        prvParent = nameParentPair.getKey();
+        PathNode pathNode = bucketVolMap.get(prvParent);
+        sb.insert(0, pathNode.name() + OM_KEY_PREFIX);
+        prvParent = pathNode.parentId();
         if (null == prvParent) {
           return OM_KEY_PREFIX + sb;
         }
@@ -447,36 +446,36 @@ public class ContainerToKeyMapping extends AbstractSubcommand implements Callabl
       }
 
       // Check dir tree
-      Pair<Long, String> nameParentPair = getFromDirTree(prvParent);
-      if (nameParentPair == null) {
+      PathNode pathNode = getFromDirTree(prvParent);
+      if (pathNode == null) {
         // If parent is not found (maybe in deletion process), increment unreferenced count
         for (Long containerId : keyContainers) {
           unreferencedCountMap.put(containerId, unreferencedCountMap.get(containerId) + 1);
         }
         return null;
       }
-      sb.insert(0, nameParentPair.getValue() + OM_KEY_PREFIX);
-      prvParent = nameParentPair.getKey();
+      sb.insert(0, pathNode.name() + OM_KEY_PREFIX);
+      prvParent = pathNode.parentId();
     }
     return null;
   }
 
-  private Pair<Long, String> getFromDirTree(Long objectId) throws IOException {
+  private PathNode getFromDirTree(Long objectId) throws IOException {
     String val = dirTreeTable.get(objectId);
     if (val == null) {
       return null;
     }
-    return getDirParentNamePair(val);
+    return getDirPathNode(val);
   }
 
-  public static Pair<Long, String> getDirParentNamePair(String val) {
+  public static PathNode getDirPathNode(String val) {
     int hashIdx = val.lastIndexOf('#');
     String strParentId = val.substring(hashIdx + 1);
     Long parentId = null;
     if (!StringUtils.isEmpty(strParentId)) {
       parentId = Long.parseLong(strParentId);
     }
-    return Pair.of(parentId, val.substring(0, hashIdx));
+    return new PathNode(parentId, val.substring(0, hashIdx));
   }
 
   private Long getVolumeId(String volumeName) throws Exception {

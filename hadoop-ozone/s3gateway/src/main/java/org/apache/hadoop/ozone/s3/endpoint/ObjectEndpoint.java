@@ -81,7 +81,6 @@ import javax.ws.rs.core.StreamingOutput;
 import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.fs.StreamCapabilities;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -1062,9 +1061,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       final OmMultipartCommitUploadPartInfo omMultipartCommitUploadPartInfo;
       long metadataLatencyNs;
       if (copyHeader != null) {
-        Pair<String, String> result = parseSourceHeader(copyHeader);
-        String sourceBucket = result.getLeft();
-        String sourceKey = result.getRight();
+        CopySource copySource = parseSourceHeader(copyHeader);
+        String sourceBucket = copySource.bucket();
+        String sourceKey = copySource.key();
         if (S3Owner.hasBucketOwnershipVerificationConditions(getHeaders())) {
           final String sourceBucketOwner = runWithS3ActionString(
               "GetObject", () -> getClientProtocol().getBucketDetails(ozoneBucket.getVolumeName(), sourceBucket)

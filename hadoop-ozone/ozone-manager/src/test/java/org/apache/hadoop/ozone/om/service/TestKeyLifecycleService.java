@@ -83,7 +83,6 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hdds.client.BlockID;
@@ -1581,7 +1580,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       String prefix = "key";
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
-      Pair<String, String> tag = Pair.of("app", "spark");
+      OmLCFilter.Tag tag = new OmLCFilter.Tag("app", "spark");
       Map<String, String> tags = ImmutableMap.of("app", "spark");
       // create keys with tags
       List<OmKeyArgs> keyList =
@@ -1612,7 +1611,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       String prefix = "key";
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
-      Pair<String, String> tag = Pair.of("app", "spark");
+      OmLCFilter.Tag tag = new OmLCFilter.Tag("app", "spark");
       Map<String, String> tags = ImmutableMap.of("app", "spark");
       // create keys without tag
       List<OmKeyArgs> keyList =
@@ -1730,7 +1729,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           andFilter ? ImmutableMap.of("app", "spark") : null);
       OmLCFilter filter = andFilter
           ? getOmLCFilterBuilder(null, null, getOmLCAndOperatorBuilder(rulePrefix, tags).build()).build()
-          : getOmLCFilterBuilder(null, Pair.of("app", "spark"), null).build();
+          : getOmLCFilterBuilder(null, new OmLCFilter.Tag("app", "spark"), null).build();
       String date = ZonedDateTime.now(ZoneOffset.UTC).toString();
       createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, null, filter, date, true);
 
@@ -1759,7 +1758,8 @@ class TestKeyLifecycleService extends OzoneTestBase {
           .toString()).build();
       OmLCRule prefixRule = new OmLCRule.Builder().setEnabled(true).setPrefix("logs/").setAction(expiration).build();
       OmLCRule tagRule = new OmLCRule.Builder().setEnabled(true)
-          .setFilter(getOmLCFilterBuilder(null, Pair.of("app", "spark"), null).build()).setAction(expiration).build();
+          .setFilter(getOmLCFilterBuilder(null, new OmLCFilter.Tag("app", "spark"), null).build())
+          .setAction(expiration).build();
       createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, Arrays.asList(prefixRule, tagRule));
 
       runSingleLifecycleScanAndDeleteConfiguration(volumeName, bucketName);
@@ -3874,7 +3874,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
     return keyList;
   }
 
-  private OmLCFilter.Builder getOmLCFilterBuilder(String filterPrefix, Pair<String, String> filterTag,
+  private OmLCFilter.Builder getOmLCFilterBuilder(String filterPrefix, OmLCFilter.Tag filterTag,
       OmLifecycleRuleAndOperator andOperator) {
     OmLCFilter.Builder lcfBuilder = new OmLCFilter.Builder()
         .setPrefix(filterPrefix)
