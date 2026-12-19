@@ -97,7 +97,7 @@ public class TestChainedPipelineProvider extends AbstractNCopyPipelineProviderTe
     final ScmVersionManager versionManager = mock(ScmVersionManager.class);
     when(versionManager.isAllowed(STREAM_PUTBLOCK_WITHOUT_RAFT)).thenReturn(finalized);
     provider = new ChainedPipelineProvider(nodeManager, stateManager, conf, new EventQueue(),
-        SCMContext.emptyContext(), versionManager);
+        SCMContext.emptyContext(), versionManager, PipelineID::randomId);
   }
 
   @AfterEach
