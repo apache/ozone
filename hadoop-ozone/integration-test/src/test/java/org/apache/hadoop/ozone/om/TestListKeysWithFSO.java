@@ -28,6 +28,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
@@ -527,6 +528,15 @@ public abstract class TestListKeysWithFSO implements ClusterForTests.TestCase {
     expectedKeys =
         getExpectedKeyShallowList(keyPrefix, startKey, legacyOzoneBucket);
     checkKeyShallowList(keyPrefix, startKey, expectedKeys, fsoOzoneBucket);
+  }
+
+  @Test
+  void testShallowListKeysAtBucketRoot() throws Exception {
+    OzoneBucket bucket = DataTestUtil.createVolumeAndBucket(client, BucketLayout.FILE_SYSTEM_OPTIMIZED);
+    checkKeyShallowList("", null, Collections.emptyList(), bucket);
+
+    createAndAssertKeys(bucket, Arrays.asList("a/child", "b0", "b1", "b2", "b3", "b4"));
+    checkKeyShallowList("", null, Arrays.asList("a/", "b0", "b1", "b2", "b3", "b4"), bucket);
   }
 
   @Test
