@@ -102,8 +102,19 @@ public class CloseContainerCommandHandler implements CommandHandler {
           containerId);
       try {
         final Container container = controller.getContainer(containerId);
+        final PipelineID pipelineID = ((CloseContainerCommand) command).getPipelineID();
 
         if (container == null) {
+          // A Ratis leader that lost the container must still submit the close, since followers cannot.
+          // Its own apply fails with CONTAINER_MISSING, which keeps the state machine healthy.
+          if (ozoneContainer.getContainerSet().getMissingContainerSet().contains(containerId)
+              && ozoneContainer.getWriteChannel().isExist(pipelineID)) {
+            LOG.info("Container #{} is missing in datanode, submitting close through pipeline {}",
+                containerId, pipelineID);
+            ozoneContainer.getWriteChannel().submitRequest(
+                getContainerCommandRequestProto(datanodeDetails, containerId, command.getEncodedToken()), pipelineID);
+            return;
+          }
           LOG.info("Container #{} does not exist in datanode. "
               + "Its pipeline may have closed before it was created. "
               + "Container close failed.", containerId);
@@ -116,7 +127,6 @@ public class CloseContainerCommandHandler implements CommandHandler {
         switch (container.getContainerState()) {
         case OPEN:
         case CLOSING:
-          final PipelineID pipelineID = ((CloseContainerCommand) command).getPipelineID();
           if (container.getContainerData().getReplicationType() == ReplicationType.CHAINED) {
             // CHAINED containers are closed by the SCM command directly, without a Raft transaction.
             controller.closeContainer(containerId);

@@ -120,8 +120,8 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
   private ContainerMetrics metrics;
   private final TokenVerifier tokenVerifier;
   private long slowOpThresholdNs;
-  // missing EC containers whose close was requested from SCM with an immediate heartbeat
-  private final Set<Long> missingEcCloseRequested = ConcurrentHashMap.newKeySet();
+  // Missing containers whose close was requested from SCM with an immediate heartbeat.
+  private final Set<Long> missingCloseRequested = ConcurrentHashMap.newKeySet();
 
   /**
    * Constructs an OzoneContainer that receives calls from
@@ -291,10 +291,18 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
               + " has been lost and cannot be recreated on this DataNode",
           ContainerProtos.Result.CONTAINER_MISSING);
       audit(action, eventType, msg, dispatcherContext, AuditEventStatus.FAILURE, sce);
-      // EC writes arrive directly over gRPC without a Ratis dispatch context and carry a positive replica index.
-      // Ask SCM to close the affected container so it stops allocating writes and can repair the missing replica.
-      if (dispatcherContext == null && getReplicaIndex(msg) > 0) {
-        sendCloseActionForMissingEcContainer(containerID);
+      DispatcherContext.Op op = DispatcherContext.op(dispatcherContext);
+      boolean ratisWrite = (op == DispatcherContext.Op.WRITE_STATE_MACHINE_DATA
+          || op == DispatcherContext.Op.APPLY_TRANSACTION)
+          && (cmdType == Type.WriteChunk || cmdType == Type.PutBlock || cmdType == Type.PutSmallFile
+              || cmdType == Type.FinalizeBlock);
+      boolean ratisStream = (op == DispatcherContext.Op.STREAM_INIT
+          && (cmdType == Type.StreamInit || cmdType == Type.StreamInitWithPutBlock))
+          || ((op == DispatcherContext.Op.STREAM_LINK || op == DispatcherContext.Op.STREAM_COMMAND)
+          && cmdType == Type.PutBlock);
+      if (((ratisWrite || ratisStream) && getReplicaIndex(msg) == 0)
+          || (dispatcherContext == null && getReplicaIndex(msg) > 0)) {
+        sendCloseActionForMissingContainer(containerID);
       }
       return ContainerUtils.logAndReturnError(LOG, sce, msg);
     }
@@ -666,11 +674,9 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
   }
 
   /**
-   * A write to an EC container this datanode has lost fails with CONTAINER_MISSING. Unlike Ratis, where the failed
-   * write closes the pipeline, nothing else would close the container, so SCM would keep allocating it: ask SCM to
-   * close it. The action is re-added for later failed writes; the immediate heartbeat is triggered once.
+   * Request closure for each failed write, with an immediate heartbeat on the first request.
    */
-  private void sendCloseActionForMissingEcContainer(long containerID) {
+  private void sendCloseActionForMissingContainer(long containerID) {
     if (context == null) {
       return;
     }
@@ -679,8 +685,8 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
         .setAction(ContainerAction.Action.CLOSE)
         .setReason(ContainerAction.Reason.CONTAINER_UNHEALTHY)
         .build());
-    if (missingEcCloseRequested.add(containerID)) {
-      LOG.warn("Asked SCM to close EC container {}, which is missing on this datanode", containerID);
+    if (missingCloseRequested.add(containerID)) {
+      LOG.warn("Asked SCM to close container {}, which is missing on this datanode", containerID);
       context.getParent().triggerHeartbeat();
     }
   }
