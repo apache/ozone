@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.hdds.scm.storage;
 
+import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.BLOCK_TOKEN_VERIFICATION_FAILED;
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result.CONTAINER_NOT_FOUND;
 import static org.apache.hadoop.hdds.scm.storage.PositionedReadTestHelper.BUFFER_SIZE;
 import static org.apache.hadoop.hdds.scm.storage.PositionedReadTestHelper.SOURCE_SIZE;
@@ -40,12 +41,15 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.RandomUtils;
@@ -72,7 +76,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.stubbing.OngoingStubbing;
 import org.slf4j.event.Level;
 
@@ -93,6 +99,7 @@ public class TestBlockInputStream {
   private Function<BlockID, BlockLocationInfo> refreshFunction;
 
   private OzoneConfiguration conf = new OzoneConfiguration();
+  private OzoneClientConfig clientConfig;
 
   @BeforeEach
   @SuppressWarnings("unchecked")
@@ -101,8 +108,9 @@ public class TestBlockInputStream {
     BlockID blockID = new BlockID(new ContainerBlockID(1, 1));
     checksum = new Checksum(ChecksumType.NONE, CHUNK_SIZE);
     createChunkList(5);
-    OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
+    clientConfig = conf.getObject(OzoneClientConfig.class);
     clientConfig.setChecksumVerify(false);
+    clientConfig.setReadRetryInterval(0);
 
     Pipeline pipeline = MockPipeline.createSingleNodePipeline();
     blockStream = new DummyBlockInputStream(blockID, blockSize, pipeline, null,
@@ -275,14 +283,15 @@ public class TestBlockInputStream {
     BlockID blockID = new BlockID(new ContainerBlockID(1, 1));
     AtomicBoolean isRefreshed = new AtomicBoolean();
     createChunkList(5);
-    OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
-    clientConfig.setChecksumVerify(false);
+    // default retry interval, the retry delay is logged only if it is positive
+    OzoneClientConfig retryDelayConfig = conf.getObject(OzoneClientConfig.class);
+    retryDelayConfig.setChecksumVerify(false);
 
     try (BlockInputStream blockInputStreamWithRetry =
              new DummyBlockInputStreamWithRetry(blockID, blockSize,
                  MockPipeline.createSingleNodePipeline(), null,
                  null, chunks, chunkDataMap, isRefreshed, null,
-                 clientConfig)) {
+                 retryDelayConfig)) {
       assertFalse(isRefreshed.get());
       seekAndVerify(50);
       byte[] b = new byte[200];
@@ -433,8 +442,6 @@ public class TestBlockInputStream {
 
   private BlockInputStream createSubject(BlockID blockID, Pipeline pipeline,
       ChunkInputStream stream) throws IOException {
-    OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
-    clientConfig.setChecksumVerify(false);
     return new DummyBlockInputStream(blockID, blockSize, pipeline, null,
         null, refreshFunction, chunks, null, clientConfig) {
       @Override
@@ -472,6 +479,39 @@ public class TestBlockInputStream {
     }
   }
 
+  @Test
+  public void testUpdateBlockLengthUsesLengthFromDatanodeForUnderConstructionBlock() throws Exception {
+    BlockID blockID = new BlockID(new ContainerBlockID(1, 1));
+    BlockLocationInfo blockInfo =
+        new BlockLocationInfo(new BlockLocationInfo.Builder().setBlockID(blockID).setLength(blockSize - CHUNK_SIZE));
+    blockInfo.setUnderConstruction(true);
+    try (BlockInputStream subject = new BlockInputStream(blockInfo, MockPipeline.createSingleNodePipeline(), null,
+        mock(XceiverClientFactory.class), refreshFunction, clientConfig) {
+      @Override
+      protected ContainerProtos.BlockData getBlockData() {
+        return ContainerProtos.BlockData.newBuilder().setBlockID(getBlockID().getDatanodeBlockIDProtobuf())
+            .addAllChunks(chunks).setSize(blockSize).build();
+      }
+    }) {
+      subject.updateBlockLength();
+      assertEquals(blockSize, subject.getLength());
+    }
+  }
+
+  @Test
+  public void testPositionedReadOfClosedUninitializedStreamFailsWithIOException() throws IOException {
+    BlockID blockID = new BlockID(new ContainerBlockID(1, 1));
+    BlockInputStream subject = new BlockInputStream(
+        new BlockLocationInfo(new BlockLocationInfo.Builder().setBlockID(blockID).setLength(blockSize)),
+        MockPipeline.createSingleNodePipeline(), null, mock(XceiverClientFactory.class), refreshFunction,
+        clientConfig);
+    subject.close();
+
+    // the stream has no client to initialize with, which must be reported as an IOException
+    IOException e = assertThrows(IOException.class, () -> subject.read(0, ByteBuffer.allocate(10)));
+    assertThat(e).hasMessageContaining("closed");
+  }
+
   @ParameterizedTest
   @MethodSource("exceptionsTriggersRefresh")
   public void testRefreshOnReadFailureAfterUnbuffer(IOException ex)
@@ -493,8 +533,6 @@ public class TestBlockInputStream {
         .thenReturn(blockLocationInfo);
     when(blockLocationInfo.getPipeline()).thenReturn(newPipeline);
 
-    OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
-    clientConfig.setChecksumVerify(false);
     BlockInputStream subject = new BlockInputStream(
         new BlockLocationInfo(new BlockLocationInfo.Builder().setBlockID(blockID).setLength(blockSize)),
         pipeline, null, clientFactory, refreshFunction,
@@ -530,12 +568,106 @@ public class TestBlockInputStream {
     }
   }
 
+  /**
+   * The second read first returns the bytes left in the buffer by the first read (none when the first read ends on
+   * a checksum boundary), then needs another ReadChunk, which fails once and is retried.
+   */
+  @ParameterizedTest
+  @CsvSource({"1, false", "1, true", "20, false", "20, true"})
+  void retriedReadReturnsContiguousData(int firstReadLength, boolean byteBuffer) throws Exception {
+    final int readLength = 30;
+    BlockID blockID = new BlockID(new ContainerBlockID(1, 1));
+    AtomicInteger readChunkFailures = new AtomicInteger();
+
+    try (BlockInputStream subject = createSubjectWithFailingReadChunk(blockID, readChunkFailures)) {
+      assertEquals(firstReadLength, subject.read(new byte[firstReadLength], 0, firstReadLength));
+      readChunkFailures.set(1);
+
+      byte[] b = new byte[readLength];
+      int bytesRead = byteBuffer ? subject.read(ByteBuffer.wrap(b)) : subject.read(b, 0, readLength);
+
+      assertEquals(0, readChunkFailures.get());
+      verify(refreshFunction).apply(blockID);
+      assertEquals(readLength, bytesRead);
+      assertThat(b).containsExactly(Arrays.copyOfRange(blockData, firstReadLength, firstReadLength + readLength));
+      assertEquals(firstReadLength + readLength, subject.getPos());
+    }
+  }
+
+  /**
+   * Same as above, but the ReadChunk keeps failing until the retries are exhausted. The failed read must leave the
+   * stream and the buffer where it started, so that a later read continues with the right bytes.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void failedReadLeavesPositionUnchanged(boolean byteBuffer) throws Exception {
+    final int firstReadLength = 1;
+    final int readLength = 30;
+    BlockID blockID = new BlockID(new ContainerBlockID(1, 1));
+    AtomicInteger readChunkFailures = new AtomicInteger();
+
+    try (BlockInputStream subject = createSubjectWithFailingReadChunk(blockID, readChunkFailures)) {
+      assertEquals(firstReadLength, subject.read(new byte[firstReadLength], 0, firstReadLength));
+      readChunkFailures.set(Integer.MAX_VALUE);
+
+      byte[] b = new byte[readLength];
+      ByteBuffer buffer = ByteBuffer.wrap(b);
+      Callable<Integer> read = () -> byteBuffer ? subject.read(buffer) : subject.read(b, 0, readLength);
+      assertThrows(StorageContainerException.class, read::call);
+      assertEquals(firstReadLength, subject.getPos());
+      assertEquals(0, buffer.position());
+
+      readChunkFailures.set(0);
+      assertEquals(readLength, read.call());
+      assertThat(b).containsExactly(Arrays.copyOfRange(blockData, firstReadLength, firstReadLength + readLength));
+    }
+  }
+
+  /**
+   * A block of two chunks with 20 bytes per checksum, read through real {@link ChunkInputStream}s whose ReadChunk
+   * fails while {@code readChunkFailures} is positive.
+   */
+  private BlockInputStream createSubjectWithFailingReadChunk(BlockID blockID, AtomicInteger readChunkFailures)
+      throws Exception {
+    blockSize = 0;
+    checksum = new Checksum(ChecksumType.CRC32, 20);
+    createChunkList(2);
+    return new DummyBlockInputStream(blockID, blockSize,
+        MockPipeline.createSingleNodePipeline(), null, null, refreshFunction, chunks, chunkDataMap, clientConfig) {
+      @Override
+      protected ChunkInputStream createChunkInputStream(ChunkInfo chunkInfo) {
+        // verifyChecksum = true (the default) makes ReadChunk cover whole checksum ranges
+        byte[] data = chunkDataMap.get(chunkInfo.getChunkName());
+        return new DummyChunkInputStream(chunkInfo, null, null, true, data, null) {
+          @Override
+          protected void readChunkDataIntoBuffers(ChunkInfo readChunkInfo) throws IOException {
+            if (readChunkFailures.getAndUpdate(n -> Math.max(n - 1, 0)) > 0) {
+              throw new StorageContainerException("Block token verification failed", BLOCK_TOKEN_VERIFICATION_FAILED);
+            }
+            super.readChunkDataIntoBuffers(readChunkInfo);
+          }
+        };
+      }
+    };
+  }
+
   private static Stream<Arguments> exceptionsTriggersRefresh() {
     return Stream.of(
         Arguments.of(new StorageContainerException(CONTAINER_NOT_FOUND)),
         Arguments.of(new IOException(new ExecutionException(
             new StatusException(Status.UNAVAILABLE))))
     );
+  }
+
+  @Test
+  public void testPositionedReadAtEof() throws Exception {
+    ByteBuffer empty = ByteBuffer.allocate(0);
+    for (long position : new long[] {0, blockSize, blockSize + 1}) {
+      assertEquals(0, blockStream.readPositioned(position, empty));
+      assertEquals(0, blockStream.read(position, empty));
+    }
+    assertEquals(-1, blockStream.readPositioned(blockSize, ByteBuffer.allocate(1)));
+    assertEquals(-1, blockStream.readPositioned(blockSize + 1, ByteBuffer.allocate(1)));
   }
 
   @Test
@@ -572,8 +704,6 @@ public class TestBlockInputStream {
     chunkDataMap.put(chunkName, blockData);
     chunks.add(chunkInfo);
 
-    OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
-    clientConfig.setChecksumVerify(false);
     Pipeline pipeline = MockPipeline.createSingleNodePipeline();
     return new DummyBlockInputStream(blockID, blockSize, pipeline, null,
         null, refreshFunction, chunks, chunkDataMap, clientConfig);

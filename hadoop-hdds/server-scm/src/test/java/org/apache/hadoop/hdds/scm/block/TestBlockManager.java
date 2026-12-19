@@ -18,6 +18,7 @@
 package org.apache.hadoop.hdds.scm.block;
 
 import static org.apache.hadoop.hdds.HddsConfigKeys.HDDS_SCM_SAFEMODE_ENABLED;
+import static org.apache.hadoop.hdds.scm.upgrade.ScmUpgradeTestUtils.mockVersionManager;
 import static org.apache.hadoop.ozone.OzoneConsts.GB;
 import static org.apache.hadoop.ozone.OzoneConsts.MB;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -140,7 +141,7 @@ public class TestBlockManager {
             eventQueue,
             scmContext,
             serviceManager,
-            Clock.system(ZoneOffset.UTC));
+            Clock.system(ZoneOffset.UTC), mockVersionManager());
 
     PipelineProvider mockRatisProvider =
         new MockRatisPipelineProvider(nodeManager,

@@ -47,6 +47,9 @@ import org.slf4j.LoggerFactory;
  *    admin. At this time all machines are running the new bits, and even though this component is finalized,
  *    different types of components may not be. Downgrade is not allowed after this point.
  *
+ * Finalization is serialized within this class rather than relying on callers (for example Ratis) to never invoke it
+ * concurrently. A caller that waits for another finalization to complete sees the versions it finalized as already
+ * finalized and does not finalize them again.
  */
 public abstract class ComponentVersionManager implements Closeable {
   // Apparent version may be updated during the finalization process.
@@ -90,8 +93,22 @@ public abstract class ComponentVersionManager implements Closeable {
   public abstract int getPersistedApparentVersion();
 
   public void finalizeUpgrade() throws UpgradeException {
+    finalizeUpgrade(softwareVersion);
+  }
+
+  /**
+   * Finalizes each version after the current apparent version, up to and including {@code targetVersion}. Does nothing
+   * if {@code targetVersion} is already finalized.
+   *
+   * @param targetVersion The last version to finalize. Must be supported by the software version.
+   */
+  public final synchronized void finalizeUpgrade(ComponentVersion targetVersion) throws UpgradeException {
+    if (!targetVersion.isSupportedBy(softwareVersion)) {
+      throw new IllegalArgumentException("Cannot finalize to version " + targetVersion
+          + " which is newer than software version " + softwareVersion + ".");
+    }
     ComponentVersion prevVersion = apparentVersion;
-    for (ComponentVersion newVersion : getUnfinalizedVersions()) {
+    for (ComponentVersion newVersion : getUnfinalizedVersions(targetVersion)) {
       validateForFinalization(newVersion);
       runUpgradeAction(newVersion);
       persistApparentVersion(newVersion, prevVersion);
@@ -110,16 +127,18 @@ public abstract class ComponentVersionManager implements Closeable {
   public abstract ComponentVersion getVersionForClient();
 
   /**
-   * @return An Iterable of all versions after the current apparent version which still need to be finalized. If this
-   *    component is already finalized, the Iterable will be empty.
+   * @return An Iterable of all versions after the current apparent version, up to and including
+   *    {@code targetVersion}, which still need to be finalized. If {@code targetVersion} is already finalized, the
+   *    Iterable will be empty.
    */
-  private Iterable<ComponentVersion> getUnfinalizedVersions() {
+  private Iterable<ComponentVersion> getUnfinalizedVersions(ComponentVersion targetVersion) {
     return () -> new Iterator<ComponentVersion>() {
       private ComponentVersion currentVersion = apparentVersion;
 
       @Override
       public boolean hasNext() {
-        return currentVersion.nextVersion() != null;
+        ComponentVersion nextVersion = currentVersion.nextVersion();
+        return nextVersion != null && nextVersion.isSupportedBy(targetVersion);
       }
 
       @Override

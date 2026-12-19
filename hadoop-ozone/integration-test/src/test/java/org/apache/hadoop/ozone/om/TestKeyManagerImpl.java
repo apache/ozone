@@ -86,7 +86,6 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
 import org.apache.hadoop.hdds.scm.HddsTestUtils;
-import org.apache.hadoop.hdds.scm.HddsWhiteboxTestUtils;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.MockNodeManager;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline;
@@ -102,7 +101,7 @@ import org.apache.hadoop.hdds.scm.net.NodeSchemaManager;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.protocol.ScmBlockLocationProtocol;
-import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationProtocol;
+import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInterface;
 import org.apache.hadoop.hdds.scm.server.SCMConfigurator;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.utils.db.InMemoryTestTable;
@@ -135,6 +134,7 @@ import org.apache.hadoop.ozone.security.acl.OzoneObjInfo;
 import org.apache.hadoop.ozone.security.acl.RequestContext;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
+import org.apache.ozone.test.HddsWhiteboxTestUtils;
 import org.apache.ratis.util.ExitUtils;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -155,10 +155,10 @@ public class TestKeyManagerImpl {
   @TempDir
   private static File dir;
   private static PrefixManager prefixManager;
-  private static KeyManagerImpl keyManager;
+  private static KeyManager keyManager;
   private static StorageContainerManager scm;
   private static ScmBlockLocationProtocol mockScmBlockLocationProtocol;
-  private static StorageContainerLocationProtocol mockScmContainerClient;
+  private static StorageContainerLocationInternalInterface mockScmContainerClient;
   private static OzoneConfiguration conf;
   private static OMMetadataManager metadataManager;
   private static long scmBlockSize;
@@ -208,14 +208,14 @@ public class TestKeyManagerImpl {
     conf.setLong(OZONE_KEY_PREALLOCATION_BLOCKS_MAX, 10);
 
     mockScmContainerClient =
-        mock(StorageContainerLocationProtocol.class);
+        mock(StorageContainerLocationInternalInterface.class);
     
     OmTestManagers omTestManagers
         = new OmTestManagers(conf, scm.getBlockProtocolServer(),
         mockScmContainerClient);
     om = omTestManagers.getOzoneManager();
     metadataManager = omTestManagers.getMetadataManager();
-    keyManager = (KeyManagerImpl)omTestManagers.getKeyManager();
+    keyManager = omTestManagers.getKeyManager();
     prefixManager = omTestManagers.getPrefixManager();
     writeClient = omTestManagers.getWriteClient();
     rpcClient = omTestManagers.getRpcClient();
@@ -1355,8 +1355,8 @@ public class TestKeyManagerImpl {
 
     OzoneManager ozoneManager = om;
 
-    StorageContainerLocationProtocol sclProtocolMock = mock(
-        StorageContainerLocationProtocol.class);
+    StorageContainerLocationInternalInterface sclProtocolMock = mock(
+        StorageContainerLocationInternalInterface.class);
     OMPerformanceMetrics metrics = mock(OMPerformanceMetrics.class);
 
     List<Long> containerIDs = new ArrayList<>();
@@ -1427,8 +1427,8 @@ public class TestKeyManagerImpl {
     OzoneManager ozoneManager = om;
 
     String errorMessage = "Cannot find container!!";
-    StorageContainerLocationProtocol sclProtocolMock = mock(
-        StorageContainerLocationProtocol.class);
+    StorageContainerLocationInternalInterface sclProtocolMock = mock(
+        StorageContainerLocationInternalInterface.class);
     doThrow(new IOException(errorMessage)).when(sclProtocolMock)
         .getContainerWithPipelineBatch(any());
 
@@ -1465,7 +1465,7 @@ public class TestKeyManagerImpl {
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1491,7 +1491,7 @@ public class TestKeyManagerImpl {
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1510,12 +1510,37 @@ public class TestKeyManagerImpl {
   }
 
   @Test
+  void testReadNonContiguousMultipartPartsByPosition() throws IOException {
+    String keyName = RandomStringUtils.secure().nextAlphabetic(5);
+    initKeyTableForMultipartTest(keyName, VOLUME_NAME, 2, 2, 3, 5);
+    OmKeyArgs.Builder args = createBuilder().setKeyName(keyName);
+
+    OmKeyInfo first = keyManager.getKeyInfo(args.setMultipartUploadPartNumber(1).build(), RESOLVED_BUCKET, "test");
+    assertThat(first.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getContainerID).containsExactly(0L, 1L);
+
+    // Upload part 2 is the first part. A request for the second part must return upload part 3.
+    OmKeyInfo second = keyManager.getKeyInfo(args.setMultipartUploadPartNumber(2).build(), RESOLVED_BUCKET, "test");
+    assertThat(second.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getContainerID).containsExactly(2L);
+
+    OMException ex = assertThrows(OMException.class,
+        () -> keyManager.getKeyInfo(args.setMultipartUploadPartNumber(5).build(), RESOLVED_BUCKET, "test"));
+    assertEquals(OMException.ResultCodes.INVALID_PART, ex.getResult());
+
+    String dbKey = metadataManager.getOzoneKey(VOLUME_NAME, BUCKET_NAME, keyName);
+    OmKeyInfo stored = metadataManager.getKeyTable(BucketLayout.LEGACY).get(dbKey);
+    assertThat(stored.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getPartNumber).containsExactly(2, 2, 3, 5);
+  }
+
+  @Test
   void testGetNotExistedPart() throws IOException {
     String keyName = RandomStringUtils.secure().nextAlphabetic(5);
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1660,13 +1685,13 @@ public class TestKeyManagerImpl {
     assertNull(km.getPreviousSnapshotOzoneDirInfo(volumeId, bucketInfo, currentKeyDir4).apply(prevKM));
   }
 
-  private void initKeyTableForMultipartTest(String keyName, String volume) throws IOException {
+  private void initKeyTableForMultipartTest(String keyName, String volume, int... partNumbers) throws IOException {
     List<OmKeyLocationInfoGroup> locationInfoGroups = new ArrayList<>();
     List<OmKeyLocationInfo> locationInfoList = new ArrayList<>();
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < partNumbers.length; i++) {
       OmKeyLocationInfo locationInfo1 = new OmKeyLocationInfo.Builder()
               .setBlockID(new BlockID(i, i))
-              .setPartNumber(i)
+              .setPartNumber(partNumbers[i])
               .build();
       locationInfoList.add(locationInfo1);
     }

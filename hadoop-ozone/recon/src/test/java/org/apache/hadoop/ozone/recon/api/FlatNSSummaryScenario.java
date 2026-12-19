@@ -23,7 +23,9 @@ import static org.apache.hadoop.ozone.om.helpers.QuotaUtil.getReplicatedSize;
 import static org.apache.hadoop.ozone.recon.OMMetadataManagerTestUtils.getMockOzoneManagerServiceProvider;
 import static org.apache.hadoop.ozone.recon.OMMetadataManagerTestUtils.setConfiguration;
 import static org.apache.hadoop.ozone.recon.OMMetadataManagerTestUtils.writeKeyToOm;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
@@ -180,6 +182,20 @@ public class FlatNSSummaryScenario extends NSSummaryTestScenario {
   private static final long BUCKET_THREE_DATA_SIZE =
       FILE_EIGHT_SIZE + FILE_NINE_SIZE + FILE_TEN_SIZE;
   private static final long BUCKET_FOUR_DATA_SIZE = FILE_ELEVEN_SIZE;
+
+  private static final java.util.Map<String, Long> BUCKET_ONE_EXPECTED_KEYS = java.util.Map.of(
+      KEY_ONE, FILE_ONE_SIZE,
+      KEY_TWO, FILE_TWO_SIZE,
+      KEY_THREE, FILE_THREE_SIZE);
+
+  private static final java.util.Map<String, Long> BUCKET_TWO_EXPECTED_KEYS = java.util.Map.of(
+      KEY_FOUR, FILE_FOUR_SIZE,
+      KEY_FIVE, FILE_FIVE_SIZE);
+
+  private static final java.util.Map<String, Long> BUCKET_THREE_EXPECTED_KEYS = java.util.Map.of(
+      KEY_EIGHT, FILE_EIGHT_SIZE,
+      KEY_NINE, FILE_NINE_SIZE,
+      KEY_TEN, FILE_TEN_SIZE);
 
   public FlatNSSummaryScenario() {
     super("OBS_AND_LEGACY");
@@ -477,27 +493,51 @@ public class FlatNSSummaryScenario extends NSSummaryTestScenario {
 
   /** OBS/Legacy buckets have no sub-paths unless files are explicitly listed. */
   void assertDiskUsageBucketOne(NSSummaryEndpoint endpoint) throws Exception {
-    assertFlatBucketDiskUsage(endpoint, BUCKET_ONE_PATH, 3, BUCKET_ONE_DATA_SIZE);
+    assertFlatBucketDiskUsage(endpoint, BUCKET_ONE_PATH, BUCKET_ONE_DATA_SIZE, BUCKET_ONE_EXPECTED_KEYS);
   }
 
   void assertDiskUsageBucketTwo(NSSummaryEndpoint endpoint) throws Exception {
-    assertFlatBucketDiskUsage(endpoint, BUCKET_TWO_PATH, 2, BUCKET_TWO_DATA_SIZE);
+    assertFlatBucketDiskUsage(endpoint, BUCKET_TWO_PATH, BUCKET_TWO_DATA_SIZE, BUCKET_TWO_EXPECTED_KEYS);
   }
 
   void assertDiskUsageBucketThree(NSSummaryEndpoint endpoint) throws Exception {
-    assertFlatBucketDiskUsage(endpoint, BUCKET_THREE_PATH, 3,
-        BUCKET_THREE_DATA_SIZE);
+    assertFlatBucketDiskUsage(endpoint, BUCKET_THREE_PATH, BUCKET_THREE_DATA_SIZE, BUCKET_THREE_EXPECTED_KEYS);
   }
 
-  private void assertFlatBucketDiskUsage(NSSummaryEndpoint endpoint, String path,
-      int numFiles, long dataSize) throws Exception {
+  private void assertFlatBucketDiskUsage(NSSummaryEndpoint endpoint, String bucketPath,
+      long bucketDataSize, java.util.Map<String, Long> expectedKeysByName) throws Exception {
     DUResponse duBucketResponse =
-        NSSummaryEndpointTestBase.getDiskUsage(endpoint, path, false);
+        NSSummaryEndpointTestBase.getDiskUsage(endpoint, bucketPath, false);
     assertEquals(0, duBucketResponse.getCount());
+    assertEquals(bucketDataSize, duBucketResponse.getSize());
+
     DUResponse withFiles = (DUResponse) endpoint
-        .getDiskUsage(path, true, false, false).getEntity();
-    assertEquals(numFiles, withFiles.getCount());
-    assertEquals(dataSize, duBucketResponse.getSize());
+        .getDiskUsage(bucketPath, true, false, false).getEntity();
+    assertEquals(expectedKeysByName.size(), withFiles.getCount());
+
+    assertThat(withFiles.getDuData()).extracting(DUResponse.DiskUsage::getSubpath)
+        .containsExactlyInAnyOrderElementsOf(expectedKeysByName.keySet());
+
+    for (DUResponse.DiskUsage row : withFiles.getDuData()) {
+      String keyName = row.getSubpath();
+      assertTrue(row.isKey(), keyName);
+      assertEquals(expectedKeysByName.get(keyName).longValue(), row.getSize(), keyName);
+
+      // EntityHandler collapses slashes before resolving the entity type, so a slash-only key path resolves to
+      // the bucket. Listing is still verified above.
+      if (isSlashOnlyKeyName(keyName)) {
+        continue;
+      }
+      String keyPath = bucketPath + OzoneConsts.OM_KEY_PREFIX + keyName;
+      DUResponse keyDu = NSSummaryEndpointTestBase.getDiskUsage(endpoint, keyPath, false);
+      assertEquals(ResponseStatus.OK, keyDu.getStatus(), keyPath);
+      assertEquals(0, keyDu.getCount(), keyPath);
+      assertEquals(row.getSize(), keyDu.getSize(), keyPath);
+    }
+  }
+
+  private static boolean isSlashOnlyKeyName(String keyName) {
+    return keyName.chars().allMatch(c -> c == '/');
   }
 
   @Override

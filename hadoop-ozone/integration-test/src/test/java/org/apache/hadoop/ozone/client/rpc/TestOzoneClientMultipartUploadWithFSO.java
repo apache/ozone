@@ -47,7 +47,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.RandomUtils;
@@ -89,8 +89,8 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.request.util.OMMultipartUploadUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
+import org.apache.ozone.test.ClusterForTests;
 import org.apache.ozone.test.GenericTestUtils;
-import org.apache.ozone.test.NonHATests;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -103,7 +103,7 @@ import org.junit.jupiter.params.provider.CsvSource;
  * This test verifies all the S3 multipart client apis - prefix layout.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-public abstract class TestOzoneClientMultipartUploadWithFSO implements NonHATests.TestCase {
+public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterForTests.TestCase {
 
   private ObjectStore store;
   private MiniOzoneCluster cluster;
@@ -507,8 +507,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements NonHATest
         data.length, 1, uploadID);
     ozoneOutputStream.write(data, 0, data.length);
     ozoneOutputStream.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.close();
 
     OmMultipartCommitUploadPartInfo omMultipartCommitUploadPartInfo =
@@ -518,8 +517,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements NonHATest
     ozoneOutputStream = bucket.createMultipartKey(keyName,
         data.length, 2, uploadID);
     ozoneOutputStream.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.write(data, 0, data.length);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
@@ -1114,7 +1112,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements NonHATest
     uploadPart(s3Bucket, keyName, uploadID, 2,
             generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 98));
 
-    byte[] part3Data = generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 99);
+    byte[] part3Data = "third part".getBytes(UTF_8);
     Pair<String, String> partNameAndETag3 = uploadPart(s3Bucket, keyName,
             uploadID, 3, part3Data);
     // Complete with non-contiguous part numbers {1, 3}, omitting part 2.
@@ -1122,14 +1120,20 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements NonHATest
 
     s3Bucket.completeMultipartUpload(keyName, uploadID, partsMap);
 
-    // Part 3 exists among the object's blocks, so reading it must succeed.
-    OzoneKeyDetails part3 =
-        ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 3);
-    assertEquals(part3Data.length, part3.getDataSize());
+    // GET and HEAD address the second completed part, uploaded as part 3.
+    OzoneKeyDetails part2 = ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 2);
+    assertEquals(part3Data.length, part2.getDataSize());
+    try (OzoneInputStream input = part2.getContent()) {
+      assertThat(IOUtils.toByteArray(input)).isEqualTo(part3Data);
+    }
+    assertEquals(part3Data.length, ozClient.getProxy().headS3Object(s3Bucket.getName(), keyName, 2).getDataSize());
 
-    // Part 2 was omitted at completion, so it does not exist and must fail.
+    assertThat(ozClient.getProxy().headS3ObjectAttributes(s3Bucket.getName(), keyName).getCompletedMultipartPartSizes())
+        .containsOnlyKeys(1, 2).containsEntry(2, (long) part3Data.length);
+
+    // The object has only 2 parts, so part number 3 is out of range.
     OzoneTestUtils.expectOmException(OMException.ResultCodes.INVALID_PART, () ->
-        ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 2));
+        ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 3));
   }
 
   @Test
@@ -1222,8 +1226,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements NonHATest
         data.length, partNumber, uploadID);
     ozoneOutputStream.write(data, 0, data.length);
     ozoneOutputStream.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.close();
 
     OmMultipartCommitUploadPartInfo omMultipartCommitUploadPartInfo =

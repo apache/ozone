@@ -25,11 +25,13 @@ import static org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProt
 import static org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.Type.GetContainerWithPipeline;
 import static org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.Type.GetContainerWithPipelineBatch;
 import static org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.Type.GetExistContainerWithPipelinesInBatch;
+import static org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.Type.GetExistingContainersInBatch;
 import static org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.Type.GetPipeline;
 import static org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.Type.ListContainer;
 import static org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.Type.ListPipelines;
-import static org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationProtocol.ADMIN_COMMAND_TYPE;
-import static org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationProtocol.FOLLOWER_READABLE_COMMAND_TYPES;
+import static org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInterface.ADMIN_COMMAND_TYPE;
+import static org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInterface
+    .FOLLOWER_READABLE_COMMAND_TYPES;
 
 import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
@@ -73,6 +75,8 @@ import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolPro
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ForceExitSafeModeRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ForceExitSafeModeResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerCountResponseProto;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusRequestProto;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerReplicasRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerReplicasResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerRequestProto;
@@ -89,6 +93,8 @@ import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolPro
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetDeletedBlocksTxnSummaryResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetExistContainerWithPipelinesInBatchRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetExistContainerWithPipelinesInBatchResponseProto;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetExistingContainersInBatchRequestProto;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetExistingContainersInBatchResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetFailedDeletedBlocksTxnRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetFailedDeletedBlocksTxnResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetMetricsRequestProto;
@@ -137,6 +143,8 @@ import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolPro
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.StopContainerBalancerResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.StopReplicationManagerRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.StopReplicationManagerResponseProto;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.SubmitContainerIdExportRequestProto;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.SubmitContainerIdExportResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.SuppressContainerRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.SuppressContainerResponseProto;
 import org.apache.hadoop.hdds.scm.DatanodeAdminError;
@@ -144,8 +152,10 @@ import org.apache.hadoop.hdds.scm.ScmInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerListResult;
+import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
+import org.apache.hadoop.hdds.scm.ha.NonRetriableException;
 import org.apache.hadoop.hdds.scm.ha.RatisUtil;
 import org.apache.hadoop.hdds.scm.node.DatanodeInfo;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
@@ -164,7 +174,7 @@ import org.slf4j.LoggerFactory;
 /**
  * This class is the server-side translator that forwards requests received on
  * {@link StorageContainerLocationProtocolPB} to the
- * {@link StorageContainerLocationProtocol} server implementation.
+ * {@link StorageContainerLocationInternalInterface} server implementation.
  */
 @InterfaceAudience.Private
 @SuppressWarnings({"method"})
@@ -185,7 +195,7 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
           + " Please upgrade the client to a version that supports Erasure"
           + " Coded data, and retry!";
 
-  private final StorageContainerLocationProtocol impl;
+  private final StorageContainerLocationInternalInterface impl;
   private final StorageContainerManager scm;
   private static final String ROLE_TYPE = "SCM";
 
@@ -196,12 +206,12 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
   /**
    * Creates a new StorageContainerLocationProtocolServerSideTranslatorPB.
    *
-   * @param impl            {@link StorageContainerLocationProtocol} server
+   * @param impl            {@link StorageContainerLocationInternalInterface} server
    *                        implementation
    * @param protocolMetrics
    */
   public StorageContainerLocationProtocolServerSideTranslatorPB(
-      StorageContainerLocationProtocol impl,
+      StorageContainerLocationInternalInterface impl,
       StorageContainerManager scm,
       ProtocolMessageMetrics<StorageContainerLocationProtocolProtos.Type> protocolMetrics)
       throws IOException {
@@ -231,6 +241,7 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
     boolean checkResponseForECRepConfig = false;
     if (!ClientVersion.ERASURE_CODING_SUPPORT.isSupportedBy(request.getVersion())) {
       if (request.getCmdType() == GetContainer
+          || request.getCmdType() == GetExistingContainersInBatch
           || request.getCmdType() == ListContainer
           || request.getCmdType() == GetContainerWithPipeline
           || request.getCmdType() == GetContainerWithPipelineBatch
@@ -249,6 +260,15 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
         switch (response.getCmdType()) {
         case GetContainer:
           disallowECReplicationConfigInGetContainerResponse(response);
+          break;
+        case GetExistingContainersInBatch:
+          for (HddsProtos.ContainerInfoProto container :
+              response.getGetExistingContainersInBatchResponse().getContainersList()) {
+            if (container.hasEcReplicationConfig()) {
+              throw new SCMException(ERROR_LIST_CONTAINS_EC_REPLICATION_CONFIG,
+                  SCMException.ResultCodes.INTERNAL_ERROR);
+            }
+          }
           break;
         case ListContainer:
           disallowECReplicationConfigInListContainerResponse(response);
@@ -435,6 +455,13 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
             .setStatus(Status.OK)
             .setGetContainerResponse(
                 getContainer(request.getGetContainerRequest()))
+            .build();
+      case GetExistingContainersInBatch:
+        return ScmContainerLocationResponse.newBuilder()
+            .setCmdType(request.getCmdType())
+            .setStatus(Status.OK)
+            .setGetExistingContainersInBatchResponse(
+                getExistingContainersInBatch(request.getGetExistingContainersInBatchRequest()))
             .build();
       case GetContainerToken:
         return ScmContainerLocationResponse.newBuilder()
@@ -776,6 +803,19 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
             .setStatus(Status.OK)
             .setGetPeerUpgradeStatusResponse(getPeerUpgradeStatus(request.getGetPeerUpgradeStatusRequest()))
             .build();
+      case SubmitContainerIdExport:
+        return ScmContainerLocationResponse.newBuilder()
+            .setCmdType(request.getCmdType())
+            .setStatus(Status.OK)
+            .setSubmitContainerIdExportResponse(submitContainerIdExport(request.getSubmitContainerIdExportRequest()))
+            .build();
+      case GetContainerIdExportStatus:
+        return ScmContainerLocationResponse.newBuilder()
+            .setCmdType(request.getCmdType())
+            .setStatus(Status.OK)
+            .setGetContainerIdExportStatusResponse(
+                getContainerIdExportStatus(request.getGetContainerIdExportStatusRequest()))
+            .build();
       default:
         throw new IllegalArgumentException(
             "Unknown command type: " + request.getCmdType());
@@ -853,6 +893,15 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
     return builder.build();
   }
 
+  public GetExistingContainersInBatchResponseProto getExistingContainersInBatch(
+      GetExistingContainersInBatchRequestProto request) throws IOException {
+    GetExistingContainersInBatchResponseProto.Builder builder = GetExistingContainersInBatchResponseProto.newBuilder();
+    for (ContainerInfo container : impl.getExistingContainersInBatch(request.getContainerIDsList())) {
+      builder.addContainers(container.getProtobuf());
+    }
+    return builder.build();
+  }
+
   public GetExistContainerWithPipelinesInBatchResponseProto
       getExistContainerWithPipelinesInBatch(
       GetExistContainerWithPipelinesInBatchRequestProto request,
@@ -908,7 +957,7 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
       // passed Type. Therefore, we must check for replicationConfig.
       if (replicationType == HddsProtos.ReplicationType.EC) {
         if (request.hasEcReplicationConfig()) {
-          repConfig = new ECReplicationConfig(request.getEcReplicationConfig());
+          repConfig = ECReplicationConfig.getInstance(request.getEcReplicationConfig());
         }
       } else {
         if (request.hasFactor()) {
@@ -1470,5 +1519,28 @@ public final class StorageContainerLocationProtocolServerSideTranslatorPB
     return SuppressContainerResponseProto.newBuilder()
         .addAllFailedContainerIDs(failedContainerIDs)
         .build();
+  }
+
+  public SubmitContainerIdExportResponseProto submitContainerIdExport(SubmitContainerIdExportRequestProto request)
+      throws IOException {
+    final ContainerID start = request.hasStartContainerID()
+        ? ContainerID.getFromProtobuf(request.getStartContainerID()) : null;
+    final HddsProtos.LifeCycleState lifeCycleState = request.hasLifecycleState() ? request.getLifecycleState() : null;
+    SimplifiedContainerHealthStateForReporting healthState = null;
+    if (request.hasHealthState()) {
+      try {
+        healthState = SimplifiedContainerHealthStateForReporting.valueOf(request.getHealthState());
+      } catch (IllegalArgumentException e) {
+        throw new NonRetriableException("Unknown health state: " + request.getHealthState());
+      }
+    }
+    final String jobId = impl.submitContainerIdExport(start, lifeCycleState, healthState, request.getMaxRows(),
+        request.getBatchSize(), request.getPartSize(), request.getRequestId());
+    return SubmitContainerIdExportResponseProto.newBuilder().setJobId(jobId).build();
+  }
+
+  public GetContainerIdExportStatusResponseProto getContainerIdExportStatus(
+      GetContainerIdExportStatusRequestProto request) throws IOException {
+    return impl.getContainerIdExportStatus(request.getJobId());
   }
 }

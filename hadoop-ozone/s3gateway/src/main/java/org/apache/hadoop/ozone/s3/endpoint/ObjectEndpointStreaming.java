@@ -26,19 +26,18 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.security.DigestInputStream;
-import java.security.MessageDigest;
 import java.util.Map;
 import java.util.function.Consumer;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
-import javax.xml.bind.DatatypeConverter;
-import org.apache.commons.lang3.tuple.Pair;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.io.OzoneDataStreamOutput;
 import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
@@ -63,7 +62,7 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static Pair<String, Long> put(
+  public static PutResult put(
       OzoneBucket bucket, String keyPath,
       long length, ReplicationConfig replicationConfig,
       int chunkSize, Map<String, String> keyMetadata,
@@ -104,7 +103,7 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static Pair<String, Long> putKeyWithStream(
+  public static PutResult putKeyWithStream(
       OzoneBucket bucket,
       String keyPath,
       long length,
@@ -123,15 +122,15 @@ final class ObjectEndpointStreaming {
     final String amzContentSha256Header = validateSignatureHeader(headers, keyPath, isSignedPayload);
     long writeLen;
     String md5Hash;
+    final OzoneDataStreamOutput streamOutput = openStreamKeyForPut(bucket,
+        keyPath, length, replicationConfig, keyMetadata, tags,
+        writeConditions, derivedKeyPiggyBacking);
     try (S3ObjectStreamingWriteGuard writeGuard =
-        new S3ObjectStreamingWriteGuard(openStreamKeyForPut(bucket,
-            keyPath, length, replicationConfig, keyMetadata, tags,
-            writeConditions, derivedKeyPiggyBacking), length, keyPath)) {
+        new S3ObjectStreamingWriteGuard(streamOutput, length, keyPath)) {
       long metadataLatencyNs = METRICS.updatePutKeyMetadataStats(startNanos);
       writeGuard.onKeyOpened(onKeyOpened);
       writeLen = writeGuard.copyFrom(body, bufferSize);
-      md5Hash = DatatypeConverter.printHexBinary(body.getMessageDigest(OzoneConsts.MD5_HASH).digest())
-          .toLowerCase();
+      md5Hash = Hex.encodeHexString(body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
       perf.appendMetaLatencyNanos(metadataLatencyNs);
       writeGuard.getMetadata().put(OzoneConsts.ETAG, md5Hash);
 
@@ -143,20 +142,11 @@ final class ObjectEndpointStreaming {
         writeGuard.addPreCommit(checkContentMD5Hook);
       }
 
-      // If sha256Digest exists, this request must validate x-amz-content-sha256
-      MessageDigest sha256Digest = body.getMessageDigest(OzoneConsts.FILE_HASH);
-      if (sha256Digest != null) {
-        final String actualSha256 = DatatypeConverter.printHexBinary(
-            sha256Digest.digest()).toLowerCase();
-        CheckedRunnable<IOException> checkSha256Hook = () -> {
-          if (!amzContentSha256Header.equals(actualSha256)) {
-            throw S3ErrorTable.newError(S3ErrorTable.X_AMZ_CONTENT_SHA256_MISMATCH, keyPath);
-          }
-        };
-        writeGuard.addPreCommit(checkSha256Hook);
-      }
+      writeGuard.checkContentSha256(body, amzContentSha256Header);
+      writeGuard.markTransferComplete();
     }
-    return Pair.of(md5Hash, writeLen);
+    return new PutResult(md5Hash, writeLen,
+        streamOutput.getCommitInfo().flatMap(OmKeyCommitInfo::getLifecycleExpiration));
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
@@ -167,9 +157,13 @@ final class ObjectEndpointStreaming {
       boolean derivedKeyPiggyBacking) throws IOException {
     // Only signed multi-chunk uploads ask OM to piggyback the derived key; every
     // other stream PUT passes false.
-    if (writeConditions.hasIfNoneMatch()) {
+    if (writeConditions.isCreateIfAbsent()) {
       return bucket.createStreamKeyIfNotExists(keyPath, length, replicationConfig, keyMetadata, tags,
           derivedKeyPiggyBacking);
+    }
+    if (writeConditions.hasIfNoneMatch()) {
+      return bucket.createStreamKeyIfNoneMatch(keyPath, length, writeConditions.getExcludedETag(), replicationConfig,
+          keyMetadata, tags, derivedKeyPiggyBacking);
     }
     if (writeConditions.hasIfMatch()) {
       return bucket.rewriteStreamKeyIfMatch(keyPath, length, writeConditions.getExpectedETag(),
@@ -207,9 +201,10 @@ final class ObjectEndpointStreaming {
           METRICS.updateCopyKeyMetadataStats(startNanos);
       writeLen = writeGuard.copyFrom(body, bufferSize);
       eTag = reusedETag != null ? reusedETag
-          : DatatypeConverter.printHexBinary(body.getMessageDigest().digest()).toLowerCase();
+          : Hex.encodeHexString(body.getMessageDigest().digest());
       perf.appendMetaLatencyNanos(metadataLatencyNs);
       writeGuard.getMetadata().put(OzoneConsts.ETAG, eTag);
+      writeGuard.markTransferComplete();
     }
 
     return new CopyResult(eTag, writeLen, streamOutput.getModificationTime());
@@ -231,8 +226,8 @@ final class ObjectEndpointStreaming {
         long metadataLatencyNs = METRICS.updatePutKeyMetadataStats(startNanos);
         writeGuard.onKeyOpened(onKeyOpened);
         long putLength = writeGuard.copyFrom(body, chunkSize);
-        eTag = DatatypeConverter.printHexBinary(
-            body.getMessageDigest(OzoneConsts.MD5_HASH).digest()).toLowerCase();
+        eTag = Hex.encodeHexString(
+            body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
         String clientContentMD5 = headers.getHeaderString(S3Consts.CHECKSUM_HEADER);
         if (clientContentMD5 != null) {
           CheckedRunnable<IOException> checkContentMD5Hook = () -> {
@@ -240,10 +235,12 @@ final class ObjectEndpointStreaming {
           };
           writeGuard.addPreCommit(checkContentMD5Hook);
         }
+        writeGuard.checkContentSha256(body, headers.getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
         writeGuard.getMetadata().put(OzoneConsts.ETAG, eTag);
         METRICS.incPutKeySuccessLength(putLength);
         perf.appendMetaLatencyNanos(metadataLatencyNs);
         perf.appendSizeBytes(putLength);
+        writeGuard.markTransferComplete();
       }
     } catch (OMException ex) {
       if (ex.getResult() ==

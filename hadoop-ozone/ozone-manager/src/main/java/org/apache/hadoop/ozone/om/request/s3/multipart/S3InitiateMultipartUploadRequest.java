@@ -38,6 +38,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
@@ -98,8 +99,16 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
 
     generateRequiredEncryptionInfo(keyArgs, newKeyArgs, ozoneManager);
 
-    KeyArgs resolvedArgs = resolveBucketAndCheckKeyAcls(newKeyArgs.build(),
-        ozoneManager, ACLType.CREATE);
+    KeyArgs newKeyArgsProto = newKeyArgs.build();
+    KeyArgs resolvedArgs;
+    try {
+      resolvedArgs = resolveBucketAndCheckKeyAcls(newKeyArgsProto, ozoneManager, ACLType.CREATE);
+    } catch (IOException ex) {
+      // The upload ID generated above is not audited, as no upload exists for a rejected request.
+      markForAudit(ozoneManager.getAuditLogger(), buildAuditMessage(OMAction.INITIATE_MULTIPART_UPLOAD,
+          buildKeyArgsAuditMap(newKeyArgsProto), ex, getOmRequest().getUserInfo()));
+      throw ex;
+    }
     int schemaVersion = resolveMultipartSchemaVersion(ozoneManager);
     MultipartInfoInitiateRequest.Builder requestBuilder =
         multipartInfoInitiateRequest.toBuilder()
@@ -232,14 +241,16 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
           new CacheKey<>(multipartKey),
           CacheValue.get(transactionLogIndex, multipartKeyInfo));
 
+      MultipartInfoInitiateResponse.Builder initiateResponse = MultipartInfoInitiateResponse.newBuilder()
+          .setVolumeName(requestedVolume)
+          .setBucketName(requestedBucket)
+          .setKeyName(keyName)
+          .setMultipartUploadID(keyArgs.getMultipartUploadID());
+      addLifecycleAbortInfo(initiateResponse, ozoneManager, volumeName, bucketName, keyName, omKeyInfo);
+
       omClientResponse =
           new S3InitiateMultipartUploadResponse(
-              omResponse.setInitiateMultiPartUploadResponse(
-                  MultipartInfoInitiateResponse.newBuilder()
-                      .setVolumeName(requestedVolume)
-                      .setBucketName(requestedBucket)
-                      .setKeyName(keyName)
-                      .setMultipartUploadID(keyArgs.getMultipartUploadID()))
+              omResponse.setInitiateMultiPartUploadResponse(initiateResponse)
                   .build(), multipartKeyInfo, omKeyInfo, getBucketLayout());
 
       result = Result.SUCCESS;
@@ -261,6 +272,19 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
             bucketName, keyName, exception, result);
 
     return omClientResponse;
+  }
+
+  /**
+   * Sets in the response when the multipart upload becomes eligible for abort under the bucket lifecycle
+   * configuration, for the S3 x-amz-abort-date and x-amz-abort-rule-id headers, if a rule applies to it.
+   */
+  protected void addLifecycleAbortInfo(MultipartInfoInitiateResponse.Builder response, OzoneManager ozoneManager,
+      String volumeName, String bucketName, String keyName, OmKeyInfo omKeyInfo) {
+    LifecycleAbortInfo abortInfo = OMMultipartUploadUtils.getLifecycleAbortInfo(ozoneManager, volumeName, bucketName,
+        keyName, omKeyInfo.getCreationTime(), () -> omKeyInfo, LOG);
+    if (abortInfo != null) {
+      response.setLifecycleAbort(abortInfo.getProtobuf());
+    }
   }
 
   @SuppressWarnings("parameternumber")

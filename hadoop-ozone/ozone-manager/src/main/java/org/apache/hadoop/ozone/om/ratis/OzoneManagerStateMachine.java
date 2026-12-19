@@ -23,6 +23,8 @@ import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -35,6 +37,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.NettyMetrics;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.ozone.audit.AuditLogger;
@@ -96,8 +99,12 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   private volatile OzoneManagerDoubleBuffer ozoneManagerDoubleBuffer;
   private final ExecutorService executorService;
   private final ExecutorService installSnapshotExecutor;
-  private final boolean isTracingEnabled;
   private final AtomicInteger statePausedCount = new AtomicInteger(0);
+  private final Object applyTransactionMonitor = new Object();
+  private volatile boolean applyTransactionPaused = false;
+  private int inFlightApplyTransactions = 0;
+  // Highest index whose apply was rejected while paused. Reset when a pause starts (not by a nested pause).
+  private long lastRejectedApplyIndex = RaftLog.INVALID_LOG_INDEX;
   private final String threadPrefix;
 
   /**
@@ -113,9 +120,7 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
 
   private final NettyMetrics nettyMetrics;
 
-  public OzoneManagerStateMachine(OzoneManagerRatisServer ratisServer,
-      boolean isTracingEnabled) throws IOException {
-    this.isTracingEnabled = isTracingEnabled;
+  public OzoneManagerStateMachine(OzoneManagerRatisServer ratisServer) throws IOException {
     this.ozoneManager = ratisServer.getOzoneManager();
 
     loadSnapshotInfoFromDB();
@@ -142,7 +147,6 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       RequestHandler handler,
       ExecutorService executorService,
       NettyMetrics nettyMetrics) {
-    this.isTracingEnabled = false;
     this.ozoneManager = ozoneManager;
     this.threadPrefix = "";
     this.ozoneManagerDoubleBuffer = doubleBuffer;
@@ -198,6 +202,13 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   }
 
   @Override
+  public void notifyLogFailed(Throwable cause, RaftProtos.LogEntryProto failedEntry) {
+    // Ratis fails every later write to this log until restart, so the OM could neither lead nor catch up.
+    final String entry = failedEntry == null ? "a log segment" : String.valueOf(TermIndex.valueOf(failedEntry));
+    ExitUtils.terminate(1, "OM Ratis log failed at " + entry + ", terminating OM.", cause, LOG);
+  }
+
+  @Override
   public void notifyNotLeader(Collection<TransactionContext> pendingEntries) {
     LOG.info("current leader OM steps down.");
     OMMetrics metrics = ozoneManager.getMetrics();
@@ -220,8 +231,6 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
 
     // Update the previous leader for next time
     previousLeaderId = newLeaderId;
-    // Initialize OMHAMetrics
-    ozoneManager.omHAMetricsInit(newLeaderId.toString());
     // Notify OM service of leader change
     ozoneManager.getOMServiceManager().notifyStatusChanged();
 
@@ -434,12 +443,39 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       // lastAppliedIndex in OzoneManager StateMachine, even if other
       // executor has completed the transactions with id more.
 
-      //if there are too many pending requests, wait for doubleBuffer flushing
-      ozoneManagerDoubleBuffer.acquireUnFlushedTransactions(1);
+      if (!tryEnterApplyTransaction(termIndex.getIndex())) {
+        return completeExceptionally(new IOException("Cannot apply transaction while state machine is paused."));
+      }
+      final Span span = request.getTraceID().isEmpty() ? Span.getInvalid()
+          : TracingUtil.importAndCreateSpan("OzoneManagerStateMachine.applyTransaction", request.getTraceID());
+      try {
+        //if there are too many pending requests, wait for doubleBuffer flushing
+        ozoneManagerDoubleBuffer.acquireUnFlushedTransactions(1);
+      } catch (Exception ex) {
+        exitApplyTransaction(span, ex);
+        throw ex;
+      }
 
-      return CompletableFuture.supplyAsync(() -> runCommand(request, termIndex), executorService)
-          .thenApply(this::processResponse);
+      final CompletableFuture<OMResponse> runFuture;
+      try {
+        runFuture = CompletableFuture.supplyAsync(() -> {
+          try (Scope ignored = span.makeCurrent()) {
+            return runCommand(request, termIndex);
+          } finally {
+            exitApplyTransaction(span, null);
+          }
+        }, executorService);
+      } catch (RuntimeException ex) {
+        ozoneManagerDoubleBuffer.releaseUnFlushedTransactions(1);
+        exitApplyTransaction(span, ex);
+        throw ex;
+      }
+
+      return runFuture.thenApply(this::processResponse);
     } catch (Exception e) {
+      if (e instanceof InterruptedException) {
+        Thread.currentThread().interrupt();
+      }
       return completeExceptionally(e);
     }
   }
@@ -485,19 +521,37 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   }
 
   @Override
-  public synchronized void pause() {
-    LOG.info("OzoneManagerStateMachine is pausing");
-    statePausedCount.incrementAndGet();
-    final LifeCycle.State state = getLifeCycleState();
-    if (state == LifeCycle.State.PAUSED) {
-      return;
-    }
-    if (state != LifeCycle.State.NEW) {
-      getLifeCycle().transition(LifeCycle.State.PAUSING);
-      getLifeCycle().transition(LifeCycle.State.PAUSED);
+  public void pause() {
+    synchronized (this) {
+      LOG.info("OzoneManagerStateMachine is pausing");
+      statePausedCount.incrementAndGet();
+      final LifeCycle.State state = getLifeCycleState();
+      if (state == LifeCycle.State.PAUSED) {
+        return;
+      }
+      if (state != LifeCycle.State.NEW) {
+        getLifeCycle().transition(LifeCycle.State.PAUSING);
+        getLifeCycle().transition(LifeCycle.State.PAUSED);
+      }
     }
 
-    ozoneManagerDoubleBuffer.stop();
+    pauseApplyTransaction();
+    boolean interrupted = false;
+    while (true) {
+      try {
+        ozoneManagerDoubleBuffer.awaitFlush();
+        break;
+      } catch (InterruptedException ex) {
+        interrupted = true;
+        LOG.warn("Interrupted while waiting for OM double buffer to flush during pause.", ex);
+      }
+    }
+    if (interrupted) {
+      Thread.currentThread().interrupt();
+    }
+    synchronized (this) {
+      ozoneManagerDoubleBuffer.stop();
+    }
   }
 
   /**
@@ -507,15 +561,28 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
    */
   public synchronized void unpause(long newLastAppliedSnaphsotIndex,
       long newLastAppliedSnapShotTermIndex) {
+    unpause(newLastAppliedSnaphsotIndex, newLastAppliedSnapShotTermIndex, false);
+  }
+
+  /**
+   * Same as {@link #unpause(long, long)}. If oldDbKept, Ratis does not reload the state machine, so it never
+   * retries an apply rejected while paused: if one is above the restored index, keep rejecting applies and throw.
+   */
+  public synchronized void unpause(long newLastAppliedSnaphsotIndex,
+      long newLastAppliedSnapShotTermIndex, boolean oldDbKept) {
     if (statePausedCount.decrementAndGet() == 0) {
-      getLifeCycle().startAndTransition(() -> {
-        this.ozoneManagerDoubleBuffer = buildDoubleBufferForRatis();
-        restoreLastAppliedTermIndex(TermIndex.valueOf(
-            newLastAppliedSnapShotTermIndex, newLastAppliedSnaphsotIndex));
-        LOG.info("{}: OzoneManagerStateMachine un-pause completed. " +
-            "newLastAppliedSnapshotIndex: {}, newLastAppliedSnapShotTermIndex: {}",
-                getId(), newLastAppliedSnaphsotIndex, newLastAppliedSnapShotTermIndex);
-      });
+      try {
+        getLifeCycle().startAndTransition(() -> {
+          this.ozoneManagerDoubleBuffer = buildDoubleBufferForRatis();
+          restoreLastAppliedTermIndex(TermIndex.valueOf(
+              newLastAppliedSnapShotTermIndex, newLastAppliedSnaphsotIndex));
+          LOG.info("{}: OzoneManagerStateMachine un-pause completed. " +
+                  "newLastAppliedSnapshotIndex: {}, newLastAppliedSnapShotTermIndex: {}",
+              getId(), newLastAppliedSnaphsotIndex, newLastAppliedSnapShotTermIndex);
+        });
+      } finally {
+        resumeApplyTransaction(oldDbKept ? newLastAppliedSnaphsotIndex : Long.MAX_VALUE);
+      }
     }
   }
 
@@ -529,7 +596,6 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
         .setMaxUnFlushedTransactionCount(maxUnFlushedTransactionCount)
         .setThreadPrefix(threadPrefix)
         .setS3SecretManager(ozoneManager.getS3SecretManager())
-        .enableTracing(isTracingEnabled)
         .build()
         .start();
   }
@@ -719,16 +785,17 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   }
 
   @VisibleForTesting
-  public void setHandler(OzoneManagerRequestHandler handler) {
+  public void setHandler(RequestHandler handler) {
     this.handler = handler;
   }
 
   @VisibleForTesting
-  public OzoneManagerRequestHandler getHandler() {
-    return (OzoneManagerRequestHandler) this.handler;
+  public RequestHandler getHandler() {
+    return this.handler;
   }
 
   public void stop() {
+    resumeApplyTransaction();
     ozoneManagerDoubleBuffer.stop();
     HadoopExecutors.shutdown(executorService, LOG, 5, TimeUnit.SECONDS);
     HadoopExecutors.shutdown(installSnapshotExecutor, LOG, 5, TimeUnit.SECONDS);
@@ -746,8 +813,86 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
     ozoneManagerDoubleBuffer.awaitFlush();
   }
 
+  /** Wait until the state machine has applied and flushed up to the given index. */
+  public void awaitApplied(long index) throws IOException {
+    while (getLastAppliedTermIndex().getIndex() < index) {
+      if (ozoneManager.isStopped()) {
+        throw new IOException("OzoneManager is already stopped: " + ozoneManager.getNodeDetails());
+      }
+      try {
+        ozoneManagerDoubleBuffer.awaitFlush();
+      } catch (InterruptedException e) {
+        throw IOUtils.toInterruptedIOException("Interrupted ozoneManagerDoubleBuffer.awaitFlush", e);
+      }
+    }
+  }
+
   @VisibleForTesting
   public OzoneManagerDoubleBuffer getOzoneManagerDoubleBuffer() {
     return ozoneManagerDoubleBuffer;
+  }
+
+  private void pauseApplyTransaction() {
+    synchronized (applyTransactionMonitor) {
+      if (applyTransactionPaused) {
+        return;
+      }
+      applyTransactionPaused = true;
+      lastRejectedApplyIndex = RaftLog.INVALID_LOG_INDEX;
+      boolean interrupted = false;
+      while (inFlightApplyTransactions > 0) {
+        try {
+          applyTransactionMonitor.wait();
+        } catch (InterruptedException ex) {
+          LOG.warn("Interrupted while waiting for in-flight apply transactions to complete.");
+          interrupted = true;
+        }
+      }
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
+  }
+
+  private void resumeApplyTransaction() {
+    resumeApplyTransaction(Long.MAX_VALUE);
+  }
+
+  private void resumeApplyTransaction(long restoredIndex) {
+    synchronized (applyTransactionMonitor) {
+      if (!applyTransactionPaused) {
+        return;
+      }
+      if (lastRejectedApplyIndex > restoredIndex) {
+        throw new IllegalStateException("Transactions up to index " + lastRejectedApplyIndex
+            + " were rejected while the state machine was paused, above the restored index " + restoredIndex);
+      }
+      applyTransactionPaused = false;
+      applyTransactionMonitor.notifyAll();
+    }
+  }
+
+  private boolean tryEnterApplyTransaction(long index) {
+    synchronized (applyTransactionMonitor) {
+      if (applyTransactionPaused) {
+        lastRejectedApplyIndex = Math.max(lastRejectedApplyIndex, index);
+        return false;
+      }
+      inFlightApplyTransactions++;
+      return true;
+    }
+  }
+
+  private void exitApplyTransaction(Span span, Throwable error) {
+    if (error != null) {
+      TracingUtil.recordError(span, error);
+    }
+    synchronized (applyTransactionMonitor) {
+      inFlightApplyTransactions--;
+      if (inFlightApplyTransactions == 0) {
+        applyTransactionMonitor.notifyAll();
+      }
+    }
+    span.end();
   }
 }

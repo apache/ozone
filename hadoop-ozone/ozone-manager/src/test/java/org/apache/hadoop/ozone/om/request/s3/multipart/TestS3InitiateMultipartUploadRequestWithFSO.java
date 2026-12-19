@@ -19,7 +19,9 @@ package org.apache.hadoop.ozone.om.request.s3.multipart;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -27,12 +29,17 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import org.apache.hadoop.hdds.client.RatisReplicationConfig;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmLCAbortIncompleteMultipartUpload;
+import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
@@ -40,6 +47,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests S3 Initiate Multipart Upload request.
@@ -72,6 +81,14 @@ public class TestS3InitiateMultipartUploadRequestWithFSO
     tags.put("tag-key1", "tag-value1");
     tags.put("tag-key2", "tag-value2");
 
+    when(ozoneManager.getKeyLifecycleServiceConfig().isEnabled()).thenReturn(true);
+    addLifecycleRuleToDB(volumeName, bucketName, new OmLCRule.Builder()
+        .setId("abort-7d")
+        .setEnabled(true)
+        .setPrefix("a/b/")
+        .setAction(new OmLCAbortIncompleteMultipartUpload.Builder().setDaysAfterInitiation(7).build())
+        .build());
+
     final long volumeId = omMetadataManager.getVolumeId(volumeName);
     final long bucketId = omMetadataManager.getBucketId(volumeName,
             bucketName);
@@ -86,6 +103,11 @@ public class TestS3InitiateMultipartUploadRequestWithFSO
 
     assertEquals(OzoneManagerProtocolProtos.Status.OK,
         omClientResponse.getOMResponse().getStatus());
+    OzoneManagerProtocolProtos.LifecycleAbortInfo abortInfo =
+        omClientResponse.getOMResponse().getInitiateMultiPartUploadResponse().getLifecycleAbort();
+    assertEquals(modifiedRequest.getInitiateMultiPartUploadRequest().getKeyArgs().getModificationTime()
+        + TimeUnit.DAYS.toMillis(7), abortInfo.getAbortTime());
+    assertEquals("abort-7d", abortInfo.getRuleId());
 
     long parentID = verifyDirectoriesInDB(dirs, volumeId, bucketId);
 
@@ -144,6 +166,50 @@ public class TestS3InitiateMultipartUploadRequestWithFSO
             .getKeyArgs().getModificationTime(),
         omKeyInfo
             .getCreationTime());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"file/child", "file/missing/child", "file"})
+  public void testInitiateMultipartUploadWithExistingFile(String keyName) throws Exception {
+    String volumeName = UUID.randomUUID().toString();
+    String bucketName = UUID.randomUUID().toString();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
+    OmKeyInfo fileInfo = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, "file",
+        RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE))
+        .setParentObjectID(bucketId).build();
+    OMRequestTestUtils.addFileToKeyTable(false, false, "file", fileInfo, 0L, 0L, omMetadataManager);
+
+    OMRequest request = doPreExecuteInitiateMPUWithFSO(volumeName, bucketName, keyName);
+    OMClientResponse response = getS3InitiateMultipartUploadReq(request).validateAndUpdateCache(ozoneManager, 100L);
+    boolean overwrite = keyName.equals("file");
+    assertEquals(overwrite ? OzoneManagerProtocolProtos.Status.OK : OzoneManagerProtocolProtos.Status.NOT_A_FILE,
+        response.getOMResponse().getStatus());
+    if (!overwrite) {
+      String uploadId = request.getInitiateMultiPartUploadRequest().getKeyArgs().getMultipartUploadID();
+      assertNull(omMetadataManager.getMultipartInfoTable()
+          .get(omMetadataManager.getMultipartKey(volumeName, bucketName, keyName, uploadId)));
+      assertNull(omMetadataManager.getOpenKeyTable(getBucketLayout()).get(omMetadataManager.getMultipartKey(
+          omMetadataManager.getVolumeId(volumeName), bucketId, bucketId, "child", uploadId)));
+      assertEquals(0L, omMetadataManager.getBucketTable()
+          .get(omMetadataManager.getBucketKey(volumeName, bucketName)).getUsedNamespace());
+    }
+  }
+
+  @Test
+  public void testInitiateMultipartUploadOnDirectory() throws Exception {
+    String volumeName = UUID.randomUUID().toString();
+    String bucketName = UUID.randomUUID().toString();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, "dir", omMetadataManager);
+
+    OMRequest request = doPreExecuteInitiateMPUWithFSO(volumeName, bucketName, "dir");
+    OMClientResponse response = getS3InitiateMultipartUploadReq(request).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.NOT_A_FILE, response.getOMResponse().getStatus());
+    String uploadId = request.getInitiateMultiPartUploadRequest().getKeyArgs().getMultipartUploadID();
+    assertNull(omMetadataManager.getMultipartInfoTable()
+        .get(omMetadataManager.getMultipartKey(volumeName, bucketName, "dir", uploadId)));
   }
 
   private long verifyDirectoriesInDB(List<String> dirs, final long volumeId,

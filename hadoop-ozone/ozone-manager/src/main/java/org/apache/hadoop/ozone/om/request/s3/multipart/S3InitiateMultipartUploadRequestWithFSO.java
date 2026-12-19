@@ -18,7 +18,6 @@
 package org.apache.hadoop.ozone.om.request.s3.multipart;
 
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
-import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.DIRECTORY_EXISTS;
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
@@ -33,7 +32,6 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneConfigUtil;
 import org.apache.hadoop.ozone.om.OzoneManager;
-import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
@@ -112,7 +110,7 @@ public class S3InitiateMultipartUploadRequestWithFSO
               keyName, Paths.get(keyName));
 
       // check if the directory already existed in OM
-      checkDirectoryResult(keyName, pathInfoFSO.getDirectoryResult());
+      OMFileRequest.checkDirectoryResult(keyName, true, pathInfoFSO.getDirectoryResult());
 
       final OmBucketInfo bucketInfo = getBucketInfoForUpdate(omMetadataManager,
           volumeName, bucketName);
@@ -217,14 +215,16 @@ public class S3InitiateMultipartUploadRequestWithFSO
       omMetadataManager.getBucketTable().addCacheEntry(
           omMetadataManager.getBucketKey(volumeName, bucketName), bucketInfo, transactionLogIndex);
 
+      MultipartInfoInitiateResponse.Builder initiateResponse = MultipartInfoInitiateResponse.newBuilder()
+          .setVolumeName(requestedVolume)
+          .setBucketName(requestedBucket)
+          .setKeyName(keyName)
+          .setMultipartUploadID(keyArgs.getMultipartUploadID());
+      addLifecycleAbortInfo(initiateResponse, ozoneManager, volumeName, bucketName, keyName, omKeyInfo);
+
       omClientResponse =
           new S3InitiateMultipartUploadResponseWithFSO(
-              omResponse.setInitiateMultiPartUploadResponse(
-                  MultipartInfoInitiateResponse.newBuilder()
-                      .setVolumeName(requestedVolume)
-                      .setBucketName(requestedBucket)
-                      .setKeyName(keyName)
-                      .setMultipartUploadID(keyArgs.getMultipartUploadID()))
+              omResponse.setInitiateMultiPartUploadResponse(initiateResponse)
                   .build(), multipartKeyInfo, omKeyInfo, multipartKey,
               missingParentInfos, getBucketLayout(), volumeId, bucketId,
               bucketInfo.copyObject());
@@ -248,20 +248,5 @@ public class S3InitiateMultipartUploadRequestWithFSO
             bucketName, keyName, exception, result);
 
     return omClientResponse;
-  }
-
-  /**
-   * Verify om directory result.
-   *
-   * @param keyName           key name
-   * @param omDirectoryResult directory result
-   * @throws OMException if file or directory or file exists in the given path
-   */
-  private void checkDirectoryResult(String keyName,
-      OMFileRequest.OMDirectoryResult omDirectoryResult) throws OMException {
-    if (omDirectoryResult == DIRECTORY_EXISTS) {
-      throw new OMException("Can not write to directory: " + keyName,
-              OMException.ResultCodes.NOT_A_FILE);
-    }
   }
 }

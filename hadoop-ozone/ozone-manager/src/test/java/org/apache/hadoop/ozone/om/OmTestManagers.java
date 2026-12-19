@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.om;
 
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_HA_PREFIX;
 import static org.apache.ozone.test.GenericTestUtils.waitFor;
 import static org.mockito.Mockito.mock;
 
@@ -24,11 +25,10 @@ import java.io.IOException;
 import java.util.concurrent.TimeoutException;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
-import org.apache.hadoop.hdds.scm.HddsWhiteboxTestUtils;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.client.ScmTopologyClient;
 import org.apache.hadoop.hdds.scm.protocol.ScmBlockLocationProtocol;
-import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationProtocol;
+import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInterface;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenSecretManager;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.ozone.client.OzoneClient;
@@ -36,6 +36,8 @@ import org.apache.hadoop.ozone.client.OzoneClientFactory;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer.RaftServerStatus;
 import org.apache.hadoop.security.authentication.client.AuthenticationException;
+import org.apache.ozone.test.HddsWhiteboxTestUtils;
+import org.apache.ratis.server.RaftServerConfigKeys;
 
 /**
  * Test utility for creating a dummy OM, the associated
@@ -96,15 +98,19 @@ public final class OmTestManagers {
 
   public OmTestManagers(OzoneConfiguration conf,
                         ScmBlockLocationProtocol blockClient,
-                        StorageContainerLocationProtocol containerClient)
+                        StorageContainerLocationInternalInterface containerClient)
       throws AuthenticationException, IOException, InterruptedException, TimeoutException {
     if (containerClient == null) {
-      containerClient = mock(StorageContainerLocationProtocol.class);
+      containerClient = mock(StorageContainerLocationInternalInterface.class);
     }
     scmBlockClient = blockClient != null ? blockClient :
         new ScmBlockLocationTestingClient(null, null, 0);
 
     conf.set(ScmConfigKeys.OZONE_SCM_CLIENT_ADDRESS_KEY, "127.0.0.1:0");
+    conf.setIfUnset(OMConfigKeys.OZONE_OM_S3_GPRC_SERVER_ENABLED, "false");
+    // A single-node OM does not need to wait for the default election timeout before electing itself.
+    conf.setIfUnset(OZONE_OM_HA_PREFIX + "." + RaftServerConfigKeys.Rpc.FIRST_ELECTION_TIMEOUT_MIN_KEY, "100ms");
+    conf.setIfUnset(OZONE_OM_HA_PREFIX + "." + RaftServerConfigKeys.Rpc.FIRST_ELECTION_TIMEOUT_MAX_KEY, "200ms");
     DefaultMetricsSystem.setMiniClusterMode(true);
     OMStorage omStorage = new OMStorage(conf);
     omStorage.setClusterId("omtest");
@@ -137,9 +143,9 @@ public final class OmTestManagers {
         .getObjectStore().getClientProxy().getOzoneManagerClient();
     metadataManager = (OmMetadataManagerImpl) HddsWhiteboxTestUtils
         .getInternalState(om, "metadataManager");
-    volumeManager = (VolumeManagerImpl)HddsWhiteboxTestUtils
+    volumeManager = (VolumeManager)HddsWhiteboxTestUtils
         .getInternalState(om, "volumeManager");
-    bucketManager = (BucketManagerImpl)HddsWhiteboxTestUtils
+    bucketManager = (BucketManager)HddsWhiteboxTestUtils
         .getInternalState(om, "bucketManager");
     prefixManager = (PrefixManagerImpl)HddsWhiteboxTestUtils
         .getInternalState(om, "prefixManager");

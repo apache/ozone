@@ -34,16 +34,13 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import javax.ws.rs.container.ContainerRequestContext;
 import javax.ws.rs.core.MultivaluedMap;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.signature.AWSSignatureProcessor.LowerCaseKeyStringMap;
 import org.apache.hadoop.ozone.s3.util.S3Utils;
-import org.apache.kerby.util.Hex;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -64,6 +61,14 @@ public final class StringToSignProducer {
   public static final DateTimeFormatter TIME_FORMATTER =
       DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
           .withZone(ZoneOffset.UTC);
+
+  private static final ThreadLocal<MessageDigest> SHA256 = ThreadLocal.withInitial(() -> {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new RuntimeException(e);
+    }
+  });
 
   private StringToSignProducer() {
   }
@@ -139,9 +144,10 @@ public final class StringToSignProducer {
   }
 
   public static String hash(String payload) throws NoSuchAlgorithmException {
-    MessageDigest md = MessageDigest.getInstance("SHA-256");
+    MessageDigest md = SHA256.get();
+    md.reset();
     md.update(payload.getBytes(UTF_8));
-    return Hex.encode(md.digest()).toLowerCase();
+    return Hex.encodeHexString(md.digest());
   }
 
   @VisibleForTesting
@@ -154,9 +160,8 @@ public final class StringToSignProducer {
       String payloadHash
   ) throws OS3Exception {
 
-    Iterable<String> parts = split("/", uri);
     List<String> encParts = new ArrayList<>();
-    for (String p : parts) {
+    for (String p : StringUtils.splitPreserveAllTokens(uri, '/')) {
       encParts.add(urlEncode(p));
     }
     String canonicalUri = join("/", encParts);
@@ -210,26 +215,6 @@ public final class StringToSignProducer {
     return result.toString();
   }
 
-  /**
-   * Returns matching strings.
-   *
-   * @param regex Regular expression to split by
-   * @param whole The string to split
-   * @return pieces
-   */
-  private static Iterable<String> split(String regex, String whole) {
-    Pattern p = Pattern.compile(regex);
-    Matcher m = p.matcher(whole);
-    List<String> result = new ArrayList<>();
-    int pos = 0;
-    while (m.find()) {
-      result.add(whole.substring(pos, m.start()));
-      pos = m.end();
-    }
-    result.add(whole.substring(pos));
-    return result;
-  }
-
   private static String urlEncode(String str) {
     try {
       return StringUtils.replaceEach(S3Utils.urlEncode(str), URL_ENCODE_SEARCH_CHARS, URL_ENCODE_REPLACE_CHARS);
@@ -281,9 +266,10 @@ public final class StringToSignProducer {
       LOG.error("The SignedHeaders list must include HTTP Host header");
       throw newError(S3_AUTHINFO_CREATION_ERROR);
     }
-    for (String header : headers.keySet().stream()
-        .filter(s -> s.startsWith("x-amz-"))
-        .collect(Collectors.toSet())) {
+    for (String header : headers.keySet()) {
+      if (!header.startsWith("x-amz-")) {
+        continue;
+      }
       if (!(canonicalHeaders.contains(header + ":"))) {
         // According to AWS Signature V4 documentation using Authorization Header
         // https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html

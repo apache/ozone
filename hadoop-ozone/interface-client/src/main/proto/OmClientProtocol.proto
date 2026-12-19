@@ -199,6 +199,7 @@ message OMRequest {
   optional LayoutVersion layoutVersion = 6;
 
   optional ReadConsistencyHint readConsistencyHint = 7;
+  optional bool assumeS3Context = 8;
 
   optional CreateVolumeRequest              createVolumeRequest            = 11;
   optional SetVolumePropertyRequest         setVolumePropertyRequest       = 12;
@@ -498,6 +499,7 @@ message OMResponse {
   optional StartFinalizeUpgradeResponse      startFinalizeUpgradeResponse  = 159;
   optional QueryUpgradeStatusResponse        queryUpgradeStatusResponse    = 160;
   optional CompleteFinalizeUpgradeResponse   completeFinalizeUpgradeResponse = 161;
+  optional string userPrincipal = 162;
 }
 
 enum Status {
@@ -991,6 +993,7 @@ message SnapshotDiffJobProto {
   optional SnapshotDiffResponse.SubStatus subStatus = 12;
   optional double keysProcessedPct = 13;
   optional string largestEntryKey = 14;
+  optional bool ordered = 15;
 }
 
 message OzoneObj {
@@ -1163,6 +1166,14 @@ message KeyArgs {
     // the given ETag for the operation to succeed. This is used for
     // S3 conditional writes with the If-Match header.
     optional string expectedETag = 24;
+
+    // If-None-Match entity ETag: an absent key or a different ETag is allowed.
+    optional string excludedETag = 25;
+
+    // IV of a multipart upload part in an encrypted bucket. Set by OM when the
+    // part is created, the part is encrypted with it instead of the IV in the
+    // FileEncryptionInfo, which is still used to decrypt the EDEK.
+    optional bytes partIv = 26;
 }
 
 message KeyLocation {
@@ -1181,6 +1192,9 @@ message KeyLocation {
     optional hadoop.hdds.Pipeline pipeline = 7;
 
     optional int32 partNumber = 9 [default = -1];
+    // IV of the multipart upload part this block belongs to. When set, it
+    // overrides the IV in the key's FileEncryptionInfo for this part.
+    optional bytes partIv = 10;
 }
 
 message KeyLocationList {
@@ -1256,6 +1270,8 @@ message KeyInfo {
   // This allows a key to be created an committed atomically if the original has not
   // been modified.
     optional uint64 expectedDataGeneration = 22;
+    // See KeyArgs.partIv. Only set on the open key of a multipart upload part.
+    optional bytes partIv = 23;
 }
 
 // KeyInfoProtoLight is a lightweight subset of KeyInfo message containing
@@ -1379,14 +1395,21 @@ message ListStatusRequest {
     // When keyArgs.keyName is empty (root listing), this is the original S3/list
     // prefix for STS auth. Enables LIST check on this prefix instead of "*".
     optional string listPrefix = 6;
+    // Set by file system clients: OM rejects the listing with
+    // NOT_SUPPORTED_OPERATION if the resolved bucket layout is OBJECT_STORE.
+    optional bool requireFileSystemLayout = 7;
 }
 
 message ListStatusResponse {
     repeated OzoneFileStatusProto statuses = 1;
+    // Set by OM: false means no entries follow this page. Absent from older OMs.
+    optional bool isTruncated = 2;
 }
 
 message ListStatusLightResponse {
     repeated OzoneFileStatusProtoLight statuses = 1;
+    // Set by OM: false means no entries follow this page. Absent from older OMs.
+    optional bool isTruncated = 2;
 }
 
 message CreateKeyRequest {
@@ -1422,6 +1445,9 @@ message LookupKeyResponse {
 message GetKeyInfoRequest {
   required KeyArgs keyArgs = 1;
   optional bool assumeS3Context = 2;
+  // Set by file system clients: OM rejects the request with
+  // NOT_SUPPORTED_OPERATION if the resolved bucket layout is OBJECT_STORE.
+  optional bool requireFileSystemLayout = 3;
 }
 
 message GetKeyInfoResponse {
@@ -1429,6 +1455,15 @@ message GetKeyInfoResponse {
   optional VolumeInfo volumeInfo = 2;
   optional string UserPrincipal = 3;
   optional BucketLayoutProto bucketLayout = 4;
+  // Set by OM for S3 requests when an enabled lifecycle Expiration rule of the bucket applies to the key.
+  optional LifecycleExpirationInfo lifecycleExpiration = 5;
+}
+
+// When a key expires under the bucket lifecycle configuration, as returned in the S3 x-amz-expiration header.
+message LifecycleExpirationInfo {
+  // Expiry time in milliseconds since epoch.
+  optional uint64 expiryTime = 1;
+  optional string ruleId = 2;
 }
 
 message RenameKeysRequest {
@@ -1439,6 +1474,8 @@ message RenameKeysArgs {
     required string volumeName = 1;
     required string bucketName = 2;
     repeated RenameKeysMap renameKeysMap = 3;
+    // Set by the leader OM: pairs taken out of renameKeysMap because the ACL check failed
+    repeated RenameKeysMap aclDeniedRenameKeys = 4;
 }
 
 message RenameKeysMap {
@@ -1455,6 +1492,10 @@ message RenameKeyRequest{
     required KeyArgs keyArgs = 1;
     required string toKeyName = 2;
     optional uint64 updateID = 3;
+    // Set by file system clients that rely on atomic directory rename: OM
+    // rejects the request with NOT_SUPPORTED_OPERATION unless the resolved
+    // bucket layout is FILE_SYSTEM_OPTIMIZED.
+    optional bool requireFileSystemOptimized = 4;
 }
 
 message RenameKeyResponse{
@@ -1463,12 +1504,15 @@ message RenameKeyResponse{
 
 message DeleteKeyRequest {
     required KeyArgs keyArgs = 1;
+    optional uint64 updateID = 2; // the key's update ID when key is identified for deletion
 }
 
 message DeleteKeysRequest {
     optional DeleteKeyArgs deleteKeys = 1;
     optional RequestSource sourceType = 2 [default = USER];
     optional LifecycleScanState scanState = 3;
+    // Set by the leader OM. Denied legacy keys are removed. Denied entries are skipped by index.
+    repeated DeleteKeyError aclCheckErrors = 4;
 }
 
 enum RequestSource {
@@ -1480,14 +1524,21 @@ enum RequestSource {
 message DeleteKeyArgs {
     required string volumeName = 1;
     required string bucketName = 2;
-    repeated string keys = 3;
+    repeated string keys = 3 [deprecated = true];
     repeated uint64 updateIDs = 4; // each key's update ID when key is identified for deletion
+    repeated KeyEntry entries = 5;
+}
+
+message KeyEntry {
+    required string key = 1;
+    optional string expectedETag = 2;
 }
 
 message DeleteKeyError {
     optional string key = 1;
     optional string errorCode = 2;
     optional string errorMsg = 3;
+    optional uint32 index = 4;
 }
 
 message DeleteKeysResponse {
@@ -1659,6 +1710,8 @@ message CommitKeyResponse {
 
     // Modification time of the committed key, set by OM during preExecute.
     optional uint64 modificationTime = 1;
+    // Set by OM on commit when an enabled lifecycle Expiration rule of the bucket applies to the key.
+    optional LifecycleExpirationInfo lifecycleExpiration = 2;
 }
 
 message AllocateBlockRequest {
@@ -1841,6 +1894,8 @@ message GetBucketDeletedBytesResponse {
   optional uint64 purgeableKeys = 4;
   optional uint64 snapshotTrappedDirs = 5;
   optional uint64 purgeableDirs = 6;
+  optional uint64 purgeableKeyBytes = 7;
+  optional uint64 purgeableDirBytes = 8;
 }
 
 message ServicePort {
@@ -1874,11 +1929,19 @@ message MultipartInfoInitiateRequest {
 
 }
 
+// When a multipart upload becomes eligible for abort under the bucket lifecycle configuration, as returned in the
+// S3 x-amz-abort-date and x-amz-abort-rule-id headers.
+message LifecycleAbortInfo {
+    optional uint64 abortTime = 1;
+    optional string ruleId = 2;
+}
+
 message MultipartInfoInitiateResponse {
     required string volumeName = 1;
     required string bucketName = 2;
     required string keyName = 3;
     required string multipartUploadID = 4;
+    optional LifecycleAbortInfo lifecycleAbort = 5;
 }
 
 message MultipartKeyInfo {
@@ -1990,6 +2053,7 @@ message MultipartUploadListPartsResponse {
     optional bool isTruncated = 5;
     repeated PartInfo partsList = 6;
     optional hadoop.hdds.ECReplicationConfig ecReplicationConfig = 7;
+    optional LifecycleAbortInfo lifecycleAbort = 8;
 }
 
 message ListMultipartUploadsRequest {
@@ -2216,6 +2280,7 @@ message SubmitSnapshotDiffRequest {
   optional string toSnapshot = 4;
   optional bool forceFullDiff = 7;
   optional bool disableNativeDiff = 8;
+  optional bool ordered = 9;
 }
 
 message CancelSnapshotDiffRequest {
@@ -2509,7 +2574,7 @@ message S3Authentication {
     optional string resolvedStsTempAccessKeyId = 8;
     optional string resolvedStsSecretKeyId = 9;
     // S3 action without the s3: prefix for this request (e.g. GetObject), set by S3 Gateway for use
-    // in finer-grained STS permissions.
+    // in S3 action-based authorization (STS session policies and authorizers such as Ranger).
     optional string s3Action = 10;
     // Resolved so GetCallerIdentity can return the assumed-role identity from the session token.
     optional string resolvedStsAssumedRoleId = 11;
@@ -2521,6 +2586,7 @@ message RecoverLeaseRequest {
   optional string bucketName = 2;
   optional string keyName = 3;
   optional bool force = 4;
+  optional uint64 modificationTime = 5;
 }
 
 message RecoverLeaseResponse {
@@ -2656,10 +2722,12 @@ message RevokeSTSTokenResponse {
 
 /**
  This will contain a list of originalAccessKeyIds whose revocation entries should be removed from
- the s3RevokedStsTokenTable.
+ the s3RevokedStsTokenTable. An entry is deleted only if its current cutoff is older than
+ purgeBeforeMillis. Requests without purgeBeforeMillis delete all listed entries.
 */
 message DeleteRevokedSTSTokensRequest {
   repeated string originalAccessKeyId = 1;
+  optional uint64 purgeBeforeMillis = 2;
 }
 
 message DeleteRevokedSTSTokensResponse {
@@ -2846,6 +2914,33 @@ service OzoneManagerService {
     // A client-to-OM RPC to send client requests to OM Ratis server
     rpc submitRequest(OMRequest)
           returns(OMResponse);
+}
+
+/**
+ The error that OzoneManagerService sends in the gRPC trailers when submitRequest fails.
+*/
+message OMGrpcErrorProto {
+  message NotLeader {
+    optional string message = 1;
+    optional string suggestedLeaderNodeId = 2;
+  }
+  message LeaderNotReady {
+    optional string message = 1;
+  }
+  message ReadIndexFailed {
+    optional string message = 1;
+  }
+  message ReadFailed {
+    optional string message = 1;
+  }
+
+  // Not set for any other error.
+  oneof error {
+    NotLeader notLeader = 1;
+    LeaderNotReady leaderNotReady = 2;
+    ReadIndexFailed readIndexFailed = 3;
+    ReadFailed readFailed = 4;
+  }
 }
 
 message GetLifecycleServiceStatusRequest {

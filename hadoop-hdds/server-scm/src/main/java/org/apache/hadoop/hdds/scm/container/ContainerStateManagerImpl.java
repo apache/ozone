@@ -34,6 +34,7 @@ import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CONTAINER_LOCK_
 
 import com.google.common.util.concurrent.Striped;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
@@ -89,6 +90,11 @@ public final class ContainerStateManagerImpl
    */
   private static final Logger LOG = LoggerFactory.getLogger(
       ContainerStateManagerImpl.class);
+
+  /** 
+   * The most containers {@link #getContainerIDs} looks at during one hold of the read lock. 
+   */
+  private static final int MAX_SCANNED_PER_LOCK = 100_000;
 
   /**
    * Configured container size.
@@ -281,11 +287,29 @@ public final class ContainerStateManagerImpl
   }
 
   @Override
-  public List<ContainerID> getContainerIDs(LifeCycleState state, ContainerHealthState healthState,
+  public List<ContainerID> getContainerIDs(LifeCycleState state, SimplifiedContainerHealthStateForReporting healthState,
       ContainerID start, int count) {
-    try (AutoCloseableLock ignored = readLock()) {
-      return containers.getContainerIDs(state, healthState, start, count);
-    }
+    return getContainerIDs(state, healthState, start, count, MAX_SCANNED_PER_LOCK);
+  }
+
+  /**
+   * Looks at no more than {@code maxScannedPerLock} containers per hold of the read lock, so that a scan over many
+   * non-matching containers does not keep a waiting writer, and the readers queued behind it, blocked for its whole
+   * length. The result is therefore not a snapshot: containers may be added or removed between two lock holds.
+   */
+  List<ContainerID> getContainerIDs(LifeCycleState state, SimplifiedContainerHealthStateForReporting healthState,
+      ContainerID start, int count, int maxScannedPerLock) {
+    final List<ContainerID> result = new ArrayList<>(Math.min(count, 1024));
+    ContainerID next = start;
+    do {
+      try (AutoCloseableLock ignored = readLock()) {
+        final ContainerStateMap.ScanResult scan =
+            containers.getContainerIDs(state, healthState, next, count - result.size(), maxScannedPerLock);
+        result.addAll(scan.getIds());
+        next = scan.getNext();
+      }
+    } while (next != null && result.size() < count);
+    return result;
   }
 
   @Override
@@ -365,7 +389,7 @@ public final class ContainerStateManagerImpl
             // pipeline metadata has already been cleaned up. Keep the
             // container record so Recon does not miss it permanently, but skip
             // pipeline tracking until later reports/syncs advance the state.
-            LOG.warn("Adding OPEN container {} without pipeline tracking "
+            LOG.debug("Adding OPEN container {} without pipeline tracking "
                     + "because its pipeline ID is null.", containerID);
           }
           //recon may receive report of closed container,
@@ -487,6 +511,12 @@ public final class ContainerStateManagerImpl
         }).execute();
       }
     }
+  }
+
+  @Deprecated
+  @Override
+  public void transitionDeletingOrDeletedToClosedState(HddsProtos.ContainerID containerID) throws IOException {
+    transitionDeletingOrDeletedToTargetState(containerID, CLOSED);
   }
 
   @Override

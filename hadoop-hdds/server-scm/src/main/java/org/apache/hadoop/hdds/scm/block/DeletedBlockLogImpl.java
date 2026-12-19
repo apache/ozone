@@ -56,6 +56,7 @@ import org.apache.hadoop.hdds.scm.ha.SequenceIdType;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.server.events.EventHandler;
 import org.apache.hadoop.hdds.server.events.EventPublisher;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.upgrade.HDDSLayoutFeature;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.common.DeletedBlock;
@@ -117,7 +118,8 @@ public class DeletedBlockLogImpl
     this.transactionStatusManager =
         new SCMDeletedBlockTransactionStatusManager(deletedBlockLogStateManager,
             scm.getScmMetadataStore().getStatefulServiceConfigTable(),
-            containerManager, metrics, scmCommandTimeoutMs);
+            containerManager, () -> scm.getReplicationManager().getContainerReplicaPendingOps(), metrics,
+            scmCommandTimeoutMs);
     int limit = (int) conf.getStorageSize(
         ScmConfigKeys.OZONE_SCM_HA_RAFT_LOG_APPENDER_QUEUE_BYTE_LIMIT,
         ScmConfigKeys.OZONE_SCM_HA_RAFT_LOG_APPENDER_QUEUE_BYTE_LIMIT_DEFAULT,
@@ -218,6 +220,14 @@ public class DeletedBlockLogImpl
   }
 
   /**
+   * Called in SCMStateMachine#notifyLeaderReady after the transaction buffer is flushed, when all transactions
+   * of the previous leader terms are applied.
+   */
+  public void onLeaderReady() {
+    transactionStatusManager.onLeaderReady();
+  }
+
+  /**
    * Called in SCMDBTransactionBuffer#flush when the cached deleting operations
    * are flushed.
    */
@@ -238,9 +248,15 @@ public class DeletedBlockLogImpl
     try {
       ArrayList<DeletedBlocksTransaction> txsToBeAdded = new ArrayList<>();
       long currentBatchSizeBytes = 0;
+      long firstTxID = -1;
+      long lastTxID = -1;
       for (Map.Entry<Long, List<DeletedBlock>> entry :
           containerBlocksMap.entrySet()) {
         long nextTXID = sequenceIdGen.getNextId(SequenceIdType.delTxnId);
+        if (firstTxID == -1) {
+          firstTxID = nextTXID;
+        }
+        lastTxID = nextTXID;
         DeletedBlocksTransaction tx = constructNewTransaction(nextTXID,
             entry.getKey(), entry.getValue());
         txsToBeAdded.add(tx);
@@ -257,6 +273,11 @@ public class DeletedBlockLogImpl
       if (!txsToBeAdded.isEmpty()) {
         transactionStatusManager.addTransactions(txsToBeAdded);
         metrics.incrBlockDeletionTransactionCreated(txsToBeAdded.size());
+      }
+      if (!containerBlocksMap.isEmpty()) {
+        TracingUtil.addAttributesToCurrentSpan("firstTxID", firstTxID);
+        TracingUtil.addAttributesToCurrentSpan("lastTxID", lastTxID);
+        TracingUtil.addAttributesToCurrentSpan("txCount", containerBlocksMap.size());
       }
     } finally {
       lock.unlock();
@@ -414,7 +435,11 @@ public class DeletedBlockLogImpl
                   .getContainerReplicas(
                       ContainerID.valueOf(txn.getContainerID()));
               if (!checkInadequateReplica(replicas, txn, dnList)) {
-                getTransaction(txn, transactions, replicas, commandStatus, maxDeleteBlocksPerDatanode);
+                if (transactionStatusManager.isPurgeableWithoutAck(txn.getTxID(), id)) {
+                  txIDs.add(txn.getTxID());
+                } else {
+                  getTransaction(txn, transactions, replicas, commandStatus, maxDeleteBlocksPerDatanode);
+                }
               } else {
                 metrics.incrSkippedTransaction();
               }
