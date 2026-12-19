@@ -25,6 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.when;
 
 import com.google.common.util.concurrent.Striped;
 import java.io.BufferedOutputStream;
@@ -49,11 +52,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.commons.io.FileUtils;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.ozone.common.ChunkBuffer;
+import org.apache.hadoop.ozone.common.ChunkBufferToByteString;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
+import org.apache.hadoop.ozone.container.common.transport.server.ratis.DispatcherContext;
 import org.apache.hadoop.ozone.container.keyvalue.impl.MappedBufferManager;
 import org.apache.ozone.test.GenericTestUtils;
+import org.apache.ratis.thirdparty.io.netty.buffer.ByteBuf;
+import org.apache.ratis.thirdparty.io.netty.buffer.ByteBufAllocator;
+import org.apache.ratis.thirdparty.io.netty.buffer.PooledByteBufAllocator;
+import org.apache.ratis.thirdparty.io.netty.handler.stream.ChunkedNioFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedConstruction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -315,5 +325,51 @@ class TestChunkUtils {
       RANDOM.nextBytes(array);
       assertEquals(ByteBuffer.wrap(array, 0, b.remaining()), b);
     }
+  }
+
+  @Test
+  void nettyChunkedReadReleasesBuffersOnMidReadFailure() throws Exception {
+    Path tempFile = tempDir.toPath().resolve("netty-chunked-leak");
+    byte[] array = "hello-netty-chunked-read".getBytes(UTF_8);
+    Files.write(tempFile, array);
+    File file = tempFile.toFile();
+
+    ByteBuf first = PooledByteBufAllocator.DEFAULT.buffer(8);
+    first.writeZero(8);
+    assertEquals(1, first.refCnt());
+
+    DispatcherContext context = DispatcherContext
+        .newBuilder(DispatcherContext.Op.HANDLE_READ_CHUNK)
+        .setReleaseSupported(true)
+        .build();
+
+    try (MockedConstruction<ChunkedNioFile> ignored = mockConstruction(
+        ChunkedNioFile.class,
+        (mock, constructionContext) -> when(mock.readChunk(any(ByteBufAllocator.class)))
+            .thenReturn(first)
+            .thenThrow(new IOException("injected mid-read failure")))) {
+      assertThrows(StorageContainerException.class,
+          () -> ChunkUtils.readData(file, 8L, 0L, 16L, null, context));
+    }
+
+    assertEquals(0, first.refCnt());
+  }
+
+  @Test
+  void nettyChunkedReadReleasesBuffersViaDispatcherContext() throws Exception {
+    Path tempFile = tempDir.toPath().resolve("netty-chunked-ok");
+    byte[] array = "hello-netty-ok".getBytes(UTF_8);
+    Files.write(tempFile, array);
+    File file = tempFile.toFile();
+
+    DispatcherContext context = DispatcherContext
+        .newBuilder(DispatcherContext.Op.HANDLE_READ_CHUNK)
+        .setReleaseSupported(true)
+        .build();
+
+    ChunkBufferToByteString data = ChunkUtils.readData(
+        file, array.length, 0L, array.length, null, context);
+    assertEquals(array.length, data.toByteString().size());
+    context.release();
   }
 }
