@@ -183,6 +183,7 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
       // Add/Update user defined metadata.
       // Set the UpdateID to current transactionLogIndex
       omKeyInfo = omKeyInfo.toBuilder()
+          .setOpenBucketObjectID(null)
           .addAllMetadata(KeyValueUtil.getFromProtobuf(
               keyArgs.getMetadataList()))
           .setUpdateID(trxnLogIndex)

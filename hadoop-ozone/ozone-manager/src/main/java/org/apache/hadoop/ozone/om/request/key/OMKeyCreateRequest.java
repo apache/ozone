@@ -276,6 +276,9 @@ public class OMKeyCreateRequest extends OMKeyRequest {
           ozoneManager.getPrefixManager(), bucketInfo, pathInfo, trxnLogIndex,
           ozoneManager.getObjectIdFromTxId(trxnLogIndex),
           replicationConfig, ozoneManager.getConfig());
+      if (isOpenKeyBucketIdEnabled()) {
+        omKeyInfo = omKeyInfo.toBuilder().setOpenBucketObjectID(bucketInfo.getObjectID()).build();
+      }
 
       validateEncryptionKeyInfo(bucketInfo, keyArgs);
 
