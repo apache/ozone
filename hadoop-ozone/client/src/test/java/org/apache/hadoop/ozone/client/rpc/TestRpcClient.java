@@ -1361,13 +1361,14 @@ public class TestRpcClient {
 
   @ParameterizedTest
   @EnumSource(value = OzoneManagerVersion.class,
-      names = {"LIST_STATUS_REJECTS_OBS", "S3_VOLUME_CONTEXT_RESOLUTION", "S3_IF_NONE_MATCH_ETAG"})
+      names = {"LIST_STATUS_REJECTS_OBS", "S3_VOLUME_CONTEXT_RESOLUTION", "RENAME_KEY_REJECTS_NON_FSO",
+          "S3_DELETE_KEYS_VOLUME_CONTEXT"})
   void testDeleteKeysWithNullVolume(OzoneManagerVersion version) throws IOException {
     List<OMRequest> requests = new ArrayList<>();
     List<String> keys = Arrays.asList("key", "missing");
     RpcClient client = createConditionalRequestClient(requests, version);
     try {
-      if (!OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(version)) {
+      if (version != OzoneManagerVersion.S3_DELETE_KEYS_VOLUME_CONTEXT) {
         assertThrows(NullPointerException.class, () -> client.deleteKeys(null, "bucket", keys, true));
         assertThat(requests).isEmpty();
         return;
@@ -1388,7 +1389,7 @@ public class TestRpcClient {
 
   @ParameterizedTest
   @CsvSource({"ATOMIC_CREATE_IF_NOT_EXISTS, false", "CONDITIONAL_DELETE, false", "CONDITIONAL_DELETE_KEYS, true",
-      "ZDU, true", "S3_VOLUME_CONTEXT_RESOLUTION, true"})
+      "ZDU, true", "S3_DELETE_KEYS_VOLUME_CONTEXT, true"})
   void testDeleteKeyEntriesOmVersion(OzoneManagerVersion version, boolean supportsEntries) throws IOException {
     List<OMRequest> requests = new ArrayList<>();
     List<String> keys = Arrays.asList("first", "second", "third");

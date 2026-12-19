@@ -395,7 +395,7 @@ class TestSecureOzoneRpcClient extends OzoneRpcClientTests {
     s3Conf.setBoolean(S3Auth.S3_AUTH_CHECK, true);
 
     try (OzoneClient s3Client = OzoneClientFactory.getRpcClient(s3Conf)) {
-      assertThat(OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(s3Client.getProxy().getOmVersion()))
+      assertThat(OzoneManagerVersion.S3_DELETE_KEYS_VOLUME_CONTEXT.isSupportedBy(s3Client.getProxy().getOmVersion()))
           .isTrue();
       ClientProtocol proxy = s3Client.getProxy();
       proxy.setThreadLocalS3Auth(new S3Auth(S3_STRING_TO_SIGN, S3_SIGNATURE, deniedUser, deniedUser));

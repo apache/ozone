@@ -311,7 +311,7 @@ public class TestMultiTenantVolume {
     bucket.createKey(keyName, 0).close();
 
     try (OzoneClient s3Client = newS3Client(store)) {
-      assertThat(OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(s3Client.getProxy().getOmVersion()))
+      assertThat(OzoneManagerVersion.S3_DELETE_KEYS_VOLUME_CONTEXT.isSupportedBy(s3Client.getProxy().getOmVersion()))
           .isTrue();
       assertThat(s3Client.getProxy().deleteKeys(null, s3BucketName, Arrays.asList(keyName, "missing-key"), true))
           .containsOnlyKeys("missing-key");

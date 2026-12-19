@@ -142,23 +142,24 @@ class TestS3ClientProtocol {
   }
 
   @ParameterizedTest
-  @EnumSource(value = OzoneManagerVersion.class, names = {"LIST_STATUS_REJECTS_OBS", "S3_VOLUME_CONTEXT_RESOLUTION"})
+  @EnumSource(value = OzoneManagerVersion.class, names = {"LIST_STATUS_REJECTS_OBS", "S3_VOLUME_CONTEXT_RESOLUTION",
+      "RENAME_KEY_REJECTS_NON_FSO", "S3_DELETE_KEYS_VOLUME_CONTEXT"})
   void resolvesBatchVolumeForOlderOm(OzoneManagerVersion version) throws Exception {
     List<String> keys = Collections.singletonList("key");
     Map<String, ErrorInfo> errors = new HashMap<>();
-    OzoneBucket bucket = mock(OzoneBucket.class);
-    when(bucket.deleteKeys(keys, true)).thenReturn(errors);
-    when(delegate.deleteKeys(null, "bucket", keys, true)).thenReturn(errors);
-    when(delegate.getS3VolumeContext()).thenReturn(volumeContext("tenant-volume"));
-    when(delegate.getBucketDetails("tenant-volume", "bucket")).thenReturn(bucket);
     ClientProtocol versionedClient = createClient(version);
-
-    assertSame(errors, versionedClient.deleteKeys(null, "bucket", keys, true));
-
-    if (OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(version)) {
+    if (version == OzoneManagerVersion.S3_DELETE_KEYS_VOLUME_CONTEXT) {
+      when(delegate.deleteKeys(null, "bucket", keys, true)).thenReturn(errors);
+      assertSame(errors, versionedClient.deleteKeys(null, "bucket", keys, true));
       verify(delegate, never()).getS3VolumeContext();
       verify(delegate, never()).getBucketDetails(any(), any());
     } else {
+      OzoneBucket bucket = mock(OzoneBucket.class);
+      when(bucket.deleteKeys(keys, true)).thenReturn(errors);
+      when(delegate.getS3VolumeContext()).thenReturn(volumeContext("tenant-volume"));
+      String volume = OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(version) ? null : "tenant-volume";
+      when(delegate.getBucketDetails(volume, "bucket")).thenReturn(bucket);
+      assertSame(errors, versionedClient.deleteKeys(null, "bucket", keys, true));
       verify(delegate, never()).deleteKeys(any(), anyString(), any(), anyBoolean());
     }
   }

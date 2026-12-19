@@ -1918,15 +1918,16 @@ public class RpcClient implements ClientProtocol {
   public Map<String, ErrorInfo> deleteKeys(
       String volumeName, String bucketName, List<String> keyNameList, boolean quiet)
       throws IOException {
+    OzoneManagerVersion version = getOmVersion();
     boolean assumeS3Context = volumeName == null
-        && OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(getOmVersion());
+        && OzoneManagerVersion.S3_DELETE_KEYS_VOLUME_CONTEXT.isSupportedBy(version);
     if (assumeS3Context) {
       volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
     }
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     Objects.requireNonNull(keyNameList, "keyNameList == null");
-    if (!OzoneManagerVersion.CONDITIONAL_DELETE_KEYS.isSupportedBy(getOmVersion())) {
+    if (!OzoneManagerVersion.CONDITIONAL_DELETE_KEYS.isSupportedBy(version)) {
       return ozoneManagerClient.deleteKeys(new OmDeleteKeys(volumeName, bucketName, keyNameList), quiet);
     }
 

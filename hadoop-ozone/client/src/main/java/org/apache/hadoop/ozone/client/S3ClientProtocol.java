@@ -410,7 +410,8 @@ final class S3ClientProtocol implements ClientProtocol {
   @Override
   public Map<String, ErrorInfo> deleteKeys(String volumeName, String bucketName, List<String> keyNameList,
       boolean quiet) throws IOException {
-    if (volumeName != null || OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(delegate.getOmVersion())) {
+    if (volumeName != null ||
+        OzoneManagerVersion.S3_DELETE_KEYS_VOLUME_CONTEXT.isSupportedBy(delegate.getOmVersion())) {
       return delegate.deleteKeys(volumeName, bucketName, keyNameList, quiet);
     }
     // An older OM does not check bucket READ for DeleteKeys, so keep the bucket lookup that does.
