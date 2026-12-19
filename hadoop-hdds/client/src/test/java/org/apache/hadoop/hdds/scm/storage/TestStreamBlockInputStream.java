@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
@@ -46,6 +47,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -57,6 +59,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
@@ -96,6 +99,7 @@ import org.mockito.ArgumentCaptor;
 public class TestStreamBlockInputStream {
 
   private static final Duration STREAM_READ_TIMEOUT = Duration.ofSeconds(5);
+  private static final int KB = 1 << 10;
   private static final Function<BlockID, BlockLocationInfo> NO_REFRESH = b -> null;
 
   @Test
@@ -211,7 +215,7 @@ public class TestStreamBlockInputStream {
         xceiverClientFactory, NO_REFRESH, clientConfig)) {
 
       // Assert: fields should match config values
-      assertEquals(64L << 20, sbis.getPreReadSize());
+      assertEquals(64L << 20, sbis.getMaxPreReadSize());
       assertEquals(2 << 20, sbis.getResponseDataSize());
       assertEquals(STREAM_READ_TIMEOUT, sbis.getReadTimeout());
     }
@@ -500,6 +504,50 @@ public class TestStreamBlockInputStream {
     verify(client, times(1)).sendCommand(any(ContainerCommandRequestProto.class), any(), any());
   }
 
+  /**
+   * A read that gives up while getting the length of an under-construction block must not leave its used retry
+   * budget behind: the next read gets its own retries.
+   */
+  @Test
+  public void testUnderConstructionBlockLengthFailureRestoresRetryBudget() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setReadRetryInterval(0);
+    clientConfig.setMaxReadRetryCount(1);
+    byte[] data = {1, 2, 3, 4};
+    BlockLocationInfo blockInfo = newBlockInfo(new BlockID(1L, 32L), 2);
+    blockInfo.setUnderConstruction(true);
+    Pipeline pipeline = mockStandalonePipeline();
+    XceiverClientGrpc client = mockGetBlockClient(data, pipeline);
+    ContainerCommandResponseProto getBlockResponse = client.sendCommand(ContainerCommandRequestProto.newBuilder()
+        .setCmdType(Type.GetBlock)
+        .setContainerID(blockInfo.getBlockID().getContainerID())
+        .setDatanodeUuid(pipeline.getFirstNode().getUuidString())
+        .setGetBlock(ContainerProtos.GetBlockRequestProto.newBuilder()
+            .setBlockID(blockInfo.getBlockID().getDatanodeBlockIDProtobuf()))
+        .build(), null, null);
+    AtomicInteger getBlockCount = new AtomicInteger();
+    when(client.sendCommand(any(ContainerCommandRequestProto.class), any(), any())).thenAnswer(inv -> {
+      if (getBlockCount.incrementAndGet() <= 3) {
+        // Two GetBlock calls exhaust the first read; the third must be retried by the second read.
+        throw new TimeoutIOException("getBlock failed");
+      }
+      return getBlockResponse;
+    });
+    XceiverClientFactory factory = mock(XceiverClientFactory.class);
+    when(factory.acquireClientForReadData(any(Pipeline.class))).thenReturn(client);
+
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(
+        blockInfo, pipeline, null, factory, NO_REFRESH, clientConfig)) {
+      ByteBuffer buf = ByteBuffer.allocate(data.length);
+      assertThrows(IOException.class, () -> sbis.read(buf), "the read that exhausted its retries should throw");
+      assertEquals(2, getBlockCount.get());
+      buf.clear();
+      assertEquals(data.length, sbis.read(buf), "the stream must recover on the next read");
+      assertArrayEquals(data, buf.array());
+      assertEquals(4, getBlockCount.get(), "the second read should have retried once");
+    }
+  }
+
   @Test
   public void testCompletedBlockDoesNotGetBlockFromDatanode() throws Exception {
     byte[] data = {1, 2, 3, 4};
@@ -562,6 +610,11 @@ public class TestStreamBlockInputStream {
 
   private XceiverClientGrpc mockOffsetAwareStreamingReadClient(byte[] data,
       ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver) throws Exception {
+    return mockOffsetAwareStreamingReadClient(data, requestObserver, data.length);
+  }
+
+  private XceiverClientGrpc mockOffsetAwareStreamingReadClient(byte[] data,
+      ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver, int responseSize) throws Exception {
     XceiverClientGrpc xceiverClient = mock(XceiverClientGrpc.class);
     Map<StreamingReadResponse, StreamingReaderSpi> readersByResponse = new ConcurrentHashMap<>();
     doAnswer(invocation -> {
@@ -584,8 +637,9 @@ public class TestStreamBlockInputStream {
         reader.onCompleted();
         return null;
       }
-      byte[] slice = Arrays.copyOfRange(data, start, end);
-      reader.onNext(buildResponseProto(slice, offset));
+      for (int from = start; from < end; from += responseSize) {
+        reader.onNext(buildResponseProto(Arrays.copyOfRange(data, from, Math.min(from + responseSize, end)), from));
+      }
       if (end >= data.length) {
         reader.onCompleted();
       }
@@ -649,7 +703,7 @@ public class TestStreamBlockInputStream {
     try (StreamBlockInputStream sbis = new StreamBlockInputStream(
         newBlockInfo(blockID, blockLength), mockStandalonePipeline(), null, xceiverClientFactory,
         NO_REFRESH, clientConfig)) {
-      refillThreshold = StreamBlockInputStream.getPreReadRefillThreshold(sbis.getPreReadSize());
+      refillThreshold = StreamBlockInputStream.getPreReadRefillThreshold(sbis.getMaxPreReadSize());
       // Read one small buffer at a time, as KeyInputStream does, so every response reaches readBlock again.
       byte[] all = new byte[blockLength];
       for (int off = 0; off < blockLength; off += responseSize) {
@@ -669,6 +723,106 @@ public class TestStreamBlockInputStream {
     for (long requested : requestLengths) {
       assertThat(requested).isGreaterThanOrEqualTo(refillThreshold);
     }
+  }
+
+  /**
+   * The pre-read starts at the minimum. It is refilled once less than half of it is left, and each refill doubles it,
+   * so a long read reaches the maximum. The responses are smaller than the window, as from a datanode, so every read
+   * gets to decide about a refill.
+   */
+  @Test
+  public void testPreReadGrowsOnSequentialReads() throws Exception {
+    final byte[] data = sequentialBytes(4096 * KB);
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class), 64 * KB);
+
+    try (StreamBlockInputStream sbis = newStreamWithPreRead(client, data.length, 128 * KB, 1024 * KB)) {
+      final ByteBuffer all = ByteBuffer.allocate(data.length);
+      for (int end = 64 * KB; end <= data.length; end += 64 * KB) {
+        all.limit(end);
+        assertEquals(64 * KB, sbis.read(all));
+      }
+      assertArrayEquals(data, all.array());
+    }
+
+    assertEquals(Arrays.asList(
+        "0+192", "192+320", "512+512", "1024+896", "1920+640", "2560+640", "3200+640", "3840+256"),
+        requestedRangesInKb(client));
+  }
+
+  /**
+   * A seek within the buffered response keeps the pre-read size the sequential read has reached; a seek away from it
+   * starts again at the minimum.
+   */
+  @Test
+  public void testPreReadStartsAgainAfterSeek() throws Exception {
+    final byte[] data = sequentialBytes(4096 * KB);
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+
+    try (StreamBlockInputStream sbis = newStreamWithPreRead(client, data.length, 64 * KB, 1024 * KB)) {
+      final ByteBuffer buffer = ByteBuffer.allocate(64 * KB);
+      for (int i = 0; i < 4; i++) {
+        buffer.clear();
+        assertEquals(64 * KB, sbis.read(buffer));
+      }
+
+      sbis.seek(192 * KB);
+      for (int i = 0; i < 3; i++) {
+        buffer.clear();
+        assertEquals(64 * KB, sbis.read(buffer));
+      }
+
+      sbis.seek(2048 * KB);
+      for (int i = 0; i < 4; i++) {
+        buffer.clear();
+        assertEquals(64 * KB, sbis.read(buffer));
+      }
+      assertArrayEquals(Arrays.copyOfRange(data, 2240 * KB, 2304 * KB), buffer.array());
+    }
+
+    assertEquals(Arrays.asList("0+128", "128+192", "320+320", "2048+128", "2176+192"), requestedRangesInKb(client));
+  }
+
+  /** A single pre-read size is a window that does not grow, and 0 requests only the bytes of each read. */
+  @ParameterizedTest
+  @ValueSource(ints = {0, 32})
+  public void testSinglePreReadSizeDoesNotGrow(int preReadKb) throws Exception {
+    final byte[] data = sequentialBytes(1024 * KB);
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+    final int requestKb = 4 + preReadKb;
+
+    try (StreamBlockInputStream sbis = newStreamWithPreRead(client, data.length, preReadKb * KB, preReadKb * KB)) {
+      while (sbis.getPos() <= requestKb * KB) {
+        assertEquals(4 * KB, sbis.read(ByteBuffer.allocate(4 * KB)));
+      }
+    }
+
+    assertEquals(Arrays.asList("0+" + requestKb, requestKb + "+" + requestKb), requestedRangesInKb(client));
+  }
+
+  private static byte[] sequentialBytes(int length) {
+    final byte[] data = new byte[length];
+    for (int i = 0; i < data.length; i++) {
+      data[i] = (byte) i;
+    }
+    return data;
+  }
+
+  private StreamBlockInputStream newStreamWithPreRead(XceiverClientGrpc client, long blockLength, long minPreReadSize,
+      long maxPreReadSize) throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setStreamReadPreReadSize(minPreReadSize, maxPreReadSize);
+    XceiverClientFactory factory = mock(XceiverClientFactory.class);
+    when(factory.acquireClientForReadData(any(Pipeline.class))).thenReturn(client);
+    return new StreamBlockInputStream(newBlockInfo(new BlockID(1L, 18017L), blockLength), mockStandalonePipeline(),
+        null, factory, NO_REFRESH, clientConfig);
+  }
+
+  private static List<String> requestedRangesInKb(XceiverClientGrpc client) throws Exception {
+    ArgumentCaptor<ContainerCommandRequestProto> requests = ArgumentCaptor.forClass(ContainerCommandRequestProto.class);
+    verify(client, atLeastOnce()).streamRead(requests.capture(), any(StreamingReadResponse.class));
+    return requests.getAllValues().stream()
+        .map(request -> request.getReadBlock().getOffset() / KB + "+" + request.getReadBlock().getLength() / KB)
+        .collect(Collectors.toList());
   }
 
   /**
@@ -715,6 +869,428 @@ public class TestStreamBlockInputStream {
       assertArrayEquals(data, buf.array());
     }
     assertEquals(2, initCount.get(), "a fresh stream should have been initialized for the retry");
+  }
+
+  /**
+   * A terminal stream failure must not poison the stream: the failing read throws, but the next
+   * read must re-initialize a fresh stream instead of replaying the stale failure.
+   */
+  @Test
+  public void testTerminalStreamFailureDoesNotPoisonSubsequentReads() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setReadRetryInterval(0);
+    clientConfig.setMaxReadRetryCount(0);
+    BlockID blockID = new BlockID(1L, 12L);
+    byte[] data = {1, 2, 3, 4};
+    Pipeline pipeline = mockStandalonePipeline();
+    ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver = mock(ClientCallStreamObserver.class);
+    AtomicInteger initCount = new AtomicInteger();
+    // First stream is killed by the server/transport.
+    XceiverClientGrpc xceiverClient = mockFailingThenServingClient(data, MockDatanodeDetails.randomDatanodeDetails(),
+        requestObserver, initCount, 1, Status.DEADLINE_EXCEEDED, false);
+
+    XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
+    when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
+
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(
+        newBlockInfo(blockID, data.length), pipeline, null, xceiverClientFactory, NO_REFRESH, clientConfig)) {
+      ByteBuffer buf = ByteBuffer.allocate(data.length);
+      assertThrows(IOException.class, () -> sbis.read(buf), "the read that hit the failure should throw");
+      verify(xceiverClientFactory, times(1)).releaseClientForReadData(xceiverClient, false);
+      verify(requestObserver, times(1)).onCompleted();
+      buf.clear();
+      assertEquals(data.length, sbis.read(buf), "the stream must recover on the next read");
+      assertArrayEquals(data, buf.array());
+    }
+    assertEquals(2, initCount.get(), "a fresh stream should have been initialized after the failure");
+  }
+
+  /**
+   * A non-retriable stream failure is terminal even with retry budget left: the failing read throws without
+   * retrying, and the next read must re-initialize a fresh stream.
+   */
+  @Test
+  public void testNonRetriableStreamFailureDoesNotPoisonSubsequentReads() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setReadRetryInterval(0);
+    BlockID blockID = new BlockID(1L, 14L);
+    byte[] data = {1, 2, 3, 4};
+    Pipeline pipeline = mockStandalonePipeline();
+    ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver = mock(ClientCallStreamObserver.class);
+    AtomicInteger initCount = new AtomicInteger();
+    // Not a connectivity failure, so it must not be retried.
+    XceiverClientGrpc xceiverClient = mockFailingThenServingClient(data, MockDatanodeDetails.randomDatanodeDetails(),
+        requestObserver, initCount, 1, Status.INTERNAL, false);
+
+    XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
+    when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
+
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(
+        newBlockInfo(blockID, data.length), pipeline, null, xceiverClientFactory, NO_REFRESH, clientConfig)) {
+      ByteBuffer buf = ByteBuffer.allocate(data.length);
+      assertThrows(IOException.class, () -> sbis.read(buf), "the read that hit the failure should throw");
+      assertEquals(1, initCount.get(), "a non-retriable failure must not be retried");
+      buf.clear();
+      assertEquals(data.length, sbis.read(buf), "the stream must recover on the next read");
+      assertArrayEquals(data, buf.array());
+      assertEquals(2, initCount.get(), "a fresh stream should have been initialized after the failure");
+    }
+  }
+
+  /**
+   * Datanodes excluded while retrying a read must not stay excluded after that read gave up: otherwise the
+   * next read has no datanode left to start a fresh stream on.
+   */
+  @Test
+  public void testTerminalStreamFailureForgetsExcludedDatanodes() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setReadRetryInterval(0);
+    clientConfig.setMaxReadRetryCount(1);
+    BlockID blockID = new BlockID(1L, 15L);
+    byte[] data = {1, 2, 3, 4};
+    Pipeline pipeline = mockStandalonePipeline();
+    ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver = mock(ClientCallStreamObserver.class);
+    DatanodeDetails dn = MockDatanodeDetails.randomDatanodeDetails();
+    AtomicInteger initCount = new AtomicInteger();
+    // First stream is killed by the transport, which excludes the datanode for the retry.
+    XceiverClientGrpc xceiverClient = mockFailingThenServingClient(data, dn, requestObserver, initCount, 1,
+        Status.DEADLINE_EXCEEDED, true);
+
+    XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
+    when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
+
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(
+        newBlockInfo(blockID, data.length), pipeline, null, xceiverClientFactory, NO_REFRESH, clientConfig)) {
+      ByteBuffer buf = ByteBuffer.allocate(data.length);
+      assertThrows(IOException.class, () -> sbis.read(buf), "the read that ran out of datanodes should throw");
+      buf.clear();
+      assertEquals(data.length, sbis.read(buf), "the stream must recover on the next read");
+      assertArrayEquals(data, buf.array());
+      assertEquals(2, initCount.get(), "a fresh stream should have been started on the datanode again");
+    }
+  }
+
+  /**
+   * A read that gave up after exhausting its retries must not leave the next read without retries.
+   */
+  @Test
+  public void testTerminalStreamFailureRestoresRetryBudget() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setReadRetryInterval(0);
+    clientConfig.setMaxReadRetryCount(1);
+    BlockID blockID = new BlockID(1L, 16L);
+    byte[] data = {1, 2, 3, 4};
+    Pipeline pipeline = mockStandalonePipeline();
+    ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver = mock(ClientCallStreamObserver.class);
+    AtomicInteger initCount = new AtomicInteger();
+    // Two streams exhaust the first read; the third must be retried by the second read.
+    XceiverClientGrpc xceiverClient = mockFailingThenServingClient(data, MockDatanodeDetails.randomDatanodeDetails(),
+        requestObserver, initCount, 3, Status.DEADLINE_EXCEEDED, false);
+
+    XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
+    when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
+
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(
+        newBlockInfo(blockID, data.length), pipeline, null, xceiverClientFactory, NO_REFRESH, clientConfig)) {
+      ByteBuffer buf = ByteBuffer.allocate(data.length);
+      assertThrows(IOException.class, () -> sbis.read(buf), "the read that exhausted its retries should throw");
+      assertEquals(2, initCount.get());
+      buf.clear();
+      assertEquals(data.length, sbis.read(buf), "the stream must recover on the next read");
+      assertArrayEquals(data, buf.array());
+      assertEquals(4, initCount.get(), "the second read should have retried once on a fresh stream");
+    }
+  }
+
+  /**
+   * A stream that keeps failing to start must make the read give up once its retries are used, not retry forever.
+   */
+  @Test
+  public void testPersistentStreamStartFailureGivesUp() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setReadRetryInterval(0);
+    clientConfig.setMaxReadRetryCount(1);
+    BlockID blockID = new BlockID(1L, 18L);
+    byte[] data = {1, 2, 3, 4};
+    Pipeline pipeline = mockStandalonePipeline();
+    ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver = mock(ClientCallStreamObserver.class);
+    StreamingReadResponse streamingReadResponse = mock(StreamingReadResponse.class);
+    when(streamingReadResponse.getRequestObserver()).thenReturn(requestObserver);
+    when(streamingReadResponse.getDatanodeDetails()).thenReturn(MockDatanodeDetails.randomDatanodeDetails());
+
+    AtomicInteger initCount = new AtomicInteger();
+    XceiverClientGrpc xceiverClient = mock(XceiverClientGrpc.class);
+    doAnswer(inv -> {
+      final int n = initCount.incrementAndGet();
+      if (n > 20) {
+        // Not an IOException, so it ends an endless retry loop instead of hanging the test.
+        throw new AssertionError("stream start retried without bound");
+      }
+      if (n <= 2) {
+        throw new TimeoutIOException("start failed");
+      }
+      StreamingReaderSpi reader = inv.getArgument(1);
+      reader.setStreamingReadResponse(streamingReadResponse);
+      reader.onNext(ContainerCommandResponseProto.newBuilder()
+          .setCmdType(Type.ReadBlock)
+          .setResult(ContainerProtos.Result.SUCCESS)
+          .setReadBlock(buildReadBlockResponse(data))
+          .build());
+      return null;
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+
+    XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
+    when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
+
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(
+        newBlockInfo(blockID, data.length), pipeline, null, xceiverClientFactory, NO_REFRESH, clientConfig)) {
+      ByteBuffer buf = ByteBuffer.allocate(data.length);
+      assertThrows(IOException.class, () -> sbis.read(buf), "the read that exhausted its retries should throw");
+      assertEquals(2, initCount.get(), "one attempt plus one retry");
+      buf.clear();
+      assertEquals(data.length, sbis.read(buf), "the stream must recover on the next read");
+      assertArrayEquals(data, buf.array());
+      assertEquals(3, initCount.get(), "the second read should have started a fresh stream");
+    }
+  }
+
+  /**
+   * A retry that cannot refresh the block info ends the read, but must not leave the datanode excluded:
+   * otherwise the next read has no datanode left to start a fresh stream on.
+   */
+  @Test
+  public void testFailedRefreshDoesNotPoisonSubsequentReads() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setReadRetryInterval(0);
+    clientConfig.setMaxReadRetryCount(1);
+    BlockID blockID = new BlockID(1L, 19L);
+    byte[] data = {1, 2, 3, 4};
+    Pipeline pipeline = mockStandalonePipeline();
+    ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver = mock(ClientCallStreamObserver.class);
+    DatanodeDetails dn = MockDatanodeDetails.randomDatanodeDetails();
+    AtomicInteger initCount = new AtomicInteger();
+    // First stream is killed by the transport, which excludes the datanode for the retry.
+    XceiverClientGrpc xceiverClient = mockFailingThenServingClient(data, dn, requestObserver, initCount, 1,
+        Status.DEADLINE_EXCEEDED, true);
+
+    XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
+    when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
+
+    // Without a refresh function the retry cannot refresh the block info and throws.
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(
+        newBlockInfo(blockID, data.length), pipeline, null, xceiverClientFactory, null, clientConfig)) {
+      ByteBuffer buf = ByteBuffer.allocate(data.length);
+      assertThrows(IOException.class, () -> sbis.read(buf), "the read that could not refresh should throw");
+      assertEquals(1, initCount.get());
+      buf.clear();
+      assertEquals(data.length, sbis.read(buf), "the stream must recover on the next read");
+      assertArrayEquals(data, buf.array());
+      assertEquals(2, initCount.get(), "a fresh stream should have been started on the datanode again");
+    }
+  }
+
+  /**
+   * Same as {@link #testFailedRefreshDoesNotPoisonSubsequentReads()}, for a refresh function that fails with an
+   * unchecked exception.
+   */
+  @Test
+  public void testRefreshRuntimeFailureDoesNotPoisonSubsequentReads() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setReadRetryInterval(0);
+    clientConfig.setMaxReadRetryCount(1);
+    BlockID blockID = new BlockID(1L, 26L);
+    byte[] data = {1, 2, 3, 4};
+    Pipeline pipeline = mockStandalonePipeline();
+    ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver = mock(ClientCallStreamObserver.class);
+    DatanodeDetails dn = MockDatanodeDetails.randomDatanodeDetails();
+    AtomicInteger initCount = new AtomicInteger();
+    // First stream is killed by the transport, which excludes the datanode for the retry.
+    XceiverClientGrpc xceiverClient = mockFailingThenServingClient(data, dn, requestObserver, initCount, 1,
+        Status.DEADLINE_EXCEEDED, true);
+
+    XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
+    when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
+
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(
+        newBlockInfo(blockID, data.length), pipeline, null, xceiverClientFactory,
+        b -> {
+          throw new IllegalStateException("refresh failed");
+        }, clientConfig)) {
+      ByteBuffer buf = ByteBuffer.allocate(data.length);
+      assertThrows(IllegalStateException.class, () -> sbis.read(buf), "the read that could not refresh should throw");
+      assertEquals(1, initCount.get());
+      buf.clear();
+      assertEquals(data.length, sbis.read(buf), "the stream must recover on the next read");
+      assertArrayEquals(data, buf.array());
+      assertEquals(2, initCount.get(), "a fresh stream should have been started on the datanode again");
+    }
+  }
+
+  /**
+   * A terminal failure after the cursor advanced must not lose the position: the fresh stream of the next read
+   * has to request from the current position, not from the start or from the dead stream's request high-water mark.
+   */
+  @Test
+  public void testReadAfterTerminalFailureResumesFromPosition() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    // The pre-read leaves requested-but-unreceived bytes behind when the first stream dies.
+    clientConfig.setStreamReadPreReadSize(4);
+    // Keep the test fast if a stale request offset makes the read wait for a response that never comes.
+    clientConfig.setStreamReadTimeout(Duration.ofMillis(500));
+    clientConfig.setMaxReadRetryCount(0);
+    byte[] data = {1, 2, 3, 4, 5, 6, 7, 8};
+    BlockID blockID = new BlockID(1L, 24L);
+    Pipeline pipeline = mockStandalonePipeline();
+    ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver = mock(ClientCallStreamObserver.class);
+    StreamingReadResponse streamingReadResponse = mock(StreamingReadResponse.class);
+    when(streamingReadResponse.getRequestObserver()).thenReturn(requestObserver);
+    when(streamingReadResponse.getDatanodeDetails()).thenReturn(MockDatanodeDetails.randomDatanodeDetails());
+
+    AtomicInteger initCount = new AtomicInteger();
+    AtomicReference<StreamingReaderSpi> readerRef = new AtomicReference<>();
+    List<Long> secondStreamOffsets = Collections.synchronizedList(new ArrayList<>());
+    XceiverClientGrpc xceiverClient = mock(XceiverClientGrpc.class);
+    doAnswer(inv -> {
+      StreamingReaderSpi reader = inv.getArgument(1);
+      reader.setStreamingReadResponse(streamingReadResponse);
+      readerRef.set(reader);
+      initCount.incrementAndGet();
+      return null;
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    doAnswer(inv -> {
+      ContainerCommandRequestProto request = inv.getArgument(0);
+      final int offset = (int) request.getReadBlock().getOffset();
+      int length = (int) request.getReadBlock().getLength();
+      if (initCount.get() == 1) {
+        // The first stream delivers only two bytes of what was requested before it dies.
+        length = Math.min(length, 2);
+      } else {
+        secondStreamOffsets.add((long) offset);
+      }
+      byte[] slice = Arrays.copyOfRange(data, offset, Math.min(offset + length, data.length));
+      readerRef.get().onNext(buildResponseProto(slice, offset));
+      return null;
+    }).when(xceiverClient).streamRead(any(), any());
+
+    XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
+    when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
+
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(
+        newBlockInfo(blockID, data.length), pipeline, null, xceiverClientFactory, NO_REFRESH, clientConfig)) {
+      ByteBuffer first = ByteBuffer.allocate(2);
+      assertEquals(2, sbis.read(first), "first read should return the requested bytes");
+      assertArrayEquals(new byte[] {1, 2}, first.array());
+
+      // Not a connectivity failure, so the next read gives up on it.
+      readerRef.get().onError(Status.INTERNAL.asRuntimeException());
+      ByteBuffer rest = ByteBuffer.allocate(data.length - 2);
+      assertThrows(IOException.class, () -> sbis.read(rest), "the read that hit the failure should throw");
+      assertEquals(0, rest.position(), "the failed read must not return data");
+
+      assertEquals(data.length - 2, sbis.read(rest), "read after the failure must resume from the current position");
+      assertArrayEquals(Arrays.copyOfRange(data, 2, data.length), rest.array());
+      assertEquals(2, initCount.get(), "a fresh stream should have been initialized after the failure");
+      assertEquals(2L, secondStreamOffsets.get(0), "the fresh stream must request from the current position");
+    }
+  }
+
+  /**
+   * A read that gives up after it already copied part of the data keeps those bytes consumed, the same way as
+   * BlockInputStream: the target buffer and getPos() report them, and the next read resumes right after them.
+   */
+  @Test
+  public void testReadAfterPartiallyFailedReadResumesFromPosition() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setStreamReadPreReadSize(4);
+    // The first stream never delivers the rest of the request, so the read times out waiting for it.
+    clientConfig.setStreamReadTimeout(Duration.ofMillis(200));
+    clientConfig.setMaxReadRetryCount(0);
+    byte[] data = {1, 2, 3, 4, 5, 6, 7, 8};
+    BlockID blockID = new BlockID(1L, 25L);
+    Pipeline pipeline = mockStandalonePipeline();
+    ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver = mock(ClientCallStreamObserver.class);
+    StreamingReadResponse streamingReadResponse = mock(StreamingReadResponse.class);
+    when(streamingReadResponse.getRequestObserver()).thenReturn(requestObserver);
+    when(streamingReadResponse.getDatanodeDetails()).thenReturn(MockDatanodeDetails.randomDatanodeDetails());
+
+    AtomicInteger initCount = new AtomicInteger();
+    AtomicReference<StreamingReaderSpi> readerRef = new AtomicReference<>();
+    List<Long> secondStreamOffsets = Collections.synchronizedList(new ArrayList<>());
+    XceiverClientGrpc xceiverClient = mock(XceiverClientGrpc.class);
+    doAnswer(inv -> {
+      StreamingReaderSpi reader = inv.getArgument(1);
+      reader.setStreamingReadResponse(streamingReadResponse);
+      readerRef.set(reader);
+      initCount.incrementAndGet();
+      return null;
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    doAnswer(inv -> {
+      ContainerCommandRequestProto request = inv.getArgument(0);
+      final int offset = (int) request.getReadBlock().getOffset();
+      int length = (int) request.getReadBlock().getLength();
+      if (initCount.get() == 1) {
+        // The first stream delivers only the first two bytes of what was requested.
+        length = Math.min(length, 2);
+      } else {
+        secondStreamOffsets.add((long) offset);
+      }
+      byte[] slice = Arrays.copyOfRange(data, offset, Math.min(offset + length, data.length));
+      readerRef.get().onNext(buildResponseProto(slice, offset));
+      return null;
+    }).when(xceiverClient).streamRead(any(), any());
+
+    XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
+    when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
+
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(
+        newBlockInfo(blockID, data.length), pipeline, null, xceiverClientFactory, NO_REFRESH, clientConfig)) {
+      ByteBuffer buf = ByteBuffer.allocate(data.length);
+      assertThrows(IOException.class, () -> sbis.read(buf), "the read that got only part of the data should throw");
+      assertEquals(2, buf.position(), "the bytes copied before the failure stay in the buffer");
+      assertEquals(2, sbis.getPos(), "the position must report the bytes copied before the failure");
+
+      assertEquals(data.length - 2, sbis.read(buf), "read after the failure must resume from the current position");
+      assertArrayEquals(data, buf.array());
+      assertEquals(2, initCount.get(), "a fresh stream should have been initialized after the failure");
+      assertEquals(2L, secondStreamOffsets.get(0), "the fresh stream must request from the current position");
+    }
+  }
+
+  /**
+   * An interrupt during the retry sleep ends the read, but must not leave the failed stream behind:
+   * the next read would hit the stale failure again and, with the retry already spent, give up on it.
+   */
+  @Test
+  public void testInterruptedRetrySleepDoesNotPoisonSubsequentReads() throws Exception {
+    OzoneClientConfig clientConfig = newStreamReadConfig();
+    clientConfig.setReadRetryInterval(1);
+    clientConfig.setMaxReadRetryCount(1);
+    BlockID blockID = new BlockID(1L, 17L);
+    byte[] data = {1, 2, 3, 4};
+    Pipeline pipeline = mockStandalonePipeline();
+    ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver = mock(ClientCallStreamObserver.class);
+    AtomicInteger initCount = new AtomicInteger();
+    // First stream is killed by the transport.
+    XceiverClientGrpc xceiverClient = mockFailingThenServingClient(data, MockDatanodeDetails.randomDatanodeDetails(),
+        requestObserver, initCount, 1, Status.DEADLINE_EXCEEDED, false);
+
+    XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
+    when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
+
+    try (StreamBlockInputStream sbis = new StreamBlockInputStream(
+        newBlockInfo(blockID, data.length), pipeline, null, xceiverClientFactory, NO_REFRESH, clientConfig)) {
+      ByteBuffer buf = ByteBuffer.allocate(data.length);
+      Thread.currentThread().interrupt();
+      try {
+        assertThrows(IOException.class, () -> sbis.read(buf), "the interrupted read should throw");
+      } finally {
+        Thread.interrupted();
+      }
+      buf.clear();
+      assertEquals(data.length, sbis.read(buf), "the stream must recover on the next read");
+      assertArrayEquals(data, buf.array());
+      assertEquals(2, initCount.get(), "a fresh stream should have been initialized after the interrupt");
+    }
   }
 
   /**
@@ -797,6 +1373,40 @@ public class TestStreamBlockInputStream {
     when(datanode.getUuidString()).thenReturn("00000000-0000-0000-0000-000000000001");
 
     return pipeline;
+  }
+
+  /**
+   * A client whose first {@code failures} streams are killed with {@code failure} and whose later streams
+   * serve {@code data}. With {@code refuseWhenExcluded}, it starts no stream while {@code dn} is excluded.
+   */
+  private XceiverClientGrpc mockFailingThenServingClient(byte[] data, DatanodeDetails dn,
+      ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver, AtomicInteger initCount,
+      int failures, Status failure, boolean refuseWhenExcluded) throws Exception {
+    StreamingReadResponse streamingReadResponse = mock(StreamingReadResponse.class);
+    when(streamingReadResponse.getRequestObserver()).thenReturn(requestObserver);
+    when(streamingReadResponse.getDatanodeDetails()).thenReturn(dn);
+
+    XceiverClientGrpc xceiverClient = mock(XceiverClientGrpc.class);
+    doAnswer(inv -> {
+      Set<DatanodeID> excluded = inv.getArgument(2);
+      if (refuseWhenExcluded && excluded.contains(dn.getID())) {
+        throw new IOException("Failed to start streaming read to any available DataNodes");
+      }
+      StreamingReaderSpi reader = inv.getArgument(1);
+      reader.setStreamingReadResponse(streamingReadResponse);
+      if (initCount.incrementAndGet() <= failures) {
+        reader.onError(failure.asRuntimeException());
+      } else {
+        reader.onNext(ContainerCommandResponseProto.newBuilder()
+            .setCmdType(Type.ReadBlock)
+            .setResult(ContainerProtos.Result.SUCCESS)
+            .setReadBlock(buildReadBlockResponse(data))
+            .build());
+      }
+      return null;
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+
+    return xceiverClient;
   }
 
   private XceiverClientGrpc mockStreamingReadClient(byte[] data,
@@ -887,6 +1497,38 @@ public class TestStreamBlockInputStream {
       assertArrayEquals(new byte[]{4, 5, 6, 7}, out,
           "should return bytes starting from seek position, skipping the checksum-aligned preamble");
     }
+  }
+
+  /**
+   * A seek that reuses the buffered response must not rewind the requested length: once the buffer is drained,
+   * the next request must continue from the current position instead of re-requesting the buffered data.
+   */
+  @Test
+  public void testSeekReuseDoesNotRefetchBufferedData() throws Exception {
+    final int chunkSize = 16;
+    final byte[] data = new byte[2 * chunkSize];
+    for (int i = 0; i < data.length; i++) {
+      data[i] = (byte) i;
+    }
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+
+    try (StreamBlockInputStream sbis = newStreamForBlock(
+        newBlockInfo(new BlockID(1L, 15595L), data.length), mockStandalonePipeline(), client)) {
+      assertEquals(chunkSize, sbis.read(ByteBuffer.allocate(chunkSize)));
+
+      // Seek back into the buffered response and drain it: no new request is needed.
+      sbis.seek(4);
+      assertEquals(chunkSize - 4, sbis.read(ByteBuffer.allocate(chunkSize - 4)));
+      assertEquals(chunkSize, sbis.getPos());
+
+      // The first byte past the buffered response triggers the next request.
+      assertEquals(data[chunkSize], sbis.read());
+    }
+
+    ArgumentCaptor<ContainerCommandRequestProto> requests = ArgumentCaptor.forClass(ContainerCommandRequestProto.class);
+    verify(client, times(2)).streamRead(requests.capture(), any(StreamingReadResponse.class));
+    assertEquals(0, requests.getAllValues().get(0).getReadBlock().getOffset());
+    assertEquals(chunkSize, requests.getAllValues().get(1).getReadBlock().getOffset());
   }
 
   /** A single-byte read returns the byte as 0 to 255: 0xFF must not look like the end of the stream. */
@@ -1150,7 +1792,7 @@ public class TestStreamBlockInputStream {
       delayedResponse.start();
 
       ByteBuffer second = ByteBuffer.allocate(1);
-      assertEquals(1, sbis.readFully(second, false));
+      assertEquals(1, sbis.read(second));
       delayedResponse.join();
       assertEquals(1, streamReads.get(), "second read should use data from the existing request");
     }

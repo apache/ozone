@@ -53,6 +53,7 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.scm.client.ClientTrustManager;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.storage.DomainSocketFactory;
+import org.apache.hadoop.hdds.scm.storage.ShortCircuitStreamCache;
 import org.apache.hadoop.net.NetUtils;
 import org.apache.hadoop.ozone.util.CacheMetrics;
 import org.apache.hadoop.ozone.util.OzoneNetUtils;
@@ -81,11 +82,12 @@ public class XceiverClientManager extends XceiverClientCreator {
   // The cache expires idle clients only while it is used, so this cleans it up periodically to close them anyway.
   private final ScheduledExecutorService cleanupExecutor;
   private final CacheMetrics cacheMetrics;
-  private static XceiverClientMetrics metrics;
+  private static volatile XceiverClientMetrics metrics;
   private final ConcurrentHashMap<String, DatanodeDetails> localDNCache;
   /** Unreferenced clients evicted by {@link #close()}, to be closed by it; guarded by {@link #clientCache}. */
   private List<XceiverClientSpi> clientsToClose;
   private final ExecutorService closeExecutor;
+  private ShortCircuitStreamCache shortCircuitStreamCache = null;
 
   /**
    * Creates a new XceiverClientManager for non secured ozone cluster.
@@ -125,6 +127,19 @@ public class XceiverClientManager extends XceiverClientCreator {
 
     cacheMetrics = CacheMetrics.create(clientCache, this);
     this.localDNCache = new ConcurrentHashMap<>();
+
+    OzoneClientConfig ozoneClientConfig = conf.getObject(OzoneClientConfig.class);
+    int blockCacheSize = ozoneClientConfig.getShortCircuitBlockCacheSize();
+    long blockCacheStaleThresholdMs = ozoneClientConfig.getShortCircuitBlockCacheExpiry().toMillis();
+    if (isShortCircuitEnabled() && blockCacheSize > 0 && blockCacheStaleThresholdMs > 0) {
+      this.shortCircuitStreamCache = new ShortCircuitStreamCache(blockCacheSize,
+          blockCacheStaleThresholdMs, closeExecutor, cleanupExecutor);
+    }
+  }
+
+  @Override
+  public ShortCircuitStreamCache getShortCircuitStreamCache() {
+    return shortCircuitStreamCache;
   }
 
   private void onRemoval(XceiverClientSpi info) {
@@ -275,7 +290,7 @@ public class XceiverClientManager extends XceiverClientCreator {
 
     // Short-circuit reads are not supported for EC keys. EC key reads use a single-node STAND_ALONE pipeline per
     // replica, which is recognized by its non-zero replica index.
-    if (allowShortCircuit && !isEC && isShortCircuitEnabled() && !isECReplica(pipeline)) {
+    if (allowShortCircuit && !isEC && isShortCircuitReady() && !isECReplica(pipeline)) {
       int port = 0;
       InetSocketAddress localAddr = null;
       for (DatanodeDetails dn : pipeline.getNodes()) {
@@ -290,7 +305,7 @@ public class XceiverClientManager extends XceiverClientCreator {
       }
       if (localAddr != null) {
         // Find a local DN and short circuit read is enabled
-        key.append('@').append(localAddr.getHostName()).append(':').append(port);
+        key.append('@').append(localAddr.getHostString()).append(':').append(port);
         shortCircuitPipeline = true;
       }
     }
@@ -349,6 +364,9 @@ public class XceiverClientManager extends XceiverClientCreator {
   @Override
   public void close() {
     super.close();
+    if (shortCircuitStreamCache != null) {
+      shortCircuitStreamCache.close();
+    }
     cleanupExecutor.shutdown();
     final List<XceiverClientSpi> unreferenced = new ArrayList<>();
     synchronized (clientCache) {
@@ -393,12 +411,29 @@ public class XceiverClientManager extends XceiverClientCreator {
 
   /**
    * Get xceiver client metrics shared by all managers for the lifetime of the JVM.
+   * {@link XceiverClientCreator} creates them before its first client. A client built without a creator falls back
+   * to creating them from a new {@link org.apache.hadoop.hdds.conf.OzoneConfiguration}.
    */
-  public static synchronized XceiverClientMetrics getXceiverClientMetrics() {
-    if (metrics == null) {
-      metrics = XceiverClientMetrics.create();
-    }
+  public static XceiverClientMetrics getXceiverClientMetrics() {
+    return initXceiverClientMetrics(null);
+  }
 
+  /**
+   * Create the shared metrics if no client created them yet. Only {@link XceiverClientCreator} passes a configuration,
+   * so the first creator that builds a client decides the percentile intervals.
+   *
+   * @param conf where to read the percentile intervals from, or null to load a new
+   *             {@link org.apache.hadoop.hdds.conf.OzoneConfiguration}
+   */
+  static XceiverClientMetrics initXceiverClientMetrics(ConfigurationSource conf) {
+    final XceiverClientMetrics existing = metrics;
+    return existing != null ? existing : createXceiverClientMetrics(conf);
+  }
+
+  private static synchronized XceiverClientMetrics createXceiverClientMetrics(ConfigurationSource conf) {
+    if (metrics == null) {
+      metrics = XceiverClientMetrics.create(conf);
+    }
     return metrics;
   }
 

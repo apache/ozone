@@ -20,11 +20,18 @@ package org.apache.hadoop.hdds.scm;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_BYTES_PER_CHECKSUM_MIN_SIZE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
+import java.util.Optional;
+import org.apache.hadoop.hdds.conf.Config;
+import org.apache.hadoop.hdds.conf.ConfigurationReflectionUtil;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TestOzoneClientConfig {
 
@@ -98,12 +105,34 @@ class TestOzoneClientConfig {
 
     OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
 
-    assertEquals(64L << 20, clientConfig.getStreamReadPreReadSize());
+    assertEquals(64L << 20, clientConfig.getStreamReadMinPreReadSize());
+    assertEquals(64L << 20, clientConfig.getStreamReadMaxPreReadSize());
     assertEquals(2 << 20, clientConfig.getStreamReadResponseDataSize());
     assertEquals(Duration.ofSeconds(5), clientConfig.getStreamReadTimeout());
     assertEquals(12, clientConfig.getStreamReadMaxConcurrentStreams());
 
     assertEquals(-1, new OzoneConfiguration().getObject(OzoneClientConfig.class).getStreamReadMaxConcurrentStreams());
+  }
+
+  @Test
+  public void testStreamReadPreReadSizeMinMax() {
+    OzoneClientConfig defaults = new OzoneConfiguration().getObject(OzoneClientConfig.class);
+    assertEquals(128L << 10, defaults.getStreamReadMinPreReadSize());
+    assertEquals(32L << 20, defaults.getStreamReadMaxPreReadSize());
+
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set("ozone.client.stream.read.pre-read-size", "65536, 1048576");
+    OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
+    assertEquals(64L << 10, clientConfig.getStreamReadMinPreReadSize());
+    assertEquals(1L << 20, clientConfig.getStreamReadMaxPreReadSize());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"1048576,65536", "0,65536", "1,2,3"})
+  public void testInvalidStreamReadPreReadSize(String value) {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set("ozone.client.stream.read.pre-read-size", value);
+    assertThrows(IllegalArgumentException.class, () -> conf.getObject(OzoneClientConfig.class));
   }
 
   @Test
@@ -115,11 +144,21 @@ class TestOzoneClientConfig {
 
   @Test
   void testDatastreamPutBlockWithoutRaftConfigParsing() {
+    final String key = OzoneClientConfig.OZONE_CLIENT_DATASTREAM_PUTBLOCK_WITHOUT_RAFT_ENABLED;
+
+    // assert experimental
+    final Optional<Config> config = ConfigurationReflectionUtil.getConfigByKey(OzoneClientConfig.class, key);
+    assertTrue(config.isPresent());
+    assertTrue(config.get().experimental());
+
+    // assert default
     OzoneConfiguration conf = new OzoneConfiguration();
-    conf.setBoolean("ozone.client.datastream.putblock.without.raft.enabled", true);
-
     OzoneClientConfig subject = conf.getObject(OzoneClientConfig.class);
+    assertFalse(subject.isDatastreamPutBlockWithoutRaftEnabled());
 
+    // assert set conf
+    conf.setBoolean(OzoneClientConfig.OZONE_CLIENT_DATASTREAM_PUTBLOCK_WITHOUT_RAFT_ENABLED, true);
+    subject = conf.getObject(OzoneClientConfig.class);
     assertTrue(subject.isDatastreamPutBlockWithoutRaftEnabled());
   }
 
@@ -130,5 +169,28 @@ class TestOzoneClientConfig {
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.setBoolean("ozone.client.netty.warmup.enabled", false);
     assertFalse(conf.getObject(OzoneClientConfig.class).isNettyWarmUpEnabled());
+  }
+
+  @Test
+  void testMetricsModeDefault() {
+    OzoneClientConfig subject = new OzoneConfiguration().getObject(OzoneClientConfig.class);
+    assertEquals(OzoneClientConfig.MetricsMode.AUTO, subject.getMetricsMode());
+  }
+
+  @ParameterizedTest
+  @EnumSource(OzoneClientConfig.MetricsMode.class)
+  void testMetricsModeParsing(OzoneClientConfig.MetricsMode mode) {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set("ozone.client.metrics.mode", mode.name());
+
+    assertEquals(mode, conf.getObject(OzoneClientConfig.class).getMetricsMode());
+  }
+
+  @Test
+  void testBadMetricsModeFallsBackToAuto() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set("ozone.client.metrics.mode", "SOMETIMES");
+
+    assertEquals(OzoneClientConfig.MetricsMode.AUTO, conf.getObject(OzoneClientConfig.class).getMetricsMode());
   }
 }

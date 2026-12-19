@@ -24,10 +24,12 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.TIME
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksDB;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
@@ -185,6 +187,36 @@ public final class SnapshotUtils {
       throws IOException {
     UUID previousSnapshotId = getPreviousSnapshotId(snapInfo, chainManager);
     return previousSnapshotId == null ? null : getSnapshotInfo(ozoneManager, chainManager, previousSnapshotId);
+  }
+
+  /**
+   * Walks {@link SnapshotInfo#getPathPreviousSnapshotId()} until an active snapshot is found.
+   * Purge can leave this pointer on a deleted snapshot for a long time; defrag must not call
+   * {@code getActiveSnapshot} on those entries.
+   *
+   * @return the nearest active path-previous snapshot, or {@code null} if there is no
+   *         path-previous id or no active snapshot remains on the chain
+   */
+  public static SnapshotInfo getActivePathPreviousSnapshot(OzoneManager ozoneManager,
+                                                           SnapshotChainManager chainManager,
+                                                           SnapshotInfo snapshotInfo) throws IOException {
+    UUID previousId = snapshotInfo.getPathPreviousSnapshotId();
+    if (previousId == null) {
+      return null;
+    }
+    Set<UUID> visited = new HashSet<>();
+    while (previousId != null) {
+      if (!visited.add(previousId)) {
+        throw new OMException("Cycle detected in path previous snapshot chain for snapshot '"
+            + snapshotInfo.getTableKey() + "'", OMException.ResultCodes.INVALID_REQUEST);
+      }
+      SnapshotInfo previous = getSnapshotInfo(ozoneManager, chainManager, previousId);
+      if (previous.getSnapshotStatus() == SnapshotStatus.SNAPSHOT_ACTIVE) {
+        return previous;
+      }
+      previousId = previous.getPathPreviousSnapshotId();
+    }
+    return null;
   }
 
   /**

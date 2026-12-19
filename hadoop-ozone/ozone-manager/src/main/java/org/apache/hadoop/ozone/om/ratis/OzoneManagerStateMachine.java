@@ -23,6 +23,8 @@ import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -35,6 +37,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.NettyMetrics;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.ozone.audit.AuditLogger;
@@ -96,7 +99,6 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   private volatile OzoneManagerDoubleBuffer ozoneManagerDoubleBuffer;
   private final ExecutorService executorService;
   private final ExecutorService installSnapshotExecutor;
-  private final boolean isTracingEnabled;
   private final AtomicInteger statePausedCount = new AtomicInteger(0);
   private final Object applyTransactionMonitor = new Object();
   private volatile boolean applyTransactionPaused = false;
@@ -118,9 +120,7 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
 
   private final NettyMetrics nettyMetrics;
 
-  public OzoneManagerStateMachine(OzoneManagerRatisServer ratisServer,
-      boolean isTracingEnabled) throws IOException {
-    this.isTracingEnabled = isTracingEnabled;
+  public OzoneManagerStateMachine(OzoneManagerRatisServer ratisServer) throws IOException {
     this.ozoneManager = ratisServer.getOzoneManager();
 
     loadSnapshotInfoFromDB();
@@ -147,7 +147,6 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       RequestHandler handler,
       ExecutorService executorService,
       NettyMetrics nettyMetrics) {
-    this.isTracingEnabled = false;
     this.ozoneManager = ozoneManager;
     this.threadPrefix = "";
     this.ozoneManagerDoubleBuffer = doubleBuffer;
@@ -203,6 +202,13 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   }
 
   @Override
+  public void notifyLogFailed(Throwable cause, RaftProtos.LogEntryProto failedEntry) {
+    // Ratis fails every later write to this log until restart, so the OM could neither lead nor catch up.
+    final String entry = failedEntry == null ? "a log segment" : String.valueOf(TermIndex.valueOf(failedEntry));
+    ExitUtils.terminate(1, "OM Ratis log failed at " + entry + ", terminating OM.", cause, LOG);
+  }
+
+  @Override
   public void notifyNotLeader(Collection<TransactionContext> pendingEntries) {
     LOG.info("current leader OM steps down.");
     OMMetrics metrics = ozoneManager.getMetrics();
@@ -225,8 +231,6 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
 
     // Update the previous leader for next time
     previousLeaderId = newLeaderId;
-    // Initialize OMHAMetrics
-    ozoneManager.omHAMetricsInit(newLeaderId.toString());
     // Notify OM service of leader change
     ozoneManager.getOMServiceManager().notifyStatusChanged();
 
@@ -442,26 +446,28 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       if (!tryEnterApplyTransaction(termIndex.getIndex())) {
         return completeExceptionally(new IOException("Cannot apply transaction while state machine is paused."));
       }
+      final Span span = request.getTraceID().isEmpty() ? Span.getInvalid()
+          : TracingUtil.importAndCreateSpan("OzoneManagerStateMachine.applyTransaction", request.getTraceID());
       try {
         //if there are too many pending requests, wait for doubleBuffer flushing
         ozoneManagerDoubleBuffer.acquireUnFlushedTransactions(1);
       } catch (Exception ex) {
-        exitApplyTransaction();
+        exitApplyTransaction(span, ex);
         throw ex;
       }
 
       final CompletableFuture<OMResponse> runFuture;
       try {
         runFuture = CompletableFuture.supplyAsync(() -> {
-          try {
+          try (Scope ignored = span.makeCurrent()) {
             return runCommand(request, termIndex);
           } finally {
-            exitApplyTransaction();
+            exitApplyTransaction(span, null);
           }
         }, executorService);
       } catch (RuntimeException ex) {
         ozoneManagerDoubleBuffer.releaseUnFlushedTransactions(1);
-        exitApplyTransaction();
+        exitApplyTransaction(span, ex);
         throw ex;
       }
 
@@ -590,7 +596,6 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
         .setMaxUnFlushedTransactionCount(maxUnFlushedTransactionCount)
         .setThreadPrefix(threadPrefix)
         .setS3SecretManager(ozoneManager.getS3SecretManager())
-        .enableTracing(isTracingEnabled)
         .build()
         .start();
   }
@@ -878,12 +883,16 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
     }
   }
 
-  private void exitApplyTransaction() {
+  private void exitApplyTransaction(Span span, Throwable error) {
+    if (error != null) {
+      TracingUtil.recordError(span, error);
+    }
     synchronized (applyTransactionMonitor) {
       inFlightApplyTransactions--;
       if (inFlightApplyTransactions == 0) {
         applyTransactionMonitor.notifyAll();
       }
     }
+    span.end();
   }
 }

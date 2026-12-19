@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Instant;
 import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AbortIncompleteMultipartUpload;
@@ -125,6 +126,17 @@ class TestOmLCAbortIncompleteMultipartUpload {
     long moreThanOneDay = currentTime - TimeUnit.DAYS.toMillis(1) - TimeUnit.SECONDS.toMillis(1);
     assertTrue(abort1Day.shouldAbort(moreThanOneDay),
         "Upload created more than 1 day ago should be aborted");
+  }
+
+  @Test
+  public void testAbortTimeDoesNotDependOnValid() {
+    // Not validated, like the action of a configuration read from the lifecycle configuration table.
+    OmLCAbortIncompleteMultipartUpload abort7Days =
+        new OmLCAbortIncompleteMultipartUpload.Builder().setDaysAfterInitiation(7).build();
+
+    assertEquals(Instant.parse("2026-12-03T01:26:16Z"),
+        abort7Days.getAbortTime(Instant.parse("2026-11-26T01:26:16Z").toEpochMilli()));
+    assertFalse(abort7Days.shouldAbort(System.currentTimeMillis() - TimeUnit.HOURS.toMillis(1)));
   }
 
   @Test

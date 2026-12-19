@@ -18,15 +18,14 @@
 package org.apache.hadoop.ozone.om.request.key;
 
 import static org.apache.hadoop.ozone.OzoneConsts.DELETED_HSYNC_KEY;
-import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.OK;
-import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.PARTIAL_DELETE;
 
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
-import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.Pair;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
@@ -34,10 +33,10 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
-import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleScanState;
+import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
@@ -47,7 +46,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Handles DeleteKeys request for recursive bucket deletion.
+ * Handles DeleteKeys request for FSO buckets.
  */
 public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
 
@@ -89,8 +88,8 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
   }
 
   @Override
-  protected Pair<Long, Integer> markKeysAsDeletedInCache(
-      OzoneManager ozoneManager, long trxnLogIndex, List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList,
+  protected DeletedKeysQuota markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
+      List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
       OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
     long quotaReleased = 0L;
     int emptyKeys = 0;
@@ -135,18 +134,40 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       }
     }
 
-    // Mark directory keys.
+    if (dirList.isEmpty()) {
+      return new DeletedKeysQuota(quotaReleased, emptyKeys);
+    }
+
+    // OFS relies on recursive bucket deletion. Conditional batches already checked directories in request order.
+    final boolean isUnconditionalS3Request = getOmRequest().hasS3Authentication() && !conditional;
+    Map<Long, Set<Long>> cachedChildren = Map.of();
+    if (isUnconditionalS3Request) {
+      // Process subdirectories before their parents so each parent sees its deleted children.
+      dirList.sort(Comparator.comparingInt((OmKeyInfo dir) -> OzoneFSUtils.getFileCount(dir.getKeyName())).reversed());
+      Set<Long> parentIds = dirList.stream().map(OmKeyInfo::getObjectID).collect(Collectors.toSet());
+      cachedChildren = omMetadataManager.getCachedChildren(parentIds);
+    }
+
+    final OmKeyInfo anyDir = dirList.get(0);
+    final long volumeId = omMetadataManager.getVolumeId(anyDir.getVolumeName());
+    final long bucketId = omMetadataManager.getBucketId(anyDir.getVolumeName(), anyDir.getBucketName());
     for (int i = 0; i < dirList.size(); i++) {
       final OmKeyInfo dirInfo = dirList.get(i);
-      final long volumeId = omMetadataManager.getVolumeId(
-              dirInfo.getVolumeName());
-      final long bucketId = omMetadataManager.getBucketId(
-              dirInfo.getVolumeName(), dirInfo.getBucketName());
+      if (isUnconditionalS3Request &&
+          OMFileRequest.hasChildren(dirInfo, omMetadataManager, volumeId, bucketId, cachedChildren)) {
+        nonEmptyDirs.add(dirInfo);
+        continue;
+      }
       final long parentId = dirInfo.getParentObjectID();
       final String dirName = dirInfo.getFileName();
 
       final String dbDirKey = omMetadataManager.getOzonePathKey(
           volumeId, bucketId, parentId, dirName);
+      // Update the snapshot because the double buffer may have evicted this directory on some OMs since the scan.
+      final Set<Long> siblings = cachedChildren.get(parentId);
+      if (siblings != null) {
+        siblings.remove(dirInfo.getObjectID());
+      }
       omMetadataManager.getDirectoryTable()
           .addCacheEntry(new CacheKey<>(dbDirKey),
             CacheValue.get(trxnLogIndex));
@@ -157,31 +178,14 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       quotaReleased += sumBlockLengths(updatedDirInfo);
       dirList.set(i, updatedDirInfo);
     }
-    return Pair.of(quotaReleased, emptyKeys);
+    return new DeletedKeysQuota(quotaReleased, emptyKeys);
   }
 
   @Nonnull @Override
-  protected OMClientResponse getOmClientResponse(OzoneManager ozoneManager,
-      List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList,
-      OzoneManagerProtocolProtos.OMResponse.Builder omResponse,
-      OzoneManagerProtocolProtos.DeleteKeyArgs.Builder unDeletedKeys,
-      Map<String, ErrorInfo> keyToErrors,
-      boolean deleteStatus, OmBucketInfo omBucketInfo, long volumeId, Map<String,
-      OmKeyInfo> openKeyInfoMap, OmLifecycleScanState state) {
-    OMClientResponse omClientResponse;
-    List<OzoneManagerProtocolProtos.DeleteKeyError> deleteKeyErrors = new ArrayList<>();
-    for (Map.Entry<String, ErrorInfo>  key : keyToErrors.entrySet()) {
-      deleteKeyErrors.add(OzoneManagerProtocolProtos.DeleteKeyError.newBuilder()
-          .setKey(key.getKey()).setErrorCode(key.getValue().getCode())
-          .setErrorMsg(key.getValue().getMessage()).build());
-    }
-    omClientResponse = new OMKeysDeleteResponseWithFSO(omResponse
-        .setDeleteKeysResponse(
-            OzoneManagerProtocolProtos.DeleteKeysResponse.newBuilder()
-                .setStatus(deleteStatus).setUnDeletedKeys(unDeletedKeys).addAllErrors(deleteKeyErrors))
-        .setStatus(deleteStatus ? OK : PARTIAL_DELETE).setSuccess(deleteStatus)
-        .build(), omKeyInfoList, dirList,
-        omBucketInfo.copyObject(), volumeId, openKeyInfoMap, state);
-    return omClientResponse;
+  protected OMClientResponse getOmClientResponse(List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList,
+      OzoneManagerProtocolProtos.OMResponse omResponse, OmBucketInfo omBucketInfo, long volumeId,
+      Map<String, OmKeyInfo> openKeyInfoMap, OmLifecycleScanState state) {
+    return new OMKeysDeleteResponseWithFSO(omResponse, omKeyInfoList, dirList, omBucketInfo.copyObject(), volumeId,
+        openKeyInfoMap, state);
   }
 }

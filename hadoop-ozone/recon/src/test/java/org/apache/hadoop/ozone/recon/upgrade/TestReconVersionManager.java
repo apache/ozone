@@ -74,6 +74,7 @@ import org.apache.hadoop.ozone.recon.tasks.ReconTaskController;
 import org.apache.hadoop.ozone.upgrade.AbstractComponentVersionManagerTest;
 import org.apache.hadoop.ozone.upgrade.ComponentUpgradeActionProvider;
 import org.apache.hadoop.ozone.upgrade.ComponentVersionManager;
+import org.apache.hadoop.ozone.upgrade.UpgradeAction;
 import org.apache.hadoop.ozone.upgrade.UpgradeException;
 import org.jooq.Configuration;
 import org.jooq.DSLContext;
@@ -106,6 +107,16 @@ class TestReconVersionManager extends AbstractComponentVersionManagerTest {
   @Override
   protected ComponentVersionManager createManager(int serializedApparentVersion) throws IOException {
     return createManager(serializedApparentVersion, HashMap::new);
+  }
+
+  @Override
+  protected ReconVersionManager createManagerWithUpgradeAction(int serializedApparentVersion,
+      UpgradeAction<ComponentVersion> action) throws IOException {
+    return createManager(serializedApparentVersion, () -> {
+      Map<ComponentVersion, ReconUpgradeAction> m = new HashMap<>();
+      ALL_VERSIONS.forEach(v -> m.put(v, ds -> action.execute(v)));
+      return m;
+    });
   }
 
   private ReconVersionManager createManager(int serializedApparentVersion,

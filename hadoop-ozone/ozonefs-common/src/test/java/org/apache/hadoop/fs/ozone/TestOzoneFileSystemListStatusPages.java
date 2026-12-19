@@ -41,6 +41,7 @@ import org.apache.hadoop.fs.RemoteIterator;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -165,6 +166,15 @@ public class TestOzoneFileSystemListStatusPages {
   public void listStatusIteratorContinuesAfterTruncatedPage(Fs type) throws IOException {
     FileSystem fs = create(type);
     stubPages(ListStatusResult.of(entries("a", "b"), true), ListStatusResult.of(entries("b", "c"), false));
+
+    assertThat(names(fs.listStatusIterator(new Path(DIR)))).containsExactly("a", "b", "c");
+    verifyListingCalls(2);
+  }
+
+  @Test
+  public void listStatusIteratorKeepsFirstEntryOfExclusivePage() throws IOException {
+    FileSystem fs = create(Fs.OFS);
+    stubPages(ListStatusResult.of(entries("a", "b"), true), ListStatusResult.of(entries("c"), false));
 
     assertThat(names(fs.listStatusIterator(new Path(DIR)))).containsExactly("a", "b", "c");
     verifyListingCalls(2);

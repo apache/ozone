@@ -28,7 +28,6 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
@@ -37,6 +36,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
@@ -78,7 +78,7 @@ public class OMQuotaRepairRequest extends OMClientRequest {
 
     OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     OzoneManagerProtocolProtos.OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(getOmRequest());
-    Map<Pair<String, String>, OmBucketInfo> bucketMap = new HashMap<>();
+    Map<VolumeBucket, OmBucketInfo> bucketMap = new HashMap<>();
     OMClientResponse omClientResponse = null;
     try {
       for (int i = 0; i < quotaRepairRequest.getBucketCountCount(); ++i) {
@@ -108,7 +108,7 @@ public class OMQuotaRepairRequest extends OMClientRequest {
   
   private void updateBucketInfo(
       OMMetadataManager omMetadataManager, OzoneManagerProtocolProtos.BucketQuotaCount bucketCountInfo,
-      long transactionLogIndex, Map<Pair<String, String>, OmBucketInfo> bucketMap) throws IOException {
+      long transactionLogIndex, Map<VolumeBucket, OmBucketInfo> bucketMap) throws IOException {
     // acquire lock.
     mergeOmLockDetails(omMetadataManager.getLock().acquireWriteLock(
         BUCKET_LOCK, bucketCountInfo.getVolName(), bucketCountInfo.getBucketName()));
@@ -159,7 +159,7 @@ public class OMQuotaRepairRequest extends OMClientRequest {
       // concurrent key commit that reads the same live cached OmBucketInfo.
       // Every other mutating request copies its response bucket for the same
       // reason (see OMKeyCommitRequest#validateAndUpdateCache).
-      bucketMap.put(Pair.of(bucketCountInfo.getVolName(), bucketCountInfo.getBucketName()),
+      bucketMap.put(new VolumeBucket(bucketCountInfo.getVolName(), bucketCountInfo.getBucketName()),
           bucketInfo.copyObject());
     } finally {
       if (acquiredBucketLock) {
