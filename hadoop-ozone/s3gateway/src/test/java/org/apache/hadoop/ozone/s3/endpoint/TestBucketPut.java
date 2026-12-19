@@ -31,6 +31,8 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_BUCKET_NUM_LIMIT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -58,6 +60,7 @@ import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.protocol.S3Auth;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.signature.SignatureInfo;
 import org.junit.jupiter.api.BeforeEach;
@@ -392,11 +395,18 @@ public class TestBucketPut {
   }
 
   private BucketEndpoint newBucketEndpointWithRequestOwner(String requestOwner) {
-    SignatureInfo signatureInfo = mock(SignatureInfo.class);
+    final SignatureInfo signatureInfo = mock(SignatureInfo.class);
     when(signatureInfo.isSignPayload()).thenReturn(true);
     when(signatureInfo.getAwsAccessId()).thenReturn(requestOwner);
     when(signatureInfo.getStringToSign()).thenReturn("");
     when(signatureInfo.getSignature()).thenReturn("");
+
+    final ClientProtocol objectStoreClientProxy = clientStub.getObjectStore().getClientProxy();
+    final ClientProtocol clientProtocol = clientStub.getProxy();
+    doAnswer(invocation -> {
+      clientProtocol.setThreadLocalS3Auth(invocation.getArgument(0));
+      return null;
+    }).when(objectStoreClientProxy).setThreadLocalS3Auth(any(S3Auth.class));
 
     return EndpointBuilder.newBucketEndpointBuilder()
         .setClient(clientStub)

@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -62,14 +63,18 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.reflect.FieldUtils;
+import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.scm.XceiverClientFactory;
+import org.apache.hadoop.hdds.scm.storage.BlockExtendedInputStream;
+import org.apache.hadoop.hdds.scm.storage.BlockLocationInfo;
 import org.apache.hadoop.hdds.scm.storage.TestClientThreadShutdown;
 import org.apache.hadoop.hdds.utils.SlidingWindow.MonotonicClock;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
@@ -78,7 +83,9 @@ import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.client.MockOmTransport;
 import org.apache.hadoop.ozone.client.MockXceiverClientFactory;
 import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
+import org.apache.hadoop.ozone.client.io.BlockInputStreamFactory;
 import org.apache.hadoop.ozone.client.io.BoundedElasticByteBufferPool;
+import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.conf.OMClientConfig;
 import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -90,6 +97,7 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
+import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfoEx;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
@@ -110,6 +118,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ozone.test.GenericTestUtils.LogCapturer;
 import org.apache.ozone.test.MockClock;
+import org.apache.ratis.util.function.CheckedFunction;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
@@ -120,6 +129,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.slf4j.event.Level;
 
 /**
@@ -1557,5 +1567,273 @@ public class TestRpcClient {
     assertThrows(IllegalStateException.class, failing::run);
     assertSame(workerAuth, auth.get());
     assertEquals("workerHint", hint.get());
+  }
+
+  @Test
+  void testGetKeyInfoRetryRestoresCapturedS3Action() throws Exception {
+    final RpcClient client = createRpcClient();
+    final OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+    final OmKeyInfo keyInfo = new OmKeyInfo.Builder()
+        .setVolumeName("volume")
+        .setBucketName("bucket")
+        .setKeyName("key")
+        .setReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE))
+        .build();
+    final AtomicReference<String> actionSeenByOm = new AtomicReference<>();
+    final ThreadLocal<S3Auth> threadLocalS3Auth = mockS3AuthThreadLocal(om);
+    final S3Auth s3Auth = new S3Auth("stringToSign", "signature", "accessId", "user");
+    s3Auth.setS3Action("GetObject");
+    try {
+      FieldUtils.writeField(client, "omVersion", OzoneManagerVersion.DEFAULT_VERSION, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+      doAnswer(invocation -> {
+        actionSeenByOm.set(threadLocalS3Auth.get().getS3Action());
+        return keyInfo;
+      }).when(om).lookupKey(ArgumentMatchers.any(OmKeyArgs.class));
+      client.setThreadLocalS3Auth(s3Auth);
+
+      final CheckedFunction<OmKeyInfo, OmKeyInfo, IOException> retryFunction = client.getKeyInfoRetryFunction(false);
+      s3Auth.setS3Action("PutObject");
+      retryFunction.apply(keyInfo);
+
+      assertEquals("GetObject", actionSeenByOm.get());
+      assertSame(s3Auth, threadLocalS3Auth.get());
+      assertEquals("PutObject", s3Auth.getS3Action());
+
+      doThrow(new IOException("refresh failed"))
+          .when(om).lookupKey(ArgumentMatchers.any(OmKeyArgs.class));
+      assertThrows(IOException.class, () -> retryFunction.apply(keyInfo));
+      assertSame(s3Auth, threadLocalS3Auth.get());
+      assertEquals("PutObject", s3Auth.getS3Action());
+    } finally {
+      client.clearThreadLocalS3Auth();
+      client.close();
+    }
+  }
+
+  @Test
+  void testGetKeyReadRefreshUsesCapturedS3Action() throws Exception {
+    final RpcClient client = createRpcClient();
+    final OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+    final BlockID blockID = new BlockID(1, 1);
+    final OmKeyLocationInfo blockLocation = new OmKeyLocationInfo.Builder()
+        .setBlockID(blockID)
+        .setLength(1)
+        .build();
+    final OmKeyInfo keyInfo = new OmKeyInfo.Builder()
+        .setVolumeName("volume")
+        .setBucketName("bucket")
+        .setKeyName("key")
+        .setReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE))
+        .addOmKeyLocationInfoGroup(new OmKeyLocationInfoGroup(0, Collections.singletonList(blockLocation)))
+        .build();
+    final List<String> actionsSeenByOm = new ArrayList<>();
+    final ThreadLocal<S3Auth> threadLocalS3Auth = mockS3AuthThreadLocal(om);
+    final S3Auth s3Auth = new S3Auth("stringToSign", "signature", "accessId", "user");
+    s3Auth.setS3Action("GetObject");
+    final AtomicReference<Function<BlockID, BlockLocationInfo>> blockRefreshFunction = new AtomicReference<>();
+    final AtomicReference<BlockLocationInfo> refreshedLocation = new AtomicReference<>();
+    final BlockExtendedInputStream blockInputStream = mock(BlockExtendedInputStream.class);
+    when(blockInputStream.getLength()).thenReturn(1L);
+    when(blockInputStream.getRemaining()).thenReturn(1L);
+    // Simulate the block stream requesting refreshed locations during a retry.
+    doAnswer(invocation -> {
+      refreshedLocation.set(blockRefreshFunction.get().apply(blockID));
+      final byte[] bytes = invocation.getArgument(0);
+      final int offset = invocation.getArgument(1);
+      bytes[offset] = 1;
+      return 1;
+    }).when(blockInputStream).read(ArgumentMatchers.any(byte[].class),
+        ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt());
+    final BlockInputStreamFactory blockInputStreamFactory =
+        (replicationConfig, blockInfo, pipeline, token, xceiverFactory, refreshFunction, config) -> {
+          blockRefreshFunction.set(refreshFunction);
+          return blockInputStream;
+        };
+
+    try {
+      FieldUtils.writeField(client, "omVersion", OzoneManagerVersion.DEFAULT_VERSION, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+      FieldUtils.writeField(client, "blockInputStreamFactory", blockInputStreamFactory, true);
+      doAnswer(invocation -> {
+        actionsSeenByOm.add(threadLocalS3Auth.get().getS3Action());
+        return keyInfo;
+      }).when(om).lookupKey(ArgumentMatchers.any(OmKeyArgs.class));
+      client.setThreadLocalS3Auth(s3Auth);
+
+      try (OzoneInputStream inputStream = client.getKey("volume", "bucket", "key")) {
+        s3Auth.setS3Action("PutObject");
+        assertEquals(1, inputStream.read());
+      }
+
+      assertThat(actionsSeenByOm).containsExactly("GetObject", "GetObject");
+      assertSame(blockLocation, refreshedLocation.get());
+      assertEquals("PutObject", s3Auth.getS3Action());
+    } finally {
+      client.clearThreadLocalS3Auth();
+      client.close();
+    }
+  }
+
+  @Test
+  void testGetKeyInfoRetryWithoutCapturedS3AuthLeavesCurrentActionUntouched() throws Exception {
+    final RpcClient client = createRpcClient();
+    final OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+    final OmKeyInfo keyInfo = new OmKeyInfo.Builder()
+        .setVolumeName("volume")
+        .setBucketName("bucket")
+        .setKeyName("key")
+        .setReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE))
+        .build();
+    final AtomicReference<String> actionSeenByOm = new AtomicReference<>();
+    final ThreadLocal<S3Auth> threadLocalS3Auth = mockS3AuthThreadLocal(om);
+    final S3Auth s3Auth = new S3Auth("stringToSign", "signature", "accessId", "user");
+    s3Auth.setS3Action("PutObject");
+    try {
+      FieldUtils.writeField(client, "omVersion", OzoneManagerVersion.DEFAULT_VERSION, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+      doAnswer(invocation -> {
+        actionSeenByOm.set(threadLocalS3Auth.get().getS3Action());
+        return keyInfo;
+      }).when(om).lookupKey(ArgumentMatchers.any(OmKeyArgs.class));
+
+      final CheckedFunction<OmKeyInfo, OmKeyInfo, IOException> retryFunction = client.getKeyInfoRetryFunction(false);
+      client.setThreadLocalS3Auth(s3Auth);
+      assertSame(keyInfo, retryFunction.apply(keyInfo));
+
+      verify(om).lookupKey(ArgumentMatchers.any(OmKeyArgs.class));
+      assertEquals("PutObject", actionSeenByOm.get());
+      assertSame(s3Auth, threadLocalS3Auth.get());
+      assertEquals("PutObject", s3Auth.getS3Action());
+    } finally {
+      client.clearThreadLocalS3Auth();
+      client.close();
+    }
+  }
+
+  @Test
+  void testGetKeyInfoRetryWithoutCurrentS3AuthMakesPlainCall() throws Exception {
+    final RpcClient client = createRpcClient();
+    final OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+    final OmKeyInfo keyInfo = new OmKeyInfo.Builder()
+        .setVolumeName("volume")
+        .setBucketName("bucket")
+        .setKeyName("key")
+        .setReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE))
+        .build();
+    final AtomicReference<S3Auth> authSeenByOm = new AtomicReference<>();
+    final ThreadLocal<S3Auth> threadLocalS3Auth = mockS3AuthThreadLocal(om);
+    final S3Auth s3Auth = new S3Auth("stringToSign", "signature", "accessId", "user");
+    s3Auth.setS3Action("GetObject");
+    try {
+      FieldUtils.writeField(client, "omVersion", OzoneManagerVersion.DEFAULT_VERSION, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+      doAnswer(invocation -> {
+        authSeenByOm.set(threadLocalS3Auth.get());
+        return keyInfo;
+      }).when(om).lookupKey(ArgumentMatchers.any(OmKeyArgs.class));
+      client.setThreadLocalS3Auth(s3Auth);
+
+      final CheckedFunction<OmKeyInfo, OmKeyInfo, IOException> retryFunction = client.getKeyInfoRetryFunction(false);
+      client.clearThreadLocalS3Auth();
+      assertSame(keyInfo, retryFunction.apply(keyInfo));
+
+      verify(om).lookupKey(ArgumentMatchers.any(OmKeyArgs.class));
+      assertNull(authSeenByOm.get());
+      assertEquals("GetObject", s3Auth.getS3Action());
+    } finally {
+      client.clearThreadLocalS3Auth();
+      client.close();
+    }
+  }
+
+  @Test
+  void testConcurrentGetKeyInfoRetriesUsePerThreadS3AuthCopies() throws Exception {
+    final RpcClient client = createRpcClient();
+    final OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+    final ThreadLocal<S3Auth> threadLocalS3Auth = mockS3AuthThreadLocal(om);
+    final OmKeyInfo keyInfo = new OmKeyInfo.Builder()
+        .setVolumeName("volume")
+        .setBucketName("bucket")
+        .setKeyName("key")
+        .setReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE))
+        .build();
+    final List<String> actionsSeenByOm = Collections.synchronizedList(new ArrayList<>());
+    final CountDownLatch retriesEnteredOm = new CountDownLatch(2);
+    final CountDownLatch releaseOmRequests = new CountDownLatch(1);
+    final S3Auth sharedS3Auth = new S3Auth("stringToSign", "signature", "accessId", "user");
+    sharedS3Auth.setS3Action("GetObject");
+    final ExecutorService executor = Executors.newFixedThreadPool(2);
+
+    try {
+      FieldUtils.writeField(client, "omVersion", OzoneManagerVersion.DEFAULT_VERSION, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+      doAnswer(invocation -> {
+        actionsSeenByOm.add(threadLocalS3Auth.get().getS3Action());
+        retriesEnteredOm.countDown();
+        if (!releaseOmRequests.await(10, TimeUnit.SECONDS)) {
+          throw new IOException("Timed out waiting to release OM retry requests");
+        }
+        return keyInfo;
+      }).when(om).lookupKey(ArgumentMatchers.any(OmKeyArgs.class));
+      doAnswer(invocation -> {
+        actionsSeenByOm.add(threadLocalS3Auth.get().getS3Action());
+        return new S3VolumeContext(null, "user");
+      }).when(om).getS3VolumeContext();
+      client.setThreadLocalS3Auth(sharedS3Auth);
+
+      final CheckedFunction<OmKeyInfo, OmKeyInfo, IOException> getObjectRetry = client.getKeyInfoRetryFunction(false);
+      sharedS3Auth.setS3Action("PutObject");
+
+      final Future<?> firstGetObjectRetry = executor.submit(() -> {
+        client.setThreadLocalS3Auth(sharedS3Auth);
+        try {
+          getObjectRetry.apply(keyInfo);
+          assertSame(sharedS3Auth, threadLocalS3Auth.get());
+          return null;
+        } finally {
+          client.clearThreadLocalS3Auth();
+        }
+      });
+      final Future<?> secondGetObjectRetry = executor.submit(() -> {
+        client.setThreadLocalS3Auth(sharedS3Auth);
+        try {
+          getObjectRetry.apply(keyInfo);
+          assertSame(sharedS3Auth, threadLocalS3Auth.get());
+          return null;
+        } finally {
+          client.clearThreadLocalS3Auth();
+        }
+      });
+      assertTrue(retriesEnteredOm.await(10, TimeUnit.SECONDS));
+      client.getS3VolumeContext();
+      assertThat(actionsSeenByOm).containsExactly("GetObject", "GetObject", "PutObject");
+      assertEquals("PutObject", sharedS3Auth.getS3Action());
+      releaseOmRequests.countDown();
+      firstGetObjectRetry.get(10, TimeUnit.SECONDS);
+      secondGetObjectRetry.get(10, TimeUnit.SECONDS);
+      assertSame(sharedS3Auth, threadLocalS3Auth.get());
+      assertEquals("PutObject", sharedS3Auth.getS3Action());
+    } finally {
+      releaseOmRequests.countDown();
+      executor.shutdownNow();
+      client.clearThreadLocalS3Auth();
+      client.close();
+    }
+  }
+
+  private static ThreadLocal<S3Auth> mockS3AuthThreadLocal(OzoneManagerClientProtocol om) {
+    final ThreadLocal<S3Auth> threadLocalS3Auth = new ThreadLocal<>();
+    doAnswer(invocation -> {
+      threadLocalS3Auth.set(invocation.getArgument(0));
+      return null;
+    }).when(om).setThreadLocalS3Auth(ArgumentMatchers.any());
+    doAnswer(invocation -> threadLocalS3Auth.get()).when(om).getThreadLocalS3Auth();
+    doAnswer(invocation -> {
+      threadLocalS3Auth.remove();
+      return null;
+    }).when(om).clearThreadLocalS3Auth();
+    doAnswer(invocation -> threadLocalS3Auth).when(om).getS3CredentialsProvider();
+    return threadLocalS3Auth;
   }
 }

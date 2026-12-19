@@ -77,4 +77,14 @@ public class S3Auth {
   public void setS3Action(String s3Action) {
     this.s3Action = s3Action;
   }
+
+  /**
+   * Returns a copy of this authentication context with the given S3 action.
+   */
+  public S3Auth withS3Action(String action) {
+    final S3Auth copy = new S3Auth(stringToSign, signature, accessID, userPrincipal);
+    copy.setSessionToken(sessionToken);
+    copy.setS3Action(action);
+    return copy;
+  }
 }

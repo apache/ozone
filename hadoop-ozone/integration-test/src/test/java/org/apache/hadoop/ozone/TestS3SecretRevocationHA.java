@@ -43,6 +43,7 @@ import org.junit.jupiter.api.Test;
 /** Tests S3 secret revocation through secure OM HA RPC, failover and restart. */
 class TestS3SecretRevocationHA extends KerberosTests {
   private static final String VOLUME = "sts-revocation";
+  private static final String BUCKET = "sts-revocation-bucket";
   private static final String STRING_TO_SIGN = "AWS4-HMAC-SHA256\n20150830T123600Z\n" +
       "20150830/us-east-1/iam/aws4_request\n" +
       "f536975d06c0309214f805bb90ccff089219ecd68b2577efef23edd43b7e1a59";
@@ -82,6 +83,7 @@ class TestS3SecretRevocationHA extends KerberosTests {
     try (OzoneClient client = cluster.newClient()) {
       String accessId = UserGroupInformation.getCurrentUser().getUserName();
       client.getObjectStore().createVolume(VOLUME);
+      client.getObjectStore().getVolume(VOLUME).createBucket(BUCKET);
       client.getObjectStore().getS3Secret(accessId);
       Instant tokenCreated = Instant.now();
       S3Auth oldToken = createToken(leader, accessId, tokenCreated);
@@ -135,13 +137,14 @@ class TestS3SecretRevocationHA extends KerberosTests {
         .build());
     S3Auth auth = new S3Auth(STRING_TO_SIGN, SIGNATURE, temporaryAccessId, accessId);
     auth.setSessionToken(token);
+    auth.setS3Action("ListBucket");
     return auth;
   }
 
   private void assertTokenAccepted(OzoneClient client, S3Auth auth) throws Exception {
     client.getProxy().setThreadLocalS3Auth(auth);
     try {
-      assertEquals(VOLUME, client.getObjectStore().getVolume(VOLUME).getName());
+      assertEquals(VOLUME, client.getProxy().getBucketDetails(VOLUME, BUCKET).getVolumeName());
     } finally {
       client.getProxy().clearThreadLocalS3Auth();
     }
@@ -150,7 +153,7 @@ class TestS3SecretRevocationHA extends KerberosTests {
   private void assertTokenRevoked(OzoneClient client, S3Auth auth) {
     client.getProxy().setThreadLocalS3Auth(auth);
     try {
-      OMException exception = assertThrows(OMException.class, () -> client.getObjectStore().getVolume(VOLUME));
+      OMException exception = assertThrows(OMException.class, () -> client.getProxy().getBucketDetails(VOLUME, BUCKET));
       assertEquals(REVOKED_TOKEN, exception.getResult());
     } finally {
       client.getProxy().clearThreadLocalS3Auth();

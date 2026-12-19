@@ -81,6 +81,7 @@ public class ClientProtocolStub implements ClientProtocol {
   private static final String STUB_KERBEROS_ID = "stub_kerberos_id";
   private static final String STUB_SECRET = "stub_secret";
   private final ObjectStoreStub objectStoreStub;
+  private final ThreadLocal<S3Auth> threadLocalS3Auth = new ThreadLocal<>();
   private ReadConsistency readConsistency;
   private Long localLeaseLogLimit;
   private Long localLeaseTimeMs;
@@ -845,7 +846,7 @@ public class ClientProtocolStub implements ClientProtocol {
 
   @Override
   public void setThreadLocalS3Auth(S3Auth s3Auth) {
-
+    threadLocalS3Auth.set(s3Auth);
   }
 
   @Override
@@ -866,7 +867,7 @@ public class ClientProtocolStub implements ClientProtocol {
 
   @Override
   public S3Auth getThreadLocalS3Auth() {
-    return null;
+    return threadLocalS3Auth.get();
   }
 
   @Override
@@ -884,7 +885,7 @@ public class ClientProtocolStub implements ClientProtocol {
 
   @Override
   public void clearThreadLocalS3Auth() {
-
+    threadLocalS3Auth.remove();
   }
 
   @Override
