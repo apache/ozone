@@ -23,8 +23,13 @@ import static org.apache.hadoop.hdds.utils.db.SstFileSetReader.EXTERNAL_SST_FILE
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.io.IOException;
@@ -58,6 +63,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.rocksdb.ColumnFamilyDescriptor;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.FlushOptions;
@@ -493,6 +499,46 @@ class TestSstFileSetReader {
     }
     assertTrue(SstFileSetReader.hasExternalSstFile(external));
     assertNotNull(EXTERNAL_SST_FILE_VERSION_PROPERTY);
+  }
+
+  @Test
+  void testIteratorInitClosesResourcesWhenBoundCodecFails() throws Exception {
+    TreeMap<String, Integer> keys = new TreeMap<>();
+    keys.put(KEY_PREFIX + "a", 1);
+    Path sst = createRandomSSTFile(keys);
+    List<Path> files = List.of(sst);
+
+    final String failKey = "fail-bound";
+    final String okLower = KEY_PREFIX + "a";
+    StringCodec realCodec = StringCodec.get();
+    StringCodec mockCodec = mock(StringCodec.class);
+    when(mockCodec.toPersistedFormat(anyString())).thenAnswer(invocation -> {
+      String key = invocation.getArgument(0);
+      if (failKey.equals(key)) {
+        throw new CodecException("injected codec failure for " + key);
+      }
+      return realCodec.toPersistedFormat(key);
+    });
+
+    try (MockedStatic<StringCodec> mocked = mockStatic(StringCodec.class)) {
+      mocked.when(StringCodec::get).thenReturn(mockCodec);
+
+      assertThrows(CodecException.class,
+          () -> new SstFileSetReader(files).getKeyStream(okLower, failKey));
+      assertThrows(CodecException.class,
+          () -> new SstFileSetReader(files).getKeyStream(failKey, null));
+      assertThrows(CodecException.class,
+          () -> new SstFileSetReader(files).getKeyStreamWithTombstone(okLower, failKey));
+      assertThrows(CodecException.class,
+          () -> new SstFileSetReader(files).getKeyStreamWithTombstone(failKey, null));
+    }
+
+    try (ClosableIterator<String> iterator =
+             new SstFileSetReader(files).getKeyStream(null, null)) {
+      assertTrue(iterator.hasNext());
+      assertEquals(KEY_PREFIX + "a", iterator.next());
+      assertFalse(iterator.hasNext());
+    }
   }
 
   /**

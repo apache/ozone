@@ -1112,7 +1112,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     uploadPart(s3Bucket, keyName, uploadID, 2,
             generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 98));
 
-    byte[] part3Data = generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 99);
+    byte[] part3Data = "third part".getBytes(UTF_8);
     Pair<String, String> partNameAndETag3 = uploadPart(s3Bucket, keyName,
             uploadID, 3, part3Data);
     // Complete with non-contiguous part numbers {1, 3}, omitting part 2.
@@ -1120,13 +1120,16 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
 
     s3Bucket.completeMultipartUpload(keyName, uploadID, partsMap);
 
-    // The object was completed with two parts (uploaded as 1 and 3), which
-    // are renumbered to 1..2 at completion (HDDS-17663), matching how AWS S3
-    // addresses parts of a completed object. The data uploaded as part 3 is
-    // therefore read back as part number 2.
-    OzoneKeyDetails part2 =
-        ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 2);
+    // GET and HEAD address the second completed part, uploaded as part 3.
+    OzoneKeyDetails part2 = ozClient.getProxy().getS3KeyDetails(s3Bucket.getName(), keyName, 2);
     assertEquals(part3Data.length, part2.getDataSize());
+    try (OzoneInputStream input = part2.getContent()) {
+      assertThat(IOUtils.toByteArray(input)).isEqualTo(part3Data);
+    }
+    assertEquals(part3Data.length, ozClient.getProxy().headS3Object(s3Bucket.getName(), keyName, 2).getDataSize());
+
+    assertThat(ozClient.getProxy().headS3ObjectAttributes(s3Bucket.getName(), keyName).getCompletedMultipartPartSizes())
+        .containsOnlyKeys(1, 2).containsEntry(2, (long) part3Data.length);
 
     // The object has only 2 parts, so part number 3 is out of range.
     OzoneTestUtils.expectOmException(OMException.ResultCodes.INVALID_PART, () ->

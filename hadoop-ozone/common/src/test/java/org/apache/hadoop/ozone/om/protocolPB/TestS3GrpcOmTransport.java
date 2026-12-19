@@ -47,6 +47,7 @@ import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
+import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -66,6 +67,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -513,31 +515,44 @@ public class TestS3GrpcOmTransport {
         followerRequest.get().getReadConsistencyHint().getReadConsistency());
   }
 
-  @Test
-  public void testFollowerReadFallsBackToLeaderOnNotLeaderException() throws Exception {
+  @ParameterizedTest
+  @CsvSource({"LINEARIZABLE_ALLOW_FOLLOWER, false", "LOCAL_LEASE, false", "LOCAL_LEASE, true"})
+  public void testFollowerReadFallsBackToLeaderOnNotLeaderException(ReadConsistency consistency, boolean explicitHint)
+      throws Exception {
     conf.setBoolean(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
+    conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10);
+    if (!explicitHint) {
+      conf.setEnum(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, consistency);
+    }
     configureHaOmService("om0", "om1");
 
-    AtomicInteger leaderRequestCount = new AtomicInteger();
+    List<OMRequest> leaderRequests = new CopyOnWriteArrayList<>();
     AtomicInteger followerRequestCount = new AtomicInteger();
-    AtomicReference<OMRequest> leaderRequest = new AtomicReference<>();
 
     client = createClient(
-        createNodeChannel("om0", leaderRequestCount, leaderRequest),
+        createNotReadyLeaderNodeChannel("om0", 1, leaderRequests),
         createNotLeaderNodeChannel(followerRequestCount, new OMNotLeaderException(RaftPeerId.valueOf("om1"))));
     setInitialLeader("om0");
     client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om1");
 
-    client.submitRequest(OMRequest.newBuilder()
-        .setCmdType(Type.ListVolume)
-        .setVersion(CURRENT.serialize())
-        .setClientId("test")
-        .build());
+    OMRequest request = OMRequest.newBuilder().setCmdType(Type.ListVolume).setVersion(CURRENT.serialize())
+        .setClientId("test").build();
+    ReadConsistencyHint hint = consistency.getHint();
+    if (explicitHint) {
+      hint = hint.toBuilder().setLocalLeaseContext(ReadConsistencyHint.LocalLeaseContext.newBuilder()
+          .setLogLimit(10).setLeaseTimeMs(100)).build();
+    }
+    client.submitRequest(explicitHint ? request.toBuilder().setReadConsistencyHint(hint).build() : request);
 
     assertEquals(1, followerRequestCount.get());
-    assertEquals(1, leaderRequestCount.get());
-    assertEquals(ReadConsistencyProto.DEFAULT,
-        leaderRequest.get().getReadConsistencyHint().getReadConsistency());
+    assertEquals(2, leaderRequests.size());
+    assertEquals(hint, leaderRequests.get(0).getReadConsistencyHint());
+    assertEquals(hint, leaderRequests.get(1).getReadConsistencyHint());
+
+    client.submitRequest(request);
+    assertEquals(1, followerRequestCount.get());
+    assertEquals(3, leaderRequests.size());
+    assertEquals(ReadConsistency.DEFAULT.getHint(), leaderRequests.get(2).getReadConsistencyHint());
   }
 
   @Test

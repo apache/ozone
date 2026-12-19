@@ -28,6 +28,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.common.collect.ImmutableMap;
+import java.util.Map;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
@@ -104,8 +106,33 @@ class TestObjectStore {
 
   @Test
   void testCreateS3BucketRejectsNullLayout() throws Exception {
-    assertThrows(NullPointerException.class, () -> objectStore.createS3Bucket(BUCKET_NAME, null));
+    assertThrows(NullPointerException.class, () -> objectStore.createS3Bucket(BUCKET_NAME, (BucketLayout) null));
 
     verify(proxy, never()).getS3VolumeContext();
+  }
+
+  @Test
+  void testCreateS3BucketKeepsTagsOnPreFinalizedFallback() throws Exception {
+    Map<String, String> tags = ImmutableMap.of("team", "data-eng");
+    doThrow(new OMException("pre-finalized", ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION))
+        .when(s3Volume)
+        .createBucket(eq(BUCKET_NAME), argThat(args -> args.getBucketLayout() == BucketLayout.OBJECT_STORE));
+
+    objectStore.createS3Bucket(BUCKET_NAME, tags);
+
+    verify(s3Volume).createBucket(eq(BUCKET_NAME),
+        argThat(args -> args.getBucketLayout() == BucketLayout.OBJECT_STORE && tags.equals(args.getTags())));
+    verify(s3Volume).createBucket(eq(BUCKET_NAME),
+        argThat(args -> args.getBucketLayout() == BucketLayout.LEGACY && tags.equals(args.getTags())));
+  }
+
+  @Test
+  void testCreateS3BucketWithLayoutAndTags() throws Exception {
+    Map<String, String> tags = ImmutableMap.of("team", "data-eng");
+
+    objectStore.createS3Bucket(BUCKET_NAME, BucketLayout.FILE_SYSTEM_OPTIMIZED, tags);
+
+    verify(s3Volume).createBucket(eq(BUCKET_NAME),
+        argThat(args -> args.getBucketLayout() == BucketLayout.FILE_SYSTEM_OPTIMIZED && tags.equals(args.getTags())));
   }
 }

@@ -220,6 +220,7 @@ import software.amazon.awssdk.services.s3.model.PutBucketTaggingRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectTaggingRequest;
+import software.amazon.awssdk.services.s3.model.S3Error;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.model.Tag;
@@ -846,6 +847,23 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testCreateBucketWithTags() {
+    final String bucketName = getBucketName();
+    s3Client.createBucket(b -> b.bucket(bucketName)
+        .createBucketConfiguration(c -> c.tags(
+            Tag.builder().key("tag-key1").value("tag-value1").build(),
+            Tag.builder().key("tag-key2").value("tag-value2").build())));
+
+    GetBucketTaggingResponse taggingResult = s3Client.getBucketTagging(
+        GetBucketTaggingRequest.builder().bucket(bucketName).build());
+    Map<String, String> actualTags = taggingResult.tagSet().stream()
+        .collect(Collectors.toMap(Tag::key, Tag::value));
+    assertEquals(2, actualTags.size());
+    assertEquals("tag-value1", actualTags.get("tag-key1"));
+    assertEquals("tag-value2", actualTags.get("tag-key2"));
+  }
+
+  @Test
   public void testGetObjectWithMalformedReadConsistencyHeader() {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();
@@ -1049,6 +1067,41 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
     assertThrows(NoSuchKeyException.class, () -> s3Client.headObject(
         b -> b.bucket(bucketName).key(keyName)));
+  }
+
+  @ParameterizedTest
+  @EnumSource(BucketLayout.class)
+  public void testDeleteObjectsWithMixedETags(BucketLayout layout) throws Exception {
+    final String bucketName = getBucketName();
+    try (OzoneClient client = cluster.newClient()) {
+      client.getObjectStore().getS3Volume().createBucket(bucketName,
+          BucketArgs.newBuilder().setBucketLayout(layout).build());
+    }
+    String staleETag = s3Client.putObject(
+        b -> b.bucket(bucketName).key("overwritten"), RequestBody.fromString("old")).eTag();
+    String currentETag = s3Client.putObject(
+        b -> b.bucket(bucketName).key("overwritten"), RequestBody.fromString("new")).eTag();
+    String matchingETag = s3Client.putObject(
+        b -> b.bucket(bucketName).key("match"), RequestBody.fromString("match")).eTag();
+    s3Client.putObject(b -> b.bucket(bucketName).key("plain"), RequestBody.fromString("plain"));
+    s3Client.putObject(b -> b.bucket(bucketName).key("wildcard"), RequestBody.fromString("wildcard"));
+
+    DeleteObjectsResponse response = s3Client.deleteObjects(b -> b.bucket(bucketName).delete(d -> d.objects(
+        ObjectIdentifier.builder().key("overwritten").eTag(staleETag).build(),
+        ObjectIdentifier.builder().key("plain").build(),
+        ObjectIdentifier.builder().key("match").eTag(matchingETag).build(),
+        ObjectIdentifier.builder().key("missing-with-condition").eTag("*").build(),
+        ObjectIdentifier.builder().key("wildcard").eTag("*").build(),
+        ObjectIdentifier.builder().key("missing").build())));
+
+    assertThat(response.deleted()).extracting(DeletedObject::key)
+        .containsExactlyInAnyOrder("plain", "match", "wildcard", "missing");
+    assertThat(response.errors()).extracting(S3Error::key)
+        .containsExactlyInAnyOrder("overwritten", "missing-with-condition");
+    assertThat(response.errors()).extracting(S3Error::code).containsOnly("PreconditionFailed");
+    List<S3Object> remaining = s3Client.listObjectsV2(b -> b.bucket(bucketName)).contents();
+    assertThat(remaining).extracting(S3Object::key).containsExactly("overwritten");
+    assertEquals(currentETag, remaining.get(0).eTag());
   }
 
   @Test
@@ -4464,9 +4517,18 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         b -> b.bucket(bucketName).key(nonMatchingOldKey));
 
     String matchingRecentKey = "temp/recent-file.txt";
-    s3Client.createMultipartUpload(b -> b.bucket(bucketName).key(matchingRecentKey));
+    CreateMultipartUploadResponse mpu3 = s3Client.createMultipartUpload(
+        b -> b.bucket(bucketName).key(matchingRecentKey));
 
     assertEquals(3, s3Client.listMultipartUploads(b -> b.bucket(bucketName)).uploads().size());
+
+    // Without a lifecycle configuration neither response has the abort headers.
+    assertNull(mpu3.abortDate());
+    assertNull(mpu3.abortRuleId());
+    ListPartsResponse partsWithoutRule = s3Client.listParts(
+        b -> b.bucket(bucketName).key(matchingRecentKey).uploadId(mpu3.uploadId()));
+    assertNull(partsWithoutRule.abortDate());
+    assertNull(partsWithoutRule.abortRuleId());
 
     // Backdate 2 MPUs to 2 days ago
     long oldCreationTime = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(2);
@@ -4491,6 +4553,21 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
             .rules(rule)
             .build()));
 
+    // ListParts of the existing upload follows the configuration that is current now.
+    ListPartsResponse partsWithRule = s3Client.listParts(
+        b -> b.bucket(bucketName).key(matchingRecentKey).uploadId(mpu3.uploadId()));
+    assertEquals(expectedAbortDate(metadataManager, s3VolumeName, bucketName, matchingRecentKey, mpu3.uploadId()),
+        partsWithRule.abortDate());
+    assertEquals("abort-temp-uploads", partsWithRule.abortRuleId());
+
+    // CreateMultipartUpload returns the same headers. Abort the upload so that the counts below still hold.
+    String newKey = "temp/new-file.txt";
+    CreateMultipartUploadResponse mpu4 = s3Client.createMultipartUpload(b -> b.bucket(bucketName).key(newKey));
+    assertEquals(expectedAbortDate(metadataManager, s3VolumeName, bucketName, newKey, mpu4.uploadId()),
+        mpu4.abortDate());
+    assertEquals("abort-temp-uploads", mpu4.abortRuleId());
+    s3Client.abortMultipartUpload(b -> b.bucket(bucketName).key(newKey).uploadId(mpu4.uploadId()));
+
     // Trigger lifecycle service
     lifecycleService.runPeriodicalTaskNow();
 
@@ -4508,6 +4585,16 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertFalse(remainingKeys.contains(matchingOldKey), "Old MPU with matching prefix should be aborted");
     assertTrue(remainingKeys.contains(nonMatchingOldKey), "Old MPU with non-matching prefix should remain");
     assertTrue(remainingKeys.contains(matchingRecentKey), "Recent MPU should remain");
+  }
+
+  /**
+   * The abort date of a multipart upload under a rule with DaysAfterInitiation 1: the header has whole seconds.
+   */
+  private static Instant expectedAbortDate(OMMetadataManager metadataManager, String volumeName, String bucketName,
+      String keyName, String uploadId) throws IOException {
+    long creationTime = metadataManager.getMultipartInfoTable()
+        .get(metadataManager.getMultipartKey(volumeName, bucketName, keyName, uploadId)).getCreationTime();
+    return Instant.ofEpochMilli(creationTime).plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
   }
 
   private void updateMpuCreationTime(OMMetadataManager metadataManager,
@@ -4852,7 +4939,6 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
 
     assertEquals(bucketName, createMultipartUploadResponse.bucket());
     assertEquals(key, createMultipartUploadResponse.key());
-    // TODO: Once bucket lifecycle configuration is supported, should check for "abortDate" and "abortRuleId"
 
     return createMultipartUploadResponse.uploadId();
   }

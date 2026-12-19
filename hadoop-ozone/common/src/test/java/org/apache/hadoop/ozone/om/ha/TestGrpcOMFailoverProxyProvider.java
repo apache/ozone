@@ -190,8 +190,8 @@ public class TestGrpcOMFailoverProxyProvider {
           nodeRequests.get(nodeId).get(0).getReadConsistencyHint());
     }
     assertEquals(nodeIds.size() + 1, countNodeRequests());
-    // The leader gets the leader read consistency, not the follower read consistency.
-    assertEquals(ReadConsistency.DEFAULT.getHint(), nodeRequests.get(leaderNodeId).get(1).getReadConsistencyHint());
+    assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(),
+        nodeRequests.get(leaderNodeId).get(1).getReadConsistencyHint());
     assertTrue(provider.isOmServiceSupportsFollowerRead());
   }
 
@@ -204,11 +204,13 @@ public class TestGrpcOMFailoverProxyProvider {
     assertFalse(provider.isOmServiceSupportsFollowerRead());
     assertEquals(1, nodeRequests.get(nodeIds.get(0)).size());
     assertEquals(1, nodeRequests.get(leaderNodeId).size());
+    assertEquals(nodeRequests.get(nodeIds.get(0)).get(0), nodeRequests.get(leaderNodeId).get(0));
 
     // The next read goes to the leader directly.
     submit(newRequest(Type.ListVolume));
     assertEquals(1, nodeRequests.get(nodeIds.get(0)).size());
     assertEquals(2, nodeRequests.get(leaderNodeId).size());
+    assertEquals(ReadConsistency.DEFAULT.getHint(), nodeRequests.get(leaderNodeId).get(1).getReadConsistencyHint());
   }
 
   @Test

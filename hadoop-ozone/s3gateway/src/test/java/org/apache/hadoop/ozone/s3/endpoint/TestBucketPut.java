@@ -22,27 +22,35 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorR
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_ALREADY_EXISTS;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_ALREADY_OWNED_BY_YOU;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_TAG;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_BUCKET;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_BUCKET_NUM_LIMIT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.google.common.collect.ImmutableMap;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import javax.ws.rs.core.Response;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.BucketArgs;
 import org.apache.hadoop.ozone.client.ObjectStoreStub;
+import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneVolume;
@@ -87,6 +95,18 @@ public class TestBucketPut {
   private static final String UNKNOWN_BUCKET_TYPE_CONFIGURATION =
       "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
           + "<Bucket><Type>Unknown</Type></Bucket>"
+          + "</CreateBucketConfiguration>";
+
+  private static final String TAGGED_BUCKET_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<LocationConstraint>us-west-2</LocationConstraint>"
+          + "<Tags><Tag><Key>team</Key><Value>data-eng</Value></Tag>"
+          + "<Tag><Key>cost-center</Key><Value>1234</Value></Tag></Tags>"
+          + "</CreateBucketConfiguration>";
+  private static final String TAGGED_DIRECTORY_BUCKET_CONFIGURATION =
+      "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+          + "<Bucket><Type>Directory</Type></Bucket>"
+          + "<Tags><Tag><Key>team</Key><Value>data-eng</Value></Tag></Tags>"
           + "</CreateBucketConfiguration>";
 
   private String bucketName = OzoneConsts.BUCKET;
@@ -194,6 +214,108 @@ public class TestBucketPut {
     assertErrorResponse(NO_SUCH_BUCKET, () -> bucketEndpoint.head(bucketName));
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"", GENERAL_PURPOSE_BUCKET_CONFIGURATION, DIRECTORY_BUCKET_CONFIGURATION})
+  public void testCreateBucketWithoutTags(String body) throws Exception {
+    Response response = bucketEndpoint.put(bucketName, toInputStream(body));
+
+    assertEquals(HTTP_OK, response.getStatus());
+    assertEquals(Collections.emptyMap(), clientStub.getObjectStore().getS3Bucket(bucketName).getBucketTagging());
+  }
+
+  @Test
+  public void testCreateBucketWithTags() throws Exception {
+    Response response = bucketEndpoint.put(bucketName, toInputStream(TAGGED_BUCKET_CONFIGURATION));
+
+    assertEquals(HTTP_OK, response.getStatus());
+    OzoneBucket bucket = clientStub.getObjectStore().getS3Bucket(bucketName);
+    assertEquals(BucketLayout.OBJECT_STORE, bucket.getBucketLayout());
+    assertEquals(ImmutableMap.of("team", "data-eng", "cost-center", "1234"), bucket.getBucketTagging());
+  }
+
+  @Test
+  public void testCreateDirectoryBucketWithTags() throws Exception {
+    Response response = bucketEndpoint.put(bucketName, toInputStream(TAGGED_DIRECTORY_BUCKET_CONFIGURATION));
+
+    assertEquals(HTTP_OK, response.getStatus());
+    OzoneBucket bucket = clientStub.getObjectStore().getS3Bucket(bucketName);
+    assertEquals(BucketLayout.FILE_SYSTEM_OPTIMIZED, bucket.getBucketLayout());
+    assertEquals(ImmutableMap.of("team", "data-eng"), bucket.getBucketTagging());
+  }
+
+  @Test
+  public void testCreateBucketWithMaxTags() throws Exception {
+    Map<String, String> tags = IntStream.range(0, TAG_BUCKET_NUM_LIMIT).boxed()
+        .collect(Collectors.toMap(i -> "key" + i, i -> "value" + i));
+
+    Response response = bucketEndpoint.put(bucketName, toInputStream(tagsConfiguration(tags.size())));
+
+    assertEquals(HTTP_OK, response.getStatus());
+    assertEquals(tags, clientStub.getObjectStore().getS3Bucket(bucketName).getBucketTagging());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {
+      "<Tag><Key>team</Key><Value>a</Value></Tag><Tag><Key>team</Key><Value>b</Value></Tag>",
+      "<Tag><Key>aws:team</Key><Value>a</Value></Tag>",
+      "<Tag><Key></Key><Value>a</Value></Tag>",
+      "<Tag><Key>team</Key></Tag>"
+  })
+  public void testCreateBucketWithInvalidTags(String tags) throws Exception {
+    String body = "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+        + "<Tags>" + tags + "</Tags></CreateBucketConfiguration>";
+
+    assertErrorResponse(INVALID_TAG, () -> bucketEndpoint.put(bucketName, toInputStream(body)));
+
+    assertErrorResponse(NO_SUCH_BUCKET, () -> bucketEndpoint.head(bucketName));
+  }
+
+  @Test
+  public void testCreateBucketWithTooManyTags() throws Exception {
+    String body = tagsConfiguration(TAG_BUCKET_NUM_LIMIT + 1);
+
+    assertErrorResponse(INVALID_TAG, () -> bucketEndpoint.put(bucketName, toInputStream(body)));
+
+    assertErrorResponse(NO_SUCH_BUCKET, () -> bucketEndpoint.head(bucketName));
+  }
+
+  @Test
+  public void testCreateBucketWithUnknownTypeAndInvalidTags() throws Exception {
+    String body = "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+        + "<Bucket><Type>Unknown</Type></Bucket>"
+        + "<Tags><Tag><Key>aws:team</Key><Value>a</Value></Tag></Tags></CreateBucketConfiguration>";
+
+    assertErrorResponse(MALFORMED_XML, () -> bucketEndpoint.put(bucketName, toInputStream(body)));
+
+    assertErrorResponse(NO_SUCH_BUCKET, () -> bucketEndpoint.head(bucketName));
+  }
+
+  @Test
+  public void testCreateBucketWithTagsFailsWhenNotSupported() throws Exception {
+    ObjectStoreStub oldOmStore = new ObjectStoreStub() {
+      @Override
+      public OzoneVolume getS3Volume() throws IOException {
+        OzoneVolume volume = Mockito.spy(super.getS3Volume());
+        Mockito.doAnswer(invocation -> {
+          BucketArgs args = invocation.getArgument(1);
+          if (!args.getTags().isEmpty()) {
+            throw new OMException("OzoneManager does not support S3 bucket tagging API",
+                ResultCodes.NOT_SUPPORTED_OPERATION);
+          }
+          return invocation.callRealMethod();
+        }).when(volume).createBucket(Mockito.anyString(), Mockito.any(BucketArgs.class));
+        return volume;
+      }
+    };
+    BucketEndpoint endpoint = EndpointBuilder.newBucketEndpointBuilder()
+        .setClient(new OzoneClientStub(oldOmStore))
+        .build();
+
+    assertErrorResponse(NOT_IMPLEMENTED, () -> endpoint.put(bucketName, toInputStream(TAGGED_BUCKET_CONFIGURATION)));
+
+    assertErrorResponse(NO_SUCH_BUCKET, () -> endpoint.head(bucketName));
+  }
+
   @Test
   public void testCreateBucketRejectsUnreadableBody() throws Exception {
     InputStream failingStream = new InputStream() {
@@ -256,6 +378,13 @@ public class TestBucketPut {
         () -> endpoint.put(bucketName, toInputStream(DIRECTORY_BUCKET_CONFIGURATION)));
     assertThat(ex.getErrorMessage()).contains("finalized");
     assertErrorResponse(NO_SUCH_BUCKET, () -> endpoint.head(bucketName));
+  }
+
+  private static String tagsConfiguration(int tagCount) {
+    return IntStream.range(0, tagCount)
+        .mapToObj(i -> "<Tag><Key>key" + i + "</Key><Value>value" + i + "</Value></Tag>")
+        .collect(Collectors.joining("", "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+            + "<Tags>", "</Tags></CreateBucketConfiguration>"));
   }
 
   private static InputStream toInputStream(String body) {
