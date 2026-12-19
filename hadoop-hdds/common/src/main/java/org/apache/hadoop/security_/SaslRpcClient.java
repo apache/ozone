@@ -186,7 +186,7 @@ public class SaslRpcClient {
     }
     // do we know what it is?  is it using our mechanism?
     return authMethod != null &&
-           SaslMechanismFactory.getMechanismName(authMethod).equals(authType.getMechanism());
+           SaslMechanismFactory.getMechanismName(authMethod, conf).equals(authType.getMechanism());
   }
 
   /**
@@ -243,7 +243,7 @@ public class SaslRpcClient {
         throw new IOException("Unknown authentication method " + method);
     }
 
-    String mechanism = SaslMechanismFactory.getMechanismName(method);
+    String mechanism = SaslMechanismFactory.getMechanismName(method, conf);
     if (LOG.isDebugEnabled()) {
       LOG.debug("Creating SASL " + mechanism + "(" + method + ") "
           + " client to authenticate to service at " + saslServerName);
