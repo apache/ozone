@@ -35,6 +35,7 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.listParts;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.putBucketTagging;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.putTagging;
+import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.rename;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.uploadPart;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_ALREADY_EXISTS;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_HEADER;
@@ -531,6 +532,28 @@ public class TestS3GatewayMetrics {
 
     long curMetric = metrics.getPutObjectTaggingFailure();
     assertEquals(1L, curMetric - oriMetric);
+  }
+
+  @Test
+  public void testRenameObjectSuccess() throws Exception {
+    long oriMetric = metrics.getRenameObjectSuccess();
+    assertSucceeds(() -> put(keyEndpoint, bucketName, keyName, CONTENT));
+
+    assertSucceeds(() -> rename(keyEndpoint, bucketName, keyName, "renamed"));
+
+    long curMetric = metrics.getRenameObjectSuccess();
+    assertEquals(1L, curMetric - oriMetric);
+  }
+
+  @Test
+  public void testRenameObjectFailure() {
+    long oriMetric = metrics.getRenameObjectFailure();
+
+    assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> rename(keyEndpoint, bucketName, "nonexistent", "renamed"));
+    assertErrorResponse(S3ErrorTable.INVALID_REQUEST, () -> rename(keyEndpoint, bucketName, null, "renamed"));
+
+    long curMetric = metrics.getRenameObjectFailure();
+    assertEquals(2L, curMetric - oriMetric);
   }
 
   @Test

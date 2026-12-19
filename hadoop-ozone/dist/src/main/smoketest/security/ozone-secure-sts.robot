@@ -1269,6 +1269,42 @@ STS session policy DeleteObject must require key DELETE
     ${output} =                   Execute                       aws s3api --endpoint-url ${S3G_ENDPOINT_URL} delete-object --bucket ${ICEBERG_BUCKET_OBS} --key ${key} --profile sts
     Should Not Contain            ${output}                     AccessDenied
 
+STS session policy RenameObject must require DeleteObject on source and PutObject on destination
+    ${key_suffix} =               Generate Random String        8   [LOWER]
+    ${source} =                   Set Variable                  sts-rename-source-${key_suffix}.txt
+    ${destination} =              Set Variable                  sts-rename-destination-${key_suffix}.txt
+    ${local_path} =               Set Variable                  ${TEMP_DIR}/${source}
+    Create File                   ${local_path}                 rename-object content
+    # aws is AWS CLI v1 in the test image, which does not have rename-object
+    ${rename} =                   Set Variable                  aws2 s3api --endpoint-url ${S3G_ENDPOINT_URL} rename-object --bucket ${ICEBERG_BUCKET_FSO} --key ${destination} --rename-source ${source} --profile sts
+    ${put_source_policy} =        Set Variable                  {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::${ICEBERG_BUCKET_FSO}/${source}"},{"Effect":"Allow","Action":["s3:DeleteObject","s3:PutObject"],"Resource":"arn:aws:s3:::${ICEBERG_BUCKET_FSO}/${destination}"}]}
+    ${delete_destination_policy} =  Set Variable                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:DeleteObject","s3:PutObject"],"Resource":"arn:aws:s3:::${ICEBERG_BUCKET_FSO}/${source}"},{"Effect":"Allow","Action":"s3:DeleteObject","Resource":"arn:aws:s3:::${ICEBERG_BUCKET_FSO}/${destination}"}]}
+    ${rename_policy} =            Set Variable                  {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:DeleteObject","Resource":"arn:aws:s3:::${ICEBERG_BUCKET_FSO}/${source}"},{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::${ICEBERG_BUCKET_FSO}/${destination}"}]}
+
+    Assume Role And Configure STS Profile                       perm_access_key_id=${PERMANENT_ACCESS_KEY_ID}  perm_secret_key=${PERMANENT_SECRET_KEY}  role_arn=${ICEBERG_ALL_ACCESS_ROLE_FSO_ARN}
+    Put Object Should Succeed     ${ICEBERG_BUCKET_FSO}  ${source}  ${local_path}
+
+    # Negative A: PutObject is not enough on the source
+    Assume Role And Configure STS Profile                       policy_json=${put_source_policy}  perm_access_key_id=${PERMANENT_ACCESS_KEY_ID}  perm_secret_key=${PERMANENT_SECRET_KEY}  role_arn=${ICEBERG_ALL_ACCESS_ROLE_FSO_ARN}
+    ${output} =                   Execute And Ignore Error      ${rename}
+    Should Contain                ${output}                     AccessDenied
+
+    # Negative B: DeleteObject is not enough on the destination
+    Assume Role And Configure STS Profile                       policy_json=${delete_destination_policy}  perm_access_key_id=${PERMANENT_ACCESS_KEY_ID}  perm_secret_key=${PERMANENT_SECRET_KEY}  role_arn=${ICEBERG_ALL_ACCESS_ROLE_FSO_ARN}
+    ${output} =                   Execute And Ignore Error      ${rename}
+    Should Contain                ${output}                     AccessDenied
+
+    # Positive control: only the action that each key is checked for
+    Assume Role And Configure STS Profile                       policy_json=${rename_policy}  perm_access_key_id=${PERMANENT_ACCESS_KEY_ID}  perm_secret_key=${PERMANENT_SECRET_KEY}  role_arn=${ICEBERG_ALL_ACCESS_ROLE_FSO_ARN}
+    Execute                       ${rename}
+
+    # Verify and clean up using a full-permission token.
+    Assume Role And Configure STS Profile                       perm_access_key_id=${PERMANENT_ACCESS_KEY_ID}  perm_secret_key=${PERMANENT_SECRET_KEY}  role_arn=${ICEBERG_ALL_ACCESS_ROLE_FSO_ARN}
+    Get Object Should Fail        ${ICEBERG_BUCKET_FSO}  ${source}  NoSuchKey
+    Get Object Should Succeed     ${ICEBERG_BUCKET_FSO}  ${destination}
+    ${output} =                   Execute                       aws s3api --endpoint-url ${S3G_ENDPOINT_URL} delete-object --bucket ${ICEBERG_BUCKET_FSO} --key ${destination} --profile sts
+    Should Not Contain            ${output}                     AccessDenied
+
 STS session policy ListMultipartUploadParts must require key READ
     ${key_suffix} =               Generate Random String        8   [LOWER]
     ${key} =                      Set Variable                  sts-mpu-${key_suffix}.txt
