@@ -905,6 +905,12 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
+  public void setObjectRetention(String volumeName, String bucketName, String keyName,
+      ObjectRetention retention, boolean bypassGovernanceRetention) throws IOException {
+    delegate.setObjectRetention(volumeName, bucketName, keyName, retention, bypassGovernanceRetention);
+  }
+
+  @Override
   public boolean getObjectLegalHold(String volumeName, String bucketName, String keyName) throws IOException {
     return delegate.getObjectLegalHold(volumeName, bucketName, keyName);
   }

@@ -110,8 +110,8 @@ public class TestBucketLayoutAwareOMKeyFactory {
         });
 
     assertEquals(15, omKeyReqsFSO.size());
-    assertEquals(17, omKeyReqsLegacy.size());
-    assertEquals(17, omKeyReqsOBS.size());
+    assertEquals(18, omKeyReqsLegacy.size());
+    assertEquals(18, omKeyReqsOBS.size());
     // Check if the number of instantiated OMKeyRequest classes is equal to
     // the number of keys in the mapping.
     assertEquals(

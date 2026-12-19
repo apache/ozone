@@ -25,9 +25,26 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Retenti
  * Immutable retention state applied to a key, with an expiration time in epoch milliseconds, or zero if unset.
  */
 public final class ObjectRetention {
+  private static final ObjectRetention EMPTY = new ObjectRetention();
+
   private final RetentionMode retentionMode;
   private final long retentionDate;
   private final EventHold eventHold;
+
+  private ObjectRetention() {
+    this.retentionMode = null;
+    this.retentionDate = 0;
+    this.eventHold = null;
+  }
+
+  /** An empty request retention removes an existing retention, subject to the applicable permissions. */
+  public static ObjectRetention empty() {
+    return EMPTY;
+  }
+
+  public boolean isEmpty() {
+    return retentionMode == null;
+  }
 
   public ObjectRetention(RetentionMode retentionMode, long retentionDate, EventHold eventHold) {
     this.retentionMode = Objects.requireNonNull(retentionMode, "retention mode is null");
@@ -55,6 +72,9 @@ public final class ObjectRetention {
   }
 
   public KeyRetention toProto() {
+    if (isEmpty()) {
+      throw new IllegalStateException("Empty object retention must be omitted from the request");
+    }
     KeyRetention.Builder builder = KeyRetention.newBuilder().setRetentionMode(retentionMode);
     if (retentionDate > 0) {
       builder.setRetentionDate(retentionDate);

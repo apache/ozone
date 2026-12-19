@@ -561,7 +561,7 @@ class TestBucketManagerImpl extends OzoneTestBase {
   void testGetBucketInfoReturnsLinkWithoutSourceReadAccess() throws Exception {
     String linkVolume = volumeName();
     String sourceVolume = volumeName();
-    OmBucketInfo link = createLinkBucketInfo(linkVolume, sourceVolume);
+    OmBucketInfo link = createLinkBucketInfo(linkVolume, sourceVolume).toBuilder().setOwner("link-owner").build();
     OmBucketInfo source = createSourceBucketInfo(sourceVolume);
     BucketManager bucketManager = mock(BucketManager.class);
     when(bucketManager.getBucketInfo(linkVolume, "link")).thenReturn(link);
@@ -575,6 +575,7 @@ class TestBucketManagerImpl extends OzoneTestBase {
     assertThat(result.getMetadata())
         .containsEntry("linkKey", "linkValue")
         .doesNotContainKey("sourceKey");
+    assertEquals("link-owner", result.getOwner());
     verify(metadataReader).checkAcls(BUCKET, OZONE, READ, sourceVolume, "source", null);
     verify(bucketManager, times(1)).getBucketInfo(sourceVolume, "source");
   }

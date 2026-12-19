@@ -1172,6 +1172,10 @@ public final class IamSessionPolicyResolver {
     GET_OBJECT_TAGGING("s3:GetObjectTagging", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ), EnumSet.of(READ)),
     GET_OBJECT_RETENTION("s3:GetObjectRetention", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ),
         EnumSet.of(READ)),
+    PUT_OBJECT_RETENTION("s3:PutObjectRetention", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ),
+        EnumSet.of(WRITE)),
+    BYPASS_GOVERNANCE_RETENTION("s3:BypassGovernanceRetention", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ),
+        EnumSet.of(WRITE, DELETE)),
     GET_OBJECT_LEGAL_HOLD("s3:GetObjectLegalHold", ActionKind.OBJECT, EnumSet.of(READ), EnumSet.of(READ),
         EnumSet.of(READ)),
     // Used for ListParts API

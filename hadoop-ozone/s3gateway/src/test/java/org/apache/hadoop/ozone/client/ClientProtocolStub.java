@@ -1046,6 +1046,12 @@ public class ClientProtocolStub implements ClientProtocol {
   }
 
   @Override
+  public void setObjectRetention(String volumeName, String bucketName, String keyName,
+      ObjectRetention retention, boolean bypassGovernanceRetention) {
+    throw new UnsupportedOperationException();
+  }
+
+  @Override
   public boolean getObjectLegalHold(String volumeName, String bucketName, String keyName) throws IOException {
     OzoneBucket bucket = volumeName == null ? objectStoreStub.getS3Volume().getBucket(bucketName)
         : getBucket(volumeName, bucketName);

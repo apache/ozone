@@ -349,6 +349,7 @@ public final class OmUtils {
     case SetSnapshotProperty:
     case QuotaRepair:
     case PutObjectTagging:
+    case SetObjectRetention:
     case DeleteObjectTagging:
     case PutObjectLegalHold:
     case DeleteRevokedSTSTokens:
@@ -358,7 +359,6 @@ public final class OmUtils {
     case DeleteLifecycleConfiguration:
     case SetLifecycleServiceStatus:
     case SaveLifecycleScanState:
-      return false;
     case UnknownCommand:
       return false;
     case EchoRPC:
@@ -486,6 +486,7 @@ public final class OmUtils {
     case SetSnapshotProperty:
     case QuotaRepair:
     case PutObjectTagging:
+    case SetObjectRetention:
     case DeleteObjectTagging:
     case PutObjectLegalHold:
     case AssumeRole:
