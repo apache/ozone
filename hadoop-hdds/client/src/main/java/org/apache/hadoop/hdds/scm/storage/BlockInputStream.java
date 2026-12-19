@@ -77,6 +77,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
   private volatile FileInputStream blockFileInputStream;
   // Set when blockFileInputStream is owned by the short-circuit block cache instead of this stream.
   private ShortCircuitStreamCache.Replica cachedReplica;
+  // Only a complete chunk list can serve sequential reads. A positioned read may have loaded just a range.
   private volatile boolean initialized = false;
   // TODO: do we need to change retrypolicy based on exception.
   private final RetryPolicy retryPolicy;
@@ -94,6 +95,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
   // chunk[1] and so on. But since the chunkOffsets are w.r.t the block only
   // and not the key, the values in chunkOffsets will be [0, 40, 80,....].
   private long[] chunkOffsets = null;
+  private long chunkEnd;
 
   // Index of the chunkStream corresponding to the current position of the
   // BlockInputStream i.e offset of the data to be read next from this block
@@ -139,7 +141,10 @@ public class BlockInputStream extends BlockExtendedInputStream {
    * the Container and create the ChunkInputStreams for each Chunk in the Block.
    */
   public synchronized void initialize() throws IOException {
+    initialize(0, 0);
+  }
 
+  private void initialize(long offset, long readLength) throws IOException {
     // Pre-check that the stream has not been intialized already
     if (initialized) {
       return;
@@ -151,7 +156,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
     IOException catchEx = null;
     do {
       try {
-        blockData = getBlockData();
+        blockData = getBlockData(offset, readLength);
         chunks = blockData.getChunksList();
         if (blockInfo.isUnderConstruction()) {
           // use the block length from DN if block is under construction.
@@ -188,15 +193,19 @@ public class BlockInputStream extends BlockExtendedInputStream {
       // For each chunk in the block, create a ChunkInputStream and compute
       // its chunkOffset
       this.chunkOffsets = new long[chunks.size()];
-      long tempOffset = 0;
+      chunkEnd = readLength > 0 ? chunks.get(0).getOffset() : 0;
 
       this.chunkStreams = new ArrayList<>(chunks.size());
       for (int i = 0; i < chunks.size(); i++) {
         addStream(chunks.get(i));
-        chunkOffsets[i] = tempOffset;
-        tempOffset += chunks.get(i).getLen();
+        chunkOffsets[i] = chunkEnd;
+        chunkEnd += chunks.get(i).getLen();
       }
 
+      // Older datanodes ignore the range and return all chunks. Reuse such a response for every read.
+      if (readLength > 0 && (chunkOffsets[0] != 0 || chunkEnd < length)) {
+        return;
+      }
       initialized = true;
       this.chunkIndex = 0;
 
@@ -226,7 +235,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
    * Send RPC call to get the block info from the container.
    * @return BlockData.
    */
-  protected BlockData getBlockData() throws IOException {
+  protected BlockData getBlockData(long offset, long readLength) throws IOException {
     releaseCachedReplica();
     final ShortCircuitStreamCache cache = getShortCircuitStreamCache();
     if (cache != null) {
@@ -239,7 +248,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
     }
     acquireClient();
     try {
-      final BlockData data = getBlockDataUsingClient();
+      final BlockData data = getBlockDataUsingClient(offset, readLength);
       if (cache != null && blockFileInputStream != null && data.getSize() >= length) {
         cachedReplica = cache.put(blockID, data, blockFileInputStream);
       }
@@ -275,7 +284,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
    * Send RPC call to get the block info from the container.
    * @return BlockData.
    */
-  protected BlockData getBlockDataUsingClient() throws IOException {
+  protected BlockData getBlockDataUsingClient(long offset, long readLength) throws IOException {
     if (xceiverClientShortCircuit != null) {
       try {
         return getBlockDataUsingSCClient();
@@ -295,7 +304,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
         acquireClient();
       }
     }
-    return getBlockDataUsingGRPCClient(xceiverClientGrpc, pipelineRef.get(), tokenRef.get());
+    return getBlockDataUsingGRPCClient(xceiverClientGrpc, pipelineRef.get(), tokenRef.get(), offset, readLength);
   }
 
   @VisibleForTesting
@@ -485,15 +494,27 @@ public class BlockInputStream extends BlockExtendedInputStream {
       return EOF;
     }
 
-    if (!initialized) {
-      initialize();
-    }
     final long[] offsets;
     final List<ChunkInputStream> streams;
     final long blockLength;
     synchronized (this) {
       checkOpen();
-      if (chunkOffsets == null || blockData == null || blockRelativePosition >= length) {
+      if (!initialized && blockInfo.isUnderConstruction()) {
+        initialize();
+      }
+      if (blockRelativePosition >= length) {
+        return EOF;
+      }
+      if (!initialized) {
+        long readLength = Math.min(dst.remaining(), length - blockRelativePosition);
+        if (chunkStreams == null) {
+          initialize(blockRelativePosition, readLength);
+        } else if (blockRelativePosition < chunkOffsets[0] || blockRelativePosition + readLength > chunkEnd) {
+          // Fetch the full list on the first miss so repeated random reads need at most two GetBlock calls.
+          initialize();
+        }
+      }
+      if (chunkOffsets == null) {
         return EOF;
       }
 

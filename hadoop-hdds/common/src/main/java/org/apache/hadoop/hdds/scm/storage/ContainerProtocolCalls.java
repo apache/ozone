@@ -193,10 +193,20 @@ public final class ContainerProtocolCalls  {
   public static GetBlockResponseProto getBlock(XceiverClientSpi xceiverClient,
       List<Validator> validators, BlockID blockID, Token<? extends TokenIdentifier> token,
       Pipeline pipeline) throws IOException {
+    return getBlock(xceiverClient, validators, blockID, token, pipeline, 0, 0);
+  }
+
+  /** Request the chunks overlapping a positioned read, or all chunks when length is zero. */
+  public static GetBlockResponseProto getBlock(XceiverClientSpi xceiverClient, List<Validator> validators,
+      BlockID blockID, Token<? extends TokenIdentifier> token, Pipeline pipeline, long offset, long length)
+      throws IOException {
     ContainerCommandRequestProto.Builder builder = ContainerCommandRequestProto
         .newBuilder()
         .setCmdType(Type.GetBlock)
         .setContainerID(blockID.getContainerID());
+    if (length > 0) {
+      builder.getGetBlockBuilder().setOffset(offset).setLength(length);
+    }
     if (token != null) {
       builder.setEncodedToken(token.encodeToUrlString());
     }
@@ -255,11 +265,8 @@ public final class ContainerProtocolCalls  {
     }
     final int replicaIndex = pipeline.getReplicaIndex(datanode);
     final DatanodeBlockID.Builder datanodeBlockID = blockID.getDatanodeBlockIDProtobufBuilder(replicaIndex);
-    final GetBlockRequestProto.Builder readBlockRequest = GetBlockRequestProto.newBuilder()
-        .setBlockID(datanodeBlockID.build());
-    final ContainerCommandRequestProto request = builder
-        .setDatanodeUuid(datanode.getUuidString())
-        .setGetBlock(readBlockRequest).build();
+    builder.getGetBlockBuilder().setBlockID(datanodeBlockID);
+    final ContainerCommandRequestProto request = builder.setDatanodeUuid(datanode.getUuidString()).build();
     ContainerCommandResponseProto response =
         xceiverClient.sendCommand(request, validators, datanode);
     return response.getGetBlock();

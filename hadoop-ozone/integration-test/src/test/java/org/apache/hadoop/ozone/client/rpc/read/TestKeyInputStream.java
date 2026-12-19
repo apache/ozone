@@ -133,6 +133,7 @@ class TestKeyInputStream extends InputStreamTests {
       BucketForTesting bucket = BucketForTesting.newBuilder(client).build();
 
       testInputStreams(bucket);
+      testPositionedReadsBeforeSequentialRead(bucket);
       testSeekRandomly(bucket);
       testSeek(bucket);
       testReadChunkWithByteArray(bucket);
@@ -190,6 +191,29 @@ class TestKeyInputStream extends InputStreamTests {
       }
 
       readBlockLength += blockStreamLength;
+    }
+  }
+
+  private void testPositionedReadsBeforeSequentialRead(BucketForTesting bucket) throws Exception {
+    String key = getNewKeyName();
+    byte[] data = bucket.writeRandomBytes(key, BLOCK_SIZE + CHUNK_SIZE / 2);
+    byte[] buffer = new byte[4096];
+    try (KeyInputStream in = bucket.getKeyInputStream(key)) {
+      in.seek(17);
+      BlockInputStream first = (BlockInputStream) in.getPartStreams().get(0);
+      int boundary = 3 * CHUNK_SIZE;
+      in.readFully(boundary - 1, buffer);
+      bucket.validateData(data, boundary - 1, buffer);
+      assertEquals(2, first.getChunkStreams().size());
+      assertEquals(BLOCK_SIZE, first.getStreamBlockData().getSize());
+      for (int offset : new int[] {boundary, BLOCK_SIZE - 1, 0, data.length - buffer.length}) {
+        in.readFully(offset, buffer);
+        bucket.validateData(data, offset, buffer);
+        assertEquals(17, in.getPos());
+      }
+      assertEquals(BLOCK_SIZE / CHUNK_SIZE, first.getChunkStreams().size());
+      IOUtils.readFully(in, buffer);
+      bucket.validateData(data, 17, buffer);
     }
   }
 

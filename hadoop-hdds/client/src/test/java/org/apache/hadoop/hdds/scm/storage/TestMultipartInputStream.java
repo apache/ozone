@@ -172,8 +172,8 @@ public class TestMultipartInputStream {
       byte[] buffer = new byte[16];
       assertEquals(buffer.length, multipartStream.read(buffer, 0, buffer.length));
       assertArrayEquals(Arrays.copyOfRange(part1Data, offsetInPart1, offsetInPart1 + buffer.length), buffer);
-      verify(part0, never()).getBlockData();
-      verify(part1).getBlockData();
+      verify(part0, never()).getBlockData(anyLong(), anyLong());
+      verify(part1).getBlockData(0, 0);
     }
   }
 
