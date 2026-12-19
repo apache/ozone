@@ -480,9 +480,8 @@ public class TestDirectoryDeletingServiceWithFSO {
 
     // manually delete dir and add to deleted table. namespace count occupied "1" as manual deletion do not reduce
     long bucketId = metadataManager.getBucketId(volumeName, bucketName);
-    OzoneFileStatus keyStatus = OMFileRequest.getOMKeyInfoIfExists(
-        metadataManager, volumeName, bucketName, "rootDirdd", 0,
-        cluster.getOzoneManager().getDefaultReplicationConfig());
+    OzoneFileStatus keyStatus = new OMFileRequest(metadataManager).getOMKeyInfoIfExists(
+        volumeName, bucketName, "rootDirdd", 0, cluster.getOzoneManager().getDefaultReplicationConfig());
     String ozoneDbKey = metadataManager.getOzonePathKey(volumeId, bucketId, keyStatus.getKeyInfo().getParentObjectID(),
         keyStatus.getKeyInfo().getFileName());
     deletedDirTable.put(ozoneDbKey, keyStatus.getKeyInfo());

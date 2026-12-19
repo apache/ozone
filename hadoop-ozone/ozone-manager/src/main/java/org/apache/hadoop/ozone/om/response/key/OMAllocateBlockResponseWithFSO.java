@@ -56,8 +56,8 @@ public class OMAllocateBlockResponseWithFSO extends OMAllocateBlockResponse {
   public void addToDBBatch(OMMetadataManager omMetadataManager,
       BatchOperation batchOperation) throws IOException {
 
-    OMFileRequest.addToOpenFileTable(omMetadataManager, batchOperation,
-            getOmKeyInfo(), getClientID(), volumeId, bucketId);
+    new OMFileRequest(omMetadataManager).addToOpenFileTable(
+        batchOperation, getOmKeyInfo(), getClientID(), volumeId, bucketId);
   }
 }
 

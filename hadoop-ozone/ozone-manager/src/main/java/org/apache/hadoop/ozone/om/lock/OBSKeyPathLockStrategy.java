@@ -35,7 +35,7 @@ public class OBSKeyPathLockStrategy implements OzoneLockStrategy {
   public OMLockDetails acquireWriteLock(OMMetadataManager omMetadataManager,
                                   String volumeName, String bucketName,
                                   String keyName) throws IOException {
-    OMFileRequest.validateBucket(omMetadataManager, volumeName, bucketName);
+    new OMFileRequest(omMetadataManager).validateBucket(volumeName, bucketName);
 
     OMLockDetails omLockDetails = omMetadataManager.getLock().acquireReadLock(
         BUCKET_LOCK, volumeName, bucketName);
@@ -65,7 +65,7 @@ public class OBSKeyPathLockStrategy implements OzoneLockStrategy {
   public OMLockDetails acquireReadLock(OMMetadataManager omMetadataManager,
                                  String volumeName, String bucketName,
                                  String keyName) throws IOException {
-    OMFileRequest.validateBucket(omMetadataManager, volumeName, bucketName);
+    new OMFileRequest(omMetadataManager).validateBucket(volumeName, bucketName);
 
     OMLockDetails omLockDetails = omMetadataManager.getLock().acquireReadLock(
         BUCKET_LOCK, volumeName, bucketName);

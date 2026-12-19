@@ -170,7 +170,9 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     final DeleteKeysRequest.Builder checkedRequest = request.toBuilder().clearAclCheckErrors();
 
     if (ozoneManager.getAclsEnabled()) {
-      final String volumeOwner = getVolumeOwner(ozoneManager.getMetadataManager(), volumeName);
+      final OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+      final OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
+      final String volumeOwner = getVolumeOwner(omMetadataManager, volumeName);
       final boolean useEntries = args.getEntriesCount() > 0;
       final int count = useEntries ? args.getEntriesCount() : args.getKeysCount();
       final Set<String> allowedEntries = new HashSet<>();
@@ -187,7 +189,8 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           perfMetrics.setDeleteKeysAclCheckLatencyNs(Time.monotonicNowNanos() - startNanosAclCheck);
         } catch (IOException | InvalidPathException ex) {
           LOG.warn("ACL check failed for key {}/{}/{}: {}", volumeName, bucketName, keyName, ex.getMessage());
-          DeleteKeyError.Builder error = createAclCheckError(ozoneManager, volumeName, bucketName, keyName, ex);
+          DeleteKeyError.Builder error = createAclCheckError(ozoneManager, fileRequest, volumeName, bucketName,
+              keyName, ex);
           if (useEntries) {
             error.setIndex(i);
           }
@@ -210,11 +213,11 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
   /**
    * A missing key is reported as such even if the user may not delete it, because S3 treats it as deleted.
    */
-  private DeleteKeyError.Builder createAclCheckError(OzoneManager ozoneManager, String volumeName, String bucketName,
-      String keyName, Exception failure) {
+  private DeleteKeyError.Builder createAclCheckError(OzoneManager ozoneManager, OMFileRequest fileRequest,
+      String volumeName, String bucketName, String keyName, Exception failure) {
     boolean missing;
     try {
-      missing = getOmKeyInfo(ozoneManager, ozoneManager.getMetadataManager(), volumeName, bucketName, keyName) == null;
+      missing = getOmKeyInfo(ozoneManager, fileRequest, volumeName, bucketName, keyName) == null;
     } catch (IOException | InvalidPathException ex) {
       missing = false;
     }
@@ -309,6 +312,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       acquiredLock = getOmLockDetails().isLockAcquired();
       // Validate bucket and volume exists or not.
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
       Set<String> resolvedKeys = new HashSet<>();
 
       for (indexFailed = 0; indexFailed < length; indexFailed++) {
@@ -320,8 +324,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         }
         String objectKey =
             omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
-        OmKeyInfo omKeyInfo = getOmKeyInfo(ozoneManager, omMetadataManager,
-            volumeName, bucketName, keyName);
+        OmKeyInfo omKeyInfo = getOmKeyInfo(ozoneManager, fileRequest, volumeName, bucketName, keyName);
 
         // The cache is updated after the loop. A prior successful delete already removed this entry for later ETags.
         String resolvedKey = omKeyInfo != null && getBucketLayout().isFileSystemOptimized()
@@ -347,14 +350,13 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         }
 
         try {
-          OzoneFileStatus fileStatus = getOzoneKeyStatus(
-              ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
+          OzoneFileStatus fileStatus = getOzoneKeyStatus(ozoneManager, fileRequest, volumeName, bucketName, keyName);
           if (hasExpectedETag) {
             validateIfMatchETag(entry.getExpectedETag(), omKeyInfo);
           }
           // Preserve non-recursive DeleteObject behavior even for entries without an ETag in a mixed batch.
           if (conditional && fileStatus != null && fileStatus.isDirectory() &&
-              OMFileRequest.hasChildren(omKeyInfo, omMetadataManager, resolvedKeys)) {
+              fileRequest.hasChildren(omKeyInfo, resolvedKeys)) {
             throw new OMException("Directory is not empty", ResultCodes.DIRECTORY_NOT_EMPTY);
           }
           resolvedKeys.add(resolvedKey);
@@ -376,7 +378,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       Map<String, OmKeyInfo> openKeyInfoMap = new HashMap<>();
       Set<OmKeyInfo> nonEmptyDirs = new HashSet<>();
       DeletedKeysQuota deletedKeysQuota = markKeysAsDeletedInCache(conditional, trxnLogIndex, omKeyInfoList, dirList,
-          nonEmptyDirs, omMetadataManager, openKeyInfoMap);
+          nonEmptyDirs, fileRequest, openKeyInfoMap);
       if (!nonEmptyDirs.isEmpty()) {
         dirList.removeAll(nonEmptyDirs);
         deleteKeysInfo.removeAll(nonEmptyDirs);
@@ -512,8 +514,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     return omClientResponse;
   }
 
-  protected OzoneFileStatus getOzoneKeyStatus(
-      OzoneManager ozoneManager, OMMetadataManager omMetadataManager,
+  protected OzoneFileStatus getOzoneKeyStatus(OzoneManager ozoneManager, OMFileRequest fileRequest,
       String volumeName, String bucketName, String keyName) throws IOException {
     // implemented in child class
     return null;
@@ -532,7 +533,8 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
    */
   protected DeletedKeysQuota markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
       List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
-      OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
+      OMFileRequest fileRequest, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
+    OMMetadataManager omMetadataManager = fileRequest.getMetadataManager();
     int emptyKeys = 0;
     long quotaReleased = 0;
     for (OmKeyInfo omKeyInfo : omKeyInfoList) {
@@ -574,9 +576,9 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     omKeyInfoList.add(omKeyInfo);
   }
 
-  protected OmKeyInfo getOmKeyInfo(
-      OzoneManager ozoneManager, OMMetadataManager omMetadataManager,
+  protected OmKeyInfo getOmKeyInfo(OzoneManager ozoneManager, OMFileRequest fileRequest,
       String volume, String bucket, String key) throws IOException {
+    OMMetadataManager omMetadataManager = fileRequest.getMetadataManager();
     String objectKey = omMetadataManager.getOzoneKey(volume, bucket, key);
     return omMetadataManager.getKeyTable(getBucketLayout()).get(objectKey);
   }

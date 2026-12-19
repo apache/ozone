@@ -165,9 +165,9 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
     // Validate bucket and volume exists or not.
     validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
-    OzoneFileStatus keyStatus = OMFileRequest.getOMKeyInfoIfExists(
-        omMetadataManager, volumeName, bucketName, keyName, 0,
-        ozoneManager.getDefaultReplicationConfig());
+    OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
+    OzoneFileStatus keyStatus = fileRequest.getOMKeyInfoIfExists(
+        volumeName, bucketName, keyName, 0, ozoneManager.getDefaultReplicationConfig());
 
     if (keyStatus == null) {
       throw new OMException("Key not found. Key:" + keyName, KEY_NOT_FOUND);
@@ -199,8 +199,7 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
             bucketId, omKeyInfo.getParentObjectID(),
             omKeyInfo.getFileName());
 
-    if (keyStatus.isDirectory() && !keyArgs.getRecursive()
-        && OMFileRequest.hasChildren(omKeyInfo, omMetadataManager)) {
+    if (keyStatus.isDirectory() && !keyArgs.getRecursive() && fileRequest.hasChildren(omKeyInfo)) {
       // Check if there are any sub path exists under the user requested path
       throw new OMException("Directory is not empty. Key:" + keyName,
               DIRECTORY_NOT_EMPTY);

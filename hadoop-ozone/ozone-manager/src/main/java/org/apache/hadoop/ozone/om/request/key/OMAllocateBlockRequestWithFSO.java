@@ -45,8 +45,7 @@ public class OMAllocateBlockRequestWithFSO extends OMAllocateBlockRequest {
   protected OmKeyInfo getOpenKeyInfo(OMMetadataManager omMetadataManager,
       String openKeyName, String keyName) throws IOException {
     String fileName = OzoneFSUtils.getFileName(keyName);
-    return OMFileRequest.getOmKeyInfoFromFileTable(true,
-            omMetadataManager, openKeyName, fileName);
+    return new OMFileRequest(omMetadataManager).getOmKeyInfoFromFileTable(true, openKeyName, fileName);
   }
 
   @Override
@@ -65,8 +64,7 @@ public class OMAllocateBlockRequestWithFSO extends OMAllocateBlockRequest {
   protected void addOpenTableCacheEntry(long trxnLogIndex,
       OMMetadataManager omMetadataManager, String openKeyName, String keyName,
       OmKeyInfo openKeyInfo) {
-    OMFileRequest.addOpenFileTableCacheEntry(omMetadataManager, openKeyName,
-        openKeyInfo, keyName, trxnLogIndex);
+    new OMFileRequest(omMetadataManager).addOpenFileTableCacheEntry(openKeyName, openKeyInfo, keyName, trxnLogIndex);
   }
 
   @Override

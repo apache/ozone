@@ -220,9 +220,9 @@ public class OMFileCreateRequest extends OMKeyRequest {
       OmKeyInfo dbKeyInfo = omMetadataManager.getKeyTable(getBucketLayout())
           .getIfExist(ozoneKey);
 
-      OMFileRequest.OMPathInfo pathInfo =
-          OMFileRequest.verifyFilesInPath(omMetadataManager, volumeName,
-              bucketName, keyName, Paths.get(keyName));
+      OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
+      OMFileRequest.OMPathInfo pathInfo = fileRequest.verifyFilesInPath(
+          volumeName, bucketName, keyName, Paths.get(keyName));
       OMFileRequest.OMDirectoryResult omDirectoryResult =
           pathInfo.getDirectoryResult();
 
@@ -281,9 +281,8 @@ public class OMFileCreateRequest extends OMKeyRequest {
 
       // Add cache entries for the prefix directories.
       // Skip adding for the file key itself, until Key Commit.
-      OMFileRequest.addKeyTableCacheEntries(omMetadataManager, volumeName,
-          bucketName, omBucketInfo.getBucketLayout(),
-          null, missingParentInfos, trxnLogIndex);
+      fileRequest.addKeyTableCacheEntries(
+          volumeName, bucketName, omBucketInfo.getBucketLayout(), null, missingParentInfos, trxnLogIndex);
 
       omMetadataManager.getBucketTable().addCacheEntry(
           omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);
