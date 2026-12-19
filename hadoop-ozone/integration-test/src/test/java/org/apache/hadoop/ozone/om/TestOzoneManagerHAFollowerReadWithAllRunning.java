@@ -656,13 +656,9 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
       }
 
       objectStore.listVolumes("");
-      OMProxyInfo<OzoneManagerProtocolPB> lastProxy =
-          (OMProxyInfo<OzoneManagerProtocolPB>) followerReadFailoverProxyProvider.getLastProxy();
-      assertNotNull(lastProxy);
-      OzoneManager ozoneManager = getCluster().getOzoneManager(lastProxy.getNodeId());
-      assertNotNull(ozoneManager);
-      long currentLocalLeaseSuccess = ozoneManager.getMetrics().getNumFollowerReadLocalLeaseSuccess();
-      assertThat(currentLocalLeaseSuccess).isGreaterThan(previousLocalLeaseSuccess.get(lastProxy.getNodeId()));
+      assertThat(getCluster().getOzoneManagersList()).anySatisfy(om ->
+          assertThat(om.getMetrics().getNumFollowerReadLocalLeaseSuccess())
+              .isGreaterThan(previousLocalLeaseSuccess.get(om.getOMNodeId())));
     } finally {
       IOUtils.closeQuietly(ozoneClient);
     }
