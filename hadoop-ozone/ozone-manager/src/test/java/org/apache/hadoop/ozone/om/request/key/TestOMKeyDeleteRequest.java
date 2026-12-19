@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -31,7 +32,9 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.util.UUID;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
+import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OzoneManager;
@@ -43,7 +46,11 @@ import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
 import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
+import org.apache.hadoop.ozone.om.request.validation.RequestValidations;
+import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
@@ -60,6 +67,8 @@ import org.mockito.ArgumentCaptor;
  * Tests OmKeyDelete request.
  */
 public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
+
+  private static final long KEY_MODIFICATION_TIME = 1_700_000_000_500L;
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
@@ -332,6 +341,107 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
         omClientResponse.getOMResponse().getStatus());
   }
 
+  @ParameterizedTest
+  @ValueSource(longs = {1_700_000_000_000L, 1_700_000_000_999L})
+  public void testValidateAndUpdateCacheWithExpectedModificationTimeInSameSecond(long expectedModificationTime)
+      throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    String ozoneKey = addKeyToTableWithModificationTime(KEY_MODIFICATION_TIME);
+
+    OMRequest modifiedOmRequest =
+        doPreExecute(withExpectedModificationTime(createDeleteKeyRequest(), expectedModificationTime));
+    OMClientResponse omClientResponse =
+        getOmKeyDeleteRequest(modifiedOmRequest).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, omClientResponse.getOMResponse().getStatus());
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey));
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {1_699_999_999_999L, 1_700_000_001_000L})
+  public void testValidateAndUpdateCacheWithExpectedModificationTimeInAnotherSecond(long expectedModificationTime)
+      throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    String ozoneKey = addKeyToTableWithModificationTime(KEY_MODIFICATION_TIME);
+
+    OMVersionManager boundaryVersionManager = mock(OMVersionManager.class);
+    when(boundaryVersionManager.getApparentVersion())
+        .thenReturn(OzoneManagerVersion.CONDITIONAL_DELETE_BY_MODIFICATION_TIME);
+    when(ozoneManager.getVersionManager()).thenReturn(boundaryVersionManager);
+    OMRequest modifiedOmRequest =
+        doPreExecute(withExpectedModificationTime(createDeleteKeyRequest(), expectedModificationTime));
+    assertEquals(OzoneManagerVersion.CONDITIONAL_DELETE_BY_MODIFICATION_TIME.serialize(),
+        modifiedOmRequest.getLayoutVersion().getVersion());
+    OMClientResponse omClientResponse =
+        getOmKeyDeleteRequest(modifiedOmRequest).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.MODIFICATION_TIME_MISMATCH,
+        omClientResponse.getOMResponse().getStatus());
+    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testValidateAndUpdateCacheIgnoresExpectedModificationTimeFromOlderLeader(boolean localFinalized)
+      throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    String ozoneKey = addKeyToTableWithModificationTime(KEY_MODIFICATION_TIME);
+
+    // Leader before CONDITIONAL_DELETE_BY_MODIFICATION_TIME stamps its apparent version into the request.
+    OMVersionManager olderLeaderVersionManager = mock(OMVersionManager.class);
+    when(olderLeaderVersionManager.getApparentVersion()).thenReturn(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO);
+    when(ozoneManager.getVersionManager()).thenReturn(olderLeaderVersionManager);
+    OMRequest modifiedOmRequest =
+        doPreExecute(withExpectedModificationTime(createDeleteKeyRequest(), KEY_MODIFICATION_TIME + 1_000L));
+    assertEquals(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize(),
+        modifiedOmRequest.getLayoutVersion().getVersion());
+
+    // Upgraded follower applies it either pre-finalization or during replay after finalization.
+    OMVersionManager followerVersionManager = localFinalized
+        ? OMVersionManagerTestUtils.mockFinalizedOmVersionManager()
+        : OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager();
+    when(ozoneManager.getVersionManager()).thenReturn(followerVersionManager);
+    OMClientResponse omClientResponse =
+        getOmKeyDeleteRequest(modifiedOmRequest).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, omClientResponse.getOMResponse().getStatus());
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey));
+  }
+
+  @Test
+  public void testExpectedModificationTimeRejectedBeforeFinalization() {
+    RequestValidations validations = new RequestValidations()
+        .fromPackage(OMKeyDeleteRequest.class.getPackage().getName())
+        .withinContext(
+            ValidationContext.of(OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager(), omMetadataManager))
+        .load();
+    OMRequest request = withExpectedModificationTime(createDeleteKeyRequest(), KEY_MODIFICATION_TIME).toBuilder()
+        .setVersion(ClientVersion.CURRENT.serialize())
+        .build();
+
+    OMException ex = assertThrows(OMException.class, () -> validations.validateRequest(request));
+
+    assertEquals(OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, ex.getResult());
+  }
+
+  @Test
+  public void testUnconditionalDeleteAllowedBeforeFinalization() throws Exception {
+    ValidationContext ctx =
+        ValidationContext.of(OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager(), omMetadataManager);
+    OMRequest request = createDeleteKeyRequest();
+
+    assertSame(request, OMKeyDeleteRequest.disallowDeleteKeyWithExpectedModificationTime(request, ctx));
+  }
+
+  @Test
+  public void testExpectedModificationTimeAllowedAfterFinalization() throws Exception {
+    ValidationContext ctx =
+        ValidationContext.of(OMVersionManagerTestUtils.mockFinalizedOmVersionManager(), omMetadataManager);
+    OMRequest request = withExpectedModificationTime(createDeleteKeyRequest(), KEY_MODIFICATION_TIME);
+
+    assertSame(request, OMKeyDeleteRequest.disallowDeleteKeyWithExpectedModificationTime(request, ctx));
+  }
+
   /**
    * This method calls preExecute and verify the modified request.
    * @param originalOmRequest
@@ -384,6 +494,15 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
         .setClientId(UUID.randomUUID().toString()).build();
   }
 
+  protected static OMRequest withExpectedModificationTime(OMRequest request, long expectedModificationTime) {
+    DeleteKeyRequest deleteKeyRequest = request.getDeleteKeyRequest();
+    return request.toBuilder()
+        .setDeleteKeyRequest(deleteKeyRequest.toBuilder()
+            .setKeyArgs(deleteKeyRequest.getKeyArgs().toBuilder()
+                .setExpectedModificationTime(expectedModificationTime)))
+        .build();
+  }
+
   protected String addKeyToTable() throws Exception {
     return addKeyToTable(keyName);
   }
@@ -403,6 +522,14 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
     omMetadataManager.getKeyTable(getBucketLayout()).put(ozoneKey,
         omKeyInfo.withMetadataMutations(
             metadata -> metadata.put(OzoneConsts.ETAG, eTag)));
+    return ozoneKey;
+  }
+
+  private String addKeyToTableWithModificationTime(long modificationTime) throws Exception {
+    String ozoneKey = addKeyToTable();
+    OmKeyInfo omKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey);
+    omMetadataManager.getKeyTable(getBucketLayout()).put(ozoneKey,
+        omKeyInfo.toBuilder().setModificationTime(modificationTime).build());
     return ozoneKey;
   }
 

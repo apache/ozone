@@ -1062,6 +1062,9 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     if (args.getExpectedETag() != null) {
       keyArgs.setExpectedETag(args.getExpectedETag());
     }
+    if (args.getExpectedModificationTime() != null) {
+      keyArgs.setExpectedModificationTime(args.getExpectedModificationTime());
+    }
     req.setKeyArgs(keyArgs);
 
     OMRequest.Builder omRequest = createOMRequest(Type.DeleteKey)

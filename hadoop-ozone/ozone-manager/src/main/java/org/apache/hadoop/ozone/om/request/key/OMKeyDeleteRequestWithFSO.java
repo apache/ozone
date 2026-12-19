@@ -205,6 +205,9 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
       throw new OMException("Directory is not empty. Key:" + keyName,
               DIRECTORY_NOT_EMPTY);
     }
+    // S3 Gateway reports a directory that is not empty as a missing key, which is not a failed condition, so the
+    // modification time is checked after the emptiness of the directory.
+    validateExpectedModificationTime(keyArgs, omKeyInfo);
 
     // If omKeyInfo has hsync metadata, delete its corresponding open key as well. Only the cache
     // entry is published under the lock in Phase 2; reading and rewriting the copy is done here.
