@@ -101,6 +101,7 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
   private String[] omNodeIds;
   private OMAnswer[] omNodeAnswers;
   private OzoneManagerProtocolPB[] proxies;
+  private OMAnswer lastSuccessfulOM;
 
   @Test
   void testWriteOperationOnLeader() throws Exception {
@@ -395,7 +396,7 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
     for (OMProxyInfo<OzoneManagerProtocolPB> omProxy : proxyProvider.getOMProxies()) {
       assertNull(omProxy.getProxy());
     }
-    assertNull(proxyProvider.getLastProxy());
+    assertNull(lastSuccessfulOM);
     verifyNoInteractions((Object[]) proxies);
   }
 
@@ -474,7 +475,6 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
 
     assertSame(response, retryProxy.submitRequest(controller, request));
     verify(proxies[0]).submitRequest(controller, request);
-    assertHandledBy(0);
   }
 
   @ParameterizedTest
@@ -491,7 +491,7 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
         () -> proxyProvider.getProxy().proxy.submitRequest(null, request));
 
     assertSame(interrupted, exception.getCause());
-    assertNull(proxyProvider.getLastProxy());
+    assertNull(lastSuccessfulOM);
     verifyNoInteractions(proxies[1]);
   }
 
@@ -680,12 +680,11 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
   }
 
   private void assertHandledBy(int omNodeIdx) {
-    OMProxyInfo<OzoneManagerProtocolPB> lastProxy =
-        (OMProxyInfo<OzoneManagerProtocolPB>) proxyProvider.getLastProxy();
-    assertEquals(omNodeIds[omNodeIdx], lastProxy.getNodeId());
+    assertSame(omNodeAnswers[omNodeIdx], lastSuccessfulOM);
+    lastSuccessfulOM = null;
   }
 
-  private static class OMAnswer {
+  private class OMAnswer {
 
     private volatile boolean unreachable = false;
     private volatile boolean slowNode = false;
@@ -780,6 +779,7 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
         default:
           throw new IllegalArgumentException("Unsupported cmdType");
         }
+        lastSuccessfulOM = OMAnswer.this;
         return null;
       }
     }
