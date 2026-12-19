@@ -32,7 +32,17 @@ ${SNAPSHOT2}         snapshot-2-${DATA_VERSION}
 ${SNAPSHOT3}         snapshot-3-${DATA_VERSION}
 ${SNAPSHOT_KEY1}     snapdiff-key1-${DATA_VERSION}
 ${SNAPSHOT_KEY2}     snapdiff-key2-${DATA_VERSION}
+${SNAPSHOT_INDICATOR}    .snapshot
 ${KEY_REPLICATION_FILTER}    jq -r '[.name, .replicationType, (.replicationFactor | tostring)] | join (" ")'
+
+
+*** Keywords ***
+Snapshot Diff List All Status Option
+    IF   '${CLIENT_VERSION}' < '${SNAPSHOT_DIFF_LIST_ALL_STATUS_VERSION}'
+        RETURN    --all
+    ELSE
+        RETURN    --all-status
+    END
 
 
 *** Test Cases ***
@@ -190,6 +200,37 @@ Key Info File Flag Should Be Set Correctly
     ${dir_info} =     Execute Later ozone sh    key info ${dirpath}
     Assert Later    File ${dir_info} Should    Contain    \"file\" : false
 
+Snapshots Can Be Listed
+    Pass Execution If    '${CLUSTER_VERSION}' < '${SNAPSHOT_VERSION}'    Cluster does not support snapshots
+    Pass Execution If    '${CLIENT_VERSION}' < '${SNAPSHOT_VERSION}'    Client does not support snapshots
+    Pass Execution If    '${DATA_VERSION}' < '${SNAPSHOT_VERSION}'    Skipped write test case
+
+    ${result} =    Execute Later ozone sh    snapshot ls ${FSO_BUCKET}
+    Assert Later    File ${result} Should
+    ...    Contain    ${SNAPSHOT1}
+    ...    Contain    SNAPSHOT_ACTIVE
+
+Snapshot Diff Jobs Can Be Listed
+    Pass Execution If    '${CLUSTER_VERSION}' < '${SNAPSHOT_VERSION}'    Cluster does not support snapshots
+    Pass Execution If    '${CLIENT_VERSION}' < '${SNAPSHOT_VERSION}'    Client does not support snapshots
+    Pass Execution If    '${DATA_VERSION}' < '${SNAPSHOT_VERSION}'    Skipped write test case
+
+    ${opt} =    Snapshot Diff List All Status Option
+    ${result} =    Execute Later ozone sh    snapshot listDiff ${FSO_BUCKET} ${opt}
+    Assert Later    File ${result} Should
+    ...    Contain    vol1
+    ...    Contain    fso-bucket-${DATA_VERSION}
+    ...    Contain    ${SNAPSHOT1}
+    ...    Contain    ${SNAPSHOT2}
+
+Snapshot Diff Jobs List Can Be Limited
+    Pass Execution If    '${CLUSTER_VERSION}' < '${SNAPSHOT_VERSION}'    Cluster does not support snapshots
+    Pass Execution If    '${CLIENT_VERSION}' < '${SNAPSHOT_DIFF_LIST_ALL_STATUS_VERSION}'    Client does not support pagination for ListSnapshotDiff
+    Pass Execution If    '${DATA_VERSION}' < '${SNAPSHOT_VERSION}'    Skipped write test case
+
+    ${result} =     Execute Later ozone sh    snapshot listDiff ${FSO_BUCKET} --all-status -l=1
+    Assert Later    File ${result} Filtered By jq 'length' Should    Contain    1
+
 Snapshots Can Be Diffed
     Pass Execution If    '${CLUSTER_VERSION}' < '${SNAPSHOT_VERSION}'    Cluster does not support snapshots
     Pass Execution If    '${CLIENT_VERSION}' < '${SNAPSHOT_VERSION}'    Client does not support snapshots
@@ -213,7 +254,18 @@ Can --get-report of Snapshot Diff
     Pass Execution If    '${CLIENT_VERSION}' < '${SNAPSHOT_DIFF_SUBMIT_VERSION}'    Client does not support snapshot diff --get-report
     Pass Execution If    '${DATA_VERSION}' < '${SNAPSHOT_VERSION}'    Skipped write test case
 
-    Wait For Snapshot diff --get-report  ${FSO_BUCKET}  ${SNAPSHOT1}  ${SNAPSHOT2}  ${SNAPSHOT_KEY1}
+    ${result} =    Execute Later ozone sh    snapshot diff --get-report ${FSO_BUCKET} ${SNAPSHOT1} ${SNAPSHOT2}
+    Assert Later    File ${result} Should
+    ...    Contain    Difference between snapshot: ${SNAPSHOT1} and snapshot: ${SNAPSHOT2}
+    ...    Contain    ${SNAPSHOT_KEY1}
+
+    ${result} =    Execute Later ozone sh    snapshot diff --get-report --json ${FSO_BUCKET} ${SNAPSHOT1} ${SNAPSHOT2}
+    Assert Later    File ${result} Filtered By jq '.jobStatus' Should    Contain    DONE
+    Assert Later    File ${result} Filtered By jq '.snapshotDiffReport.volumeName' Should    Contain    vol1
+    Assert Later    File ${result} Filtered By jq '.snapshotDiffReport.bucketName' Should    Contain    fso-bucket-${DATA_VERSION}
+    Assert Later    File ${result} Filtered By jq '.snapshotDiffReport.fromSnapshot' Should    Contain  ${SNAPSHOT1}
+    Assert Later    File ${result} Filtered By jq '.snapshotDiffReport.toSnapshot' Should    Contain    ${SNAPSHOT2}
+    Assert Later    File ${result} Filtered By jq '.snapshotDiffReport.diffList | .[].sourcePath' Should    Contain    ${SNAPSHOT_KEY1}
 
 Can --get-report of --ordered Snapshot Diff
     Pass Execution If    '${CLUSTER_VERSION}' < '${SNAPSHOT_VERSION}'    Cluster does not support snapshots
@@ -224,6 +276,17 @@ Can --get-report of --ordered Snapshot Diff
     IF    '${CLUSTER_VERSION}' >= '${SNAPSHOT_DIFF_ORDERED_VERSION}' and '${CLIENT_VERSION}' >= '${SNAPSHOT_DIFF_ORDERED_VERSION}'
         Should Contain    ${output}    Report is dependency ordered
     END
+
+Can Read Snapshot
+    Pass Execution If    '${CLUSTER_VERSION}' < '${SNAPSHOT_VERSION}'    Cluster does not support snapshots
+    Pass Execution If    '${CLIENT_VERSION}' < '${SNAPSHOT_VERSION}'    Client does not support snapshots
+    Pass Execution If    '${DATA_VERSION}' < '${SNAPSHOT_VERSION}'    Skipped write test case
+
+    ${file1} =    Get Key Later         ${FSO_BUCKET}/${SNAPSHOT_INDICATOR}/${SNAPSHOT2}/${SNAPSHOT_KEY1}
+    Assert Later    Compare Files     ${file1}    ${TESTFILE}
+
+    ${file2} =    Get Key Later         ${FSO_BUCKET}/${SNAPSHOT_INDICATOR}/${SNAPSHOT3}/${SNAPSHOT_KEY2}
+    Assert Later    Compare Files     ${file2}    ${TESTFILE}
 
 Execute Batch Shell
     Execute Batch

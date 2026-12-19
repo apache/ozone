@@ -48,6 +48,7 @@ import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -441,6 +442,12 @@ public class ClientProtocolStub implements ClientProtocol {
                                            List<String> keyNameList, boolean quiet)
       throws IOException {
     return new HashMap<>();
+  }
+
+  @Override
+  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException {
+    return getBucket(volumeName, bucketName).deleteKeyEntries(entries, quiet);
   }
 
   @Override

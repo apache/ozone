@@ -130,7 +130,7 @@ public class TestOzoneManagerRatisRequest {
   public void testObjectRenameRequestIsDispatched() throws Exception {
     OzoneManagerProtocolProtos.OMRequest omRequest = objectRenameIn(BucketLayout.FILE_SYSTEM_OPTIMIZED).toBuilder()
         .setLayoutVersion(OzoneManagerProtocolProtos.LayoutVersion.newBuilder()
-            .setVersion(OzoneManagerVersion.MULTIPART_PART_RENUMBERING.serialize()))
+            .setVersion(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize()))
         .build();
 
     OMClientRequest request = OzoneManagerRatisUtils.createClientRequest(omRequest, ozoneManager);
@@ -183,7 +183,7 @@ public class TestOzoneManagerRatisRequest {
     // Older leader stamp or missing stamp must fall back to file system rename to match the proposing leader.
     OzoneManagerProtocolProtos.OMRequest oldLeaderReq = resolved.toBuilder()
         .setLayoutVersion(OzoneManagerProtocolProtos.LayoutVersion.newBuilder()
-            .setVersion(OzoneManagerVersion.MULTIPART_PART_RENUMBERING.serialize()))
+            .setVersion(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize()))
         .build();
     assertEquals(OMKeyRenameRequestWithFSO.class,
         OzoneManagerRatisUtils.createClientRequestForApply(oldLeaderReq, ozoneManager).getClass());
@@ -199,7 +199,7 @@ public class TestOzoneManagerRatisRequest {
     OzoneManagerProtocolProtos.OMRequest oldLeaderReq = base.toBuilder()
         .clearAssumeS3Context()
         .setLayoutVersion(OzoneManagerProtocolProtos.LayoutVersion.newBuilder()
-            .setVersion(OzoneManagerVersion.MULTIPART_PART_RENUMBERING.serialize()))
+            .setVersion(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize()))
         .setRenameKeyRequest(base.getRenameKeyRequest().toBuilder()
             .setKeyArgs(base.getRenameKeyRequest().getKeyArgs().toBuilder().setVolumeName("tenant-volume")))
         .build();

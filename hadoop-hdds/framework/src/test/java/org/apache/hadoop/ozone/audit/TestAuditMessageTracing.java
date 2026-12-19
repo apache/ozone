@@ -19,7 +19,7 @@ package org.apache.hadoop.ozone.audit;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.junit.jupiter.api.Test;
 
@@ -30,7 +30,7 @@ public class TestAuditMessageTracing {
 
   @Test
   public void testParamsAreAddedToCurrentSpan() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       Map<String, String> params = new LinkedHashMap<>();
       params.put("size", "128");
       params.put("owner", "om");
@@ -46,7 +46,7 @@ public class TestAuditMessageTracing {
 
   @Test
   public void testNullParamsAreAllowed() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       TracingUtil.executeInNewSpan("request", () -> build(null));
 
       collector.assertNoAttribute("request", "size");

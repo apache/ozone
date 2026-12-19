@@ -661,11 +661,11 @@ public class TestOMObjectRenameRequestWithFSO extends OMKeyRequestTests {
     OMRequest preExecuted = new OMObjectRenameRequestWithFSO(
         createRequest(fromKeyName, toKeyName), getBucketLayout()).preExecute(ozoneManager);
 
-    // Same request stamped by an older leader (107) must execute as ordinary FS rename and fail with
+    // Same request stamped by an older leader (106) must execute as ordinary FS rename and fail with
     // KEY_ALREADY_EXISTS, even though this OM is finalized to S3_RENAME_OBJECT.
     OMRequest olderLeaderReq = preExecuted.toBuilder()
         .setLayoutVersion(LayoutVersion.newBuilder()
-            .setVersion(OzoneManagerVersion.MULTIPART_PART_RENUMBERING.serialize()))
+            .setVersion(OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO.serialize()))
         .build();
     OMClientRequest oldApply = OzoneManagerRatisUtils.createClientRequestForApply(olderLeaderReq, ozoneManager);
     assertEquals(OMKeyRenameRequestWithFSO.class, oldApply.getClass());
@@ -675,7 +675,7 @@ public class TestOMObjectRenameRequestWithFSO extends OMKeyRequestTests {
     assertEquals(toKeyInfo.getObjectID(),
         omMetadataManager.getKeyTable(getBucketLayout()).get(dbToKey).getObjectID());
 
-    // Stamped by a leader finalized to S3_RENAME_OBJECT (108), it executes as object rename and replaces toKey.
+    // Stamped by a leader finalized to S3_RENAME_OBJECT (107), it executes as object rename and replaces toKey.
     OMRequest newLeaderReq = preExecuted.toBuilder()
         .setLayoutVersion(LayoutVersion.newBuilder()
             .setVersion(OzoneManagerVersion.S3_RENAME_OBJECT.serialize()))

@@ -244,9 +244,8 @@ class ObjectAttributesHandler extends ObjectOperationHandler {
    * multipart object, including per-part sizes and optional pagination.
    *
    * <p>When {@code x-amz-max-parts} is omitted, the page size defaults to 1000, matching ListParts.
-   * Part numbers and sizes are paginated over the actual part numbers from OM, which may be
-   * non-contiguous. {@code TotalPartsCount} follows the block-derived part count when it differs
-   * from the ETag suffix.
+   * Pagination uses the same one-based part positions as GET and HEAD.
+   * {@code TotalPartsCount} follows the block-derived part count when it differs from the ETag suffix.
    *
    * <p>For general-purpose buckets, individual {@code Part} elements are returned only when the
    * object has a stored AWS additional checksum in key metadata; otherwise only {@code ObjectParts}

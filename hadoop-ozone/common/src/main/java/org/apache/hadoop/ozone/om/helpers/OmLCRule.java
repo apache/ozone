@@ -289,7 +289,7 @@ public final class OmLCRule {
     return enabled && getExpiration() != null && matchPrefixOrFilter(omKeyInfo, keyPath);
   }
 
-  private boolean matchPrefixOrFilter(OmKeyInfo omKeyInfo, String keyPath) {
+  boolean matchPrefixOrFilter(OmKeyInfo omKeyInfo, String keyPath) {
     if (prefix != null) {
       return keyPath.startsWith(prefix);
     }
