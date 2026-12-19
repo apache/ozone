@@ -246,7 +246,10 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
   }
 
   synchronized String getCurrentFollowerReadNodeId() {
-    return leaderProxy.getOMProxyMap().getNodeId(currentIndex);
+    final OMProxyInfo.OrderedMap<OzoneManagerProtocolPB> omProxies = leaderProxy.getOMProxyMap();
+    // the OM nodes may be changed by refreshing from the OM service list
+    currentIndex %= omProxies.size();
+    return omProxies.getNodeId(currentIndex);
   }
 
   /**
@@ -323,7 +326,12 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
           if (nodeId == null) {
             break;
           }
-          final OMProxyInfo<OzoneManagerProtocolPB> current = leaderProxy.createOMProxyIfNeeded(nodeId);
+          final OMProxyInfo<OzoneManagerProtocolPB> selected = leaderProxy.getOMProxyMap().get(nodeId);
+          if (selected == null) {
+            // Removed by a concurrent OM list refresh; select again from the refreshed OM nodes.
+            continue;
+          }
+          final OMProxyInfo<OzoneManagerProtocolPB> current = leaderProxy.createOMProxyIfNeeded(selected);
           LOG.debug("Attempting to service submitRequest with cmdType {} using proxy {}",
               omRequest.getCmdType(), current.proxyInfo);
           try {

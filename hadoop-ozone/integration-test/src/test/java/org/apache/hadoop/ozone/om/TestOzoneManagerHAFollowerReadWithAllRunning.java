@@ -162,6 +162,12 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
       Class<? extends OmTransportFactory> omTransportClass, String leaderOMNodeId, String followerOMNodeId)
       throws Exception {
     if (Hadoop3OmTransportFactory.class.equals(omTransportClass)) {
+      // ServiceList is served by any OM, so the leader proxy may still point to a follower.
+      // LOCAL_LEASE reads skip the OM the leader proxy points to.
+      HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxyProvider =
+          OmTestUtil.getFailoverProxyProvider(objectStore);
+      leaderProxyProvider.setNextOmProxy(leaderOMNodeId);
+      leaderProxyProvider.performFailover(null);
       HadoopRpcOMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider =
           OmTestUtil.getFollowerReadFailoverProxyProvider(objectStore);
       followerReadFailoverProxyProvider.changeInitialProxyForTest(followerOMNodeId);
@@ -571,7 +577,7 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
     clientConf.setBoolean(OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, false);
     OzoneClient leaderOnlyClient = null;
     try {
-      // This will trigger getServiceId so the client should point to the leader
+      // This will trigger getServiceId, the client can point to the leader or any follow
       leaderOnlyClient = OzoneClientFactory.getRpcClient(getOmServiceId(), clientConf);
       ObjectStore leaderOnlyObjectStore = leaderOnlyClient.getObjectStore();
       // FollowerReadProxyProvider is the unified proxy provider regardless of whether follower
@@ -580,7 +586,9 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
       HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxyProvider =
           OmTestUtil.getFailoverProxyProvider(leaderOnlyObjectStore);
 
-      // The OMFailoverProxyProvider will point to the current leader OM node.
+      // ServiceList is served by any OM, so the client may still point to a follower.
+      // A leader-only read moves it to the current leader OM node.
+      leaderOnlyObjectStore.getS3Volume();
       OzoneManager currentLeader = getCluster().getOMLeader();
       assertNotNull(currentLeader);
       String leaderOMNodeId = currentLeader.getOMNodeId();

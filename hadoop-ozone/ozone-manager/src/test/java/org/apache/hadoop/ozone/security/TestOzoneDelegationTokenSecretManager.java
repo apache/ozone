@@ -234,6 +234,20 @@ public class TestOzoneDelegationTokenSecretManager {
   }
 
   @Test
+  public void testFollowerAcceptsKnownDelegationToken() throws Exception {
+    secretManager = createSecretManager(conf, TOKEN_MAX_LIFETIME,
+        expiryTime, TOKEN_REMOVER_SCAN_INTERVAL);
+    secretManager.start(certificateClient);
+    Token<OzoneTokenIdentifier> token = secretManager.createToken(TEST_USER, TEST_USER, TEST_USER);
+    addToTokenStore(token);
+    OzoneTokenIdentifier identifier = OzoneTokenIdentifier.readProtoBuf(token.getIdentifier());
+
+    doThrow(new OMNotLeaderException(RaftPeerId.valueOf("om1"), RaftPeerId.valueOf("om2")))
+        .when(om).checkLeaderStatus();
+    assertThat(secretManager.retrievePassword(identifier)).isEqualTo(token.getPassword());
+  }
+
+  @Test
   public void testCreateToken() throws Exception {
     secretManager = createSecretManager(conf, TOKEN_MAX_LIFETIME,
         expiryTime, TOKEN_REMOVER_SCAN_INTERVAL);

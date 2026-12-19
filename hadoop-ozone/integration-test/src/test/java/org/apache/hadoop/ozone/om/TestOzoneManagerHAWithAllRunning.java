@@ -47,13 +47,16 @@ import java.net.InetSocketAddress;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import javax.management.MBeanInfo;
 import javax.management.MBeanServer;
 import javax.management.ObjectName;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.StorageType;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneAcl;
@@ -71,12 +74,14 @@ import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFollowerReadFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.OMProxyInfo;
 import org.apache.hadoop.ozone.om.helpers.OMRatisHelper;
+import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
 import org.apache.hadoop.ozone.om.request.volume.OMVolumeCreateRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateVolumeRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServicePort;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.VolumeInfo;
 import org.apache.hadoop.ozone.protocolPB.OzoneManagerProtocolServerSideTranslatorPB;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
@@ -309,6 +314,33 @@ class TestOzoneManagerHAWithAllRunning extends OzoneManagerHATests {
       assertTrue(omClientProxyExists,
           () -> "No Client Proxy for node " + om.getOMNodeId());
     }
+  }
+
+  /**
+   * Test that every OM, leader or follower, reports the same ports for each OM in its service list
+   * as that OM reports for itself, so clients like Recon can reach the leader's HTTP endpoint via any OM.
+   */
+  @Test
+  void testServiceListPortsFromAnyOM() throws Exception {
+    Map<String, Map<ServicePort.Type, Integer>> selfReportedPorts = new HashMap<>();
+    for (OzoneManager om : getCluster().getOzoneManagersList()) {
+      selfReportedPorts.put(om.getOMNodeId(), getOmPorts(om).get(om.getOMNodeId()));
+    }
+    assertThat(selfReportedPorts.values()).allSatisfy(ports -> assertThat(ports).containsKey(ServicePort.Type.HTTP));
+
+    for (OzoneManager om : getCluster().getOzoneManagersList()) {
+      assertEquals(selfReportedPorts, getOmPorts(om), () -> "Service list from " + om.getOMNodeId());
+    }
+  }
+
+  private static Map<String, Map<ServicePort.Type, Integer>> getOmPorts(OzoneManager om) throws IOException {
+    Map<String, Map<ServicePort.Type, Integer>> omPorts = new HashMap<>();
+    for (ServiceInfo serviceInfo : om.getServiceList()) {
+      if (serviceInfo.getNodeType() == HddsProtos.NodeType.OM) {
+        omPorts.put(serviceInfo.getOmRoleInfo().getNodeId(), serviceInfo.getPorts());
+      }
+    }
+    return omPorts;
   }
 
   /**

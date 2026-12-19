@@ -239,4 +239,9 @@ public class GrpcOmTransport implements OmTransport {
     omFailoverProxyProvider.performFailover(null);
   }
 
+  @VisibleForTesting
+  public GrpcOMFailoverProxyProvider getOmFailoverProxyProvider() {
+    return omFailoverProxyProvider;
+  }
+
 }

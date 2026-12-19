@@ -22,6 +22,8 @@ import static org.apache.hadoop.ozone.OzoneConsts.SCM_DUMMY_SERVICE_ID;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_DECOMMISSIONED_NODES_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_RATIS_SERVER_FAILURE_TIMEOUT_DURATION_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_RATIS_SERVER_REQUEST_TIMEOUT_DEFAULT;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_S3_GPRC_SERVER_ENABLED;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_TRANSPORT_CLASS;
 import static org.apache.hadoop.ozone.om.OzoneManagerHATests.createKey;
 import static org.apache.ozone.test.OzoneTestBase.uniqueObjectName;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -49,6 +51,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.IOUtils;
@@ -62,8 +65,12 @@ import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientFactory;
 import org.apache.hadoop.ozone.client.OzoneVolume;
+import org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase;
 import org.apache.hadoop.ozone.om.helpers.OMNodeDetails;
+import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransportFactory;
+import org.apache.hadoop.ozone.om.protocolPB.Hadoop3OmTransportFactory;
 import org.apache.hadoop.ozone.om.protocolPB.OMAdminProtocolClientSideImpl;
+import org.apache.hadoop.ozone.om.protocolPB.OmTransportFactory;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.StringUtils;
@@ -83,6 +90,8 @@ import org.apache.ratis.server.leader.FollowerInfo;
 import org.apache.ratis.util.CodeInjectionForTesting;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.event.Level;
 
 /**
@@ -108,13 +117,22 @@ public class TestAddRemoveOzoneManager {
   private OzoneClient client;
 
   private void setupCluster(int numInitialOMs) throws Exception {
-    setupCluster(numInitialOMs, false);
+    setupCluster(numInitialOMs, false, Hadoop3OmTransportFactory.class);
   }
 
   private void setupCluster(int numInitialOMs, boolean enableTestAuthorization) throws Exception {
+    setupCluster(numInitialOMs, enableTestAuthorization, Hadoop3OmTransportFactory.class);
+  }
+
+  private void setupCluster(int numInitialOMs, boolean enableTestAuthorization,
+      Class<? extends OmTransportFactory> transportFactory) throws Exception {
     conf = new OzoneConfiguration();
     if (enableTestAuthorization) {
       conf.setBoolean(OZONE_TEST_AUTHORIZATION_ENABLED, true);
+    }
+    conf.set(OZONE_OM_TRANSPORT_CLASS, transportFactory.getName());
+    if (GrpcOmTransportFactory.class.equals(transportFactory)) {
+      conf.setBoolean(OZONE_OM_S3_GPRC_SERVER_ENABLED, true);
     }
     conf.setInt(OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY, 5);
     cluster = MiniOzoneCluster.newHABuilder(conf)
@@ -123,6 +141,7 @@ public class TestAddRemoveOzoneManager {
         .setNumOfOzoneManagers(numInitialOMs)
         .build();
     cluster.waitForClusterToBeReady();
+    conf = cluster.getConf();
     client = OzoneClientFactory.getRpcClient(OM_SERVICE_ID, conf);
     objectStore = client.getObjectStore();
 
@@ -272,6 +291,65 @@ public class TestAddRemoveOzoneManager {
     OzoneBucket bucket = volume.getBucket(BUCKET_NAME);
     String key = createKey(bucket);
 
+    assertNotNull(bucket.getKey(key));
+  }
+
+  static Stream<Class<? extends OmTransportFactory>> omTransportFactories() {
+    return Stream.of(Hadoop3OmTransportFactory.class, GrpcOmTransportFactory.class);
+  }
+
+  /**
+   * 1. Create a client which only knows the initial OM.
+   * 2. Add 2 new OMs and transfer the leadership to a new OM.
+   * 3. Verify that the client can still read and write: on OMNotLeaderException
+   *    from the initial OM (now a follower), the client refreshes the OM nodes
+   *    from the service list of the initial OM and fails over to the new leader.
+   * 4. Decommission the initial OM and verify it is no longer in the client's failover provider.
+   */
+  @ParameterizedTest(name = "transport={0}")
+  @MethodSource("omTransportFactories")
+  public void testClientFailoverToBootstrappedLeader(Class<? extends OmTransportFactory> transportFactory)
+      throws Exception {
+    // 1. The client created in setupCluster only knows the initial OM.
+    setupCluster(1, false, transportFactory);
+    OzoneManager oldOM = cluster.getOzoneManager();
+    String oldOmNodeId = oldOM.getOMNodeId();
+
+    // 2. Add 2 new OMs and transfer the leadership to a new OM.
+    List<String> newOMNodeIds = testBootstrapOMs(2);
+    OmTestUtil.syncOmHaKeysFromCluster(cluster, conf, OM_SERVICE_ID);
+    String newLeaderId = newOMNodeIds.get(0);
+    oldOM.transferLeadership(newLeaderId);
+    GenericTestUtils.waitFor(() -> {
+      try {
+        return newLeaderId.equals(cluster.getOMLeader().getOMNodeId())
+            && newLeaderId.equals(String.valueOf(oldOM.getOmRatisServer().getLeaderId()));
+      } catch (Exception e) {
+        return false;
+      }
+    }, 100, 30000);
+
+    // 3. The client can still read and write.
+    OzoneVolume volume = objectStore.getVolume(VOLUME_NAME);
+    OzoneBucket bucket = volume.getBucket(BUCKET_NAME);
+    String key = createKey(bucket);
+    assertNotNull(bucket.getKey(key));
+
+    OMFailoverProxyProviderBase<?> failoverProvider = OmTestUtil.getOmFailoverProxyProviderBase(objectStore);
+    assertTrue(failoverProvider.getOMProxyMap().getNodeIds().contains(oldOmNodeId));
+    assertTrue(failoverProvider.getOMProxyMap().getNodeIds().contains(newLeaderId));
+
+    // 4. Decommission the initial OM.
+    cluster.stopOzoneManager(oldOmNodeId);
+    user = UserGroupInformation.getCurrentUser();
+    conf = cluster.getConf();
+    decommissionOM(oldOmNodeId);
+
+    // failoverProvider should refresh from the service list and drop the decommissioned OM.
+    assertTrue(failoverProvider.refreshOmProxies(failoverProvider.getCurrentProxyOMNodeId()));
+    assertFalse(failoverProvider.getOMProxyMap().getNodeIds().contains(oldOmNodeId));
+
+    key = createKey(bucket);
     assertNotNull(bucket.getKey(key));
   }
 

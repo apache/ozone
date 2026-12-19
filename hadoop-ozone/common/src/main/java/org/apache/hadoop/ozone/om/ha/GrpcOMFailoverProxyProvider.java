@@ -31,7 +31,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import javax.net.ssl.SSLHandshakeException;
@@ -42,12 +41,14 @@ import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OzoneManagerServiceGrpcBinding;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceInfo;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ratis.thirdparty.io.grpc.Channel;
 import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
@@ -91,14 +92,8 @@ public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<Ozo
           omSvcId, nodeId);
       Optional<String> hostAddr = getHostNameFromConfigKeys(config,
           rpcAddrKey);
-      OptionalInt hostport = HddsUtils.getNumberFromConfigKeys(config,
-          ConfUtils.addKeySuffixes(OMConfigKeys.OZONE_OM_GRPC_PORT_KEY,
-              omSvcId, nodeId),
-          OMConfigKeys.OZONE_OM_GRPC_PORT_KEY);
       if (hostAddr.isPresent()) {
-        int port = hostport
-            .orElse(config.getObject(GrpcOmTransport.GrpcOmTransportConfig.class).getPort());
-        String rpcAddrStr = HddsUtils.getHostPortString(hostAddr.get(), port);
+        String rpcAddrStr = HddsUtils.getHostPortString(hostAddr.get(), getGrpcPort(config, omSvcId, nodeId));
         omProxies.add(OMProxyInfo.newInstance(null, omSvcId, nodeId, rpcAddrStr));
       } else {
         LOG.error("expected host address not defined for: {}", rpcAddrKey);
@@ -113,6 +108,60 @@ public class GrpcOMFailoverProxyProvider extends OMFailoverProxyProviderBase<Ozo
     }
     Collections.shuffle(omProxies);
     return omProxies;
+  }
+
+  private static int getGrpcPort(ConfigurationSource config, String omSvcId, String nodeId) {
+    return HddsUtils.getNumberFromConfigKeys(config,
+            ConfUtils.addKeySuffixes(OMConfigKeys.OZONE_OM_GRPC_PORT_KEY, omSvcId, nodeId),
+            OMConfigKeys.OZONE_OM_GRPC_PORT_KEY)
+        .orElse(config.getObject(GrpcOmTransport.GrpcOmTransportConfig.class).getPort());
+  }
+
+  /**
+   * The service list does not contain the gRPC port,
+   * use the configured gRPC port of the OM node (or the default gRPC port).
+   */
+  @Override
+  protected String getOmAddress(String nodeId, ServiceInfo serviceInfo) {
+    // TODO: once OmClientProtocol.proto#ServicePort support GRPC, use the port number from serviceInfo instead
+    return HddsUtils.getHostPortString(serviceInfo.getHostname(), getGrpcPort(getConf(), getOmServiceId(), nodeId));
+  }
+
+  @Override
+  protected OMResponse submitRequestDirectly(String nodeId, OMRequest request) throws IOException {
+    final OMProxyInfo<OzoneManagerProtocolPB> omProxyInfo = getOMProxyMap().get(nodeId);
+    if (omProxyInfo == null) {
+      return null;
+    }
+    try {
+      return createOMProxyIfNeeded(omProxyInfo).getProxy().submitRequest(null, request);
+    } catch (ServiceException e) {
+      final Throwable cause = e.getCause();
+      if (cause instanceof IOException) {
+        throw (IOException) cause;
+      }
+      // An OM older than HDDS-17462 sends only the exception class and message in the description.
+      final String description = cause instanceof StatusRuntimeException
+          ? ((StatusRuntimeException) cause).getStatus().getDescription() : null;
+      final String notLeaderPrefix = OMNotLeaderException.class.getName() + ": ";
+      if (description != null && description.startsWith(notLeaderPrefix)) {
+        throw (IOException) new OMNotLeaderException(description.substring(notLeaderPrefix.length())).initCause(cause);
+      }
+      throw new IOException("Failed to submit " + request.getCmdType() + " to OM " + nodeId, cause);
+    }
+  }
+
+  /**
+   * Shut down the channels of the OM nodes which are removed.
+   */
+  @Override
+  protected void onOmProxiesRefreshed(List<OMProxyInfo<OzoneManagerProtocolPB>> removed) {
+    for (OMProxyInfo<OzoneManagerProtocolPB> info : removed) {
+      final GrpcOMProxy proxy = (GrpcOMProxy) info.getProxy();
+      if (proxy != null) {
+        proxy.close();
+      }
+    }
   }
 
   @Override

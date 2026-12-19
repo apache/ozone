@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.om.ha;
 
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -34,6 +36,8 @@ import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.junit.jupiter.api.BeforeEach;
@@ -150,6 +154,55 @@ public class TestOMFollowerReadFailoverProxyProvider {
         newLeaderProxy("om1"), ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true);
 
     assertNull(provider.selectFollowerReadNodeId(ReadConsistency.LOCAL_LEASE));
+  }
+
+  /**
+   * The selected OM node is removed by a concurrent OM list refresh before its proxy is looked up.
+   * The read goes to another OM node instead of failing.
+   */
+  @Test
+  void testSelectedNodeRemovedByRefresh() throws Exception {
+    final OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(ConfUtils.addKeySuffixes(OZONE_OM_NODES_KEY, OM_SERVICE_ID), "om1,om2,om3");
+    for (int i = 1; i <= 3; i++) {
+      conf.set(ConfUtils.addKeySuffixes(OZONE_OM_ADDRESS_KEY, OM_SERVICE_ID, "om" + i), "localhost");
+      conf.setInt(ConfUtils.addKeySuffixes(OZONE_OM_GRPC_PORT_KEY, OM_SERVICE_ID, "om" + i), 19880 + i);
+    }
+    final List<Integer> requestedPorts = new ArrayList<>();
+    final List<OMRequest> requests = new ArrayList<>();
+    final GrpcOMFailoverProxyProvider grpcLeaderProxy = new GrpcOMFailoverProxyProvider(
+        conf, UserGroupInformation.getCurrentUser(), OM_SERVICE_ID, address -> null) {
+      @Override
+      protected OzoneManagerProtocolPB createOMProxy(InetSocketAddress omAddress) {
+        return (controller, request) -> {
+          requestedPorts.add(omAddress.getPort());
+          requests.add(request);
+          return OMResponse.newBuilder().setCmdType(request.getCmdType()).setStatus(Status.OK).build();
+        };
+      }
+    };
+    final String firstNodeId = grpcLeaderProxy.getOMProxyMap().getNodeId(0);
+    final OMFollowerReadFailoverProxyProvider provider = new OMFollowerReadFailoverProxyProvider(grpcLeaderProxy,
+        ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true) {
+      private boolean removedNodeSelected;
+
+      @Override
+      synchronized String selectFollowerReadNodeId(ReadConsistency readConsistency) {
+        if (!removedNodeSelected) {
+          removedNodeSelected = true;
+          return "removedOm";
+        }
+        return super.selectFollowerReadNodeId(readConsistency);
+      }
+    };
+
+    provider.getProxy().proxy.submitRequest(null, newRequest(Type.ListVolume));
+
+    // Only one follower read, no fallback to the leader.
+    assertEquals(1, requests.size());
+    assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(), requests.get(0).getReadConsistencyHint());
+    assertEquals(grpcLeaderProxy.getOMProxyMap().get(firstNodeId).getAddress().getPort(),
+        requestedPorts.get(0));
   }
 
   private static HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> newLeaderProxy(String... omNodeIds)
