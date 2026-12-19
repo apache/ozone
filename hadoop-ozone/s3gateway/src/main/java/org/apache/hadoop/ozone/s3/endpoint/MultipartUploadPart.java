@@ -75,13 +75,13 @@ final class MultipartUploadPart {
 
   private MultipartUploadPart(ObjectEndpoint endpoint, OzoneBucket ozoneBucket,
       String key, String uploadID, PerformanceStringBuilder perf) {
+    this.startNanos = Time.monotonicNowNanos();
     this.endpoint = endpoint;
     this.ozoneBucket = ozoneBucket;
     this.bucketName = ozoneBucket.getName();
     this.key = key;
     this.uploadID = uploadID;
     this.perf = perf;
-    this.startNanos = Time.monotonicNowNanos();
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
@@ -144,17 +144,17 @@ final class MultipartUploadPart {
 
     if (endpoint.isDatastreamEnabled() && !enableEC) {
       perf.appendStreamMode();
-      ObjectEndpointStreaming.PartResult partResult = ObjectEndpointStreaming.createMultipartKey(
+      PartResult partResult = ObjectEndpointStreaming.createMultipartKey(
           ozoneBucket, key, expectedLength, partNumber, uploadID, endpoint.getChunkSize(),
           multiDigestInputStream, perf, endpoint.getHeaders(), wantDerivedKey,
           derivedKey -> endpoint.attachChunkValidator(chunkInputStreamInfo, key, derivedKey));
-      endpoint.getMetrics().incPutKeySuccessLength(partResult.getSize());
-      perf.appendSizeBytes(partResult.getSize());
+      endpoint.getMetrics().incPutKeySuccessLength(partResult.size());
+      perf.appendSizeBytes(partResult.size());
       endpoint.getMetrics().updateCreateMultipartKeySuccessStats(startNanos);
-      return Response.ok().header(HttpHeaders.ETAG, wrapInQuotes(partResult.getETag())).build();
+      return Response.ok().header(HttpHeaders.ETAG, wrapInQuotes(partResult.eTag())).build();
     }
 
-    // We don't need runWithS3ActionString("PutObject"...) here because the action in this branch is
+    // We don't need runWithS3ActionString("PutObject"...) here because the action is
     // S3GAction.CREATE_MULTIPART_KEY and this has a mapping in S3GActionIamMapper to "PutObject", so it's covered.
     final long putLength;
     final long metadataLatencyNs;
@@ -205,7 +205,7 @@ final class MultipartUploadPart {
         sourceKeyDetails, S3ConditionalRequest.PreconditionContext.COPY_SOURCE);
 
     final MessageDigest md5Digest = getMD5DigestInstance();
-    final CopiedPartResult copied;
+    final CopiedPart copied;
     try (OzoneInputStream sourceObject = sourceKeyDetails.getContent();
          DigestInputStream sourceDigestInputStream = new DigestInputStream(sourceObject, md5Digest)) {
       if (rangeHeader != null) {
@@ -218,18 +218,18 @@ final class MultipartUploadPart {
       // GetObject on the source and PutObject on the destination.
       copied = endpoint.runWithS3ActionString("PutObject",
           () -> writeCopiedPart(partNumber, length, sourceKeyDetails, sourceDigestInputStream));
-      endpoint.getMetrics().incCopyObjectSuccessLength(copied.copyLength);
-      perf.appendSizeBytes(copied.copyLength);
+      endpoint.getMetrics().incCopyObjectSuccessLength(copied.copyLength());
+      perf.appendSizeBytes(copied.copyLength());
     }
 
-    perf.appendMetaLatencyNanos(copied.metadataLatencyNs);
-    final String eTag = resolvePartETag(copied.commitInfo);
+    perf.appendMetaLatencyNanos(copied.metadataLatencyNs());
+    final String eTag = resolvePartETag(copied.commitInfo());
     endpoint.getMetrics().updateCopyObjectSuccessStats(startNanos);
-    final Instant lastModified = Instant.ofEpochMilli(copied.commitInfo.getModificationTime());
+    final Instant lastModified = Instant.ofEpochMilli(copied.commitInfo().getModificationTime());
     return Response.ok(new CopyPartResult(eTag, lastModified)).build();
   }
 
-  private CopiedPartResult writeCopiedPart(int partNumber, long length,
+  private CopiedPart writeCopiedPart(int partNumber, long length,
       OzoneKeyDetails sourceKeyDetails, DigestInputStream sourceDigestInputStream) throws IOException {
     final OzoneOutputStream ozoneOutputStream = endpoint.getClientProtocol().createMultipartKey(
         ozoneBucket.getVolumeName(), bucketName, key, length, partNumber, uploadID);
@@ -244,7 +244,7 @@ final class MultipartUploadPart {
       writeGuard.addPreCommit(() -> requirePartETag(writeGuard.getMetadata()));
       writeGuard.markTransferComplete();
     }
-    return new CopiedPartResult(ozoneOutputStream.getCommitUploadPartInfo(), copyLength, metadataLatencyNs);
+    return new CopiedPart(ozoneOutputStream.getCommitUploadPartInfo(), copyLength, metadataLatencyNs);
   }
 
   private static RangeHeader parseCopyRange(String range, long sourceSize) throws OS3Exception {
@@ -252,9 +252,7 @@ final class MultipartUploadPart {
       return null;
     }
     Matcher matcher = RANGE_HEADER_MATCH_PATTERN.matcher(range);
-    if (!matcher.matches()
-        || matcher.group("start").isEmpty()
-        || matcher.group("end").isEmpty()) {
+    if (!matcher.matches() || matcher.group("start").isEmpty() || matcher.group("end").isEmpty()) {
       throw newError(S3ErrorTable.INVALID_ARGUMENT, range);
     }
     long startOffset = Long.parseLong(matcher.group("start"));
@@ -312,16 +310,12 @@ final class MultipartUploadPart {
     }
   }
 
-  private static final class CopiedPartResult {
-    private final OmMultipartCommitUploadPartInfo commitInfo;
-    private final long copyLength;
-    private final long metadataLatencyNs;
+  /**
+   * Result of a streaming multipart part upload.
+   */
+  record PartResult(String eTag, long size) {
+  }
 
-    private CopiedPartResult(OmMultipartCommitUploadPartInfo commitInfo,
-        long copyLength, long metadataLatencyNs) {
-      this.commitInfo = commitInfo;
-      this.copyLength = copyLength;
-      this.metadataLatencyNs = metadataLatencyNs;
-    }
+  private record CopiedPart(OmMultipartCommitUploadPartInfo commitInfo, long copyLength, long metadataLatencyNs) {
   }
 }

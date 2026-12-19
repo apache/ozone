@@ -1836,9 +1836,8 @@ class TestObjectPut {
       assertThat(response.getEntity()).isInstanceOf(CopyObjectResponse.class);
     }
 
-    OzoneKeyDetails key = fsoBucket.getKey("dir/");
+    OzoneKeyDetails key = assertKeyContent(fsoBucket, "dir/", CONTENT);
     assertThat(key.isFile()).isTrue();
-    assertKeyContent(fsoBucket, "dir/", CONTENT);
   }
 
   @Test

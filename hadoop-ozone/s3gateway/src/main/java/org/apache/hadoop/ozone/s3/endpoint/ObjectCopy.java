@@ -175,6 +175,9 @@ final class ObjectCopy {
           "location or encryption attributes.");
       throw ex;
     }
+    // TODO: Actually here we should change storage type, as ozone
+    // still does not support this just returning dummy response
+    // for now
     CopyObjectResponse copyObjectResponse = new CopyObjectResponse();
     copyObjectResponse.setETag(wrapInQuotes(sourceKeyDetails.getMetadata().get(OzoneConsts.ETAG)));
     copyObjectResponse.setLastModified(Instant.ofEpochMilli(Time.now()));

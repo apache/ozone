@@ -95,6 +95,16 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
       OzoneConfigUtil.toDefaultReplicationConfig(bucketArgs.getDefaultReplicationConfig());
     }
 
+    if (ozoneManager.getAclsEnabled()) {
+      try {
+        checkAclPermission(ozoneManager, bucketArgs.getVolumeName(), bucketArgs.getBucketName());
+      } catch (IOException ex) {
+        markForAudit(ozoneManager.getAuditLogger(), buildAuditMessage(OMAction.UPDATE_BUCKET,
+            OmBucketArgs.getFromProtobuf(bucketArgs).toAuditMap(), ex, omRequest.getUserInfo()));
+        throw ex;
+      }
+    }
+
     if (bucketArgs.hasBekInfo()) {
       KeyProviderCryptoExtension kmsProvider = ozoneManager.getKmsProvider();
       BucketArgs.Builder bucketArgsBuilder =
@@ -143,11 +153,6 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
         OzoneConfigUtil.toDefaultReplicationConfig(bucketArgs.getDefaultReplicationConfig());
       }
       omBucketArgs = OmBucketArgs.getFromProtobuf(bucketArgs);
-
-      // check Acl
-      if (ozoneManager.getAclsEnabled()) {
-        checkAclPermission(ozoneManager, volumeName, bucketName);
-      }
 
       // acquire lock.
       mergeOmLockDetails(omMetadataManager.getLock().acquireWriteLock(

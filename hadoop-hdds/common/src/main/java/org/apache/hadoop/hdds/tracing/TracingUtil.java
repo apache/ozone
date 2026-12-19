@@ -65,6 +65,7 @@ public final class TracingUtil {
   private static volatile boolean isInit = false;
   private static volatile boolean tracingEnabled;
   private static volatile boolean applicationAware;
+  private static volatile boolean internalTracingEnabled;
   private static Tracer tracer = OpenTelemetry.noop().getTracer("noop");
   private static volatile SdkTracerProvider sdkTracerProvider;
   private static BatchSpanProcessor batchSpanProcessor;
@@ -196,6 +197,7 @@ public final class TracingUtil {
       tracer = OpenTelemetry.noop().getTracer("noop");
       tracingEnabled = false;
       applicationAware = false;
+      internalTracingEnabled = false;
       isInit = false;
     }
   }
@@ -203,6 +205,7 @@ public final class TracingUtil {
   private static void initialize(String serviceName, TracingConfig cfg, boolean isReconfig) {
     tracingEnabled = cfg.isTracingEnabled();
     applicationAware = cfg.isApplicationAware();
+    internalTracingEnabled = cfg.isInternalTracingEnabled();
 
     if (!tracingEnabled && !applicationAware) {
       tracer = OpenTelemetry.noop().getTracer(GLOBAL_TRACER_NAME);
@@ -366,6 +369,10 @@ public final class TracingUtil {
       return false;
     }
     return Span.current().getSpanContext().isValid();
+  }
+
+  private static boolean canStartInternalRootSpan() {
+    return tracingEnabled && internalTracingEnabled && hasUsableTracer();
   }
 
   /**
@@ -625,6 +632,21 @@ public final class TracingUtil {
   }
 
   /**
+   * Execute timer-driven internal work in a span gated by {@code ozone.tracing.internal.enabled}.
+   * Without a current span and with internal tracing disabled, runs under {@link Span#getInvalid()}.
+   */
+  public static <E extends Exception> void executeInternalSpan(String spanName,
+      CheckedRunnable<E> runnable) throws E {
+    executeInSpan(buildInternalSpan(spanName), runnable);
+  }
+
+  /** Same as {@link #executeInternalSpan(String, CheckedRunnable)}, returning the value of {@code supplier}. */
+  public static <R, E extends Exception> R executeInternalSpan(String spanName,
+      CheckedSupplier<R, E> supplier) throws E {
+    return executeInSpan(buildInternalSpan(spanName), supplier);
+  }
+
+  /**
    * Execute {@code supplier} in the given {@code span}.
    *
    * @return the value returned by {@code supplier}
@@ -654,15 +676,6 @@ public final class TracingUtil {
     } finally {
       span.end();
     }
-  }
-
-  /**
-   * Execute a new function as a child span of the parent.
-   */
-  public static <E extends Exception> void executeAsChildSpan(String spanName,
-      String parentName, CheckedRunnable<E> runnable) throws E {
-    Span span = TracingUtil.importAndCreateSpan(spanName, parentName);
-    executeInSpan(span, runnable);
   }
 
   /**
@@ -844,6 +857,17 @@ public final class TracingUtil {
         .setNoParent()
         .setSpanKind(spanKind)
         .startSpan();
+  }
+
+  /**
+   * Creates a span for timer-driven internal work: a child of the current span if valid; otherwise a root span
+   * only when {@code ozone.tracing.internal.enabled=true}, else {@link Span#getInvalid()}.
+   */
+  private static Span buildInternalSpan(String spanName) {
+    if (!Span.current().getSpanContext().isValid() && !canStartInternalRootSpan()) {
+      return Span.getInvalid();
+    }
+    return tracer.spanBuilder(spanName).setSpanKind(SpanKind.INTERNAL).startSpan();
   }
 
   /**

@@ -113,34 +113,25 @@ class S3ObjectWriteGuard implements AutoCloseable {
     }
   }
 
-  private String copyAndComputeMd5(MultiDigestInputStream body, int bufferSize) throws IOException {
-    copyFrom(body, bufferSize);
-    return Hex.encodeHexString(body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
+  /**
+   * Copies an object or part body, stamps its MD5 ETag in metadata, and registers Content-MD5 and
+   * x-amz-content-sha256 pre-commit validations reading {@code x-amz-content-sha256} from {@code headers}.
+   */
+  String copyFromWithDigests(MultiDigestInputStream body, int bufferSize, HttpHeaders headers) throws IOException {
+    return copyFromWithDigests(body, bufferSize, headers, headers.getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
   }
 
   /**
-   * Copies a PutObject body, stamps its MD5 ETag in metadata, and registers Content-MD5 and
-   * x-amz-content-sha256 pre-commit validations using the pre-validated SHA-256 header.
+   * Copies an object or part body, stamps its MD5 ETag in metadata, and registers Content-MD5 and
+   * x-amz-content-sha256 pre-commit validations using {@code expectedSha256}.
    */
   String copyFromWithDigests(MultiDigestInputStream body, int bufferSize,
       HttpHeaders headers, String expectedSha256) throws IOException {
-    String md5Hash = copyAndComputeMd5(body, bufferSize);
+    copyFrom(body, bufferSize);
+    String md5Hash = Hex.encodeHexString(body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
     getMetadata().put(OzoneConsts.ETAG, md5Hash);
     registerContentMd5Check(headers, md5Hash);
     registerContentSha256Check(body, expectedSha256);
-    return md5Hash;
-  }
-
-  /**
-   * Copies an UploadPart body, registers Content-MD5 and x-amz-content-sha256 pre-commit
-   * validations, and stamps its MD5 ETag in metadata.
-   */
-  String copyFromWithDigests(MultiDigestInputStream body, int bufferSize,
-      HttpHeaders headers) throws IOException {
-    String md5Hash = copyAndComputeMd5(body, bufferSize);
-    registerContentMd5Check(headers, md5Hash);
-    registerContentSha256Check(body, headers.getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
-    getMetadata().put(OzoneConsts.ETAG, md5Hash);
     return md5Hash;
   }
 

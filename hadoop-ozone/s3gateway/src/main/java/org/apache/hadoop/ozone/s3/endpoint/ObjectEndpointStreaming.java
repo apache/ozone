@@ -195,7 +195,7 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  static PartResult createMultipartKey(OzoneBucket ozoneBucket, String key,
+  static MultipartUploadPart.PartResult createMultipartKey(OzoneBucket ozoneBucket, String key,
       long length, int partNumber, String uploadID, int chunkSize,
       MultiDigestInputStream body, PerformanceStringBuilder perf, HttpHeaders headers,
       boolean derivedKeyPiggyBacking, Consumer<ByteBuffer> onKeyOpened)
@@ -228,27 +228,6 @@ final class ObjectEndpointStreaming {
       }
       throw ex;
     }
-    return new PartResult(eTag, putLength);
-  }
-
-  /**
-   * Result of a streaming multipart part upload.
-   */
-  static final class PartResult {
-    private final String eTag;
-    private final long size;
-
-    PartResult(String eTag, long size) {
-      this.eTag = eTag;
-      this.size = size;
-    }
-
-    String getETag() {
-      return eTag;
-    }
-
-    long getSize() {
-      return size;
-    }
+    return new MultipartUploadPart.PartResult(eTag, putLength);
   }
 }

@@ -20,18 +20,27 @@ package org.apache.hadoop.ozone.om.request.key;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.clearInvocations;
 
+import java.nio.file.InvalidPathException;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.ozone.OzoneAcl;
+import org.apache.hadoop.ozone.audit.AuditMessage;
+import org.apache.hadoop.ozone.audit.OMAction;
+import org.apache.hadoop.ozone.om.OmMetadataReader;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.request.key.acl.OMKeyAclRequest;
 import org.apache.hadoop.ozone.om.request.key.acl.OMKeyAddAclRequest;
 import org.apache.hadoop.ozone.om.request.key.acl.OMKeyRemoveAclRequest;
 import org.apache.hadoop.ozone.om.request.key.acl.OMKeySetAclRequest;
+import org.apache.hadoop.ozone.om.request.util.AclRequestUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AddAclRequest;
@@ -39,9 +48,14 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RemoveAclRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.SetAclRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
+import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.ozone.security.acl.OzoneObjInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * Test Key ACL requests.
@@ -188,6 +202,85 @@ public class TestOMKeyAclRequest extends OMKeyRequestTests {
     OmKeyInfo newKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey);
     assertEquals(newKeyInfo.getAcls().get(0), acl);
     assertEquals(omKeyInfo.getKeyName(), newKeyInfo.getKeyName());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"AddAcl, ADD_ACL", "RemoveAcl, REMOVE_ACL", "SetAcl, SET_ACL"})
+  public void testPreExecuteAclDenialIsAudited(Type type, OMAction action) throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    addKeyToTable();
+
+    AuditMessage message = assertPreExecuteAclDenialIsAudited(getOmKeyAclRequest(createAclKeyRequest(type)), action);
+    assertThat(message.getFormattedMessage()).contains(volumeName, bucketName, keyName, "bilbo");
+  }
+
+  @Test
+  public void testInvalidPathInAclCheck() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    failAclChecks(Collections.singletonMap(keyName, new InvalidPathException(keyName, "invalid in test")));
+
+    OMException e = assertThrows(OMException.class,
+        () -> preExecute(getOmKeyAclRequest(createAclKeyRequest(Type.AddAcl))));
+    assertEquals(OMException.ResultCodes.INVALID_PATH, e.getResult());
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Type.class, names = {"AddAcl", "RemoveAcl", "SetAcl"})
+  public void testAclsCheckedOnlyInPreExecute(Type type) throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    addKeyToTable();
+    OmMetadataReader omMetadataReader = failAclChecks(Collections.emptyMap());
+
+    OMRequest preExecuted = preExecute(getOmKeyAclRequest(createAclKeyRequest(type)));
+    verifyAclCheck(omMetadataReader, OzoneObj.ResourceType.KEY, ACLType.WRITE_ACL, keyName);
+    clearInvocations(omMetadataReader);
+    OMResponse response = getOmKeyAclRequest(preExecuted).validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
+
+    verifyNoAclChecks(omMetadataReader);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getStatus());
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Type.class, names = {"AddAcl", "RemoveAcl", "SetAcl"})
+  public void testChangesKeyInBucketCheckedInPreExecute(Type type) throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    addKeyToTable();
+    failAclChecks(Collections.emptyMap());
+    OMRequest linkRequest = AclRequestUtil.setObject(createAclKeyRequest(type), OzoneObjInfo.Builder.newBuilder()
+        .setVolumeName("link-volume")
+        .setBucketName("link-bucket")
+        .setKeyName(keyName)
+        .setResType(OzoneObj.ResourceType.KEY)
+        .setStoreType(OzoneObj.StoreType.OZONE)
+        .build());
+
+    OMRequest preExecuted = preExecuteThenReplaceLink(getOmKeyAclRequest(linkRequest), "link-volume", "link-bucket");
+    OMResponse response = getOmKeyAclRequest(preExecuted).validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getStatus());
+  }
+
+  private OMRequest createAclKeyRequest(Type type) {
+    OzoneAcl acl = OzoneAcl.parseAcl("user:bilbo:rwdlncxy[ACCESS]");
+    switch (type) {
+    case AddAcl:
+      return createAddAclkeyRequest(acl);
+    case RemoveAcl:
+      return createRemoveAclKeyRequest(acl);
+    default:
+      return createSetAclKeyRequest(acl);
+    }
+  }
+
+  private OMKeyAclRequest getOmKeyAclRequest(OMRequest request) {
+    switch (request.getCmdType()) {
+    case AddAcl:
+      return getOmKeyAddAclRequest(request);
+    case RemoveAcl:
+      return getOmKeyRemoveAclRequest(request);
+    default:
+      return getOmKeySetAclRequest(request);
+    }
   }
 
   /**

@@ -548,6 +548,21 @@ public class TestKeyValueHandler {
     verify(mockContainerSet, atLeastOnce()).scanContainer(DUMMY_CONTAINER_ID, "EC Reconstruction");
   }
 
+  @ContainerLayoutTestInfo.ContainerTest
+  public void testQuasiCloseChainedContainer(ContainerLayoutVersion layoutVersion) {
+    final KeyValueHandler keyValueHandler = new KeyValueHandler(conf, DATANODE_UUID, mockContainerSet,
+        mock(MutableVolumeSet.class), mock(ContainerMetrics.class), c -> { }, new ContainerChecksumTreeManager(conf));
+    final KeyValueContainerData kvData = new KeyValueContainerData(DUMMY_CONTAINER_ID, layoutVersion, GB,
+        UUID.randomUUID().toString(), DATANODE_UUID, ReplicationType.CHAINED, 0);
+    kvData.setState(State.CLOSING);
+    final KeyValueContainer container = new KeyValueContainer(kvData, conf);
+
+    final StorageContainerException e = assertThrows(StorageContainerException.class,
+        () -> keyValueHandler.quasiCloseContainer(container, "test"));
+    assertEquals(CONTAINER_INTERNAL_ERROR, e.getResult());
+    assertEquals(State.CLOSING, container.getContainerState());
+  }
+
   @Test
   public void testCreateContainerWithFailure() throws Exception {
     final String testDir = tempDir.toString();
@@ -2023,19 +2038,34 @@ public class TestKeyValueHandler {
       assertResponses(withChecksums, 3, 9);
       assertResponses(fixture.read(request.setIncludeChecksums(true)), 3, 9);
       ReadBlockResult withoutChecksums = fixture.read(request.setIncludeChecksums(false));
-      assertNull(withoutChecksums.getResponse());
-      assertThat(withoutChecksums.getErrors()).isEmpty();
-      assertEquals(withChecksums.getDataResponses().size(), withoutChecksums.getDataResponses().size());
-      for (int i = 0; i < withChecksums.getDataResponses().size(); i++) {
-        ContainerProtos.ReadBlockResponseProto expected = withChecksums.getDataResponses().get(i).getReadBlock();
-        assertEquals(expected.toBuilder().clearChunkInfoList().build(),
-            withoutChecksums.getDataResponses().get(i).getReadBlock());
+      if (validateChecksums) {
+        // The datanode verifies, so the ranges stay aligned; only the chunk infos are left out.
+        assertNull(withoutChecksums.getResponse());
+        assertThat(withoutChecksums.getErrors()).isEmpty();
+        assertEquals(withChecksums.getDataResponses().size(), withoutChecksums.getDataResponses().size());
+        for (int i = 0; i < withChecksums.getDataResponses().size(); i++) {
+          ContainerProtos.ReadBlockResponseProto expected = withChecksums.getDataResponses().get(i).getReadBlock();
+          assertEquals(expected.toBuilder().clearChunkInfoList().build(),
+              withoutChecksums.getDataResponses().get(i).getReadBlock());
+        }
+      } else {
+        // Nothing sends or verifies checksums: exactly the requested bytes, in responseDataSize pieces.
+        assertNull(withoutChecksums.getResponse());
+        assertThat(withoutChecksums.getErrors()).isEmpty();
+        assertEquals(2, withoutChecksums.getDataResponses().size());
+        long expectedOffset = 4;
+        for (ContainerCommandResponseProto response : withoutChecksums.getDataResponses()) {
+          assertEquals(expectedOffset, response.getReadBlock().getOffset());
+          assertArrayEquals(writtenBytes(expectedOffset, 4), response.getReadBlock().getData().toByteArray());
+          assertEquals(0, response.getReadBlock().getChunkInfoListCount());
+          expectedOffset += 4;
+        }
       }
 
       File file = ContainerLayoutVersion.FILE_PER_BLOCK.getChunkFile(
           fixture.container.getContainerData(), fixture.blockID, "unused");
       try (java.io.RandomAccessFile corrupt = new java.io.RandomAccessFile(file, "rw")) {
-        corrupt.seek(3);
+        corrupt.seek(4);
         corrupt.write(255);
       }
       ReadBlockResult corrupt = fixture.read(request);

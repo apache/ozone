@@ -27,12 +27,21 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.apache.hadoop.metrics2.AbstractMetric;
 import org.apache.hadoop.metrics2.MetricsCollector;
 import org.apache.hadoop.metrics2.MetricsInfo;
+import org.apache.hadoop.metrics2.MetricsRecord;
 import org.apache.hadoop.metrics2.MetricsRecordBuilder;
 import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.MetricsSystem;
+import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.MutableQuantiles;
 import org.apache.hadoop.metrics2.util.Quantile;
@@ -108,6 +117,65 @@ public final class MetricsAsserts {
 
   public static MetricsRecordBuilder getMetrics(MetricsSource source) {
     return getMetrics(source, true);
+  }
+
+  /** Collect metric name/value pairs from a real MetricsSource snapshot. */
+  public static Map<String, Number> collectMetrics(MetricsSource source) {
+    MetricsCollectorImpl collector = new MetricsCollectorImpl();
+    source.getMetrics(collector, true);
+    return toMetricMap(collector);
+  }
+
+  public static Map<String, Number> toMetricMap(MetricsCollectorImpl collector) {
+    Map<String, Number> values = new HashMap<>();
+    for (MetricsRecord record : collector.getRecords()) {
+      for (AbstractMetric metric : record.metrics()) {
+        values.put(metric.name(), metric.value());
+      }
+    }
+    return values;
+  }
+
+  public static Map<String, Number> toMetricMap(MetricsRecord record) {
+    Map<String, Number> values = new HashMap<>();
+    for (AbstractMetric metric : record.metrics()) {
+      values.put(metric.name(), metric.value());
+    }
+    return values;
+  }
+
+  /** Run concurrent adds and assert NumOps equals threads * addsPerThread. */
+  public static void assertConcurrentAddsAreCountedExactly(
+      MetricsSource source, String numOpsMetricName, Runnable addOnce)
+      throws InterruptedException {
+    int threads = 14;
+    int addsPerThread = 1000;
+    CountDownLatch start = new CountDownLatch(1);
+    CountDownLatch done = new CountDownLatch(threads);
+    ExecutorService pool = Executors.newFixedThreadPool(threads);
+    try {
+      for (int t = 0; t < threads; t++) {
+        pool.submit(() -> {
+          try {
+            start.await();
+            for (int i = 0; i < addsPerThread; i++) {
+              addOnce.run();
+            }
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          } finally {
+            done.countDown();
+          }
+        });
+      }
+      start.countDown();
+      assertThat(done.await(30, TimeUnit.SECONDS)).isTrue();
+    } finally {
+      pool.shutdown();
+    }
+
+    assertThat(collectMetrics(source).get(numOpsMetricName).longValue())
+        .isEqualTo((long) threads * addsPerThread);
   }
 
   private static class InfoWithSameName implements ArgumentMatcher<MetricsInfo> {
