@@ -640,6 +640,9 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     }
     omMetaDir = OMStorage.getOmDbDir(configuration);
 
+    if (startupOption == StartupOption.BOOTSTRAP || startupOption == StartupOption.FORCE_BOOTSTRAP) {
+      adoptPeerApparentVersionBeforeBootstrap();
+    }
     versionManager = new OMVersionManager(omStorage, this);
 
     this.isSpnegoEnabled = conf.get(OZONE_OM_HTTP_AUTH_TYPE, "simple")
@@ -2281,6 +2284,42 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
           + " do not have or have incorrect information of the bootstrapping " +
           "OM. Update their ozone-site.xml before proceeding.";
       exitManager.exitSystem(1, errorMsg, LOG);
+    }
+  }
+
+  /**
+   * A new OM initializes its storage at the software version, but the OMs of a ring must run at the same apparent
+   * version, which is lower while the ring is not finalized. Lower the apparent version in the VERSION file to the
+   * lowest one reported by the peers. This is only done while the OM has no DB yet, so it has persisted nothing at the
+   * higher version. A lagging peer can only make it start lower, and finalization over Ratis or from a snapshot then
+   * raises it again, as for any lagging follower. If no peer reports its apparent version, for example because every
+   * peer runs an older release without it, the bootstrap is refused rather than starting ahead of the ring.
+   */
+  private void adoptPeerApparentVersionBeforeBootstrap() throws IOException {
+    if (new File(omMetaDir, OM_DB_NAME).exists()) {
+      return;
+    }
+    // A peer may be down, which a force bootstrap expects, so do not retry the admin protocol or socket timeouts, and
+    // use a short RPC timeout. Connecting to a host that does not answer still takes up to ipc.client.connect.timeout.
+    OzoneConfiguration probeConf = OmUtils.createPeerProbeConfiguration(configuration, 0, TimeUnit.SECONDS.toMillis(5));
+    int peerApparentVersion = Integer.MAX_VALUE;
+    for (OMNodeDetails peerNodeDetails : peerNodesMap.values()) {
+      try (OMAdminProtocolClientSideImpl omAdminProtocolClient =
+               OMAdminProtocolClientSideImpl.createProxyForSingleOM(probeConf, getRemoteUser(), peerNodeDetails)) {
+        peerApparentVersion = Math.min(peerApparentVersion, omAdminProtocolClient.getPeerApparentVersion());
+      } catch (IOException ioe) {
+        LOG.warn("Failed to get the apparent version of OM {} before bootstrap", peerNodeDetails.getNodeId(), ioe);
+      }
+    }
+    if (peerApparentVersion == Integer.MAX_VALUE) {
+      throw new IOException("Cannot bootstrap OM " + getOMNodeId() + ": none of its peers " + peerNodesMap.keySet()
+          + " reported its apparent version, so the OM cannot start at the apparent version of the ring.");
+    }
+    if (peerApparentVersion < omStorage.getApparentVersion()) {
+      LOG.info("Bootstrapping OM starts at apparent version {} of its peers instead of {}", peerApparentVersion,
+          omStorage.getApparentVersion());
+      omStorage.setApparentVersion(peerApparentVersion);
+      omStorage.persistCurrentState();
     }
   }
 
