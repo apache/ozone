@@ -112,6 +112,27 @@ class TestXceiverClientGrpcStreamRead {
   }
 
   /**
+   * An idle positioned-read stream gives its slot back with completeStreamRead and takes it again with
+   * resumeStreamRead: the slot is a stream permit, never a request permit, and the wait for it is bounded.
+   */
+  @Test
+  void resumeStreamReadTakesStreamPermit() throws Exception {
+    try (XceiverClientGrpc client = new XceiverClientGrpc(newPipeline(), newConf())) {
+      BlockID blockID = new BlockID(1L, 1L);
+      final int requestPermits = client.availableRequestPermits();
+      client.acquireStreamPermit(blockID);
+      client.completeStreamRead();
+      client.resumeStreamRead(blockID);
+      assertEquals(0, client.availableStreamPermits());
+      assertEquals(requestPermits, client.availableRequestPermits());
+      assertThrows(TimeoutIOException.class, () -> client.resumeStreamRead(blockID));
+      client.completeStreamRead();
+      assertEquals(1, client.availableStreamPermits());
+      assertEquals(requestPermits, client.availableRequestPermits());
+    }
+  }
+
+  /**
    * A waiter that reaches the slot before the admission timeout gets it: the wait is bounded, not a fail-fast.
    */
   @Test
