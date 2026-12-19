@@ -59,8 +59,8 @@ import org.apache.iceberg.actions.ImmutableRewriteTablePath;
 import org.apache.iceberg.actions.RewriteTablePath;
 import org.apache.iceberg.avro.Avro;
 import org.apache.iceberg.data.Record;
-import org.apache.iceberg.data.avro.DataReader;
 import org.apache.iceberg.data.avro.DataWriter;
+import org.apache.iceberg.data.avro.PlannedDataReader;
 import org.apache.iceberg.data.orc.GenericOrcReader;
 import org.apache.iceberg.data.orc.GenericOrcWriter;
 import org.apache.iceberg.data.parquet.GenericParquetReaders;
@@ -295,14 +295,11 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
     Set<Snapshot> validSnapshots = new HashSet<>(RewriteTablePathOzoneUtils.snapshotSet(endMetadata));
     validSnapshots.removeAll(RewriteTablePathOzoneUtils.snapshotSet(startMetadata));
     
-    Set<String> manifestsToRewrite = manifestsToRewrite(validSnapshots, 
+    Set<ManifestFile> manifestFiles = manifestsToRewrite(validSnapshots,
         startMetadata != null ? deltaSnapshotIds : null);
-    
-    RewriteResult<ManifestFile> rewriteManifestListResult = 
-        rewriteManifestLists(validSnapshots, endMetadata, manifestsToRewrite);
 
     RewriteContentFileResult rewriteManifestResult =
-        rewriteManifests(deltaSnapshotIds, endMetadata, rewriteManifestListResult.toRewrite());
+        rewriteManifests(deltaSnapshotIds, endMetadata, manifestFiles);
 
     Set<DeleteFile> deleteFiles =
         rewriteManifestResult.toRewrite().stream()
@@ -310,6 +307,10 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
             .map(e -> (DeleteFile) e)
             .collect(Collectors.toSet());
     rewritePositionDeletes(deleteFiles);
+
+    // Manifest lists are rewritten after the manifests so that they record the rewritten manifest lengths.
+    RewriteResult<ManifestFile> rewriteManifestListResult =
+        rewriteManifestLists(validSnapshots, endMetadata, rewriteManifestResult.rewrittenManifestLengths());
 
     Set<Pair<String, String>> copyPlan = new HashSet<>();
     copyPlan.addAll(rewriteVersionResult.copyPlan());
@@ -359,9 +360,9 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
     return result;
   }
 
-  private Set<String> manifestsToRewrite(Set<Snapshot> validSnapshots, Set<Long> deltaSnapshotIds) {
+  private Set<ManifestFile> manifestsToRewrite(Set<Snapshot> validSnapshots, Set<Long> deltaSnapshotIds) {
 
-    Set<String> manifestPaths = ConcurrentHashMap.newKeySet();
+    Map<String, ManifestFile> manifestsByPath = new ConcurrentHashMap<>();
     int maxInFlight = threads * MAX_INFLIGHT_MULTIPLIER;
     Semaphore semaphore = new Semaphore(maxInFlight);
 
@@ -393,10 +394,10 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
 
               for (ManifestFile manifest : manifests) {
                 if (deltaSnapshotIds == null) {
-                  manifestPaths.add(manifest.path());
+                  manifestsByPath.computeIfAbsent(manifest.path(), p -> manifest.copy());
                 } else if (manifest.snapshotId() != null
                     && deltaSnapshotIds.contains(manifest.snapshotId())) {
-                  manifestPaths.add(manifest.path());
+                  manifestsByPath.computeIfAbsent(manifest.path(), p -> manifest.copy());
                 }
               }
 
@@ -443,11 +444,11 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
           e.getCause());
     }
 
-    return manifestPaths;
+    return new HashSet<>(manifestsByPath.values());
   }
 
   private RewriteResult<ManifestFile> rewriteManifestList(
-      Snapshot snapshot, TableMetadata tableMetadata, Set<String> manifestsToRewrite) {
+      Snapshot snapshot, TableMetadata tableMetadata, Map<String, Long> rewrittenManifestLengths) {
     RewriteResult<ManifestFile> result = new RewriteResult<>();
 
     String path = snapshot.manifestListLocation();
@@ -457,7 +458,7 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
             snapshot,
             table.io(),
             tableMetadata,
-            manifestsToRewrite,
+            rewrittenManifestLengths,
             sourcePrefix,
             targetPrefix,
             stagingDir,
@@ -471,7 +472,7 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
   }
 
   private RewriteResult<ManifestFile> rewriteManifestLists(Set<Snapshot> validSnapshots, TableMetadata endMetadata,
-      Set<String> manifestsToRewrite) {
+      Map<String, Long> rewrittenManifestLengths) {
 
     if (validSnapshots.isEmpty()) {
       return new RewriteResult<>();
@@ -494,7 +495,7 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
         try {
           completionService.submit(() -> {
             try {
-              return rewriteManifestList(snapshot, endMetadata, manifestsToRewrite);
+              return rewriteManifestList(snapshot, endMetadata, rewrittenManifestLengths);
             } finally {
               semaphore.release();
             }
@@ -549,18 +550,21 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
     public RewriteContentFileResult append(RewriteResult<ContentFile<?>> r1) {
       this.copyPlan().addAll(r1.copyPlan());
       this.toRewrite().addAll(r1.toRewrite());
+      r1.rewrittenManifestLengths().forEach(this::addRewrittenManifestLength);
       return this;
     }
 
     RewriteContentFileResult appendDataFile(RewriteResult<DataFile> r1) {
       this.copyPlan().addAll(r1.copyPlan());
       this.toRewrite().addAll(r1.toRewrite());
+      r1.rewrittenManifestLengths().forEach(this::addRewrittenManifestLength);
       return this;
     }
 
     RewriteContentFileResult appendDeleteFile(RewriteResult<DeleteFile> r1) {
       this.copyPlan().addAll(r1.copyPlan());
       this.toRewrite().addAll(r1.toRewrite());
+      r1.rewrittenManifestLengths().forEach(this::addRewrittenManifestLength);
       return this;
     }
   }
@@ -744,10 +748,9 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
         OutputFile outputFile,
         FileFormat format,
         PartitionSpec spec,
-        StructLike partition,
-        Schema rowSchema)
+        StructLike partition)
         throws IOException {
-      return positionDeletesWriter(outputFile, format, spec, partition, rowSchema);
+      return positionDeletesWriter(outputFile, format, spec, partition);
     }
   }
 
@@ -858,7 +861,7 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
       return Avro.read(inputFile)
           .project(deleteSchema)
           .reuseContainers()
-          .createReaderFunc(DataReader::create)
+          .createResolvingReader(PlannedDataReader::create)
           .build();
 
     case PARQUET:
@@ -885,29 +888,25 @@ public class RewriteTablePathOzoneAction implements RewriteTablePath {
       OutputFile outputFile,
       FileFormat format,
       PartitionSpec spec,
-      StructLike partition,
-      Schema rowSchema)
+      StructLike partition)
       throws IOException {
     switch (format) {
     case AVRO:
       return Avro.writeDeletes(outputFile)
           .createWriterFunc(DataWriter::create)
           .withPartition(partition)
-          .rowSchema(rowSchema)
           .withSpec(spec)
           .buildPositionWriter();
     case PARQUET:
       return Parquet.writeDeletes(outputFile)
           .createWriterFunc(GenericParquetWriter::create)
           .withPartition(partition)
-          .rowSchema(rowSchema)
           .withSpec(spec)
           .buildPositionWriter();
     case ORC:
       return ORC.writeDeletes(outputFile)
           .createWriterFunc(GenericOrcWriter::buildWriter)
           .withPartition(partition)
-          .rowSchema(rowSchema)
           .withSpec(spec)
           .buildPositionWriter();
     default:
