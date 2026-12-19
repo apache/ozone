@@ -20,7 +20,7 @@ package org.apache.hadoop.ozone.om.ha;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
-import static org.apache.hadoop.ozone.om.protocolPB.GrpcTestChannels.createChannel;
+import static org.apache.hadoop.ozone.om.protocolPB.GrpcTestServers.mockChannel;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -253,7 +253,7 @@ public class TestGrpcOMFailoverProxyProvider {
 
   /** A gRPC channel stub for a single OM node that records requests and returns any configured failure. */
   private Channel newNodeChannel(String nodeId) {
-    return createChannel(nodeId, request -> {
+    return mockChannel(nodeId, request -> {
       nodeRequests.get(nodeId).add(request);
       StatusRuntimeException failure = failures.remove(nodeId);
       if (failure != null) {

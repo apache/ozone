@@ -23,7 +23,7 @@ import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESP
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_SERVICE_IDS_KEY;
-import static org.apache.hadoop.ozone.om.protocolPB.GrpcTestChannels.createChannel;
+import static org.apache.hadoop.ozone.om.protocolPB.GrpcTestServers.mockChannel;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -240,7 +240,7 @@ public class TestS3GrpcOmTransport {
     conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 50);
     AtomicInteger requestCount = new AtomicInteger();
     // Exhaust the first request's retries, then fail once more before succeeding on the second request.
-    client = createClient(createChannel("test", request -> {
+    client = createClient(mockChannel("test", request -> {
       if (requestCount.incrementAndGet() <= maxFailoverAttempts + 2) {
         throw OMGrpcError.toStatusRuntimeException(new OMNotLeaderException(RaftPeerId.valueOf("om0")));
       }
@@ -640,7 +640,7 @@ public class TestS3GrpcOmTransport {
 
   private static Channel createNodeChannel(String nodeId, AtomicInteger requestCount,
       AtomicReference<OMRequest> lastRequest) {
-    return createChannel("test", request -> {
+    return mockChannel("test", request -> {
       requestCount.incrementAndGet();
       lastRequest.set(request);
       return newSuccessResponse(nodeId, request);
@@ -649,7 +649,7 @@ public class TestS3GrpcOmTransport {
 
   /** An OM leader that is not ready for its first {@code notReadyCount} requests. */
   private static Channel createNotReadyLeaderNodeChannel(String nodeId, int notReadyCount, List<OMRequest> requests) {
-    return createChannel("test", request -> {
+    return mockChannel("test", request -> {
       requests.add(request);
       if (requests.size() <= notReadyCount) {
         throw OMGrpcError.toStatusRuntimeException(new OMLeaderNotReadyException(nodeId + " is not ready"));
@@ -673,7 +673,7 @@ public class TestS3GrpcOmTransport {
   }
 
   private static Channel createFailingNodeChannel(AtomicInteger requestCount, StatusRuntimeException failure) {
-    return createChannel("test", request -> {
+    return mockChannel("test", request -> {
       requestCount.incrementAndGet();
       throw failure;
     });
