@@ -22,8 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.when;
 
 import java.nio.file.InvalidPathException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
@@ -56,6 +58,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Test Key ACL requests.
@@ -280,6 +283,29 @@ public class TestOMKeyAclRequest extends OMKeyRequestTests {
       return getOmKeyRemoveAclRequest(request);
     default:
       return getOmKeySetAclRequest(request);
+    }
+  }
+
+  /**
+   * Key ACLs cannot be changed for a key with ':' in its name in a bucket that uses filesystem paths (HDDS-18115).
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testColonInKeyName(boolean enableFileSystemPaths) throws Exception {
+    when(ozoneManager.getEnableFileSystemPaths()).thenReturn(enableFileSystemPaths);
+    keyName = "dir/a:b";
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    OzoneAcl acl = OzoneAcl.parseAcl("user:bilbo:rw[ACCESS]");
+
+    List<OMKeyAclRequest> requests = Arrays.asList(getOmKeyAddAclRequest(createAddAclkeyRequest(acl)),
+        getOmKeyRemoveAclRequest(createRemoveAclKeyRequest(acl)), getOmKeySetAclRequest(createSetAclKeyRequest(acl)));
+    for (OMKeyAclRequest request : requests) {
+      if (getBucketLayout().shouldNormalizePaths(enableFileSystemPaths)) {
+        OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+        assertEquals(OMException.ResultCodes.INVALID_KEY_NAME, e.getResult());
+      } else {
+        assertNotNull(request.preExecute(ozoneManager));
+      }
     }
   }
 

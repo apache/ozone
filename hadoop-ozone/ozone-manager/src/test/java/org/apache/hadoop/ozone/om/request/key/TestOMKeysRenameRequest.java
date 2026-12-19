@@ -308,6 +308,26 @@ public class TestOMKeysRenameRequest extends OMKeyRequestTests {
         .get(omMetadataManager.getOzoneKey(volumeName, bucketName, name)) != null;
   }
 
+  /**
+   * ':' is rejected in the new names in buckets that use filesystem paths (HDDS-18117).
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testPreExecuteWithColon(boolean enableFileSystemPaths) throws Exception {
+    when(ozoneManager.getEnableFileSystemPaths()).thenReturn(enableFileSystemPaths);
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager);
+    OMKeysRenameRequest request = new OMKeysRenameRequest(createRenameKeyRequest(Arrays.asList(
+        RenameKeysMap.newBuilder().setFromKeyName("a").setToKeyName("dir/b:c").build())), getBucketLayout());
+
+    if (getBucketLayout().shouldNormalizePaths(enableFileSystemPaths)) {
+      OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+      assertEquals(OMException.ResultCodes.INVALID_KEY_NAME, e.getResult());
+      assertThat(e.getMessage()).contains("ozone repair om fix-colon-paths");
+    } else {
+      assertNotNull(request.preExecute(ozoneManager));
+    }
+  }
+
   private static Long objectId(OmKeyInfo keyInfo) {
     return keyInfo == null ? null : keyInfo.getObjectID();
   }

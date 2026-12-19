@@ -366,6 +366,9 @@ public class BasicOzoneFileSystem extends FileSystem {
         } catch (OMException ome) {
           LOG.error("Key rename failed for source key: {} to " +
               "destination key: {}.", key, newKeyName, ome);
+          if (OMException.ResultCodes.INVALID_KEY_NAME == ome.getResult() && newKeyName.contains(":")) {
+            throw colonInRenameError(srcKey, dstKey, key, ome);
+          }
           if (OMException.ResultCodes.KEY_ALREADY_EXISTS == ome.getResult() ||
               OMException.ResultCodes.KEY_RENAME_ERROR  == ome.getResult() ||
               OMException.ResultCodes.KEY_NOT_FOUND == ome.getResult()) {
@@ -711,7 +714,7 @@ public class BasicOzoneFileSystem extends FileSystem {
           statuses.addAll(tmpStatusList.subList(1, tmpStatusList.size()));
           entriesAdded += tmpStatusList.size() - 1;
         }
-        startKey = pathToKey(statuses.getLast().getPath());
+        startKey = listedPathToKey(statuses.getLast().getPath());
       }
       // OM may return fewer than numEntries even when more entries follow, as it caps the page size, so
       // stop only when OM reports the listing complete or a page adds nothing.
@@ -1020,7 +1023,7 @@ public class BasicOzoneFileSystem extends FileSystem {
           statuses.addAll(tmpStatusList.subList(1, tmpStatusList.size()));
           entriesAdded += tmpStatusList.size() - 1;
         }
-        startKey = pathToKey(statuses.getLast().getPath());
+        startKey = listedPathToKey(statuses.getLast().getPath());
       }
     } while (entriesAdded > 0 && !page.isComplete());
 
@@ -1198,8 +1201,7 @@ public class BasicOzoneFileSystem extends FileSystem {
       // fetch the first batch of entries in the directory
       thisListing = nextListing();
       if (thisListing != null && !thisListing.isEmpty()) {
-        startPath = pathToKey(
-            thisListing.get(thisListing.size() - 1).getPath());
+        startPath = listedPathToKey(thisListing.get(thisListing.size() - 1).getPath());
         LOG.debug("Got {} file status, next start path {}",
             thisListing.size(), startPath);
       }
@@ -1237,8 +1239,7 @@ public class BasicOzoneFileSystem extends FileSystem {
           // current listing is exhausted & fetch a new listing
           thisListing = nextListing();
           if (thisListing != null && !thisListing.isEmpty()) {
-            startPath = pathToKey(
-                thisListing.get(thisListing.size() - 1).getPath());
+            startPath = listedPathToKey(thisListing.get(thisListing.size() - 1).getPath());
             LOG.debug("Got {} file status, next start path {}",
                 thisListing.size(), startPath);
           } else {
@@ -1313,10 +1314,68 @@ public class BasicOzoneFileSystem extends FileSystem {
     String key = path.toUri().getPath();
 
     if (!OzoneFSUtils.isValidName(key)) {
-      throw new InvalidPathException("Invalid path Name " + key);
+      throw invalidPathException(key);
     }
     LOG.trace("path for key:{} is:{}", key, path);
     return key.substring(1);
+  }
+
+  /**
+   * Returns the error for a path that is not a valid filesystem path. A path with ':' gets its own message, as such
+   * paths may exist from before they were rejected, and the filesystem client cannot be used to rename or delete them.
+   */
+  static InvalidPathException invalidPathException(String path) {
+    if (OzoneFSUtils.isValidName(path, true)) {
+      return new InvalidPathException(path, "':' is not supported in the path names of the Ozone filesystem."
+          + " Use 'ozone sh key rename' or 'ozone sh key delete' to rename or delete an existing path with ':',"
+          + " or 'ozone repair om fix-colon-paths' to rename all of them.");
+    }
+    return new InvalidPathException("Invalid path Name " + path);
+  }
+
+  /**
+   * Returns the error for a directory rename in a LEGACY bucket that stopped at a key that OM did not accept under its
+   * new name, as the name contains ':'. Such a rename renames each key, so the keys renamed before it are already
+   * under the destination.
+   *
+   * @param src the key of the renamed directory
+   * @param dst the key of the destination
+   * @param key the key under {@code src} that was not renamed
+   */
+  static IOException colonInRenameError(String src, String dst, String key, OMException cause) {
+    StringBuilder colonPath = new StringBuilder("/").append(src);
+    for (String name : key.substring(src.length()).split("/")) {
+      if (!name.isEmpty()) {
+        colonPath.append('/').append(name);
+        if (name.contains(":")) {
+          break;
+        }
+      }
+    }
+    String srcPath = "/" + src;
+    String dstPath = "/" + dst;
+    // Each directory from the one containing the path with ':' up to the source may be partly renamed.
+    List<String> moves = new ArrayList<>();
+    for (String dir = colonPath.substring(0, colonPath.lastIndexOf("/")); dir.length() >= srcPath.length();
+        dir = dir.substring(0, dir.lastIndexOf('/'))) {
+      moves.add(String.format("'ozone fs -mv %s/* %s%s/'", dir, dstPath, dir.substring(srcPath.length())));
+    }
+    return new IOException(String.format("Failed to rename %s to %s: %s has ':' in its name, which is not supported"
+        + " in this bucket. The rename stopped there: the entries renamed before it, if any, are already in %s, the"
+        + " others are still in %s. To continue, first rename %s to a name without ':' with"
+        + " 'ozone repair om fix-colon-paths', or with 'ozone sh key rename' for each key under it, as the filesystem"
+        + " client cannot access paths with ':'. Then move the remaining entries into %s, one directory at a time,"
+        + " the deepest first: %s. Renaming %s to %s again would move %s into %s.",
+        srcPath, dstPath, colonPath, dstPath, srcPath, colonPath, dstPath, String.join(", then ", moves), srcPath,
+        dstPath, srcPath, dstPath), cause);
+  }
+
+  /**
+   * Turn the path of a listed entry into an Ozone key. Unlike {@link #pathToKey(Path)}, the name is not validated,
+   * so that a listing can continue after an existing entry whose name is not valid, like a name containing ':'.
+   */
+  static String listedPathToKey(Path path) {
+    return path.toUri().getPath().substring(1);
   }
 
   /**

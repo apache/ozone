@@ -57,6 +57,7 @@ public abstract class OMPrefixAclRequest extends OMClientRequest {
     final OMRequest omRequest = super.preExecute(ozoneManager);
     OzoneObj obj = getOzoneObj();
     try {
+      validatePrefix(ozoneManager, obj);
       obj = ozoneManager.resolveBucketLink(new VolumeBucket(obj.getVolumeName(), obj.getBucketName()), this)
           .update(obj);
 
@@ -98,8 +99,7 @@ public abstract class OMPrefixAclRequest extends OMClientRequest {
     PrefixManagerImpl prefixManager =
         (PrefixManagerImpl) ozoneManager.getPrefixManager();
     try {
-      prefixManager.validateOzoneObj(resolvedPrefixObj);
-      validatePrefixPath(resolvedPrefixObj.getPath());
+      validatePrefix(ozoneManager, resolvedPrefixObj);
       prefixPath = resolvedPrefixObj.getPath();
 
       mergeOmLockDetails(omMetadataManager.getLock()
@@ -171,7 +171,16 @@ public abstract class OMPrefixAclRequest extends OMClientRequest {
     return omClientResponse;
   }
 
-  private void validatePrefixPath(String prefixPath) throws OMException {
+  /**
+   * Validates the prefix of the request. Called in preExecute to reject an invalid prefix before the request is
+   * replicated, and again in validateAndUpdateCache for requests that a leader without the preExecute check replicated.
+   */
+  private static void validatePrefix(OzoneManager ozoneManager, OzoneObj obj) throws OMException {
+    ((PrefixManagerImpl) ozoneManager.getPrefixManager()).validateOzoneObj(obj);
+    validatePrefixPath(obj.getPath());
+  }
+
+  private static void validatePrefixPath(String prefixPath) throws OMException {
     if (!OzoneFSUtils.isValidName(prefixPath)) {
       throw new OMException("Invalid prefix path name: " + prefixPath,
           OMException.ResultCodes.INVALID_PATH_IN_ACL_REQUEST);

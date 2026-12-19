@@ -153,6 +153,28 @@ public class TestOMPrefixAclRequest extends OMKeyRequestTests {
         invalidRequest2.validateAndUpdateCache(ozoneManager, 2);
     assertEquals(OzoneManagerProtocolProtos.Status.
         INVALID_PATH_IN_ACL_REQUEST, response2.getOMResponse().getStatus());
+
+    // ':' in the path (HDDS-18115)
+    OMClientResponse response3 = new OMPrefixAddAclRequest(createAddAclPrefixRequest("dir1:dir2/", acl))
+        .validateAndUpdateCache(ozoneManager, 3);
+    assertEquals(OzoneManagerProtocolProtos.Status.INVALID_PATH_IN_ACL_REQUEST, response3.getOMResponse().getStatus());
+  }
+
+  /**
+   * An invalid prefix is rejected in preExecute, before the ACL check (HDDS-18115).
+   */
+  @ParameterizedTest
+  @CsvSource({"AddAcl, dir1", "AddAcl, /dir1//dir2/", "AddAcl, dir1:dir2/",
+      "RemoveAcl, dir1:dir2/", "SetAcl, dir1:dir2/"})
+  public void testPreExecuteRejectsInvalidPrefix(Type type, String prefixName) throws Exception {
+    addPrefix();
+    OmMetadataReader omMetadataReader = failAclChecks(Collections.emptyMap());
+
+    OMException e = assertThrows(OMException.class,
+        () -> preExecute(getOmPrefixAclRequest(createAclPrefixRequest(type, prefixName))));
+
+    assertEquals(OMException.ResultCodes.INVALID_PATH_IN_ACL_REQUEST, e.getResult());
+    verifyNoAclChecks(omMetadataReader);
   }
 
   @Test
