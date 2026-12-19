@@ -2350,6 +2350,13 @@ public class TestSCMNodeManager {
       assertEquals(2, nodeManager.pipelineLimit(dn));
       assertEquals(6, nodeManager.openContainerLimit(Collections.singletonList(dn)));
 
+      NodeReportProto allFailedReport = failedReport.toBuilder()
+          .setMetadataStorageReport(0, failedReport.getMetadataStorageReport(0).toBuilder().setFailed(true))
+          .build();
+      nodeManager.processNodeReport(dn, allFailedReport);
+      assertEquals(0, nodeManager.pipelineLimit(dn));
+      assertEquals(0, nodeManager.openContainerLimit(Collections.singletonList(dn)));
+
       nodeManager.processNodeReport(dn, healthyReport);
       assertEquals(4, nodeManager.pipelineLimit(dn));
       assertEquals(3, nodeManager.openContainerLimit(Collections.singletonList(dn)));
