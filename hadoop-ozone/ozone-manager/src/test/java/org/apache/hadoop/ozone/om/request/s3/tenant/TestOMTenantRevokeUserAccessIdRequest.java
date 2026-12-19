@@ -31,6 +31,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.TreeSet;
@@ -46,9 +47,11 @@ import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OMMultiTenantManager;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.S3Batcher;
 import org.apache.hadoop.ozone.om.S3SecretLockedManager;
 import org.apache.hadoop.ozone.om.S3SecretManager;
 import org.apache.hadoop.ozone.om.S3SecretManagerImpl;
+import org.apache.hadoop.ozone.om.S3SecretStore;
 import org.apache.hadoop.ozone.om.TenantOp;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmDBAccessIdInfo;
@@ -138,7 +141,7 @@ public class TestOMTenantRevokeUserAccessIdRequest {
     revokeAndCommit(request);
     assertEquals(cutoff, metadataManager.getS3RevokedStsTokenTable().get(ACCESS_ID));
     assertEquals(cutoff, metadataManager.getS3RevokedStsTokenTable().getSkipCache(ACCESS_ID));
-    secretManager.storeSecret(ACCESS_ID, S3SecretValue.of(ACCESS_ID, "new-secret"));
+    secretManager.storeSecret(ACCESS_ID, S3SecretValue.of(ACCESS_ID, "new-secret", 3L));
     assertTrue(secretManager.hasS3Secret(ACCESS_ID));
     assertEquals(cutoff, metadataManager.getS3RevokedStsTokenTable().get(ACCESS_ID));
   }
@@ -209,6 +212,104 @@ public class TestOMTenantRevokeUserAccessIdRequest {
       metadataManager.getStore().commitBatchOperation(batch);
     }
     assertEquals(existing, metadataManager.getS3RevokedStsTokenTable().getSkipCache(ACCESS_ID));
+  }
+
+  @Test
+  public void testRevokeWithoutBatcherKeepsSecretRecreatedBeforeFlush() throws Exception {
+    useSecretManagerWithoutBatcher();
+    OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 2L);
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+    // A later transaction re-creates the secret, which a non-batch store writes at apply time.
+    secretManager.storeSecret(ACCESS_ID, S3SecretValue.of(ACCESS_ID, "new-secret", 3L));
+
+    commit(response);
+    assertEquals("new-secret", metadataManager.getSecret(ACCESS_ID).getAwsSecret());
+  }
+
+  @Test
+  public void testRevokeWithoutBatcherRemovesSecretOnFlush() throws Exception {
+    useSecretManagerWithoutBatcher();
+    OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 2L);
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+    assertNotNull(metadataManager.getSecret(ACCESS_ID));
+
+    commit(response);
+    assertNull(metadataManager.getSecret(ACCESS_ID));
+  }
+
+  @Test
+  public void testRevokeWithoutBatcherRemovesSecretAssignedBeforeFlush() throws Exception {
+    useSecretManagerWithoutBatcher();
+    // An assign is applied at 2, then the revoke at 3, before either is flushed.
+    S3SecretValue assigned = S3SecretValue.of(ACCESS_ID, "assigned-secret", 2L);
+    secretManager.updateCache(ACCESS_ID, assigned);
+    OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 3L);
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+
+    // Flushing the assign writes the store, since the revoke is not stored yet, but keeps the revoke in the cache.
+    secretManager.storeSecret(ACCESS_ID, assigned);
+    assertNull(secretManager.getSecret(ACCESS_ID));
+    assertEquals("assigned-secret", metadataManager.getSecret(ACCESS_ID).getAwsSecret());
+    commit(response);
+    assertNull(metadataManager.getSecret(ACCESS_ID));
+  }
+
+  @Test
+  public void testRevokeWithoutBatcherRemovesSecretReassignedBeforeFlush() throws Exception {
+    useSecretManagerWithoutBatcher();
+    OMRequest request = new OMTenantRevokeUserAccessIdRequest(revokeRequest()).preExecute(ozoneManager);
+    OMClientResponse response = new OMTenantRevokeUserAccessIdRequest(request).validateAndUpdateCache(ozoneManager, 2L);
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+    // A later reassignment is applied at 3, which a non-batch store writes only when it is flushed.
+    S3SecretValue reassigned = S3SecretValue.of(ACCESS_ID, "reassigned-secret", 3L);
+    secretManager.updateCache(ACCESS_ID, reassigned);
+
+    // The old secret must be removed, so a replayed reassignment after a restart does not find it.
+    commit(response);
+    assertNull(metadataManager.getSecret(ACCESS_ID));
+    assertEquals("reassigned-secret", secretManager.getSecret(ACCESS_ID).getAwsSecret());
+
+    secretManager.storeSecret(ACCESS_ID, reassigned);
+    assertEquals("reassigned-secret", metadataManager.getSecret(ACCESS_ID).getAwsSecret());
+  }
+
+  /** Uses a secret manager whose store has no batcher, like an external store, backed by the OM DB. */
+  private void useSecretManagerWithoutBatcher() {
+    S3SecretStore store = new S3SecretStore() {
+      @Override
+      public void storeSecret(String kerberosId, S3SecretValue secret) throws IOException {
+        metadataManager.storeSecret(kerberosId, secret);
+      }
+
+      @Override
+      public S3SecretValue getSecret(String kerberosID) throws IOException {
+        return metadataManager.getSecret(kerberosID);
+      }
+
+      @Override
+      public void revokeSecret(String kerberosId) throws IOException {
+        metadataManager.revokeSecret(kerberosId);
+      }
+
+      @Override
+      public S3Batcher batcher() {
+        return null;
+      }
+    };
+    secretManager = new S3SecretLockedManager(
+        new S3SecretManagerImpl(store, S3SecretCacheProvider.IN_MEMORY.get(new OzoneConfiguration())),
+        metadataManager.getLock());
+    when(ozoneManager.getS3SecretManager()).thenReturn(secretManager);
+  }
+
+  private void commit(OMClientResponse response) throws IOException {
+    try (BatchOperation batch = metadataManager.getStore().initBatchOperation()) {
+      response.checkAndUpdateDB(metadataManager, batch);
+      metadataManager.getStore().commitBatchOperation(batch);
+    }
   }
 
   private OMRequest revokeRequest() {
