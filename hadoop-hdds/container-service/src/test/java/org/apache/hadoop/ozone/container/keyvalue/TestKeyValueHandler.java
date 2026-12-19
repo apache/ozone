@@ -1663,6 +1663,33 @@ public class TestKeyValueHandler {
   }
 
   @Test
+  void testGetBlockRange() throws Exception {
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("first", 0, 100);
+      fixture.appendChunk("middle", 100, 80);
+      fixture.appendChunk("last", 180, 20);
+      List<ContainerProtos.ChunkInfo> chunks = fixture.blockData.getChunks();
+      BlockID blockID = fixture.blockID;
+      ContainerCommandRequestProto request = newGetBlockRequest(blockID.getContainerID(), blockID, false);
+      ContainerProtos.BlockData middle = fixture.getBlockRange(request, 100, 80);
+      assertEquals(200, middle.getSize());
+      assertEquals(chunks.subList(1, 2), middle.getChunksList());
+      assertEquals(chunks.subList(0, 2), fixture.getBlockRange(request, 99, 2).getChunksList());
+      assertEquals(chunks.subList(2, 3), fixture.getBlockRange(request, 199, Long.MAX_VALUE).getChunksList());
+      assertEquals(0, fixture.getBlockRange(request, 100, 0).getChunksCount());
+      assertEquals(0, fixture.getBlockRange(request, 200, 1).getChunksCount());
+      ContainerCommandRequestProto.Builder invalid = request.toBuilder();
+      invalid.getGetBlockBuilder().setOffset(0).setLength(-1);
+      assertEquals(ContainerProtos.Result.INVALID_ARGUMENT,
+          fixture.kvHandler.handleGetBlock(invalid.build(), fixture.container, null).getResult());
+
+      // Readers without a range must still see the original block after a partial response.
+      ContainerCommandResponseProto full = fixture.kvHandler.handleGetBlock(request, fixture.container, null);
+      assertEquals(chunks, full.getGetBlock().getBlockData().getChunksList());
+    }
+  }
+
+  @Test
   public void testGetBlockMetrics() throws Exception {
     Path testDir = Files.createTempDirectory("testGetBlockMetrics");
     try {
@@ -2198,6 +2225,14 @@ public class TestKeyValueHandler {
       kvHandler.getChunkManager().writeChunk(container, blockID, chunkInfo, data,
           DispatcherContext.getHandleWriteChunk());
       kvHandler.getBlockManager().putBlock(container, blockData);
+    }
+
+    ContainerProtos.BlockData getBlockRange(ContainerCommandRequestProto request, long offset, long length) {
+      ContainerCommandRequestProto.Builder builder = request.toBuilder();
+      builder.getGetBlockBuilder().setOffset(offset).setLength(length);
+      ContainerCommandResponseProto response = kvHandler.handleGetBlock(builder.build(), container, null);
+      assertEquals(ContainerProtos.Result.SUCCESS, response.getResult());
+      return response.getGetBlock().getBlockData();
     }
 
     /** Read with one checksum unit per response. */
