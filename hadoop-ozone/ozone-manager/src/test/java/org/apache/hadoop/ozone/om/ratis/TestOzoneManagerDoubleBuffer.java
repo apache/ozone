@@ -50,9 +50,11 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
+import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OzoneManager;
@@ -60,6 +62,7 @@ import org.apache.hadoop.ozone.om.S3SecretCache;
 import org.apache.hadoop.ozone.om.S3SecretLockedManager;
 import org.apache.hadoop.ozone.om.S3SecretManagerImpl;
 import org.apache.hadoop.ozone.om.request.s3.security.S3GetSecretRequest;
+import org.apache.hadoop.ozone.om.response.DummyOMClientResponse;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.bucket.OMBucketCreateResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeyCreateResponse;
@@ -68,8 +71,11 @@ import org.apache.hadoop.ozone.om.response.snapshot.OMSnapshotPurgeResponse;
 import org.apache.hadoop.ozone.om.s3.S3SecretCacheProvider;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.storage.proto.OzoneManagerStorageProtos.PersistedRetryCacheEntry;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.authentication.util.KerberosName;
+import org.apache.ratis.protocol.ClientId;
+import org.apache.ratis.protocol.ClientInvocationId;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.util.ExitUtils;
 import org.junit.jupiter.api.AfterEach;
@@ -335,6 +341,54 @@ class TestOzoneManagerDoubleBuffer {
     } finally {
       ExitUtils.clear();
     }
+  }
+
+  @Test
+  public void testRetryCacheTable() throws Exception {
+    final OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    final OzoneManagerDoubleBuffer buffer = OzoneManagerDoubleBuffer.newBuilder()
+        .setOmMetadataManager(omMetadataManager)
+        .setS3SecretManager(secretManager)
+        .setMaxUnFlushedTransactionCount(1000)
+        .setRetryCachePersistedCount(2)
+        .build()
+        .start();
+    final ClientId clientId = ClientId.randomId();
+    try {
+      for (long index = 1; index <= 8; index++) {
+        final TermIndex termIndex = TransactionInfo.getTermIndex(index);
+        // transaction 5 stands for one that no client call is known for
+        if (index != 5) {
+          buffer.setInvocation(termIndex, ClientInvocationId.valueOf(clientId, index));
+        }
+        // transaction 7 carries a secret in its reply, and transaction 8 comes from one of OM's own services
+        final OzoneManagerProtocolProtos.Type type = index == 7 ? OzoneManagerProtocolProtos.Type.GetS3Secret
+            : index == 8 ? OzoneManagerProtocolProtos.Type.PurgeKeys : OzoneManagerProtocolProtos.Type.RenameKey;
+        buffer.add(new DummyOMClientResponse(newResponse(index, type)), termIndex);
+        buffer.awaitFlush();
+      }
+    } finally {
+      buffer.stop();
+    }
+
+    // one to two times the configured count are kept: flushing 8 drops everything below 6
+    final Table<Long, PersistedRetryCacheEntry> table = omMetadataManager.getRetryCacheTable();
+    assertNull(table.get(4L));
+    assertNull(table.get(5L));
+    assertNull(table.get(7L));
+    assertNull(table.get(8L));
+    final PersistedRetryCacheEntry entry = table.get(6L);
+    assertEquals(6, entry.getCallId());
+    assertEquals(clientId.toByteString().asReadOnlyByteBuffer(), entry.getClientId().asReadOnlyByteBuffer());
+    assertEquals(newResponse(6, OzoneManagerProtocolProtos.Type.RenameKey), OMResponse.parseFrom(entry.getResponse()));
+  }
+
+  private static OMResponse newResponse(long index, OzoneManagerProtocolProtos.Type type) {
+    return OMResponse.newBuilder()
+        .setCmdType(type)
+        .setStatus(OzoneManagerProtocolProtos.Status.OK)
+        .setTraceID("trace-" + index)
+        .build();
   }
 
   @Test

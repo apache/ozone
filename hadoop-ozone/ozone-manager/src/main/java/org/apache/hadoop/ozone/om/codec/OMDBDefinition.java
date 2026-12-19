@@ -46,6 +46,7 @@ import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.service.SnapshotDeletingService;
 import org.apache.hadoop.ozone.security.OzoneTokenIdentifier;
+import org.apache.hadoop.ozone.storage.proto.OzoneManagerStorageProtos.PersistedRetryCacheEntry;
 import org.apache.hadoop.ozone.storage.proto.OzoneManagerStorageProtos.PersistedUserVolumeInfo;
 import org.apache.ozone.compaction.log.CompactionLogEntry;
 
@@ -207,6 +208,13 @@ public final class OMDBDefinition extends DBDefinition.WithMap {
       = new DBColumnFamilyDefinition<>(TRANSACTION_INFO_TABLE,
           StringCodec.get(),
           TransactionInfo.getCodec());
+
+  public static final String RETRY_CACHE_TABLE = "retryCacheTable";
+  /** retryCacheTable: transaction index :- the client call that was applied at that index and its reply. */
+  public static final DBColumnFamilyDefinition<Long, PersistedRetryCacheEntry> RETRY_CACHE_TABLE_DEF
+      = new DBColumnFamilyDefinition<>(RETRY_CACHE_TABLE,
+          LongCodec.get(),
+          Proto2Codec.get(PersistedRetryCacheEntry.getDefaultInstance()));
 
   public static final String META_TABLE = "metaTable";
   /** metaTable: metaDataKey :- metaDataValue. */
@@ -373,6 +381,7 @@ public final class OMDBDefinition extends DBDefinition.WithMap {
           OPEN_KEY_TABLE_DEF,
           PREFIX_TABLE_DEF,
           PRINCIPAL_TO_ACCESS_IDS_TABLE_DEF,
+          RETRY_CACHE_TABLE_DEF,
           S3_SECRET_TABLE_DEF,
           SNAPSHOT_INFO_TABLE_DEF,
           SNAPSHOT_RENAMED_TABLE_DEF,
