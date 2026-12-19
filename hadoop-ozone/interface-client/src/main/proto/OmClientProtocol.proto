@@ -1455,6 +1455,15 @@ message GetKeyInfoResponse {
   optional VolumeInfo volumeInfo = 2;
   optional string UserPrincipal = 3;
   optional BucketLayoutProto bucketLayout = 4;
+  // Set by OM for S3 requests when an enabled lifecycle Expiration rule of the bucket applies to the key.
+  optional LifecycleExpirationInfo lifecycleExpiration = 5;
+}
+
+// When a key expires under the bucket lifecycle configuration, as returned in the S3 x-amz-expiration header.
+message LifecycleExpirationInfo {
+  // Expiry time in milliseconds since epoch.
+  optional uint64 expiryTime = 1;
+  optional string ruleId = 2;
 }
 
 message RenameKeysRequest {
@@ -1465,6 +1474,8 @@ message RenameKeysArgs {
     required string volumeName = 1;
     required string bucketName = 2;
     repeated RenameKeysMap renameKeysMap = 3;
+    // Set by the leader OM: pairs taken out of renameKeysMap because the ACL check failed
+    repeated RenameKeysMap aclDeniedRenameKeys = 4;
 }
 
 message RenameKeysMap {
@@ -1481,6 +1492,10 @@ message RenameKeyRequest{
     required KeyArgs keyArgs = 1;
     required string toKeyName = 2;
     optional uint64 updateID = 3;
+    // Set by file system clients that rely on atomic directory rename: OM
+    // rejects the request with NOT_SUPPORTED_OPERATION unless the resolved
+    // bucket layout is FILE_SYSTEM_OPTIMIZED.
+    optional bool requireFileSystemOptimized = 4;
 }
 
 message RenameKeyResponse{
@@ -1489,12 +1504,15 @@ message RenameKeyResponse{
 
 message DeleteKeyRequest {
     required KeyArgs keyArgs = 1;
+    optional uint64 updateID = 2; // the key's update ID when key is identified for deletion
 }
 
 message DeleteKeysRequest {
     optional DeleteKeyArgs deleteKeys = 1;
     optional RequestSource sourceType = 2 [default = USER];
     optional LifecycleScanState scanState = 3;
+    // Set by the leader OM. Denied legacy keys are removed. Denied entries are skipped by index.
+    repeated DeleteKeyError aclCheckErrors = 4;
 }
 
 enum RequestSource {
@@ -1506,14 +1524,21 @@ enum RequestSource {
 message DeleteKeyArgs {
     required string volumeName = 1;
     required string bucketName = 2;
-    repeated string keys = 3;
+    repeated string keys = 3 [deprecated = true];
     repeated uint64 updateIDs = 4; // each key's update ID when key is identified for deletion
+    repeated KeyEntry entries = 5;
+}
+
+message KeyEntry {
+    required string key = 1;
+    optional string expectedETag = 2;
 }
 
 message DeleteKeyError {
     optional string key = 1;
     optional string errorCode = 2;
     optional string errorMsg = 3;
+    optional uint32 index = 4;
 }
 
 message DeleteKeysResponse {
@@ -1685,6 +1710,8 @@ message CommitKeyResponse {
 
     // Modification time of the committed key, set by OM during preExecute.
     optional uint64 modificationTime = 1;
+    // Set by OM on commit when an enabled lifecycle Expiration rule of the bucket applies to the key.
+    optional LifecycleExpirationInfo lifecycleExpiration = 2;
 }
 
 message AllocateBlockRequest {
@@ -1902,11 +1929,19 @@ message MultipartInfoInitiateRequest {
 
 }
 
+// When a multipart upload becomes eligible for abort under the bucket lifecycle configuration, as returned in the
+// S3 x-amz-abort-date and x-amz-abort-rule-id headers.
+message LifecycleAbortInfo {
+    optional uint64 abortTime = 1;
+    optional string ruleId = 2;
+}
+
 message MultipartInfoInitiateResponse {
     required string volumeName = 1;
     required string bucketName = 2;
     required string keyName = 3;
     required string multipartUploadID = 4;
+    optional LifecycleAbortInfo lifecycleAbort = 5;
 }
 
 message MultipartKeyInfo {
@@ -2018,6 +2053,7 @@ message MultipartUploadListPartsResponse {
     optional bool isTruncated = 5;
     repeated PartInfo partsList = 6;
     optional hadoop.hdds.ECReplicationConfig ecReplicationConfig = 7;
+    optional LifecycleAbortInfo lifecycleAbort = 8;
 }
 
 message ListMultipartUploadsRequest {
@@ -2550,6 +2586,7 @@ message RecoverLeaseRequest {
   optional string bucketName = 2;
   optional string keyName = 3;
   optional bool force = 4;
+  optional uint64 modificationTime = 5;
 }
 
 message RecoverLeaseResponse {

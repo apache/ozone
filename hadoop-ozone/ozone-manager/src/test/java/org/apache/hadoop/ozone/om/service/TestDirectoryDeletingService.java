@@ -22,7 +22,6 @@ import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_BLOCK_DELETING_SERVI
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_MANAGER_STRIPED_LOCK_SIZE_PREFIX;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_SNAPSHOT_DELETING_SERVICE_INTERVAL;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_DIR_DELETING_SERVICE_INTERVAL;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_HA_PREFIX;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_PATH_DELETING_LIMIT_PER_TASK;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_THREAD_NUMBER_DIR_DELETION;
 import static org.apache.hadoop.ozone.om.lock.DAGLeveledResource.SNAPSHOT_DB_LOCK;
@@ -57,7 +56,6 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.StandaloneReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -92,7 +90,6 @@ import org.apache.hadoop.util.Time;
 import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ozone.test.HddsWhiteboxTestUtils;
 import org.apache.ratis.protocol.ClientId;
-import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.util.ExitUtils;
 import org.apache.ratis.util.function.UncheckedAutoCloseableSupplier;
 import org.junit.jupiter.api.AfterEach;
@@ -134,9 +131,6 @@ public class TestDirectoryDeletingService {
     conf.setInt(OZONE_THREAD_NUMBER_DIR_DELETION, threadCount);
     conf.set(OMConfigKeys.OZONE_OM_RATIS_LOG_APPENDER_QUEUE_BYTE_LIMIT, "4MB");
     conf.setQuietMode(false);
-    // A single-node OM does not need to wait for the default election timeout before electing itself.
-    conf.set(OZONE_OM_HA_PREFIX + "." + RaftServerConfigKeys.Rpc.FIRST_ELECTION_TIMEOUT_MIN_KEY, "100ms");
-    conf.set(OZONE_OM_HA_PREFIX + "." + RaftServerConfigKeys.Rpc.FIRST_ELECTION_TIMEOUT_MAX_KEY, "200ms");
 
     volumeName = String.format("volume01");
     bucketName = String.format("bucket01");
@@ -412,8 +406,8 @@ public class TestDirectoryDeletingService {
           RatisReplicationConfig.getInstance(ONE)).setObjectID(3).setParentObjectID(2).build();
       String childDeleteKey = metadataManager.getOzoneDeletePathKey(child.getObjectID(),
           metadataManager.getOzonePathKey(1, 2, child.getParentObjectID(), child.getFileName()));
-      List<Pair<String, OmKeyInfo>> subDirs = new ArrayList<>();
-      subDirs.add(Pair.of(childDeleteKey, child));
+      List<DirectoryDeletingService.PendingSubDir> subDirs = new ArrayList<>();
+      subDirs.add(new DirectoryDeletingService.PendingSubDir(childDeleteKey, child));
       PurgePathRequest parent = PurgePathRequest.newBuilder().setVolumeId(1).setBucketId(2)
           .setDeletedDir("parent").addMarkDeletedSubDirs(child.getProtobuf(ClientVersion.CURRENT)).build();
       List<PurgePathRequest> purgeList = new ArrayList<>();

@@ -32,6 +32,7 @@ import static org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProt
 import static org.apache.hadoop.hdds.scm.HddsTestUtils.getRandomPipelineReports;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_DEADNODE_INTERVAL;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_HEARTBEAT_PROCESS_INTERVAL;
+import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_HEARTBEAT_RPC_TIMEOUT;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_PIPELINE_AUTO_CREATE_FACTOR_ONE;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_RATIS_PIPELINE_LIMIT;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_STALENODE_INTERVAL;
@@ -707,11 +708,14 @@ public class TestSCMNodeManager {
    * @throws InterruptedException
    * @throws AuthenticationException
    */
-  @Test
-  void testScmHandleJvmPause() throws Exception {
+  // Pauses just under and at the stale node interval.
+  @ParameterizedTest
+  @ValueSource(ints = {1250, 1500})
+  void testScmHandleJvmPause(int pauseMs) throws Exception {
     final int healthCheckInterval = 100; // milliseconds
-    final int heartbeatInterval = 100; // milliseconds
-    final int staleNodeInterval = 1000; // milliseconds
+    final int heartbeatInterval = 500; // milliseconds
+    final int heartbeatRpcTimeout = 100; // milliseconds
+    final int staleNodeInterval = 1500; // milliseconds
     // Keep the dead window large so the stale node does not race into dead.
     final int deadNodeInterval = 10000; // milliseconds
     ScheduledFuture schedFuture;
@@ -721,6 +725,7 @@ public class TestSCMNodeManager {
         healthCheckInterval, MILLISECONDS);
     conf.setTimeDuration(HDDS_HEARTBEAT_INTERVAL,
         heartbeatInterval, MILLISECONDS);
+    conf.setTimeDuration(OZONE_SCM_HEARTBEAT_RPC_TIMEOUT, heartbeatRpcTimeout, MILLISECONDS);
     conf.setTimeDuration(OZONE_SCM_STALENODE_INTERVAL,
         staleNodeInterval, MILLISECONDS);
     conf.setTimeDuration(OZONE_SCM_DEADNODE_INTERVAL,
@@ -743,10 +748,10 @@ public class TestSCMNodeManager {
       assertEquals(2, nodeManager.getAllNodes().size());
       /**
        * Simulate a JVM Pause and subsequent handling in following steps:
-       * Step 1 : stop heartbeat check process for stale node interval
+       * Step 1 : stop heartbeat check process for the pause
        * Step 2 : resume heartbeat check
        * Step 3 : wait for 1 iteration of heartbeat check thread
-       * Step 4 : retrieve the state of all nodes - assert all are HEALTHY
+       * Step 4 : wait for less than a heartbeat interval and retrieve the state of all nodes - assert all are HEALTHY
        * Step 5 : heartbeat for node1
        * [TODO : what if there is scheduling delay of test thread in Step 5?]
        * Step 6 : wait for some time to allow iterations of check process
@@ -754,9 +759,12 @@ public class TestSCMNodeManager {
        * and node1 is HEALTHY
        */
 
+      // The nodes are halfway through their heartbeat interval when SCM pauses.
+      Thread.sleep(heartbeatInterval / 2);
+
       // Step 1 : stop health check process (simulate JVM pause)
       nodeManager.pauseHealthCheck();
-      Thread.sleep(staleNodeInterval);
+      Thread.sleep(pauseMs);
 
       // Step 2 : resume health check
       assertEquals(0, nodeManager.getSkippedHealthChecks(),
@@ -770,7 +778,9 @@ public class TestSCMNodeManager {
           .withFailMessage("We did not skip any heartbeat checks")
           .isGreaterThan(0);
 
-      // Step 4 : all nodes should still be HEALTHY
+      // Step 4 : all nodes should still be HEALTHY half a heartbeat interval after the pause, before node1 is due to
+      // heartbeat again.
+      Thread.sleep(heartbeatInterval / 2);
       assertEquals(2, nodeManager.getAllNodes().size());
       assertEquals(2, nodeManager.getNodeCount(NodeStatus.inServiceHealthy()));
 
@@ -820,6 +830,19 @@ public class TestSCMNodeManager {
       assertEquals(1, nodeManager.getDatanodeFinalizationCounts()
               .getNumFinalizedDatanodes(),
           "Restored apparent version should restore finalized count");
+
+      // Report a datanode still running old software whose apparent version matches its software version.
+      nodeManager.processVersionReport(node,
+          toVersionProto(HDDSLayoutFeature.INITIAL_VERSION, HDDSLayoutFeature.INITIAL_VERSION));
+      NodeManager.DatanodeFinalizationCounts counts = nodeManager.getDatanodeFinalizationCounts();
+      assertEquals(1, counts.getTotalHealthyDatanodes());
+      assertEquals(0, counts.getNumFinalizedDatanodes(),
+          "Datanode on a software version lower than SCM's should not be counted as finalized");
+
+      // Upgrade the datanode to SCM's software version and finalize it.
+      nodeManager.processVersionReport(node, defaultVersionProto());
+      assertEquals(1, nodeManager.getDatanodeFinalizationCounts().getNumFinalizedDatanodes(),
+          "Datanode on SCM's software version with matching apparent version should be counted as finalized");
     }
   }
 
@@ -1292,7 +1315,7 @@ public class TestSCMNodeManager {
     SCMCommand<?> createPipelineCommand =
         new CreatePipelineCommand(PipelineID.randomId(),
             HddsProtos.ReplicationType.RATIS,
-            HddsProtos.ReplicationFactor.THREE, emptyList());
+            HddsProtos.ReplicationFactor.THREE, emptyList(), null);
 
     nodeManager.onMessage(
         new CommandForDatanode<>(datanode1, closeContainerCommand), null);
@@ -2340,25 +2363,25 @@ public class TestSCMNodeManager {
       DatanodeDetails dn = registerWithCapacity(nodeManager);
       NodeReportProto healthyReport = HddsTestUtils.getRandomNodeReport(1, 2);
       nodeManager.processNodeReport(dn, healthyReport);
-      assertEquals(4, nodeManager.pipelineLimit(dn));
+      assertEquals(4, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.RATIS));
       assertEquals(3, nodeManager.openContainerLimit(Collections.singletonList(dn)));
 
       NodeReportProto failedReport = healthyReport.toBuilder()
           .setMetadataStorageReport(1, healthyReport.getMetadataStorageReport(1).toBuilder().setFailed(true))
           .build();
       nodeManager.processNodeReport(dn, failedReport);
-      assertEquals(2, nodeManager.pipelineLimit(dn));
+      assertEquals(2, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.RATIS));
       assertEquals(6, nodeManager.openContainerLimit(Collections.singletonList(dn)));
 
       NodeReportProto allFailedReport = failedReport.toBuilder()
           .setMetadataStorageReport(0, failedReport.getMetadataStorageReport(0).toBuilder().setFailed(true))
           .build();
       nodeManager.processNodeReport(dn, allFailedReport);
-      assertEquals(0, nodeManager.pipelineLimit(dn));
+      assertEquals(0, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.RATIS));
       assertEquals(0, nodeManager.openContainerLimit(Collections.singletonList(dn)));
 
       nodeManager.processNodeReport(dn, healthyReport);
-      assertEquals(4, nodeManager.pipelineLimit(dn));
+      assertEquals(4, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.RATIS));
       assertEquals(3, nodeManager.openContainerLimit(Collections.singletonList(dn)));
     }
   }
@@ -2380,8 +2403,42 @@ public class TestSCMNodeManager {
       DatanodeDetails dn = registerWithCapacity(nodeManager);
 
       // Calls pipelineLimit() and verifies returns default value
-      int limit = nodeManager.pipelineLimit(dn);
+      int limit = nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.RATIS);
       assertEquals(ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT_DEFAULT, limit);
+    }
+  }
+
+  @Test
+  public void testSeparatedPipelineLimitForRatisAndChained() throws IOException, AuthenticationException {
+    OzoneConfiguration conf = getConf();
+    conf.setInt(ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT, 3);
+    conf.setInt("ozone.scm.datanode.chained.pipeline.minimum", 5);
+
+    // the datanode has 1 healthy volume, so the minimum applies
+    try (SCMNodeManager nodeManager = createNodeManager(conf)) {
+      DatanodeDetails dn = registerWithCapacity(nodeManager);
+      assertEquals(3, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.RATIS));
+      assertEquals(5, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.CHAINED));
+    }
+  }
+
+  @Test
+  public void testChainedPipelineLimitPerVolume() throws IOException, AuthenticationException {
+    OzoneConfiguration conf = getConf();
+    conf.setInt(ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT, 3);
+    conf.setInt("ozone.scm.datanode.chained.pipeline.minimum", 5);
+    conf.setDouble("ozone.scm.datanode.chained.pipeline.per.volume.factor", 7.5);
+
+    // the datanode has 1 healthy volume, so the volume-based limit 7 applies
+    try (SCMNodeManager nodeManager = createNodeManager(conf)) {
+      DatanodeDetails dn = registerWithCapacity(nodeManager);
+      assertEquals(3, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.RATIS));
+      assertEquals(7, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.CHAINED));
+
+      // disable the volume-based limit at runtime, so the minimum applies
+      nodeManager.getChainedPipelineConfig().reconfigureProperty(
+          "ozone.scm.datanode.chained.pipeline.per.volume.factor", "0");
+      assertEquals(5, nodeManager.pipelineLimit(dn, HddsProtos.ReplicationType.CHAINED));
     }
   }
 

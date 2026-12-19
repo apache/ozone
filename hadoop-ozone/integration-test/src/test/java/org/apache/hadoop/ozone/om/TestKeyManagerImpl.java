@@ -155,7 +155,7 @@ public class TestKeyManagerImpl {
   @TempDir
   private static File dir;
   private static PrefixManager prefixManager;
-  private static KeyManagerImpl keyManager;
+  private static KeyManager keyManager;
   private static StorageContainerManager scm;
   private static ScmBlockLocationProtocol mockScmBlockLocationProtocol;
   private static StorageContainerLocationInternalInterface mockScmContainerClient;
@@ -215,7 +215,7 @@ public class TestKeyManagerImpl {
         mockScmContainerClient);
     om = omTestManagers.getOzoneManager();
     metadataManager = omTestManagers.getMetadataManager();
-    keyManager = (KeyManagerImpl)omTestManagers.getKeyManager();
+    keyManager = omTestManagers.getKeyManager();
     prefixManager = omTestManagers.getPrefixManager();
     writeClient = omTestManagers.getWriteClient();
     rpcClient = omTestManagers.getRpcClient();
@@ -1465,7 +1465,7 @@ public class TestKeyManagerImpl {
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1491,7 +1491,7 @@ public class TestKeyManagerImpl {
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1510,12 +1510,37 @@ public class TestKeyManagerImpl {
   }
 
   @Test
+  void testReadNonContiguousMultipartPartsByPosition() throws IOException {
+    String keyName = RandomStringUtils.secure().nextAlphabetic(5);
+    initKeyTableForMultipartTest(keyName, VOLUME_NAME, 2, 2, 3, 5);
+    OmKeyArgs.Builder args = createBuilder().setKeyName(keyName);
+
+    OmKeyInfo first = keyManager.getKeyInfo(args.setMultipartUploadPartNumber(1).build(), RESOLVED_BUCKET, "test");
+    assertThat(first.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getContainerID).containsExactly(0L, 1L);
+
+    // Upload part 2 is the first part. A request for the second part must return upload part 3.
+    OmKeyInfo second = keyManager.getKeyInfo(args.setMultipartUploadPartNumber(2).build(), RESOLVED_BUCKET, "test");
+    assertThat(second.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getContainerID).containsExactly(2L);
+
+    OMException ex = assertThrows(OMException.class,
+        () -> keyManager.getKeyInfo(args.setMultipartUploadPartNumber(5).build(), RESOLVED_BUCKET, "test"));
+    assertEquals(OMException.ResultCodes.INVALID_PART, ex.getResult());
+
+    String dbKey = metadataManager.getOzoneKey(VOLUME_NAME, BUCKET_NAME, keyName);
+    OmKeyInfo stored = metadataManager.getKeyTable(BucketLayout.LEGACY).get(dbKey);
+    assertThat(stored.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getPartNumber).containsExactly(2, 2, 3, 5);
+  }
+
+  @Test
   void testGetNotExistedPart() throws IOException {
     String keyName = RandomStringUtils.secure().nextAlphabetic(5);
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1660,13 +1685,13 @@ public class TestKeyManagerImpl {
     assertNull(km.getPreviousSnapshotOzoneDirInfo(volumeId, bucketInfo, currentKeyDir4).apply(prevKM));
   }
 
-  private void initKeyTableForMultipartTest(String keyName, String volume) throws IOException {
+  private void initKeyTableForMultipartTest(String keyName, String volume, int... partNumbers) throws IOException {
     List<OmKeyLocationInfoGroup> locationInfoGroups = new ArrayList<>();
     List<OmKeyLocationInfo> locationInfoList = new ArrayList<>();
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < partNumbers.length; i++) {
       OmKeyLocationInfo locationInfo1 = new OmKeyLocationInfo.Builder()
               .setBlockID(new BlockID(i, i))
-              .setPartNumber(i)
+              .setPartNumber(partNumbers[i])
               .build();
       locationInfoList.add(locationInfo1);
     }

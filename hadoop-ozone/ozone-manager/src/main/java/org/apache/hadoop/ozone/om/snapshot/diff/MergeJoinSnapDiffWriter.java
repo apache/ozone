@@ -32,7 +32,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.DoubleConsumer;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdfs.protocol.SnapshotDiffReport.DiffReportEntry;
 import org.apache.hadoop.hdfs.protocol.SnapshotDiffReport.DiffType;
@@ -67,7 +66,7 @@ public final class MergeJoinSnapDiffWriter {
    * Call {@link SnapDiffJobStore#isReportDependencyOrdered()} on {@code store} after this
    * returns to read whether dependency ordering was applied.
    */
-  public static Pair<Long, String> writeReport(SnapshotDiffManager manager,
+  public static ReportWriteResult writeReport(SnapshotDiffManager manager,
       SnapDiffJobStore store, long bucketObjectId, boolean isFso,
       boolean dependencyOrderingEnabled, DoubleConsumer reportProgress) throws IOException {
     store.beginReportWrite();
@@ -105,16 +104,18 @@ public final class MergeJoinSnapDiffWriter {
       }
       store.dropEdgeColumnFamilies();
 
-      if (reportProgress != null && dependencyOrderingEnabledRef[0]) {
-        reportProgress.accept(FSO_RESOLVE_END_ORDERED);
+      if (reportProgress != null) {
+        reportProgress.accept(dependencyOrderingEnabledRef[0] ? FSO_RESOLVE_END_ORDERED : FSO_RESOLVE_END_UNORDERED);
       }
+
       if (dependencyOrderingEnabledRef[0]) {
         long orderStart = Time.monotonicNow();
-        orderAndWriteReport(store, nodeCount, reportProgress);
+        dependencyOrderingEnabledRef[0] = orderAndWriteReport(store, nodeCount, reportProgress);
         LOG.info("SnapDiff job {} ordering stage elapsed: {}ms", store.getJobId(),
             Time.monotonicNow() - orderStart);
-      } else if (reportProgress != null) {
-        reportProgress.accept(FSO_RESOLVE_END_UNORDERED);
+        if (reportProgress != null) {
+          reportProgress.accept(FSO_ORDER_END);
+        }
       }
       store.dropDependencyGraphColumnFamilies();
       orderedReportOutcome = dependencyOrderingEnabledRef[0];
@@ -429,6 +430,9 @@ public final class MergeJoinSnapDiffWriter {
         String targetPath = buildChildPath(targetParentPaths.get(i), targetNames.get(i));
         if (sourcePath != null && targetPath != null) {
           reportEntries.add(getDiffReportEntry(RENAME, sourcePath, targetPath));
+        } else if (sourcePath != null) {
+          // Moved under a directory deleted before its children were purged: gone from the to-snapshot.
+          reportEntries.add(getDiffReportEntry(DELETE, sourcePath));
         } else {
           reportEntries.add(null);
         }
@@ -521,11 +525,21 @@ public final class MergeJoinSnapDiffWriter {
     return new SnapDiffDependencyEntry(objectId, sourceParentId, targetParentId, reportEntry);
   }
 
-  private static void orderAndWriteReport(SnapDiffJobStore store, int nodeCount,
+  /**
+   * Writes the dependency nodes in dependency order, or in node order when the graph has a cycle.
+   *
+   * @return whether the report was written in dependency order
+   */
+  private static boolean orderAndWriteReport(SnapDiffJobStore store, int nodeCount,
       DoubleConsumer reportProgress) throws IOException {
     List<Integer> orderedNodeIds;
     try (SnapDiffJobStore.DependencyNodeIterator dependencyEntries = store.dependencyNodeIterator()) {
       orderedNodeIds = buildOrderedNodeIds(store.getJobId(), dependencyEntries);
+    }
+    if (orderedNodeIds == null) {
+      // Node indices are 1-based, so this flushes nodes 1..nodeCount.
+      flushUnorderedDependencyNodes(store, nodeCount + 1);
+      return false;
     }
     int writeBatchSize = store.getWriteBatchSize();
     long orderDenominator = Math.max(1, nodeCount);
@@ -542,20 +556,22 @@ public final class MergeJoinSnapDiffWriter {
       SnapDiffProgressHelper.reportEveryTenPercentInSlice(reportProgress, FSO_RESOLVE_END_ORDERED,
           FSO_ORDER_END, end, orderDenominator, checkpoint);
     }
-    if (reportProgress != null) {
-      reportProgress.accept(FSO_ORDER_END);
-    }
+    return true;
   }
 
+  /**
+   * @return the node ids in dependency order, or null if the graph has a cycle
+   */
   private static List<Integer> buildOrderedNodeIds(String jobId,
-      java.util.Iterator<SnapDiffDependencyEntry> dependencyEntries) throws IOException {
+      java.util.Iterator<SnapDiffDependencyEntry> dependencyEntries) {
     SnapDiffDependencyGraph graph = new SnapDiffDependencyGraph(dependencyEntries);
     try {
       return graph.getOrderedNodeIds();
     } catch (IllegalStateException e) {
       if (e.getMessage() != null && e.getMessage().contains("Cycle detected")) {
-        LOG.error("SnapDiff job {} dependency graph cycle: {}", jobId, e.getMessage());
-        throw new IOException("Dependency graph cycle for job " + jobId, e);
+        LOG.warn("SnapDiff job {} dependency graph cycle, falling back to unordered report: {}",
+            jobId, e.getMessage());
+        return null;
       }
       throw e;
     }

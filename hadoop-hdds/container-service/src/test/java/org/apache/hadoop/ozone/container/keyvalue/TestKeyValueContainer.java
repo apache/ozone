@@ -248,13 +248,11 @@ public class TestKeyValueContainer {
   public void testNextVolumeTriedOnWriteFailure(
       ContainerTestVersionInfo versionInfo) throws Exception {
     init(versionInfo);
-    String volumeDirPath =
-        Files.createDirectory(folder.toPath().resolve("volumeDir"))
-            .toFile().getAbsolutePath();
-    HddsVolume newVolume = new HddsVolume.Builder(volumeDirPath)
-        .conf(CONF).datanodeUuid(datanodeId.toString()).build();
-    StorageVolumeUtil.checkVolume(newVolume, scmId, scmId, CONF, null, null);
-    hddsVolumes.add(newVolume);
+    HddsVolume firstVolume = hddsVolumes.get(0);
+    HddsVolume secondVolume = addVolume("volumeDir");
+
+    long maxSize = keyValueContainerData.getMaxSize();
+    volumeChoosingPolicy = new RoundRobinVolumeChoosingPolicy();
 
     // Override the class, so that the first time we call it, it throws
     // simulating a disk or write failure. The second time it should be ok
@@ -280,6 +278,39 @@ public class TestKeyValueContainer {
     // We should have called the mocked class twice. Once to get an error and
     // then retry without a failure.
     assertEquals(2, callCount.get());
+    assertEquals(secondVolume, keyValueContainerData.getVolume());
+    assertEquals(maxSize, secondVolume.getCommittedBytes());
+    assertEquals(0, firstVolume.getCommittedBytes(),
+        "commit reserved on the first failed volume should be released on retry");
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testReservationReleasedWhenCreateFailsOnAllVolumes(ContainerTestVersionInfo versionInfo)
+      throws Exception {
+    init(versionInfo);
+    addVolume("volumeDir");
+    volumeChoosingPolicy = new RoundRobinVolumeChoosingPolicy();
+    keyValueContainer = new KeyValueContainer(keyValueContainerData, CONF) {
+      @Override
+      protected void createContainerMetaData(File containerMetaDataPath,
+                                             File chunksPath, File dbFile, String schemaVers,
+                                             ConfigurationSource configuration) throws IOException {
+        throw new IOException("Injected failure");
+      }
+    };
+    StorageContainerException ex = assertThrows(StorageContainerException.class,
+        () -> keyValueContainer.create(volumeSet, volumeChoosingPolicy, scmId));
+    assertThat(ex.getResult()).isEqualTo(ContainerProtos.Result.CONTAINER_INTERNAL_ERROR);
+    assertThat(hddsVolumes).hasSize(2).allSatisfy(volume -> assertThat(volume.getCommittedBytes()).isZero());
+    assertThat(keyValueContainerData.isCommittedSpace()).isFalse();
+  }
+
+  private HddsVolume addVolume(String dirName) throws IOException {
+    String volumeDirPath = Files.createDirectory(folder.toPath().resolve(dirName)).toFile().getAbsolutePath();
+    HddsVolume newVolume = new HddsVolume.Builder(volumeDirPath).conf(CONF).datanodeUuid(datanodeId.toString()).build();
+    StorageVolumeUtil.checkVolume(newVolume, scmId, scmId, CONF, null, null);
+    hddsVolumes.add(newVolume);
+    return newVolume;
   }
 
   @ContainerTestVersionInfo.ContainerTest
@@ -872,6 +903,78 @@ public class TestKeyValueContainer {
     keyValueContainer.markContainerForClose();
     assertThat(keyValueContainerData.getState()).isEqualTo(ContainerProtos.ContainerDataProto.State.CLOSING);
     assertThat(volume.getCommittedBytes()).isZero();
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testReservationReleasedWhenRecoveringContainerIsClosed(ContainerTestVersionInfo versionInfo)
+      throws Exception {
+    HddsVolume volume = createRecoveringContainer(versionInfo);
+
+    // EC reconstruction succeeded, so the coordinator closes the container.
+    keyValueContainer.markContainerForClose();
+    assertThat(keyValueContainerData.getState()).isEqualTo(ContainerProtos.ContainerDataProto.State.CLOSING);
+    assertThat(volume.getCommittedBytes()).isZero();
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testReservationReleasedWhenRecoveringContainerIsDeleted(ContainerTestVersionInfo versionInfo)
+      throws Exception {
+    HddsVolume volume = createRecoveringContainer(versionInfo);
+
+    // EC reconstruction failed, so the coordinator force deletes the container.
+    keyValueContainer.markContainerForDelete();
+    assertThat(keyValueContainerData.getState()).isEqualTo(ContainerProtos.ContainerDataProto.State.DELETED);
+    assertThat(volume.getCommittedBytes()).isZero();
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testReservationReleasedWhenRecoveringContainerIsUnhealthy(ContainerTestVersionInfo versionInfo)
+      throws Exception {
+    HddsVolume volume = createRecoveringContainer(versionInfo);
+
+    // The stale recovering container scrubber marks the container unhealthy.
+    keyValueContainer.markContainerUnhealthy();
+    assertThat(keyValueContainerData.getState()).isEqualTo(ContainerProtos.ContainerDataProto.State.UNHEALTHY);
+    assertThat(volume.getCommittedBytes()).isZero();
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testRecoveringReservationKeptWhenMarkForCloseFails(ContainerTestVersionInfo versionInfo)
+      throws Exception {
+    HddsVolume volume = createRecoveringContainer(versionInfo);
+
+    // The .container file cannot be updated, so marking for close fails and rolls back to RECOVERING.
+    File metadataDir = new File(keyValueContainerData.getMetadataPath());
+    assertThat(metadataDir.setWritable(false)).isTrue();
+    try {
+      assertThrows(StorageContainerException.class, () -> keyValueContainer.markContainerForClose());
+    } finally {
+      assertThat(metadataDir.setWritable(true)).isTrue();
+    }
+    // Leaving RECOVERING released the space, so the rollback must reserve it again.
+    assertThat(keyValueContainerData.getState()).isEqualTo(ContainerProtos.ContainerDataProto.State.RECOVERING);
+    assertThat(keyValueContainerData.isCommittedSpace()).isTrue();
+    assertThat(volume.getCommittedBytes())
+        .isEqualTo(keyValueContainerData.getMaxSize() - keyValueContainerData.getBytesUsed());
+  }
+
+  /**
+   * Creates a partially written RECOVERING container, as an EC reconstruction target,
+   * holding the unwritten part of its space reservation.
+   */
+  private HddsVolume createRecoveringContainer(ContainerTestVersionInfo versionInfo) throws Exception {
+    init(versionInfo);
+    // Set before create, as the container is created RECOVERING on the reconstruction target.
+    keyValueContainerData.setState(ContainerProtos.ContainerDataProto.State.RECOVERING);
+    createContainer();
+    // Reserve the space as the volume choosing policy does on create.
+    HddsVolume volume = keyValueContainerData.getVolume();
+    volume.incCommittedBytes(keyValueContainerData.getMaxSize());
+    // Writes use up the reservation, as the reconstructed chunks do.
+    keyValueContainerData.updateWriteStats((long) StorageUnit.MB.toBytes(4), false);
+    assertThat(volume.getCommittedBytes())
+        .isEqualTo(keyValueContainerData.getMaxSize() - keyValueContainerData.getBytesUsed());
+    return volume;
   }
 
   @ContainerTestVersionInfo.ContainerTest

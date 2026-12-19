@@ -61,8 +61,6 @@ import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_DEFAULT_BUCKET_LAYOU
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_DEFAULT_BUCKET_LAYOUT_DEFAULT;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_DIR_DELETING_SERVICE_INTERVAL;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_DELETING_LIMIT_PER_TASK;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_ENABLED;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_ENABLED_DEFAULT;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_BOOTSTRAP_CHECKPOINT_HEADROOM_RATIO_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_BOOTSTRAP_MIN_SPACE_KEY;
@@ -170,7 +168,6 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.management.ObjectName;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.crypto.key.KeyProvider;
@@ -292,6 +289,7 @@ import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadListParts;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
+import org.apache.hadoop.ozone.om.helpers.S3STSUtils;
 import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfoEx;
@@ -299,6 +297,7 @@ import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.helpers.TenantStateList;
 import org.apache.hadoop.ozone.om.helpers.TenantUserInfoValue;
 import org.apache.hadoop.ozone.om.helpers.TenantUserList;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.lock.OMLockDetails;
 import org.apache.hadoop.ozone.om.lock.OzoneLockProvider;
 import org.apache.hadoop.ozone.om.protocol.OMConfiguration;
@@ -319,6 +318,7 @@ import org.apache.hadoop.ozone.om.s3.S3SecretStoreProvider;
 import org.apache.hadoop.ozone.om.service.CompactDBUtil;
 import org.apache.hadoop.ozone.om.service.DirectoryDeletingService;
 import org.apache.hadoop.ozone.om.service.KeyLifecycleService;
+import org.apache.hadoop.ozone.om.service.KeyLifecycleServiceConfig;
 import org.apache.hadoop.ozone.om.service.OMRangerBGSyncService;
 import org.apache.hadoop.ozone.om.service.QuotaRepairTask;
 import org.apache.hadoop.ozone.om.service.RevokedSTSTokenCleanupService;
@@ -434,6 +434,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   private final Text omRpcAddressTxt;
   private OzoneConfiguration configuration;
   private OmConfig config;
+  private KeyLifecycleServiceConfig keyLifecycleServiceConfig;
   private RPC.Server omRpcServer;
   private GrpcOzoneManagerServer omS3gGrpcServer;
   private final InetSocketAddress omRpcAddress;
@@ -518,6 +519,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   private final boolean isS3MultiTenancyEnabled;
   private final boolean isStrictS3;
   private final boolean isS3STSEnabled;
+  private final int s3StsMinDurationSeconds;
   private ExitManager exitManager;
   /** Test-only hook to fail a checkpoint-install DB backup part way through. */
   private FaultInjector checkpointBackupInjector;
@@ -595,9 +597,8 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
             .register(OZONE_BLACKLIST_GROUPS, this::reconfOzoneBlacklistGroups)
             .register(OZONE_READ_BLACKLIST_USERS, this::reconfOzoneReadBlacklistUsers)
             .register(OZONE_READ_BLACKLIST_GROUPS, this::reconfOzoneReadBlacklistGroups);
-    KeyLifecycleService.OZONE_KEY_LIFECYCLE_PROPERTIES.forEach(property ->
-        reconfigurationHandler.register(property, newVal -> validateKeyLifecycleProperty(property, newVal)));
-    reconfigurationHandler.registerCompleteCallback(this::reconfKeyLifecycleService);
+    reconfigurationHandler.register(keyLifecycleServiceConfig)
+        .registerCompleteCallback(this::reconfKeyLifecycleService);
 
     // Allow dynamic SCM node/address reconfiguration without restarting OM.
     // Address keys use prefix matching to discover new nodes added after startup.
@@ -769,6 +770,9 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     this.isS3STSEnabled = conf.getBoolean(
         OzoneConfigKeys.OZONE_S3G_STS_HTTP_ENABLED_KEY,
         OzoneConfigKeys.OZONE_S3G_STS_HTTP_ENABLED_DEFAULT);
+    // Invalid AssumeRole min duration with STS feature flag off must not break startup
+    this.s3StsMinDurationSeconds = isS3STSEnabled ? S3STSUtils.getMinDurationSeconds(conf) :
+        S3STSUtils.MIN_DURATION_SECONDS;
 
     metrics = OMMetrics.create(conf);
     omSnapshotIntMetrics = OmSnapshotInternalMetrics.create(getOMServiceId(),
@@ -1216,6 +1220,13 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
    */
   public boolean isS3STSEnabled() {
     return isS3STSEnabled;
+  }
+
+  /**
+   * Returns the minimum valid AssumeRole {@code DurationSeconds}, including any test-only override.
+   */
+  public int getS3StsMinDurationSeconds() {
+    return s3StsMinDurationSeconds;
   }
 
   /**
@@ -1952,7 +1963,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     if (tokens.length != 2 || tokens[0].isEmpty() || tokens[1].isEmpty()) {
       throw new OMException("bucketPath must be in volume/bucket format: " + bucketPath, INVALID_PATH);
     }
-    ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(tokens[0], tokens[1]));
+    ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(tokens[0], tokens[1]));
     return calculateDeletedBytesForBucket(resolvedBucket.realVolume(), resolvedBucket.realBucket());
   }
 
@@ -2035,11 +2046,16 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     LOG.info(buildRpcServerStartMessage("OzoneManager RPC server",
         omRpcAddress));
 
+    // If the OM stopped during a snapshot install after the DB was replaced, the VERSION file is behind the DB,
+    // and the finalization included in the snapshot is not in the Raft log to be replayed.
+    versionManager.finalizeFromDBIfRequired(metadataManager.getMetaTable());
+
     metadataManager.start(configuration);
 
     startSecretManagerIfNecessary();
     // Start Ratis services
     if (omRatisServer != null) {
+      omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), omRatisServer);
       omRatisServer.start();
     }
 
@@ -2174,7 +2190,12 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     metrics.startSnapshotDirectoryMetrics(configuration, getMetadataManager());
 
     initializeRatisServer(false);
+    // If the OM stopped during a snapshot install after the DB was replaced, the VERSION file is behind the DB,
+    // and the finalization included in the snapshot is not in the Raft log to be replayed.
+    // Ratis must be initialized first so that upgrade actions (e.g. quota repair) can check leader status.
+    versionManager.finalizeFromDBIfRequired(metadataManager.getMetaTable());
     if (omRatisServer != null) {
+      omhaMetrics = OMHAMetrics.create(getOMServiceId(), getOMNodeId(), omRatisServer);
       omRatisServer.start();
     }
 
@@ -2612,11 +2633,16 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       if (isOmGrpcServerEnabled) {
         omS3gGrpcServer.stop();
       }
+      if (omhaMetrics != null) {
+        // omhaMetrics uses the Ratis server to check leadership status. Stop the metrics before the server so there is
+        // no window to publish incorrect metrics.
+        omhaMetrics.unRegister();
+        omhaMetrics = null;
+      }
       // When ratis is not enabled, we need to call stop() to stop
       // OzoneManageDoubleBuffer in OM server protocol.
       if (omRatisServer != null) {
         omRatisServer.stop();
-        OMHAMetrics.unRegister();
       }
       isOmRpcServerRunning = false;
       if (isOmGrpcServerEnabled) {
@@ -2654,9 +2680,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
         certClient.close();
       }
 
-      if (omhaMetrics != null) {
-        OMHAMetrics.unRegister();
-      }
       omRatisServer = null;
 
       if (volumeUtilizationMetrics != null) {
@@ -3194,7 +3217,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       metrics.incNumBucketLists();
       List<OmBucketInfo> buckets = bucketManager.listBuckets(volumeName,
           startKey, prefix, maxNumOfBuckets, hasSnapshot);
-      Map<Pair<String, String>, OmBucketInfo> resolvedSourceCache = new HashMap<>();
+      Map<VolumeBucket, OmBucketInfo> resolvedSourceCache = new HashMap<>();
       for (int i = 0; i < buckets.size(); i++) {
         try {
           buckets.set(i, enrichLinkBucketInfo(buckets.get(i), resolvedSourceCache));
@@ -3230,7 +3253,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
 
   private OmBucketInfo enrichLinkBucketInfo(
       OmBucketInfo bucketInfo,
-      Map<Pair<String, String>, OmBucketInfo> resolvedSourceCache)
+      Map<VolumeBucket, OmBucketInfo> resolvedSourceCache)
       throws IOException {
     if (!bucketInfo.isLink()) {
       return bucketInfo;
@@ -3238,7 +3261,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     // We already know that `bucketInfo` is a linked one,
     // so we skip one `getBucketInfo` and start with the known link.
     ResolvedBucket resolvedBucket =
-        resolveBucketLink(Pair.of(
+        resolveBucketLink(new VolumeBucket(
                 bucketInfo.getSourceVolume(),
                 bucketInfo.getSourceBucket()),
             true);
@@ -3256,9 +3279,9 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
 
   private OmBucketInfo getResolvedSourceBucket(
       ResolvedBucket resolvedBucket,
-      Map<Pair<String, String>, OmBucketInfo> resolvedSourceCache)
+      Map<VolumeBucket, OmBucketInfo> resolvedSourceCache)
       throws IOException {
-    Pair<String, String> sourceKey = Pair.of(
+    VolumeBucket sourceKey = new VolumeBucket(
         resolvedBucket.realVolume(),
         resolvedBucket.realBucket());
     if (resolvedSourceCache != null) {
@@ -3399,7 +3422,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     try {
       // Updating the volumeName & bucketName in case the bucket is a linked bucket. We need to do this before a
       // permission check, since linked bucket permissions and source bucket permissions could be different.
-      ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volumeName, bucketName));
+      ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volumeName, bucketName));
       auditMap = buildAuditMap(resolvedBucket.realVolume());
       auditMap.put(OzoneConsts.BUCKET, resolvedBucket.realBucket());
       if (getAclsEnabled()) {
@@ -3430,7 +3453,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     try {
       // Updating the volumeName & bucketName in case the bucket is a linked bucket. We need to do this before a
       // permission check, since linked bucket permissions and source bucket permissions could be different.
-      ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volumeName, bucketName));
+      ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volumeName, bucketName));
       auditMap = buildAuditMap(resolvedBucket.realVolume());
       auditMap.put(OzoneConsts.BUCKET, resolvedBucket.realBucket());
       if (getAclsEnabled()) {
@@ -3670,7 +3693,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       String bucketName) throws IOException {
     Map<String, String> auditMap = buildAuditMap(volumeName);
     auditMap.put(OzoneConsts.BUCKET, bucketName);
-    ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volumeName, bucketName));
+    ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volumeName, bucketName));
     auditMap = buildAuditMap(resolvedBucket.realVolume());
     auditMap.put(OzoneConsts.BUCKET, resolvedBucket.realBucket());
 
@@ -3708,8 +3731,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     KeyLifecycleService keyLifecycleService = keyManager.getKeyLifecycleService();
     if (keyLifecycleService == null) {
       return GetLifecycleServiceStatusResponse.newBuilder()
-          .setIsEnabled(getConfiguration().getBoolean(OZONE_KEY_LIFECYCLE_SERVICE_ENABLED,
-              OZONE_KEY_LIFECYCLE_SERVICE_ENABLED_DEFAULT))
+          .setIsEnabled(keyLifecycleServiceConfig.isEnabled())
           .build();
     }
     return keyLifecycleService.status();
@@ -3794,17 +3816,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     }
     return OmUtils.format(serviceList, port, leaderId.toString(),
         localNodeId, localLeaderStatus);
-  }
-
-  /**
-   * Create OMHAMetrics instance.
-   */
-  public void omHAMetricsInit(String leaderId) {
-    // unregister, in case metrics already exist
-    // so that the metrics will get updated.
-    OMHAMetrics.unRegister();
-    omhaMetrics = OMHAMetrics
-        .create(getOMNodeId(), leaderId);
   }
 
   @VisibleForTesting
@@ -4059,9 +4070,9 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     auditMap.put("newLeaderId", newLeaderId);
     try {
       final RaftServer.Division division = omRatisServer.getServerDivision();
+      final RaftPeerId curLeader = omRatisServer.getLeaderId();
       final RaftPeerId targetPeerId;
       if (newLeaderId.isEmpty()) {
-        final RaftPeerId curLeader = omRatisServer.getLeaderId();
         targetPeerId = division.getGroup().getPeers().stream()
             .map(RaftPeer::getId)
             .filter(id -> !id.equals(curLeader))
@@ -4069,6 +4080,11 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
             .orElseThrow(() -> new IOException("Cannot find a new leader to transfer leadership."));
       } else {
         targetPeerId = RaftPeerId.valueOf(newLeaderId);
+      }
+
+      if (targetPeerId.equals(curLeader)) {
+        LOG.info("Target {} is already the leader. Skipping leadership transfer.", targetPeerId);
+        return;
       }
 
       final GrpcTlsConfig tlsConfig =
@@ -4527,8 +4543,13 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   public OmMultipartUploadListParts listParts(final String volumeName,
       final String bucketName, String keyName, String uploadID,
       int partNumberMarker, int maxParts)  throws IOException {
+    return listParts(volumeName, bucketName, keyName, uploadID, partNumberMarker, maxParts, false);
+  }
 
-    final ResolvedBucket bucket = resolveBucketLink(Pair.of(volumeName, bucketName));
+  public OmMultipartUploadListParts listParts(String volumeName, String bucketName, String keyName, String uploadID,
+      int partNumberMarker, int maxParts, boolean assumeS3Context) throws IOException {
+    String resolvedVolumeName = assumeS3Context ? getS3VolumeContext(true).getOmVolumeArgs().getVolume() : volumeName;
+    final ResolvedBucket bucket = resolveBucketLink(new VolumeBucket(resolvedVolumeName, bucketName));
     final String realVolumeName = bucket.realVolume();
     final String realBucketName = bucket.realBucket();
 
@@ -4567,8 +4588,16 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       String bucketName,
       String prefix, String keyMarker, String uploadIdMarker, int maxUploads, boolean withPagination)
       throws IOException {
+    return listMultipartUploads(volumeName, bucketName, prefix, keyMarker, uploadIdMarker, maxUploads,
+        withPagination, false);
+  }
 
-    final ResolvedBucket bucket = resolveBucketLink(Pair.of(volumeName, bucketName));
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  public OmMultipartUploadList listMultipartUploads(String volumeName, String bucketName, String prefix,
+      String keyMarker, String uploadIdMarker, int maxUploads, boolean withPagination, boolean assumeS3Context)
+      throws IOException {
+    String resolvedVolumeName = assumeS3Context ? getS3VolumeContext(true).getOmVolumeArgs().getVolume() : volumeName;
+    final ResolvedBucket bucket = resolveBucketLink(new VolumeBucket(resolvedVolumeName, bucketName));
     final String realVolumeName = bucket.realVolume();
     final String realBucketName = bucket.realBucket();
 
@@ -5157,10 +5186,15 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     return config;
   }
 
+  public KeyLifecycleServiceConfig getKeyLifecycleServiceConfig() {
+    return keyLifecycleServiceConfig;
+  }
+
   @VisibleForTesting
   public void setConfiguration(OzoneConfiguration conf) {
     this.configuration = conf;
     config = conf.getObject(OmConfig.class);
+    keyLifecycleServiceConfig = conf.getObject(KeyLifecycleServiceConfig.class);
   }
 
   public OzoneConfiguration reloadConfiguration() {
@@ -5465,25 +5499,21 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
 
   public ResolvedBucket resolveBucketLink(KeyArgs args,
       OMClientRequest omClientRequest) throws IOException {
-    return resolveBucketLink(
-        Pair.of(args.getVolumeName(), args.getBucketName()), omClientRequest);
+    return resolveBucketLink(new VolumeBucket(args.getVolumeName(), args.getBucketName()), omClientRequest);
   }
 
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested)
+  public ResolvedBucket resolveBucketLink(VolumeBucket requested)
       throws IOException {
     return resolveBucketLink(requested, false);
   }
 
   public ResolvedBucket resolveBucketLink(OmKeyArgs args)
       throws IOException {
-    return resolveBucketLink(
-        Pair.of(args.getVolumeName(), args.getBucketName()));
+    return resolveBucketLink(new VolumeBucket(args.getVolumeName(), args.getBucketName()));
   }
 
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-      OMClientRequest omClientRequest)
-      throws IOException {
-    final Set<Pair<String, String>> linkChain = new LinkedHashSet<>();
+  public ResolvedBucket resolveBucketLink(VolumeBucket requested, OMClientRequest omClientRequest) throws IOException {
+    final Set<VolumeBucket> linkChain = new LinkedHashSet<>();
     OmBucketInfo resolved;
     if (getAclsEnabled()) {
       resolved = resolveBucketLink(
@@ -5492,19 +5522,16 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     } else {
       resolved = resolveBucketLink(requested, linkChain, null, null, null, false);
     }
-    return new ResolvedBucket(requested.getLeft(), requested.getRight(), resolved, linkChain);
+    return new ResolvedBucket(requested.getVolumeName(), requested.getBucketName(), resolved, linkChain);
   }
 
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-                                          boolean allowDanglingBuckets) throws IOException {
+  public ResolvedBucket resolveBucketLink(VolumeBucket requested, boolean allowDanglingBuckets) throws IOException {
     return resolveBucketLink(requested, allowDanglingBuckets, getAclsEnabled());
   }
 
-  public ResolvedBucket resolveBucketLink(Pair<String, String> requested,
-                                          boolean allowDanglingBuckets,
-                                          boolean aclEnabled)
+  public ResolvedBucket resolveBucketLink(VolumeBucket requested, boolean allowDanglingBuckets, boolean aclEnabled)
       throws IOException {
-    final Set<Pair<String, String>> linkChain = new LinkedHashSet<>();
+    final Set<VolumeBucket> linkChain = new LinkedHashSet<>();
     OmBucketInfo resolved;
     if (aclEnabled) {
       UserGroupInformation ugi = getRemoteUser();
@@ -5519,12 +5546,12 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     } else {
       resolved = resolveBucketLink(requested, linkChain, null, null, null, allowDanglingBuckets, aclEnabled);
     }
-    return new ResolvedBucket(requested.getLeft(), requested.getRight(), resolved, linkChain);
+    return new ResolvedBucket(requested.getVolumeName(), requested.getBucketName(), resolved, linkChain);
   }
 
   private OmBucketInfo resolveBucketLink(
-      Pair<String, String> volumeAndBucket,
-      Set<Pair<String, String>> visited,
+      VolumeBucket volumeAndBucket,
+      Set<VolumeBucket> visited,
       UserGroupInformation userGroupInformation,
       InetAddress remoteAddress,
       String hostName,
@@ -5545,16 +5572,16 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
    *   not found, loop is detected in the links, etc.
    */
   private OmBucketInfo resolveBucketLink(
-      Pair<String, String> volumeAndBucket,
-      Set<Pair<String, String>> visited,
+      VolumeBucket volumeAndBucket,
+      Set<VolumeBucket> visited,
       UserGroupInformation userGroupInformation,
       InetAddress remoteAddress,
       String hostName,
       boolean allowDanglingBuckets,
       boolean aclEnabled) throws IOException {
 
-    String volumeName = volumeAndBucket.getLeft();
-    String bucketName = volumeAndBucket.getRight();
+    String volumeName = volumeAndBucket.getVolumeName();
+    String bucketName = volumeAndBucket.getBucketName();
     OmBucketInfo info;
     try {
       info = bucketManager.getBucketInfo(volumeName, bucketName);
@@ -5587,7 +5614,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     }
 
     return resolveBucketLink(
-        Pair.of(info.getSourceVolume(), info.getSourceBucket()),
+        new VolumeBucket(info.getSourceVolume(), info.getSourceBucket()),
         visited, userGroupInformation, remoteAddress, hostName,
         allowDanglingBuckets, aclEnabled);
   }
@@ -5651,6 +5678,12 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
           "configured by S3Gateway");
     }
     if (!metadataManager.getVolumeTable().isExist(dbVolumeKey)) {
+      if (TransactionInfo.readTransactionInfo(metadataManager) != null) {
+        // Not a new DB: volumes change only through the Ratis log, a write here would apply on this OM alone.
+        LOG.warn("Volume {} required for S3Gateway operations does not exist, create it with ozone sh volume create.",
+            s3VolumeName);
+        return;
+      }
       // the highest transaction ID is reserved for this operation.
       long transactionID = MAX_TRXN_ID + 1;
       long objectID = OmUtils.addEpochToTxId(metadataManager.getOmEpoch(),
@@ -5973,7 +6006,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     try {
       // Updating the volumeName & bucketName in case the bucket is a linked bucket. We need to do this before a
       // permission check, since linked bucket permissions and source bucket permissions could be different.
-      ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volume, bucket), false);
+      ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volume, bucket), false);
       if (getAclsEnabled()) {
         checkSnapshotDiffAcls(resolvedBucket);
       }
@@ -6014,7 +6047,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     try {
       // Updating the volumeName & bucketName in case the bucket is a linked bucket. We need to do this before a
       // permission check, since linked bucket permissions and source bucket permissions could be different.
-      ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volume, bucket), false);
+      ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volume, bucket), false);
       if (getAclsEnabled()) {
         checkSnapshotDiffAcls(resolvedBucket);
       }
@@ -6057,7 +6090,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     try {
       // Updating the volumeName & bucketName in case the bucket is a linked bucket. We need to do this before a
       // permission check, since linked bucket permissions and source bucket permissions could be different.
-      ResolvedBucket resolvedBucket = resolveBucketLink(Pair.of(volume, bucket), false);
+      ResolvedBucket resolvedBucket = resolveBucketLink(new VolumeBucket(volume, bucket), false);
       if (getAclsEnabled()) {
         checkSnapshotDiffAcls(resolvedBucket);
       }
@@ -6103,7 +6136,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     metrics.incNumCancelSnapshotDiffs();
 
     try {
-      ResolvedBucket resolvedBucket = this.resolveBucketLink(Pair.of(volume, bucket), false);
+      ResolvedBucket resolvedBucket = this.resolveBucketLink(new VolumeBucket(volume, bucket), false);
       if (getAclsEnabled()) {
         omMetadataReader.checkAcls(ResourceType.BUCKET, StoreType.OZONE,
             ACLType.READ, resolvedBucket.realVolume(), resolvedBucket.realBucket(), null);
@@ -6140,7 +6173,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     metrics.incNumListSnapshotDiffJobs();
 
     try {
-      ResolvedBucket resolvedBucket = this.resolveBucketLink(Pair.of(volume, bucket), false);
+      ResolvedBucket resolvedBucket = this.resolveBucketLink(new VolumeBucket(volume, bucket), false);
       if (getAclsEnabled()) {
         omMetadataReader.checkAcls(ResourceType.BUCKET, StoreType.OZONE, ACLType.LIST,
             resolvedBucket.realVolume(), resolvedBucket.realBucket(), null);
@@ -6293,43 +6326,24 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     return newVal;
   }
 
-  private String validateKeyLifecycleProperty(String property, String newVal) {
-    OzoneConfiguration newConf = new OzoneConfiguration(getConfiguration());
-    if (newVal == null) {
-      newConf.unset(property);
-    } else {
-      newConf.set(property, newVal);
-    }
-    KeyLifecycleService.validate(newConf);
-    return newVal;
-  }
-
   /**
    * Apply all changed KeyLifecycleService properties at once, after each of them is validated and stored
-   * in the OM configuration.
+   * in {@link KeyLifecycleServiceConfig}.
    */
   private void reconfKeyLifecycleService(Map<String, Boolean> changedKeys, Configuration newConf) {
     KeyLifecycleService keyLifecycleService = getKeyManager().getKeyLifecycleService();
     // If the service is not running, the new values are picked up from the configuration when it is started.
     if (keyLifecycleService != null
-        && changedKeys.keySet().stream().anyMatch(KeyLifecycleService.OZONE_KEY_LIFECYCLE_PROPERTIES::contains)) {
-      keyLifecycleService.reconfigure(getConfiguration());
+        && changedKeys.keySet().stream().anyMatch(keyLifecycleServiceConfig.reconfigurableProperties()::contains)) {
+      keyLifecycleService.reconfigure(keyLifecycleServiceConfig);
     }
   }
 
   private String reconfOzoneSnapshotSSTFilteringServiceInterval(String newVal) {
-    boolean wasSstFilteringSvcEnabled = ((KeyManagerImpl) keyManager).isSstFilteringSvcEnabled();
     getConfiguration().set(OZONE_SNAPSHOT_SST_FILTERING_SERVICE_INTERVAL, newVal);
 
     if (this.isFilesystemSnapshotEnabled()) {
-      if (wasSstFilteringSvcEnabled) {
-        // Sanity check
-        Objects.requireNonNull(keyManager.getSnapshotSstFilteringService(),
-            "sstFilteringService should not be null when SST filtering service is enabled.");
-        ((KeyManagerImpl) keyManager).stopSnapshotSstFilteringService();
-      }
-      // Note startSnapshotSstFilteringService checks whether the config is set to a value that enables the service
-      ((KeyManagerImpl) keyManager).startSnapshotSstFilteringService(getConfiguration());
+      keyManager.restartSnapshotSstFilteringService(getConfiguration());
     } else {
       LOG.warn("Ozone filesystem snapshot is not enabled. {} is reconfigured but will not make any difference.",
           OZONE_SNAPSHOT_SST_FILTERING_SERVICE_INTERVAL);
@@ -6370,6 +6384,13 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     getOmRatisServer().getOmStateMachine().awaitDoubleBufferFlush();
   }
 
+  /**
+   * Test hook that lets a test make this OM reject a feature it supports, by listing the feature in
+   * {@link OMConfigKeys#OZONE_OM_FEATURES_DISABLED}.
+   * <p>
+   * This is not a version gate: it reads only the config, not the OM version.
+   * New features do not need to call it; add a call only for a feature that a test disables.
+   */
   public void checkFeatureEnabled(OzoneManagerVersion feature) throws OMException {
     String disabledFeatures = configuration.get(OMConfigKeys.OZONE_OM_FEATURES_DISABLED, "");
     if (disabledFeatures.contains(feature.name())) {

@@ -19,10 +19,16 @@ package org.apache.hadoop.ozone.om;
 
 import static com.google.common.collect.Sets.newHashSet;
 import static java.util.Collections.singletonList;
+import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.ENABLED;
+import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.RUN_INTERVAL;
+import static org.apache.hadoop.ozone.om.service.CompactionServiceConfig.Keys.TIMEOUT;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.anySet;
 import static org.mockito.Mockito.mock;
@@ -41,11 +47,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.commons.lang3.RandomUtils;
 import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
+import org.apache.hadoop.hdds.conf.ConfigurationException;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.MockDatanodeDetails;
@@ -65,12 +73,17 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs.Builder;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
+import org.apache.hadoop.ozone.om.helpers.OmLCAbortIncompleteMultipartUpload;
+import org.apache.hadoop.ozone.om.helpers.OmLCFilter;
+import org.apache.hadoop.ozone.om.helpers.OmLCRule;
+import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUpload;
@@ -82,6 +95,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
+import org.apache.hadoop.ozone.om.service.KeyLifecycleServiceConfig;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.apache.ozone.test.OzoneTestBase;
@@ -93,6 +107,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Unit test key manager.
@@ -104,7 +120,7 @@ class TestKeyManagerUnit extends OzoneTestBase {
 
   private OMMetadataManager metadataManager;
   private StorageContainerLocationInternalInterface containerClient;
-  private KeyManagerImpl keyManager;
+  private KeyManager keyManager;
 
   private Instant startDate;
   private ScmBlockLocationProtocol blockClient;
@@ -117,6 +133,8 @@ class TestKeyManagerUnit extends OzoneTestBase {
     ExitUtils.disableSystemExit();
     OzoneConfiguration configuration = new OzoneConfiguration();
     configuration.set(HddsConfigKeys.OZONE_METADATA_DIRS, testDir.toString());
+    // ListParts returns the lifecycle abort info only while the lifecycle service is enabled.
+    configuration.setBoolean(KeyLifecycleServiceConfig.Keys.ENABLED, true);
     containerClient = mock(StorageContainerLocationInternalInterface.class);
     blockClient = mock(ScmBlockLocationProtocol.class);
     InnerNode.Factory factory = InnerNodeImpl.FACTORY;
@@ -127,7 +145,7 @@ class TestKeyManagerUnit extends OzoneTestBase {
         = new OmTestManagers(configuration, blockClient, containerClient);
     om = omTestManagers.getOzoneManager();
     metadataManager = omTestManagers.getMetadataManager();
-    keyManager = (KeyManagerImpl)omTestManagers.getKeyManager();
+    keyManager = omTestManagers.getKeyManager();
     writeClient = omTestManagers.getWriteClient();
   }
 
@@ -140,6 +158,28 @@ class TestKeyManagerUnit extends OzoneTestBase {
   @AfterAll
   public void cleanup() throws Exception {
     om.stop();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {RUN_INTERVAL, TIMEOUT})
+  void testDisabledCompactionIgnoresInvalidConfiguration(String property) {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(ENABLED, false);
+    conf.set(property, "invalid");
+
+    assertDoesNotThrow(() -> keyManager.start(conf));
+    assertNull(keyManager.getCompactionService());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {RUN_INTERVAL, TIMEOUT})
+  void testEnabledCompactionRejectsInvalidConfiguration(String property) {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(ENABLED, true);
+    conf.set(property, "invalid");
+
+    assertThrows(ConfigurationException.class, () -> keyManager.start(conf));
+    assertNull(keyManager.getCompactionService());
   }
 
   @Test
@@ -158,6 +198,7 @@ class TestKeyManagerUnit extends OzoneTestBase {
 
     assertEquals(0,
         omMultipartUploadListParts.getPartInfoList().size());
+    assertNull(omMultipartUploadListParts.getLifecycleAbortInfo());
   }
 
   @Test
@@ -213,6 +254,65 @@ class TestKeyManagerUnit extends OzoneTestBase {
     assertEquals(5,
         omMultipartUploadListParts.getPartInfoList().size());
 
+  }
+
+  @Test
+  public void listPartsReturnsLifecycleAbortInfo() throws IOException {
+    final String volume = volumeName();
+    final String bucket = "bucketForAbortInfo";
+    final String key = "dir/key1";
+    createBucket(metadataManager, volume, bucket);
+    // A rule with a tag filter, so that ListParts has to read the tags of the upload from its open key.
+    OmLCRule rule = new OmLCRule.Builder()
+        .setId("abort-tagged")
+        .setEnabled(true)
+        .setFilter(new OmLCFilter.Builder().setTag("env", "dev").build())
+        .setAction(new OmLCAbortIncompleteMultipartUpload.Builder().setDaysAfterInitiation(7).build())
+        .build();
+    String bucketKey = metadataManager.getBucketKey(volume, bucket);
+    OmLifecycleConfiguration configuration = new OmLifecycleConfiguration.Builder()
+        .setVolume(volume)
+        .setBucket(bucket)
+        .setBucketLayout(BucketLayout.DEFAULT)
+        .setCreationTime(Time.now())
+        .addRule(rule)
+        .build();
+    metadataManager.getLifecycleConfigurationTable().put(bucketKey, configuration);
+
+    OmMultipartInfo omMultipartInfo = writeClient.initiateMultipartUpload(new OmKeyArgs.Builder()
+        .setVolumeName(volume)
+        .setBucketName(bucket)
+        .setKeyName(key)
+        .setReplicationConfig(RatisReplicationConfig.getInstance(ReplicationFactor.THREE))
+        .setAcls(new ArrayList<>())
+        .setOwnerName(UserGroupInformation.getCurrentUser().getShortUserName())
+        .addTag("env", "dev")
+        .build());
+    LifecycleAbortInfo listPartsAbortInfo =
+        writeClient.listParts(volume, bucket, key, omMultipartInfo.getUploadID(), 0, 10).getLifecycleAbortInfo();
+
+    Instant abortTime = Instant.ofEpochMilli(metadataManager.getMultipartInfoTable()
+        .get(metadataManager.getMultipartKey(volume, bucket, key, omMultipartInfo.getUploadID()))
+        .getCreationTime() + TimeUnit.DAYS.toMillis(7));
+    assertEquals(abortTime, omMultipartInfo.getLifecycleAbortInfo().getAbortTime());
+    assertEquals("abort-tagged", omMultipartInfo.getLifecycleAbortInfo().getRuleId());
+    assertEquals(abortTime, listPartsAbortInfo.getAbortTime());
+    assertEquals("abort-tagged", listPartsAbortInfo.getRuleId());
+
+    // An upload in the legacy format is returned by another branch of ListParts.
+    final String legacyKey = "dir/key2";
+    String legacyUploadID = addinitMultipartUploadToCache(volume, bucket, legacyKey).getUploadID();
+    OmKeyInfo legacyOpenKey = OMRequestTestUtils.createOmKeyInfo(volume, bucket, legacyKey,
+        RatisReplicationConfig.getInstance(ReplicationFactor.THREE)).addTag("env", "dev").build();
+    OMRequestTestUtils.addMultipartKeyToOpenKeyTable(false, legacyOpenKey, legacyUploadID, 0L, metadataManager);
+    assertEquals("abort-tagged",
+        writeClient.listParts(volume, bucket, legacyKey, legacyUploadID, 0, 10).getLifecycleAbortInfo().getRuleId());
+
+    // A failed lookup only leaves the abort info out. Here the stored configuration does not pass validation, as it
+    // has the same rule twice; the lifecycle service skips such a configuration, so the rule aborts no upload.
+    metadataManager.getLifecycleConfigurationTable().put(bucketKey, OmLifecycleConfiguration.getFromProtobuf(
+        configuration.getProtobuf().toBuilder().addRules(configuration.getProtobuf().getRules(0)).build()));
+    assertNull(writeClient.listParts(volume, bucket, legacyKey, legacyUploadID, 0, 10).getLifecycleAbortInfo());
   }
 
   private String volumeName() {
@@ -767,6 +867,49 @@ class TestKeyManagerUnit extends OzoneTestBase {
     keyManager.listStatus(builder.build(), false,
         null, Long.MAX_VALUE, client);
     verify(containerClient, times(1)).getContainerWithPipelineBatch(anySet());
+  }
+
+  @Test
+  public void listStatusObjectStoreRootPreservesLeadingSlash() throws Exception {
+    String volume = volumeName();
+    String bucket = "object-store-root";
+    OMRequestTestUtils.addVolumeToDB(volume, OzoneConsts.OZONE, metadataManager);
+    OMRequestTestUtils.addBucketToDB(volume, bucket, metadataManager, BucketLayout.OBJECT_STORE);
+
+    RatisReplicationConfig replication = RatisReplicationConfig.getInstance(ReplicationFactor.ONE);
+    for (String key : List.of(".cache", "/a", "/b", "m")) {
+      OMRequestTestUtils.addKeyToTable(false, volume, bucket, key, 1L, replication, metadataManager);
+    }
+
+    OmKeyArgs args = new OmKeyArgs.Builder().setVolumeName(volume).setBucketName(bucket).setKeyName("").build();
+    assertThat(keyManager.listStatus(args, false, "/", 2, null, false, false))
+        .extracting(status -> status.getKeyInfo().getKeyName())
+        .containsExactly("/", "m");
+
+    metadataManager.getKeyTable(BucketLayout.OBJECT_STORE).addCacheEntry(
+        new CacheKey<>(metadataManager.getOzoneKey(volume, bucket, "/a")), CacheValue.get(2L));
+    assertThat(keyManager.listStatus(args, false, ".cache", 3, null, false, false))
+        .extracting(status -> status.getKeyInfo().getKeyName())
+        .containsExactly(".cache", "/", "m");
+
+    metadataManager.getKeyTable(BucketLayout.OBJECT_STORE).addCacheEntry(
+        new CacheKey<>(metadataManager.getOzoneKey(volume, bucket, "/b")), CacheValue.get(3L));
+    assertThat(keyManager.listStatus(args, false, ".cache", 3, null, false, false))
+        .extracting(status -> status.getKeyInfo().getKeyName())
+        .containsExactly(".cache", "m");
+
+    OMRequestTestUtils.addKeyToTableCache(volume, bucket, "//double", replication, metadataManager);
+    assertThat(keyManager.listStatus(args, false, ".cache", 3, null, false, false))
+        .extracting(status -> status.getKeyInfo().getKeyName())
+        .containsExactly(".cache", "/", "m");
+
+    OMRequestTestUtils.addKeyToTable(false, volume, bucket, "//", 1L, replication, metadataManager);
+    metadataManager.getKeyTable(BucketLayout.OBJECT_STORE).addCacheEntry(
+        new CacheKey<>(metadataManager.getOzoneKey(volume, bucket, "//")), CacheValue.get(4L));
+    OmKeyArgs slashArgs = args.toBuilder().setKeyName("/").build();
+    assertThat(keyManager.listStatus(slashArgs, false, "/", 3, null, false, false))
+        .extracting(status -> status.getKeyInfo().getKeyName())
+        .containsExactly("//");
   }
 
   @Test

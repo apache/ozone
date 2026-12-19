@@ -32,16 +32,15 @@ import static org.apache.hadoop.ozone.OzoneConsts.MAXIMUM_NUMBER_OF_PARTS_PER_UP
 import static org.apache.hadoop.ozone.OzoneConsts.OLD_QUOTA_DEFAULT;
 import static org.apache.hadoop.ozone.OzoneConsts.OZONE_MAXIMUM_ACCESS_ID_LENGTH;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
-import com.google.common.cache.Cache;
-import com.google.common.cache.CacheBuilder;
-import com.google.common.cache.RemovalListener;
-import com.google.common.cache.RemovalNotification;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.security.InvalidKeyException;
 import java.security.PrivilegedExceptionAction;
@@ -56,8 +55,6 @@ import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.SortedMap;
-import java.util.TreeMap;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -118,6 +115,7 @@ import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
 import org.apache.hadoop.ozone.client.OzoneSnapshot;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.S3HeadObjectAttributes;
+import org.apache.hadoop.ozone.client.S3KeyReadResult;
 import org.apache.hadoop.ozone.client.TenantArgs;
 import org.apache.hadoop.ozone.client.VolumeArgs;
 import org.apache.hadoop.ozone.client.io.BlockInputStreamFactory;
@@ -136,6 +134,8 @@ import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.client.protocol.ListStatusLightOptions;
+import org.apache.hadoop.ozone.conf.OMClientConfig;
+import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
@@ -153,6 +153,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
@@ -235,6 +236,7 @@ public class RpcClient implements ClientProtocol {
   private final boolean topologyAwareReadEnabled;
   private final boolean checkKeyNameEnabled;
   private final OzoneClientConfig clientConfig;
+  private final OMClientConfig omClientConfig;
   private final ReplicationConfigValidator replicationConfigValidator;
   private final Cache<URI, KeyProvider> keyProviderCache;
   private final boolean getLatestVersionLocation;
@@ -248,6 +250,7 @@ public class RpcClient implements ClientProtocol {
   private final MemoizedSupplier<ExecutorService> ecReconstructExecutor;
   private final MemoizedSupplier<ExecutorService> ecParallelReadExecutor;
   private final ContainerClientMetrics.Handle clientMetricsHandle;
+  private final OmClientMetrics.Handle omClientMetricsHandle;
   private final ContainerClientMetrics clientMetrics;
   private final MemoizedSupplier<ExecutorService> writeExecutor;
   private volatile OzoneFsServerDefaults serverDefaults;
@@ -280,6 +283,7 @@ public class RpcClient implements ClientProtocol {
         this.conf.getObject(ReplicationConfigValidator.class);
 
     this.clientConfig = conf.getObject(OzoneClientConfig.class);
+    this.omClientConfig = conf.getObject(OMClientConfig.class);
     this.ecReconstructExecutor = MemoizedSupplier.valueOf(() -> createThreadPoolExecutor(
         EC_RECONSTRUCT_STRIPE_READ_POOL_MIN_SIZE, clientConfig.getEcReconstructStripeReadPoolLimit(),
         "ec-reconstruct-reader-TID-%d"));
@@ -347,26 +351,19 @@ public class RpcClient implements ClientProtocol {
     long keyProviderCacheExpiryMs = conf.getTimeDuration(
         OZONE_CLIENT_KEY_PROVIDER_CACHE_EXPIRY,
         OZONE_CLIENT_KEY_PROVIDER_CACHE_EXPIRY_DEFAULT, TimeUnit.MILLISECONDS);
-    keyProviderCache = CacheBuilder.newBuilder()
+    keyProviderCache = Caffeine.newBuilder()
         .expireAfterAccess(keyProviderCacheExpiryMs, TimeUnit.MILLISECONDS)
-        .removalListener(new RemovalListener<URI, KeyProvider>() {
-          @Override
-          public void onRemoval(
-              @Nonnull RemovalNotification<URI, KeyProvider> notification) {
-            try {
-              assert notification.getValue() != null;
-              notification.getValue().close();
-            } catch (Throwable t) {
-              LOG.error("Error closing KeyProvider with uri [" +
-                  notification.getKey() + "]", t);
-            }
+        // close the removed providers on the calling thread, so that close() closes them before it returns
+        .executor(Runnable::run)
+        .<URI, KeyProvider>removalListener((uri, provider, cause) -> {
+          try {
+            assert provider != null;
+            provider.close();
+          } catch (Throwable t) {
+            LOG.error("Error closing KeyProvider with uri [" + uri + "]", t);
           }
         }).build();
-    long maxPoolSize = (long) conf.getStorageSize(
-        OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE,
-        OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE_DEFAULT,
-        StorageUnit.GB);
-    this.byteBufferPool = new BoundedElasticByteBufferPool(maxPoolSize);
+    this.byteBufferPool = new BoundedElasticByteBufferPool(getByteBufferPoolMaxSize(conf));
     this.blockInputStreamFactory = BlockInputStreamFactoryImpl
         .getInstance(byteBufferPool, ecReconstructExecutor, ecParallelReadExecutor);
     this.clientMetricsHandle = ContainerClientMetrics.acquireHandle();
@@ -376,6 +373,9 @@ public class RpcClient implements ClientProtocol {
         OZONE_CLIENT_SERVER_DEFAULTS_VALIDITY_PERIOD_MS,
         OZONE_CLIENT_SERVER_DEFAULTS_VALIDITY_PERIOD_MS_DEFAULT,
         TimeUnit.MILLISECONDS);
+    // Acquire last so a failed client constructor cannot retain an OM metrics reference.
+    this.omClientMetricsHandle = OmClientMetrics.acquireHandle(omClientConfig);
+    ozoneManagerProtocolClientSideTranslatorPB.setOmClientMetrics(omClientMetricsHandle.metrics());
   }
 
   public XceiverClientFactory getXceiverClientManager() {
@@ -403,6 +403,13 @@ public class RpcClient implements ClientProtocol {
     }
     LOG.trace("Ozone Manager version is {}", minOMVersion);
     return minOMVersion;
+  }
+
+  /** Returns the maximum size of the client's byte buffer pool in bytes, the unit of the pool's limit. */
+  @VisibleForTesting
+  static long getByteBufferPoolMaxSize(ConfigurationSource conf) {
+    return (long) conf.getStorageSize(OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE,
+        OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE_DEFAULT, StorageUnit.BYTES);
   }
 
   static boolean validateOmVersion(OzoneManagerVersion minimumVersion,
@@ -665,6 +672,10 @@ public class RpcClient implements ClientProtocol {
             + " not support Erasure Coded replication.");
       }
     }
+    if (!bucketArgs.getTags().isEmpty() && !OzoneManagerVersion.S3_BUCKET_TAGGING_API.isSupportedBy(getOmVersion())) {
+      throw new OMException("OzoneManager does not support S3 bucket tagging API",
+          OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
 
     final String owner;
     // If S3 auth exists, set owner name to the short user name derived from the
@@ -693,6 +704,7 @@ public class RpcClient implements ClientProtocol {
         .setBucketName(bucketName)
         .setIsVersionEnabled(isVersionEnabled)
         .addAllMetadata(bucketArgs.getMetadata())
+        .setTags(bucketArgs.getTags())
         .setStorageType(storageType)
         .setSourceVolume(bucketArgs.getSourceVolume())
         .setSourceBucket(bucketArgs.getSourceBucket())
@@ -1578,7 +1590,7 @@ public class RpcClient implements ClientProtocol {
   }
 
   private void checkIfNoneMatchETagSupport() throws IOException {
-    if (getOmVersion().compareTo(OzoneManagerVersion.S3_IF_NONE_MATCH_ETAG) < 0) {
+    if (!OzoneManagerVersion.S3_IF_NONE_MATCH_ETAG.isSupportedBy(getOmVersion())) {
       throw new IOException("OzoneManager does not support If-None-Match entity ETags for writes.");
     }
   }
@@ -1872,6 +1884,14 @@ public class RpcClient implements ClientProtocol {
   public void deleteKey(
       String volumeName, String bucketName, String keyName, boolean recursive,
       String expectedETag) throws IOException {
+    if (expectedETag != null && !OzoneManagerVersion.CONDITIONAL_DELETE.isSupportedBy(getOmVersion())) {
+      throw new IOException("OzoneManager does not support conditional key deletion.");
+    }
+    boolean assumeS3Context = volumeName == null
+        && OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(getOmVersion());
+    if (assumeS3Context) {
+      volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
+    }
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     Objects.requireNonNull(keyName, "keyName == null");
@@ -1879,7 +1899,8 @@ public class RpcClient implements ClientProtocol {
         .setVolumeName(volumeName)
         .setBucketName(bucketName)
         .setKeyName(keyName)
-        .setRecursive(recursive);
+        .setRecursive(recursive)
+        .setAssumeS3Context(assumeS3Context);
     if (expectedETag != null) {
       keyArgs.setExpectedETag(expectedETag);
     }
@@ -1890,12 +1911,7 @@ public class RpcClient implements ClientProtocol {
   public void deleteKeys(
           String volumeName, String bucketName, List<String> keyNameList)
           throws IOException {
-    verifyVolumeName(volumeName);
-    verifyBucketName(bucketName);
-    Objects.requireNonNull(keyNameList, "keyNameList == null");
-    OmDeleteKeys omDeleteKeys = new OmDeleteKeys(volumeName, bucketName,
-        keyNameList);
-    ozoneManagerClient.deleteKeys(omDeleteKeys);
+    deleteKeys(volumeName, bucketName, keyNameList, false);
   }
 
   @Override
@@ -1905,14 +1921,39 @@ public class RpcClient implements ClientProtocol {
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     Objects.requireNonNull(keyNameList, "keyNameList == null");
-    OmDeleteKeys omDeleteKeys = new OmDeleteKeys(volumeName, bucketName,
-        keyNameList);
-    return ozoneManagerClient.deleteKeys(omDeleteKeys, quiet);
+    if (!OzoneManagerVersion.CONDITIONAL_DELETE_KEYS.isSupportedBy(getOmVersion())) {
+      return ozoneManagerClient.deleteKeys(new OmDeleteKeys(volumeName, bucketName, keyNameList), quiet);
+    }
+
+    List<OmKeyEntry> entries = keyNameList.stream().map(key -> new OmKeyEntry(key, null)).collect(Collectors.toList());
+    Map<String, ErrorInfo> keyToErrors = new HashMap<>();
+    ozoneManagerClient.deleteKeyEntries(volumeName, bucketName, entries, quiet)
+        .forEach((index, error) -> keyToErrors.put(keyNameList.get(index), error));
+    return keyToErrors;
+  }
+
+  @Override
+  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException {
+    if (!OzoneManagerVersion.CONDITIONAL_DELETE_KEYS.isSupportedBy(getOmVersion())) {
+      throw new OMException("OzoneManager does not support conditional batch deletion.",
+          OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
+    verifyVolumeName(volumeName);
+    verifyBucketName(bucketName);
+    Objects.requireNonNull(entries, "entries == null");
+    return ozoneManagerClient.deleteKeyEntries(volumeName, bucketName, entries, quiet);
   }
 
   @Override
   public void renameKey(String volumeName, String bucketName,
       String fromKeyName, String toKeyName) throws IOException {
+    renameKey(volumeName, bucketName, fromKeyName, toKeyName, false);
+  }
+
+  @Override
+  public void renameKey(String volumeName, String bucketName,
+      String fromKeyName, String toKeyName, boolean requireFileSystemOptimized) throws IOException {
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     if (checkKeyNameEnabled) {
@@ -1923,6 +1964,7 @@ public class RpcClient implements ClientProtocol {
         .setVolumeName(volumeName)
         .setBucketName(bucketName)
         .setKeyName(fromKeyName)
+        .setRequireFileSystemOptimized(requireFileSystemOptimized)
         .build();
     ozoneManagerClient.renameKey(keyArgs, toKeyName);
   }
@@ -2016,22 +2058,40 @@ public class RpcClient implements ClientProtocol {
   @Override
   public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName)
       throws IOException {
-    OmKeyInfo keyInfo = getS3KeyInfo(bucketName, keyName, false);
-    return getOzoneKeyDetails(keyInfo);
+    return getS3KeyDetailsWithExpiration(bucketName, keyName).getKey();
   }
 
   @Override
   public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName,
                                          int partNumber) throws IOException {
-    return getOzoneKeyDetails(
-        getS3PartOmKeyInfo(bucketName, keyName, partNumber, false));
+    return getS3KeyDetailsWithExpiration(bucketName, keyName, partNumber).getKey();
   }
 
   @Override
   public OzoneKey headS3Object(String bucketName, String keyName,
                                int partNumber) throws IOException {
-    return OzoneKey.fromKeyInfo(
-        getS3PartOmKeyInfo(bucketName, keyName, partNumber, true));
+    return headS3ObjectWithExpiration(bucketName, keyName, partNumber).getKey();
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName)
+      throws IOException {
+    KeyInfoWithVolumeContext context = getS3KeyInfoWithVolumeContext(bucketName, keyName, false);
+    return toS3KeyReadResult(getOzoneKeyDetails(context.getKeyInfo()), context);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName,
+      int partNumber) throws IOException {
+    KeyInfoWithVolumeContext context = getS3PartKeyInfoWithVolumeContext(bucketName, keyName, partNumber, false);
+    return toS3KeyReadResult(getOzoneKeyDetails(context.getKeyInfo()), context);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName, int partNumber)
+      throws IOException {
+    KeyInfoWithVolumeContext context = getS3PartKeyInfoWithVolumeContext(bucketName, keyName, partNumber, true);
+    return toS3KeyReadResult(OzoneKey.fromKeyInfo(context.getKeyInfo()), context);
   }
 
   @Override
@@ -2041,45 +2101,37 @@ public class RpcClient implements ClientProtocol {
         getS3KeyInfoWithVolumeContext(bucketName, keyName, true);
     OmKeyInfo keyInfo = keyInfoWithS3Context.getKeyInfo();
     OmKeyLocationInfoGroup locationGroup = keyInfo.getLatestVersionLocations();
-    NavigableMap<Integer, Long> partSizes = Collections.emptyNavigableMap();
-    if (locationGroup != null && locationGroup.isMultipartKey()) {
-      partSizes = new TreeMap<>();
-      for (OmKeyLocationInfo location : locationGroup.getBlocksLatestVersionOnly()) {
-        int partNumber = location.getPartNumber();
-        if (partNumber > 0) {
-          partSizes.merge(partNumber, location.getLength(), Long::sum);
-        }
-      }
-    }
+    NavigableMap<Integer, Long> partSizes = locationGroup != null && locationGroup.isMultipartKey()
+        ? locationGroup.getPartSizes() : Collections.emptyNavigableMap();
     BucketLayout bucketLayout = keyInfoWithS3Context.getBucketLayout()
         .orElse(BucketLayout.DEFAULT);
     return new S3HeadObjectAttributes(OzoneKey.fromKeyInfo(keyInfo), partSizes, bucketLayout);
   }
 
-  private OmKeyInfo getS3PartOmKeyInfo(String bucketName, String keyName,
+  private static <K extends OzoneKey> S3KeyReadResult<K> toS3KeyReadResult(K key, KeyInfoWithVolumeContext context) {
+    return new S3KeyReadResult<>(key, context.getLifecycleExpiration().orElse(null));
+  }
+
+  private KeyInfoWithVolumeContext getS3PartKeyInfoWithVolumeContext(String bucketName, String keyName,
       int partNumber, boolean isHeadOp) throws IOException {
-    OmKeyInfo keyInfo;
+    KeyInfoWithVolumeContext context;
     if (OzoneManagerVersion.S3_PART_AWARE_GET.isSupportedBy(getOmVersion())) {
-      keyInfo = getS3PartKeyInfo(bucketName, keyName, partNumber, isHeadOp);
+      context = getS3PartKeyInfo(bucketName, keyName, partNumber, isHeadOp);
     } else {
-      keyInfo = getS3KeyInfo(bucketName, keyName, isHeadOp);
-      List<OmKeyLocationInfo> filteredKeyLocationInfo = keyInfo
-          .getLatestVersionLocations().getBlocksLatestVersionOnly().stream()
-          .filter(omKeyLocationInfo -> omKeyLocationInfo.getPartNumber() ==
-                                       partNumber)
-          .collect(Collectors.toList());
-      keyInfo.updateLocationInfoList(filteredKeyLocationInfo, true, true);
-      keyInfo.setDataSize(filteredKeyLocationInfo.stream()
+      context = getS3KeyInfoWithVolumeContext(bucketName, keyName, isHeadOp);
+      OmKeyInfo keyInfo = context.getKeyInfo();
+      OmKeyLocationInfoGroup locations = keyInfo.getLatestVersionLocations();
+      List<OmKeyLocationInfo> partLocations = locations.getBlocksForPart(partNumber);
+      if (locations.isMultipartKey() && partLocations.isEmpty()) {
+        throw new OMException("Cannot read part " + partNumber + " of key " + keyName + " because it does not exist",
+            OMException.ResultCodes.INVALID_PART);
+      }
+      keyInfo.updateLocationInfoList(partLocations, true, true);
+      keyInfo.setDataSize(partLocations.stream()
           .mapToLong(OmKeyLocationInfo::getLength)
           .sum());
     }
-    return keyInfo;
-  }
-
-  @Nonnull
-  private OmKeyInfo getS3KeyInfo(
-      String bucketName, String keyName, boolean isHeadOp) throws IOException {
-    return getS3KeyInfoWithVolumeContext(bucketName, keyName, isHeadOp).getKeyInfo();
+    return context;
   }
 
   @Nonnull
@@ -2106,7 +2158,7 @@ public class RpcClient implements ClientProtocol {
   }
 
   @Nonnull
-  private OmKeyInfo getS3PartKeyInfo(
+  private KeyInfoWithVolumeContext getS3PartKeyInfo(
       String bucketName, String keyName, int partNumber, boolean isHeadOp)
       throws IOException {
     verifyBucketName(bucketName);
@@ -2127,7 +2179,7 @@ public class RpcClient implements ClientProtocol {
     KeyInfoWithVolumeContext keyInfoWithS3Context =
         ozoneManagerClient.getKeyInfo(keyArgs, true);
     keyInfoWithS3Context.getUserPrincipal().ifPresent(this::updateS3Principal);
-    return keyInfoWithS3Context.getKeyInfo();
+    return keyInfoWithS3Context;
   }
 
   @Override
@@ -2177,7 +2229,8 @@ public class RpcClient implements ClientProtocol {
           keyProviderCache.invalidateAll();
           keyProviderCache.cleanUp();
         },
-        clientMetricsHandle);
+        clientMetricsHandle,
+        omClientMetricsHandle);
   }
 
   private static void shutdownExecutor(
@@ -2411,6 +2464,11 @@ public class RpcClient implements ClientProtocol {
   public OmMultipartUploadCompleteInfo completeMultipartUpload(String volumeName, String bucketName, String keyName,
       String uploadID, Map<Integer, String> partsMap, Long expectedDataGeneration, String expectedETag,
       String excludedETag) throws IOException {
+    // Conditional MPU completion and atomic create-if-absent first shipped in 2.2.0.
+    if ((expectedDataGeneration != null || expectedETag != null)
+        && !OzoneManagerVersion.ATOMIC_CREATE_IF_NOT_EXISTS.isSupportedBy(getOmVersion())) {
+      throw new IOException("OzoneManager does not support conditional multipart upload completion.");
+    }
     if (excludedETag != null) {
       checkIfNoneMatchETagSupport();
     }
@@ -2444,25 +2502,13 @@ public class RpcClient implements ClientProtocol {
   }
 
   @Override
-  public void abortS3MultipartUpload(String bucketName, String keyName, String uploadID) throws IOException {
-    if (!OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(getOmVersion())) {
-      abortMultipartUpload(getS3VolumeContext().getOmVolumeArgs().getVolume(), bucketName, keyName, uploadID);
-      return;
-    }
-    verifyBucketName(bucketName);
-    HddsClientUtils.checkNotNull(keyName, uploadID);
-    OmKeyArgs keyArgs = new OmKeyArgs.Builder()
-        .setVolumeName(OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT)
-        .setBucketName(bucketName)
-        .setKeyName(keyName)
-        .setMultipartUploadID(uploadID)
-        .build();
-    ozoneManagerClient.abortMultipartUpload(keyArgs, true);
-  }
-
-  @Override
   public void abortMultipartUpload(String volumeName,
        String bucketName, String keyName, String uploadID) throws IOException {
+    boolean assumeS3Context = volumeName == null
+        && OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(getOmVersion());
+    if (assumeS3Context) {
+      volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
+    }
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     HddsClientUtils.checkNotNull(keyName, uploadID);
@@ -2472,13 +2518,18 @@ public class RpcClient implements ClientProtocol {
         .setKeyName(keyName)
         .setMultipartUploadID(uploadID)
         .build();
-    ozoneManagerClient.abortMultipartUpload(omKeyArgs);
+    ozoneManagerClient.abortMultipartUpload(omKeyArgs, assumeS3Context);
   }
 
   @Override
   public OzoneMultipartUploadPartListParts listParts(String volumeName,
       String bucketName, String keyName, String uploadID, int partNumberMarker,
       int maxParts)  throws IOException {
+    boolean assumeS3Context = volumeName == null
+        && OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(getOmVersion());
+    if (assumeS3Context) {
+      volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
+    }
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     HddsClientUtils.checkNotNull(uploadID);
@@ -2489,13 +2540,14 @@ public class RpcClient implements ClientProtocol {
         " 1 and ranges till 10000");
     OmMultipartUploadListParts omMultipartUploadListParts =
         ozoneManagerClient.listParts(volumeName, bucketName, keyName,
-            uploadID, partNumberMarker, maxParts);
+            uploadID, partNumberMarker, maxParts, assumeS3Context);
 
     OzoneMultipartUploadPartListParts ozoneMultipartUploadPartListParts =
         new OzoneMultipartUploadPartListParts(
             omMultipartUploadListParts.getReplicationConfig(),
             omMultipartUploadListParts.getNextPartNumberMarker(),
-            omMultipartUploadListParts.isTruncated());
+            omMultipartUploadListParts.isTruncated(),
+            omMultipartUploadListParts.getLifecycleAbortInfo());
 
     for (OmPartInfo omPartInfo : omMultipartUploadListParts.getPartInfoList()) {
       ozoneMultipartUploadPartListParts.addPart(
@@ -2511,17 +2563,17 @@ public class RpcClient implements ClientProtocol {
   @Override
   public OzoneMultipartUploadList listMultipartUploads(String volumeName,
       String bucketName, String prefix, String keyMarker, String uploadIdMarker, int maxUploads) throws IOException {
+    boolean assumeS3Context = volumeName == null
+        && OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(getOmVersion());
+    if (assumeS3Context) {
+      volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
+    }
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
 
-    OmMultipartUploadList omMultipartUploadList;
-    if (OzoneManagerVersion.S3_LIST_MULTIPART_UPLOADS_PAGINATION.isSupportedBy(getOmVersion())) {
-      omMultipartUploadList = ozoneManagerClient.listMultipartUploads(volumeName, bucketName, prefix, keyMarker,
-          uploadIdMarker, maxUploads, true);
-    } else {
-      omMultipartUploadList = ozoneManagerClient.listMultipartUploads(volumeName, bucketName, prefix, keyMarker,
-          uploadIdMarker, maxUploads, false);
-    }
+    boolean withPagination = OzoneManagerVersion.S3_LIST_MULTIPART_UPLOADS_PAGINATION.isSupportedBy(getOmVersion());
+    OmMultipartUploadList omMultipartUploadList = ozoneManagerClient.listMultipartUploads(volumeName, bucketName,
+        prefix, keyMarker, uploadIdMarker, maxUploads, withPagination, assumeS3Context);
     List<OzoneMultipartUpload> uploads = omMultipartUploadList.getUploads()
         .stream()
         .map(upload -> new OzoneMultipartUpload(upload.getVolumeName(),
@@ -3014,10 +3066,11 @@ public class RpcClient implements ClientProtocol {
     }
 
     try {
-      return keyProviderCache.get(kmsUri, new Callable<KeyProvider>() {
-        @Override
-        public KeyProvider call() throws Exception {
-          return OzoneKMSUtil.getKeyProvider(conf, kmsUri);
+      return keyProviderCache.get(kmsUri, uri -> {
+        try {
+          return OzoneKMSUtil.getKeyProvider(conf, uri);
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
         }
       });
     } catch (Exception e) {
@@ -3111,8 +3164,13 @@ public class RpcClient implements ClientProtocol {
   @Override
   public OzoneKey headS3Object(String bucketName, String keyName)
       throws IOException {
-    OmKeyInfo keyInfo = getS3KeyInfo(bucketName, keyName, true);
-    return OzoneKey.fromKeyInfo(keyInfo);
+    return headS3ObjectWithExpiration(bucketName, keyName).getKey();
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName) throws IOException {
+    KeyInfoWithVolumeContext context = getS3KeyInfoWithVolumeContext(bucketName, keyName, true);
+    return toS3KeyReadResult(OzoneKey.fromKeyInfo(context.getKeyInfo()), context);
   }
 
   @Override
@@ -3260,6 +3318,11 @@ public class RpcClient implements ClientProtocol {
       throw new IOException("OzoneManager does not support S3 object tagging API");
     }
 
+    boolean assumeS3Context = volumeName == null
+        && OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(getOmVersion());
+    if (assumeS3Context) {
+      volumeName = OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT;
+    }
     verifyVolumeName(volumeName);
     verifyBucketName(bucketName);
     Objects.requireNonNull(keyName, "keyName == null");
@@ -3267,6 +3330,7 @@ public class RpcClient implements ClientProtocol {
         .setVolumeName(volumeName)
         .setBucketName(bucketName)
         .setKeyName(keyName)
+        .setAssumeS3Context(assumeS3Context)
         .build();
     ozoneManagerClient.deleteObjectTagging(keyArgs);
   }

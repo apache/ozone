@@ -116,6 +116,7 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
   private ReplicationConfig clientConfiguredReplicationConfig;
   private boolean securityEnabled;
   private int configuredDnPort;
+  private short filePermission;
   private OzoneConfiguration config;
   private long nextReplicationConfigRefreshTime;
   private long bucketRepConfigRefreshPeriodMS;
@@ -180,6 +181,7 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
 
     clientConfiguredReplicationConfig =
         OzoneClientUtils.getClientConfiguredReplicationConfig(conf);
+    filePermission = OzoneClientUtils.getReportedFilePermission(conf);
 
     if (OmUtils.isOmHAServiceId(conf, omHost)) {
       // omHost is listed as one of the service ids in the config,
@@ -425,7 +427,11 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
     try {
       incrementCounter(Statistic.OBJECTS_QUERY, 1);
       OzoneFileStatus status = bucket.getFileStatus(key, headOp);
-      return toFileStatusAdapter(status, userName, uri, qualifiedPath);
+      // OM has no key for the bucket root, so take the EC policy from the bucket's default replication.
+      String rootEcPolicy = key.isEmpty()
+          ? OzoneClientUtils.getErasureCodingPolicyName(getReplicationConfigWithRefreshCheck()) : "";
+      // An OM without HDDS-15678 still returns the block locations of a head op, without pipelines: ignore them.
+      return toFileStatusAdapter(status, userName, uri, qualifiedPath, !headOp, rootEcPolicy);
 
     } catch (OMException e) {
       if (e.getResult() == OMException.ResultCodes.FILE_NOT_FOUND) {
@@ -461,7 +467,7 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
             .map(status -> toFileStatusAdapter(status, username, uri, workingDir));
       }
       return bucket.listStatusPage(keyName, recursive, startKey, numEntries)
-          .map(status -> toFileStatusAdapter(status, username, uri, workingDir));
+          .map(status -> toFileStatusAdapter(status, username, uri, workingDir, true, ""));
     } catch (OMException e) {
       if (e.getResult() == OMException.ResultCodes.FILE_NOT_FOUND) {
         throw new FileNotFoundException(e.getMessage());
@@ -540,7 +546,7 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
   }
 
   private FileStatusAdapter toFileStatusAdapter(OzoneFileStatus status,
-      String owner, URI defaultUri, Path workingDir) {
+      String owner, URI defaultUri, Path workingDir, boolean withBlockLocations, String rootEcPolicy) {
     OmKeyInfo keyInfo = status.getKeyInfo();
     short replication = (short) keyInfo.getReplicationConfig()
         .getRequiredNodes();
@@ -549,7 +555,7 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
     if (isEc) {
       ecPolicy = keyInfo.getReplicationConfig().getReplication();
     } else {
-      ecPolicy = status.isFile() ? "Replicated" : "";
+      ecPolicy = status.isFile() ? "Replicated" : rootEcPolicy;
     }
     return new FileStatusAdapter(
         keyInfo.getDataSize(),
@@ -561,11 +567,11 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
         status.getBlockSize(),
         keyInfo.getModificationTime(),
         keyInfo.getModificationTime(),
-        status.isDirectory() ? (short) 00777 : (short) 00666,
+        status.isDirectory() ? (short) 00777 : filePermission,
         StringUtils.defaultIfEmpty(keyInfo.getOwnerName(), owner),
         owner,
         null,
-        getBlockLocations(status),
+        getBlockLocations(withBlockLocations ? status : null),
         OzoneClientUtils.isKeyEncrypted(keyInfo),
         isEc,
         ecPolicy
@@ -594,7 +600,7 @@ public class BasicOzoneClientAdapterImpl implements OzoneClientAdapter {
         status.getBlockSize(),
         keyInfo.getModificationTime(),
         keyInfo.getModificationTime(),
-        status.isDirectory() ? (short) 00777 : (short) 00666,
+        status.isDirectory() ? (short) 00777 : filePermission,
         StringUtils.defaultIfEmpty(keyInfo.getOwnerName(), owner),
         owner,
         null,

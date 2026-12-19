@@ -57,6 +57,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -104,6 +105,7 @@ import org.apache.hadoop.ozone.s3.S3GatewayConfigKeys;
 import org.apache.hadoop.ozone.s3.awssdk.S3SDKTestUtils;
 import org.apache.hadoop.ozone.s3.endpoint.S3Owner;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
+import org.apache.hadoop.ozone.s3.util.RFC1123Util;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ozone.test.ClusterForTests;
@@ -116,10 +118,12 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -136,6 +140,7 @@ import software.amazon.awssdk.http.SdkHttpClient;
 import software.amazon.awssdk.http.SdkHttpMethod;
 import software.amazon.awssdk.http.SdkHttpRequest;
 import software.amazon.awssdk.http.apache.ApacheHttpClient;
+import software.amazon.awssdk.services.s3.LegacyMd5Plugin;
 import software.amazon.awssdk.services.s3.S3AsyncClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
@@ -143,6 +148,7 @@ import software.amazon.awssdk.services.s3.model.AbortIncompleteMultipartUpload;
 import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.Bucket;
 import software.amazon.awssdk.services.s3.model.BucketLifecycleConfiguration;
+import software.amazon.awssdk.services.s3.model.BucketType;
 import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.CommonPrefix;
 import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
@@ -153,6 +159,7 @@ import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
 import software.amazon.awssdk.services.s3.model.CopyObjectResponse;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadResponse;
+import software.amazon.awssdk.services.s3.model.DataRedundancy;
 import software.amazon.awssdk.services.s3.model.Delete;
 import software.amazon.awssdk.services.s3.model.DeleteBucketRequest;
 import software.amazon.awssdk.services.s3.model.DeleteBucketTaggingRequest;
@@ -195,6 +202,7 @@ import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.ListPartsRequest;
 import software.amazon.awssdk.services.s3.model.ListPartsResponse;
+import software.amazon.awssdk.services.s3.model.LocationType;
 import software.amazon.awssdk.services.s3.model.MetadataDirective;
 import software.amazon.awssdk.services.s3.model.MultipartUpload;
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
@@ -212,6 +220,7 @@ import software.amazon.awssdk.services.s3.model.PutBucketTaggingRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectTaggingRequest;
+import software.amazon.awssdk.services.s3.model.S3Error;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.model.Tag;
@@ -567,6 +576,25 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     }
   }
 
+  @Test
+  public void testFsoDirectoryContentType() throws Exception {
+    final String bucketName = getBucketName();
+    final String fileKey = "implicit/file";
+    final String explicitDir = "explicit/";
+    createFsoBucket(bucketName);
+    s3Client.putObject(b -> b.bucket(bucketName).key(fileKey).contentType("video/mp4"), RequestBody.fromString("bar"));
+    s3Client.putObject(b -> b.bucket(bucketName).key(explicitDir), RequestBody.empty());
+
+    for (String dirKey : Arrays.asList("implicit/", explicitDir)) {
+      HeadObjectResponse head = s3Client.headObject(b -> b.bucket(bucketName).key(dirKey));
+      assertEquals("application/x-directory", head.contentType());
+      GetObjectResponse get = s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(dirKey)).response();
+      assertEquals("application/x-directory", get.contentType());
+    }
+
+    assertEquals("video/mp4", s3Client.headObject(b -> b.bucket(bucketName).key(fileKey)).contentType());
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"", "bar"})
   public void testPutObjectAsyncWithTrailingChecksum(String content) throws Exception {
@@ -771,7 +799,7 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
 
     List<Tag> tagsPutOrder = Arrays.asList(
         Tag.builder().key("key2").value("val2").build(),
-        Tag.builder().key("key").value("val").build());
+        Tag.builder().key("key").value("a@b").build());
     s3Client.putObjectTagging(b -> b.bucket(bucketName).key(keyName)
         .tagging(Tagging.builder().tagSet(tagsPutOrder).build()));
 
@@ -779,7 +807,7 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     List<Tag> tagSet = taggingResult.tagSet();
     assertEquals(2, tagSet.size());
     assertEquals("key", tagSet.get(0).key());
-    assertEquals("val", tagSet.get(0).value());
+    assertEquals("a@b", tagSet.get(0).value());
     assertEquals("key2", tagSet.get(1).key());
     assertEquals("val2", tagSet.get(1).value());
   }
@@ -816,6 +844,23 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         () -> s3Client.getBucketTagging(GetBucketTaggingRequest.builder().bucket(bucketName).build()));
     assertEquals(404, afterDelete.statusCode());
     assertEquals("NoSuchTagSet", afterDelete.awsErrorDetails().errorCode());
+  }
+
+  @Test
+  public void testCreateBucketWithTags() {
+    final String bucketName = getBucketName();
+    s3Client.createBucket(b -> b.bucket(bucketName)
+        .createBucketConfiguration(c -> c.tags(
+            Tag.builder().key("tag-key1").value("tag-value1").build(),
+            Tag.builder().key("tag-key2").value("tag-value2").build())));
+
+    GetBucketTaggingResponse taggingResult = s3Client.getBucketTagging(
+        GetBucketTaggingRequest.builder().bucket(bucketName).build());
+    Map<String, String> actualTags = taggingResult.tagSet().stream()
+        .collect(Collectors.toMap(Tag::key, Tag::value));
+    assertEquals(2, actualTags.size());
+    assertEquals("tag-value1", actualTags.get("tag-key1"));
+    assertEquals("tag-value2", actualTags.get("tag-key2"));
   }
 
   @Test
@@ -1024,6 +1069,41 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         b -> b.bucket(bucketName).key(keyName)));
   }
 
+  @ParameterizedTest
+  @EnumSource(BucketLayout.class)
+  public void testDeleteObjectsWithMixedETags(BucketLayout layout) throws Exception {
+    final String bucketName = getBucketName();
+    try (OzoneClient client = cluster.newClient()) {
+      client.getObjectStore().getS3Volume().createBucket(bucketName,
+          BucketArgs.newBuilder().setBucketLayout(layout).build());
+    }
+    String staleETag = s3Client.putObject(
+        b -> b.bucket(bucketName).key("overwritten"), RequestBody.fromString("old")).eTag();
+    String currentETag = s3Client.putObject(
+        b -> b.bucket(bucketName).key("overwritten"), RequestBody.fromString("new")).eTag();
+    String matchingETag = s3Client.putObject(
+        b -> b.bucket(bucketName).key("match"), RequestBody.fromString("match")).eTag();
+    s3Client.putObject(b -> b.bucket(bucketName).key("plain"), RequestBody.fromString("plain"));
+    s3Client.putObject(b -> b.bucket(bucketName).key("wildcard"), RequestBody.fromString("wildcard"));
+
+    DeleteObjectsResponse response = s3Client.deleteObjects(b -> b.bucket(bucketName).delete(d -> d.objects(
+        ObjectIdentifier.builder().key("overwritten").eTag(staleETag).build(),
+        ObjectIdentifier.builder().key("plain").build(),
+        ObjectIdentifier.builder().key("match").eTag(matchingETag).build(),
+        ObjectIdentifier.builder().key("missing-with-condition").eTag("*").build(),
+        ObjectIdentifier.builder().key("wildcard").eTag("*").build(),
+        ObjectIdentifier.builder().key("missing").build())));
+
+    assertThat(response.deleted()).extracting(DeletedObject::key)
+        .containsExactlyInAnyOrder("plain", "match", "wildcard", "missing");
+    assertThat(response.errors()).extracting(S3Error::key)
+        .containsExactlyInAnyOrder("overwritten", "missing-with-condition");
+    assertThat(response.errors()).extracting(S3Error::code).containsOnly("PreconditionFailed");
+    List<S3Object> remaining = s3Client.listObjectsV2(b -> b.bucket(bucketName)).contents();
+    assertThat(remaining).extracting(S3Object::key).containsExactly("overwritten");
+    assertEquals(currentETag, remaining.get(0).eTag());
+  }
+
   @Test
   public void testAbortMultipartUploadWithEmptyUploadIdKeepsObject() {
     final String bucketName = getBucketName();
@@ -1109,10 +1189,23 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     S3Exception exception = assertThrows(S3Exception.class,
         () -> s3Client.getObjectAsBytes(
             b -> b.bucket(bucketName).key(keyName)
-                .ifModifiedSince(headObjectResponse.lastModified()
-                    .plusSeconds(60))));
+                .ifModifiedSince(headObjectResponse.lastModified())));
 
     assertEquals(304, exception.statusCode());
+  }
+
+  @Test
+  public void testGetObjectIfModifiedSinceFutureDateIsIgnored() {
+    final String bucketName = getBucketName();
+    final String keyName = getKeyName();
+    final String content = "bar";
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key(keyName), RequestBody.fromString(content));
+
+    ResponseBytes<GetObjectResponse> response = s3Client.getObjectAsBytes(
+        b -> b.bucket(bucketName).key(keyName).ifModifiedSince(Instant.now().plusSeconds(86400)));
+
+    assertEquals(content, response.asUtf8String());
   }
 
   /**
@@ -1619,6 +1712,56 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
 
     // Verify the object was not uploaded
     assertThrows(NoSuchKeyException.class, () -> s3Client.headObject(b -> b.bucket(bucketName).key(keyName)));
+  }
+
+  @Test
+  public void testDeleteObjectsWithMD5Header() {
+    final String bucketName = getBucketName();
+    final String keyName = getKeyName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key(keyName), RequestBody.fromString("bar"));
+
+    // SDK 2.30+ sends a CRC32 checksum instead of Content-MD5 by default; LegacyMd5Plugin restores Content-MD5.
+    List<String> sentContentMD5 = new ArrayList<>();
+    ExecutionInterceptor interceptor = new ExecutionInterceptor() {
+      @Override
+      public void beforeTransmission(Context.BeforeTransmission context, ExecutionAttributes executionAttributes) {
+        context.httpRequest().firstMatchingHeader(S3Consts.CHECKSUM_HEADER).ifPresent(sentContentMD5::add);
+      }
+    };
+
+    DeleteObjectsResponse response = s3Client.deleteObjects(b -> b.bucket(bucketName)
+        .delete(d -> d.objects(ObjectIdentifier.builder().key(keyName).build()))
+        .overrideConfiguration(o -> o.addPlugin(LegacyMd5Plugin.create())
+            .addPlugin(c -> c.overrideConfiguration(overrides -> overrides.addExecutionInterceptor(interceptor)))));
+
+    assertThat(sentContentMD5).hasSize(1);
+    assertThat(response.errors()).isEmpty();
+    assertThat(response.deleted()).extracting(DeletedObject::key).containsExactly(keyName);
+    assertThrows(NoSuchKeyException.class, () -> s3Client.headObject(b -> b.bucket(bucketName).key(keyName)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("wrongContentMD5Provider")
+  public void testDeleteObjectsWithWrongMD5Header(String contentMD5, String expectedErrorCode) {
+    final String bucketName = getBucketName();
+    final String keyName = getKeyName();
+    final String content = "bar";
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key(keyName), RequestBody.fromString(content));
+
+    S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.deleteObjects(b -> b
+        .bucket(bucketName)
+        .delete(d -> d.objects(ObjectIdentifier.builder().key(keyName).build()))
+        .overrideConfiguration(c -> c.putHeader(S3Consts.CHECKSUM_HEADER, contentMD5))));
+
+    assertEquals(400, exception.statusCode());
+    assertEquals(expectedErrorCode, exception.awsErrorDetails().errorCode());
+
+    HeadObjectResponse head = s3Client.headObject(b -> b.bucket(bucketName).key(keyName));
+    assertEquals("\"37b51d194a7513e45b56f6524f2d51f2\"", head.eTag());
+    assertEquals(content.length(), head.contentLength());
+    assertEquals(content, s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)).asUtf8String());
   }
 
   @Test
@@ -2156,6 +2299,101 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertThat(v2AfterPrefix.contents()).isEmpty();
   }
 
+  @ParameterizedTest
+  @EnumSource(value = BucketLayout.class, names = {"OBJECT_STORE", "FILE_SYSTEM_OPTIMIZED"})
+  @Timeout(120)
+  public void testListObjectsSlashPrefix(BucketLayout layout) throws Exception {
+    final String bucketName = getBucketName("slash-prefix");
+    try (OzoneClient ozoneClient = cluster.newClient()) {
+      ozoneClient.getObjectStore().getS3Volume().createBucket(bucketName,
+          BucketArgs.newBuilder().setBucketLayout(layout).build());
+    }
+    s3Client.putObject(b -> b.bucket(bucketName).key(".cache/0"), RequestBody.fromString("x"));
+
+    ListObjectsV2Response v2 = s3Client.listObjectsV2(b -> b.bucket(bucketName).prefix("/"));
+    assertThat(v2.contents()).isEmpty();
+    if (layout == BucketLayout.OBJECT_STORE) {
+      ListObjectsV2Response afterSlash = s3Client.listObjectsV2(b -> b.bucket(bucketName).startAfter("/"));
+      assertThat(afterSlash.contents()).isEmpty();
+    }
+  }
+
+  /**
+   * FSO removes the leading "/" from key names, so only an OBS bucket can have a key matching Prefix "/".
+   */
+  @Test
+  @Timeout(120)
+  public void testListObjectsSlashPrefixMatchesKey() throws Exception {
+    final String bucketName = getBucketName("slash-prefix-key");
+    try (OzoneClient ozoneClient = cluster.newClient()) {
+      ozoneClient.getObjectStore().getS3Volume().createBucket(bucketName,
+          BucketArgs.newBuilder().setBucketLayout(BucketLayout.OBJECT_STORE).build());
+    }
+    s3Client.putObject(b -> b.bucket(bucketName).key(".cache/0"), RequestBody.fromString("x"));
+    s3Client.putObject(b -> b.bucket(bucketName).key("/keep"), RequestBody.fromString("x"));
+
+    ListObjectsV2Response v2 = s3Client.listObjectsV2(b -> b.bucket(bucketName).prefix("/"));
+    assertThat(v2.contents()).extracting(S3Object::key).containsExactly("/keep");
+
+    ListObjectsV2Response afterSlash = s3Client.listObjectsV2(b -> b.bucket(bucketName).startAfter("/"));
+    assertThat(afterSlash.contents()).extracting(S3Object::key).containsExactly("/keep");
+  }
+
+  @Test
+  public void testListObjectsLeadingSlashDelimiter() throws Exception {
+    final String bucketName = getBucketName("leading-slash");
+    try (OzoneClient ozoneClient = cluster.newClient()) {
+      ozoneClient.getObjectStore().getS3Volume().createBucket(bucketName,
+          BucketArgs.newBuilder().setBucketLayout(BucketLayout.OBJECT_STORE).build());
+    }
+    for (String key : Arrays.asList("//double", "/leading", "/leading/x", "m")) {
+      s3Client.putObject(b -> b.bucket(bucketName).key(key), RequestBody.fromString("x"));
+    }
+
+    ListObjectsV2Response response = s3Client.listObjectsV2(b -> b.bucket(bucketName).delimiter("/"));
+    assertThat(response.commonPrefixes()).extracting(p -> p.prefix()).containsExactly("/");
+    assertThat(response.contents()).extracting(S3Object::key).containsExactly("m");
+
+    ListObjectsV2Response first = s3Client.listObjectsV2(b -> b.bucket(bucketName).delimiter("/").maxKeys(1));
+    assertThat(first.commonPrefixes()).extracting(p -> p.prefix()).containsExactly("/");
+    assertThat(first.isTruncated()).isTrue();
+    ListObjectsV2Response second = s3Client.listObjectsV2(
+        b -> b.bucket(bucketName).delimiter("/").maxKeys(1).continuationToken(first.nextContinuationToken()));
+    assertThat(second.commonPrefixes()).isEmpty();
+    assertThat(second.contents()).extracting(S3Object::key).containsExactly("m");
+    assertThat(second.isTruncated()).isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "/", "//d"})
+  public void testListObjectsLastCommonPrefixFillsPage(String prefix) throws Exception {
+    final String bucketName = getBucketName("last-common-prefix");
+    try (OzoneClient ozoneClient = cluster.newClient()) {
+      ozoneClient.getObjectStore().getS3Volume().createBucket(bucketName,
+          BucketArgs.newBuilder().setBucketLayout(BucketLayout.OBJECT_STORE).build());
+    }
+    s3Client.putObject(b -> b.bucket(bucketName).key(prefix + "dir/a"), RequestBody.fromString("x"));
+    s3Client.putObject(b -> b.bucket(bucketName).key(prefix + "dir/b"), RequestBody.fromString("x"));
+
+    ListObjectsV2Response response = s3Client.listObjectsV2(
+        b -> b.bucket(bucketName).prefix(prefix).delimiter("/").maxKeys(1));
+    assertThat(response.commonPrefixes()).extracting(p -> p.prefix()).containsExactly(prefix + "dir/");
+    assertThat(response.contents()).isEmpty();
+    assertThat(response.isTruncated()).isFalse();
+    assertThat(response.nextContinuationToken()).isNull();
+
+    s3Client.putObject(b -> b.bucket(bucketName).key(prefix + "tail"), RequestBody.fromString("x"));
+    ListObjectsV2Response first = s3Client.listObjectsV2(
+        b -> b.bucket(bucketName).prefix(prefix).delimiter("/").maxKeys(1));
+    assertThat(first.commonPrefixes()).extracting(p -> p.prefix()).containsExactly(prefix + "dir/");
+    assertThat(first.isTruncated()).isTrue();
+    ListObjectsV2Response second = s3Client.listObjectsV2(b -> b.bucket(bucketName).prefix(prefix).delimiter("/")
+        .maxKeys(1).continuationToken(first.nextContinuationToken()));
+    assertThat(second.commonPrefixes()).isEmpty();
+    assertThat(second.contents()).extracting(S3Object::key).containsExactly(prefix + "tail");
+    assertThat(second.isTruncated()).isFalse();
+  }
+
   private void testListObjectsMany(boolean isListV2) throws Exception {
     final String bucketName = getBucketName();
     s3Client.createBucket(b -> b.bucket(bucketName));
@@ -2606,6 +2844,45 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.copyObject(copyReq));
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"match, true, false", "match, false, true", "none-match, true, true", "none-match, false, false"})
+  public void testUploadPartCopySourceETag(String condition, boolean matching, boolean rejected) {
+    final String bucketName = getBucketName();
+    final String sourceKey = getKeyName("source");
+    final String destKey = getKeyName("dest");
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    final String sourceETag = s3Client.putObject(b -> b.bucket(bucketName).key(sourceKey),
+        RequestBody.fromString("copy-source-content")).eTag();
+    final String uploadId = s3Client.createMultipartUpload(b -> b.bucket(bucketName).key(destKey)).uploadId();
+    try {
+      UploadPartCopyRequest.Builder request = UploadPartCopyRequest.builder()
+          .sourceBucket(bucketName)
+          .sourceKey(sourceKey)
+          .destinationBucket(bucketName)
+          .destinationKey(destKey)
+          .uploadId(uploadId)
+          .partNumber(1);
+      String conditionalETag = matching ? sourceETag : "\"wrong-etag\"";
+      if ("match".equals(condition)) {
+        request.copySourceIfMatch(conditionalETag);
+      } else {
+        request.copySourceIfNoneMatch(conditionalETag);
+      }
+      if (rejected) {
+        S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.uploadPartCopy(request.build()));
+        assertEquals(412, exception.statusCode());
+        assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+        assertTrue(s3Client.listParts(b -> b.bucket(bucketName).key(destKey).uploadId(uploadId)).parts().isEmpty());
+      } else {
+        UploadPartCopyResponse response = s3Client.uploadPartCopy(request.build());
+        assertEquals(sourceETag, response.copyPartResult().eTag());
+        assertEquals(1, s3Client.listParts(b -> b.bucket(bucketName).key(destKey).uploadId(uploadId)).parts().size());
+      }
+    } finally {
+      s3Client.abortMultipartUpload(b -> b.bucket(bucketName).key(destKey).uploadId(uploadId));
+    }
   }
 
   @Test
@@ -4014,6 +4291,67 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertEquals(S3ErrorTable.NO_SUCH_BUCKET.getCode(), noBucket.awsErrorDetails().errorCode());
   }
 
+  /**
+   * HeadObject and GetObject return x-amz-expiration for a key that an enabled lifecycle Expiration rule applies to.
+   */
+  @Test
+  public void testObjectExpirationHeader() {
+    final String bucketName = getBucketName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key("logs/a"), RequestBody.fromString("a"));
+    s3Client.putObject(b -> b.bucket(bucketName).key("data/a"), RequestBody.fromString("a"));
+    LifecycleRule rule = LifecycleRule.builder()
+        .id("expire-logs")
+        .prefix("logs/")
+        .status(ExpirationStatus.ENABLED)
+        .expiration(LifecycleExpiration.builder().days(30).build())
+        .build();
+    s3Client.putBucketLifecycleConfiguration(b -> b
+        .bucket(bucketName)
+        .lifecycleConfiguration(BucketLifecycleConfiguration.builder().rules(rule).build()));
+
+    HeadObjectResponse head = s3Client.headObject(b -> b.bucket(bucketName).key("logs/a"));
+    // The modification time plus 30 days, rounded up to the next midnight UTC.
+    Instant expiryDate = head.lastModified().plus(30, ChronoUnit.DAYS).truncatedTo(ChronoUnit.DAYS)
+        .plus(1, ChronoUnit.DAYS);
+    String expected = "expiry-date=\"" + RFC1123Util.FORMAT.format(expiryDate.atZone(ZoneId.of("GMT")))
+        + "\", rule-id=\"expire-logs\"";
+    assertEquals(expected, head.expiration());
+    assertEquals(expected, s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key("logs/a")).response().expiration());
+
+    // No rule applies to a key outside the prefix.
+    assertNull(s3Client.headObject(b -> b.bucket(bucketName).key("data/a")).expiration());
+    assertNull(s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key("data/a")).response().expiration());
+  }
+
+  /**
+   * PutObject returns x-amz-expiration for a key that an enabled lifecycle Expiration rule applies to, computed by OM
+   * on commit the same way as for HeadObject.
+   */
+  @Test
+  public void testPutObjectExpirationHeader() {
+    final String bucketName = getBucketName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    LifecycleRule rule = LifecycleRule.builder()
+        .id("expire logs")
+        .prefix("logs/")
+        .status(ExpirationStatus.ENABLED)
+        .expiration(LifecycleExpiration.builder().days(30).build())
+        .build();
+    s3Client.putBucketLifecycleConfiguration(b -> b
+        .bucket(bucketName)
+        .lifecycleConfiguration(BucketLifecycleConfiguration.builder().rules(rule).build()));
+
+    PutObjectResponse put = s3Client.putObject(b -> b.bucket(bucketName).key("logs/a"), RequestBody.fromString("a"));
+    assertNotNull(put.expiration());
+    // As in AWS S3, the rule ID is URL-encoded.
+    assertThat(put.expiration()).endsWith("rule-id=\"expire%20logs\"");
+    assertEquals(s3Client.headObject(b -> b.bucket(bucketName).key("logs/a")).expiration(), put.expiration());
+
+    // No rule applies to a key outside the prefix.
+    assertNull(s3Client.putObject(b -> b.bucket(bucketName).key("data/a"), RequestBody.fromString("a")).expiration());
+  }
+
   @Test
   public void testS3LifecycleConfigurationGet() {
     final String bucketName = getBucketName();
@@ -4179,9 +4517,18 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         b -> b.bucket(bucketName).key(nonMatchingOldKey));
 
     String matchingRecentKey = "temp/recent-file.txt";
-    s3Client.createMultipartUpload(b -> b.bucket(bucketName).key(matchingRecentKey));
+    CreateMultipartUploadResponse mpu3 = s3Client.createMultipartUpload(
+        b -> b.bucket(bucketName).key(matchingRecentKey));
 
     assertEquals(3, s3Client.listMultipartUploads(b -> b.bucket(bucketName)).uploads().size());
+
+    // Without a lifecycle configuration neither response has the abort headers.
+    assertNull(mpu3.abortDate());
+    assertNull(mpu3.abortRuleId());
+    ListPartsResponse partsWithoutRule = s3Client.listParts(
+        b -> b.bucket(bucketName).key(matchingRecentKey).uploadId(mpu3.uploadId()));
+    assertNull(partsWithoutRule.abortDate());
+    assertNull(partsWithoutRule.abortRuleId());
 
     // Backdate 2 MPUs to 2 days ago
     long oldCreationTime = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(2);
@@ -4206,6 +4553,21 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
             .rules(rule)
             .build()));
 
+    // ListParts of the existing upload follows the configuration that is current now.
+    ListPartsResponse partsWithRule = s3Client.listParts(
+        b -> b.bucket(bucketName).key(matchingRecentKey).uploadId(mpu3.uploadId()));
+    assertEquals(expectedAbortDate(metadataManager, s3VolumeName, bucketName, matchingRecentKey, mpu3.uploadId()),
+        partsWithRule.abortDate());
+    assertEquals("abort-temp-uploads", partsWithRule.abortRuleId());
+
+    // CreateMultipartUpload returns the same headers. Abort the upload so that the counts below still hold.
+    String newKey = "temp/new-file.txt";
+    CreateMultipartUploadResponse mpu4 = s3Client.createMultipartUpload(b -> b.bucket(bucketName).key(newKey));
+    assertEquals(expectedAbortDate(metadataManager, s3VolumeName, bucketName, newKey, mpu4.uploadId()),
+        mpu4.abortDate());
+    assertEquals("abort-temp-uploads", mpu4.abortRuleId());
+    s3Client.abortMultipartUpload(b -> b.bucket(bucketName).key(newKey).uploadId(mpu4.uploadId()));
+
     // Trigger lifecycle service
     lifecycleService.runPeriodicalTaskNow();
 
@@ -4223,6 +4585,16 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertFalse(remainingKeys.contains(matchingOldKey), "Old MPU with matching prefix should be aborted");
     assertTrue(remainingKeys.contains(nonMatchingOldKey), "Old MPU with non-matching prefix should remain");
     assertTrue(remainingKeys.contains(matchingRecentKey), "Recent MPU should remain");
+  }
+
+  /**
+   * The abort date of a multipart upload under a rule with DaysAfterInitiation 1: the header has whole seconds.
+   */
+  private static Instant expectedAbortDate(OMMetadataManager metadataManager, String volumeName, String bucketName,
+      String keyName, String uploadId) throws IOException {
+    long creationTime = metadataManager.getMultipartInfoTable()
+        .get(metadataManager.getMultipartKey(volumeName, bucketName, keyName, uploadId)).getCreationTime();
+    return Instant.ofEpochMilli(creationTime).plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
   }
 
   private void updateMpuCreationTime(OMMetadataManager metadataManager,
@@ -4567,7 +4939,6 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
 
     assertEquals(bucketName, createMultipartUploadResponse.bucket());
     assertEquals(key, createMultipartUploadResponse.key());
-    // TODO: Once bucket lifecycle configuration is supported, should check for "abortDate" and "abortRuleId"
 
     return createMultipartUploadResponse.uploadId();
   }
@@ -5692,6 +6063,51 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         assertThat(allBuckets).contains(fsoBucketName);
       } finally {
         deleteFsoBucket(fsoBucketName);
+      }
+    }
+
+    /**
+     * Verifies that CreateBucket with bucket type Directory creates an FSO bucket
+     * and supports object operations on nested paths.
+     */
+    @Test
+    public void testCreateDirectoryBucket() throws Exception {
+      final String bucketName = uniqueObjectName();
+      final String nestedKey = "dir1/dir2/object1";
+      final String content = "directory-bucket-content";
+
+      s3Client.createBucket(b -> b.bucket(bucketName)
+          .createBucketConfiguration(c -> c
+              .location(l -> l.type(LocationType.AVAILABILITY_ZONE).name("usw2-az1"))
+              .bucket(i -> i.type(BucketType.DIRECTORY).dataRedundancy(DataRedundancy.SINGLE_AVAILABILITY_ZONE))));
+      try {
+        try (OzoneClient ozoneClient = cluster.newClient()) {
+          assertEquals(BucketLayout.FILE_SYSTEM_OPTIMIZED,
+              ozoneClient.getObjectStore().getS3Bucket(bucketName).getBucketLayout());
+        }
+
+        ListDirectoryBucketsResponse response = s3Client.listDirectoryBuckets(
+            ListDirectoryBucketsRequest.builder()
+                .maxDirectoryBuckets(1000)
+                .build());
+        assertThat(response.buckets()).extracting(Bucket::name).contains(bucketName);
+
+        s3Client.putObject(b -> b.bucket(bucketName).key(nestedKey), RequestBody.fromString(content));
+        assertEquals(content,
+            s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(nestedKey)).asUtf8String());
+
+        ListObjectsV2Response listResponse = s3Client.listObjectsV2(
+            b -> b.bucket(bucketName).prefix("dir1/"));
+        assertThat(listResponse.contents()).extracting(S3Object::key).contains(nestedKey);
+
+        s3Client.deleteObject(b -> b.bucket(bucketName).key(nestedKey));
+        assertThrows(NoSuchKeyException.class,
+            () -> s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(nestedKey)));
+      } finally {
+        s3Client.deleteObject(b -> b.bucket(bucketName).key(nestedKey));
+        s3Client.deleteObject(b -> b.bucket(bucketName).key("dir1/dir2/"));
+        s3Client.deleteObject(b -> b.bucket(bucketName).key("dir1/"));
+        s3Client.deleteBucket(b -> b.bucket(bucketName));
       }
     }
   }

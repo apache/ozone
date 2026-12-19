@@ -36,7 +36,6 @@ import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PartInfo;
 import static org.apache.hadoop.ozone.util.MetricUtil.captureLatencyNs;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.ServiceException;
@@ -49,8 +48,6 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.ImmutablePair;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.fs.SafeModeAction;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -59,7 +56,6 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos.TransferLeadershipReques
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.TransferLeadershipResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.UpgradeFinalizationStatus;
 import org.apache.hadoop.hdds.scm.protocolPB.OzonePBHelper;
-import org.apache.hadoop.hdds.utils.FaultInjector;
 import org.apache.hadoop.hdds.utils.db.cache.TableCacheUpdateTracker;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine;
 import org.apache.hadoop.ozone.ClientVersion;
@@ -100,6 +96,7 @@ import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.helpers.TenantStateList;
 import org.apache.hadoop.ozone.om.helpers.TenantUserInfoValue;
 import org.apache.hadoop.ozone.om.helpers.TenantUserList;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
@@ -203,7 +200,6 @@ public class OzoneManagerRequestHandler implements RequestHandler {
   static final Logger LOG =
       LoggerFactory.getLogger(OzoneManagerRequestHandler.class);
   private final OzoneManager impl;
-  private FaultInjector injector;
 
   public OzoneManagerRequestHandler(OzoneManager om) {
     this.impl = om;
@@ -263,12 +259,12 @@ public class OzoneManagerRequestHandler implements RequestHandler {
         break;
       case ListMultiPartUploadParts:
         MultipartUploadListPartsResponse listPartsResponse =
-            listParts(request.getListMultipartUploadPartsRequest());
+            listParts(request.getListMultipartUploadPartsRequest(), request.getAssumeS3Context());
         responseBuilder.setListMultipartUploadPartsResponse(listPartsResponse);
         break;
       case ListMultipartUploads:
         ListMultipartUploadsResponse response =
-            listMultipartUploads(request.getListMultipartUploadsRequest());
+            listMultipartUploads(request.getListMultipartUploadsRequest(), request.getAssumeS3Context());
         responseBuilder.setListMultipartUploadsResponse(response);
         break;
       case ListOpenFiles:
@@ -487,7 +483,6 @@ public class OzoneManagerRequestHandler implements RequestHandler {
 
   @Override
   public OMClientResponse handleWriteRequestImpl(OMRequest omRequest, ExecutionContext context) throws IOException {
-    injectPause();
     OMClientRequest omClientRequest =
         OzoneManagerRatisUtils.createClientRequest(omRequest, impl);
     try (TableCacheUpdateTracker tracker = TableCacheUpdateTracker.track()) {
@@ -502,27 +497,6 @@ public class OzoneManagerRequestHandler implements RequestHandler {
       OMAuditLogger.log(omClientRequest.getAuditBuilder(), omClientRequest, getOzoneManager(), context.getTermIndex(),
           th);
       throw th;
-    }
-  }
-
-  @VisibleForTesting
-  public void setInjector(FaultInjector injector) {
-    this.injector = injector;
-  }
-
-  @VisibleForTesting
-  public FaultInjector getInjector() {
-    return injector;
-  }
-
-  /**
-   * Inject pause for test only.
-   *
-   * @throws IOException
-   */
-  private void injectPause() throws IOException {
-    if (injector != null) {
-      injector.pause();
     }
   }
 
@@ -896,19 +870,19 @@ public class OzoneManagerRequestHandler implements RequestHandler {
     }
 
     // Put volume and bucket pairs into a set to avoid duplicates.
-    HashSet<Pair<String, String>> volumeBucketSet = new HashSet<>();
+    HashSet<VolumeBucket> volumeBucketSet = new HashSet<>();
     List<KeyInfo> keys = resp.getListKeysResponse().getKeyInfoList();
     for (KeyInfo key : keys) {
       if (key.hasVolumeName() && key.hasBucketName()) {
         volumeBucketSet.add(
-            new ImmutablePair<>(key.getVolumeName(), key.getBucketName()));
+            new VolumeBucket(key.getVolumeName(), key.getBucketName()));
       }
     }
 
-    for (Pair<String, String> volumeBucket : volumeBucketSet) {
+    for (VolumeBucket volumeBucket : volumeBucketSet) {
       // If any of the buckets have a non legacy layout, then the client is
       // not compatible with the response.
-      if (!ctx.getBucketLayout(volumeBucket.getLeft(), volumeBucket.getRight())
+      if (!ctx.getBucketLayout(volumeBucket.getVolumeName(), volumeBucket.getBucketName())
           .isLegacy()) {
         resp = resp.toBuilder()
             .setStatus(Status.NOT_SUPPORTED_OPERATION)
@@ -969,21 +943,21 @@ public class OzoneManagerRequestHandler implements RequestHandler {
     // Add the volume and bucket pairs to a set to avoid duplicates.
     List<RepeatedKeyInfo> repeatedKeys =
         resp.getListTrashResponse().getDeletedKeysList();
-    HashSet<Pair<String, String>> volumeBucketSet = new HashSet<>();
+    HashSet<VolumeBucket> volumeBucketSet = new HashSet<>();
 
     for (RepeatedKeyInfo repeatedKey : repeatedKeys) {
       for (KeyInfo key : repeatedKey.getKeyInfoList()) {
         if (key.hasVolumeName() && key.hasBucketName()) {
           volumeBucketSet.add(
-              new ImmutablePair<>(key.getVolumeName(), key.getBucketName()));
+              new VolumeBucket(key.getVolumeName(), key.getBucketName()));
         }
       }
     }
 
     // If any of the keys is present inside a bucket using a non LEGACY bucket
     // layout, then the client needs to be upgraded before proceeding.
-    for (Pair<String, String> volumeBucket : volumeBucketSet) {
-      if (!ctx.getBucketLayout(volumeBucket.getLeft(), volumeBucket.getRight())
+    for (VolumeBucket volumeBucket : volumeBucketSet) {
+      if (!ctx.getBucketLayout(volumeBucket.getVolumeName(), volumeBucket.getBucketName())
           .isLegacy()) {
         resp = resp.toBuilder()
             .setStatus(Status.NOT_SUPPORTED_OPERATION)
@@ -1067,7 +1041,7 @@ public class OzoneManagerRequestHandler implements RequestHandler {
   }
 
   private MultipartUploadListPartsResponse listParts(
-      MultipartUploadListPartsRequest multipartUploadListPartsRequest)
+      MultipartUploadListPartsRequest multipartUploadListPartsRequest, boolean assumeS3Context)
       throws IOException {
 
     MultipartUploadListPartsResponse.Builder response =
@@ -1079,7 +1053,7 @@ public class OzoneManagerRequestHandler implements RequestHandler {
             multipartUploadListPartsRequest.getKey(),
             multipartUploadListPartsRequest.getUploadID(),
             multipartUploadListPartsRequest.getPartNumbermarker(),
-            multipartUploadListPartsRequest.getMaxParts());
+            multipartUploadListPartsRequest.getMaxParts(), assumeS3Context);
 
     List<OmPartInfo> omPartInfoList =
         omMultipartUploadListParts.getPartInfoList();
@@ -1104,6 +1078,9 @@ public class OzoneManagerRequestHandler implements RequestHandler {
     response.setNextPartNumberMarker(
         omMultipartUploadListParts.getNextPartNumberMarker());
     response.setIsTruncated(omMultipartUploadListParts.isTruncated());
+    if (omMultipartUploadListParts.getLifecycleAbortInfo() != null) {
+      response.setLifecycleAbort(omMultipartUploadListParts.getLifecycleAbortInfo().getProtobuf());
+    }
 
     return response.addAllPartsList(partInfoList).build();
 
@@ -1111,12 +1088,12 @@ public class OzoneManagerRequestHandler implements RequestHandler {
   }
 
   private ListMultipartUploadsResponse listMultipartUploads(
-      ListMultipartUploadsRequest request)
+      ListMultipartUploadsRequest request, boolean assumeS3Context)
       throws IOException {
 
-    OmMultipartUploadList omMultipartUploadList = impl.listMultipartUploads(request.getVolume(), request.getBucket(),
-        request.getPrefix(),
-        request.getKeyMarker(), request.getUploadIdMarker(), request.getMaxUploads(), request.getWithPagination());
+    OmMultipartUploadList omMultipartUploadList = impl.listMultipartUploads(request.getVolume(),
+        request.getBucket(), request.getPrefix(), request.getKeyMarker(), request.getUploadIdMarker(),
+        request.getMaxUploads(), request.getWithPagination(), assumeS3Context);
 
     List<MultipartUploadInfo> info = omMultipartUploadList
         .getUploads()
@@ -1499,22 +1476,22 @@ public class OzoneManagerRequestHandler implements RequestHandler {
     // Add the volume and bucket pairs to a set to avoid duplicate entries.
     List<OzoneFileStatusProto> statuses =
         resp.getListStatusResponse().getStatusesList();
-    HashSet<Pair<String, String>> volumeBucketSet = new HashSet<>();
+    HashSet<VolumeBucket> volumeBucketSet = new HashSet<>();
 
     for (OzoneFileStatusProto status : statuses) {
       KeyInfo keyInfo = status.getKeyInfo();
       if (keyInfo.hasVolumeName() && keyInfo.hasBucketName()) {
         volumeBucketSet.add(
-            new ImmutablePair<>(keyInfo.getVolumeName(),
+            new VolumeBucket(keyInfo.getVolumeName(),
                 keyInfo.getBucketName()));
       }
     }
 
     // If any of the keys are present in a bucket with a non LEGACY bucket
     // layout, then the client needs to be upgraded before proceeding.
-    for (Pair<String, String> volumeBucket : volumeBucketSet) {
-      if (!ctx.getBucketLayout(volumeBucket.getLeft(),
-          volumeBucket.getRight()).isLegacy()) {
+    for (VolumeBucket volumeBucket : volumeBucketSet) {
+      if (!ctx.getBucketLayout(volumeBucket.getVolumeName(),
+          volumeBucket.getBucketName()).isLegacy()) {
         resp = resp.toBuilder()
             .setStatus(Status.NOT_SUPPORTED_OPERATION)
             .setMessage("The list of keys is present in a bucket using bucket"

@@ -74,6 +74,30 @@ public class OMBucketDeleteRequest extends OMClientRequest {
   }
 
   @Override
+  public OMRequest preExecute(OzoneManager ozoneManager) throws IOException {
+    final OMRequest omRequest = super.preExecute(ozoneManager);
+
+    if (ozoneManager.getAclsEnabled()) {
+      final String volumeName = omRequest.getDeleteBucketRequest().getVolumeName();
+      final String bucketName = omRequest.getDeleteBucketRequest().getBucketName();
+      try {
+        checkAcls(ozoneManager, OzoneObj.ResourceType.BUCKET,
+            OzoneObj.StoreType.OZONE, IAccessAuthorizer.ACLType.DELETE,
+            volumeName, bucketName, null);
+      } catch (IOException ex) {
+        Map<String, String> auditMap = buildVolumeAuditMap(volumeName);
+        auditMap.put(OzoneConsts.BUCKET, bucketName);
+        markForAudit(ozoneManager.getAuditLogger(),
+            buildAuditMessage(OMAction.DELETE_BUCKET, auditMap, ex, omRequest.getUserInfo()));
+        throw ex;
+      }
+    }
+
+    return omRequest;
+  }
+
+  @Override
+  @SuppressWarnings("checkstyle:MethodLength")
   public OMClientResponse validateAndUpdateCache(OzoneManager ozoneManager, ExecutionContext context) {
     final long transactionLogIndex = context.getIndex();
     OMMetrics omMetrics = ozoneManager.getMetrics();
@@ -101,13 +125,6 @@ public class OMBucketDeleteRequest extends OMClientRequest {
     boolean success = true;
     OMClientResponse omClientResponse = null;
     try {
-      // check Acl
-      if (ozoneManager.getAclsEnabled()) {
-        checkAcls(ozoneManager, OzoneObj.ResourceType.BUCKET,
-            OzoneObj.StoreType.OZONE, IAccessAuthorizer.ACLType.DELETE,
-            volumeName, bucketName, null);
-      }
-
       // acquire lock
       mergeOmLockDetails(
           omMetadataManager.getLock().acquireReadLock(VOLUME_LOCK, volumeName));
@@ -170,6 +187,8 @@ public class OMBucketDeleteRequest extends OMClientRequest {
       omMetadataManager.getLifecycleConfigurationTable().addCacheEntry(
           new CacheKey<>(bucketKey),
           CacheValue.get(transactionLogIndex));
+      omMetadataManager.getLifecycleScanStateTable().addCacheEntry(
+          new CacheKey<>(bucketKey), CacheValue.get(transactionLogIndex));
       omResponse.setDeleteBucketResponse(DeleteBucketResponse.newBuilder().build());
       // update used namespace for volume
       String volumeKey = omMetadataManager.getVolumeKey(volumeName);

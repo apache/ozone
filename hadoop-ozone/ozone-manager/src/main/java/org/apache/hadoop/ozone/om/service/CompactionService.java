@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.om.service;
 import com.google.common.annotations.VisibleForTesting;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -54,20 +55,19 @@ public class CompactionService extends BackgroundService {
   private final AtomicBoolean suspended;
   // list of tables that can be compacted
   private final List<String> compactableTables;
-  private final ManagedCompactRangeOptions.BottommostLevelCompaction bottommostLevelCompaction;
+  private final CompactionServiceConfig config;
 
-  public CompactionService(OzoneManager ozoneManager, TimeUnit unit, long interval, long timeout,
-                           List<String> tables) {
-    super("CompactionService", interval, unit,
-        COMPACTOR_THREAD_POOL_SIZE, timeout,
+  public CompactionService(OzoneManager ozoneManager, CompactionServiceConfig config) {
+    super("CompactionService", config.getRunInterval(), TimeUnit.MILLISECONDS,
+        COMPACTOR_THREAD_POOL_SIZE, config.getTimeout(),
         ozoneManager.getThreadNamePrefix());
     this.ozoneManager = ozoneManager;
     this.omMetadataManager = this.ozoneManager.getMetadataManager();
 
     this.numCompactions = new AtomicLong(0);
     this.suspended = new AtomicBoolean(false);
-    this.compactableTables = validateTables(tables);
-    this.bottommostLevelCompaction = CompactDBUtil.getBottommostLevelCompaction(ozoneManager.getConfiguration());
+    this.config = config;
+    this.compactableTables = validateTables(Arrays.asList(config.getColumnFamilies().split(",")));
   }
 
   private List<String> validateTables(List<String> tables) {
@@ -112,7 +112,7 @@ public class CompactionService extends BackgroundService {
   }
 
   ManagedCompactRangeOptions.BottommostLevelCompaction getBottommostLevelCompaction() {
-    return bottommostLevelCompaction;
+    return config.getBottommostLevelCompaction();
   }
 
   /**
@@ -148,11 +148,19 @@ public class CompactionService extends BackgroundService {
    * @return CompletableFuture that completes when compaction finishes
    */
   public CompletableFuture<Void> compactTableAsync(String tableName) {
-    return CompactDBUtil.compactTableAsync(omMetadataManager, tableName, bottommostLevelCompaction);
+    return CompactDBUtil.compactTableAsync(omMetadataManager, tableName, getBottommostLevelCompaction());
   }
 
   protected void compactFully(String tableName) throws IOException {
-    CompactDBUtil.compactTable(omMetadataManager, tableName, bottommostLevelCompaction);
+    CompactDBUtil.compactTable(omMetadataManager, tableName, getBottommostLevelCompaction());
+  }
+
+  /**
+   * Returns the number of point deletion entries (tombstones) for the given table that the scheduled compaction
+   * policy can actually remove, which is the pressure used to decide whether to compact.
+   */
+  protected long getTombstoneCount(String tableName) throws IOException {
+    return CompactDBUtil.countRemovableTombstones(omMetadataManager, tableName);
   }
 
   private class CompactTask implements BackgroundTask {
@@ -174,6 +182,18 @@ public class CompactionService extends BackgroundService {
         return BackgroundTaskResult.EmptyTaskResult.newResult();
       }
       LOG.debug("Running CompactTask");
+
+      long minTombstoneCount = config.getMinTombstoneCount();
+      if (minTombstoneCount > 0) {
+        long tombstoneCount = getTombstoneCount(tableName);
+        if (tombstoneCount < minTombstoneCount) {
+          LOG.debug("Skipping compaction for table \"{}\": tombstone count {} is below the configured threshold {}.",
+              tableName, tombstoneCount, minTombstoneCount);
+          return BackgroundTaskResult.EmptyTaskResult.newResult();
+        }
+        LOG.info("Triggering compaction for table \"{}\": tombstone count {} meets the configured threshold {}.",
+            tableName, tombstoneCount, minTombstoneCount);
+      }
 
       compactFully(tableName);
       numCompactions.incrementAndGet();

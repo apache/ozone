@@ -18,6 +18,8 @@
 package org.apache.hadoop.ozone.om.request.s3.multipart;
 
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_A_FILE;
+import static org.apache.hadoop.ozone.om.helpers.OmKeyInfo.COMPLETED_UPLOAD_ID;
+import static org.apache.hadoop.ozone.om.helpers.OmKeyInfo.COMPLETED_UPLOAD_PARTS;
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
 
 import jakarta.annotation.Nullable;
@@ -41,7 +43,6 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConsts;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneConfigUtil;
@@ -66,6 +67,7 @@ import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
 import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
 import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
+import org.apache.hadoop.ozone.om.response.DummyOMClientResponse;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.s3.multipart.S3MultipartUploadCompleteResponse;
 import org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature;
@@ -125,9 +127,6 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
 
     KeyArgs keyArgs = multipartUploadCompleteRequest.getKeyArgs();
     OMMultipartUploadUtils.validateUploadId(keyArgs.getMultipartUploadID());
-    if (keyArgs.hasExcludedETag()) {
-      ozoneManager.checkFeatureEnabled(OzoneManagerVersion.S3_IF_NONE_MATCH_ETAG);
-    }
     String keyPath = keyArgs.getKeyName();
     keyPath = validateAndNormalizeKey(ozoneManager.getEnableFileSystemPaths(),
         keyPath, getBucketLayout());
@@ -146,8 +145,8 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
     }
 
     return getOmRequest().toBuilder().setCompleteMultiPartUploadRequest(
-        multipartUploadCompleteRequest.toBuilder().setKeyArgs(
-            resolvedArgs)).setUserInfo(getUserInfo()).build();
+        multipartUploadCompleteRequest.toBuilder().setKeyArgs(resolvedArgs))
+        .setUserInfo(getUserInfo()).build();
   }
 
   @Override
@@ -195,6 +194,8 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       // parts are validated, so a complete that fails with INVALID_PART must not leak it.
       OmBucketInfo omBucketInfo = getBucketInfoForUpdate(omMetadataManager,
           volumeName, bucketName);
+      // Before the cache updates below, and before getDBOzoneKey, which cannot resolve a path through a file.
+      checkDirectoryAlreadyExists(ozoneManager, omBucketInfo, keyName, omMetadataManager);
 
       List<OmDirectoryInfo> missingParentInfos;
       OMFileRequest.OMPathInfoWithFSO pathInfoFSO = OMFileRequest
@@ -275,12 +276,18 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       String dbOzoneKey =
           getDBOzoneKey(omMetadataManager, volumeName, bucketName, keyName);
 
-      // Check for directory exists with same name for the LEGACY_FS,
-      // if it exists throw error.
-      checkDirectoryAlreadyExists(ozoneManager, omBucketInfo, keyName,
-          omMetadataManager);
-
       if (multipartKeyInfo == null) {
+        OmKeyInfo completedKey = omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey);
+        if (completedKey != null && uploadID.equals(completedKey.getMetadata().get(COMPLETED_UPLOAD_ID))
+            && completedPartsHash(partsList).equals(completedKey.getMetadata().get(COMPLETED_UPLOAD_PARTS))) {
+          omResponse.setCompleteMultiPartUploadResponse(MultipartUploadCompleteResponse.newBuilder()
+              .setVolume(requestedVolume).setBucket(requestedBucket).setKey(keyName)
+              .setHash(completedKey.getMetadata().get(OzoneConsts.ETAG)));
+          omClientResponse = new DummyOMClientResponse(omResponse.build());
+          logResult(ozoneManager, multipartUploadCompleteRequest, partsList, auditMap,
+              volumeName, bucketName, keyName, null, Result.SUCCESS);
+          return omClientResponse;
+        }
         throw new OMException(
             failureMessage(requestedVolume, requestedBucket, keyName),
             OMException.ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR);
@@ -566,7 +573,10 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
         builder.setTags(dbOpenKeyInfo.getTags());
       }
     }
-    return builder.setUpdateID(trxnLogIndex).build();
+    // Retain enough information to recognize a retry after the multipart tables have been cleaned up.
+    return builder.addMetadata(COMPLETED_UPLOAD_ID, keyArgs.getMultipartUploadID())
+        .addMetadata(COMPLETED_UPLOAD_PARTS, completedPartsHash(partsList))
+        .setUpdateID(trxnLogIndex).build();
   }
 
   protected String getDBOzoneKey(OMMetadataManager omMetadataManager,
@@ -713,10 +723,9 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       OmKeyLocationInfoGroup currentKeyInfoGroup = currentPartKeyInfo
           .getKeyLocationVersions().get(0);
 
-      // Set partNumber in each block.
+      // Persist the upload number for consistent Ratis replay. S3 reads address parts by position.
       currentKeyInfoGroup.getLocationLists().forEach(locationList -> {
-        locationList.forEach(
-            omKeyLocationInfo -> omKeyLocationInfo.setPartNumber(partNumber));
+        locationList.forEach(omKeyLocationInfo -> omKeyLocationInfo.setPartNumber(partNumber));
         partLocationInfos.addAll(locationList);
       });
       dataSize += currentPartKeyInfo.getDataSize();
@@ -810,6 +819,12 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       }
     }
     return req;
+  }
+
+  private static String completedPartsHash(List<OzoneManagerProtocolProtos.Part> partsList) {
+    // Only serialize the parts; the required keyArgs are deliberately excluded from this digest.
+    return DigestUtils.sha256Hex(MultipartUploadCompleteRequest.newBuilder()
+        .addAllPartsList(partsList).buildPartial().toByteArray());
   }
 
   private String multipartUploadedKeyHash(

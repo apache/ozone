@@ -59,6 +59,7 @@ import static org.apache.hadoop.ozone.snapshot.SnapshotDiffResponse.JobStatus.QU
 import static org.apache.hadoop.ozone.snapshot.SnapshotDiffResponse.JobStatus.REJECTED;
 import static org.apache.ratis.util.JavaUtils.attempt;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -81,7 +82,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.google.common.cache.CacheLoader;
+import com.github.benmanes.caffeine.cache.CacheLoader;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Sets;
 import jakarta.annotation.Nonnull;
@@ -110,7 +111,6 @@ import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.StringUtils;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -143,6 +143,7 @@ import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.lock.OmReadOnlyLock;
 import org.apache.hadoop.ozone.om.lock.OzoneManagerLock;
 import org.apache.hadoop.ozone.om.snapshot.SnapshotTestUtils.StubbedPersistentMap;
+import org.apache.hadoop.ozone.om.snapshot.diff.ReportWriteResult;
 import org.apache.hadoop.ozone.snapshot.CancelSnapshotDiffResponse;
 import org.apache.hadoop.ozone.snapshot.CancelSnapshotDiffResponse.CancelMessage;
 import org.apache.hadoop.ozone.snapshot.ListSnapshotDiffJobResponse;
@@ -153,6 +154,7 @@ import org.apache.hadoop.ozone.snapshot.SubmitSnapshotDiffResponse;
 import org.apache.hadoop.ozone.util.ClosableIterator;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.ExitUtil;
+import org.apache.ozone.test.GenericTestUtils.LogCapturer;
 import org.apache.ozone.test.HddsWhiteboxTestUtils;
 import org.apache.ratis.util.ExitUtils;
 import org.apache.ratis.util.TimeDuration;
@@ -614,7 +616,7 @@ public class TestSnapshotDiffManager {
     try (MockedConstruction<SstFileSetReader> mockedSSTFileReader =
              mockConstruction(SstFileSetReader.class,
                  (mock, context) -> {
-                   when(mock.getKeyStreamWithTombstone(any(), any()))
+                   when(mock.getKeyStreamWithTombstone((String) any(), any()))
                        .thenReturn(getNewIterator(keysIncludingTombstones.iterator()));
                    when(mock.getKeyStream(any(), any()))
                        .thenReturn(getNewIterator(keysExcludingTombstones.iterator()));
@@ -800,16 +802,16 @@ public class TestSnapshotDiffManager {
           .areDiffJobAndSnapshotsActive(volumeName, bucketName, fromSnapName,
               toSnapName);
 
-      Pair<Long, String> totalDiffEntries = spy.generateDiffReport("jobId",
+      ReportWriteResult totalDiffEntries = spy.generateDiffReport("jobId",
           fromSnapTable, toSnapTable, null, null,
           objectIdToIsDirMap, oldObjectIdKeyMap, newObjectIdKeyMap,
           volumeName, bucketName, fromSnapName, toSnapName, false,
           Optional.empty(), Optional.empty(), tablePrefixes);
 
-      assertEquals(100, totalDiffEntries.getKey());
+      assertEquals(100, totalDiffEntries.entryCount());
       SnapshotDiffJob snapshotDiffJob = new SnapshotDiffJob(0, "jobId",
           JobStatus.DONE, "vol", "buck", "fs", "ts", false,
-          true, diffMap.size(), null, 0.0, totalDiffEntries.getRight());
+          true, diffMap.size(), null, 0.0, totalDiffEntries.largestReportKey());
       SnapshotDiffReportOzone snapshotDiffReportOzone =
           snapshotDiffManager.createPageResponse(snapshotDiffJob, "vol",
               "buck", "fs", "ts",
@@ -829,6 +831,39 @@ public class TestSnapshotDiffManager {
         assertEquals(diffMap.get(objectId), entry.getType());
       }
       assertEquals(expectedOrder, actualOrder);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testSnapshotDiffFailureAfterCancelPreservesCause(boolean checkedException) throws Exception {
+    SnapDiffTestContext ctx = setupRandomSnapDiffTestContext();
+    PersistentMap<String, SnapshotDiffJob> jobs = snapshotDiffManager.getSnapDiffJobTable();
+    String jobId = UUID.randomUUID().toString();
+
+    jobs.put(ctx.diffJobKey, new SnapshotDiffJob(0L, jobId, IN_PROGRESS,
+        ctx.volumeName, ctx.bucketName, ctx.fromSnapshotName, ctx.toSnapshotName,
+        false, false, 0L, null, 0.0, null));
+
+    Exception originalFailure = checkedException
+        ? new IOException("Snapshot load failed") : new IllegalStateException("Snapshot load failed");
+    OmSnapshotManager omSnapshotManager = ozoneManager.getOmSnapshotManager();
+
+    doAnswer(invocation -> {
+      snapshotDiffManager.cancelSnapshotDiff(ctx.volumeName, ctx.bucketName, ctx.fromSnapshotName, ctx.toSnapshotName);
+      throw originalFailure;
+    }).when(omSnapshotManager).getActiveSnapshot(
+        eq(ctx.volumeName), eq(ctx.bucketName), eq(ctx.fromSnapshotName), any(UUID.class));
+
+    try (LogCapturer logs = LogCapturer.captureLogs(SnapshotDiffManager.class)) {
+      RuntimeException failure = assertThrows(RuntimeException.class, () ->
+          snapshotDiffManager.generateSnapshotDiffReport(ctx.diffJobKey, jobId, ctx.volumeName, ctx.bucketName,
+              ctx.fromSnapshotName, ctx.toSnapshotName, false, false, false));
+
+      assertEquals(CANCELLED, jobs.get(ctx.diffJobKey).getStatus());
+      assertThat(failure.getCause()).isSameAs(originalFailure);
+      assertThat(logs.getOutput())
+          .contains(originalFailure.toString());
     }
   }
 
@@ -1225,7 +1260,7 @@ public class TestSnapshotDiffManager {
         new StubbedPersistentMap<>();
     PersistentMap<byte[], byte[]> newObjIdToKeyMap =
         new StubbedPersistentMap<>();
-    Pair<Long, String> totalDiffEntries = snapshotDiffManager.generateDiffReport("jobId",
+    ReportWriteResult totalDiffEntries = snapshotDiffManager.generateDiffReport("jobId",
         keyInfoTable,
         keyInfoTable,
         null,
@@ -1242,7 +1277,7 @@ public class TestSnapshotDiffManager {
         Optional.empty(),
         new TablePrefixInfo(Collections.emptyMap()));
 
-    assertEquals(0, totalDiffEntries.getKey());
+    assertEquals(0, totalDiffEntries.entryCount());
   }
 
   @Test
@@ -2043,6 +2078,14 @@ public class TestSnapshotDiffManager {
     SnapshotDiffJob fallbackDone = snapshotDiffManager.getSnapDiffJobTable().get(fallbackCtx.diffJobKey);
     assertTrue(fallbackDone.isOrderedReport());
     assertEquals("Report is dependency unordered.", fallbackDone.getReason());
+  }
+
+  @Test
+  public void testUpdateJobStatusToFailedSkipsMissingJob() throws IOException {
+    SnapDiffTestContext ctx = setupRandomSnapDiffTestContext();
+
+    assertDoesNotThrow(() ->
+        snapshotDiffManager.updateJobStatusToFailed(ctx.diffJobKey, UUID.randomUUID().toString(), "job failure"));
   }
 
   @Test

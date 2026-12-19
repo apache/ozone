@@ -233,6 +233,7 @@ public class KeyValueContainer implements Container<KeyValueContainerData> {
               containerMetaDataPath.getParentFile().exists()) {
             FileUtil.fullyDelete(containerMetaDataPath.getParentFile());
           }
+          containerData.releaseCommitSpace();
           volumes.remove(containerVolume);
           LOG.error("Failed to create {} on volume {}, remaining volumes: {}]",
               containerData, containerVolume.getHddsRootDir(), volumes.size(), ex);

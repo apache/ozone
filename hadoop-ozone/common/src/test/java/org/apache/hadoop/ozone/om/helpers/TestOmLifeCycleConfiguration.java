@@ -28,22 +28,31 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.google.common.collect.ImmutableMap;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.apache.commons.lang3.tuple.Pair;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.OmLCFilter.Tag;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleConfiguration;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * Test lifecycle configuration related entities.
  */
 public class TestOmLifeCycleConfiguration {
+
+  private static final long MPU_CREATION_TIME = Instant.parse("2026-11-26T01:26:16Z").toEpochMilli();
 
   @Test
   public void testCreateValidLCConfiguration() throws OMException {
@@ -157,7 +166,7 @@ public class TestOmLifeCycleConfiguration {
     rules.add(new OmLCRule.Builder()
         .setId("rule2")
         .setEnabled(true)
-        .setFilter(getOmLCFilterBuilder(null, Pair.of("temporary", "true"), null).build())
+        .setFilter(getOmLCFilterBuilder(null, new Tag("temporary", "true"), null).build())
         .setAction(new OmLCExpiration.Builder()
             .setDate(getFutureDateString(100))
             .build())
@@ -263,4 +272,193 @@ public class TestOmLifeCycleConfiguration {
     assertDoesNotThrow(configFromProto::valid);
   }
 
+  @ParameterizedTest
+  @CsvSource({"false, , value", "false, key,", "false, ,", "true, , value", "true, key,"})
+  public void testTagPresenceValidation(boolean useAnd, String key, String value) {
+    OmLCFilter filter;
+    String expectedMessage;
+    if (useAnd) {
+      OmLifecycleRuleAndOperator and = new OmLifecycleRuleAndOperator.Builder()
+          .setPrefix("prefix")
+          .addTag(key, value)
+          .build();
+      filter = new OmLCFilter.Builder().setAndOperator(and).build();
+      expectedMessage = key == null ? "A Tag's Key must be a length between 1 and" : "A Tag must have a Value.";
+    } else {
+      filter = new OmLCFilter.Builder().setTag(key, value).build();
+      expectedMessage = "A Tag must have a Key and a Value.";
+    }
+    assertOMException(() -> configurationWithFilter(filter).build(), INVALID_REQUEST, expectedMessage);
+  }
+
+  @Test
+  public void testValidTagPresence() {
+    OmLCFilter emptyFilter = new OmLCFilter.Builder().build();
+    OmLCFilter emptyValue = new OmLCFilter.Builder()
+        .setTag("key", "")
+        .build();
+    OmLifecycleRuleAndOperator and = new OmLifecycleRuleAndOperator.Builder()
+        .setPrefix("prefix")
+        .addTag("key", "")
+        .build();
+    assertDoesNotThrow(() -> configurationWithFilter(emptyFilter).build());
+    assertDoesNotThrow(() -> configurationWithFilter(emptyValue).build());
+    assertDoesNotThrow(() -> configurationWithFilter(new OmLCFilter.Builder().setAndOperator(and).build()).build());
+  }
+
+  @Test
+  public void testGetAbortInfo() throws Exception {
+    OmLifecycleConfiguration config = configurationWithRules(
+        abortRule("disabled-1d", false, "logs/", null, 1),
+        getOmLCRuleBuilder("expire-1d", "logs/", true, 1, null).build(),
+        abortRule("other-prefix-1d", true, "tmp/", null, 1),
+        abortRule("other-prefix-tag-1d", true, null, getOmLCFilterBuilder(null, null,
+            getOmLCAndOperatorBuilder("tmp/", ImmutableMap.of("env", "dev")).build()).build(), 1),
+        abortRule("abort-7d", true, "logs/", null, 7),
+        abortRule("abort-3d", true, null, getOmLCFilterBuilder("logs/a", null, null).build(), 3),
+        abortRule("abort-3d-listed-later", true, "logs/", null, 3));
+
+    // The only rule with a tag filter has another prefix, so the open key is not read.
+    LifecycleAbortInfo abortInfo = config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> {
+      throw new AssertionError("open key read");
+    });
+
+    assertEquals(Instant.parse("2026-11-29T01:26:16Z"), abortInfo.getAbortTime());
+    assertEquals("abort-3d", abortInfo.getRuleId());
+    LifecycleAbortInfo fromProto = LifecycleAbortInfo.getFromProtobuf(abortInfo.getProtobuf());
+    assertEquals(abortInfo.getAbortTime(), fromProto.getAbortTime());
+    assertEquals(abortInfo.getRuleId(), fromProto.getRuleId());
+    assertNull(config.getAbortInfo("data/a.bin", MPU_CREATION_TIME, () -> null));
+
+    // A configuration read from the lifecycle configuration table has not been validated.
+    assertEquals(abortInfo.getAbortTime(), OmLifecycleConfiguration.getFromProtobuf(config.getProtobuf())
+        .getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> null).getAbortTime());
+  }
+
+  @Test
+  public void testGetAbortInfoWithTagFilter() throws Exception {
+    OmLifecycleConfiguration config = configurationWithRules(
+        abortRule("abort-dev-2d", true, null, getOmLCFilterBuilder(null, new Tag("env", "dev"), null).build(), 2),
+        abortRule("abort-team-1d", true, null, getOmLCFilterBuilder(null, new Tag("team", "x"), null).build(), 1),
+        abortRule("abort-tmp-dev-1d", true, null, getOmLCFilterBuilder(null, null,
+            getOmLCAndOperatorBuilder("tmp/", ImmutableMap.of("env", "dev")).build()).build(), 1),
+        abortRule("abort-7d", true, "logs/", null, 7));
+    AtomicInteger openKeyReads = new AtomicInteger();
+
+    // Of the rules with a tag filter only the first matches: the second has another tag, the third another prefix.
+    // The open key is read once.
+    LifecycleAbortInfo abortInfo = config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> {
+      openKeyReads.incrementAndGet();
+      return keyInfo("logs/a.bin", Collections.singletonMap("env", "dev"), MPU_CREATION_TIME);
+    });
+    assertEquals(Instant.parse("2026-11-28T01:26:16Z"), abortInfo.getAbortTime());
+    assertEquals("abort-dev-2d", abortInfo.getRuleId());
+    assertEquals(1, openKeyReads.get());
+
+    // A rule with an And filter matches a multipart upload that has both its prefix and its tag.
+    assertEquals("abort-tmp-dev-1d", config.getAbortInfo("tmp/a.bin", MPU_CREATION_TIME,
+        () -> keyInfo("tmp/a.bin", Collections.singletonMap("env", "dev"), MPU_CREATION_TIME)).getRuleId());
+
+    // A multipart upload without an open key matches no rule with a tag filter; the read is still not repeated.
+    openKeyReads.set(0);
+    assertEquals("abort-7d", config.getAbortInfo("logs/a.bin", MPU_CREATION_TIME, () -> {
+      openKeyReads.incrementAndGet();
+      return null;
+    }).getRuleId());
+    assertEquals(1, openKeyReads.get());
+  }
+
+  private OmLifecycleConfiguration.Builder configurationWithFilter(OmLCFilter filter) {
+    OmLCRule rule = new OmLCRule.Builder()
+        .setId("rule")
+        .setFilter(filter)
+        .setAction(new OmLCExpiration.Builder().setDays(1).build())
+        .build();
+    return getOmLifecycleConfiguration("volume", "bucket", Collections.singletonList(rule));
+  }
+
+  @Test
+  public void testGetExpiration() throws OMException {
+    long modificationTime = Instant.parse("2026-11-25T10:30:00Z").toEpochMilli();
+    OmLifecycleConfiguration lcc = getOmLifecycleConfiguration("volume", "bucket", Arrays.asList(
+        getOmLCRuleBuilder("late", "", true, 10, null).build(),
+        getOmLCRuleBuilder("logs", "logs/", true, 2, null).build(),
+        getOmLCRuleBuilder("logs-late", "logs/", true, 7, null).build(),
+        getOmLCRuleBuilder("disabled", "", false, 1, null).build(),
+        getOmLCRuleBuilder("tag", null, true, 5,
+            getOmLCFilterBuilder(null, new Tag("k", "v"), null).build()).build(),
+        getOmLCRuleBuilder("and", null, true, 3, getOmLCFilterBuilder(null, null,
+            getOmLCAndOperatorBuilder("data/", ImmutableMap.of("k", "v")).build()).build()).build()))
+        .build();
+
+    // Earliest matching enabled rule wins, wherever it is in the list; the disabled rule is ignored.
+    assertExpiration("logs", "2026-11-28T00:00:00Z", lcc, "logs/a", Collections.emptyMap(), modificationTime);
+    assertExpiration("late", "2026-12-06T00:00:00Z", lcc, "other/a", Collections.emptyMap(), modificationTime);
+    assertExpiration("tag", "2026-12-01T00:00:00Z", lcc, "other/a", ImmutableMap.of("k", "v"), modificationTime);
+    assertExpiration("and", "2026-11-29T00:00:00Z", lcc, "data/a", ImmutableMap.of("k", "v"), modificationTime);
+    assertExpiration("late", "2026-12-06T00:00:00Z", lcc, "data/a", ImmutableMap.of("k", "x"), modificationTime);
+
+    OmLifecycleConfiguration noMatch = getOmLifecycleConfiguration("volume", "bucket", Arrays.asList(
+        getOmLCRuleBuilder("logs", "logs/", true, 2, null).build(),
+        getOmLCRuleBuilder("disabled", "", false, 1, null).build(),
+        // A rule without an Expiration action is skipped even if it matches the key.
+        getOmLCRuleBuilder("abort-mpu", "", true, 0, null)
+            .setAction(new OmLCAbortIncompleteMultipartUpload.Builder().setDaysAfterInitiation(1).build()).build()))
+        .build();
+    assertNull(noMatch.getExpiration(keyInfo("other/a", Collections.emptyMap(), modificationTime), "other/a"));
+  }
+
+  @Test
+  public void testGetExpirationSkipsExpiryBeyondEpochMillis() throws OMException {
+    long modificationTime = Instant.parse("2026-11-25T10:30:00Z").toEpochMilli();
+    OmLCRule farFuture = getOmLCRuleBuilder("far-future", "", true, 0, null)
+        .setAction(new OmLCExpiration.Builder().setDate("+300000000-01-01T00:00:00Z").build()).build();
+
+    OmLifecycleConfiguration onlyFarFuture = getOmLifecycleConfiguration("volume", "bucket",
+        Collections.singletonList(farFuture)).build();
+    assertNull(onlyFarFuture.getExpiration(keyInfo("logs/a", Collections.emptyMap(), modificationTime), "logs/a"));
+
+    // Another matching rule still gives the expiration.
+    OmLifecycleConfiguration withDays = getOmLifecycleConfiguration("volume", "bucket", Arrays.asList(
+        farFuture, getOmLCRuleBuilder("logs", "logs/", true, 2, null).build())).build();
+    assertExpiration("logs", "2026-11-28T00:00:00Z", withDays, "logs/a", Collections.emptyMap(), modificationTime);
+  }
+
+  private static void assertExpiration(String ruleId, String expiryTime, OmLifecycleConfiguration lcc,
+      String keyName, Map<String, String> tags, long modificationTime) {
+    LifecycleExpirationInfo expiration = lcc.getExpiration(keyInfo(keyName, tags, modificationTime), keyName);
+    assertNotNull(expiration);
+    assertEquals(ruleId, expiration.getRuleId());
+    assertEquals(Instant.parse(expiryTime), expiration.getExpiryTime());
+
+    LifecycleExpirationInfo fromProto = LifecycleExpirationInfo.getFromProtobuf(expiration.getProtobuf());
+    assertEquals(expiration.getRuleId(), fromProto.getRuleId());
+    assertEquals(expiration.getExpiryTime(), fromProto.getExpiryTime());
+  }
+
+  private static OmKeyInfo keyInfo(String keyName, Map<String, String> tags, long modificationTime) {
+    return new OmKeyInfo.Builder()
+        .setVolumeName("volume")
+        .setBucketName("bucket")
+        .setKeyName(keyName)
+        .setModificationTime(modificationTime)
+        .setTags(tags)
+        .build();
+  }
+
+  private static OmLCRule abortRule(String id, boolean enabled, String prefix, OmLCFilter filter, int days) {
+    return new OmLCRule.Builder()
+        .setId(id)
+        .setEnabled(enabled)
+        .setPrefix(prefix)
+        .setFilter(filter)
+        .setAction(new OmLCAbortIncompleteMultipartUpload.Builder().setDaysAfterInitiation(days).build())
+        .build();
+  }
+
+  private static OmLifecycleConfiguration configurationWithRules(OmLCRule... rules) {
+    return getOmLifecycleConfiguration("volume", "bucket", Arrays.asList(rules))
+        .setCreationTime(System.currentTimeMillis())
+        .build();
+  }
 }

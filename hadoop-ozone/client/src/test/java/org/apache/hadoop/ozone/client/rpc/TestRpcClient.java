@@ -17,11 +17,17 @@
 
 package org.apache.hadoop.ozone.client.rpc;
 
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_REFRESH_INTERVAL;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_OM_VERSION_REFRESH_INTERVAL_DEFAULT;
+import static org.apache.hadoop.ozone.client.rpc.RpcClient.getByteBufferPoolMaxSize;
 import static org.apache.hadoop.ozone.client.rpc.RpcClient.getOmVersion;
 import static org.apache.hadoop.ozone.client.rpc.RpcClient.validateOmVersion;
+import static org.apache.ozone.test.MetricsAsserts.assertQuantileGauges;
+import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
+import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -29,17 +35,21 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -62,15 +72,24 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.scm.XceiverClientFactory;
 import org.apache.hadoop.hdds.scm.storage.TestClientThreadShutdown;
 import org.apache.hadoop.hdds.utils.SlidingWindow.MonotonicClock;
+import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.client.MockOmTransport;
 import org.apache.hadoop.ozone.client.MockXceiverClientFactory;
+import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
+import org.apache.hadoop.ozone.client.io.BoundedElasticByteBufferPool;
+import org.apache.hadoop.ozone.conf.OMClientConfig;
+import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
-import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
-import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfo;
 import org.apache.hadoop.ozone.om.helpers.ServiceInfoEx;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
@@ -78,7 +97,11 @@ import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerClientProtocol;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateKeyRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgsOrBuilder;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListResponse;
@@ -559,6 +582,7 @@ public class TestRpcClient {
     private List<ServiceInfo> services;
     private OMRequest lastServiceInfoRequest;
     private OMRequest lastObjectTaggingRequest;
+    private DeleteKeyError.Builder deleteError;
 
     @Override
     public OMResponse submitRequest(OMRequest request) throws IOException {
@@ -594,8 +618,31 @@ public class TestRpcClient {
         lastObjectTaggingRequest = request;
         throw new IOException("Reached OM after version check");
       }
+      if (request.getCmdType() == Type.DeleteKeys && deleteError != null) {
+        return OMResponse.newBuilder().setCmdType(Type.DeleteKeys).setStatus(Status.PARTIAL_DELETE).setSuccess(false)
+            .setDeleteKeysResponse(DeleteKeysResponse.newBuilder().setStatus(false).addErrors(deleteError)).build();
+      }
       return super.submitRequest(request);
     }
+  }
+
+  @Test
+  void testByteBufferPoolDefaultMaxSizeIsInBytes() {
+    long maxPoolSize = getByteBufferPoolMaxSize(new OzoneConfiguration());
+    assertEquals(16L * 1024 * 1024 * 1024, maxPoolSize);
+
+    BoundedElasticByteBufferPool pool = new BoundedElasticByteBufferPool(maxPoolSize);
+    ByteBuffer buffer = ByteBuffer.allocate(1024 * 1024);
+    pool.putBuffer(buffer);
+    assertEquals(buffer.capacity(), pool.getCurrentPoolSize());
+    assertSame(buffer, pool.getBuffer(false, buffer.capacity()));
+  }
+
+  @Test
+  void testByteBufferPoolConfiguredMaxSize() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OZONE_CLIENT_ELASTIC_BYTE_BUFFER_POOL_MAX_SIZE, "1MB");
+    assertEquals(1024 * 1024, getByteBufferPoolMaxSize(conf));
   }
 
   @Test
@@ -617,6 +664,65 @@ public class TestRpcClient {
     } finally {
       logs.stopCapturing();
     }
+  }
+
+  @Test
+  void omMetricsSurviveOtherClientCloseAndTransportCloseFailure() throws Exception {
+    OmTransport transport = spy(new MockOmTransport());
+    doThrow(new IOException("close failed")).when(transport).close();
+    OmClientMetrics metrics;
+    RpcClient first = createRpcClient(transport);
+    RpcClient second = null;
+    try {
+      second = createRpcClient(new MockOmTransport());
+      try (OmClientMetrics.Handle observer = OmClientMetrics.acquireHandle(new OMClientConfig())) {
+        metrics = observer.metrics();
+      }
+      // Constructor ServiceList calls precede metrics acquisition.
+      first.getOzoneManagerClient().getServiceInfo();
+      assertThat(getLongCounter("ServiceListLatencyNsNumOps", getMetrics(metrics))).isEqualTo(1);
+      first.close();
+      assertThat(DefaultMetricsSystem.instance().getSource(OmClientMetrics.SOURCE_NAME)).isSameAs(metrics);
+      second.getOzoneManagerClient().getServiceInfo();
+      assertThat(getLongCounter("ServiceListLatencyNsNumOps", getMetrics(metrics))).isEqualTo(2);
+    } finally {
+      first.close();
+      if (second != null) {
+        second.close();
+      }
+    }
+    assertThat(DefaultMetricsSystem.instance().getSource(OmClientMetrics.SOURCE_NAME)).isNull();
+  }
+
+  @Test
+  void omMetricsUseClientPercentileIntervals() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    OMClientConfig omClientConfig = conf.getObject(OMClientConfig.class);
+    omClientConfig.setMetricsPercentilesIntervals("300");
+    conf.setFromObject(omClientConfig);
+    RpcClient client = createRpcClient(new MockOmTransport(), conf);
+    try (OmClientMetrics.Handle observer = OmClientMetrics.acquireHandle(new OMClientConfig())) {
+      client.getOzoneManagerClient().getServiceInfo();
+      assertQuantileGauges("ServiceListLatencyNs300s", getMetrics(observer.metrics()), "Time");
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
+  void failedClientInitializationDoesNotRetainOmMetrics() throws Exception {
+    OmTransport unavailable = new MockOmTransport() {
+      @Override
+      public OMResponse submitRequest(OMRequest request) throws IOException {
+        throw new IOException("OM unavailable during initialization");
+      }
+    };
+    try (OmClientMetrics.Handle observer = OmClientMetrics.acquireHandle(new OMClientConfig())) {
+      assertThatThrownBy(() -> createRpcClient(unavailable))
+          .isInstanceOf(IOException.class).hasMessage("OM unavailable during initialization");
+      assertThat(DefaultMetricsSystem.instance().getSource(OmClientMetrics.SOURCE_NAME)).isSameAs(observer.metrics());
+    }
+    assertThat(DefaultMetricsSystem.instance().getSource(OmClientMetrics.SOURCE_NAME)).isNull();
   }
 
   @ParameterizedTest
@@ -667,30 +773,238 @@ public class TestRpcClient {
     }
   }
 
+  static Stream<Arguments> multipartContextCases() {
+    return Arrays.stream(OzoneManagerVersion.values())
+        .flatMap(version -> Stream.of(
+            Arguments.of(version, true, null),
+            Arguments.of(version, true, "explicit-volume"),
+            Arguments.of(version, false, null),
+            Arguments.of(version, false, "explicit-volume")));
+  }
+
+  @ParameterizedTest
+  @MethodSource("multipartContextCases")
+  void testMultipartListingS3Context(OzoneManagerVersion version, boolean s3Client, String volumeName)
+      throws Exception {
+    List<OMRequest> requests = new ArrayList<>();
+    LifecycleAbortInfo abortInfo = new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16Z"), "abort-7d");
+    OmTransport transport = new MockOmTransport() {
+      @Override
+      public OMResponse submitRequest(OMRequest request) throws IOException {
+        if (request.getCmdType() == Type.ServiceList) {
+          OMResponse response = super.submitRequest(request);
+          return response.toBuilder().setServiceListResponse(response.getServiceListResponse().toBuilder()
+              .clearServiceInfo().addServiceInfo(om(version).getProtobuf())).build();
+        }
+        requests.add(request);
+        OMResponse.Builder response = OMResponse.newBuilder()
+            .setCmdType(request.getCmdType()).setSuccess(true).setStatus(Status.OK);
+        if (request.getCmdType() == Type.ListMultipartUploads) {
+          return response.setListMultipartUploadsResponse(
+              OzoneManagerProtocolProtos.ListMultipartUploadsResponse.newBuilder()).build();
+        }
+        if (request.getCmdType() == Type.ListMultiPartUploadParts) {
+          return response.setListMultipartUploadPartsResponse(
+              OzoneManagerProtocolProtos.MultipartUploadListPartsResponse.newBuilder()
+                  .setType(HddsProtos.ReplicationType.RATIS).setFactor(HddsProtos.ReplicationFactor.ONE)
+                  .setLifecycleAbort(abortInfo.getProtobuf())).build();
+        }
+        throw new IOException("Unexpected request: " + request.getCmdType());
+      }
+    };
+    OzoneConfiguration config = new OzoneConfiguration();
+    config.setBoolean(S3Auth.S3_AUTH_CHECK, s3Client);
+    RpcClient client = spy(createRpcClient(transport, config));
+    try {
+      boolean assumeContext = volumeName == null
+          && OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(version);
+      if (volumeName == null && !assumeContext) {
+        assertThrows(NullPointerException.class,
+            () -> client.listMultipartUploads(null, "bucket", "prefix/", "previous", "previous-upload", 2));
+        assertThrows(NullPointerException.class, () -> client.listParts(null, "bucket", "key", "upload-id", 3, 2));
+        assertThat(requests).isEmpty();
+        verify(client, never()).getS3VolumeContext();
+        return;
+      }
+      String expectedVolume = assumeContext ? "s3v" : volumeName;
+
+      assertThat(client.listMultipartUploads(volumeName, "bucket", "prefix/", "previous", "previous-upload", 2)
+          .getUploads()).isEmpty();
+      OzoneMultipartUploadPartListParts listedParts = client.listParts(volumeName, "bucket", "key", "upload-id", 3, 2);
+      assertThat(listedParts.getPartInfoList()).isEmpty();
+      assertEquals(abortInfo.getAbortTime(), listedParts.getLifecycleAbortInfo().getAbortTime());
+      assertEquals(abortInfo.getRuleId(), listedParts.getLifecycleAbortInfo().getRuleId());
+
+      assertThat(requests).hasSize(2);
+      for (OMRequest request : requests) {
+        assertEquals(assumeContext, request.getAssumeS3Context());
+      }
+      OzoneManagerProtocolProtos.ListMultipartUploadsRequest uploads = requests.get(0).getListMultipartUploadsRequest();
+      assertEquals(expectedVolume, uploads.getVolume());
+      assertEquals("bucket", uploads.getBucket());
+      assertEquals("prefix/", uploads.getPrefix());
+      assertEquals("previous", uploads.getKeyMarker());
+      assertEquals("previous-upload", uploads.getUploadIdMarker());
+      assertEquals(2, uploads.getMaxUploads());
+      assertEquals(OzoneManagerVersion.S3_LIST_MULTIPART_UPLOADS_PAGINATION.isSupportedBy(version),
+          uploads.getWithPagination());
+      OzoneManagerProtocolProtos.MultipartUploadListPartsRequest parts =
+          requests.get(1).getListMultipartUploadPartsRequest();
+      assertEquals(expectedVolume, parts.getVolume());
+      assertEquals("bucket", parts.getBucket());
+      assertEquals("key", parts.getKey());
+      assertEquals("upload-id", parts.getUploadID());
+      assertEquals(3, parts.getPartNumbermarker());
+      assertEquals(2, parts.getMaxParts());
+      verify(client, never()).getS3VolumeContext();
+    } finally {
+      client.close();
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("multipartContextCases")
+  void testAbortMultipartUploadS3Context(OzoneManagerVersion version, boolean s3Client, String volumeName)
+      throws Exception {
+    List<OMRequest> requests = new ArrayList<>();
+    OmTransport transport = new MockOmTransport() {
+      @Override
+      public OMResponse submitRequest(OMRequest request) throws IOException {
+        if (request.getCmdType() == Type.ServiceList) {
+          OMResponse response = super.submitRequest(request);
+          return response.toBuilder().setServiceListResponse(response.getServiceListResponse().toBuilder()
+              .clearServiceInfo().addServiceInfo(om(version).getProtobuf())).build();
+        }
+        requests.add(request);
+        return OMResponse.newBuilder().setCmdType(request.getCmdType()).setSuccess(true).setStatus(Status.OK).build();
+      }
+    };
+    OzoneConfiguration config = new OzoneConfiguration();
+    config.setBoolean(S3Auth.S3_AUTH_CHECK, s3Client);
+    RpcClient client = spy(createRpcClient(transport, config));
+    try {
+      boolean assumeContext = volumeName == null
+          && OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(version);
+      if (volumeName == null && !assumeContext) {
+        assertThrows(NullPointerException.class, () -> client.abortMultipartUpload(null, "bucket", "key", "upload-id"));
+        assertThat(requests).isEmpty();
+        verify(client, never()).getS3VolumeContext();
+        return;
+      }
+      client.abortMultipartUpload(volumeName, "bucket", "key", "upload-id");
+
+      assertThat(requests).hasSize(1);
+      OMRequest request = requests.get(0);
+      assertEquals(Type.AbortMultiPartUpload, request.getCmdType());
+      assertEquals(assumeContext, request.getAssumeS3Context());
+      KeyArgs args = request.getAbortMultiPartUploadRequest().getKeyArgs();
+      assertEquals(assumeContext ? "s3v" : volumeName, args.getVolumeName());
+      assertEquals("bucket", args.getBucketName());
+      assertEquals("key", args.getKeyName());
+      assertEquals("upload-id", args.getMultipartUploadID());
+      verify(client, never()).getS3VolumeContext();
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
+  void testCompletedPartPositionsWithLegacyOm() throws Exception {
+    RpcClient client = createRpcClient();
+    try {
+      OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+      FieldUtils.writeField(client, "omVersion", OzoneManagerVersion.DEFAULT_VERSION, true);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+      List<OmKeyLocationInfo> blocks = Arrays.asList(
+          new OmKeyLocationInfo.Builder().setPartNumber(0).setLength(1).build(),
+          new OmKeyLocationInfo.Builder().setPartNumber(2).setLength(10).build(),
+          new OmKeyLocationInfo.Builder().setPartNumber(2).setLength(20).build(),
+          new OmKeyLocationInfo.Builder().setPartNumber(5).setLength(40).build());
+      OmKeyInfo key = new OmKeyInfo.Builder().setVolumeName("s3v").setBucketName("bucket").setKeyName("key")
+          .setReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE))
+          .setOmKeyLocationInfos(Collections.singletonList(new OmKeyLocationInfoGroup(0, blocks, true))).build();
+      when(om.getKeyInfo(any(OmKeyArgs.class), eq(true))).thenAnswer(invocation ->
+          KeyInfoWithVolumeContext.newBuilder().setKeyInfo(key.copyObject()).build());
+
+      assertThat(client.headS3ObjectAttributes("bucket", "key").getCompletedMultipartPartSizes())
+          .containsOnlyKeys(1, 2).containsEntry(1, 30L).containsEntry(2, 40L);
+      assertEquals(30L, client.headS3Object("bucket", "key", 1).getDataSize());
+      assertEquals(40L, client.headS3Object("bucket", "key", 2).getDataSize());
+      OMException ex = assertThrows(OMException.class, () -> client.headS3Object("bucket", "key", 5));
+      assertEquals(ResultCodes.INVALID_PART, ex.getResult());
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
+  void testAbortMultipartUploadValidatesArguments() throws Exception {
+    RpcClient client = createRpcClient();
+    try {
+      OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+
+      OMException invalidVolume = assertThrows(OMException.class,
+          () -> client.abortMultipartUpload("invalid/volume", "bucket", "key", "upload-id"));
+      assertEquals(ResultCodes.INVALID_VOLUME_NAME, invalidVolume.getResult());
+      OMException invalidBucket = assertThrows(OMException.class,
+          () -> client.abortMultipartUpload("volume", "invalid/bucket", "key", "upload-id"));
+      assertEquals(ResultCodes.INVALID_BUCKET_NAME, invalidBucket.getResult());
+      assertThrows(NullPointerException.class,
+          () -> client.abortMultipartUpload("volume", "bucket", null, "upload-id"));
+      assertThrows(NullPointerException.class, () -> client.abortMultipartUpload("volume", "bucket", "key", null));
+      verifyNoInteractions(om);
+    } finally {
+      client.close();
+    }
+  }
+
   @ParameterizedTest
   @EnumSource(value = OzoneManagerVersion.class,
-      names = {"GET_FILE_STATUS_REJECTS_OBS", "ZDU", "S3_VOLUME_CONTEXT_RESOLUTION"})
-  void testAbortS3MultipartUpload(OzoneManagerVersion version) throws Exception {
-    RpcClient client = spy(createRpcClient());
+      names = {"LIST_STATUS_REJECTS_OBS", "S3_VOLUME_CONTEXT_RESOLUTION", "S3_IF_NONE_MATCH_ETAG"})
+  void testDeleteKeyWithNullVolume(OzoneManagerVersion version) throws Exception {
+    RpcClient client = createRpcClient();
     try {
       OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
       FieldUtils.writeField(client, "omVersion", version, true);
       FieldUtils.writeField(client, "ozoneManagerClient", om, true);
-      doReturn(new S3VolumeContext(OmVolumeArgs.newBuilder().setVolume("tenant-volume")
-          .setOwnerName("owner").setAdminName("admin").build(), "owner")).when(client).getS3VolumeContext();
-      boolean assumeContext = version == OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION;
 
-      client.abortS3MultipartUpload("bucket", "key", "upload-id");
+      if (OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(version)) {
+        client.deleteKey(null, "bucket", "key", false, "etag");
+
+        ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
+        verify(om).deleteKey(args.capture());
+        assertThat(args.getValue().getVolumeName()).isEqualTo("s3v");
+        assertThat(args.getValue().getBucketName()).isEqualTo("bucket");
+        assertThat(args.getValue().getKeyName()).isEqualTo("key");
+        assertThat(args.getValue().isAssumeS3Context()).isTrue();
+        assertThat(args.getValue().getExpectedETag()).isEqualTo("etag");
+        assertThat(args.getValue().isRecursive()).isFalse();
+      } else {
+        assertThrows(NullPointerException.class, () -> client.deleteKey(null, "bucket", "key", false));
+        verifyNoInteractions(om);
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"s3v", "tenant-volume"})
+  void testDeleteKeyPreservesExplicitVolume(String volumeName) throws Exception {
+    RpcClient client = createRpcClient();
+    try {
+      OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+
+      client.deleteKey(volumeName, "bucket", "key", true, "etag");
 
       ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
-      if (assumeContext) {
-        verify(om).abortMultipartUpload(args.capture(), eq(true));
-      } else {
-        verify(om).abortMultipartUpload(args.capture());
-      }
-      verify(client, times(assumeContext ? 0 : 1)).getS3VolumeContext();
-      assertEquals(assumeContext ? "s3v" : "tenant-volume", args.getValue().getVolumeName());
-      assertEquals("upload-id", args.getValue().getMultipartUploadID());
+      verify(om).deleteKey(args.capture());
+      assertThat(args.getValue().getVolumeName()).isEqualTo(volumeName);
+      assertThat(args.getValue().isAssumeS3Context()).isFalse();
+      assertThat(args.getValue().isRecursive()).isTrue();
+      assertThat(args.getValue().getExpectedETag()).isEqualTo("etag");
     } finally {
       client.close();
     }
@@ -699,7 +1013,7 @@ public class TestRpcClient {
   @ParameterizedTest
   @EnumSource(value = OzoneManagerVersion.class,
       names = {"LIST_STATUS_REJECTS_OBS", "S3_VOLUME_CONTEXT_RESOLUTION", "GET_KEY_INFO_REJECTS_OBS"})
-  void testGetObjectTaggingWithNullVolume(OzoneManagerVersion version) throws Exception {
+  void testObjectTaggingWithNullVolume(OzoneManagerVersion version) throws Exception {
     RpcClient client = createRpcClient();
     try {
       OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
@@ -708,15 +1022,38 @@ public class TestRpcClient {
 
       if (OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(version)) {
         client.getObjectTagging(null, "bucket", "key");
+        client.deleteObjectTagging(null, "bucket", "key");
 
         ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
         verify(om).getObjectTagging(args.capture());
         assertThat(args.getValue().isAssumeS3Context()).isTrue();
+        verify(om).deleteObjectTagging(args.capture());
+        assertThat(args.getValue().isAssumeS3Context()).isTrue();
+        assertThat(args.getValue().getVolumeName()).isEqualTo("s3v");
       } else {
         // An older OM would ignore assumeS3Context and look up the key in the default S3 volume.
         assertThrows(NullPointerException.class, () -> client.getObjectTagging(null, "bucket", "key"));
+        assertThrows(NullPointerException.class, () -> client.deleteObjectTagging(null, "bucket", "key"));
         verifyNoInteractions(om);
       }
+    } finally {
+      client.close();
+    }
+  }
+
+  @Test
+  void testDeleteObjectTaggingPreservesExplicitVolume() throws Exception {
+    RpcClient client = createRpcClient();
+    try {
+      OzoneManagerClientProtocol om = mock(OzoneManagerClientProtocol.class);
+      FieldUtils.writeField(client, "ozoneManagerClient", om, true);
+
+      client.deleteObjectTagging("s3v", "bucket", "key");
+
+      ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
+      verify(om).deleteObjectTagging(args.capture());
+      assertThat(args.getValue().getVolumeName()).isEqualTo("s3v");
+      assertThat(args.getValue().isAssumeS3Context()).isFalse();
     } finally {
       client.close();
     }
@@ -962,6 +1299,168 @@ public class TestRpcClient {
     } finally {
       client.close();
     }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class, names = {"S3_DERIVED_KEY", "CONDITIONAL_DELETE"})
+  public void testConditionalDeleteOmVersion(OzoneManagerVersion version) throws IOException {
+    List<OMRequest> requests = new ArrayList<>();
+    RpcClient client = createConditionalRequestClient(requests, version);
+    try {
+      for (String etag : Arrays.asList(null, "etag")) {
+        requests.clear();
+        IOException error = assertThrows(IOException.class,
+            () -> client.deleteKey("vol", "bucket", "key", false, etag));
+        if (etag == null || OzoneManagerVersion.CONDITIONAL_DELETE.isSupportedBy(version)) {
+          assertThat(error).hasMessage("request sent");
+          assertThat(requests).hasSize(1);
+          KeyArgs args = requests.get(0).getDeleteKeyRequest().getKeyArgs();
+          assertThat(args.hasExpectedETag()).isEqualTo(etag != null);
+          if (etag != null) {
+            assertThat(args.getExpectedETag()).isEqualTo(etag);
+          }
+        } else {
+          assertThat(error).hasMessage("OzoneManager does not support conditional key deletion.");
+          assertThat(requests).isEmpty();
+        }
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class, names = {"CONDITIONAL_DELETE", "CONDITIONAL_DELETE_KEYS"})
+  void testDuplicateDeleteErrorsAcrossOmVersions(OzoneManagerVersion version) throws IOException {
+    boolean indexed = version == OzoneManagerVersion.CONDITIONAL_DELETE_KEYS;
+    VersionedOmTransport transport = new VersionedOmTransport();
+    transport.version = version;
+    transport.deleteError = DeleteKeyError.newBuilder().setKey("dup").setErrorCode("ACCESS_DENIED");
+    if (indexed) {
+      transport.deleteError.setIndex(2);
+    }
+    RpcClient client = createRpcClient(transport);
+    try {
+      List<String> names = Arrays.asList("dup", "other", "dup");
+      assertThat(client.deleteKeys("vol", "bucket", names, true)).containsOnlyKeys("dup");
+      OmKeyEntry dup = new OmKeyEntry("dup", null);
+      List<OmKeyEntry> entries = Arrays.asList(dup, new OmKeyEntry("other", null), dup);
+      if (!indexed) {
+        OMException ex = assertThrows(OMException.class, () -> client.deleteKeyEntries("vol", "bucket", entries, true));
+        assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, ex.getResult());
+        return;
+      }
+      assertThat(client.deleteKeyEntries("vol", "bucket", entries, true)).containsOnlyKeys(2);
+      transport.deleteError.clearIndex();
+      assertThatThrownBy(() -> client.deleteKeyEntries("vol", "bucket", entries, true))
+          .isInstanceOf(IOException.class).hasMessageContaining("Invalid DeleteKeys error index");
+    } finally {
+      client.close();
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"ATOMIC_CREATE_IF_NOT_EXISTS, false", "CONDITIONAL_DELETE, false", "CONDITIONAL_DELETE_KEYS, true",
+      "ZDU, true"})
+  void testDeleteKeyEntriesOmVersion(OzoneManagerVersion version, boolean supportsEntries) throws IOException {
+    List<OMRequest> requests = new ArrayList<>();
+    List<String> keys = Arrays.asList("first", "second", "third");
+    List<OmKeyEntry> entries = Arrays.asList(
+        new OmKeyEntry("first", "etag"),
+        new OmKeyEntry("second", null),
+        new OmKeyEntry("third", "*"));
+    RpcClient client = createConditionalRequestClient(requests, version);
+    try {
+      assertThrows(IOException.class, () -> client.deleteKeys("vol", "bucket", keys, true));
+      assertThat(requests).hasSize(1);
+      DeleteKeyArgsOrBuilder plain = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
+      if (supportsEntries) {
+        assertThat(plain.getKeysList()).isEmpty();
+        assertThat(plain.getEntriesList()).extracting(KeyEntry::getKey).containsExactlyElementsOf(keys);
+        assertThat(plain.getEntriesList()).noneMatch(KeyEntry::hasExpectedETag);
+      } else {
+        assertEquals(keys, plain.getKeysList());
+        assertThat(plain.getEntriesList()).isEmpty();
+      }
+      requests.clear();
+
+      IOException error = assertThrows(IOException.class,
+          () -> client.deleteKeyEntries("vol", "bucket", entries, true));
+      if (!supportsEntries) {
+        assertThat(error).hasMessageContaining("does not support conditional batch deletion");
+        OMException unsupported = assertThrows(OMException.class,
+            () -> client.deleteKeyEntries(null, null, null, true));
+        assertEquals(ResultCodes.NOT_SUPPORTED_OPERATION, unsupported.getResult());
+        assertThat(requests).isEmpty();
+        return;
+      }
+      assertThat(error).hasMessage("request sent");
+      assertThat(requests).hasSize(1);
+      DeleteKeyArgsOrBuilder args = requests.get(0).getDeleteKeysRequest().getDeleteKeys();
+      assertThat(args.getKeysList()).isEmpty();
+      assertThat(args.getEntriesList()).extracting(KeyEntry::getKey).containsExactlyElementsOf(keys);
+      assertEquals("etag", args.getEntries(0).getExpectedETag());
+      assertFalse(args.getEntries(1).hasExpectedETag());
+      assertEquals("*", args.getEntries(2).getExpectedETag());
+    } finally {
+      client.close();
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OzoneManagerVersion.class,
+      names = {"S3_LIST_MULTIPART_UPLOADS_PAGINATION", "ATOMIC_CREATE_IF_NOT_EXISTS"})
+  public void testConditionalCompleteMpuOmVersion(OzoneManagerVersion version) throws IOException {
+    List<OMRequest> requests = new ArrayList<>();
+    RpcClient client = createConditionalRequestClient(requests, version);
+    try {
+      for (Long generation : Arrays.asList(null, 0L)) {
+        for (String etag : Arrays.asList(null, "etag")) {
+          requests.clear();
+          IOException error = assertThrows(IOException.class, () -> client.completeMultipartUpload(
+              "vol", "bucket", "key", "upload", Collections.emptyMap(), generation, etag));
+          if ((generation == null && etag == null)
+              || OzoneManagerVersion.ATOMIC_CREATE_IF_NOT_EXISTS.isSupportedBy(version)) {
+            assertThat(error).hasMessage("request sent");
+            assertThat(requests).hasSize(1);
+            KeyArgs args = requests.get(0).getCompleteMultiPartUploadRequest().getKeyArgs();
+            assertThat(args.hasExpectedETag()).isEqualTo(etag != null);
+            assertThat(args.hasExpectedDataGeneration()).isEqualTo(generation != null);
+            if (etag != null) {
+              assertThat(args.getExpectedETag()).isEqualTo(etag);
+            }
+            if (generation != null) {
+              assertThat(args.getExpectedDataGeneration()).isEqualTo(generation);
+            }
+          } else {
+            assertThat(error).hasMessage("OzoneManager does not support conditional multipart upload completion.");
+            assertThat(requests).isEmpty();
+          }
+        }
+      }
+    } finally {
+      client.close();
+    }
+  }
+
+  private static RpcClient createConditionalRequestClient(List<OMRequest> requests, OzoneManagerVersion version)
+      throws IOException {
+    return createRpcClient(new MockOmTransport() {
+      @Override
+      public OMResponse submitRequest(OMRequest request) throws IOException {
+        if (request.getCmdType() == Type.ServiceList) {
+          return OMResponse.newBuilder().setCmdType(Type.ServiceList).setStatus(Status.OK).setSuccess(true)
+              .setServiceListResponse(ServiceListResponse.newBuilder().addServiceInfo(om(version).getProtobuf()))
+              .build();
+        }
+        if (request.getCmdType() == Type.DeleteKey || request.getCmdType() == Type.DeleteKeys ||
+            request.getCmdType() == Type.CompleteMultiPartUpload) {
+          requests.add(request);
+          throw new IOException("request sent");
+        }
+        return super.submitRequest(request);
+      }
+    });
   }
 
   private static ServiceInfo om(OzoneManagerVersion version) {

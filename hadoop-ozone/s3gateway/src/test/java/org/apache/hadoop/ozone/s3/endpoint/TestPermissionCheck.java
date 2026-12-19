@@ -138,7 +138,7 @@ public class TestPermissionCheck {
   public void testCreateBucket() throws IOException {
     when(objectStore.getS3Volume()).thenReturn(volume);
     when(objectStore.getVolume(anyString())).thenReturn(volume);
-    doThrow(exception).when(objectStore).createS3Bucket(anyString());
+    doThrow(exception).when(objectStore).createS3Bucket(anyString(), anyMap());
     BucketEndpoint bucketEndpoint = EndpointBuilder.newBucketEndpointBuilder()
         .setClient(client)
         .build();
@@ -197,7 +197,7 @@ public class TestPermissionCheck {
 
     final MultiDeleteResponse response = bucketEndpoint.multiDelete("BucketName", "keyName", request);
     assertEquals(1, response.getErrors().size());
-    assertEquals("ACCESS_DENIED", response.getErrors().get(0).getCode());
+    assertEquals(S3ErrorTable.ACCESS_DENIED.getCode(), response.getErrors().get(0).getCode());
   }
 
   @ParameterizedTest
@@ -260,7 +260,7 @@ public class TestPermissionCheck {
     when(client.getProxy()).thenReturn(clientProtocol);
     when(objectStore.getS3Volume()).thenReturn(volume);
     doThrow(exception).when(clientProtocol)
-        .getS3KeyDetails(anyString(), anyString());
+        .getS3KeyDetailsWithExpiration(anyString(), anyString());
     ObjectEndpoint objectEndpoint = EndpointBuilder.newObjectEndpointBuilder()
         .setClient(client)
         .setHeaders(headers)
@@ -285,9 +285,7 @@ public class TestPermissionCheck {
 
   @Test
   public void testDeleteKey() throws IOException {
-    when(objectStore.getS3Volume()).thenReturn(volume);
-    doThrow(exception).when(clientProtocol).deleteKey(anyString(), anyString(),
-        anyString(), anyBoolean());
+    doThrow(exception).when(clientProtocol).deleteKey(isNull(), anyString(), anyString(), anyBoolean(), isNull());
     ObjectEndpoint objectEndpoint = EndpointBuilder.newObjectEndpointBuilder()
         .setClient(client)
         .setHeaders(headers)
@@ -317,7 +315,7 @@ public class TestPermissionCheck {
     when(objectStore.getS3Volume()).thenReturn(volume);
     when(clientProtocol.getObjectTagging(isNull(), anyString(), anyString())).thenThrow(exception);
     doThrow(exception).when(clientProtocol).putObjectTagging(anyString(), anyString(), anyString(), anyMap());
-    doThrow(exception).when(clientProtocol).deleteObjectTagging(anyString(), anyString(), anyString());
+    doThrow(exception).when(clientProtocol).deleteObjectTagging(isNull(), anyString(), anyString());
 
     ObjectEndpoint objectEndpoint = EndpointBuilder.newObjectEndpointBuilder()
         .setClient(client)

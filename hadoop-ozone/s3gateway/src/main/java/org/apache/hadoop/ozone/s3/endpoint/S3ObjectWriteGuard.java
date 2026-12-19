@@ -26,12 +26,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
+import org.apache.hadoop.ozone.s3.AwsChunkedInputStream;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
-import org.apache.hadoop.ozone.s3.SignedChunksInputStream;
-import org.apache.hadoop.ozone.s3.UnsignedChunksInputStream;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.ratis.util.function.CheckedRunnable;
 
@@ -95,7 +94,7 @@ class S3ObjectWriteGuard implements AutoCloseable {
     // A digest is present only when x-amz-content-sha256 contains a payload hash.
     MessageDigest sha256Digest = body.getMessageDigest(OzoneConsts.FILE_HASH);
     if (sha256Digest != null) {
-      final String actualSha256 = DatatypeConverter.printHexBinary(sha256Digest.digest()).toLowerCase();
+      final String actualSha256 = Hex.encodeHexString(sha256Digest.digest());
       addPreCommit(() -> {
         if (!expectedSha256.equalsIgnoreCase(actualSha256)) {
           throw S3ErrorTable.newError(S3ErrorTable.X_AMZ_CONTENT_SHA256_MISMATCH, keyPath);
@@ -127,10 +126,8 @@ class S3ObjectWriteGuard implements AutoCloseable {
   static void verifyChunksComplete(InputStream body) throws IOException {
     InputStream chunks = body instanceof MultiDigestInputStream
         ? ((MultiDigestInputStream) body).getWrappedStream() : body;
-    if (chunks instanceof SignedChunksInputStream) {
-      ((SignedChunksInputStream) chunks).verifyComplete();
-    } else if (chunks instanceof UnsignedChunksInputStream) {
-      ((UnsignedChunksInputStream) chunks).verifyComplete();
+    if (chunks instanceof AwsChunkedInputStream) {
+      ((AwsChunkedInputStream) chunks).verifyComplete();
     }
   }
 

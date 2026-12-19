@@ -20,6 +20,8 @@ package org.apache.hadoop.ozone.s3.endpoint;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.initiateMultipartUpload;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.uploadPart;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.ABORT_DATE_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.ABORT_RULE_ID_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
@@ -34,6 +36,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Collections;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
@@ -50,6 +53,7 @@ import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.junit.jupiter.api.BeforeEach;
@@ -125,7 +129,7 @@ public class TestListParts {
   public void testListPartsRejectsNonPositiveMaxParts(int maxParts) throws Exception {
     ClientProtocol proxy = mock(ClientProtocol.class);
     ObjectEndpoint endpoint = newEndpoint(proxy, mock(HttpHeaders.class));
-    when(proxy.listParts("volume1", "bucket1", "key1", "upload1", 0, maxParts))
+    when(proxy.listParts(null, "bucket1", "key1", "upload1", 0, maxParts))
         .thenThrow(new IllegalArgumentException("Max Parts Should be greater than zero"));
     long failures = endpoint.getMetrics().getListPartsFailure();
 
@@ -134,20 +138,22 @@ public class TestListParts {
 
     assertThat(error.getResource()).isEqualTo("max-parts");
     assertThat(endpoint.getMetrics().getListPartsFailure()).isEqualTo(failures + 1);
-    verify(proxy, never()).listParts("volume1", "bucket1", "key1", "upload1", 0, maxParts);
+    verify(proxy, never()).listParts(null, "bucket1", "key1", "upload1", 0, maxParts);
   }
 
   @ParameterizedTest
   @CsvSource({", 0", "'', 0", "owner, 1"})
   public void testListPartsOnlyLooksUpBucketForOwner(String expectedOwner, int bucketLookups) throws Exception {
+    String volumeName = bucketLookups == 0 ? null : "volume1";
     ClientProtocol proxy = mock(ClientProtocol.class);
     HttpHeaders headers = mock(HttpHeaders.class);
     when(headers.getHeaderString(EXPECTED_BUCKET_OWNER_HEADER)).thenReturn(expectedOwner);
     ObjectEndpoint endpoint = newEndpoint(proxy, headers);
     OzoneMultipartUploadPartListParts parts = new OzoneMultipartUploadPartListParts(
-        RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE), 4, true);
+        RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE), 4, true,
+        new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16Z"), "abort-7d"));
     parts.addPart(new OzoneMultipartUploadPartListParts.PartInfo(4, "part4", 0, 10, "etag4"));
-    when(proxy.listParts("volume1", "bucket1", "key1", "upload1", 3, 2)).thenReturn(parts);
+    when(proxy.listParts(volumeName, "bucket1", "key1", "upload1", 3, 2)).thenReturn(parts);
 
     try (Response response = EndpointTestUtils.listParts(endpoint, "bucket1", "key1", "upload1", 2, 3)) {
       assertThat(response.getStatus()).isEqualTo(200);
@@ -159,9 +165,12 @@ public class TestListParts {
       assertThat(result.getTruncated()).isTrue();
       assertThat(result.getPartList()).hasSize(1);
       assertThat(result.getPartList().get(0).getETag()).isEqualTo("etag4");
+      assertThat(response.getHeaderString(ABORT_DATE_HEADER)).isEqualTo("Thu, 03 Dec 2026 01:26:16 GMT");
+      assertThat(response.getHeaderString(ABORT_RULE_ID_HEADER)).isEqualTo("abort-7d");
     }
+    verify(endpoint.getClient().getObjectStore(), never()).getS3Volume();
     verify(proxy, times(bucketLookups)).getBucketDetails(null, "bucket1");
-    verify(proxy).listParts("volume1", "bucket1", "key1", "upload1", 3, 2);
+    verify(proxy).listParts(volumeName, "bucket1", "key1", "upload1", 3, 2);
   }
 
   @Test
@@ -187,28 +196,30 @@ public class TestListParts {
   public void testListPartsProtocolErrors(ResultCodes resultCode, S3ErrorTable expectedError) throws Exception {
     ClientProtocol proxy = mock(ClientProtocol.class);
     ObjectEndpoint endpoint = newEndpoint(proxy, mock(HttpHeaders.class));
-    when(proxy.listParts("volume1", "bucket1", "key1", "upload1", 3, 2))
+    when(proxy.listParts(null, "bucket1", "key1", "upload1", 3, 2))
         .thenThrow(new OMException("List parts failed", resultCode));
 
     assertErrorResponse(expectedError,
         () -> EndpointTestUtils.listParts(endpoint, "bucket1", "key1", "upload1", 2, 3));
 
-    verify(proxy).listParts("volume1", "bucket1", "key1", "upload1", 3, 2);
+    verify(proxy).listParts(null, "bucket1", "key1", "upload1", 3, 2);
   }
 
   @ParameterizedTest
   @CsvSource({"PERMISSION_DENIED, ACCESS_DENIED", "TOKEN_EXPIRED, EXPIRED_TOKEN"})
-  public void testListPartsVolumeLookupErrors(ResultCodes resultCode, S3ErrorTable expectedError) throws Exception {
+  public void testOwnerBucketLookupErrors(ResultCodes resultCode, S3ErrorTable expectedError) throws Exception {
     ClientProtocol proxy = mock(ClientProtocol.class);
-    ObjectEndpoint endpoint = newEndpoint(proxy, mock(HttpHeaders.class));
-    when(endpoint.getClient().getObjectStore().getS3Volume())
-        .thenThrow(new OMException("Volume lookup failed", resultCode));
+    HttpHeaders headers = mock(HttpHeaders.class);
+    when(headers.getHeaderString(EXPECTED_BUCKET_OWNER_HEADER)).thenReturn("owner");
+    ObjectEndpoint endpoint = newEndpoint(proxy, headers);
+    when(proxy.getBucketDetails(null, "bucket1"))
+        .thenThrow(new OMException("Bucket lookup failed", resultCode));
 
     OS3Exception error = assertErrorResponse(expectedError,
         () -> EndpointTestUtils.listParts(endpoint, "bucket1", "key1", "upload1", 2, 3));
 
     assertThat(error.getResource()).isEqualTo("key1");
-    verify(proxy, never()).listParts("volume1", "bucket1", "key1", "upload1", 3, 2);
+    verify(proxy, never()).listParts(null, "bucket1", "key1", "upload1", 3, 2);
   }
 
   private ObjectEndpoint newEndpoint(ClientProtocol proxy, HttpHeaders headers) throws Exception {
