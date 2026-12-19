@@ -37,6 +37,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MATCH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MODIFIED_SINCE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_NONE_MATCH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_UNMODIFIED_SINCE_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.MISSING_METADATA_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_COUNT_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_HEADER;
@@ -62,6 +63,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MultivaluedHashMap;
 import javax.ws.rs.core.MultivaluedMap;
@@ -87,7 +89,9 @@ import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -318,6 +322,97 @@ public class TestObjectGet {
     Response response = get(rest, BUCKET_NAME, keyName);
     assertEquals(metaValue,
         response.getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + "meta1"));
+  }
+
+  @Test
+  public void getKeyWithQEncodedRfc2047CustomMetadata()
+      throws IOException, OS3Exception {
+    final String keyName = "key-with-rfc2047-meta";
+    final String metaValue = "Hello Worldé";
+    final String encodedMetaValue = "=?UTF-8?Q?Hello_World=C3=A9?=";
+    MultivaluedMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+    requestHeaders.putSingle(CUSTOM_METADATA_HEADER_PREFIX + "meta1",
+        encodedMetaValue);
+    when(headers.getRequestHeaders()).thenReturn(requestHeaders);
+
+    assertSucceeds(() -> put(rest, BUCKET_NAME, keyName, CONTENT));
+
+    assertEquals(metaValue, bucket.getKey(keyName).getMetadata().get("meta1"));
+    Response response = get(rest, BUCKET_NAME, keyName);
+    assertEquals(encodedMetaValue,
+        response.getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + "meta1"));
+  }
+
+  @Test
+  public void getKeyWithBase64Rfc2047CustomMetadata()
+      throws IOException, OS3Exception {
+    final String keyName = "key-with-base64-rfc2047-meta";
+    final String metaValue = "café";
+    final String encodedMetaValue = "=?UTF-8?B?Y2Fmw6k=?=";
+    final String responseMetaValue = "=?UTF-8?Q?caf=C3=A9?=";
+    MultivaluedMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+    requestHeaders.putSingle(CUSTOM_METADATA_HEADER_PREFIX + "meta1",
+        encodedMetaValue);
+    when(headers.getRequestHeaders()).thenReturn(requestHeaders);
+
+    assertSucceeds(() -> put(rest, BUCKET_NAME, keyName, CONTENT));
+
+    assertEquals(metaValue, bucket.getKey(keyName).getMetadata().get("meta1"));
+    Response response = get(rest, BUCKET_NAME, keyName);
+    assertEquals(responseMetaValue,
+        response.getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + "meta1"));
+  }
+
+  private static Stream<Arguments> metadataHeaderValues() {
+    String rawEuro = new String("€".getBytes(UTF_8), ISO_8859_1);
+    return Stream.of(
+        Arguments.of("=?UTF-8?Q?a=09b?=", "a\tb", "a\tb"),
+        Arguments.of("=?UTF-8?B?YQ0KYg==?=", "a\r\nb", null),
+        Arguments.of("=?UTF-8?Q?a=1Fb?=", "a\u001Fb", null),
+        Arguments.of("a ~b", "a ~b", "a ~b"),
+        Arguments.of("=?UTF-8?Q?a=7Fb?=", "a\u007Fb", null),
+        Arguments.of("a\u0080b", "a\u0080b", "=?UTF-8?Q?a=C2=80b?="),
+        Arguments.of("a\u009Fb", "a\u009Fb", "=?UTF-8?Q?a=C2=9Fb?="),
+        Arguments.of(rawEuro, rawEuro, "=?UTF-8?Q?=C3=A2=C2=82=C2=AC?="));
+  }
+
+  @ParameterizedTest
+  @MethodSource("metadataHeaderValues")
+  public void getKeyFiltersMetadata(String input, String stored, String expected) throws IOException, OS3Exception {
+    final String keyName = "key-with-metadata";
+    MultivaluedMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+    requestHeaders.putSingle(CUSTOM_METADATA_HEADER_PREFIX + "meta1", input);
+    requestHeaders.putSingle(CUSTOM_METADATA_HEADER_PREFIX + "meta2", "printable");
+    when(headers.getRequestHeaders()).thenReturn(requestHeaders);
+
+    assertSucceeds(() -> put(rest, BUCKET_NAME, keyName, CONTENT));
+
+    assertEquals(stored, bucket.getKey(keyName).getMetadata().get("meta1"));
+    for (Response response : List.of(get(rest, BUCKET_NAME, keyName), rest.head(BUCKET_NAME, keyName))) {
+      assertEquals(expected, response.getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + "meta1"));
+      assertEquals("printable", response.getHeaderString(CUSTOM_METADATA_HEADER_PREFIX + "meta2"));
+      assertEquals(expected == null ? "1" : null, response.getHeaderString(MISSING_METADATA_HEADER));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "'=?UTF-8?Q?a?b?=', 'a?b'",
+      "'=?UTF-8?Q??=', ''",
+      "'=?UTF-8?Q?a?= =?UTF-8?Q?b?=', 'ab'",
+      "'=?UTF-8?Q?=GZ?=', '=?UTF-8?Q?=GZ?='",
+      "'=?UNKNOWN?Q?abc?=', '=?UNKNOWN?Q?abc?='"
+  })
+  public void getKeyDecodesRfc2047Metadata(String encodedValue, String expectedValue)
+      throws IOException, OS3Exception {
+    final String keyName = "key-with-rfc2047-meta";
+    MultivaluedMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+    requestHeaders.putSingle(CUSTOM_METADATA_HEADER_PREFIX + "meta1", encodedValue);
+    when(headers.getRequestHeaders()).thenReturn(requestHeaders);
+
+    assertSucceeds(() -> put(rest, BUCKET_NAME, keyName, CONTENT));
+
+    assertEquals(expectedValue, bucket.getKey(keyName).getMetadata().get("meta1"));
   }
 
   @Test
