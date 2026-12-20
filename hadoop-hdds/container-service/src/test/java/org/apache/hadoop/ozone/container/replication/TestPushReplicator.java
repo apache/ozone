@@ -21,6 +21,7 @@ import static org.apache.commons.io.output.NullOutputStream.NULL_OUTPUT_STREAM;
 import static org.apache.hadoop.ozone.container.common.ContainerTestUtils.getReplicateContainerCommand;
 import static org.apache.hadoop.ozone.container.replication.CopyContainerCompression.NO_COMPRESSION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.eq;
@@ -31,6 +32,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -120,6 +123,42 @@ class TestPushReplicator {
     // THEN
     assertEquals(Status.FAILED, task.getStatus());
     output.assertClosedExactlyOnce();
+  }
+
+  @Test
+  void failedCopyClosesUploadAsFailed() throws IOException {
+    // GIVEN
+    long containerID = randomContainerID();
+    DatanodeDetails target = MockDatanodeDetails.randomDatanodeDetails();
+    AtomicReference<CompletableFuture<Void>> callback = new AtomicReference<>();
+    AtomicBoolean failedWhenClosed = new AtomicBoolean();
+    SpyOutputStream output = new SpyOutputStream(NULL_OUTPUT_STREAM) {
+      @Override
+      public void close() throws IOException {
+        failedWhenClosed.set(callback.get().isCompletedExceptionally());
+        super.close();
+      }
+    };
+    ContainerUploader uploader = (id, dn, fut, compression) -> {
+      callback.set(fut);
+      return output;
+    };
+    ContainerReplicationSource source = mock(ContainerReplicationSource.class);
+    doAnswer(invocation -> {
+      // the packer closes its destination even when it fails
+      invocation.<OutputStream>getArgument(1).close();
+      throw new IOException("testing");
+    }).when(source).copyData(eq(containerID), any(), any());
+    ContainerReplicator subject = new PushReplicator(conf, source, uploader);
+    ReplicationTask task = new ReplicationTask(getReplicateContainerCommand(containerID, target), subject);
+
+    // WHEN
+    subject.replicate(task);
+
+    // THEN
+    assertEquals(Status.FAILED, task.getStatus());
+    output.assertClosedExactlyOnce();
+    assertTrue(failedWhenClosed.get());
   }
 
   private static long randomContainerID() {

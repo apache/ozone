@@ -86,7 +86,11 @@ public class GrpcContainerUploader implements ContainerUploader {
         @Override
         public void close() throws IOException {
           try {
-            super.close();
+            if (callback.isCompletedExceptionally()) {
+              abort(new IOException("Upload of container " + containerId + " to " + target + " failed"));
+            } else {
+              super.close();
+            }
           } finally {
             IOUtils.close(LOG, client);
           }

@@ -18,10 +18,10 @@
 package org.apache.hadoop.ozone.container.replication;
 
 import java.util.concurrent.CompletableFuture;
+import org.apache.commons.io.output.CloseShieldOutputStream;
 import org.apache.commons.io.output.CountingOutputStream;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
-import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.ozone.container.replication.AbstractReplicationTask.Status;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,7 +62,16 @@ public class PushReplicator implements ContainerReplicator {
     try {
       output = new CountingOutputStream(
           uploader.startUpload(containerID, target, fut, compression));
-      source.copyData(containerID, output, compression);
+      try {
+        // The packer closes its destination even if it fails, which would complete the upload.
+        source.copyData(containerID, CloseShieldOutputStream.wrap(output), compression);
+      } catch (Exception e) {
+        // Closing a failed upload cancels it, so that the target discards the partial data.
+        fut.completeExceptionally(e);
+        throw e;
+      } finally {
+        output.close();
+      }
       fut.get();
 
       task.setTransferredBytes(output.getByteCount());
@@ -73,9 +82,6 @@ public class PushReplicator implements ContainerReplicator {
         task.setTransferredBytes(output.getByteCount());
       }
       task.setStatus(Status.FAILED);
-    } finally {
-      // output may have already been closed, ignore such errors
-      IOUtils.cleanupWithLogger(LOG, output);
     }
   }
 }

@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -95,6 +97,28 @@ class TestGrpcContainerUploader {
 
     // THEN
     assertTrue(callback.isCompletedExceptionally());
+    verify(client).close();
+  }
+
+  @Test
+  void cancelsFailedUpload() throws Exception {
+    // GIVEN
+    GrpcReplicationClient client = mock(GrpcReplicationClient.class);
+    CallStreamObserver<SendContainerRequest> requestStream = spy(new NoopObserver());
+    when(client.upload(any())).thenReturn(requestStream);
+
+    CompletableFuture<Void> callback = new CompletableFuture<>();
+    GrpcContainerUploader subject = createSubject(client);
+
+    // WHEN
+    OutputStream out = startUpload(subject, callback);
+    out.write(RandomUtils.secure().randomBytes(4));
+    callback.completeExceptionally(new IOException("testing"));
+    out.close();
+
+    // THEN
+    verify(requestStream).onError(any());
+    verify(requestStream, never()).onCompleted();
     verify(client).close();
   }
 

@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -73,6 +74,7 @@ class TestGrpcReplicationService {
   private DatanodeDetails datanode;
   private static final long CONTAINER_ID = 123456L;
   private final AtomicLong pushContainerId = new AtomicLong();
+  private ContainerImporter importer;
 
   @BeforeEach
   public void setUp() throws Exception {
@@ -137,7 +139,7 @@ class TestGrpcReplicationService {
     containerSet.addContainer(container);
     container.close();
 
-    ContainerImporter importer = mock(ContainerImporter.class);
+    importer = mock(ContainerImporter.class);
     doAnswer(invocation -> {
       pushContainerId.set((long) invocation.getArguments()[0]);
       return null;
@@ -207,6 +209,39 @@ class TestGrpcReplicationService {
     // THEN: task is failed and the upload stream was closed despite the error
     assertEquals(Status.FAILED, task.getStatus());
     verify(uploadStream).close();
+  }
+
+  @Test
+  void failedCopyIsNotImported() throws Exception {
+    // GIVEN: a source that fails between two files, after closing its destination as the packer does
+    ContainerReplicationSource source = new ContainerReplicationSource() {
+      @Override
+      public void prepare(long containerId) {
+        // no-op
+      }
+
+      @Override
+      public void copyData(long containerId, OutputStream destination,
+          CopyContainerCompression compression) throws IOException {
+        try (OutputStream out = destination) {
+          out.write(new byte[1024]);
+          throw new IOException("testing");
+        }
+      }
+    };
+    GrpcContainerUploader uploader = new GrpcContainerUploader(conf, null, containerController);
+    PushReplicator pushReplicator = new PushReplicator(conf, source, uploader);
+    ReplicationTask task = new ReplicationTask(
+        ContainerTestUtils.getReplicateContainerCommand(CONTAINER_ID, datanode), pushReplicator);
+
+    // WHEN
+    pushReplicator.replicate(task);
+    // let the receiver finish handling the call
+    replicationServer.stop();
+
+    // THEN
+    assertEquals(Status.FAILED, task.getStatus());
+    verify(importer, never()).importContainer(anyLong(), any(), any(), any());
   }
 
 }
