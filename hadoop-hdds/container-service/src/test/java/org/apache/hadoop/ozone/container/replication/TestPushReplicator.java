@@ -157,8 +157,8 @@ class TestPushReplicator {
 
     // THEN
     assertEquals(Status.FAILED, task.getStatus());
-    output.assertClosedExactlyOnce();
     assertTrue(failedWhenClosed.get());
+    output.assertClosedExactlyOnce();
   }
 
   private static long randomContainerID() {

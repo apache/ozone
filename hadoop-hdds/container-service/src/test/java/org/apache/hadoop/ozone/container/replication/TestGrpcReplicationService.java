@@ -27,6 +27,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -224,7 +225,9 @@ class TestGrpcReplicationService {
       public void copyData(long containerId, OutputStream destination,
           CopyContainerCompression compression) throws IOException {
         try (OutputStream out = destination) {
-          out.write(new byte[1024]);
+          // more than the buffer, so that the target receives data before the failure
+          out.write(new byte[GrpcReplicationService.BUFFER_SIZE + 1]);
+          verify(importer, timeout(10_000)).chooseNextVolume(anyLong());
           throw new IOException("testing");
         }
       }
