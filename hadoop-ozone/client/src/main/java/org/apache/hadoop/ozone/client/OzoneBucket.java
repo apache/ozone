@@ -55,6 +55,7 @@ import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
@@ -886,6 +887,11 @@ public class OzoneBucket extends WithMetadata {
    */
   public Map<String, ErrorInfo> deleteKeys(List<String> keyList, boolean quiet) throws IOException {
     return proxy.deleteKeys(volumeName, name, keyList, quiet);
+  }
+
+  /** Returns failures by zero-based request index, including for repeated key names. */
+  public Map<Integer, ErrorInfo> deleteKeyEntries(List<OmKeyEntry> entries, boolean quiet) throws IOException {
+    return proxy.deleteKeyEntries(volumeName, name, entries, quiet);
   }
 
   /**
@@ -1765,7 +1771,9 @@ public class OzoneBucket extends WithMetadata {
 
     protected void initDelimiterKeyPrefix() {
       setDelimiterKeyPrefix(getKeyPrefix());
-      if (!getKeyPrefix().endsWith(OZONE_URI_DELIMITER)) {
+      if (bucketLayout == BucketLayout.OBJECT_STORE) {
+        setDelimiterKeyPrefix(getKeyPrefix().substring(0, getKeyPrefix().lastIndexOf(OZONE_URI_DELIMITER) + 1));
+      } else if (!getKeyPrefix().endsWith(OZONE_URI_DELIMITER)) {
         setDelimiterKeyPrefix(OzoneFSUtils.getParentDir(getKeyPrefix()));
       }
     }

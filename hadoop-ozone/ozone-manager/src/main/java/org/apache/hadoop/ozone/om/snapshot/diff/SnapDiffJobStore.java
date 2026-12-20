@@ -43,7 +43,6 @@ import java.util.NavigableSet;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.TreeSet;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.StringUtils;
 import org.apache.hadoop.hdds.utils.db.CodecRegistry;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
@@ -62,7 +61,7 @@ import org.rocksdb.RocksDBException;
  * Owns the per-job temporary RocksDB column families and batched writes shared
  * between optimized snapshot diff pipeline stages.
  *
- * <p>Diff-candidate {@code objectId}s and DAG directory tombstone table keys are held in
+ * <p>Full-diff diff-candidate {@code objectId}s and DAG directory table-key lookup sets are held in
  * memory while their count is at most {@code maxInMemoryEntries}; larger sets spill to a
  * temporary column family. Deleted and renamed directory object ids collected during merge
  * join use the same in-memory limit and spill policy.
@@ -86,13 +85,14 @@ public final class SnapDiffJobStore implements AutoCloseable {
   /** Reverse edge value header: parentId (8 BE) + nameLen (4 BE). */
   static final int EDGE_LINK_HEADER_BYTES = Long.BYTES + Integer.BYTES;
 
-  private static final Comparator<byte[]> TOMBSTONE_KEY_COMPARATOR =
+  private static final Comparator<byte[]> LOOKUP_KEY_COMPARATOR =
       UnsignedBytes.lexicographicalComparator();
 
   private static final String NEW_LIST_SUFFIX = "-new-list";
   private static final String OLD_LIST_SUFFIX = "-old-list";
   private static final String CAND_IDS_SUFFIX = "-cand-ids";
-  private static final String DIR_TOMBSTONE_KEYS_SUFFIX = "-dir-tombstone-keys";
+  private static final String FROM_LOOKUP_KEYS_SUFFIX = "-from-lookup-keys";
+  private static final String TO_LOOKUP_KEYS_SUFFIX = "-to-lookup-keys";
   private static final String TO_EDGES_SUFFIX = "-to-edges";
   private static final String FROM_EDGES_SUFFIX = "-from-edges";
   private static final String CLASSIFIED_CREATE_SUFFIX = "-cls-create";
@@ -128,10 +128,15 @@ public final class SnapDiffJobStore implements AutoCloseable {
   private ColumnFamilyHandle diffCandidatesCf;
   private boolean diffCandidatesSpilled;
 
-  private String dirTombstoneKeysCfName;
-  private final NavigableSet<byte[]> dirTombstoneKeys;
-  private ColumnFamilyHandle dirTombstoneKeysCf;
-  private boolean dirTombstoneKeysSpilled;
+  private String fromLookupKeysCfName;
+  private final NavigableSet<byte[]> fromLookupKeys;
+  private ColumnFamilyHandle fromLookupKeysCf;
+  private boolean fromLookupKeysSpilled;
+
+  private String toLookupKeysCfName;
+  private final NavigableSet<byte[]> toLookupKeys;
+  private ColumnFamilyHandle toLookupKeysCf;
+  private boolean toLookupKeysSpilled;
 
   private final Set<Long> deletedDirectoryIds;
   private final Set<Long> renamedDirectoryIds;
@@ -178,7 +183,8 @@ public final class SnapDiffJobStore implements AutoCloseable {
     this.writeOptions = new ManagedWriteOptions();
     this.pendingOps = 0;
     this.diffCandidates = new HashSet<>();
-    this.dirTombstoneKeys = new TreeSet<>(TOMBSTONE_KEY_COMPARATOR);
+    this.fromLookupKeys = new TreeSet<>(LOOKUP_KEY_COMPARATOR);
+    this.toLookupKeys = new TreeSet<>(LOOKUP_KEY_COMPARATOR);
     this.deletedDirectoryIds = new HashSet<>();
     this.renamedDirectoryIds = new HashSet<>();
   }
@@ -484,36 +490,66 @@ public final class SnapDiffJobStore implements AutoCloseable {
     return diffCandidates.size();
   }
 
-  /** Records a directory-table tombstone key from a DAG delta SST scan. */
-  public void addDirTombstoneKey(byte[] tableKey) throws IOException {
-    if (dirTombstoneKeysSpilled) {
-      batchPut(dirTombstoneKeysCf, tableKey, presentMarker);
+  /** Records a directory-table key touched in a DAG delta SST scan (put or tombstone). */
+  public void addFromLookupKey(byte[] tableKey) throws IOException {
+    if (fromLookupKeysSpilled) {
+      batchPut(fromLookupKeysCf, tableKey, presentMarker);
       return;
     }
-    if (dirTombstoneKeys.size() >= maxInMemoryEntries) {
-      spillDirTombstoneKeys();
+    if (fromLookupKeys.size() >= maxInMemoryEntries) {
+      spillFromLookupKeys();
     }
-    if (dirTombstoneKeysSpilled) {
-      batchPut(dirTombstoneKeysCf, tableKey, presentMarker);
+    if (fromLookupKeysSpilled) {
+      batchPut(fromLookupKeysCf, tableKey, presentMarker);
     } else {
-      dirTombstoneKeys.add(tableKey);
+      fromLookupKeys.add(tableKey);
     }
   }
 
-  /** Returns whether {@code tableKey} was recorded as a directory delta tombstone. */
-  public boolean isDirTombstoneKey(byte[] tableKey) throws IOException {
-    if (dirTombstoneKeysSpilled) {
-      return get(dirTombstoneKeysCf, tableKey) != null;
+  public void addToLookupKey(byte[] tableKey) throws IOException {
+    if (toLookupKeysSpilled) {
+      batchPut(toLookupKeysCf, tableKey, presentMarker);
+      return;
     }
-    return dirTombstoneKeys.contains(tableKey);
+    if (toLookupKeys.size() >= maxInMemoryEntries) {
+      spillToLookupKeys();
+    }
+    if (toLookupKeysSpilled) {
+      batchPut(toLookupKeysCf, tableKey, presentMarker);
+    } else {
+      toLookupKeys.add(tableKey);
+    }
   }
 
-  /** Clears directory tombstone keys after the from-side directory scan. */
-  public void clearDirTombstoneKeys() {
-    dirTombstoneKeys.clear();
-    if (dirTombstoneKeysSpilled) {
-      dropAndClose(dirTombstoneKeysCf);
-      dirTombstoneKeysSpilled = false;
+  /** Returns whether {@code tableKey} was recorded from a directory delta SST scan. */
+  public boolean isFromLookupKey(byte[] tableKey) throws IOException {
+    if (fromLookupKeysSpilled) {
+      return get(fromLookupKeysCf, tableKey) != null;
+    }
+    return fromLookupKeys.contains(tableKey);
+  }
+
+  public boolean isToLookupKey(byte[] tableKey) throws IOException {
+    if (toLookupKeysSpilled) {
+      return get(toLookupKeysCf, tableKey) != null;
+    }
+    return toLookupKeys.contains(tableKey);
+  }
+
+  /** Clears directory delta lookup keys after the from-side directory scan. */
+  public void clearFromLookupKeys() {
+    fromLookupKeys.clear();
+    if (fromLookupKeysSpilled) {
+      dropAndClose(fromLookupKeysCf);
+      fromLookupKeysSpilled = false;
+    }
+  }
+
+  public void clearToLookupKeys() {
+    toLookupKeys.clear();
+    if (toLookupKeysSpilled) {
+      dropAndClose(toLookupKeysCf);
+      toLookupKeysSpilled = false;
     }
   }
 
@@ -646,14 +682,14 @@ public final class SnapDiffJobStore implements AutoCloseable {
   /**
    * Flushes pending report rows and returns the entry count and largest report key.
    */
-  public Pair<Long, String> finishReportWrite(boolean dependencyOrdered) throws IOException {
+  public ReportWriteResult finishReportWrite(boolean dependencyOrdered) throws IOException {
     if (!reportWriteStarted) {
       throw new IllegalStateException("Snap diff report write not started for job " + jobId);
     }
     flushWrites();
     reportWriteStarted = false;
     reportDependencyOrdered = dependencyOrdered;
-    return Pair.of(reportIndex, largestReportKey);
+    return new ReportWriteResult(reportIndex, largestReportKey);
   }
 
   private byte[] objectIdKeyBuffer(long objectId) {
@@ -706,7 +742,8 @@ public final class SnapDiffJobStore implements AutoCloseable {
     newListCf = createColumnFamily(this.jobId + NEW_LIST_SUFFIX);
     oldListCf = createColumnFamily(this.jobId + OLD_LIST_SUFFIX);
     diffCandCfName = this.jobId + CAND_IDS_SUFFIX;
-    dirTombstoneKeysCfName = this.jobId + DIR_TOMBSTONE_KEYS_SUFFIX;
+    fromLookupKeysCfName = this.jobId + FROM_LOOKUP_KEYS_SUFFIX;
+    toLookupKeysCfName = this.jobId + TO_LOOKUP_KEYS_SUFFIX;
     deletedDirectoryIdsCfName = this.jobId + DELETED_DIR_IDS_SUFFIX;
     renamedDirectoryIdsCfName = this.jobId + RENAMED_DIR_IDS_SUFFIX;
     classifiedCreateCf = createColumnFamily(this.jobId + CLASSIFIED_CREATE_SUFFIX);
@@ -734,19 +771,34 @@ public final class SnapDiffJobStore implements AutoCloseable {
     diffCandidatesSpilled = true;
   }
 
-  private void spillDirTombstoneKeys() throws IOException {
+  private void spillFromLookupKeys() throws IOException {
     try {
-      dirTombstoneKeysCf = createColumnFamily(dirTombstoneKeysCfName);
+      fromLookupKeysCf = createColumnFamily(fromLookupKeysCfName);
     } catch (RocksDBException e) {
-      throw new IOException("Failed to create directory tombstone key column family "
-          + dirTombstoneKeysCfName, e);
+      throw new IOException("Failed to create directory delta lookup key column family "
+          + fromLookupKeysCfName, e);
     }
-    for (byte[] tableKey : dirTombstoneKeys) {
-      batchPut(dirTombstoneKeysCf, tableKey, presentMarker);
+    for (byte[] tableKey : fromLookupKeys) {
+      batchPut(fromLookupKeysCf, tableKey, presentMarker);
     }
-    dirTombstoneKeys.clear();
+    fromLookupKeys.clear();
     flushWrites();
-    dirTombstoneKeysSpilled = true;
+    fromLookupKeysSpilled = true;
+  }
+
+  private void spillToLookupKeys() throws IOException {
+    try {
+      toLookupKeysCf = createColumnFamily(toLookupKeysCfName);
+    } catch (RocksDBException e) {
+      throw new IOException("Failed to create directory delta lookup key column family "
+          + toLookupKeysCfName, e);
+    }
+    for (byte[] tableKey : toLookupKeys) {
+      batchPut(toLookupKeysCf, tableKey, presentMarker);
+    }
+    toLookupKeys.clear();
+    flushWrites();
+    toLookupKeysSpilled = true;
   }
 
   private void spillDeletedDirectoryIds() throws IOException {

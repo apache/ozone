@@ -21,11 +21,11 @@ import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.volume.OMQuotaRepairRequest;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -35,7 +35,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRespo
  */
 public class OMQuotaRepairResponse extends OMClientResponse {
   private Map<String, OmVolumeArgs> volumeArgsMap;
-  private Map<Pair<String, String>, OmBucketInfo> volBucketInfoMap;
+  private Map<VolumeBucket, OmBucketInfo> volBucketInfoMap;
   private List<String> bareVolumeNameKeys;
 
   /**
@@ -47,7 +47,7 @@ public class OMQuotaRepairResponse extends OMClientResponse {
 
   public OMQuotaRepairResponse(
       @Nonnull OMResponse omResponse, Map<String, OmVolumeArgs> volumeArgsMap,
-      Map<Pair<String, String>, OmBucketInfo> volBucketInfoMap, List<String> bareVolumeNameKeys) {
+      Map<VolumeBucket, OmBucketInfo> volBucketInfoMap, List<String> bareVolumeNameKeys) {
     super(omResponse);
     this.volBucketInfoMap = volBucketInfoMap;
     this.volumeArgsMap = volumeArgsMap;

@@ -178,6 +178,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
     case SUCCESS:
     case CONTAINER_UNHEALTHY:
     case CLOSED_CONTAINER_IO:
+    case CONTAINER_NOT_OPEN:
     case DELETE_ON_OPEN_CONTAINER:
     case UNSUPPORTED_REQUEST:// Blame client for sending unsupported request.
     case MALFORMED_REQUEST:// Blame client for sending malformed request.
@@ -320,7 +321,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
         }
         // If container does not exist, create one for WriteChunk and
         // PutSmallFile request
-        responseProto = createContainer(msg);
+        responseProto = createContainer(msg, dispatcherContext);
         metrics.incContainerOpsMetrics(Type.CreateContainer);
         metrics.incContainerOpsLatencies(Type.CreateContainer,
                 Time.monotonicNowNanos() - startTime);
@@ -348,6 +349,18 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
         StorageContainerException sce = new StorageContainerException(
             "ContainerID " + containerID + " does not exist",
             ContainerProtos.Result.CONTAINER_NOT_FOUND);
+        if (isWriteCommitStage) {
+          // The write stage of this WriteChunk was refused if this datanode held the container before and deleted it.
+          // Answer the commit stage the same way, as a closed replica does, so that a late write does not close the
+          // pipeline.
+          try {
+            containerSet.ensureContainerNotWitnessed(containerID);
+          } catch (StorageContainerException e) {
+            if (e.getResult() == ContainerProtos.Result.CLOSED_CONTAINER_IO) {
+              sce = e;
+            }
+          }
+        }
         audit(action, eventType, msg, dispatcherContext, AuditEventStatus.FAILURE, sce);
         return ContainerUtils.logAndReturnError(LOG, sce, msg);
       }
@@ -508,11 +521,12 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
    * Create a container using the input container request.
    * @param containerRequest - the container request which requires container
    *                         to be created.
+   * @param dispatcherContext - the context of the container request.
    * @return ContainerCommandResponseProto container command response.
    */
   @VisibleForTesting
   ContainerCommandResponseProto createContainer(
-      ContainerCommandRequestProto containerRequest) {
+      ContainerCommandRequestProto containerRequest, DispatcherContext dispatcherContext) {
     ContainerProtos.CreateContainerRequestProto.Builder createRequest =
         ContainerProtos.CreateContainerRequestProto.newBuilder();
     ContainerType containerType =
@@ -542,7 +556,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
     // TODO: Assuming the container type to be KeyValueContainer for now.
     // We need to get container type from the containerRequest.
     Handler handler = getHandler(containerType);
-    return handler.handle(requestBuilder.build(), null, null);
+    return handler.handle(requestBuilder.build(), null, dispatcherContext);
   }
 
   private void validateToken(
@@ -893,7 +907,7 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
       ContainerCommandResponseProto responseProto = null;
       long containerID = msg.getContainerID();
       Container container = getContainer(containerID);
-      long startTime = Time.monotonicNow();
+      long startTime = Time.monotonicNowNanos();
 
       // Increment operation count metrics
       metrics.incContainerOpsMetrics(cmdType);
@@ -917,10 +931,10 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
         throw new StorageContainerException("Invalid " + "ContainerType " + containerType,
             ContainerProtos.Result.CONTAINER_INTERNAL_ERROR);
       }
-      perf.appendPreOpLatencyMs(Time.monotonicNow() - startTime);
+      perf.appendPreOpLatencyNano(Time.monotonicNowNanos() - startTime);
       responseProto = handler.readBlock(msg, container, readBlockContext, streamObserver);
-      long oPLatencyMS = Time.monotonicNow() - startTime;
-      metrics.incContainerOpsLatencies(cmdType, oPLatencyMS);
+      long opLatencyNs = Time.monotonicNowNanos() - startTime;
+      metrics.incContainerOpsLatencies(cmdType, opLatencyNs);
       if (responseProto == null) {
         audit(action, eventType, msg, dispatcherContext, AuditEventStatus.SUCCESS, null);
       } else {
@@ -929,8 +943,8 @@ public class HddsDispatcher implements ContainerDispatcher, Auditor {
             new Exception(responseProto.getMessage()));
         streamObserver.onNext(responseProto);
       }
-      perf.appendOpLatencyMs(oPLatencyMS);
-      performanceAudit(action, msg, dispatcherContext, perf, oPLatencyMS);
+      perf.appendOpLatencyNanos(opLatencyNs);
+      performanceAudit(action, msg, dispatcherContext, perf, opLatencyNs);
 
     } catch (StatusRuntimeException sre) {
       // The client cancelled the call or its connection dropped: not a container failure.

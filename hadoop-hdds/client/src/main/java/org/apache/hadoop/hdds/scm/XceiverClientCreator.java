@@ -62,6 +62,7 @@ public class XceiverClientCreator implements XceiverClientFactory {
     if (clientConfig.isNettyWarmUpEnabled()) {
       NettyWarmUp.start(securityEnabled && conf.getBoolean(HDDS_GRPC_TLS_ENABLED, HDDS_GRPC_TLS_ENABLED_DEFAULT));
     }
+    XceiverClientMetrics.setMetricsMode(clientConfig.getMetricsMode());
     shortCircuitEnabled = clientConfig.isShortCircuitEnabled();
     if (shortCircuitEnabled) {
       domainSocketFactory = DomainSocketFactory.getInstance(conf);
@@ -78,6 +79,11 @@ public class XceiverClientCreator implements XceiverClientFactory {
 
   @Override
   public boolean isShortCircuitEnabled() {
+    return shortCircuitEnabled;
+  }
+
+  @Override
+  public boolean isShortCircuitReady() {
     return shortCircuitEnabled && domainSocketFactory.isServiceReady();
   }
 
@@ -86,6 +92,8 @@ public class XceiverClientCreator implements XceiverClientFactory {
   }
 
   protected XceiverClientSpi newClient(Pipeline pipeline, DatanodeDetails dn) throws IOException {
+    // before the client, so the shared metrics read this configuration instead of loading a new one
+    XceiverClientManager.initXceiverClientMetrics(conf);
     XceiverClientSpi client;
     switch (pipeline.getType()) {
     case RATIS:

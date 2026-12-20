@@ -83,7 +83,6 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hdds.client.BlockID;
@@ -188,9 +187,6 @@ class TestKeyLifecycleService extends OzoneTestBase {
   private static final AtomicInteger OBJECT_ID_COUNTER = new AtomicInteger();
   private static final int KEY_COUNT = 2;
   private static final int EXPIRE_SECONDS = 2;
-  // Date-based expiration compares the key's modificationTime against the date, so tests that rename or
-  // update a key after it was scanned need a date that stays in the future for the whole test.
-  private static final int LONG_EXPIRE_SECONDS = 600;
   private static final int SERVICE_INTERVAL = 300;
   private static final int WAIT_CHECK_INTERVAL = 50;
 
@@ -240,7 +236,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
     conf.setBoolean(ENABLE_FILESYSTEM_PATHS, false);
     conf.setLong(KeyLifecycleServiceConfig.Keys.STATE_SAVE_INTERVAL_MS, stateSaveInternal);
     conf.setLong(KeyLifecycleServiceConfig.Keys.STATE_SAVE_KEYS_PROCESSED, maxKeysProcessedPerState);
-    OmLCExpiration.setTest(true);
+    conf.setBoolean(OmLCExpiration.TEST_ENABLED_KEY, true);
     KeyLifecycleService.setTest(true);
   }
 
@@ -362,7 +358,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       if (createPrefix) {
         createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
       } else {
@@ -395,7 +391,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       
       if (createPrefix) {
         createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
@@ -458,7 +454,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       try {
         // create Lifecycle configuration
         ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-        ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+        ZonedDateTime date = now;
         createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
 
         // Resume the service
@@ -535,7 +531,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       if (createPrefix) {
         createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
       } else {
@@ -588,7 +584,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       keyLifecycleService.suspend();
       createVolumeAndBucket(volumeName, bucketName, BucketLayout.OBJECT_STORE,
           UserGroupInformation.getCurrentUser().getShortUserName());
-      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
       createLifecyclePolicy(volumeName, bucketName, BucketLayout.OBJECT_STORE, "key", null, date.toString(), true);
       String bucketKey = metadataManager.getBucketKey(volumeName, bucketName);
 
@@ -637,7 +633,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       assertEquals(testKeyCount, keyList.size());
 
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       if (createPrefix) {
         createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
       } else {
@@ -684,7 +680,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       assertEquals(KEY_COUNT, keyList.size());
       GenericTestUtils.waitFor(() -> getKeyCount(OBJECT_STORE) - initialKeyCount == KEY_COUNT,
           WAIT_CHECK_INTERVAL, 1000);
-      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(LONG_EXPIRE_SECONDS);
+      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
       createLifecyclePolicy(volumeName, bucketName, OBJECT_STORE, "key", null, date.toString(), true);
 
       GenericTestUtils.LogCapturer logCapturer = GenericTestUtils.LogCapturer.captureLogs(
@@ -772,7 +768,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       if (createPrefix) {
         createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
       } else {
@@ -831,7 +827,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       OmLCFilter.Builder filter = bucketLayout == FILE_SYSTEM_OPTIMIZED ? getOmLCFilterBuilder("", null, null) :
           getOmLCFilterBuilder("key", null, null);
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, null, filter.build(), date.toString(), true);
@@ -881,7 +877,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       try {
         // create Lifecycle configuration
         ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-        ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+        ZonedDateTime date = now;
         if (createPrefix) {
           createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
         } else {
@@ -965,7 +961,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // Create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, prefix, null, date.toString(), true);
 
       // Inject to cause resume case for FSO with nested directory
@@ -1095,7 +1091,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       awaitKeyCacheDrained(FILE_SYSTEM_OPTIMIZED, volumeName, bucketName);
       awaitDirCacheDrained(volumeName, bucketName);
 
-      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(LONG_EXPIRE_SECONDS);
+      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
       OmLCFilter.Builder filter = getOmLCFilterBuilder("", null, null);
       createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, null, filter.build(), date.toString(), true);
 
@@ -1165,7 +1161,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       createDirectory(volumeName, bucketName, dirName);
       awaitDirCacheDrained(volumeName, bucketName);
 
-      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(LONG_EXPIRE_SECONDS);
+      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
       OmLCFilter.Builder filter = getOmLCFilterBuilder("", null, null);
       createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, null, filter.build(), date.toString(), true);
 
@@ -1221,7 +1217,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       int keyIndex = ThreadLocalRandom.current().nextInt(KEY_COUNT - 1);
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "" : keyList.get(keyIndex).getKeyName();
       if (createPrefix) {
@@ -1290,7 +1286,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // Create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, BucketLayout.FILE_SYSTEM_OPTIMIZED, prefix,
           null, date.toString(), true);
 
@@ -1369,7 +1365,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       String key3DbKey = metadataManager.getOzonePathKey(volumeId, bucketId, dir2Id, "key3");
 
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       OmLCFilter.Builder filter = getOmLCFilterBuilder(prefix, null, null);
       createLifecyclePolicy(volumeName, bucketName, BucketLayout.FILE_SYSTEM_OPTIMIZED, null,
           filter.build(), date.toString(), true);
@@ -1448,7 +1444,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       String cacheOnlyDbKey = metadataManager.getOzonePathKey(volumeId, bucketId, dir1Id, "key9");
       keyTable.addCacheEntry(new CacheKey<>(cacheOnlyDbKey), CacheValue.get(Long.MAX_VALUE, cacheOnlyKey));
 
-      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
       createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, "", null, date.toString(), true);
 
       Field tableField = OmMetadataManagerImpl.class.getDeclaredField("lifecycleScanStateTable");
@@ -1509,7 +1505,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           metadataManager.getOzoneKey(volumeName, bucketName, "key2");
 
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       OmLCFilter.Builder filter = getOmLCFilterBuilder(prefix, null, null);
       createLifecyclePolicy(volumeName, bucketName, layout, null,
           filter.build(), date.toString(), true);
@@ -1561,7 +1557,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "" : keyArg.getKeyName();
       if (createPrefix) {
         createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
@@ -1584,7 +1580,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       String prefix = "key";
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
-      Pair<String, String> tag = Pair.of("app", "spark");
+      OmLCFilter.Tag tag = new OmLCFilter.Tag("app", "spark");
       Map<String, String> tags = ImmutableMap.of("app", "spark");
       // create keys with tags
       List<OmKeyArgs> keyList =
@@ -1595,7 +1591,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       OmLCFilter.Builder filter = getOmLCFilterBuilder(null, tag, null);
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, null, filter.build(), date.toString(), true);
 
@@ -1615,7 +1611,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       String prefix = "key";
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
-      Pair<String, String> tag = Pair.of("app", "spark");
+      OmLCFilter.Tag tag = new OmLCFilter.Tag("app", "spark");
       Map<String, String> tags = ImmutableMap.of("app", "spark");
       // create keys without tag
       List<OmKeyArgs> keyList =
@@ -1633,7 +1629,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       OmLCFilter.Builder filter = getOmLCFilterBuilder(null, tag, null);
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, null, filter.build(), date.toString(), true);
 
@@ -1661,7 +1657,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "" : keyPrefix;
       OmLifecycleRuleAndOperator andOperator = getOmLCAndOperatorBuilder(rulePrefix, tags).build();
       OmLCFilter.Builder filter = getOmLCFilterBuilder(null, null, andOperator);
@@ -1700,7 +1696,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "" : keyPrefix;
       OmLifecycleRuleAndOperator andOperator = getOmLCAndOperatorBuilder(rulePrefix, tags).build();
       OmLCFilter.Builder filter = getOmLCFilterBuilder(null, null, andOperator);
@@ -1709,6 +1705,70 @@ class TestKeyLifecycleService extends OzoneTestBase {
       GenericTestUtils.waitFor(() -> (getDeletedKeyCount() - initialDeletedKeyCount) == 1, WAIT_CHECK_INTERVAL, 10000);
       assertEquals(keyCount - 1, getKeyCount(bucketLayout) - initialKeyCount);
       deleteLifecyclePolicy(volumeName, bucketName);
+    }
+
+    public Stream<Arguments> tagFilterPrefixes() {
+      return Stream.of(arguments(false, null), arguments(true, null), arguments(true, ""));
+    }
+
+    @ParameterizedTest
+    @MethodSource("tagFilterPrefixes")
+    void testExpireNestedKeysWithTagFilter(boolean andFilter, String rulePrefix) throws Exception {
+      String volumeName = getTestName();
+      String bucketName = uniqueObjectName("bucket");
+      keyLifecycleService.suspend();
+      createVolumeAndBucket(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED,
+          UserGroupInformation.getCurrentUser().getShortUserName());
+
+      Map<String, String> tags = ImmutableMap.of("app", "spark", "user", "ozone");
+      List<OmKeyArgs> expiredKeys = new ArrayList<>();
+      for (String path : Arrays.asList("a", "dir1/a", "dir1/dir2/b")) {
+        expiredKeys.add(createAndCommitKey(volumeName, bucketName, path, 1, tags));
+      }
+      OmKeyArgs keptKey = createAndCommitKey(volumeName, bucketName, "dir1/keep", 1,
+          andFilter ? ImmutableMap.of("app", "spark") : null);
+      OmLCFilter filter = andFilter
+          ? getOmLCFilterBuilder(null, null, getOmLCAndOperatorBuilder(rulePrefix, tags).build()).build()
+          : getOmLCFilterBuilder(null, new OmLCFilter.Tag("app", "spark"), null).build();
+      String date = ZonedDateTime.now(ZoneOffset.UTC).toString();
+      createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, null, filter, date, true);
+
+      runSingleLifecycleScanAndDeleteConfiguration(volumeName, bucketName);
+
+      for (OmKeyArgs key : expiredKeys) {
+        assertEquals(OMException.ResultCodes.KEY_NOT_FOUND,
+            assertThrows(OMException.class, () -> writeClient.getKeyInfo(key, false), key.getKeyName()).getResult());
+      }
+      assertNotNull(writeClient.getKeyInfo(keptKey, false));
+      assertFalse(getDirectory(volumeName, bucketName, "dir1/dir2").getKeyInfo().isFile());
+    }
+
+    @Test
+    void testExpireNestedKeysWithMixedRules() throws Exception {
+      String volumeName = getTestName();
+      String bucketName = uniqueObjectName("bucket");
+      keyLifecycleService.suspend();
+      createVolumeAndBucket(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED,
+          UserGroupInformation.getCurrentUser().getShortUserName());
+
+      OmKeyArgs prefixKey = createAndCommitKey(volumeName, bucketName, "logs/a", 1, null);
+      OmKeyArgs taggedKey = createAndCommitKey(volumeName, bucketName, "other/b", 1, ImmutableMap.of("app", "spark"));
+      OmKeyArgs keptKey = createAndCommitKey(volumeName, bucketName, "other/c", 1, null);
+      OmLCExpiration expiration = new OmLCExpiration.Builder().setDate(ZonedDateTime.now(ZoneOffset.UTC)
+          .toString()).build();
+      OmLCRule prefixRule = new OmLCRule.Builder().setEnabled(true).setPrefix("logs/").setAction(expiration).build();
+      OmLCRule tagRule = new OmLCRule.Builder().setEnabled(true)
+          .setFilter(getOmLCFilterBuilder(null, new OmLCFilter.Tag("app", "spark"), null).build())
+          .setAction(expiration).build();
+      createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, Arrays.asList(prefixRule, tagRule));
+
+      runSingleLifecycleScanAndDeleteConfiguration(volumeName, bucketName);
+
+      for (OmKeyArgs key : Arrays.asList(prefixKey, taggedKey)) {
+        assertEquals(OMException.ResultCodes.KEY_NOT_FOUND,
+            assertThrows(OMException.class, () -> writeClient.getKeyInfo(key, false), key.getKeyName()).getResult());
+      }
+      assertNotNull(writeClient.getKeyInfo(keptKey, false));
     }
 
     @ParameterizedTest
@@ -1728,7 +1788,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, "", null, date.toString(), true);
 
       GenericTestUtils.waitFor(() ->
@@ -1743,7 +1803,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
         TimeoutException, InterruptedException {
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
-      String prefix = "key";
+      String prefix = "dir/key";
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
       // create keys
@@ -1755,7 +1815,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       OmLCFilter.Builder filter = getOmLCFilterBuilder(null, null, null);
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, null, filter.build(), date.toString(), true);
 
@@ -1790,7 +1850,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, prefix, null, date.toString(), true);
 
       if (bucketLayout == FILE_SYSTEM_OPTIMIZED) {
@@ -1826,7 +1886,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       if (createPrefix) {
         createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
       } else {
@@ -1866,7 +1926,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       if (createPrefix) {
         createLifecyclePolicy(volumeName, bucketName, bucketLayout, keyPrefix, null, date.toString(), true);
       } else {
@@ -1901,7 +1961,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       OmLifecycleRuleAndOperator andOperator = getOmLCAndOperatorBuilder(keyPrefix, tags).build();
       OmLCFilter.Builder filter = getOmLCFilterBuilder(null, null, andOperator);
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, null, filter.build(), date.toString(), true);
@@ -1933,7 +1993,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       OmLifecycleRuleAndOperator andOperator = getOmLCAndOperatorBuilder("/" + keyPrefix, tags).build();
       OmLCFilter.Builder filter = getOmLCFilterBuilder(null, null, andOperator);
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, null, filter.build(), date.toString(), true);
@@ -1964,7 +2024,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "dir1/dir2/dir3/" : keyPrefix;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
 
@@ -1995,7 +2055,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       OmLCFilter.Builder filter = getOmLCFilterBuilder(filterPrefix, null, null);
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, null, filter.build(), date.toString(), true);
 
@@ -2029,7 +2089,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "dir1/dir2/dir3/" : keyPrefix;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
 
@@ -2079,7 +2139,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       }
       assertNotNull(hsyncKey);
 
-      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, "dir1/", null, date.toString(), true);
 
       GenericTestUtils.waitFor(() ->
@@ -2181,7 +2241,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       if (createPrefix) {
         createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED,
             prefix, null, date.toString(), true);
@@ -2223,7 +2283,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       List<OmLCRule> ruleList = new ArrayList<>();
       String ruleID1 = String.valueOf(OBJECT_ID_COUNTER.getAndIncrement());
       String ruleID2 = String.valueOf(OBJECT_ID_COUNTER.getAndIncrement());
@@ -2299,7 +2359,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       List<OmLCRule> ruleList = new ArrayList<>();
       String ruleID1 = String.valueOf(OBJECT_ID_COUNTER.getAndIncrement());
       String ruleID2 = String.valueOf(OBJECT_ID_COUNTER.getAndIncrement());
@@ -2383,7 +2443,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, "dir1/dir2/dir4/", null, date.toString(), true);
 
       Thread.sleep(EXPIRE_SECONDS);
@@ -2415,7 +2475,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, "", null, date.toString(), false);
       Thread.sleep(EXPIRE_SECONDS);
       assertEquals(initialDeletedKeyCount, getDeletedKeyCount());
@@ -2441,7 +2501,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       List<OmLCRule> ruleList = new ArrayList<>();
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "" : keyPrefix;
       ruleList.add(new OmLCRule.Builder().setId(String.valueOf(OBJECT_ID_COUNTER.getAndIncrement()))
@@ -2485,7 +2545,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(LONG_EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
       Thread.sleep(SERVICE_INTERVAL);
       KeyLifecycleService.getInjector(0).resume();
@@ -2568,7 +2628,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       List<OmLCRule> ruleList = new ArrayList<>();
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "" : keyPrefix;
       ruleList.add(new OmLCRule.Builder().setId(String.valueOf(OBJECT_ID_COUNTER.getAndIncrement()))
@@ -2656,7 +2716,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           WAIT_CHECK_INTERVAL, 1000);
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       List<OmLCRule> ruleList = new ArrayList<>();
       ruleList.add(new OmLCRule.Builder().setId(String.valueOf(OBJECT_ID_COUNTER.getAndIncrement()))
           .setEnabled(false).setPrefix(prefix)
@@ -2726,7 +2786,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
               LoggerFactory.getLogger(KeyLifecycleService.class));
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "" : keyPrefix;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
 
@@ -2786,7 +2846,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, "", null, date.toString(), true);
 
       try {
@@ -2864,7 +2924,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create a new policy to test rule with prefix ".Trash/" is ignored during lifecycle evaluation
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      final String expiredDate = now.plusSeconds(EXPIRE_SECONDS).toString();
+      final String expiredDate = now.toString();
       assertThrowsExactly(OMException.class, () -> createLifecyclePolicy(
           volumeName, bucketName, bucketLayout, TRASH_PREFIX + OM_KEY_PREFIX, null, expiredDate, true));
 
@@ -2875,7 +2935,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create a new policy to test rule with prefix ".Tras/" is ignored during lifecycle evaluation
       now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, ".Tras/", null, date.toString(), true);
 
       GenericTestUtils.LogCapturer log =
@@ -2888,7 +2948,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create new policy to test trash directory is skipped during lifecycle evaluation
       now = ZonedDateTime.now(ZoneOffset.UTC);
-      date = now.plusSeconds(EXPIRE_SECONDS);
+      date = now;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, "", null, date.toString(), true);
 
       GenericTestUtils.waitFor(
@@ -2900,25 +2960,25 @@ class TestKeyLifecycleService extends OzoneTestBase {
       return Stream.of(
           // dir3 and keys under dir3 deleted
           arguments("dir1/dir2/dir3/key", null, "dir1/dir2/", "dir1/dir2/dir3/", KEY_COUNT, 1, false),
-          // no dir, but keys under dir3 deleted
-          arguments("dir1/dir2/dir3/key", null, "dir1/dir2/", "dir1/dir2/dir3/", KEY_COUNT, 0, true),
+          // dir3 and keys under dir3 deleted, even though dir3 is modified after the date
+          arguments("dir1/dir2/dir3/key", null, "dir1/dir2/", "dir1/dir2/dir3/", KEY_COUNT, 1, true),
           // dir3 dir5, and all keys under dir3 and dir5 deleted
           arguments("dir1/dir2/dir3/key", "dir1/dir2/dir5/key", "dir1/dir2/", "dir1/dir2/dir3",
               KEY_COUNT * 2, 2, false),
-          // dir5, and all keys under dir3 and dir5 deleted
-          arguments("dir1/dir2/dir3/key", "dir1/dir2/dir5/key", "dir1/dir2/", "dir1/dir2/dir3", KEY_COUNT * 2, 1, true),
+          // dir3 dir5, and all keys under dir3 and dir5 deleted, even though dir3 is modified after the date
+          arguments("dir1/dir2/dir3/key", "dir1/dir2/dir5/key", "dir1/dir2/", "dir1/dir2/dir3", KEY_COUNT * 2, 2, true),
           // dir2 dir3 dir4 dir5, and all keys under dir3 and dir5 deleted
           arguments("dir1/dir2/dir3/key", "dir1/dir4/dir5/key", "dir1/", "dir1/dir2/dir3", KEY_COUNT * 2, 4, false),
-          // dir4 dir5, and all keys under dir3 and dir5 deleted
-          arguments("dir1/dir2/dir3/key", "dir1/dir4/dir5/key", "dir1/", "dir1/dir2/dir3", KEY_COUNT * 2, 2, true),
+          // dir2 dir3 dir4 dir5, and all keys under dir3 and dir5 deleted, even though dir3 is modified after the date
+          arguments("dir1/dir2/dir3/key", "dir1/dir4/dir5/key", "dir1/", "dir1/dir2/dir3", KEY_COUNT * 2, 4, true),
           // dir1 - dir5, and all keys deleted
           arguments("dir1/dir2/dir3/key", "dir1/dir4/dir5/key", "", "dir1/dir2/dir3", KEY_COUNT * 2, 5, false),
-          // dir4 dir5, and all keys deleted
-          arguments("dir1/dir2/dir3/key", "dir1/dir4/dir5/key", "", "dir1/dir2/dir3", KEY_COUNT * 2, 2, true),
+          // dir1 - dir5, and all keys deleted, even though dir3 is modified after the date
+          arguments("dir1/dir2/dir3/key", "dir1/dir4/dir5/key", "", "dir1/dir2/dir3", KEY_COUNT * 2, 5, true),
           // dir4 dir5, and all keys under dir5 deleted
           arguments("dir11/dir4/dir5/key", "dir1/dir2/dir3/key", "dir11/", "dir11/dir4/dir5", KEY_COUNT, 2, false),
-          // no dir, but all keys under dir11 deleted
-          arguments("dir11/dir4/dir5/key", "dir1/dir2/dir3/key", "dir11/", "dir11/dir4/dir5", KEY_COUNT, 0, true));
+          // dir4 dir5, and all keys under dir5 deleted, even though dir5 is modified after the date
+          arguments("dir11/dir4/dir5/key", "dir1/dir2/dir3/key", "dir11/", "dir11/dir4/dir5", KEY_COUNT, 2, true));
     }
 
     @ParameterizedTest
@@ -2990,12 +3050,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       }
       GenericTestUtils.waitFor(() -> getDeletedDirectoryCount() - initialDeletedDirCount == expectedDeletedDirCount,
           WAIT_CHECK_INTERVAL, 10000);
-      if (updateDirModificationTime) {
-        KeyInfoWithVolumeContext directory = getDirectory(volumeName, bucketName, dirName);
-        assertNotNull(directory);
-      } else {
-        assertThrows(OMException.class, () -> getDirectory(volumeName, bucketName, dirName));
-      }
+      assertThrows(OMException.class, () -> getDirectory(volumeName, bucketName, dirName));
       deleteLifecyclePolicy(volumeName, bucketName);
     }
 
@@ -3013,7 +3068,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       
       // Create and inject for test
       createKeys(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, KEY_COUNT, 1, prefix, null);
-      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
       installInjectors(new FaultInjectorImpl(), new FaultInjectorImpl());
       createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, "", null, date.toString(), true);
       Thread.sleep(SERVICE_INTERVAL + 100);
@@ -3062,7 +3117,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       keyLifecycleService.setOzoneTrash(new OzoneTrash(fs, conf, om));
 
       // Expire keys
-      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
       createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, "", null, date.toString(), true);
 
       // With move.to.trash disabled, keys should be deleted directly (not renamed).
@@ -3100,7 +3155,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           .setId(String.valueOf(OBJECT_ID_COUNTER.getAndIncrement()))
           .setPrefix("")
           .setAction(new OmLCExpiration.Builder()
-              .setDate(ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(EXPIRE_SECONDS).toString())
+              .setDate(ZonedDateTime.now(ZoneOffset.UTC).toString())
               .build());
       OmLifecycleConfiguration policy = new OmLifecycleConfiguration.Builder()
           .setVolume(volumeName)
@@ -3673,7 +3728,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
 
       FaultInjectorImpl injector = new FaultInjectorImpl();
       installInjectors(injector);
@@ -3711,35 +3766,29 @@ class TestKeyLifecycleService extends OzoneTestBase {
       assumeTrue(maxKeysProcessedPerState != 1);
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
-      GenericTestUtils.LogCapturer log =
-          GenericTestUtils.LogCapturer.captureLogs(
-              LoggerFactory.getLogger(KeyLifecycleService.class));
-      GenericTestUtils.LogCapturer requestLog =
-          GenericTestUtils.LogCapturer.captureLogs(
-              LoggerFactory.getLogger(OMKeysDeleteRequest.class));
       String keyPrefix = "key";
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "" : keyPrefix;
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
+      long initialDeleteFailures = om.getMetrics().getNumKeyLifecycleDeleteFails();
       // create keys
       List<OmKeyArgs> keyList =
           createKeys(volumeName, bucketName, bucketLayout, KEY_COUNT, 1, keyPrefix, null);
 
-      installInjectors(new FaultInjectorImpl(), new FaultInjectorImpl());
+      FaultInjectorImpl taskStart = new FaultInjectorImpl();
+      FaultInjectorImpl beforeDelete = new FaultInjectorImpl();
+      installInjectors(taskStart, beforeDelete);
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(LONG_EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
-      Thread.sleep(SERVICE_INTERVAL);
-      KeyLifecycleService.getInjector(0).resume();
-
-      GenericTestUtils.waitFor(
-          () -> log.getOutput().contains(KEY_COUNT + " expired keys and 0 expired dirs found"),
-          WAIT_CHECK_INTERVAL, 10000);
+      taskStart.awaitPaused(10000);
+      taskStart.release();
+      beforeDelete.awaitPaused(10000);
 
       OmKeyArgs key = keyList.get(ThreadLocalRandom.current().nextInt(1, keyList.size()));
-      // delete/rename another key before send deletion requests
+      // Remove the original key after the scan but before OM receives the delete request.
       if (deleted) {
         writeClient.deleteKey(key);
       } else {
@@ -3747,14 +3796,9 @@ class TestKeyLifecycleService extends OzoneTestBase {
       }
       LOG.info("key {} is deleted or renamed", key.getKeyName());
 
-      Thread.sleep(SERVICE_INTERVAL);
-      KeyLifecycleService.getInjector(1).resume();
-      String expectedString = "Received a request to delete a Key does not exist /" + key.getVolumeName() + "/" +
-          key.getBucketName() + "/" + key.getKeyName();
-      GenericTestUtils.waitFor(() -> requestLog.getOutput().contains(expectedString), WAIT_CHECK_INTERVAL, 10000);
-      // How many candidates a task reports depends on whether the in-flight delete has landed when it
-      // starts, so assert on the outcome instead.
+      beforeDelete.release();
       GenericTestUtils.waitFor(() -> getKeyCount(bucketLayout) - initialKeyCount == 0, WAIT_CHECK_INTERVAL, 10000);
+      assertEquals(1, om.getMetrics().getNumKeyLifecycleDeleteFails() - initialDeleteFailures);
       assertEquals(KEY_COUNT, getDeletedKeyCount() - initialDeletedKeyCount);
       deleteLifecyclePolicy(volumeName, bucketName);
     }
@@ -3790,7 +3834,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
-      ZonedDateTime date = now.plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = now;
       OMException omException;
       if (createPrefix) {
         omException = assertThrows(
@@ -3830,7 +3874,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
     return keyList;
   }
 
-  private OmLCFilter.Builder getOmLCFilterBuilder(String filterPrefix, Pair<String, String> filterTag,
+  private OmLCFilter.Builder getOmLCFilterBuilder(String filterPrefix, OmLCFilter.Tag filterTag,
       OmLifecycleRuleAndOperator andOperator) {
     OmLCFilter.Builder lcfBuilder = new OmLCFilter.Builder()
         .setPrefix(filterPrefix)
@@ -4383,7 +4427,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           () -> getKeyCount(OBJECT_STORE) - initialKeyCount == KEY_COUNT,
           WAIT_CHECK_INTERVAL, 1000);
 
-      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
       createLifecyclePolicy(volumeName, bucketName, OBJECT_STORE, "key", null, date.toString(), true);
 
       GenericTestUtils.waitFor(
@@ -4410,7 +4454,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       FileSystem fs = SecurityUtil.doAsLoginUser(
           (PrivilegedExceptionAction<FileSystem>) () -> new TrashOzoneFileSystem(om));
       keyLifecycleService.setOzoneTrash(new OzoneTrash(fs, conf, om));
-      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(EXPIRE_SECONDS);
+      ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
       createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, "", null, date.toString(), true);
       GenericTestUtils.waitFor(
           () -> (metrics.getNumKeyRenamed().value() - initialRenamedKeyCount) == KEY_COUNT,
