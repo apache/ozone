@@ -404,7 +404,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
     @MethodSource("parameters1")
     void testPeriodicStateSave(BucketLayout bucketLayout, boolean saveEveryKey) throws Exception {
       if (saveEveryKey) {
-        saveScanStateAfterEveryKey();
+        keyLifecycleService.setMaxKeysProcessedPerState(1);
       }
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
@@ -898,7 +898,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
     void testNestedFSODirectoryScanResume(BucketLayout bucketLayout, int maxSize, boolean saveEveryKey)
         throws Exception {
       if (saveEveryKey) {
-        saveScanStateAfterEveryKey();
+        keyLifecycleService.setMaxKeysProcessedPerState(1);
       }
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
@@ -2743,7 +2743,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
     void testListMaxSize(BucketLayout bucketLayout, boolean enableTrash, boolean saveEveryKey) throws IOException,
         TimeoutException, InterruptedException {
       if (saveEveryKey) {
-        saveScanStateAfterEveryKey();
+        keyLifecycleService.setMaxKeysProcessedPerState(1);
       }
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
@@ -3367,7 +3367,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
     @Test
     void testMultipartUploadScanPeriodicStateSave() throws Exception {
-      saveScanStateAfterEveryKey();
+      keyLifecycleService.setMaxKeysProcessedPerState(1);
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       String owner = UserGroupInformation.getCurrentUser().getShortUserName();
@@ -4029,12 +4029,12 @@ class TestKeyLifecycleService extends OzoneTestBase {
       } finally {
         installedInjectors.clear();
         KeyLifecycleService.setInjectors(null);
-        keyLifecycleService.reconfigure(conf.getObject(KeyLifecycleServiceConfig.class));
         keyLifecycleService.setOzoneTrash(null);
         keyLifecycleService.setMoveToTrashEnabled(true);
         keyLifecycleService.setKeyDeleteBatchSize(conf.getInt(KeyLifecycleServiceConfig.Keys.DELETE_BATCH_SIZE,
             KeyLifecycleServiceConfig.Defaults.DELETE_BATCH_SIZE));
         keyLifecycleService.setCachedDirMaxCount(KeyLifecycleServiceConfig.Defaults.DELETE_CACHED_DIRECTORY_MAX_COUNT);
+        keyLifecycleService.setMaxKeysProcessedPerState(KeyLifecycleServiceConfig.Defaults.STATE_SAVE_KEYS_PROCESSED);
         keyLifecycleService.resume();
       }
     }
@@ -4071,13 +4071,6 @@ class TestKeyLifecycleService extends OzoneTestBase {
     nextTaskStart.release();
     GenericTestUtils.waitFor(() -> keyLifecycleService.status().getRunningBucketsList().isEmpty(),
         WAIT_CHECK_INTERVAL, 10000);
-  }
-
-  // Saves the scan state after every key. Call it first, as it also resets the other service settings to conf.
-  private void saveScanStateAfterEveryKey() {
-    OzoneConfiguration everyKey = new OzoneConfiguration(conf);
-    everyKey.setLong(KeyLifecycleServiceConfig.Keys.STATE_SAVE_KEYS_PROCESSED, 1);
-    keyLifecycleService.reconfigure(everyKey.getObject(KeyLifecycleServiceConfig.class));
   }
 
   private void createVolumeAndBucket(String volumeName,
