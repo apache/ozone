@@ -26,7 +26,10 @@ import java.io.Writer;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.NoSuchFileException;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.processing.AbstractProcessor;
@@ -40,6 +43,7 @@ import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.util.ElementFilter;
 import javax.tools.Diagnostic.Kind;
 import javax.tools.FileObject;
 import javax.tools.StandardLocation;
@@ -87,11 +91,12 @@ public class ConfigFileGenerator extends AbstractProcessor {
         resourceExists = false;
       }
 
-      Set<? extends Element> annotatedElements =
-          roundEnv.getElementsAnnotatedWith(ConfigGroup.class);
-      for (Element annotatedElement : annotatedElements) {
-        TypeElement configurationObject = (TypeElement) annotatedElement;
-
+      // The order of annotated elements depends on the order of source files passed to the compiler.
+      // Sort them to make the generated file reproducible.
+      List<TypeElement> configurationObjects =
+          new ArrayList<>(ElementFilter.typesIn(roundEnv.getElementsAnnotatedWith(ConfigGroup.class)));
+      configurationObjects.sort(Comparator.comparing(type -> type.getQualifiedName().toString()));
+      for (TypeElement configurationObject : configurationObjects) {
         ConfigGroup configGroupAnnotation =
             configurationObject.getAnnotation(ConfigGroup.class);
 
