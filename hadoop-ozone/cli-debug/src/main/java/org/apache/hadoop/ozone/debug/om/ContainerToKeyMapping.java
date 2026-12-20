@@ -468,7 +468,7 @@ public class ContainerToKeyMapping extends AbstractSubcommand implements Callabl
     return getDirPathNode(val);
   }
 
-  public static PathNode getDirPathNode(String val) {
+  private static PathNode getDirPathNode(String val) {
     int hashIdx = val.lastIndexOf('#');
     String strParentId = val.substring(hashIdx + 1);
     Long parentId = null;
@@ -553,5 +553,12 @@ public class ContainerToKeyMapping extends AbstractSubcommand implements Callabl
     } catch (Exception e) {
       err().println("Error writing JSON output: " + e.getMessage());
     }
+  }
+
+  /**
+   * The object ID of a volume, bucket or directory's parent (null for a volume) paired with its name,
+   * used to walk up the namespace tree when reconstructing the full path of a key.
+   */
+  private record PathNode(Long parentId, String name) {
   }
 }
