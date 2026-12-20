@@ -311,21 +311,13 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
       if (args.isRequireFileSystemLayout()) {
         validateFileSystemLayout(bucket);
       }
-      final String listPrefix;
       if (isAclEnabled) {
-        listPrefix = checkListStatusAcls(args, bucket, allowPartialPrefixes, recursive);
-      } else {
-        listPrefix = null;
+        checkListStatusAcls(args, bucket, allowPartialPrefixes, recursive);
       }
       metrics.incNumListStatus();
 
-      // STS + blank keyName: KeyManager paginates from startKey, not listPrefix. Client may pass a stale directory
-      // cursor (e.g. startKey dir/a) while listPrefix is dir/foo; dir/a sorts before dir/foo but both list parent dir/.
-      // Without clamp: list from dir/a → page might be dir/b, dir/foo1. With clamp: dir/foo → dir/foo1, dir/foo2.
-      final String clampedStartKey = getListStatusStartKey(args, bucket, listPrefix, startKey);
-      final List<OzoneFileStatus> statuses = keyManager.listStatus(args, recursive, clampedStartKey,
+      return keyManager.listStatus(args, recursive, startKey,
           maxListingPageSize, getClientAddress(), allowPartialPrefixes);
-      return filterListStatusByPrefix(statuses, listPrefix);
     } catch (Exception ex) {
       metrics.incNumListStatusFails();
       auditSuccess = false;

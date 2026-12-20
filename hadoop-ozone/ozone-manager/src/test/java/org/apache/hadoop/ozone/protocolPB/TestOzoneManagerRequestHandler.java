@@ -507,24 +507,39 @@ public class TestOzoneManagerRequestHandler {
     final OzoneManager ozoneManager = requestHandler.getOzoneManager();
     when(ozoneManager.listStatusLight(any(OmKeyArgs.class), anyBoolean(), anyString(), anyLong(), anyBoolean()))
         .thenReturn(Collections.emptyList());
+    requestHandler.handleReadRequest(createListStatusRequest(OzoneManagerProtocolProtos.Type.ListStatusLight));
+
+    final ArgumentCaptor<OmKeyArgs> argsCaptor = ArgumentCaptor.forClass(OmKeyArgs.class);
+    verify(ozoneManager).listStatusLight(argsCaptor.capture(), anyBoolean(), anyString(), anyLong(), anyBoolean());
+    assertEquals("user/foo", argsCaptor.getValue().getListPrefix());
+  }
+
+  @Test
+  public void testListStatusDoesNotForwardListPrefix() throws IOException {
+    final OzoneManagerRequestHandler requestHandler = getRequestHandler(10);
+    final OzoneManager ozoneManager = requestHandler.getOzoneManager();
+    when(ozoneManager.listStatus(any(OmKeyArgs.class), anyBoolean(), anyString(), anyLong(), anyBoolean()))
+        .thenReturn(Collections.emptyList());
+    requestHandler.handleReadRequest(createListStatusRequest(OzoneManagerProtocolProtos.Type.ListStatus));
+
+    final ArgumentCaptor<OmKeyArgs> argsCaptor = ArgumentCaptor.forClass(OmKeyArgs.class);
+    verify(ozoneManager).listStatus(argsCaptor.capture(), anyBoolean(), anyString(), anyLong(), anyBoolean());
+    Assertions.assertNull(argsCaptor.getValue().getListPrefix());
+  }
+
+  private OzoneManagerProtocolProtos.OMRequest createListStatusRequest(OzoneManagerProtocolProtos.Type type) {
     final OzoneManagerProtocolProtos.ListStatusRequest listStatusRequest =
         OzoneManagerProtocolProtos.ListStatusRequest.newBuilder()
             .setKeyArgs(OzoneManagerProtocolProtos.KeyArgs.newBuilder()
                 .setVolumeName("volume").setBucketName("bucket").setKeyName("user"))
             .setListPrefix("user/foo")
             .setRecursive(false).setStartKey("").setNumEntries(10).build();
-    final OzoneManagerProtocolProtos.OMRequest request = OzoneManagerProtocolProtos.OMRequest.newBuilder()
+    return OzoneManagerProtocolProtos.OMRequest.newBuilder()
         .setTraceID("traceId")
-        .setCmdType(OzoneManagerProtocolProtos.Type.ListStatusLight)
+        .setCmdType(type)
         .setClientId("client")
         .setListStatusRequest(listStatusRequest)
         .build();
-
-    requestHandler.handleReadRequest(request);
-
-    final ArgumentCaptor<OmKeyArgs> argsCaptor = ArgumentCaptor.forClass(OmKeyArgs.class);
-    verify(ozoneManager).listStatusLight(argsCaptor.capture(), anyBoolean(), anyString(), anyLong(), anyBoolean());
-    assertEquals("user/foo", argsCaptor.getValue().getListPrefix());
   }
 
   /**
