@@ -120,6 +120,18 @@ public class TestBucketPut {
   }
 
   @Test
+  public void testCreateBucketUsesResolvedRequestPrincipalForDuplicateOwner() throws Exception {
+    final String accessId = "access-id";
+    final String resolvedPrincipal = "resolved-bucket-owner";
+    final BucketEndpoint endpoint = newBucketEndpointWithRequestOwner(accessId, resolvedPrincipal);
+    clientStub.getObjectStore().createVolume(OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT);
+    clientStub.getObjectStore().getS3Volume().createBucket(
+        bucketName, BucketArgs.newBuilder().setOwner(resolvedPrincipal).build());
+
+    assertErrorResponse(BUCKET_ALREADY_OWNED_BY_YOU, () -> endpoint.put(bucketName, null));
+  }
+
+  @Test
   public void testCreateBucketAndFailOnDuplicateWithUnknownRequestOwner() throws Exception {
     clientStub.getObjectStore().createVolume(OzoneConfigKeys.OZONE_S3_VOLUME_NAME_DEFAULT);
     clientStub.getObjectStore().getS3Volume().createBucket(bucketName);
@@ -266,16 +278,22 @@ public class TestBucketPut {
   }
 
   private BucketEndpoint newBucketEndpointWithRequestOwner(String requestOwner) {
+    return newBucketEndpointWithRequestOwner(requestOwner, requestOwner);
+  }
+
+  private BucketEndpoint newBucketEndpointWithRequestOwner(String accessId, String userPrincipal) {
     final SignatureInfo signatureInfo = mock(SignatureInfo.class);
     when(signatureInfo.isSignPayload()).thenReturn(true);
-    when(signatureInfo.getAwsAccessId()).thenReturn(requestOwner);
+    when(signatureInfo.getAwsAccessId()).thenReturn(accessId);
     when(signatureInfo.getStringToSign()).thenReturn("");
     when(signatureInfo.getSignature()).thenReturn("");
 
     final ClientProtocol objectStoreClientProxy = clientStub.getObjectStore().getClientProxy();
     final ClientProtocol clientProtocol = clientStub.getProxy();
     doAnswer(invocation -> {
-      clientProtocol.setThreadLocalS3Auth(invocation.getArgument(0));
+      final S3Auth auth = invocation.getArgument(0);
+      clientProtocol.setThreadLocalS3Auth(
+          new S3Auth(auth.getStringTosSign(), auth.getSignature(), auth.getAccessID(), userPrincipal));
       return null;
     }).when(objectStoreClientProxy).setThreadLocalS3Auth(any(S3Auth.class));
 
