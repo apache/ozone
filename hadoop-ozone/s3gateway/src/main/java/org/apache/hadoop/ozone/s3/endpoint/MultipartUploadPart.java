@@ -39,7 +39,6 @@ import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.scm.client.HddsClientUtils;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -188,9 +187,9 @@ final class MultipartUploadPart {
   }
 
   private Response uploadPartCopy(int partNumber, String copyHeader) throws IOException {
-    Pair<String, String> result = parseSourceHeader(copyHeader);
-    String sourceBucket = result.getLeft();
-    String sourceKey = result.getRight();
+    CopySource result = parseSourceHeader(copyHeader);
+    String sourceBucket = result.bucket();
+    String sourceKey = result.key();
     if (S3Owner.hasBucketOwnershipVerificationConditions(endpoint.getHeaders())) {
       final String sourceBucketOwner = endpoint.runWithS3ActionString(
           "GetObject", () -> endpoint.getClientProtocol().getBucketDetails(ozoneBucket.getVolumeName(), sourceBucket)
