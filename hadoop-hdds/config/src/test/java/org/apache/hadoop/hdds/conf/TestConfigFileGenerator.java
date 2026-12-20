@@ -24,6 +24,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -87,24 +88,64 @@ public class TestConfigFileGenerator {
       }
     };
 
-    JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
     DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
-    List<String> options = Arrays.asList(
-        "-proc:only",
-        "-processor", ConfigFileGenerator.class.getName(),
-        "-classpath", Config.class.getProtectionDomain().getCodeSource().getLocation().getPath(),
-        "-d", tempDir.toString());
-
-    try (StandardJavaFileManager files =
-        compiler.getStandardFileManager(diagnostics, null, null)) {
-      assertThat(compiler.getTask(null, files, diagnostics, options, null,
-          Arrays.asList(source)).call())
-          .isFalse();
-    }
+    assertThat(compile(diagnostics, tempDir, source)).isFalse();
 
     assertThat(diagnostics.getDiagnostics())
         .anyMatch(diagnostic ->
             diagnostic.getMessage(null).contains(
                 "Duplicated config key 'ozone.test.config.nested.same'"));
+  }
+
+  @Test
+  public void testOutputIndependentOfSourceOrder() throws IOException {
+    JavaFileObject first = configSource("First");
+    JavaFileObject second = configSource("Second");
+
+    String generatedXml = generate("in-order", first, second);
+
+    assertThat(generatedXml)
+        .containsSubsequence("<name>ozone.test.First.key</name>", "<name>ozone.test.Second.key</name>");
+    assertThat(generate("reversed", second, first))
+        .isEqualTo(generatedXml);
+  }
+
+  private String generate(String outputDir, JavaFileObject... sources) throws IOException {
+    Path output = Files.createDirectory(tempDir.resolve(outputDir));
+    DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
+    assertThat(compile(diagnostics, output, sources))
+        .as(() -> diagnostics.getDiagnostics().toString())
+        .isTrue();
+    return new String(Files.readAllBytes(output.resolve("ozone-default-generated.xml")), StandardCharsets.UTF_8);
+  }
+
+  private static boolean compile(DiagnosticCollector<JavaFileObject> diagnostics, Path output,
+      JavaFileObject... sources) throws IOException {
+    JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+    List<String> options = Arrays.asList(
+        "-proc:only",
+        "-processor", ConfigFileGenerator.class.getName(),
+        "-classpath", Config.class.getProtectionDomain().getCodeSource().getLocation().getPath(),
+        "-d", output.toString());
+
+    try (StandardJavaFileManager files =
+        compiler.getStandardFileManager(diagnostics, null, null)) {
+      return compiler.getTask(null, files, diagnostics, options, null, Arrays.asList(sources)).call();
+    }
+  }
+
+  private static JavaFileObject configSource(String className) {
+    return new SimpleJavaFileObject(URI.create("string:///" + className + ".java"), JavaFileObject.Kind.SOURCE) {
+      @Override
+      public CharSequence getCharContent(boolean ignoreEncodingErrors) {
+        return "package org.apache.hadoop.hdds.conf;\n"
+            + "@ConfigGroup(prefix = \"ozone.test." + className + "\")\n"
+            + "class " + className + " {\n"
+            + "  @Config(key = \"ozone.test." + className + ".key\", defaultValue = \"1\",\n"
+            + "      description = \"test\", tags = {})\n"
+            + "  int value;\n"
+            + "}\n";
+      }
+    };
   }
 }
