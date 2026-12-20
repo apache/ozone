@@ -145,22 +145,13 @@ This page provides a comprehensive overview of the configuration keys available 
 
 def main():
   if len(sys.argv) < 2 or len(sys.argv) > 3:
-    print("Usage: python3 xml_to_md.py <base_path> [<output_path>]")
+    print("Usage: python3 xml_to_md.py <ozone_dir> [<output_path>]")
     sys.exit(1)
 
-  base_path = sys.argv[1]
+  ozone_dir = sys.argv[1]
   output_path = sys.argv[2] if len(sys.argv) == 3 else None
 
-  # Find ozone SNAPSHOT directory dynamically using regex
-  snapshot_dir = next(
-    (os.path.join(base_path, d) for d in os.listdir(base_path) if re.match(r'ozone-[\d.]+\d-SNAPSHOT', d)),
-    None
-  )
-
-  if not snapshot_dir:
-    raise ValueError("SNAPSHOT directory not found in the specified base path.")
-
-  extract_path = os.path.join(snapshot_dir, 'share', 'ozone', 'lib')
+  extract_path = os.path.join(ozone_dir, 'share', 'ozone', 'lib')
   xml_filename = '-default.xml'
 
   property_map = {}
