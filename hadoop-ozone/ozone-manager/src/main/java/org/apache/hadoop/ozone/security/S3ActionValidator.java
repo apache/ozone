@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.security;
 
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
 
+import com.google.common.annotations.VisibleForTesting;
 import java.time.Clock;
 import java.time.ZoneOffset;
 import java.util.Arrays;
@@ -31,6 +32,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,6 +45,7 @@ final class S3ActionValidator {
   private static final Clock CLOCK = Clock.system(ZoneOffset.UTC);
   private static final Logger LOG = LoggerFactory.getLogger(S3ActionValidator.class);
   private static final long ACTION_REJECTION_LOG_INTERVAL_MILLIS = 60_000;
+  private static final int MAX_REJECTION_LOG_FIELD_LENGTH = 256;
   private static final AtomicLong LAST_ACTION_REJECTION_LOG_TIME_MILLIS = new AtomicLong();
 
   // STS: require s3Action on OM requests except GetCallerIdentity and ServiceList, which are not S3 IAM operations.
@@ -63,30 +66,71 @@ final class S3ActionValidator {
    */
   static void validate(OMRequest omRequest, boolean isSts) throws OMException {
     final Type cmdType = omRequest.getCmdType();
-    final String s3Action = omRequest.getS3Authentication().getS3Action();
+    final S3Authentication authentication = omRequest.getS3Authentication();
+    final String accessId = authentication.getAccessId();
+    final String s3Action = authentication.getS3Action();
 
     if (s3Action.isEmpty()) {
       if (isSts && !STS_ACTION_OPTIONAL_CMD_TYPES.contains(cmdType)) {
-        logRejection(cmdType, "missing action");
+        logRejection(cmdType, "missing action", accessId, s3Action);
         throw new OMException("STS request requires an S3 action for OM request type " + cmdType, PERMISSION_DENIED);
       }
       return;
     }
 
     if (!S3_ACTIONS_BY_CMD_TYPE.getOrDefault(cmdType, Collections.emptySet()).contains(s3Action)) {
-      logRejection(cmdType, "action does not match request type");
+      logRejection(cmdType, "action does not match request type", accessId, s3Action);
       throw new OMException("S3 action is not permitted for OM request type " + cmdType, PERMISSION_DENIED);
     }
   }
 
   // Rate-limit logging
-  private static void logRejection(Type cmdType, String reason) {
+  private static void logRejection(Type cmdType, String reason, String accessId, String s3Action) {
     final long currentTimeMillis = CLOCK.millis();
     final long lastLogTimeMillis = LAST_ACTION_REJECTION_LOG_TIME_MILLIS.get();
     if (currentTimeMillis - lastLogTimeMillis >= ACTION_REJECTION_LOG_INTERVAL_MILLIS
         && LAST_ACTION_REJECTION_LOG_TIME_MILLIS.compareAndSet(lastLogTimeMillis, currentTimeMillis)) {
-      LOG.info("Rejecting OM request with invalid S3 action: cmdType={}, reason={}", cmdType, reason);
+      // accessId and s3Action come from the client so they must be sanitized
+      LOG.info(
+          "Rejecting OM request with invalid S3 action: cmdType={}, accessId={}, s3Action={}, reason={}", cmdType,
+          sanitizeLogValue(accessId), sanitizeLogValue(s3Action), reason);
     }
+  }
+
+  // Replace control characters to prevent log forging, and bound untrusted fields.
+  @VisibleForTesting
+  static String sanitizeLogValue(String value) {
+    if (value == null || value.isEmpty()) {
+      return "<missing>";
+    }
+
+    final StringBuilder sanitized = new StringBuilder(Math.min(value.length(), MAX_REJECTION_LOG_FIELD_LENGTH));
+    int offset = 0;
+    while (offset < value.length()) {
+      final int codePoint = value.codePointAt(offset);
+      final int codePointLength = Character.charCount(codePoint);
+      final boolean isControl = Character.isISOControl(codePoint) || codePoint == '\u2028' || codePoint == '\u2029';
+      final int sanitizedLength = isControl ? 1 : codePointLength;
+      if (sanitized.length() + sanitizedLength > MAX_REJECTION_LOG_FIELD_LENGTH) {
+        break;
+      }
+
+      if (isControl) {
+        sanitized.append('?');
+      } else {
+        sanitized.appendCodePoint(codePoint);
+      }
+      offset += codePointLength;
+    }
+    if (offset < value.length()) {
+      sanitized.append("...");
+    }
+    return sanitized.toString();
+  }
+
+  @VisibleForTesting
+  static void resetRejectionLogRateLimiter() {
+    LAST_ACTION_REJECTION_LOG_TIME_MILLIS.set(0);
   }
 
   private static Map<Type, Set<String>> createS3ActionsByCmdType() {

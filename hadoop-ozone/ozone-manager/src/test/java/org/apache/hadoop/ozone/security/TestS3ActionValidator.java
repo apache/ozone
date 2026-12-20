@@ -34,6 +34,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
+import org.apache.ozone.test.GenericTestUtils.LogCapturer;
 import org.junit.jupiter.api.Test;
 
 class TestS3ActionValidator {
@@ -148,6 +149,49 @@ class TestS3ActionValidator {
     assertDoesNotThrow(() -> S3ActionValidator.validate(request(Type.CreateVolume, null), false));
   }
 
+  @Test
+  void sanitizesAndBoundsRejectionLogValues() {
+    assertEquals("client??Id", S3ActionValidator.sanitizeLogValue("client\r\nId"));
+    assertEquals("line?separator", S3ActionValidator.sanitizeLogValue("line" + (char) 0x2028 + "separator"));
+    assertEquals("<missing>", S3ActionValidator.sanitizeLogValue(""));
+    assertEquals("<missing>", S3ActionValidator.sanitizeLogValue(null));
+
+    final String longValue = "x".repeat(300);
+    assertEquals("x".repeat(256) + "...", S3ActionValidator.sanitizeLogValue(longValue));
+
+    final String controlAtLimit = "x".repeat(255) + "\n" + "tail";
+    assertEquals("x".repeat(255) + "?...", S3ActionValidator.sanitizeLogValue(controlAtLimit));
+
+    final String supplementaryCharacter = new String(Character.toChars(0x1F600));
+    final String supplementaryCharacterAtLimit = "x".repeat(255) + supplementaryCharacter;
+    assertEquals("x".repeat(255) + "...", S3ActionValidator.sanitizeLogValue(supplementaryCharacterAtLimit));
+  }
+
+  @Test
+  void logsAccessIdAndSanitizedActionOnRejection() {
+    try (LogCapturer logs = LogCapturer.captureLogs(S3ActionValidator.class)) {
+      S3ActionValidator.resetRejectionLogRateLimiter();
+      try {
+        final OMException exception = assertThrows(
+            OMException.class, () -> S3ActionValidator.validate(
+                request(Type.InfoBucket, "invalid\r\naction", "client\nid"), true));
+        assertEquals(PERMISSION_DENIED, exception.getResult());
+        assertTrue(logs.getOutput().contains("accessId=client?id"), logs.getOutput());
+        assertTrue(logs.getOutput().contains("s3Action=invalid??action"), logs.getOutput());
+
+        logs.clearOutput();
+        S3ActionValidator.resetRejectionLogRateLimiter();
+        final OMException missingActionException = assertThrows(
+            OMException.class, () -> S3ActionValidator.validate(request(Type.GetKeyInfo, null, "client\nid"), true));
+        assertEquals(PERMISSION_DENIED, missingActionException.getResult());
+        assertTrue(logs.getOutput().contains("accessId=client?id"), logs.getOutput());
+        assertTrue(logs.getOutput().contains("s3Action=<missing>"), logs.getOutput());
+      } finally {
+        S3ActionValidator.resetRejectionLogRateLimiter();
+      }
+    }
+  }
+
   private static Map<Type, Set<String>> expectedS3ActionsByCmdType() {
     final Map<Type, Set<String>> actionsByCmdType = new HashMap<>();
     // S3 volume/bucket lookups and ServiceList refreshes carry the active request action.
@@ -208,7 +252,12 @@ class TestS3ActionValidator {
   }
 
   private static OMRequest request(Type cmdType, String action) {
+    return request(cmdType, action, "");
+  }
+
+  private static OMRequest request(Type cmdType, String action, String accessId) {
     final S3Authentication.Builder authentication = S3Authentication.newBuilder();
+    authentication.setAccessId(accessId);
     if (action != null) {
       authentication.setS3Action(action);
     }
