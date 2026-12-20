@@ -65,10 +65,10 @@ public class PushReplicator implements ContainerReplicator {
       try {
         // The packer closes its destination even if it fails, which would complete the upload.
         source.copyData(containerID, CloseShieldOutputStream.wrap(output), compression);
-      } catch (Exception e) {
+      } catch (Throwable t) {
         // Closing a failed upload cancels it, so that the target discards the partial data.
-        fut.completeExceptionally(e);
-        throw e;
+        fut.completeExceptionally(t);
+        throw t;
       } finally {
         output.close();
       }
