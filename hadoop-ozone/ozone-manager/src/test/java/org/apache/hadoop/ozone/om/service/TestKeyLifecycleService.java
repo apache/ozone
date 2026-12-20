@@ -155,8 +155,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.Parameter;
-import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -179,8 +177,6 @@ import org.slf4j.event.Level;
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Timeout(300)
-@ParameterizedClass
-@MethodSource("stateSaveConfiguration")
 class TestKeyLifecycleService extends OzoneTestBase {
   private static final Logger LOG =
       LoggerFactory.getLogger(TestKeyLifecycleService.class);
@@ -205,20 +201,6 @@ class TestKeyLifecycleService extends OzoneTestBase {
   private final List<FaultInjectorImpl> installedInjectors = new ArrayList<>();
   private final Set<String> createdLifecyclePolicies = new HashSet<>();
 
-  @Parameter(0)
-  private long stateSaveInternal;
-
-  @Parameter(1)
-  private long maxKeysProcessedPerState;
-
-  static Stream<Arguments> stateSaveConfiguration() {
-    return Stream.of(
-        Arguments.of(1, 1),
-        Arguments.of(KeyLifecycleServiceConfig.Defaults.STATE_SAVE_INTERVAL_MS,
-            KeyLifecycleServiceConfig.Defaults.STATE_SAVE_KEYS_PROCESSED)
-    );
-  }
-
   @BeforeAll
   void setup() {
     ExitUtils.disableSystemExit();
@@ -235,8 +217,6 @@ class TestKeyLifecycleService extends OzoneTestBase {
     conf.setInt(KeyLifecycleServiceConfig.Keys.DELETE_BATCH_SIZE, 50);
     conf.setQuietMode(false);
     conf.setBoolean(ENABLE_FILESYSTEM_PATHS, false);
-    conf.setLong(KeyLifecycleServiceConfig.Keys.STATE_SAVE_INTERVAL_MS, stateSaveInternal);
-    conf.setLong(KeyLifecycleServiceConfig.Keys.STATE_SAVE_KEYS_PROCESSED, maxKeysProcessedPerState);
     conf.setBoolean(OmLCExpiration.TEST_ENABLED_KEY, true);
     KeyLifecycleService.setTest(true);
   }
@@ -421,8 +401,11 @@ class TestKeyLifecycleService extends OzoneTestBase {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"FILE_SYSTEM_OPTIMIZED", "OBJECT_STORE"})
-    void testPeriodicStateSave(BucketLayout bucketLayout) throws Exception {
+    @MethodSource("parameters1")
+    void testPeriodicStateSave(BucketLayout bucketLayout, boolean saveEveryKey) throws Exception {
+      if (saveEveryKey) {
+        saveScanStateAfterEveryKey();
+      }
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       String keyPrefix = "key";
@@ -468,7 +451,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
         String bucketKey = metadataManager.getBucketKey(volumeName, bucketName);
 
-        if (maxKeysProcessedPerState == 1) {
+        if (saveEveryKey) {
           // With 5 keys and maxKeysProcessedPerState = 1, it should save on every key iteration.
           // It will save at least 5 times (one for each key).
           verify(spyTable, atLeast(5))
@@ -906,12 +889,17 @@ class TestKeyLifecycleService extends OzoneTestBase {
           arguments(BucketLayout.OBJECT_STORE, 2),
           arguments(BucketLayout.OBJECT_STORE, 3),
           arguments(BucketLayout.OBJECT_STORE, 7)
-      );
+      ).flatMap(args -> Stream.of(true, false)
+          .map(saveEveryKey -> arguments(args.get()[0], args.get()[1], saveEveryKey)));
     }
 
     @ParameterizedTest
     @MethodSource("parameters12")
-    void testNestedFSODirectoryScanResume(BucketLayout bucketLayout, int maxSize) throws Exception {
+    void testNestedFSODirectoryScanResume(BucketLayout bucketLayout, int maxSize, boolean saveEveryKey)
+        throws Exception {
+      if (saveEveryKey) {
+        saveScanStateAfterEveryKey();
+      }
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       String prefix = "";
@@ -1001,7 +989,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
         }, WAIT_CHECK_INTERVAL, 10000);
 
         OmLifecycleScanState scanState = metadataManager.getLifecycleScanStateTable().get(bucketKey);
-        if (maxKeysProcessedPerState != 1) {
+        if (!saveEveryKey) {
           if (maxSize == 2) {
             if (bucketLayout == FILE_SYSTEM_OPTIMIZED) {
               assertEquals("dir3/dir6/dir9", scanState.getLastScannedDir());
@@ -2524,7 +2512,6 @@ class TestKeyLifecycleService extends OzoneTestBase {
     @ValueSource(strings = {"FILE_SYSTEM_OPTIMIZED", "OBJECT_STORE"})
     void testKeyUpdatedShouldNotGetDeleted(BucketLayout bucketLayout)
         throws IOException, InterruptedException, TimeoutException {
-      assumeTrue(maxKeysProcessedPerState != 1);
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       GenericTestUtils.LogCapturer log =
@@ -2746,13 +2733,18 @@ class TestKeyLifecycleService extends OzoneTestBase {
           arguments("LEGACY", true),
           arguments("LEGACY", false),
           arguments("OBJECT_STORE", true),
-          arguments("OBJECT_STORE", false));
+          arguments("OBJECT_STORE", false)
+      ).flatMap(args -> Stream.of(true, false)
+          .map(saveEveryKey -> arguments(args.get()[0], args.get()[1], saveEveryKey)));
     }
 
     @ParameterizedTest
     @MethodSource("parameters6")
-    void testListMaxSize(BucketLayout bucketLayout, boolean enableTrash) throws IOException,
+    void testListMaxSize(BucketLayout bucketLayout, boolean enableTrash, boolean saveEveryKey) throws IOException,
         TimeoutException, InterruptedException {
+      if (saveEveryKey) {
+        saveScanStateAfterEveryKey();
+      }
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       String keyPrefix = "key";
@@ -2799,7 +2791,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
             (getDeletedKeyCount() - initialDeletedKeyCount) == keyCount, WAIT_CHECK_INTERVAL, 5000);
         assertEquals(0, getKeyCount(bucketLayout) - initialKeyCount);
       }
-      if (maxKeysProcessedPerState != 1) {
+      if (!saveEveryKey) {
         GenericTestUtils.waitFor(() ->
                 log.getOutput().contains("LimitedSizeList has reached maximum size " + maxListSize),
             WAIT_CHECK_INTERVAL, 5000);
@@ -3375,7 +3367,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
     @Test
     void testMultipartUploadScanPeriodicStateSave() throws Exception {
-      assumeTrue(maxKeysProcessedPerState == 1);
+      saveScanStateAfterEveryKey();
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       String owner = UserGroupInformation.getCurrentUser().getShortUserName();
@@ -3763,7 +3755,6 @@ class TestKeyLifecycleService extends OzoneTestBase {
     @MethodSource("parameters1")
     void testKeyDeletedOrRenamed(BucketLayout bucketLayout, boolean deleted)
         throws IOException, InterruptedException, TimeoutException {
-      assumeTrue(maxKeysProcessedPerState != 1);
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       String keyPrefix = "key";
@@ -4038,6 +4029,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       } finally {
         installedInjectors.clear();
         KeyLifecycleService.setInjectors(null);
+        keyLifecycleService.reconfigure(conf.getObject(KeyLifecycleServiceConfig.class));
         keyLifecycleService.setOzoneTrash(null);
         keyLifecycleService.setMoveToTrashEnabled(true);
         keyLifecycleService.setKeyDeleteBatchSize(conf.getInt(KeyLifecycleServiceConfig.Keys.DELETE_BATCH_SIZE,
@@ -4079,6 +4071,13 @@ class TestKeyLifecycleService extends OzoneTestBase {
     nextTaskStart.release();
     GenericTestUtils.waitFor(() -> keyLifecycleService.status().getRunningBucketsList().isEmpty(),
         WAIT_CHECK_INTERVAL, 10000);
+  }
+
+  // Saves the scan state after every key. Call it first, as it also resets the other service settings to conf.
+  private void saveScanStateAfterEveryKey() {
+    OzoneConfiguration everyKey = new OzoneConfiguration(conf);
+    everyKey.setLong(KeyLifecycleServiceConfig.Keys.STATE_SAVE_KEYS_PROCESSED, 1);
+    keyLifecycleService.reconfigure(everyKey.getObject(KeyLifecycleServiceConfig.class));
   }
 
   private void createVolumeAndBucket(String volumeName,
