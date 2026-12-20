@@ -21,9 +21,12 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERM
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
-import java.util.EnumMap;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -35,51 +38,85 @@ import org.junit.jupiter.api.Test;
 
 class TestS3ActionValidator {
 
-  @Test
-  void allowsS3GatewayActionPerCmdType() {
-    final Map<Type, Set<String>> actionsByCmdType = new EnumMap<>(Type.class);
-    final Set<String> allActions = actions(
-        "ListBucket", "ListBucketVersions", "CreateBucket", "DeleteBucket", "GetBucketAcl", "PutBucketAcl",
-        "GetBucketTagging", "PutBucketTagging", "GetLifecycleConfiguration", "PutLifecycleConfiguration",
-        "ListBucketMultipartUploads", "DeleteObject", "ListAllMyBuckets", "PutObject", "ListMultipartUploadParts",
-        "GetObject", "GetObjectAttributes", "AbortMultipartUpload", "GetObjectTagging", "PutObjectTagging",
-        "DeleteObjectTagging");
-    addActions(actionsByCmdType, allActions, Type.GetS3VolumeContext, Type.InfoBucket, Type.ServiceList);
-    // FSO list iteration uses GetFileStatus for prefix and continuation-key checks.
-    addActions(actionsByCmdType, actions("ListBucket", "ListBucketVersions"), Type.ListKeys, Type.ListKeysLight,
-        Type.ListStatus, Type.ListStatusLight, Type.GetFileStatus);
-    addActions(actionsByCmdType, actions("ListAllMyBuckets"), Type.ListBuckets);
-    addActions(actionsByCmdType, actions("CreateBucket"), Type.GetS3VolumeContext, Type.CreateBucket);
-    addActions(actionsByCmdType, actions("DeleteBucket"), Type.InfoBucket, Type.DeleteBucket);
-    addActions(actionsByCmdType, actions("DeleteObject"), Type.InfoBucket, Type.DeleteKey, Type.DeleteKeys);
-    addActions(actionsByCmdType, actions("GetBucketAcl", "PutBucketAcl"), Type.InfoBucket, Type.GetAcl);
-    addActions(actionsByCmdType, actions("PutBucketAcl"), Type.GetS3VolumeContext, Type.SetAcl, Type.AddAcl,
-        Type.RemoveAcl);
-    addActions(actionsByCmdType, actions("GetBucketTagging"), Type.InfoBucket, Type.GetBucketTagging);
-    addActions(actionsByCmdType, actions("PutBucketTagging"), Type.InfoBucket, Type.PutBucketTagging,
-        Type.DeleteBucketTagging);
-    addActions(actionsByCmdType, actions("GetLifecycleConfiguration"), Type.InfoBucket,
-        Type.GetLifecycleConfiguration);
-    addActions(actionsByCmdType, actions("PutLifecycleConfiguration"), Type.InfoBucket,
-        Type.SetLifecycleConfiguration, Type.DeleteLifecycleConfiguration);
-    addActions(actionsByCmdType, actions("ListBucketMultipartUploads"), Type.InfoBucket, Type.ListMultipartUploads);
-    addActions(actionsByCmdType, actions("ListMultipartUploadParts"), Type.ListMultiPartUploadParts);
-    addActions(actionsByCmdType, actions("AbortMultipartUpload"), Type.AbortMultiPartUpload);
-    addActions(actionsByCmdType, actions("PutObject"), Type.InfoBucket, Type.CreateKey, Type.AllocateBlock,
-        Type.CommitKey, Type.CommitMultiPartUpload, Type.InitiateMultiPartUpload, Type.CompleteMultiPartUpload,
-        Type.CreateDirectory);
-    addActions(actionsByCmdType, actions("GetObject", "GetObjectAttributes"), Type.GetKeyInfo);
-    addActions(actionsByCmdType, actions("GetObject"), Type.LookupKey);
-    addActions(actionsByCmdType, actions("GetObjectTagging"), Type.GetObjectTagging);
-    addActions(actionsByCmdType, actions("PutObjectTagging"), Type.GetS3VolumeContext, Type.PutObjectTagging);
-    addActions(actionsByCmdType, actions("DeleteObjectTagging"), Type.DeleteObjectTagging);
+  private static final Set<String> S3_ACTION_NAMES_WITH_OM_MAPPING = Collections.unmodifiableSet(
+      actions(
+          "ListBucket", "ListBucketVersions", "CreateBucket", "DeleteBucket", "GetBucketAcl", "PutBucketAcl",
+          "GetBucketTagging", "PutBucketTagging", "GetLifecycleConfiguration", "PutLifecycleConfiguration",
+          "ListBucketMultipartUploads", "DeleteObject", "ListAllMyBuckets", "PutObject", "ListMultipartUploadParts",
+          "GetObject", "GetObjectAttributes", "AbortMultipartUpload", "GetObjectTagging", "PutObjectTagging",
+          "DeleteObjectTagging"));
 
-    for (final Map.Entry<Type, Set<String>> entry : actionsByCmdType.entrySet()) {
-      for (final String action : entry.getValue()) {
-        assertDoesNotThrow(() -> S3ActionValidator.validate(request(entry.getKey(), action), true),
-            entry.getKey() + " with " + action);
+  // S3GActionIamMapper maps these, but the object ACL handler is not implemented.
+  private static final Set<String> S3_ACTION_NAMES_WITHOUT_OM_MAPPING = Collections.unmodifiableSet(
+      actions("GetObjectAcl", "PutObjectAcl"));
+
+  // S3 Gateway STS operations with no corresponding S3 IAM action.
+  private static final Set<Type> S3_NO_ACTION_MAPPING_CMD_TYPES = Collections.unmodifiableSet(
+      EnumSet.of(Type.AssumeRole, Type.GetCallerIdentity));
+
+  // OM command types never sent with S3 authentication by S3 Gateway.
+  // Keep this list exhaustive so new OM command types require an explicit classification.
+  private static final Set<Type> CMD_TYPES_NEVER_SENT_WITH_S3_AUTH = Collections.unmodifiableSet(
+      EnumSet.of(
+          Type.AbortExpiredMultiPartUploads, Type.CancelDelegationToken, Type.CancelPrepare, Type.CancelSnapshotDiff,
+          Type.CheckVolumeAccess, Type.CompleteFinalizeUpgrade, Type.CreateFile, Type.CreateSnapshot, Type.CreateTenant,
+          Type.CreateVolume, Type.DBUpdates, Type.DeleteOpenKeys, Type.DeleteRevokedSTSTokens, Type.DeleteSnapshot,
+          Type.DeleteTenant, Type.DeleteVolume, Type.EchoRPC, Type.FinalizeUpgrade, Type.FinalizeUpgradeProgress,
+          Type.GetBucketDeletedBytes, Type.GetDelegationToken, Type.GetLifecycleServiceStatus,
+          Type.GetQuotaRepairStatus, Type.GetS3Secret, Type.GetSnapshotInfo, Type.InfoVolume, Type.ListOpenFiles,
+          Type.ListSnapshot, Type.ListSnapshotDiffJobs, Type.ListTenant, Type.ListTrash, Type.ListVolume,
+          Type.LookupFile, Type.Prepare, Type.PrepareStatus, Type.PrintCompactionLogDag, Type.PurgeDirectories,
+          Type.PurgeKeys, Type.PurgePaths, Type.QueryUpgradeStatus, Type.QuotaRepair, Type.RangerBGSync,
+          Type.RecoverLease, Type.RecoverTrash, Type.RefetchSecretKey, Type.RenameKey, Type.RenameKeys,
+          Type.RenameSnapshot, Type.RenewDelegationToken, Type.RevokeS3Secret, Type.RevokeSTSToken,
+          Type.SaveLifecycleScanState, Type.SetBucketProperty, Type.SetLifecycleServiceStatus,
+          Type.SetRangerServiceVersion, Type.SetS3Secret, Type.SetSafeMode, Type.SetSnapshotProperty, Type.SetTimes,
+          Type.SetVolumeProperty, Type.SnapshotCount, Type.SnapshotDiff, Type.SnapshotMoveDeletedKeys,
+          Type.SnapshotMoveTableKeys, Type.SnapshotPurge, Type.StartFinalizeUpgrade, Type.StartQuotaRepair,
+          Type.SubmitSnapshotDiff, Type.TenantAssignAdmin, Type.TenantAssignUserAccessId, Type.TenantGetUserInfo,
+          Type.TenantListUser, Type.TenantRevokeAdmin, Type.TenantRevokeUserAccessId, Type.TransferLeadership,
+          Type.UnknownCommand));
+
+  @Test
+  void validatesEveryS3ActionAgainstEveryCmdType() {
+    final Map<Type, Set<String>> actionsByCmdType = expectedS3ActionsByCmdType();
+    final Set<String> knownActions = new HashSet<>(S3_ACTION_NAMES_WITH_OM_MAPPING);
+    knownActions.addAll(S3_ACTION_NAMES_WITHOUT_OM_MAPPING);
+    final Set<String> expectedActionNames = new HashSet<>();
+    actionsByCmdType.values().forEach(expectedActionNames::addAll);
+    assertTrue(
+        knownActions.containsAll(expectedActionNames),
+        "Expected OM mappings contain unknown S3 actions: " + difference(expectedActionNames, knownActions));
+
+    for (Type cmdType : Type.values()) {
+      final Set<String> expectedActions = actionsByCmdType.getOrDefault(cmdType, Collections.emptySet());
+      for (String action : knownActions) {
+        if (expectedActions.contains(action)) {
+          assertDoesNotThrow(
+              () -> S3ActionValidator.validate(request(cmdType, action), true), cmdType + " with " + action);
+        } else {
+          assertDenied(cmdType, action, true);
+        }
       }
     }
+  }
+
+  @Test
+  void classifiesEveryOmCommandType() {
+    final Set<Type> mappedTypes = expectedS3ActionsByCmdType().keySet();
+    assertDisjoint("mapped", mappedTypes, "without an S3 action mapping", S3_NO_ACTION_MAPPING_CMD_TYPES);
+    assertDisjoint("mapped", mappedTypes, "never sent with S3 authentication by S3 Gateway",
+        CMD_TYPES_NEVER_SENT_WITH_S3_AUTH);
+    assertDisjoint(
+        "without an S3 action mapping", S3_NO_ACTION_MAPPING_CMD_TYPES,
+        "never sent with S3 authentication by S3 Gateway", CMD_TYPES_NEVER_SENT_WITH_S3_AUTH);
+
+    final EnumSet<Type> unclassifiedTypes = EnumSet.allOf(Type.class);
+    unclassifiedTypes.removeAll(mappedTypes);
+    unclassifiedTypes.removeAll(S3_NO_ACTION_MAPPING_CMD_TYPES);
+    unclassifiedTypes.removeAll(CMD_TYPES_NEVER_SENT_WITH_S3_AUTH);
+    assertTrue(
+        unclassifiedTypes.isEmpty(), "OM command types need an S3 Gateway classification: " + unclassifiedTypes);
   }
 
   @Test
@@ -111,10 +148,63 @@ class TestS3ActionValidator {
     assertDoesNotThrow(() -> S3ActionValidator.validate(request(Type.CreateVolume, null), false));
   }
 
+  private static Map<Type, Set<String>> expectedS3ActionsByCmdType() {
+    final Map<Type, Set<String>> actionsByCmdType = new HashMap<>();
+    // S3 volume/bucket lookups and ServiceList refreshes carry the active request action.
+    addActions(actionsByCmdType, S3_ACTION_NAMES_WITH_OM_MAPPING, Type.GetS3VolumeContext, Type.InfoBucket,
+        Type.ServiceList);
+    // FSO list iteration uses GetFileStatus for prefix and continuation-key checks.
+    addActions(actionsByCmdType, actions("ListBucket", "ListBucketVersions"), Type.ListKeys, Type.ListKeysLight,
+        Type.ListStatus, Type.ListStatusLight, Type.GetFileStatus);
+    addActions(actionsByCmdType, actions("ListAllMyBuckets"), Type.ListBuckets);
+    addActions(actionsByCmdType, actions("CreateBucket"), Type.GetS3VolumeContext, Type.CreateBucket);
+    addActions(actionsByCmdType, actions("DeleteBucket"), Type.InfoBucket, Type.DeleteBucket);
+    addActions(actionsByCmdType, actions("DeleteObject"), Type.InfoBucket, Type.DeleteKey, Type.DeleteKeys);
+    addActions(actionsByCmdType, actions("GetBucketAcl", "PutBucketAcl"), Type.InfoBucket, Type.GetAcl);
+    addActions(actionsByCmdType, actions("PutBucketAcl"), Type.GetS3VolumeContext, Type.SetAcl, Type.AddAcl,
+        Type.RemoveAcl);
+    addActions(actionsByCmdType, actions("GetBucketTagging"), Type.InfoBucket, Type.GetBucketTagging);
+    addActions(actionsByCmdType, actions("PutBucketTagging"), Type.InfoBucket, Type.PutBucketTagging,
+        Type.DeleteBucketTagging);
+    addActions(actionsByCmdType, actions("GetLifecycleConfiguration"), Type.InfoBucket,
+        Type.GetLifecycleConfiguration);
+    addActions(actionsByCmdType, actions("PutLifecycleConfiguration"), Type.InfoBucket,
+        Type.SetLifecycleConfiguration, Type.DeleteLifecycleConfiguration);
+    addActions(actionsByCmdType, actions("ListBucketMultipartUploads"), Type.InfoBucket, Type.ListMultipartUploads);
+    addActions(actionsByCmdType, actions("ListMultipartUploadParts"), Type.ListMultiPartUploadParts);
+    addActions(actionsByCmdType, actions("AbortMultipartUpload"), Type.AbortMultiPartUpload);
+    addActions(actionsByCmdType, actions("PutObject"), Type.InfoBucket, Type.CreateKey, Type.AllocateBlock,
+        Type.CommitKey, Type.CommitMultiPartUpload, Type.InitiateMultiPartUpload, Type.CompleteMultiPartUpload,
+        Type.CreateDirectory);
+    addActions(actionsByCmdType, actions("GetObject", "GetObjectAttributes"), Type.GetKeyInfo);
+    addActions(actionsByCmdType, actions("GetObject"), Type.LookupKey);
+    addActions(actionsByCmdType, actions("GetObjectTagging"), Type.GetObjectTagging);
+    addActions(actionsByCmdType, actions("PutObjectTagging"), Type.GetS3VolumeContext, Type.PutObjectTagging);
+    addActions(actionsByCmdType, actions("DeleteObjectTagging"), Type.DeleteObjectTagging);
+    return actionsByCmdType;
+  }
+
   private static void assertDenied(Type cmdType, String action, boolean isSts) {
-    final OMException exception = assertThrows(OMException.class,
-        () -> S3ActionValidator.validate(request(cmdType, action), isSts));
+    final OMException exception = assertThrows(
+        OMException.class, () -> S3ActionValidator.validate(request(cmdType, action), isSts));
     assertEquals(PERMISSION_DENIED, exception.getResult());
+  }
+
+  // Ensures an OM command type belongs to at most one S3 action classification.
+  private static void assertDisjoint(String firstClassification, Set<Type> firstTypes, String secondClassification,
+      Set<Type> secondTypes) {
+    final EnumSet<Type> overlappingTypes = EnumSet.noneOf(Type.class);
+    overlappingTypes.addAll(firstTypes);
+    overlappingTypes.retainAll(secondTypes);
+    assertTrue(
+        overlappingTypes.isEmpty(), firstClassification + " and " + secondClassification +
+            " command types overlap: " + overlappingTypes);
+  }
+
+  private static Set<String> difference(Set<String> first, Set<String> second) {
+    final Set<String> difference = new HashSet<>(first);
+    difference.removeAll(second);
+    return difference;
   }
 
   private static OMRequest request(Type cmdType, String action) {
