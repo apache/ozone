@@ -22,10 +22,12 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_BUCKET_NUM_LIMIT;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Map;
 import java.util.function.Supplier;
 import javax.ws.rs.WebApplicationException;
 import javax.ws.rs.core.HttpHeaders;
@@ -88,9 +90,14 @@ public class BucketCrudHandler extends BucketOperationHandler {
     context.setAction(S3GAction.CREATE_BUCKET);
 
     try {
-      if (isDirectoryBucketRequest(bucketName, body)) {
+      CreateBucketConfiguration configuration = readConfiguration(bucketName, body);
+      boolean directoryBucket = isDirectoryBucketRequest(bucketName, configuration.getBucketType());
+      Map<String, String> tags = validateAndGetTagging(configuration.getTags(), S3Tagging.Tag::getKey,
+          S3Tagging.Tag::getValue, TAG_BUCKET_NUM_LIMIT);
+
+      if (directoryBucket) {
         try {
-          getClient().getObjectStore().createS3Bucket(bucketName, BucketLayout.FILE_SYSTEM_OPTIMIZED);
+          getClient().getObjectStore().createS3Bucket(bucketName, BucketLayout.FILE_SYSTEM_OPTIMIZED, tags);
         } catch (OMException ex) {
           if (ex.getResult() == OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION) {
             throw newError(NOT_IMPLEMENTED, bucketName, ex)
@@ -99,7 +106,7 @@ public class BucketCrudHandler extends BucketOperationHandler {
           throw ex;
         }
       } else {
-        getClient().getObjectStore().createS3Bucket(bucketName);
+        getClient().getObjectStore().createS3Bucket(bucketName, tags);
       }
       getMetrics().updateCreateBucketSuccessStats(context.getStartNanos());
       return Response.status(HttpStatus.SC_OK)
@@ -112,11 +119,11 @@ public class BucketCrudHandler extends BucketOperationHandler {
   }
 
   /**
-   * Check whether the CreateBucketConfiguration in the request body, if any, asks for a directory bucket.
+   * Read the CreateBucketConfiguration in the request body, or an empty one if there is no body.
    */
-  private static boolean isDirectoryBucketRequest(String bucketName, InputStream body) throws OS3Exception {
+  private static CreateBucketConfiguration readConfiguration(String bucketName, InputStream body) throws OS3Exception {
     if (body == null) {
-      return false;
+      return new CreateBucketConfiguration();
     }
     final byte[] configuration;
     try {
@@ -132,15 +139,20 @@ public class BucketCrudHandler extends BucketOperationHandler {
       throw newError(PAYLOAD_TOO_LARGE, bucketName);
     }
     if (configuration.length == 0) {
-      return false;
+      return new CreateBucketConfiguration();
     }
 
-    String bucketType;
     try {
-      bucketType = UNMARSHALLER.get().readFrom(new ByteArrayInputStream(configuration)).getBucketType();
+      return UNMARSHALLER.get().readFrom(new ByteArrayInputStream(configuration));
     } catch (WebApplicationException ex) {
       throw newError(MALFORMED_XML, bucketName, ex);
     }
+  }
+
+  /**
+   * Check whether the requested bucket type, if any, is a directory bucket.
+   */
+  private static boolean isDirectoryBucketRequest(String bucketName, String bucketType) throws OS3Exception {
     if (bucketType == null) {
       return false;
     }

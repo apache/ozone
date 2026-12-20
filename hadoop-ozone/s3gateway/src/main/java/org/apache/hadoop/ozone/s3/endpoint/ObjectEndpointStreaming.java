@@ -21,7 +21,6 @@ import static org.apache.hadoop.ozone.audit.AuditLogger.PerformanceStringBuilder
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_UPLOAD;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
-import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -29,7 +28,6 @@ import java.security.DigestInputStream;
 import java.util.Map;
 import java.util.function.Consumer;
 import javax.ws.rs.core.HttpHeaders;
-import javax.ws.rs.core.Response;
 import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -211,13 +209,14 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static Response createMultipartKey(OzoneBucket ozoneBucket, String key,
+  static MultipartUploadPart.PartResult createMultipartKey(OzoneBucket ozoneBucket, String key,
       long length, int partNumber, String uploadID, int chunkSize,
       MultiDigestInputStream body, PerformanceStringBuilder perf, HttpHeaders headers,
       boolean derivedKeyPiggyBacking, Consumer<ByteBuffer> onKeyOpened)
       throws IOException, OS3Exception {
     long startNanos = Time.monotonicNowNanos();
     String eTag;
+    long putLength;
     try {
       // Only signed multi-chunk uploads ask OM to piggyback the derived key.
       try (S3ObjectStreamingWriteGuard writeGuard = new S3ObjectStreamingWriteGuard(
@@ -225,7 +224,7 @@ final class ObjectEndpointStreaming {
           length, key)) {
         long metadataLatencyNs = METRICS.updatePutKeyMetadataStats(startNanos);
         writeGuard.onKeyOpened(onKeyOpened);
-        long putLength = writeGuard.copyFrom(body, chunkSize);
+        putLength = writeGuard.copyFrom(body, chunkSize);
         eTag = Hex.encodeHexString(
             body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
         String clientContentMD5 = headers.getHeaderString(S3Consts.CHECKSUM_HEADER);
@@ -255,8 +254,6 @@ final class ObjectEndpointStreaming {
       }
       throw ex;
     }
-    return Response.ok()
-        .header(HttpHeaders.ETAG, wrapInQuotes(eTag))
-        .build();
+    return new MultipartUploadPart.PartResult(eTag, putLength);
   }
 }

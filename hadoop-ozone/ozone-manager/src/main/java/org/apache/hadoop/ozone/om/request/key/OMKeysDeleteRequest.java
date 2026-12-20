@@ -374,10 +374,13 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
 
       Map<String, OmKeyInfo> openKeyInfoMap = new HashMap<>();
-      // Mark all keys which can be deleted, in cache as deleted.
-      DeletedKeysQuota deletedKeysQuota =
-          markKeysAsDeletedInCache(ozoneManager, trxnLogIndex, omKeyInfoList,
-              dirList, omMetadataManager, openKeyInfoMap);
+      Set<OmKeyInfo> nonEmptyDirs = new HashSet<>();
+      DeletedKeysQuota deletedKeysQuota = markKeysAsDeletedInCache(conditional, trxnLogIndex, omKeyInfoList, dirList,
+          nonEmptyDirs, omMetadataManager, openKeyInfoMap);
+      if (!nonEmptyDirs.isEmpty()) {
+        dirList.removeAll(nonEmptyDirs);
+        deleteKeysInfo.removeAll(nonEmptyDirs);
+      }
       omBucketInfo.decrUsedBytes(deletedKeysQuota.quotaReleased(), true);
       // For empty keyInfos the quota should be released and not added to namespace.
       omBucketInfo.decrUsedNamespace(omKeyInfoList.size() + dirList.size() -
@@ -523,10 +526,13 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     return new OMKeysDeleteResponse(omResponse, omKeyInfoList, omBucketInfo.copyObject(), openKeyInfoMap, scanState);
   }
 
-  protected DeletedKeysQuota markKeysAsDeletedInCache(OzoneManager ozoneManager,
-      long trxnLogIndex, List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList,
-      OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap)
-          throws IOException {
+  /**
+   * Marks the keys to delete as deleted in the table cache.
+   * Records directories that an S3 request leaves non-empty in nonEmptyDirs.
+   */
+  protected DeletedKeysQuota markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
+      List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
+      OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
     int emptyKeys = 0;
     long quotaReleased = 0;
     for (OmKeyInfo omKeyInfo : omKeyInfoList) {
