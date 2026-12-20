@@ -34,7 +34,6 @@ import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
-import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.s3.tagging.S3DeleteObjectTaggingResponseWithFSO;
@@ -92,8 +91,8 @@ public class S3DeleteObjectTaggingRequestWithFSO extends S3DeleteObjectTaggingRe
 
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
-      OzoneFileStatus keyStatus = new OMFileRequest(omMetadataManager).getOMKeyInfoIfExists(
-          volumeName, bucketName, keyName, 0, ozoneManager.getDefaultReplicationConfig());
+      OzoneFileStatus keyStatus = ozoneManager.getFileRequest().getOMKeyInfoIfExists(
+          volumeName, bucketName, keyName);
 
       if (keyStatus == null) {
         throw new OMException("Key not found. Key: " + keyName, ResultCodes.KEY_NOT_FOUND);

@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.client.DefaultReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -47,7 +48,6 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
-import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
@@ -60,7 +60,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * File request operations backed by OM metadata.
+ * File and directory lookups for a key manager's metadata store.
  */
 public final class OMFileRequest {
 
@@ -68,13 +68,11 @@ public final class OMFileRequest {
       LoggerFactory.getLogger(OMFileRequest.class);
 
   private final OMMetadataManager omMetadataManager;
+  private final Supplier<ReplicationConfig> defaultReplication;
 
-  public OMFileRequest(@Nonnull OMMetadataManager omMetadataManager) {
+  public OMFileRequest(OMMetadataManager omMetadataManager, Supplier<ReplicationConfig> defaultReplication) {
     this.omMetadataManager = omMetadataManager;
-  }
-
-  public OMMetadataManager getMetadataManager() {
-    return omMetadataManager;
+    this.defaultReplication = defaultReplication;
   }
 
   /**
@@ -86,7 +84,9 @@ public final class OMFileRequest {
    * @return true - if file exist in the given path, else false.
    * @throws IOException
    */
-  public OMPathInfo verifyFilesInPath(@Nonnull String volumeName, @Nonnull String bucketName, @Nonnull String keyName,
+  public OMPathInfo verifyFilesInPath(
+      @Nonnull String volumeName,
+      @Nonnull String bucketName, @Nonnull String keyName,
       @Nonnull Path keyPath) throws IOException {
 
     String fileNameFromDetails = omMetadataManager.getOzoneKey(volumeName,
@@ -195,7 +195,8 @@ public final class OMFileRequest {
    *
    * @return the directory's objectID, or null if there is no directory under that key.
    */
-  private Long getDirObjectId(String dbNodeName) throws IOException {
+  private static Long getDirObjectId(OMMetadataManager omMetadataManager, String dbNodeName)
+      throws IOException {
     return omMetadataManager.getDirectoryTable().getProjected(dbNodeName,
         OmDirectoryInfo::getObjectID,
         SnapshotDiffValueParser::parseDirectoryInfoObjectId);
@@ -212,8 +213,10 @@ public final class OMFileRequest {
    * @return OMPathInfoWithFSO path info object
    * @throws IOException on DB failure
    */
-  public OMPathInfoWithFSO verifyDirectoryKeysInPath(@Nonnull String volumeName, @Nonnull String bucketName,
-      @Nonnull String keyName, @Nonnull Path keyPath) throws IOException {
+  public OMPathInfoWithFSO verifyDirectoryKeysInPath(
+          @Nonnull String volumeName,
+          @Nonnull String bucketName, @Nonnull String keyName,
+          @Nonnull Path keyPath) throws IOException {
 
     String leafNodeName = OzoneFSUtils.getFileName(keyName);
     List<String> missing = new ArrayList<>();
@@ -262,7 +265,7 @@ public final class OMFileRequest {
       // 3. Add 'sub-dir' to missing parents list
       String dbNodeName = omMetadataManager.getOzonePathKey(volumeId, bucketId,
               lastKnownParentId, fileName);
-      final Long dirObjectId = getDirObjectId(dbNodeName);
+      final Long dirObjectId = getDirObjectId(omMetadataManager, dbNodeName);
       if (dirObjectId != null) {
         // dbNodeName ends with the directory's name, so fileName is what the stored name field holds.
         dbDirName.append(fileName).append(OzoneConsts.OZONE_URI_DELIMITER);
@@ -448,6 +451,7 @@ public final class OMFileRequest {
 
   /**
    * Add entries to the Key Table cache.
+   * @param omMetadataManager
    * @param volumeName
    * @param bucketName
    * @param keyInfo
@@ -456,8 +460,11 @@ public final class OMFileRequest {
    *
    * TODO : move code to a separate utility class.
    */
-  public void addKeyTableCacheEntries(String volumeName, String bucketName, BucketLayout layout, OmKeyInfo keyInfo,
-      List<OmKeyInfo> parentInfoList, long index) throws IOException {
+  public static void addKeyTableCacheEntries(
+      OMMetadataManager omMetadataManager, String volumeName,
+      String bucketName, BucketLayout layout,
+      OmKeyInfo keyInfo, List<OmKeyInfo> parentInfoList,
+      long index) throws IOException {
     final Table<String, OmKeyInfo> table
         = omMetadataManager.getKeyTable(layout);
     for (OmKeyInfo parentInfo : parentInfoList) {
@@ -476,14 +483,18 @@ public final class OMFileRequest {
   /**
    * Adding directory info to the Table cache.
    *
+   * @param omMetadataManager  OM Metadata Manager
    * @param volumeId           ID of the Volume
    * @param bucketId           ID of the Bucket
    * @param trxnLogIndex       transaction log index
    * @param missingParentInfos list of the parents to be added to DB
    * @param dirInfo            directory info
    */
-  public void addDirectoryTableCacheEntries(long volumeId, long bucketId, long trxnLogIndex,
-      List<OmDirectoryInfo> missingParentInfos, OmDirectoryInfo dirInfo) {
+  public static void addDirectoryTableCacheEntries(
+          OMMetadataManager omMetadataManager,
+          long volumeId, long bucketId, long trxnLogIndex,
+          List<OmDirectoryInfo> missingParentInfos,
+          OmDirectoryInfo dirInfo) {
 
     final Table<String, OmDirectoryInfo> table
         = omMetadataManager.getDirectoryTable();
@@ -503,12 +514,14 @@ public final class OMFileRequest {
   /**
    * Adding Key info to the openFile Table cache.
    *
+   * @param omMetadataManager OM Metadata Manager
    * @param dbOpenFileName    open file name key
    * @param omFileInfo        key info
    * @param trxnLogIndex      transaction log index
    */
-  public void addOpenFileTableCacheEntry(
-      String dbOpenFileName, @Nullable OmKeyInfo omFileInfo, String keyName, long trxnLogIndex) {
+  public static void addOpenFileTableCacheEntry(
+          OMMetadataManager omMetadataManager, String dbOpenFileName,
+          @Nullable OmKeyInfo omFileInfo, String keyName, long trxnLogIndex) {
 
     final Table<String, OmKeyInfo> table = omMetadataManager.getOpenKeyTable(
         BucketLayout.FILE_SYSTEM_OPTIMIZED);
@@ -527,12 +540,15 @@ public final class OMFileRequest {
   /**
    * Adding Key info to the file table cache.
    *
+   * @param omMetadataManager OM Metadata Manager
    * @param dbFileKey         file name key
    * @param omFileInfo        key info
    * @param fileName          file name
    * @param trxnLogIndex      transaction log index
    */
-  public void addFileTableCacheEntry(String dbFileKey, OmKeyInfo omFileInfo, String fileName, long trxnLogIndex)
+  public static void addFileTableCacheEntry(
+      OMMetadataManager omMetadataManager, String dbFileKey,
+      OmKeyInfo omFileInfo, String fileName, long trxnLogIndex)
       throws IOException {
 
     // New key format for the fileTable.
@@ -551,39 +567,44 @@ public final class OMFileRequest {
   /**
    * Adding omKeyInfo to open file table.
    *
+   * @param omMetadataMgr    OM Metadata Manager
    * @param batchOp          batch of db operations
    * @param omFileInfo       omKeyInfo
    * @param openKeySessionID clientID
    * @throws IOException DB failure
    */
-  public void addToOpenFileTable(BatchOperation batchOp, OmKeyInfo omFileInfo, long openKeySessionID, long volumeId,
-      long bucketId) throws IOException {
+  public static void addToOpenFileTable(OMMetadataManager omMetadataMgr,
+      BatchOperation batchOp, OmKeyInfo omFileInfo, long openKeySessionID,
+      long volumeId, long bucketId) throws IOException {
 
-    String dbOpenFileKey = omMetadataManager.getOpenFileName(volumeId, bucketId,
+    String dbOpenFileKey = omMetadataMgr.getOpenFileName(volumeId, bucketId,
             omFileInfo.getParentObjectID(), omFileInfo.getFileName(),
             openKeySessionID);
 
-    omMetadataManager.getOpenKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED)
+    omMetadataMgr.getOpenKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED)
         .putWithBatch(batchOp, dbOpenFileKey, omFileInfo);
   }
 
   /**
    * Adding multipart omKeyInfo to open file table.
    *
+   * @param omMetadataMgr OM Metadata Manager
    * @param batchOp       batch of db operations
    * @param omFileInfo    omKeyInfo
    * @param uploadID      uploadID
    * @return multipartFileKey
    * @throws IOException DB failure
    */
-  public String addToOpenFileTableForMultipart(BatchOperation batchOp, OmKeyInfo omFileInfo, String uploadID,
+  public static String addToOpenFileTableForMultipart(
+      OMMetadataManager omMetadataMgr,
+      BatchOperation batchOp, OmKeyInfo omFileInfo, String uploadID,
       long volumeId, long bucketId) throws IOException {
 
-    String multipartFileKey = omMetadataManager.getMultipartKey(volumeId,
+    String multipartFileKey = omMetadataMgr.getMultipartKey(volumeId,
             bucketId, omFileInfo.getParentObjectID(),
             omFileInfo.getFileName(), uploadID);
 
-    omMetadataManager.getOpenKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED)
+    omMetadataMgr.getOpenKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED)
         .putWithBatch(batchOp, multipartFileKey, omFileInfo);
 
     return multipartFileKey;
@@ -592,18 +613,21 @@ public final class OMFileRequest {
   /**
    * Adding omKeyInfo to file table.
    *
+   * @param omMetadataMgr
    * @param batchOp
    * @param omFileInfo
    * @return db file key
    * @throws IOException
    */
-  public String addToFileTable(BatchOperation batchOp, OmKeyInfo omFileInfo, long volumeId, long bucketId)
-      throws IOException {
+  public static String addToFileTable(OMMetadataManager omMetadataMgr,
+      BatchOperation batchOp, OmKeyInfo omFileInfo, long volumeId,
+      long bucketId) throws IOException {
 
-    String dbFileKey = omMetadataManager.getOzonePathKey(volumeId, bucketId,
+    String dbFileKey = omMetadataMgr.getOzonePathKey(volumeId, bucketId,
             omFileInfo.getParentObjectID(), omFileInfo.getFileName());
 
-    omMetadataManager.getKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED).putWithBatch(batchOp, dbFileKey, omFileInfo);
+    omMetadataMgr.getKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED)
+        .putWithBatch(batchOp, dbFileKey, omFileInfo);
     return dbFileKey;
   }
 
@@ -613,19 +637,25 @@ public final class OMFileRequest {
    *
    * @param openFileTable if true add KeyInfo to openFileTable, otherwise to
    *                      fileTable
+   * @param omMetadataMgr OM Metadata Manager
    * @param dbOpenFileKey open file kaye name in DB
    * @param keyName       key name
    * @return om key info
    * @throws IOException DB failure
    */
-  public OmKeyInfo getOmKeyInfoFromFileTable(boolean openFileTable, String dbOpenFileKey, String keyName)
-      throws IOException {
+  public static OmKeyInfo getOmKeyInfoFromFileTable(boolean openFileTable,
+      OMMetadataManager omMetadataMgr, String dbOpenFileKey, String keyName)
+          throws IOException {
 
     OmKeyInfo dbOmKeyInfo;
     if (openFileTable) {
-      dbOmKeyInfo = omMetadataManager.getOpenKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED).get(dbOpenFileKey);
+      dbOmKeyInfo =
+          omMetadataMgr.getOpenKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED)
+              .get(dbOpenFileKey);
     } else {
-      dbOmKeyInfo = omMetadataManager.getKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED).get(dbOpenFileKey);
+      dbOmKeyInfo =
+          omMetadataMgr.getKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED)
+              .get(dbOpenFileKey);
     }
 
     // DB OMKeyInfo will store only fileName into keyName field. This
@@ -644,14 +674,13 @@ public final class OMFileRequest {
    * @param volumeName    volume name
    * @param bucketName    bucket name
    * @param keyName       key name
-   * @param scmBlockSize  scm block size
    * @return OzoneFileStatus
    * @throws IOException DB failure
    */
   @Nullable
-  public OzoneFileStatus getOMKeyInfoIfExists(String volumeName, String bucketName, String keyName, long scmBlockSize,
-      ReplicationConfig defaultReplication) throws IOException {
-    return getOMKeyInfoIfExists(volumeName, bucketName, keyName, scmBlockSize, defaultReplication, true);
+  public OzoneFileStatus getOMKeyInfoIfExists(
+      String volumeName, String bucketName, String keyName) throws IOException {
+    return getOMKeyInfoIfExists(volumeName, bucketName, keyName, 0, true);
   }
 
 
@@ -667,18 +696,21 @@ public final class OMFileRequest {
    * @throws IOException DB failure
    */
   @Nullable
-  public OzoneFileStatus getOMKeyInfoIfExists(String volumeName, String bucketName, String keyName, long scmBlockSize,
-      ReplicationConfig defaultReplication, boolean validateBucketAndVolume) throws IOException {
+  public OzoneFileStatus getOMKeyInfoIfExists(
+      String volumeName, String bucketName, String keyName,
+      long scmBlockSize, boolean validateBucketAndVolume
+  ) throws IOException {
 
     if (validateBucketAndVolume) {
-      validateBucket(volumeName, bucketName);
+      OMFileRequest.validateBucket(omMetadataManager, volumeName, bucketName);
     }
 
     Path keyPath = Paths.get(keyName);
     Iterator<Path> elements = keyPath.iterator();
     final long volumeId = omMetadataManager.getVolumeId(volumeName);
     String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
-    OmBucketInfo omBucketInfo = omMetadataManager.getBucketTable().get(bucketKey);
+    OmBucketInfo omBucketInfo =
+            omMetadataManager.getBucketTable().get(bucketKey);
 
     long lastKnownParentId = omBucketInfo.getObjectID();
     OmDirectoryInfo omDirInfo = null;
@@ -696,7 +728,7 @@ public final class OMFileRequest {
 
       if (elements.hasNext()) {
         // Intermediate path component: only its objectID is needed to resolve the next one.
-        final Long dirObjectId = getDirObjectId(dbNodeName);
+        final Long dirObjectId = getDirObjectId(omMetadataManager, dbNodeName);
         if (dirObjectId == null) {
           // Missing intermediate directory and just return null;
           // key not found in DB
@@ -715,7 +747,8 @@ public final class OMFileRequest {
           return null;
         }
         // reached last path component. Check file exists for the given path.
-        OmKeyInfo omKeyInfo = getOmKeyInfoFromFileTable(false, dbNodeName, keyName);
+        OmKeyInfo omKeyInfo = OMFileRequest.getOmKeyInfoFromFileTable(false,
+                omMetadataManager, dbNodeName, keyName);
         if (omKeyInfo != null) {
           return new OzoneFileStatus(omKeyInfo, scmBlockSize, false);
         }
@@ -728,7 +761,7 @@ public final class OMFileRequest {
       ReplicationConfig replicationConfig =
           Optional.ofNullable(omBucketInfo.getDefaultReplicationConfig())
               .map(DefaultReplicationConfig::getReplicationConfig)
-              .orElse(defaultReplication);
+              .orElseGet(defaultReplication);
       omKeyInfo.setReplicationConfig(replicationConfig);
       return new OzoneFileStatus(omKeyInfo, scmBlockSize, true);
     }
@@ -837,21 +870,19 @@ public final class OMFileRequest {
    * @param volumeName volume name
    * @param bucketName bucket name
    * @param toKeyName destination path
-   * @param ozoneManager
    * @return omDirectoryInfo object of destination path's parent
    * or null if parent is bucket
    * @throws IOException if the destination parent is not a directory.
    */
-  public OmKeyInfo getKeyParentDir(String volumeName, String bucketName, String toKeyName, OzoneManager ozoneManager)
-      throws IOException {
+  public OmKeyInfo getKeyParentDir(
+      String volumeName, String bucketName, String toKeyName) throws IOException {
     int totalDirsCount = OzoneFSUtils.getFileCount(toKeyName);
     // skip parent is root '/'
     if (totalDirsCount <= 1) {
       return null;
     }
     String toKeyParentDir = OzoneFSUtils.getParentDir(toKeyName);
-    OzoneFileStatus toKeyParentDirStatus = getOMKeyInfoIfExists(
-        volumeName, bucketName, toKeyParentDir, 0, ozoneManager.getDefaultReplicationConfig());
+    OzoneFileStatus toKeyParentDirStatus = getOMKeyInfoIfExists(volumeName, bucketName, toKeyParentDir);
     // check if the immediate parent exists
     if (toKeyParentDirStatus == null) {
       throw new OMException(String.format(
@@ -878,8 +909,8 @@ public final class OMFileRequest {
   }
 
   /** Checks an FSO directory using the batch's cached children and the DB. */
-  public boolean hasChildren(OmKeyInfo omKeyInfo, long volumeId, long bucketId, Map<Long, Set<Long>> cachedChildren)
-      throws IOException {
+  public boolean hasChildren(OmKeyInfo omKeyInfo, long volumeId, long bucketId,
+      Map<Long, Set<Long>> cachedChildren) throws IOException {
     final long objectId = omKeyInfo.getObjectID();
     final Set<Long> children = cachedChildren.get(objectId);
     if (children != null && !children.isEmpty()) {
@@ -915,9 +946,11 @@ public final class OMFileRequest {
     }
 
     final long volumeId = omMetadataManager.getVolumeId(omKeyInfo.getVolumeName());
-    final long bucketId = omMetadataManager.getBucketId(omKeyInfo.getVolumeName(), omKeyInfo.getBucketName());
+    final long bucketId = omMetadataManager.getBucketId(omKeyInfo.getVolumeName(),
+            omKeyInfo.getBucketName());
     // Check dirTable entries for any sub paths.
-    String seekDirInDB = omMetadataManager.getOzonePathKey(volumeId, bucketId, omKeyInfo.getObjectID(), "");
+    String seekDirInDB = omMetadataManager.getOzonePathKey(volumeId, bucketId,
+            omKeyInfo.getObjectID(), "");
     return hasSubDirectoryInDB(dirTable, seekDirInDB, omKeyInfo.getObjectID(), deletedPaths);
   }
 
@@ -951,9 +984,11 @@ public final class OMFileRequest {
     return false; // no sub paths found
   }
 
-  private boolean checkSubFileExists(OmKeyInfo omKeyInfo, Set<String> deletedPaths) throws IOException {
+  private boolean checkSubFileExists(OmKeyInfo omKeyInfo, Set<String> deletedPaths)
+      throws IOException {
     BucketLayout bucketLayout =
-        getBucketLayout(omMetadataManager, omKeyInfo.getVolumeName(), omKeyInfo.getBucketName());
+        getBucketLayout(omMetadataManager, omKeyInfo.getVolumeName(),
+            omKeyInfo.getBucketName());
     // Check all fileTable cache for any sub paths.
     Table<String, OmKeyInfo> fileTable = omMetadataManager.getKeyTable(bucketLayout);
     Iterator<Map.Entry<CacheKey<String>, CacheValue<OmKeyInfo>>>
@@ -973,9 +1008,11 @@ public final class OMFileRequest {
     }
 
     final long volumeId = omMetadataManager.getVolumeId(omKeyInfo.getVolumeName());
-    final long bucketId = omMetadataManager.getBucketId(omKeyInfo.getVolumeName(), omKeyInfo.getBucketName());
+    final long bucketId = omMetadataManager.getBucketId(omKeyInfo.getVolumeName(),
+            omKeyInfo.getBucketName());
     // Check fileTable entries for any sub paths.
-    String seekFileInDB = omMetadataManager.getOzonePathKey(volumeId, bucketId, omKeyInfo.getObjectID(), "");
+    String seekFileInDB = omMetadataManager.getOzonePathKey(volumeId, bucketId,
+            omKeyInfo.getObjectID(), "");
     return hasSubFileInDB(fileTable, seekFileInDB, omKeyInfo.getObjectID(), deletedPaths);
   }
 
@@ -1015,11 +1052,16 @@ public final class OMFileRequest {
    * @param volumeId       volume id
    * @param bucketId       bucket id
    * @param keyName        user given key name
+   * @param omMetadataManager   om metadata manager
    * @return lastKnownParentID
    * @throws IOException DB failure or parent not exists in DirectoryTable
    */
-  public long getParentID(long volumeId, long bucketId, String keyName) throws IOException {
-    return getParentID(volumeId, bucketId, keyName, null);
+  public static long getParentID(long volumeId, long bucketId,
+                                 String keyName,
+                                 OMMetadataManager omMetadataManager)
+      throws IOException {
+    return getParentID(volumeId, bucketId, keyName,
+            omMetadataManager, null);
   }
 
   /**
@@ -1027,10 +1069,13 @@ public final class OMFileRequest {
    *
    * @param bucketId       bucket id
    * @param keyName        user given key name
+   * @param omMetadataManager   om metadata manager
    * @return lastKnownParentID
    * @throws IOException DB failure or parent not exists in DirectoryTable
    */
-  public long getParentID(long volumeId, long bucketId, String keyName, String errMsg) throws IOException {
+  public static long getParentID(long volumeId, long bucketId, String keyName,
+      OMMetadataManager omMetadataManager, String errMsg)
+      throws IOException {
 
     long lastKnownParentId = bucketId;
     Iterator<Path> pathComponents = Paths.get(keyName).iterator();
@@ -1050,7 +1095,7 @@ public final class OMFileRequest {
                       lastKnownParentId, nodeName);
 
 
-      final Long dirObjectId = getDirObjectId(dbNodeName);
+      final Long dirObjectId = getDirObjectId(omMetadataManager, dbNodeName);
       if (dirObjectId != null) {
         if (reachedLastPathComponent) {
           throw new OMException("Can not create file: " + keyName +
@@ -1075,35 +1120,45 @@ public final class OMFileRequest {
   /**
    * Get parent ID for the user given keyName.
    *
+   * @param omMetadataManager
    * @param volumeName        - volume name.
    * @param bucketName        - bucket name.
    * @param keyName           - key name.
    * @return {@code long}
    * @throws IOException
    */
-  public long getParentId(String volumeName, String bucketName, String keyName) throws IOException {
+  public static long getParentId(OMMetadataManager omMetadataManager,
+                                 String volumeName, String bucketName,
+                                 String keyName)
+      throws IOException {
+
+
     final long volumeId = omMetadataManager.getVolumeId(volumeName);
     final long bucketId = omMetadataManager.getBucketId(volumeName,
             bucketName);
-    return getParentID(volumeId, bucketId, keyName);
+    return OMFileRequest.getParentID(volumeId, bucketId,
+            keyName, omMetadataManager);
   }
 
   /**
    * Validates volume and bucket existence.
    *
+   * @param metadataManager
    * @param volumeName
    * @param bucketName
    * @throws IOException
    */
-  public void validateBucket(String volumeName, String bucketName) throws IOException {
+  public static void validateBucket(OMMetadataManager metadataManager,
+      String volumeName, String bucketName)
+      throws IOException {
 
-    String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
+    String bucketKey = metadataManager.getBucketKey(volumeName, bucketName);
     // Check if bucket exists
-    if (omMetadataManager.getBucketTable().get(bucketKey) == null) {
-      String volumeKey = omMetadataManager.getVolumeKey(volumeName);
+    if (metadataManager.getBucketTable().get(bucketKey) == null) {
+      String volumeKey = metadataManager.getVolumeKey(volumeName);
       // If the volume also does not exist, we should throw volume not found
       // exception
-      if (omMetadataManager.getVolumeTable().get(volumeKey) == null) {
+      if (metadataManager.getVolumeTable().get(volumeKey) == null) {
         LOG.error("volume not found: {}", volumeName);
         throw new OMException("Volume not found",
             VOLUME_NOT_FOUND);

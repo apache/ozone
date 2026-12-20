@@ -220,8 +220,8 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     }
     final String dbOpenFileKey = fsoFile.getOpenFileName(writerClientId);
     prepared.dbOpenFileKey = dbOpenFileKey;
-    OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
-    prepared.omKeyInfo = fileRequest.getOmKeyInfoFromFileTable(true, dbOpenFileKey, keyName);
+    prepared.omKeyInfo = OMFileRequest.getOmKeyInfoFromFileTable(true,
+            omMetadataManager, dbOpenFileKey, keyName);
     if (prepared.omKeyInfo == null) {
       String action = isRecovery ? "recovery" : isHSync ? "hsync" : "commit";
       throw new OMException("Failed to " + action + " key, as " +
@@ -244,7 +244,8 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
       // find the overwritten openKey and add OVERWRITTEN_HSYNC_KEY to it.
       prepared.dbOpenKeyToDeleteKey = fsoFile.getOpenFileName(
           Long.parseLong(keyToDelete.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID)));
-      OmKeyInfo openKeyToDelete = fileRequest.getOmKeyInfoFromFileTable(true, prepared.dbOpenKeyToDeleteKey, keyName);
+      OmKeyInfo openKeyToDelete = OMFileRequest.getOmKeyInfoFromFileTable(true,
+          omMetadataManager, prepared.dbOpenKeyToDeleteKey, keyName);
       if (openKeyToDelete != null) {
         openKeyToDelete = openKeyToDelete.toBuilder()
             .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
@@ -325,13 +326,13 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     final boolean isHSync = commitKeyRequest.hasHsync() && commitKeyRequest.getHsync();
     final boolean isRecovery = commitKeyRequest.hasRecovery() && commitKeyRequest.getRecovery();
 
-    OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
     // Cheap O(1) re-check of the commit target resolved in Phase 1. Under serial apply this always
     // holds, so it is unreachable; it is kept because it is a point lookup and it fails the way the
     // Phase 1 KEY_NOT_FOUND checks do rather than committing a stale open key. It does not make Phase 1
     // safe under concurrent apply: it re-reads this client's open key, not the committed key another
     // client may have overwritten meanwhile, nor the ancestor chain the parent id came from.
-    OmKeyInfo recheckOpenKey = fileRequest.getOmKeyInfoFromFileTable(true, prepared.dbOpenFileKey, keyName);
+    OmKeyInfo recheckOpenKey = OMFileRequest.getOmKeyInfoFromFileTable(true,
+        omMetadataManager, prepared.dbOpenFileKey, keyName);
     if (recheckOpenKey == null
         || recheckOpenKey.getMetadata().containsKey(OzoneConsts.DELETED_HSYNC_KEY)
         || recheckOpenKey.getMetadata().containsKey(OzoneConsts.OVERWRITTEN_HSYNC_KEY)) {
@@ -343,7 +344,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
 
     // Deferred from Phase 1: mark the overwritten hsync open key, under the lock with the rest.
     if (prepared.openKeyToDelete != null) {
-      fileRequest.addOpenFileTableCacheEntry(
+      OMFileRequest.addOpenFileTableCacheEntry(omMetadataManager,
           prepared.dbOpenKeyToDeleteKey, prepared.openKeyToDelete, keyName, trxnLogIndex);
     }
 
@@ -372,7 +373,8 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
       // If isHSync = false, put a tombstone in OpenKeyTable cache,
       // indicating the key is removed from OpenKeyTable.
       // So that this key can't be committed again.
-      fileRequest.addOpenFileTableCacheEntry(prepared.dbOpenFileKey, null, keyName, trxnLogIndex);
+      OMFileRequest.addOpenFileTableCacheEntry(omMetadataManager,
+          prepared.dbOpenFileKey, null, keyName, trxnLogIndex);
 
       // Prevent hsync metadata from getting committed to the final key
       prepared.omKeyInfo = prepared.omKeyInfo.withMetadataMutations(
@@ -383,10 +385,12 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
       }
     } else if (prepared.newOpenKeyInfo != null) {
       // isHSync is true and newOpenKeyInfo is set, update OpenKeyTable
-      fileRequest.addOpenFileTableCacheEntry(prepared.dbOpenFileKey, prepared.newOpenKeyInfo, keyName, trxnLogIndex);
+      OMFileRequest.addOpenFileTableCacheEntry(omMetadataManager,
+          prepared.dbOpenFileKey, prepared.newOpenKeyInfo, keyName, trxnLogIndex);
     }
 
-    fileRequest.addFileTableCacheEntry(prepared.dbFileKey, prepared.omKeyInfo, prepared.fileName, trxnLogIndex);
+    OMFileRequest.addFileTableCacheEntry(omMetadataManager, prepared.dbFileKey,
+            prepared.omKeyInfo, prepared.fileName, trxnLogIndex);
 
     omBucketInfo.incrUsedBytes(state.correctedSpace);
 

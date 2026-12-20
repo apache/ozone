@@ -51,7 +51,6 @@ import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
-import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
@@ -151,7 +150,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
 
     assertEquals(Status.METADATA_ERROR, response.getStatus());
     assertEquals(0, response.getDeleteKeysResponse().getErrorsCount());
-    assertNotNull(getKeyInfo(delete, "dir0/file0"));
+    assertNotNull(delete.getOmKeyInfo(ozoneManager, volumeName, bucketName, "dir0/file0"));
   }
 
   @ParameterizedTest
@@ -177,7 +176,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     if (denyConditionalKey) {
       assertEquals("ACCESS_DENIED", response.getDeleteKeysResponse().getErrors(1).getErrorCode());
     }
-    assertNotNull(getKeyInfo(delete, "dir0/file0"));
+    assertNotNull(delete.getOmKeyInfo(ozoneManager, volumeName, bucketName, "dir0/file0"));
   }
 
   @ParameterizedTest
@@ -202,11 +201,11 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     verify(omMetadataManager, never()).getCachedChildren(anySet());
     if (expectedStatus == Status.OK) {
       assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(fileKey));
-      assertNull(getKeyInfo(delete, "parent/"));
+      assertNull(delete.getOmKeyInfo(ozoneManager, volumeName, bucketName, "parent/"));
       assertEquals(3, ozoneManager.getMetrics().getNumKeyDeletes());
     } else {
       assertEquals(3, response.getDeleteKeysResponse().getErrorsCount());
-      assertNotNull(getKeyInfo(delete, "parent/dir/child"));
+      assertNotNull(delete.getOmKeyInfo(ozoneManager, volumeName, bucketName, "parent/dir/child"));
     }
   }
 
@@ -351,8 +350,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   }
 
   private OzoneFileStatus getFileStatus(String keyName) throws IOException {
-    return new OMFileRequest(omMetadataManager).getOMKeyInfoIfExists(
-        volumeName, bucketName, keyName, 0, replicationConfig);
+    return keyManager.getFileRequest().getOMKeyInfoIfExists(volumeName, bucketName, keyName);
   }
 
   @Override

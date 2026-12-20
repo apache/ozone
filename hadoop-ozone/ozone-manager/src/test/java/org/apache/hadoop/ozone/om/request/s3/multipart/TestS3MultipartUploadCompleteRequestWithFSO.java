@@ -248,7 +248,8 @@ public class TestS3MultipartUploadCompleteRequestWithFSO
     final long volumeId = omMetadataManager.getVolumeId(volumeName);
     final long bucketId = omMetadataManager.getBucketId(volumeName,
             bucketName);
-    return new OMFileRequest(omMetadataManager).getParentID(volumeId, bucketId, keyName);
+    return OMFileRequest.getParentID(volumeId, bucketId,
+            keyName, omMetadataManager);
   }
 
   @Override

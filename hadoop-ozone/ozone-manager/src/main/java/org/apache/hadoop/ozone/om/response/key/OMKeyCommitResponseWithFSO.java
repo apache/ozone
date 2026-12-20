@@ -73,8 +73,8 @@ public class OMKeyCommitResponseWithFSO extends OMKeyCommitResponse {
           batchOperation, getOpenKeyName(), getNewOpenKeyInfo());
     }
 
-    new OMFileRequest(omMetadataManager).addToFileTable(
-        batchOperation, getOmKeyInfo(), volumeId, getOmBucketInfo().getObjectID());
+    OMFileRequest.addToFileTable(omMetadataManager, batchOperation,
+        getOmKeyInfo(), volumeId, getOmBucketInfo().getObjectID());
 
     updateDeletedTable(omMetadataManager, batchOperation);
     handleOpenKeyToUpdate(omMetadataManager, batchOperation);

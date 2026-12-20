@@ -86,8 +86,8 @@ public class OMFileCreateResponseWithFSO extends OMFileCreateResponse {
           bucketKey, getOmBucketInfo());
     }
 
-    new OMFileRequest(omMetadataMgr).addToOpenFileTable(
-        batchOp, getOmKeyInfo(), getOpenKeySessionID(), volumeId, getOmBucketInfo().getObjectID());
+    OMFileRequest.addToOpenFileTable(omMetadataMgr, batchOp, getOmKeyInfo(),
+        getOpenKeySessionID(), volumeId, getOmBucketInfo().getObjectID());
   }
 
   @Override

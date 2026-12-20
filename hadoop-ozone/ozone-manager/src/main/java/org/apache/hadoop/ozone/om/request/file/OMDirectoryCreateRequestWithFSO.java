@@ -173,8 +173,9 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
     // Need to check if any files exist in the given path, if they exist we
     // cannot create a directory with the given key.
     // Verify the path against directory table
-    OMFileRequest.OMPathInfoWithFSO omPathInfo = new OMFileRequest(omMetadataManager).verifyDirectoryKeysInPath(
-        volumeName, bucketName, keyName, keyPath);
+    OMFileRequest.OMPathInfoWithFSO omPathInfo =
+        ozoneManager.getFileRequest().verifyDirectoryKeysInPath(volumeName,
+            bucketName, keyName, keyPath);
     OMFileRequest.OMDirectoryResult omDirectoryResult =
         omPathInfo.getDirectoryResult();
 
@@ -250,8 +251,9 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
     checkBucketQuotaInNamespace(omBucketInfo, prepared.numKeysCreated);
     omBucketInfo.incrUsedNamespace(prepared.numKeysCreated);
 
-    new OMFileRequest(omMetadataManager).addDirectoryTableCacheEntries(
-        prepared.volumeId, prepared.bucketId, trxnLogIndex, prepared.missingParentInfos, prepared.dirInfo);
+    OMFileRequest.addDirectoryTableCacheEntries(omMetadataManager,
+        prepared.volumeId, prepared.bucketId, trxnLogIndex,
+        prepared.missingParentInfos, prepared.dirInfo);
 
     omMetadataManager.getBucketTable().addCacheEntry(
         omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);

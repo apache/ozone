@@ -243,7 +243,7 @@ public class KeyManagerImpl implements KeyManager {
     this.ozoneManager = om;
     this.scmClient = scmClient;
     this.metadataManager = metadataManager;
-    this.fileRequest = new OMFileRequest(metadataManager);
+    this.fileRequest = new OMFileRequest(metadataManager, () -> om.getDefaultReplicationConfig());
     this.secretManager = secretManager;
     this.kmsProvider = kmsProvider;
     this.metrics = metrics;
@@ -683,7 +683,7 @@ public class KeyManagerImpl implements KeyManager {
   private OmKeyInfo getOmKeyInfoFSO(String volumeName, String bucketName,
                                    String keyName) throws IOException {
     OzoneFileStatus fileStatus = fileRequest.getOMKeyInfoIfExists(
-        volumeName, bucketName, keyName, scmBlockSize, ozoneManager.getDefaultReplicationConfig(), false);
+        volumeName, bucketName, keyName, scmBlockSize, false);
     if (fileStatus == null) {
       return null;
     }
@@ -1036,6 +1036,11 @@ public class KeyManagerImpl implements KeyManager {
   }
 
   @Override
+  public OMFileRequest getFileRequest() {
+    return fileRequest;
+  }
+
+  @Override
   public KeyDeletingService getDeletingService() {
     return keyDeletingService;
   }
@@ -1341,7 +1346,7 @@ public class KeyManagerImpl implements KeyManager {
     OmKeyInfo keyInfo;
     metadataManager.getLock().acquireReadLock(BUCKET_LOCK, volume, bucket);
     try {
-      fileRequest.validateBucket(volume, bucket);
+      OMFileRequest.validateBucket(metadataManager, volume, bucket);
       String objectKey = metadataManager.getOzoneKey(volume, bucket, keyName);
       if (isBucketFSOptimized(volume, bucket)) {
         keyInfo = getOmKeyInfoFSO(volume, bucket, keyName);
@@ -1411,7 +1416,7 @@ public class KeyManagerImpl implements KeyManager {
 
     metadataManager.getLock().acquireReadLock(BUCKET_LOCK, volume, bucket);
     try {
-      fileRequest.validateBucket(volume, bucket);
+      OMFileRequest.validateBucket(metadataManager, volume, bucket);
       OmKeyInfo keyInfo;
 
       // For Acl Type "WRITE", the key can only be found in
@@ -1600,7 +1605,7 @@ public class KeyManagerImpl implements KeyManager {
     try {
       // Check if this is the root of the filesystem.
       if (keyName.isEmpty()) {
-        fileRequest.validateBucket(volumeName, bucketName);
+        OMFileRequest.validateBucket(metadataManager, volumeName, bucketName);
         return new OzoneFileStatus();
       }
 
@@ -1745,12 +1750,12 @@ public class KeyManagerImpl implements KeyManager {
     try {
       // Check if this is the root of the filesystem.
       if (keyName.isEmpty()) {
-        fileRequest.validateBucket(volumeName, bucketName);
+        OMFileRequest.validateBucket(metadataManager, volumeName, bucketName);
         return new OzoneFileStatus();
       }
 
       fileStatus = fileRequest.getOMKeyInfoIfExists(
-          volumeName, bucketName, keyName, scmBlockSize, ozoneManager.getDefaultReplicationConfig());
+          volumeName, bucketName, keyName, scmBlockSize, true);
 
     } finally {
       metadataManager.getLock().releaseReadLock(BUCKET_LOCK, volumeName,

@@ -246,12 +246,12 @@ public class OMKeyCreateRequest extends OMKeyRequest {
             bucketInfo.getBucketName(), bucketInfo.getBucketLayout());
       }
 
-      OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
       OMFileRequest.OMPathInfo pathInfo = null;
 
       if (bucketInfo.getBucketLayout()
           .shouldNormalizePaths(ozoneManager.getEnableFileSystemPaths())) {
-        pathInfo = fileRequest.verifyFilesInPath(volumeName, bucketName, keyName, Paths.get(keyName));
+        pathInfo = ozoneManager.getFileRequest().verifyFilesInPath(
+            volumeName, bucketName, keyName, Paths.get(keyName));
         OMFileRequest.OMDirectoryResult omDirectoryResult =
             pathInfo.getDirectoryResult();
 
@@ -312,8 +312,9 @@ public class OMKeyCreateRequest extends OMKeyRequest {
       if (numMissingParents > 0) {
         // Add cache entries for the prefix directories.
         // Skip adding for the file key itself, until Key Commit.
-        fileRequest.addKeyTableCacheEntries(
-            volumeName, bucketName, bucketInfo.getBucketLayout(), null, missingParentInfos, trxnLogIndex);
+        OMFileRequest.addKeyTableCacheEntries(omMetadataManager, volumeName,
+            bucketName, bucketInfo.getBucketLayout(),
+            null, missingParentInfos, trxnLogIndex);
 
         // Parent directory creation holds the bucket write lock; key path locking leaves
         // numMissingParents at 0.

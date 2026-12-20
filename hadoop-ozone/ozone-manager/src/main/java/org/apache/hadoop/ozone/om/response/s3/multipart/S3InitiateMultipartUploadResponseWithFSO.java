@@ -91,8 +91,10 @@ public class S3InitiateMultipartUploadResponseWithFSO extends
           bucketKey, omBucketInfo);
     }
 
-    new OMFileRequest(omMetadataManager).addToOpenFileTableForMultipart(
-        batchOperation, getOmKeyInfo(), getOmMultipartKeyInfo().getUploadID(), volumeId, bucketId);
+    OMFileRequest.addToOpenFileTableForMultipart(omMetadataManager,
+        batchOperation,
+        getOmKeyInfo(), getOmMultipartKeyInfo().getUploadID(), volumeId,
+        bucketId);
 
     omMetadataManager.getMultipartInfoTable().putWithBatch(batchOperation,
         mpuDBKey, getOmMultipartKeyInfo());

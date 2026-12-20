@@ -540,6 +540,10 @@ public abstract class TestOmSnapshotFileSystem implements ClusterForTests.TestCa
     Path dirInSnapshot = new Path(snapshotKeyPrefix + parent + dir);
     Path keyInSnapshot = new Path(snapshotKeyPrefix + parent + keyName);
 
+    Path liveKey = new Path(parent, keyName);
+    assertTrue(fs.delete(liveKey, false));
+    assertFalse(fs.exists(liveKey));
+
     assertEquals(1, fs.listStatus(snapshotParent).length);
     assertFalse(fs.getFileStatus(dirInSnapshot).isFile());
     assertTrue(fs.getFileStatus(keyInSnapshot).isFile());

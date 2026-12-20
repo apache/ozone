@@ -63,7 +63,8 @@ public class S3MultipartUploadCommitPartRequestWithFSO
   protected OmKeyInfo getOmKeyInfo(OMMetadataManager omMetadataManager,
       String openKey, String keyName) throws IOException {
 
-    return new OMFileRequest(omMetadataManager).getOmKeyInfoFromFileTable(true, openKey, keyName);
+    return OMFileRequest.getOmKeyInfoFromFileTable(true,
+        omMetadataManager, openKey, keyName);
   }
 
   @Override

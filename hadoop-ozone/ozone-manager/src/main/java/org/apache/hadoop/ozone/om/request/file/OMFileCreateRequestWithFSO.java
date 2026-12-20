@@ -172,16 +172,17 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
 
     OmKeyInfo dbFileInfo = null;
 
-    OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
-    OMFileRequest.OMPathInfoWithFSO pathInfoFSO = fileRequest.verifyDirectoryKeysInPath(
-        volumeName, bucketName, keyName, Paths.get(keyName));
+    OMFileRequest.OMPathInfoWithFSO pathInfoFSO =
+            ozoneManager.getFileRequest().verifyDirectoryKeysInPath(
+                    volumeName, bucketName, keyName, Paths.get(keyName));
 
     final String dbFileKey = omMetadataManager.getOzonePathKey(volumeId,
             bucketId, pathInfoFSO.getLastKnownParentId(),
             pathInfoFSO.getLeafNodeName());
     if (pathInfoFSO.getDirectoryResult()
             == OMFileRequest.OMDirectoryResult.FILE_EXISTS) {
-      dbFileInfo = fileRequest.getOmKeyInfoFromFileTable(false, dbFileKey, keyName);
+      dbFileInfo = OMFileRequest.getOmKeyInfoFromFileTable(false,
+              omMetadataManager, dbFileKey, keyName);
     }
 
     // check if the file or directory already existed in OM
@@ -275,13 +276,13 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
     checkBucketQuotaInNamespace(omBucketInfo, numKeysCreated + 1L);
     omBucketInfo.incrUsedNamespace(numKeysCreated);
 
-    OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
-    fileRequest.addOpenFileTableCacheEntry(prepared.dbOpenFileName, prepared.omFileInfo, keyName, trxnLogIndex);
+    OMFileRequest.addOpenFileTableCacheEntry(omMetadataManager,
+        prepared.dbOpenFileName, prepared.omFileInfo, keyName, trxnLogIndex);
 
     // Add cache entries for the prefix directories.
     // Skip adding for the file key itself, until Key Commit.
-    fileRequest.addDirectoryTableCacheEntries(
-        prepared.volumeId, prepared.bucketId, trxnLogIndex, prepared.missingParentInfos, null);
+    OMFileRequest.addDirectoryTableCacheEntries(omMetadataManager, prepared.volumeId,
+            prepared.bucketId, trxnLogIndex, prepared.missingParentInfos, null);
 
     omMetadataManager.getBucketTable().addCacheEntry(
         omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);

@@ -104,11 +104,14 @@ public class S3MultipartUploadCompleteResponseWithFSO
                 bucketKey, omBucketInfo);
       }
 
-      OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
-      if (fileRequest.getOmKeyInfoFromFileTable(true, getMultiPartKey(), getOmKeyInfo().getKeyName()) != null) {
+      if (OMFileRequest.getOmKeyInfoFromFileTable(true,
+          omMetadataManager, getMultiPartKey(), getOmKeyInfo().getKeyName())
+          != null) {
         // Add multi part to open key table.
-        fileRequest.addToOpenFileTableForMultipart(
-            batchOperation, getOmKeyInfo(), multipartKeyInfo.getUploadID(), volumeId, bucketId);
+        OMFileRequest.addToOpenFileTableForMultipart(omMetadataManager,
+            batchOperation,
+            getOmKeyInfo(), multipartKeyInfo.getUploadID(), volumeId,
+            bucketId);
       }
     }
     super.addToDBBatch(omMetadataManager, batchOperation);
@@ -122,7 +125,9 @@ public class S3MultipartUploadCompleteResponseWithFSO
         .getOzoneKey(getOmKeyInfo().getVolumeName(),
             getOmKeyInfo().getBucketName(), getOmKeyInfo().getKeyName());
 
-    new OMFileRequest(omMetadataManager).addToFileTable(batchOperation, getOmKeyInfo(), volumeId, bucketId);
+    OMFileRequest
+        .addToFileTable(omMetadataManager, batchOperation, getOmKeyInfo(),
+            volumeId, bucketId);
 
     return ozoneKey;
 

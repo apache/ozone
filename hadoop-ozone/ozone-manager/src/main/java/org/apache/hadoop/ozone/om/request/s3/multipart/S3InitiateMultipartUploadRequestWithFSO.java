@@ -105,9 +105,9 @@ public class S3InitiateMultipartUploadRequestWithFSO
 
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
-      OMFileRequest fileRequest = new OMFileRequest(omMetadataManager);
-      OMFileRequest.OMPathInfoWithFSO pathInfoFSO = fileRequest.verifyDirectoryKeysInPath(
-          volumeName, bucketName, keyName, Paths.get(keyName));
+      OMFileRequest.OMPathInfoWithFSO pathInfoFSO = ozoneManager.getFileRequest()
+          .verifyDirectoryKeysInPath(volumeName, bucketName,
+              keyName, Paths.get(keyName));
 
       // check if the directory already existed in OM
       OMFileRequest.checkDirectoryResult(keyName, true, pathInfoFSO.getDirectoryResult());
@@ -200,9 +200,13 @@ public class S3InitiateMultipartUploadRequestWithFSO
 
       // Add cache entries for the prefix directories.
       // Skip adding for the file key itself, until Key Commit.
-      fileRequest.addDirectoryTableCacheEntries(volumeId, bucketId, transactionLogIndex, missingParentInfos, null);
+      OMFileRequest.addDirectoryTableCacheEntries(omMetadataManager,
+              volumeId, bucketId, transactionLogIndex,
+              missingParentInfos, null);
 
-      fileRequest.addOpenFileTableCacheEntry(multipartOpenKey, omKeyInfo, keyName, transactionLogIndex);
+      OMFileRequest.addOpenFileTableCacheEntry(omMetadataManager,
+          multipartOpenKey, omKeyInfo, keyName,
+              transactionLogIndex);
 
       // Add to cache
       omMetadataManager.getMultipartInfoTable().addCacheEntry(

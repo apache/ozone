@@ -211,6 +211,7 @@ public class OMKeyRequestTests {
     when(scmClient.getContainerClient()).thenReturn(scmContainerLocationProtocol);
 
     when(ozoneManager.getKeyManager()).thenReturn(keyManager);
+    when(ozoneManager.getFileRequest()).thenReturn(keyManager.getFileRequest());
     when(ozoneManager.getAccessAuthorizer())
         .thenReturn(new OzoneNativeAuthorizer());
 

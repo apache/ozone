@@ -59,9 +59,12 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
   }
 
   @Override
-  protected OmKeyInfo getOmKeyInfo(OzoneManager ozoneManager, OMFileRequest fileRequest,
-      String volumeName, String bucketName, String keyName) throws IOException {
-    OzoneFileStatus keyStatus = getOzoneKeyStatus(ozoneManager, fileRequest, volumeName, bucketName, keyName);
+  protected OmKeyInfo getOmKeyInfo(
+      OzoneManager ozoneManager,
+      String volumeName, String bucketName, String keyName)
+      throws IOException {
+    OzoneFileStatus keyStatus = getOzoneKeyStatus(
+        ozoneManager, volumeName, bucketName, keyName);
     return keyStatus != null ? keyStatus.getKeyInfo() : null;
   }
 
@@ -76,17 +79,17 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
   }
 
   @Override
-  protected OzoneFileStatus getOzoneKeyStatus(OzoneManager ozoneManager, OMFileRequest fileRequest,
+  protected OzoneFileStatus getOzoneKeyStatus(
+      OzoneManager ozoneManager,
       String volumeName, String bucketName, String keyName) throws IOException {
-    return fileRequest.getOMKeyInfoIfExists(volumeName, bucketName, keyName, 0,
-        ozoneManager.getDefaultReplicationConfig());
+    return ozoneManager.getFileRequest().getOMKeyInfoIfExists(volumeName, bucketName, keyName);
   }
 
   @Override
   protected DeletedKeysQuota markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
       List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
-      OMFileRequest fileRequest, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
-    OMMetadataManager omMetadataManager = fileRequest.getMetadataManager();
+      OzoneManager ozoneManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     long quotaReleased = 0L;
     int emptyKeys = 0;
     // Mark all keys which can be deleted, in cache as deleted.
@@ -144,12 +147,14 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       cachedChildren = omMetadataManager.getCachedChildren(parentIds);
     }
 
+    final OMFileRequest fileRequest = ozoneManager.getFileRequest();
     final OmKeyInfo anyDir = dirList.get(0);
     final long volumeId = omMetadataManager.getVolumeId(anyDir.getVolumeName());
     final long bucketId = omMetadataManager.getBucketId(anyDir.getVolumeName(), anyDir.getBucketName());
     for (int i = 0; i < dirList.size(); i++) {
       final OmKeyInfo dirInfo = dirList.get(i);
-      if (isUnconditionalS3Request && fileRequest.hasChildren(dirInfo, volumeId, bucketId, cachedChildren)) {
+      if (isUnconditionalS3Request &&
+          fileRequest.hasChildren(dirInfo, volumeId, bucketId, cachedChildren)) {
         nonEmptyDirs.add(dirInfo);
         continue;
       }

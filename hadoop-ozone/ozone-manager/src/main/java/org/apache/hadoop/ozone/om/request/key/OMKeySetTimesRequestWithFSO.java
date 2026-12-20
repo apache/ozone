@@ -84,8 +84,8 @@ public class OMKeySetTimesRequestWithFSO extends OMKeySetTimesRequest {
       mergeOmLockDetails(omMetadataManager.getLock()
           .acquireWriteLock(BUCKET_LOCK, volume, bucket));
       lockAcquired = getOmLockDetails().isLockAcquired();
-      OzoneFileStatus keyStatus = new OMFileRequest(omMetadataManager).getOMKeyInfoIfExists(
-          volume, bucket, key, 0, ozoneManager.getDefaultReplicationConfig());
+      OzoneFileStatus keyStatus = ozoneManager.getFileRequest().getOMKeyInfoIfExists(
+          volume, bucket, key);
       if (keyStatus == null) {
         throw new OMException("Key not found. Key:" + key, KEY_NOT_FOUND);
       }

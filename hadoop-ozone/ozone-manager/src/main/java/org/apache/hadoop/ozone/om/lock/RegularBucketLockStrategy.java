@@ -33,7 +33,7 @@ public class RegularBucketLockStrategy implements OzoneLockStrategy {
   public OMLockDetails acquireWriteLock(OMMetadataManager omMetadataManager,
                                   String volumeName, String bucketName,
                                   String keyName) throws IOException {
-    new OMFileRequest(omMetadataManager).validateBucket(volumeName, bucketName);
+    OMFileRequest.validateBucket(omMetadataManager, volumeName, bucketName);
     return omMetadataManager.getLock()
         .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName);
   }
@@ -50,7 +50,7 @@ public class RegularBucketLockStrategy implements OzoneLockStrategy {
   public OMLockDetails acquireReadLock(OMMetadataManager omMetadataManager,
                                  String volumeName, String bucketName,
                                  String keyName) throws IOException {
-    new OMFileRequest(omMetadataManager).validateBucket(volumeName, bucketName);
+    OMFileRequest.validateBucket(omMetadataManager, volumeName, bucketName);
     return omMetadataManager.getLock()
         .acquireReadLock(BUCKET_LOCK, volumeName, bucketName);
   }

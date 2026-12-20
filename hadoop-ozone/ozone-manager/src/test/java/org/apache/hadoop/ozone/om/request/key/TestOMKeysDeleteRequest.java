@@ -62,7 +62,6 @@ import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
-import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.request.validation.RequestValidations;
 import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
@@ -648,11 +647,8 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
   }
 
   private OmKeyInfo getKeyInfo(String key) throws IOException {
-    return getKeyInfo(getOmKeysDeleteRequest(omRequest), key);
-  }
-
-  protected OmKeyInfo getKeyInfo(OMKeysDeleteRequest delete, String key) throws IOException {
-    return delete.getOmKeyInfo(ozoneManager, new OMFileRequest(omMetadataManager), volumeName, bucketName, key);
+    return getOmKeysDeleteRequest(omRequest)
+        .getOmKeyInfo(ozoneManager, volumeName, bucketName, key);
   }
 
   protected void checkDeleteKeysResponseForFailure(

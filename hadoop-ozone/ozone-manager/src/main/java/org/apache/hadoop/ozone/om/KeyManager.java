@@ -41,6 +41,7 @@ import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadList;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadListParts;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
+import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.service.CompactionService;
 import org.apache.hadoop.ozone.om.service.DirectoryDeletingService;
 import org.apache.hadoop.ozone.om.service.KeyDeletingService;
@@ -274,6 +275,9 @@ public interface KeyManager extends OzoneManagerFS, IOzoneAcl {
    * @return OMMetadataManager.
    */
   OMMetadataManager getMetadataManager();
+
+  /** File operations for this key manager's metadata, including snapshot reads. */
+  OMFileRequest getFileRequest();
 
   /**
    * Returns the instance of Deleting Service.
