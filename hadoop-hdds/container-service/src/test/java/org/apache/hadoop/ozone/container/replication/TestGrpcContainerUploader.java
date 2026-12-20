@@ -113,11 +113,12 @@ class TestGrpcContainerUploader {
     // WHEN
     OutputStream out = startUpload(subject, callback);
     out.write(RandomUtils.secure().randomBytes(4));
-    callback.completeExceptionally(new IOException("testing"));
+    IOException cause = new IOException("testing");
+    callback.completeExceptionally(cause);
     out.close();
 
     // THEN
-    verify(requestStream).onError(any());
+    verify(requestStream).onError(cause);
     verify(requestStream, never()).onCompleted();
     verify(client).close();
   }
