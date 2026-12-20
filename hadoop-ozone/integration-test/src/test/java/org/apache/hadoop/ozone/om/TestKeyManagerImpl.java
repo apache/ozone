@@ -73,7 +73,6 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.FileSystem;
@@ -1297,40 +1296,40 @@ public class TestKeyManagerImpl {
         Arguments.of(
             "false positive",
             Stream.of(
-                Pair.of(bucket1, "dir1/file1"),
-                Pair.of(bucket2, "dir2/file2")
+                new BucketKey(bucket1, "dir1/file1"),
+                new BucketKey(bucket2, "dir2/file2")
             ),
             // positives
             Stream.of(
-                Pair.of(bucket1, "dir1"),
-                Pair.of(bucket2, "dir2")
+                new BucketKey(bucket1, "dir1"),
+                new BucketKey(bucket2, "dir2")
             ),
             // negatives
             Stream.of(
-                Pair.of(bucket1, "dir0"),
+                new BucketKey(bucket1, "dir0"),
                 // RocksIterator#seek("volume1/bucket1/dir2/") will position
                 // at the 2nd dbKey "volume1/bucket2/dir2/file2", which is
                 // not belong to bucket1.
                 // This might be a false positive, see HDDS-7871.
-                Pair.of(bucket1, "dir2"),
-                Pair.of(bucket2, "dir0"),
-                Pair.of(bucket2, "dir1"),
-                Pair.of(bucket2, "dir3")
+                new BucketKey(bucket1, "dir2"),
+                new BucketKey(bucket2, "dir0"),
+                new BucketKey(bucket2, "dir1"),
+                new BucketKey(bucket2, "dir3")
             )
         ),
         Arguments.of(
             "false negative",
             Stream.of(
-                Pair.of(bucket1, "dir1/file1"),
-                Pair.of(bucket1, "dir1/file2"),
-                Pair.of(bucket1, "dir1/file3"),
-                Pair.of(bucket2, "dir1/file1"),
-                Pair.of(bucket2, "dir1/file2")
+                new BucketKey(bucket1, "dir1/file1"),
+                new BucketKey(bucket1, "dir1/file2"),
+                new BucketKey(bucket1, "dir1/file3"),
+                new BucketKey(bucket2, "dir1/file1"),
+                new BucketKey(bucket2, "dir1/file2")
             ),
             // positives
             Stream.of(
-                Pair.of(bucket1, "dir1"),
-                Pair.of(bucket2, "dir1")
+                new BucketKey(bucket1, "dir1"),
+                new BucketKey(bucket2, "dir1")
             ),
             // negatives
             Stream.empty()
@@ -1342,12 +1341,12 @@ public class TestKeyManagerImpl {
   @MethodSource("fakeDirScenarios")
   public void testGetFileStatusWithFakeDirs(
       String description,
-      Stream<Pair<String, String>> keys,
-      Stream<Pair<String, String>> positives,
-      Stream<Pair<String, String>> negatives) {
-    keys.forEach(f -> createFile(f.getLeft(), f.getRight()));
-    positives.forEach(f -> assertIsDirectory(f.getLeft(), f.getRight()));
-    negatives.forEach(f -> assertFileNotFound(f.getLeft(), f.getRight()));
+      Stream<BucketKey> keys,
+      Stream<BucketKey> positives,
+      Stream<BucketKey> negatives) {
+    keys.forEach(f -> createFile(f.bucket(), f.key()));
+    positives.forEach(f -> assertIsDirectory(f.bucket(), f.key()));
+    negatives.forEach(f -> assertFileNotFound(f.bucket(), f.key()));
   }
 
   @Test
@@ -1919,5 +1918,12 @@ public class TestKeyManagerImpl {
         .setFileEncryptionInfo(null).build();
     OMRequestTestUtils.addKeyToTable(false, false, omKeyInfo,
         1000L, 0L, metadataManager);
+  }
+
+  /**
+   * A bucket name paired with a key name in that bucket,
+   * used to describe files and directories in fake directory scenarios.
+   */
+  private record BucketKey(String bucket, String key) {
   }
 }
