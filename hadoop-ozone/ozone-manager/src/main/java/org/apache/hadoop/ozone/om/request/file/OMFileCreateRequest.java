@@ -207,7 +207,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
       if (keyName.isEmpty()) {
         // Check if this is the root of the filesystem.
@@ -221,7 +221,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
           .getIfExist(ozoneKey);
 
       OMFileRequest.OMPathInfo pathInfo =
-          ozoneManager.getFileRequest().verifyFilesInPath(volumeName,
+          OMFileRequest.verifyFilesInPath(omMetadataManager, volumeName,
               bucketName, keyName, Paths.get(keyName));
       OMFileRequest.OMDirectoryResult omDirectoryResult =
           pathInfo.getDirectoryResult();
@@ -242,7 +242,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
               omBucketInfo.getDefaultReplicationConfig(),
               ozoneManager);
 
-      omKeyInfo = prepareKeyInfo(omMetadataManager, keyArgs, dbKeyInfo,
+      omKeyInfo = prepareKeyInfo(keyArgs, dbKeyInfo,
           keyArgs.getDataSize(), locations, getFileEncryptionInfo(keyArgs),
           ozoneManager.getPrefixManager(), omBucketInfo, pathInfo, trxnLogIndex,
           ozoneManager.getObjectIdFromTxId(trxnLogIndex),

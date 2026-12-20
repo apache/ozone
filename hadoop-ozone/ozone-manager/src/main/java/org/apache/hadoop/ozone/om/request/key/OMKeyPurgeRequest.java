@@ -141,8 +141,8 @@ public class OMKeyPurgeRequest extends OMKeyRequest {
         // last purge transaction when running for AOS
         deletingServiceMetrics.setLastAOSTransactionInfo(transactionInfo);
       }
-      List<OmBucketInfo> bucketInfoList = updateBucketSize(purgeKeysRequest.getBucketPurgeKeysSizeList(),
-          omMetadataManager, context.getIndex());
+      List<OmBucketInfo> bucketInfoList =
+          updateBucketSize(purgeKeysRequest.getBucketPurgeKeysSizeList(), context.getIndex());
 
       if (LOG.isDebugEnabled()) {
         Map<String, String> auditParams = new LinkedHashMap<>();
@@ -168,7 +168,8 @@ public class OMKeyPurgeRequest extends OMKeyRequest {
   }
 
   private List<OmBucketInfo> updateBucketSize(List<BucketPurgeKeysSize> bucketPurgeKeysSizeList,
-      OMMetadataManager omMetadataManager, long trxnLogIndex) throws OMException {
+      long trxnLogIndex) throws OMException {
+    OMMetadataManager omMetadataManager = getMetadataManager();
     Map<String, Map<String, List<BucketPurgeKeysSize>>> bucketPurgeKeysSizes = new HashMap<>();
     List<String[]> bucketKeyList = new ArrayList<>();
     for (BucketPurgeKeysSize bucketPurgeKey : bucketPurgeKeysSizeList) {

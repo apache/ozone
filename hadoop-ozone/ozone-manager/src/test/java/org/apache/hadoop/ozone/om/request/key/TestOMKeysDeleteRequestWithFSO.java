@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
@@ -51,6 +52,7 @@ import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
+import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
@@ -262,10 +264,16 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   @Test
   public void testS3RequestDeletesFileWithoutDirectories() throws Exception {
     addFile("a/b", "file");
+    Table<String, OmKeyInfo> files = spy(omMetadataManager.getKeyTable(getBucketLayout()));
+    when(omMetadataManager.getKeyTable(getBucketLayout())).thenReturn(files);
+    clearInvocations(omMetadataManager);
 
     OMResponse response = deleteKeys(true, "a/b/file");
 
     assertEquals(Status.OK, response.getStatus());
+    verify(files).get(anyString());
+    verify(omMetadataManager).getVolumeId(volumeName);
+    verify(omMetadataManager, never()).getBucketId(volumeName, bucketName);
     assertNull(getFileStatus("a/b/file"));
     assertNotNull(getFileStatus("a/b/"));
   }
@@ -348,7 +356,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   }
 
   private OzoneFileStatus getFileStatus(String keyName) throws IOException {
-    return keyManager.getFileRequest().getOMKeyInfoIfExists(volumeName, bucketName, keyName);
+    return OMFileRequest.getOMKeyInfoIfExists(omMetadataManager, volumeName, bucketName, keyName, 0, replicationConfig);
   }
 
   @Override

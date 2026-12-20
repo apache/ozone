@@ -160,7 +160,7 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
               bucketName));
       acquiredBucketLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      OmBucketInfo bucketInfo = validateBucketAndVolume(volumeName, bucketName);
 
       // We are adding uploadId to key, because if multiple users try to
       // perform multipart upload on the same key, each will try to upload, who
@@ -185,21 +185,16 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
       // care of in the final complete multipart upload. AWS S3 behavior is
       // also like this, even when key exists in a bucket, user can still
       // initiate MPU.
-      final OmBucketInfo bucketInfo = omMetadataManager.getBucketTable()
-          .get(omMetadataManager.getBucketKey(volumeName, bucketName));
-
       OMFileRequest.OMPathInfo pathInfo = null;
-      if (bucketInfo != null && bucketInfo.getBucketLayout()
+      if (bucketInfo.getBucketLayout()
           .shouldNormalizePaths(ozoneManager.getEnableFileSystemPaths())) {
-        pathInfo = ozoneManager.getFileRequest().verifyFilesInPath(
+        pathInfo = OMFileRequest.verifyFilesInPath(omMetadataManager,
             volumeName, bucketName, keyName, Paths.get(keyName));
       }
       final ReplicationConfig replicationConfig = OzoneConfigUtil
           .resolveReplicationConfigPreference(keyArgs.getType(),
               keyArgs.getFactor(), keyArgs.getEcReplicationConfig(),
-              bucketInfo != null ?
-                  bucketInfo.getDefaultReplicationConfig() :
-                  null, ozoneManager);
+              bucketInfo.getDefaultReplicationConfig(), ozoneManager);
 
       multipartKeyInfo = new OmMultipartKeyInfo.Builder()
           .setUploadID(keyArgs.getMultipartUploadID())

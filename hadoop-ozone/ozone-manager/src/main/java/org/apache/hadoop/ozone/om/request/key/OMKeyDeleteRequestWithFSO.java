@@ -104,8 +104,7 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      omClientResponse = applyKeyDelete(omMetadataManager, keyArgs, prepared,
-          trxnLogIndex, omResponse);
+      omClientResponse = applyKeyDelete(keyArgs, prepared, trxnLogIndex, omResponse);
 
       result = Result.SUCCESS;
       long endNanosDeleteKeySuccessLatencyNs = Time.monotonicNowNanos();
@@ -162,10 +161,10 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
     String keyName = keyArgs.getKeyName();
 
     // Validate bucket and volume exists or not.
-    validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+    OmBucketInfo bucketInfo = validateBucketAndVolume(volumeName, bucketName);
 
-    OMFileRequest fileRequest = ozoneManager.getFileRequest();
-    OzoneFileStatus keyStatus = fileRequest.getOMKeyInfoIfExists(volumeName, bucketName, keyName);
+    final long volumeId = omMetadataManager.getVolumeId(volumeName);
+    OzoneFileStatus keyStatus = getFileStatus(ozoneManager, volumeId, bucketInfo, keyName);
 
     if (keyStatus == null) {
       throw new OMException("Key not found. Key:" + keyName, KEY_NOT_FOUND);
@@ -190,15 +189,13 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
         .setUpdateID(trxnLogIndex)
         .build();
 
-    final long volumeId = omMetadataManager.getVolumeId(volumeName);
-    final long bucketId = omMetadataManager.getBucketId(volumeName,
-            bucketName);
+    final long bucketId = bucketInfo.getObjectID();
     String ozonePathKey = omMetadataManager.getOzonePathKey(volumeId,
             bucketId, omKeyInfo.getParentObjectID(),
             omKeyInfo.getFileName());
 
     if (keyStatus.isDirectory() && !keyArgs.getRecursive()
-        && fileRequest.hasChildren(omKeyInfo)) {
+        && OMFileRequest.hasChildren(omKeyInfo, omMetadataManager)) {
       // Check if there are any sub path exists under the user requested path
       throw new OMException("Directory is not empty. Key:" + keyName,
               DIRECTORY_NOT_EMPTY);
@@ -235,9 +232,9 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
    * in the directory or file table, marks any hsync open key deleted, applies the bucket quota
    * release and publishes the bucket copy.
    */
-  private OMClientResponse applyKeyDelete(OMMetadataManager omMetadataManager,
-      OzoneManagerProtocolProtos.KeyArgs keyArgs, PreparedKeyDelete prepared, long trxnLogIndex,
-      OMResponse.Builder omResponse) throws IOException {
+  private OMClientResponse applyKeyDelete(OzoneManagerProtocolProtos.KeyArgs keyArgs, PreparedKeyDelete prepared,
+      long trxnLogIndex, OMResponse.Builder omResponse) throws IOException {
+    OMMetadataManager omMetadataManager = getMetadataManager();
     String volumeName = keyArgs.getVolumeName();
     String bucketName = keyArgs.getBucketName();
     String keyName = keyArgs.getKeyName();

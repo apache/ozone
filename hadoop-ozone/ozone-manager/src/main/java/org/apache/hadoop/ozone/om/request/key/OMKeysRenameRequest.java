@@ -135,7 +135,7 @@ public class OMKeysRenameRequest extends OMKeyRequest {
         .setBucketName(bucketName);
 
     if (ozoneManager.getAclsEnabled()) {
-      final String volumeOwner = getVolumeOwner(getMetadataManager(), volumeName);
+      final String volumeOwner = getVolumeOwner(volumeName);
       checkedArgs.clearRenameKeysMap();
       for (RenameKeysMap pair : args.getRenameKeysMapList()) {
         final String fromKeyName = pair.getFromKeyName();
@@ -206,7 +206,7 @@ public class OMKeysRenameRequest extends OMKeyRequest {
       acquiredLock = getOmLockDetails().isLockAcquired();
 
       // Validate bucket and volume exists or not.
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
       for (RenameKeysMap renameKey : renameKeysArgs.getRenameKeysMapList()) {
 
         fromKeyName = renameKey.getFromKeyName();

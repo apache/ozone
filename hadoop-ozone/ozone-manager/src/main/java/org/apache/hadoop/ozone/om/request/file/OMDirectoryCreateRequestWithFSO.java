@@ -26,8 +26,6 @@ import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryR
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
 import org.apache.hadoop.ozone.audit.OMAction;
@@ -119,8 +117,7 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
                 bucketName));
         acquiredLock = getOmLockDetails().isLockAcquired();
 
-        omClientResponse = applyDirectoryCreate(omMetadataManager, keyArgs,
-            prepared, trxnLogIndex, omResponse);
+        omClientResponse = applyDirectoryCreate(keyArgs, prepared, trxnLogIndex, omResponse);
         result = OMDirectoryCreateRequest.Result.SUCCESS;
       }
     } catch (IOException | InvalidPathException ex) {
@@ -166,16 +163,15 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
     String bucketName = keyArgs.getBucketName();
     String keyName = keyArgs.getKeyName();
 
-    validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+    OmBucketInfo bucketInfo = validateBucketAndVolume(volumeName, bucketName);
 
-    Path keyPath = Paths.get(keyName);
+    final long volumeId = omMetadataManager.getVolumeId(volumeName);
 
     // Need to check if any files exist in the given path, if they exist we
     // cannot create a directory with the given key.
     // Verify the path against directory table
     OMFileRequest.OMPathInfoWithFSO omPathInfo =
-        ozoneManager.getFileRequest().verifyDirectoryKeysInPath(volumeName,
-            bucketName, keyName, keyPath);
+        OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager, volumeId, bucketInfo, keyName);
     OMFileRequest.OMDirectoryResult omDirectoryResult =
         omPathInfo.getDirectoryResult();
 
@@ -191,14 +187,8 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
       return null;
     }
 
-    final long volumeId = omMetadataManager.getVolumeId(volumeName);
-    final long bucketId = omMetadataManager
-            .getBucketId(volumeName, bucketName);
+    final long bucketId = bucketInfo.getObjectID();
 
-    // Read-only copy, used here only to inherit ACLs. The quota read-modify-publish in Phase 2 takes
-    // its own getBucketInfoForUpdate copy under the lock.
-    OmBucketInfo bucketInfo = omMetadataManager.getBucketTable()
-        .get(omMetadataManager.getBucketKey(volumeName, bucketName));
     // prepare all missing parents
     List<OmDirectoryInfo> missingParentInfos = getAllMissingParentDirInfo(
             ozoneManager, keyArgs, bucketInfo, omPathInfo, trxnLogIndex);
@@ -221,9 +211,9 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
    * Phase 2 (under the bucket write lock): re-checks the leaf resolved in Phase 1, then applies the
    * directory-table cache entries and the bucket namespace increment and publishes the bucket copy.
    */
-  private OMClientResponse applyDirectoryCreate(OMMetadataManager omMetadataManager,
-      KeyArgs keyArgs, PreparedDirCreate prepared, long trxnLogIndex,
+  private OMClientResponse applyDirectoryCreate(KeyArgs keyArgs, PreparedDirCreate prepared, long trxnLogIndex,
       OMResponse.Builder omResponse) throws IOException {
+    OMMetadataManager omMetadataManager = getMetadataManager();
     String volumeName = keyArgs.getVolumeName();
     String bucketName = keyArgs.getBucketName();
     String keyName = keyArgs.getKeyName();

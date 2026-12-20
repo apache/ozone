@@ -21,7 +21,6 @@ import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.B
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -103,17 +102,15 @@ public class S3InitiateMultipartUploadRequestWithFSO
               bucketName));
       acquiredBucketLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
-
-      OMFileRequest.OMPathInfoWithFSO pathInfoFSO = ozoneManager.getFileRequest()
-          .verifyDirectoryKeysInPath(volumeName, bucketName,
-              keyName, Paths.get(keyName));
+      OmBucketInfo bucketInfo = validateBucketAndVolume(volumeName, bucketName);
+      final long volumeId = omMetadataManager.getVolumeId(volumeName);
+      OMFileRequest.OMPathInfoWithFSO pathInfoFSO =
+          OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager, volumeId, bucketInfo, keyName);
 
       // check if the directory already existed in OM
       OMFileRequest.checkDirectoryResult(keyName, true, pathInfoFSO.getDirectoryResult());
 
-      final OmBucketInfo bucketInfo = getBucketInfoForUpdate(omMetadataManager,
-          volumeName, bucketName);
+      bucketInfo = bucketInfo.copyObject();
 
       // add all missing parents to dir table
       missingParentInfos = getAllMissingParentDirInfo(ozoneManager, keyArgs, bucketInfo,
@@ -138,9 +135,7 @@ public class S3InitiateMultipartUploadRequestWithFSO
           volumeName, bucketName, keyName,
           keyArgs.getMultipartUploadID());
 
-      final long volumeId = omMetadataManager.getVolumeId(volumeName);
-      final long bucketId = omMetadataManager.getBucketId(volumeName,
-              bucketName);
+      final long bucketId = bucketInfo.getObjectID();
 
       String multipartOpenKey = omMetadataManager
           .getMultipartKey(volumeId, bucketId,

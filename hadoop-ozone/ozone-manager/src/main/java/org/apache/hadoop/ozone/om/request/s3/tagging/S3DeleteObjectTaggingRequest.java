@@ -127,7 +127,7 @@ public class S3DeleteObjectTaggingRequest extends OMKeyRequest {
       );
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
       String dbOzoneKey =
           omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);

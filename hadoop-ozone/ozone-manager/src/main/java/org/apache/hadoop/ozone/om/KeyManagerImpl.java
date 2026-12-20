@@ -201,7 +201,6 @@ public class KeyManagerImpl implements KeyManager {
   private final OzoneManager ozoneManager;
   private final ScmClient scmClient;
   private final OMMetadataManager metadataManager;
-  private final OMFileRequest fileRequest;
   private final long scmBlockSize;
   private final OzoneBlockTokenSecretManager secretManager;
   private final boolean grpcBlockTokenEnabled;
@@ -243,7 +242,6 @@ public class KeyManagerImpl implements KeyManager {
     this.ozoneManager = om;
     this.scmClient = scmClient;
     this.metadataManager = metadataManager;
-    this.fileRequest = new OMFileRequest(metadataManager, () -> om.getDefaultReplicationConfig());
     this.secretManager = secretManager;
     this.kmsProvider = kmsProvider;
     this.metrics = metrics;
@@ -682,8 +680,9 @@ public class KeyManagerImpl implements KeyManager {
    */
   private OmKeyInfo getOmKeyInfoFSO(String volumeName, String bucketName,
                                    String keyName) throws IOException {
-    OzoneFileStatus fileStatus = fileRequest.getOMKeyInfoIfExists(
-        volumeName, bucketName, keyName, scmBlockSize, false);
+    OzoneFileStatus fileStatus = OMFileRequest.getOMKeyInfoIfExists(
+        metadataManager, volumeName, bucketName, keyName, scmBlockSize,
+        ozoneManager.getDefaultReplicationConfig(), false);
     if (fileStatus == null) {
       return null;
     }
@@ -1033,11 +1032,6 @@ public class KeyManagerImpl implements KeyManager {
   @Override
   public OMMetadataManager getMetadataManager() {
     return metadataManager;
-  }
-
-  @Override
-  public OMFileRequest getFileRequest() {
-    return fileRequest;
   }
 
   @Override
@@ -1754,8 +1748,9 @@ public class KeyManagerImpl implements KeyManager {
         return new OzoneFileStatus();
       }
 
-      fileStatus = fileRequest.getOMKeyInfoIfExists(
-          volumeName, bucketName, keyName, scmBlockSize, true);
+      fileStatus = OMFileRequest.getOMKeyInfoIfExists(metadataManager,
+          volumeName, bucketName, keyName, scmBlockSize,
+          ozoneManager.getDefaultReplicationConfig());
 
     } finally {
       metadataManager.getLock().releaseReadLock(BUCKET_LOCK, volumeName,

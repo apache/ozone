@@ -173,7 +173,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     final boolean isHSync = commitKeyRequest.hasHsync() && commitKeyRequest.getHsync();
     final boolean isRecovery = commitKeyRequest.hasRecovery() && commitKeyRequest.getRecovery();
 
-    validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+    validateBucketAndVolume(volumeName, bucketName);
 
     String errMsg = "Cannot create file : " + keyName
             + " as parent directory doesn't exist";

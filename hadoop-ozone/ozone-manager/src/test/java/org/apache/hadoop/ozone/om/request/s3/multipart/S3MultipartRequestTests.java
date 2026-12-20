@@ -63,7 +63,6 @@ import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
-import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.service.KeyLifecycleServiceConfig;
 import org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature;
@@ -107,8 +106,6 @@ public class S3MultipartRequestTests {
         ozoneManager);
     when(ozoneManager.getMetrics()).thenReturn(omMetrics);
     when(ozoneManager.getMetadataManager()).thenReturn(omMetadataManager);
-    when(ozoneManager.getFileRequest()).thenReturn(
-        new OMFileRequest(omMetadataManager, ozoneManager::getDefaultReplicationConfig));
     auditLogger = mock(AuditLogger.class);
     UncheckedAutoCloseableSupplier<IOmMetadataReader> rcOmMetadataReader =
         mock(UncheckedAutoCloseableSupplier.class);

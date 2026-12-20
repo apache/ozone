@@ -172,7 +172,7 @@ public class OMKeyRenameRequest extends OMKeyRequest {
       acquiredLock = getOmLockDetails().isLockAcquired();
 
       // Validate bucket and volume exists or not.
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
       // Check if toKey exists
       fromKey = omMetadataManager.getOzoneKey(volumeName, bucketName,

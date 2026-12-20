@@ -21,7 +21,6 @@ import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.B
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -113,8 +112,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      omClientResponse = applyFileCreate(omMetadataManager, createFileRequest,
-          prepared, trxnLogIndex, omResponse);
+      omClientResponse = applyFileCreate(createFileRequest, prepared, trxnLogIndex, omResponse);
 
       result = Result.SUCCESS;
     } catch (IOException | InvalidPathException ex) {
@@ -163,17 +161,15 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
     // if isOverWrite is true, file would be over written.
     boolean isOverWrite = createFileRequest.getIsOverwrite();
 
-    validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+    OmBucketInfo bucketInfo = validateBucketAndVolume(volumeName, bucketName);
 
     final long volumeId = omMetadataManager.getVolumeId(volumeName);
-    final long bucketId = omMetadataManager
-            .getBucketId(volumeName, bucketName);
+    final long bucketId = bucketInfo.getObjectID();
 
     OmKeyInfo dbFileInfo = null;
 
     OMFileRequest.OMPathInfoWithFSO pathInfoFSO =
-            ozoneManager.getFileRequest().verifyDirectoryKeysInPath(
-                    volumeName, bucketName, keyName, Paths.get(keyName));
+            OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager, volumeId, bucketInfo, keyName);
 
     final String dbFileKey = omMetadataManager.getOzonePathKey(volumeId,
             bucketId, pathInfoFSO.getLastKnownParentId(),
@@ -195,10 +191,6 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
     }
 
     // do open key
-    // Read-only copy, used here only to inherit ACLs, encryption and replication defaults. The quota
-    // read-modify-publish in Phase 2 takes its own getBucketInfoForUpdate copy under the lock.
-    OmBucketInfo bucketInfo = omMetadataManager.getBucketTable().get(
-        omMetadataManager.getBucketKey(volumeName, bucketName));
     // add all missing parents to dir table
 
     List<OmDirectoryInfo> missingParentInfos = getAllMissingParentDirInfo(
@@ -210,7 +202,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
             bucketInfo.getDefaultReplicationConfig(),
             ozoneManager);
 
-    OmKeyInfo omFileInfo = prepareFileInfo(omMetadataManager, keyArgs,
+    OmKeyInfo omFileInfo = prepareFileInfo(keyArgs,
             dbFileInfo, keyArgs.getDataSize(), new ArrayList<>(),
             getFileEncryptionInfo(keyArgs), ozoneManager.getPrefixManager(),
             bucketInfo, pathInfoFSO, trxnLogIndex,
@@ -249,9 +241,9 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
    * applies the open-file and directory cache entries and the bucket quota charge and publishes the
    * bucket copy.
    */
-  private OMClientResponse applyFileCreate(OMMetadataManager omMetadataManager,
-      CreateFileRequest createFileRequest, PreparedFileCreate prepared, long trxnLogIndex,
-      OMResponse.Builder omResponse) throws IOException {
+  private OMClientResponse applyFileCreate(CreateFileRequest createFileRequest, PreparedFileCreate prepared,
+      long trxnLogIndex, OMResponse.Builder omResponse) throws IOException {
+    OMMetadataManager omMetadataManager = getMetadataManager();
     KeyArgs keyArgs = createFileRequest.getKeyArgs();
     String volumeName = keyArgs.getVolumeName();
     String bucketName = keyArgs.getBucketName();

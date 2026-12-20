@@ -224,7 +224,7 @@ public class OMKeyCreateRequest extends OMKeyRequest {
           ozoneLockStrategy.acquireWriteLock(omMetadataManager, volumeName,
               bucketName, keyName));
       acquireLock = getOmLockDetails().isLockAcquired();
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
       //TODO: We can optimize this get here, if getKmsProvider is null, then
       // bucket encryptionInfo will be not set. If this assumption holds
       // true, we can avoid get from bucket table.
@@ -250,7 +250,7 @@ public class OMKeyCreateRequest extends OMKeyRequest {
 
       if (bucketInfo.getBucketLayout()
           .shouldNormalizePaths(ozoneManager.getEnableFileSystemPaths())) {
-        pathInfo = ozoneManager.getFileRequest().verifyFilesInPath(
+        pathInfo = OMFileRequest.verifyFilesInPath(omMetadataManager,
             volumeName, bucketName, keyName, Paths.get(keyName));
         OMFileRequest.OMDirectoryResult omDirectoryResult =
             pathInfo.getDirectoryResult();
@@ -271,7 +271,7 @@ public class OMKeyCreateRequest extends OMKeyRequest {
               bucketInfo.getDefaultReplicationConfig(),
               ozoneManager);
 
-      omKeyInfo = prepareKeyInfo(omMetadataManager, keyArgs, dbKeyInfo,
+      omKeyInfo = prepareKeyInfo(keyArgs, dbKeyInfo,
           keyArgs.getDataSize(), locations, getFileEncryptionInfo(keyArgs),
           ozoneManager.getPrefixManager(), bucketInfo, pathInfo, trxnLogIndex,
           ozoneManager.getObjectIdFromTxId(trxnLogIndex),

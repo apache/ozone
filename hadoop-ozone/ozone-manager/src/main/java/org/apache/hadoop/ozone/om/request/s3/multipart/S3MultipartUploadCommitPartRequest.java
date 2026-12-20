@@ -158,22 +158,20 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
       bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
       String uploadID = keyArgs.getMultipartUploadID();
-      multipartKey = getMultipartKey(volumeName, bucketName, keyName,
-              omMetadataManager, uploadID);
+      multipartKey = getMultipartKey(volumeName, bucketName, keyName, uploadID);
 
       multipartKeyInfo = omMetadataManager.getMultipartInfoTable()
           .get(multipartKey);
 
-      openKey = getOpenKey(volumeName, bucketName, keyName, omMetadataManager,
-              clientID);
+      openKey = getOpenKey(volumeName, bucketName, keyName, clientID);
 
       String ozoneKey = omMetadataManager.getOzoneKey(
           volumeName, bucketName, keyName);
 
-      omKeyInfo = getOmKeyInfo(omMetadataManager, openKey, keyName);
+      omKeyInfo = getOmKeyInfo(openKey, keyName);
 
       if (omKeyInfo == null) {
         throw new OMException("Failed to commit Multipart Upload key, as " +
@@ -387,17 +385,14 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
         omBucketInfo, bucketId, getBucketLayout());
   }
 
-  protected OmKeyInfo getOmKeyInfo(OMMetadataManager omMetadataManager,
-      String openKey, String keyName) throws IOException {
+  protected OmKeyInfo getOmKeyInfo(String openKey, String keyName) throws IOException {
 
-    return omMetadataManager.getOpenKeyTable(getBucketLayout()).get(openKey);
+    return getMetadataManager().getOpenKeyTable(getBucketLayout()).get(openKey);
   }
 
-  protected String getOpenKey(String volumeName, String bucketName,
-      String keyName, OMMetadataManager omMetadataManager, long clientID)
-      throws IOException {
+  protected String getOpenKey(String volumeName, String bucketName, String keyName, long clientID) throws IOException {
 
-    return omMetadataManager
+    return getMetadataManager()
         .getOpenKey(volumeName, bucketName, keyName, clientID);
   }
 
@@ -434,9 +429,8 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
     }
   }
 
-  private String getMultipartKey(String volumeName, String bucketName,
-      String keyName, OMMetadataManager omMetadataManager, String uploadID) {
-    return omMetadataManager.getMultipartKey(volumeName, bucketName,
+  private String getMultipartKey(String volumeName, String bucketName, String keyName, String uploadID) {
+    return getMetadataManager().getMultipartKey(volumeName, bucketName,
         keyName, uploadID);
   }
 

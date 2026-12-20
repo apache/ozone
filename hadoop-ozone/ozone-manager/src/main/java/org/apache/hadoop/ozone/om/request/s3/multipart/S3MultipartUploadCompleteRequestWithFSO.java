@@ -17,11 +17,7 @@
 
 package org.apache.hadoop.ozone.om.request.s3.multipart;
 
-import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.getParentId;
-
 import java.io.IOException;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
@@ -50,97 +46,52 @@ public class S3MultipartUploadCompleteRequestWithFSO
   }
 
   @Override
-  protected void checkDirectoryAlreadyExists(OzoneManager ozoneManager,
-      OmBucketInfo omBucketInfo, String keyName,
-      OMMetadataManager omMetadataManager) throws IOException {
-
-    Path keyPath = Paths.get(keyName);
-    OMFileRequest.OMPathInfoWithFSO pathInfoFSO =
-        ozoneManager.getFileRequest().verifyDirectoryKeysInPath(
-            omBucketInfo.getVolumeName(), omBucketInfo.getBucketName(),
-            keyName, keyPath);
-    OMFileRequest.checkDirectoryResult(keyName, true, pathInfoFSO.getDirectoryResult());
+  protected OMFileRequest.OMPathInfoWithFSO verifyKeyPath(OzoneManager ozoneManager, long volumeId,
+      OmBucketInfo omBucketInfo, String keyName) throws IOException {
+    OMFileRequest.OMPathInfoWithFSO pathInfo =
+        OMFileRequest.verifyDirectoryKeysInPath(getMetadataManager(), volumeId, omBucketInfo, keyName);
+    OMFileRequest.checkDirectoryResult(keyName, true, pathInfo.getDirectoryResult());
+    return pathInfo;
   }
 
   @Override
-  protected void addMissingParentsToCache(OmBucketInfo omBucketInfo,
-      List<OmDirectoryInfo> missingParentInfos,
-      OMMetadataManager omMetadataManager, long volumeId, long bucketId,
-      long transactionLogIndex) throws IOException {
+  protected void addMissingParentsToCache(OmBucketInfo omBucketInfo, List<OmDirectoryInfo> missingParentInfos,
+      long volumeId, long bucketId, long transactionLogIndex) throws IOException {
 
     // validate and update namespace for missing parent directory.
     checkBucketQuotaInNamespace(omBucketInfo, missingParentInfos.size());
     omBucketInfo.incrUsedNamespace(missingParentInfos.size());
 
     // Add cache entries for the missing parent directories.
-    OMFileRequest.addDirectoryTableCacheEntries(omMetadataManager,
+    OMFileRequest.addDirectoryTableCacheEntries(getMetadataManager(),
         volumeId, bucketId, transactionLogIndex,
         missingParentInfos, null);
   }
 
   @Override
-  protected void addMultiPartToCache(
-      OMMetadataManager omMetadataManager, String multipartOpenKey,
-      OMFileRequest.OMPathInfoWithFSO pathInfoFSO, OmKeyInfo omKeyInfo,
-      String keyName, long transactionLogIndex
-  ) throws IOException {
-
-    // Add multi part to cache
-    OMFileRequest.addOpenFileTableCacheEntry(omMetadataManager,
-        multipartOpenKey, omKeyInfo,
-        keyName, transactionLogIndex);
-
+  protected void addMultiPartToCache(String multipartOpenKey, OmKeyInfo omKeyInfo, String keyName,
+      long transactionLogIndex) throws IOException {
+    OMFileRequest.addOpenFileTableCacheEntry(getMetadataManager(), multipartOpenKey, omKeyInfo, keyName,
+        transactionLogIndex);
   }
 
   @Override
-  protected OmKeyInfo getOmKeyInfoFromKeyTable(String dbOzoneFileKey,
-      String keyName, OMMetadataManager omMetadataManager) throws IOException {
-    return OMFileRequest.getOmKeyInfoFromFileTable(false,
-            omMetadataManager, dbOzoneFileKey, keyName);
+  protected OmKeyInfo getOmKeyInfoFromKeyTable(String dbOzoneFileKey, String keyName) throws IOException {
+    return OMFileRequest.getOmKeyInfoFromFileTable(false, getMetadataManager(), dbOzoneFileKey, keyName);
   }
 
   @Override
-  protected OmKeyInfo getOmKeyInfoFromOpenKeyTable(String dbMultipartKey,
-      String keyName, OMMetadataManager omMetadataManager) throws IOException {
-    return OMFileRequest.getOmKeyInfoFromFileTable(true,
-            omMetadataManager, dbMultipartKey, keyName);
+  protected OmKeyInfo getOmKeyInfoFromOpenKeyTable(String dbMultipartKey, String keyName) throws IOException {
+    return OMFileRequest.getOmKeyInfoFromFileTable(true, getMetadataManager(), dbMultipartKey, keyName);
   }
 
   @Override
-  protected void addKeyTableCacheEntry(OMMetadataManager omMetadataManager,
-      String ozoneKey, OmKeyInfo omKeyInfo, long transactionLogIndex)
+  protected void addKeyTableCacheEntry(String ozoneKey, OmKeyInfo omKeyInfo, long transactionLogIndex)
       throws IOException {
 
     // Add key entry to file table.
-    OMFileRequest.addFileTableCacheEntry(omMetadataManager, ozoneKey, omKeyInfo,
+    OMFileRequest.addFileTableCacheEntry(getMetadataManager(), ozoneKey, omKeyInfo,
         omKeyInfo.getFileName(), transactionLogIndex);
-  }
-
-  @Override
-  protected String getDBOzoneKey(OMMetadataManager omMetadataManager,
-      String volumeName, String bucketName, String keyName)throws IOException {
-
-    long parentId =
-        getParentId(omMetadataManager, volumeName, bucketName, keyName);
-
-    String fileName = keyName;
-    Path filePath = Paths.get(keyName).getFileName();
-    if (filePath != null) {
-      fileName = filePath.toString();
-    }
-
-    final long volumeId = omMetadataManager.getVolumeId(volumeName);
-    final long bucketId = omMetadataManager.getBucketId(volumeName,
-            bucketName);
-    return omMetadataManager.getOzonePathKey(volumeId, bucketId,
-            parentId, fileName);
-  }
-
-  @Override
-  protected String getDBMultipartOpenKey(String volumeName, String bucketName,
-      String keyName, String uploadID, OMMetadataManager omMetadataManager)
-      throws IOException {
-    return omMetadataManager.getMultipartKeyFSO(volumeName, bucketName, keyName, uploadID);
   }
 
   @Override

@@ -42,30 +42,26 @@ public class OMAllocateBlockRequestWithFSO extends OMAllocateBlockRequest {
   }
 
   @Override
-  protected OmKeyInfo getOpenKeyInfo(OMMetadataManager omMetadataManager,
-      String openKeyName, String keyName) throws IOException {
+  protected OmKeyInfo getOpenKeyInfo(String openKeyName, String keyName) throws IOException {
     String fileName = OzoneFSUtils.getFileName(keyName);
     return OMFileRequest.getOmKeyInfoFromFileTable(true,
-            omMetadataManager, openKeyName, fileName);
+            getMetadataManager(), openKeyName, fileName);
   }
 
   @Override
   protected String getOpenKeyName(String volumeName, String bucketName,
-      String keyName, long clientID, OMMetadataManager omMetadataManager)
-          throws IOException {
+      String keyName, long clientID) throws IOException {
     return new OmFSOFile.Builder()
           .setVolumeName(volumeName)
           .setBucketName(bucketName)
           .setKeyName(keyName)
-          .setOmMetadataManager(omMetadataManager)
+          .setOmMetadataManager(getMetadataManager())
           .build().getOpenFileName(clientID);
   }
 
   @Override
-  protected void addOpenTableCacheEntry(long trxnLogIndex,
-      OMMetadataManager omMetadataManager, String openKeyName, String keyName,
-      OmKeyInfo openKeyInfo) {
-    OMFileRequest.addOpenFileTableCacheEntry(omMetadataManager, openKeyName,
+  protected void addOpenTableCacheEntry(long trxnLogIndex, String openKeyName, String keyName, OmKeyInfo openKeyInfo) {
+    OMFileRequest.addOpenFileTableCacheEntry(getMetadataManager(), openKeyName,
         openKeyInfo, keyName, trxnLogIndex);
   }
 
@@ -73,9 +69,8 @@ public class OMAllocateBlockRequestWithFSO extends OMAllocateBlockRequest {
   @Nonnull
   protected OMClientResponse getOmClientResponse(long clientID,
       OMResponse.Builder omResponse, OmKeyInfo openKeyInfo,
-      OmBucketInfo omBucketInfo, OMMetadataManager omMetadataManager)
-          throws IOException {
-    long volumeId = omMetadataManager.getVolumeId(openKeyInfo.getVolumeName());
+      OmBucketInfo omBucketInfo) throws IOException {
+    long volumeId = getMetadataManager().getVolumeId(openKeyInfo.getVolumeName());
     return new OMAllocateBlockResponseWithFSO(omResponse.build(), openKeyInfo,
             clientID, getBucketLayout(), volumeId, omBucketInfo.getObjectID());
   }

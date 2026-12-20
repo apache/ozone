@@ -195,7 +195,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     multipartOpenKey.setFileEncryptionInfo(uploadEncInfo);
     OMKeyCreateRequest request = getOMKeyCreateRequest(createKeyRequest(true, 1, mpuKeyName));
     omMetadataManager.getOpenKeyTable(getBucketLayout()).put(
-        request.getDBMultipartOpenKey(volumeName, bucketName, mpuKeyName, uploadID, omMetadataManager),
+        request.getDBMultipartOpenKey(volumeName, bucketName, mpuKeyName, uploadID),
         multipartOpenKey);
 
     List<KeyArgs> partKeyArgs = new ArrayList<>();

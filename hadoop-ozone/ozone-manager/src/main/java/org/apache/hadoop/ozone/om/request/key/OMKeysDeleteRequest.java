@@ -69,6 +69,7 @@ import org.apache.hadoop.ozone.om.helpers.OmLifecycleScanState;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
+import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
 import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
@@ -169,7 +170,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     final DeleteKeysRequest.Builder checkedRequest = request.toBuilder().clearAclCheckErrors();
 
     if (ozoneManager.getAclsEnabled()) {
-      final String volumeOwner = getVolumeOwner(getMetadataManager(), volumeName);
+      final String volumeOwner = getVolumeOwner(volumeName);
       final boolean useEntries = args.getEntriesCount() > 0;
       final int count = useEntries ? args.getEntriesCount() : args.getKeysCount();
       final Set<String> allowedEntries = new HashSet<>();
@@ -306,8 +307,8 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       mergeOmLockDetails(omMetadataManager.getLock()
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
-      // Validate bucket and volume exists or not.
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      OmBucketInfo bucketInfo = validateBucketAndVolume(volumeName, bucketName);
+      final long volumeId = omMetadataManager.getVolumeId(volumeName);
       Set<String> resolvedKeys = new HashSet<>();
 
       for (indexFailed = 0; indexFailed < length; indexFailed++) {
@@ -319,12 +320,17 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         }
         String objectKey =
             omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
-        OmKeyInfo omKeyInfo = getOmKeyInfo(ozoneManager,
-            volumeName, bucketName, keyName);
+        OzoneFileStatus fileStatus = null;
+        OmKeyInfo omKeyInfo;
+        if (getBucketLayout().isFileSystemOptimized()) {
+          fileStatus = getFileStatus(ozoneManager, volumeId, bucketInfo, keyName);
+          omKeyInfo = fileStatus == null ? null : fileStatus.getKeyInfo();
+        } else {
+          omKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(objectKey);
+        }
 
         // The cache is updated after the loop. A prior successful delete already removed this entry for later ETags.
-        String resolvedKey = omKeyInfo != null && getBucketLayout().isFileSystemOptimized()
-            ? omKeyInfo.getPath() : objectKey;
+        String resolvedKey = fileStatus != null ? omKeyInfo.getPath() : objectKey;
         boolean duplicate = resolvedKeys.contains(resolvedKey);
         boolean hasExpectedETag = entry != null && entry.hasExpectedETag();
         if (omKeyInfo == null || (duplicate && hasExpectedETag)) {
@@ -346,19 +352,20 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         }
 
         try {
-          OzoneFileStatus fileStatus = getOzoneKeyStatus(
-              ozoneManager, volumeName, bucketName, keyName);
+          boolean isDirectory = fileStatus != null && fileStatus.isDirectory();
           if (hasExpectedETag) {
             validateIfMatchETag(entry.getExpectedETag(), omKeyInfo);
           }
           // Preserve non-recursive DeleteObject behavior even for entries without an ETag in a mixed batch.
-          if (conditional && fileStatus != null && fileStatus.isDirectory() &&
-              ozoneManager.getFileRequest().hasChildren(omKeyInfo, resolvedKeys)) {
+          if (conditional && isDirectory && OMFileRequest.hasChildren(omKeyInfo, omMetadataManager, resolvedKeys)) {
             throw new OMException("Directory is not empty", ResultCodes.DIRECTORY_NOT_EMPTY);
           }
           resolvedKeys.add(resolvedKey);
-          addKeyToAppropriateList(omKeyInfoList, omKeyInfo, dirList,
-              fileStatus);
+          if (isDirectory) {
+            dirList.add(omKeyInfo);
+          } else {
+            omKeyInfoList.add(omKeyInfo);
+          }
           deleteKeysInfo.add(omKeyInfo);
         } catch (OMException ex) {
           if (!conditional || !CONDITIONAL_DELETE_ERRORS.contains(ex.getResult())) {
@@ -369,22 +376,18 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         }
       }
 
-      OmBucketInfo omBucketInfo =
-          getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
-
-      Map<String, OmKeyInfo> openKeyInfoMap = new HashMap<>();
-      Set<OmKeyInfo> nonEmptyDirs = new HashSet<>();
-      DeletedKeysQuota deletedKeysQuota = markKeysAsDeletedInCache(conditional, trxnLogIndex, omKeyInfoList, dirList,
-          nonEmptyDirs, ozoneManager, openKeyInfoMap);
-      if (!nonEmptyDirs.isEmpty()) {
-        dirList.removeAll(nonEmptyDirs);
-        deleteKeysInfo.removeAll(nonEmptyDirs);
+      DeleteKeysResult deleted = markKeysAsDeletedInCache(conditional, trxnLogIndex, volumeId, bucketInfo.getObjectID(),
+          omKeyInfoList, dirList);
+      if (!deleted.nonEmptyDirs().isEmpty()) {
+        dirList.removeAll(deleted.nonEmptyDirs());
+        deleteKeysInfo.removeAll(deleted.nonEmptyDirs());
       }
-      omBucketInfo.decrUsedBytes(deletedKeysQuota.quotaReleased(), true);
+      OmBucketInfo omBucketInfo = bucketInfo.copyObject();
+      omBucketInfo.decrUsedBytes(deleted.quotaReleased(), true);
       // For empty keyInfos the quota should be released and not added to namespace.
       omBucketInfo.decrUsedNamespace(omKeyInfoList.size() + dirList.size() -
-              deletedKeysQuota.emptyKeys(), true);
-      omBucketInfo.decrUsedNamespace(deletedKeysQuota.emptyKeys(), false);
+              deleted.emptyKeys(), true);
+      omBucketInfo.decrUsedNamespace(deleted.emptyKeys(), false);
 
       OmLifecycleScanState state = null;
       if (sourceType == RequestSource.LIFECYCLE && deleteKeyRequest.hasScanState()) {
@@ -398,8 +401,6 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           state = null;
         }
       }
-
-      final long volumeId = omMetadataManager.getVolumeId(volumeName);
 
       // A partial delete still persists the accepted keys and the bucket row, so publish here
       // rather than only when every key was deleted.
@@ -422,7 +423,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       response.addAllErrors(legacyErrors.values());
       omResponse.setDeleteKeysResponse(response).setStatus(success ? OK : PARTIAL_DELETE).setSuccess(success);
       omClientResponse = getOmClientResponse(omKeyInfoList, dirList, omResponse.build(), omBucketInfo, volumeId,
-          openKeyInfoMap, state);
+          deleted.openKeyInfoMap(), state);
 
       result = Result.SUCCESS;
       long endNanosDeleteKeySuccessLatencyNs = Time.monotonicNowNanos();
@@ -511,13 +512,6 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     return omClientResponse;
   }
 
-  protected OzoneFileStatus getOzoneKeyStatus(
-      OzoneManager ozoneManager,
-      String volumeName, String bucketName, String keyName) throws IOException {
-    // implemented in child class
-    return null;
-  }
-
   @Nonnull
   protected OMClientResponse getOmClientResponse(List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList,
       OMResponse omResponse, OmBucketInfo omBucketInfo, long volumeId, Map<String, OmKeyInfo> openKeyInfoMap,
@@ -525,14 +519,11 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     return new OMKeysDeleteResponse(omResponse, omKeyInfoList, omBucketInfo.copyObject(), openKeyInfoMap, scanState);
   }
 
-  /**
-   * Marks the keys to delete as deleted in the table cache.
-   * Records directories that an S3 request leaves non-empty in nonEmptyDirs.
-   */
-  protected DeletedKeysQuota markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
-      List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
-      OzoneManager ozoneManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
+  /** Mark deleted keys in the table cache and report the quota and open key changes. */
+  protected DeleteKeysResult markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex, long volumeId,
+      long bucketId, List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList) throws IOException {
     OMMetadataManager omMetadataManager = getMetadataManager();
+    Map<String, OmKeyInfo> openKeyInfoMap = new HashMap<>();
     int emptyKeys = 0;
     long quotaReleased = 0;
     for (OmKeyInfo omKeyInfo : omKeyInfoList) {
@@ -566,17 +557,11 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         }
       }
     }
-    return new DeletedKeysQuota(quotaReleased, emptyKeys);
+    return new DeleteKeysResult(quotaReleased, emptyKeys, openKeyInfoMap, Set.of());
   }
 
-  protected void addKeyToAppropriateList(List<OmKeyInfo> omKeyInfoList,
-      OmKeyInfo omKeyInfo, List<OmKeyInfo> dirList, OzoneFileStatus keyStatus) {
-    omKeyInfoList.add(omKeyInfo);
-  }
-
-  protected OmKeyInfo getOmKeyInfo(
-      OzoneManager ozoneManager,
-      String volume, String bucket, String key) throws IOException {
+  protected OmKeyInfo getOmKeyInfo(OzoneManager ozoneManager, String volume, String bucket, String key)
+      throws IOException {
     OMMetadataManager omMetadataManager = getMetadataManager();
     String objectKey = omMetadataManager.getOzoneKey(volume, bucket, key);
     return omMetadataManager.getKeyTable(getBucketLayout()).get(objectKey);
@@ -631,10 +616,8 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     return req;
   }
 
-  /**
-   * The quota released by the deleted keys paired with the number of empty keys among them
-   * used as the result of markKeysAsDeletedInCache.
-   */
-  protected record DeletedKeysQuota(long quotaReleased, int emptyKeys) {
+  /** Cache updates and any non-empty FSO directories that an S3 request left in place. */
+  protected record DeleteKeysResult(long quotaReleased, int emptyKeys, Map<String, OmKeyInfo> openKeyInfoMap,
+      Set<OmKeyInfo> nonEmptyDirs) {
   }
 }

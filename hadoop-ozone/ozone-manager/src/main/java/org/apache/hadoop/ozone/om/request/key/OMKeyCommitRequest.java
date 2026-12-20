@@ -190,7 +190,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
               bucketName));
       bucketLockAcquired = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
       omBucketInfo = getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
 
       // Check for directory exists with same name, if it exists throw error.
@@ -200,15 +200,13 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       }
       if (omBucketInfo.getBucketLayout()
           .shouldNormalizePaths(ozoneManager.getEnableFileSystemPaths())) {
-        if (checkDirectoryAlreadyExists(volumeName, bucketName, keyName,
-            omMetadataManager)) {
+        if (checkDirectoryAlreadyExists(volumeName, bucketName, keyName)) {
           throw new OMException("Can not create file: " + keyName +
               " as there is already directory in the given path", NOT_A_FILE);
         }
         // Ensure the parent exist.
         if (!"".equals(OzoneFSUtils.getParent(keyName))
-            && !checkDirectoryAlreadyExists(volumeName, bucketName,
-            OzoneFSUtils.getParent(keyName), omMetadataManager)) {
+            && !checkDirectoryAlreadyExists(volumeName, bucketName, OzoneFSUtils.getParent(keyName))) {
           throw new OMException("Cannot create file : " + keyName
               + " as parent directory doesn't exist",
               OMException.ResultCodes.DIRECTORY_NOT_FOUND);

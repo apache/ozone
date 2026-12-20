@@ -155,7 +155,7 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
           getMetadataManager().getLock().acquireWriteLock(BUCKET_LOCK,
               volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
-      validateBucketAndVolume(getMetadataManager(), volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
       RecoverLeaseResponse recoverLeaseResponse = doWork(ozoneManager, context.getIndex());
 

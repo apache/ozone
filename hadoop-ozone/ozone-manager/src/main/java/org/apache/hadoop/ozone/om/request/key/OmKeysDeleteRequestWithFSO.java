@@ -22,6 +22,8 @@ import static org.apache.hadoop.ozone.OzoneConsts.DELETED_HSYNC_KEY;
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -58,47 +60,24 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
   }
 
   @Override
-  protected OmKeyInfo getOmKeyInfo(
-      OzoneManager ozoneManager,
-      String volumeName, String bucketName, String keyName)
+  protected OmKeyInfo getOmKeyInfo(OzoneManager ozoneManager, String volumeName, String bucketName, String keyName)
       throws IOException {
-    OzoneFileStatus keyStatus = getOzoneKeyStatus(
-        ozoneManager, volumeName, bucketName, keyName);
+    OzoneFileStatus keyStatus = OMFileRequest.getOMKeyInfoIfExists(getMetadataManager(), volumeName, bucketName,
+        keyName, 0, ozoneManager.getDefaultReplicationConfig());
     return keyStatus != null ? keyStatus.getKeyInfo() : null;
   }
 
   @Override
-  protected void addKeyToAppropriateList(List<OmKeyInfo> omKeyInfoList,
-      OmKeyInfo omKeyInfo, List<OmKeyInfo> dirList, OzoneFileStatus keyStatus) {
-    if (keyStatus.isDirectory()) {
-      dirList.add(omKeyInfo);
-    } else {
-      omKeyInfoList.add(omKeyInfo);
-    }
-  }
-
-  @Override
-  protected OzoneFileStatus getOzoneKeyStatus(
-      OzoneManager ozoneManager,
-      String volumeName, String bucketName, String keyName) throws IOException {
-    return ozoneManager.getFileRequest().getOMKeyInfoIfExists(volumeName, bucketName, keyName);
-  }
-
-  @Override
-  protected DeletedKeysQuota markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
-      List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
-      OzoneManager ozoneManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
+  protected DeleteKeysResult markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex, long volumeId,
+      long bucketId, List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList) throws IOException {
     OMMetadataManager omMetadataManager = getMetadataManager();
+    Map<String, OmKeyInfo> openKeyInfoMap = new HashMap<>();
     long quotaReleased = 0L;
     int emptyKeys = 0;
     // Mark all keys which can be deleted, in cache as deleted.
     for (int i = 0; i < omKeyInfoList.size(); i++) {
       final OmKeyInfo omKeyInfo = omKeyInfoList.get(i);
 
-      final long volumeId = omMetadataManager.getVolumeId(
-              omKeyInfo.getVolumeName());
-      final long bucketId = omMetadataManager.getBucketId(
-              omKeyInfo.getVolumeName(), omKeyInfo.getBucketName());
       final long parentId = omKeyInfo.getParentObjectID();
       final String fileName = omKeyInfo.getFileName();
       final String dbKey = omMetadataManager.getOzonePathKey(
@@ -133,7 +112,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
     }
 
     if (dirList.isEmpty()) {
-      return new DeletedKeysQuota(quotaReleased, emptyKeys);
+      return new DeleteKeysResult(quotaReleased, emptyKeys, openKeyInfoMap, Set.of());
     }
 
     // OFS relies on recursive bucket deletion. Conditional batches already checked directories in request order.
@@ -146,14 +125,11 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       cachedChildren = omMetadataManager.getCachedChildren(parentIds);
     }
 
-    final OMFileRequest fileRequest = ozoneManager.getFileRequest();
-    final OmKeyInfo anyDir = dirList.get(0);
-    final long volumeId = omMetadataManager.getVolumeId(anyDir.getVolumeName());
-    final long bucketId = omMetadataManager.getBucketId(anyDir.getVolumeName(), anyDir.getBucketName());
+    Set<OmKeyInfo> nonEmptyDirs = new HashSet<>();
     for (int i = 0; i < dirList.size(); i++) {
       final OmKeyInfo dirInfo = dirList.get(i);
       if (isUnconditionalS3Request &&
-          fileRequest.hasChildren(dirInfo, volumeId, bucketId, cachedChildren)) {
+          OMFileRequest.hasChildren(dirInfo, omMetadataManager, volumeId, bucketId, cachedChildren)) {
         nonEmptyDirs.add(dirInfo);
         continue;
       }
@@ -177,7 +153,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       quotaReleased += sumBlockLengths(updatedDirInfo);
       dirList.set(i, updatedDirInfo);
     }
-    return new DeletedKeysQuota(quotaReleased, emptyKeys);
+    return new DeleteKeysResult(quotaReleased, emptyKeys, openKeyInfoMap, nonEmptyDirs);
   }
 
   @Nonnull @Override
