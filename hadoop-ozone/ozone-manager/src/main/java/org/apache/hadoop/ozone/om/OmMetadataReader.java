@@ -1075,13 +1075,14 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
    * For STS, {@code listPrefix} is the original S3 ListObjects prefix. Internal FSO listing may call
    * {@code listStatus} with {@code keyName} set to a subdirectory (e.g. userA) while the session policy
    * still authorizes only the request prefix (e.g. user). This returns true when {@code keyName} is the
-   * prefix itself or a key path under that prefix.
+   * prefix itself, the same directory path with or without a trailing slash, or a key path under that prefix.
    */
   private static boolean isStsListPathWithinRequestPrefix(String keyName, String listPrefix) {
     if (StringUtils.isBlank(listPrefix) || StringUtils.isBlank(keyName)) {
       return false;
     }
-    return keyName.startsWith(listPrefix);
+    return keyName.startsWith(listPrefix) ||
+        OzoneFSUtils.addTrailingSlashIfNeeded(keyName).equals(listPrefix);
   }
 
   private static boolean isStsListPathAncestor(String keyName, String listPrefix) {
