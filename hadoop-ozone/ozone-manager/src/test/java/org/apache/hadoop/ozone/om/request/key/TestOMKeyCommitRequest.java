@@ -69,6 +69,7 @@ import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeyCommitResponse;
+import org.apache.hadoop.ozone.om.snapshot.SnapshotUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyResponse;
@@ -696,6 +697,110 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
     assertEquals(OK, omClientResponse.getOMResponse().getStatus());
     assertThat(omMetadataManager.getKeyTable(getBucketLayout()).get(getOzonePathKey()).getMetadata())
         .doesNotContainKey(OzoneConsts.HSYNC_CLIENT_ID);
+  }
+
+  @Test
+  public void testVersionedOverwriteWithoutInheritedBlocks() throws Exception {
+    String bucketKey = addVersionedBucket();
+    // The block lengths have to add up to the data size set by doKeyCommit for the used bytes to be exact.
+    List<KeyLocation> keyLocations = getKeyLocation(5).stream()
+        .map(location -> location.toBuilder().setLength(100).build())
+        .collect(Collectors.toList());
+
+    // Both writers open the key while it is absent, so neither open key inherits the blocks of the other.
+    assertThat(doKeyCommit(false, keyLocations.subList(0, 3))).isNullOrEmpty();
+    OmKeyInfo firstKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(getOzonePathKey());
+    clientID += 1;
+    Map<String, RepeatedOmKeyInfo> keysToDelete = doKeyCommit(false, keyLocations.subList(3, 5));
+
+    assertThat(keysToDelete).hasSize(1);
+    List<OmKeyInfo> deletedKeys = keysToDelete.values().iterator().next().getOmKeyInfoList();
+    assertThat(deletedKeys).hasSize(1);
+    // The whole record is deleted, which a snapshot of the first version needs to retain its blocks.
+    assertTrue(SnapshotUtils.isBlockLocationInfoSame(firstKeyInfo, deletedKeys.get(0)));
+
+    OmKeyInfo secondKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(getOzonePathKey());
+    OmBucketInfo bucketInfo = omMetadataManager.getBucketTable().get(bucketKey);
+    assertEquals(1, bucketInfo.getUsedNamespace());
+    assertEquals(secondKeyInfo.getReplicatedSize(), bucketInfo.getUsedBytes());
+  }
+
+  @Test
+  public void testVersionedOverwriteWithInheritedBlocks() throws Exception {
+    String bucketKey = addVersionedBucket();
+    List<KeyLocation> keyLocations = getKeyLocation(5);
+
+    doKeyCommit(false, keyLocations.subList(0, 3));
+    OmKeyInfo firstKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(getOzonePathKey());
+
+    // The second writer opens the key after the first commit, so its open key inherits the first version.
+    assertThat(commitWithInheritedVersions(firstKeyInfo, keyLocations.subList(3, 5))).isNullOrEmpty();
+
+    OmKeyInfo secondKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(getOzonePathKey());
+    assertEquals(2, secondKeyInfo.getKeyLocationVersions().size());
+    OmBucketInfo bucketInfo = omMetadataManager.getBucketTable().get(bucketKey);
+    assertEquals(2, bucketInfo.getUsedNamespace());
+    assertEquals(firstKeyInfo.getReplicatedSize() + secondKeyInfo.getReplicatedSize(), bucketInfo.getUsedBytes());
+  }
+
+  @Test
+  public void testVersionedOverwriteOfMultipleVersions() throws Exception {
+    addVersionedBucket();
+    List<KeyLocation> keyLocations = getKeyLocation(5);
+
+    doKeyCommit(false, keyLocations.subList(0, 2));
+    OmKeyInfo snapshotKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(getOzonePathKey()).copyObject();
+    commitWithInheritedVersions(snapshotKeyInfo, keyLocations.subList(2, 4));
+    OmKeyInfo replacedKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(getOzonePathKey());
+    // A snapshot taken before the second version does not match the replaced key, so it would not retain the blocks.
+    assertFalse(SnapshotUtils.isBlockLocationInfoSame(snapshotKeyInfo, replacedKeyInfo));
+
+    // The last writer opened the key while it was absent.
+    clientID += 1;
+    assertThat(doKeyCommit(false, keyLocations.subList(4, 5))).isNullOrEmpty();
+  }
+
+  @Test
+  public void testVersionedOverwriteByKeyWithRepeatedBlocks() throws Exception {
+    addVersionedBucket();
+    List<KeyLocation> keyLocations = getKeyLocation(3);
+
+    // Before HDDS-5472, each version also listed the blocks of the previous versions.
+    doKeyCommit(false, keyLocations.subList(0, 1));
+    OmKeyInfo oldKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(getOzonePathKey()).copyObject();
+    oldKeyInfo.addNewVersion(oldKeyInfo.getLatestVersionLocations().createLocationList(), false, true);
+
+    // The key is replaced by one with other blocks before the writer that inherited the old versions commits.
+    omMetadataManager.getKeyTable(getBucketLayout())
+        .addCacheEntry(new CacheKey<>(getOzonePathKey()), CacheValue.get(100L));
+    clientID += 1;
+    doKeyCommit(false, keyLocations.subList(1, 2));
+
+    assertThat(commitWithInheritedVersions(oldKeyInfo, keyLocations.subList(2, 3))).isNullOrEmpty();
+  }
+
+  private Map<String, RepeatedOmKeyInfo> commitWithInheritedVersions(OmKeyInfo inheritedKeyInfo,
+      List<KeyLocation> keyLocations) throws Exception {
+    clientID += 1;
+    dataSize = keyLocations.size() * 100;
+    OmKeyInfo openKeyInfo = inheritedKeyInfo.copyObject();
+    openKeyInfo.addNewVersion(new ArrayList<>(), false, true);
+    addKeyToOpenKeyTable(keyLocations.stream().map(OmKeyLocationInfo::getFromProtobuf).collect(Collectors.toList()),
+        openKeyInfo.toBuilder().setKeyName(keyName));
+    OMClientResponse response = getOmKeyCommitRequest(doPreExecute(createCommitKeyRequest(keyLocations, false)))
+        .validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OK, response.getOMResponse().getStatus());
+    return ((OMKeyCommitResponse) response).getKeysToDelete();
+  }
+
+  private String addVersionedBucket() throws Exception {
+    OMRequestTestUtils.addVolumeToDB(volumeName, OzoneConsts.OZONE, omMetadataManager);
+    OMRequestTestUtils.addBucketToDB(omMetadataManager, OmBucketInfo.newBuilder()
+        .setVolumeName(volumeName)
+        .setBucketName(bucketName)
+        .setBucketLayout(getBucketLayout())
+        .setIsVersionEnabled(true));
+    return omMetadataManager.getBucketKey(volumeName, bucketName);
   }
 
   private Map<String, RepeatedOmKeyInfo> doKeyCommit(boolean isHSync,

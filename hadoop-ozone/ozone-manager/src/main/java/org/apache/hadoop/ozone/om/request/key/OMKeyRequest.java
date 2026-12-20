@@ -1398,6 +1398,28 @@ public abstract class OMKeyRequest extends OMClientRequest {
     return new FilteredBlocks(filteredOutBlocks, emptyKeyRemovedCount);
   }
 
+  /**
+   * Whether both keys have a single version, and the committed key references none of the blocks of the previous key.
+   * In a versioned bucket, a key inherits the previous versions when it is opened, so this happens if both keys were
+   * opened while the key was absent.
+   * <p>
+   * Keys with more versions do not count. A snapshot may have the previous key with fewer versions. It would not match
+   * the deleted key, and the blocks would be reclaimed while the snapshot still references them.
+   */
+  protected static boolean isReplacedWithoutInheritance(OmKeyInfo previousKey, OmKeyInfo committedKey) {
+    if (previousKey.getKeyLocationVersions().size() != 1 || committedKey.getKeyLocationVersions().size() != 1) {
+      return false;
+    }
+    Set<ContainerBlockID> previousBlocks = getLatestContainerBlockIDs(previousKey);
+    return !previousBlocks.isEmpty() && Collections.disjoint(previousBlocks, getLatestContainerBlockIDs(committedKey));
+  }
+
+  private static Set<ContainerBlockID> getLatestContainerBlockIDs(OmKeyInfo keyInfo) {
+    return keyInfo.getLatestVersionLocations().createLocationList().stream()
+        .map(location -> location.getBlockID().getContainerBlockID())
+        .collect(Collectors.toSet());
+  }
+
   protected void validateEncryptionKeyInfo(OmBucketInfo bucketInfo, KeyArgs keyArgs) throws OMException {
     if (bucketInfo.getEncryptionKeyInfo() != null && !keyArgs.hasFileEncryptionInfo()) {
       throw new OMException("Attempting to create unencrypted file " +
