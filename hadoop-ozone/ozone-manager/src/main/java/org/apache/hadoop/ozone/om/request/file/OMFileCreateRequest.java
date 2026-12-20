@@ -75,8 +75,8 @@ public class OMFileCreateRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(OMFileCreateRequest.class);
 
-  public OMFileCreateRequest(OMRequest omRequest, BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMFileCreateRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -187,7 +187,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
     OMMetrics omMetrics = ozoneManager.getMetrics();
     omMetrics.incNumCreateFile();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     boolean acquiredLock = false;
 
@@ -267,8 +267,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
       long preAllocatedSpace = newLocationList.size()
           * ozoneManager.getScmBlockSize()
           * omKeyInfo.getReplicationConfig().getRequiredNodes();
-      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-          preAllocatedSpace);
+      checkBucketQuotaInBytes(omBucketInfo, preAllocatedSpace);
       numMissingParents = missingParentInfos.size();
       checkBucketQuotaInNamespace(omBucketInfo, numMissingParents + 1L);
       omBucketInfo.incrUsedNamespace(numMissingParents);

@@ -55,9 +55,8 @@ import org.apache.hadoop.util.Time;
  */
 public class OMKeyCreateRequestWithFSO extends OMKeyCreateRequest {
 
-  public OMKeyCreateRequestWithFSO(OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMKeyCreateRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -78,7 +77,7 @@ public class OMKeyCreateRequestWithFSO extends OMKeyCreateRequest {
     OMMetrics omMetrics = ozoneManager.getMetrics();
     omMetrics.incNumKeyAllocates();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     OmBucketInfo omBucketInfo = null;
     final List<OmKeyLocationInfo> locations = new ArrayList<>();
 
@@ -170,8 +169,7 @@ public class OMKeyCreateRequestWithFSO extends OMKeyCreateRequest {
           newLocationList.size() * ozoneManager.getScmBlockSize() * repConfig
               .getRequiredNodes();
       long quotaCheckStartTime = Time.monotonicNowNanos();
-      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-          preAllocatedSpace);
+      checkBucketQuotaInBytes(omBucketInfo, preAllocatedSpace);
       checkBucketQuotaInNamespace(omBucketInfo, numKeysCreated + 1L);
       CreateKeyResponse.Builder createKeyResponseBuilder = CreateKeyResponse.newBuilder();
       perfMetrics.addCreateKeyQuotaCheckLatencyNs(Time.monotonicNowNanos() - quotaCheckStartTime);

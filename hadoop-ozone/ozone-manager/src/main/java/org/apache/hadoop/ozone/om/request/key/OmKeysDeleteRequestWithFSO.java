@@ -52,10 +52,9 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
 
   private static final Logger LOG = LoggerFactory.getLogger(OmKeysDeleteRequestWithFSO.class);
 
-  public OmKeysDeleteRequestWithFSO(
-      OzoneManagerProtocolProtos.OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OmKeysDeleteRequestWithFSO(OzoneManagerProtocolProtos.OMRequest omRequest, BucketLayout bucketLayout,
+      OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -89,7 +88,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
   protected DeletedKeysQuota markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
       List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
       OzoneManager ozoneManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     long quotaReleased = 0L;
     int emptyKeys = 0;
     // Mark all keys which can be deleted, in cache as deleted.

@@ -53,9 +53,9 @@ public class S3DeleteObjectTaggingRequestWithFSO extends S3DeleteObjectTaggingRe
   private static final Logger LOG =
       LoggerFactory.getLogger(S3DeleteObjectTaggingRequestWithFSO.class);
 
-  public S3DeleteObjectTaggingRequestWithFSO(OMRequest omRequest,
-                                             BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public S3DeleteObjectTaggingRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout,
+      OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -77,7 +77,7 @@ public class S3DeleteObjectTaggingRequestWithFSO extends S3DeleteObjectTaggingRe
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
         getOmRequest());
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean acquiredLock = false;
     OMClientResponse omClientResponse = null;
     IOException exception = null;

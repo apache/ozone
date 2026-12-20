@@ -44,9 +44,9 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 public class S3MultipartUploadCompleteRequestWithFSO
         extends S3MultipartUploadCompleteRequest {
 
-  public S3MultipartUploadCompleteRequestWithFSO(OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public S3MultipartUploadCompleteRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout,
+      OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override

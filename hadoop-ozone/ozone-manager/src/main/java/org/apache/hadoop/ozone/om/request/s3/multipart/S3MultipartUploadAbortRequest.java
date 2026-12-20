@@ -71,13 +71,13 @@ public class S3MultipartUploadAbortRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(S3MultipartUploadAbortRequest.class);
 
-  public S3MultipartUploadAbortRequest(OMRequest omRequest) {
-    super(omRequest);
+  public S3MultipartUploadAbortRequest(OMRequest omRequest, OMMetadataManager metadataManager) {
+    super(omRequest, metadataManager);
   }
 
-  public S3MultipartUploadAbortRequest(OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public S3MultipartUploadAbortRequest(OMRequest omRequest, BucketLayout bucketLayout,
+      OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -128,7 +128,7 @@ public class S3MultipartUploadAbortRequest extends OMKeyRequest {
     String keyName = keyArgs.getKeyName();
 
     ozoneManager.getMetrics().incNumAbortMultipartUploads();
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean acquiredLock = false;
     Exception exception = null;
     OmMultipartKeyInfo multipartKeyInfo = null;

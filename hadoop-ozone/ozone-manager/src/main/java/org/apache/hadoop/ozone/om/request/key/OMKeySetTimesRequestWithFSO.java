@@ -55,9 +55,9 @@ public class OMKeySetTimesRequestWithFSO extends OMKeySetTimesRequest {
     return super.preExecute(ozoneManager);
   }
 
-  public OMKeySetTimesRequestWithFSO(
-      OzoneManagerProtocolProtos.OMRequest omReq, BucketLayout bucketLayout) {
-    super(omReq, bucketLayout);
+  public OMKeySetTimesRequestWithFSO(OzoneManagerProtocolProtos.OMRequest omReq, BucketLayout bucketLayout,
+      OMMetadataManager metadataManager) {
+    super(omReq, bucketLayout, metadataManager);
   }
 
   @Override
@@ -69,7 +69,7 @@ public class OMKeySetTimesRequestWithFSO extends OMKeySetTimesRequest {
     OMClientResponse omClientResponse = null;
     Exception exception = null;
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean lockAcquired = false;
     String volume = null;
     String bucket = null;

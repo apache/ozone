@@ -108,6 +108,6 @@ public class TestOMSetTimesRequest extends OMKeyRequestTests {
 
   protected OMKeySetTimesRequest getOmKeySetTimesRequest(
       OMRequest setTimesRequest) {
-    return new OMKeySetTimesRequest(setTimesRequest, getBucketLayout());
+    return new OMKeySetTimesRequest(setTimesRequest, getBucketLayout(), omMetadataManager);
   }
 }

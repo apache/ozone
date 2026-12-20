@@ -60,9 +60,8 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(OMFileCreateRequestWithFSO.class);
 
-  public OMFileCreateRequestWithFSO(OMRequest omRequest,
-                                    BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMFileCreateRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -85,7 +84,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
     OMMetrics omMetrics = ozoneManager.getMetrics();
     omMetrics.incNumCreateFile();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     boolean acquiredLock = false;
     int numKeysCreated = 0;
@@ -156,7 +155,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
    */
   private PreparedFileCreate prepareFileCreate(OzoneManager ozoneManager,
       CreateFileRequest createFileRequest, long trxnLogIndex) throws IOException {
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     KeyArgs keyArgs = createFileRequest.getKeyArgs();
     String volumeName = keyArgs.getVolumeName();
     String bucketName = keyArgs.getBucketName();
@@ -270,8 +269,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
 
     OmBucketInfo omBucketInfo = getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
     // check bucket and volume quota
-    checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-        prepared.preAllocatedSpace);
+    checkBucketQuotaInBytes(omBucketInfo, prepared.preAllocatedSpace);
     final int numKeysCreated = prepared.missingParentInfos.size();
     checkBucketQuotaInNamespace(omBucketInfo, numKeysCreated + 1L);
     omBucketInfo.incrUsedNamespace(numKeysCreated);

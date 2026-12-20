@@ -36,9 +36,9 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRespo
  */
 public class OMAllocateBlockRequestWithFSO extends OMAllocateBlockRequest {
 
-  public OMAllocateBlockRequestWithFSO(OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMAllocateBlockRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout,
+      OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override

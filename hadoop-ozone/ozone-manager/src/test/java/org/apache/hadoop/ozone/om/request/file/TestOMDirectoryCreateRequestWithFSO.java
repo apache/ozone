@@ -139,8 +139,7 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
             keyName);
     OMDirectoryCreateRequestWithFSO omDirectoryCreateRequestWithFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmRequest =
             omDirectoryCreateRequestWithFSO.preExecute(ozoneManager);
@@ -155,7 +154,7 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest("vol1", "bucket1", keyName);
 
     OMRequest modifiedOmRequest =
-        new OMDirectoryCreateRequestWithFSO(omRequest, getBucketLayout()).preExecute(ozoneManager);
+        new OMDirectoryCreateRequestWithFSO(omRequest, getBucketLayout(), omMetadataManager).preExecute(ozoneManager);
 
     assertThat(modifiedOmRequest.getCreateDirectoryRequest().getKeyArgs().getKeyName()).isEqualTo(normalizedKeyName);
   }
@@ -164,7 +163,8 @@ public class TestOMDirectoryCreateRequestWithFSO {
   @ValueSource(strings = {"..", "../a", "a/../../b", "./.snapshot/a"})
   public void testPreExecuteRejectsInvalidKeyPath(String keyName) {
     OMDirectoryCreateRequestWithFSO omDirCreateRequestFSO =
-        new OMDirectoryCreateRequestWithFSO(createDirectoryRequest("vol1", "bucket1", keyName), getBucketLayout());
+        new OMDirectoryCreateRequestWithFSO(
+            createDirectoryRequest("vol1", "bucket1", keyName), getBucketLayout(), omMetadataManager);
 
     OMException e = assertThrows(OMException.class, () -> omDirCreateRequestFSO.preExecute(ozoneManager));
 
@@ -179,9 +179,10 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
 
     OMRequest modifiedOmReq = new OMDirectoryCreateRequestWithFSO(
-        createDirectoryRequest(volumeName, bucketName, keyName), getBucketLayout()).preExecute(ozoneManager);
+        createDirectoryRequest(volumeName, bucketName, keyName), getBucketLayout(), omMetadataManager)
+        .preExecute(ozoneManager);
     OMDirectoryCreateRequestWithFSO omDirCreateRequestFSO =
-        new OMDirectoryCreateRequestWithFSO(modifiedOmReq, getBucketLayout());
+        new OMDirectoryCreateRequestWithFSO(modifiedOmReq, getBucketLayout(), omMetadataManager);
     omDirCreateRequestFSO.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse omClientResponse = omDirCreateRequestFSO.validateAndUpdateCache(ozoneManager, 100L);
 
@@ -208,15 +209,13 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
             keyName);
     OMDirectoryCreateRequestWithFSO omDirCreateRequestFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmReq =
         omDirCreateRequestFSO.preExecute(ozoneManager);
 
     omDirCreateRequestFSO =
-        new OMDirectoryCreateRequestWithFSO(modifiedOmReq,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(modifiedOmReq, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     omDirCreateRequestFSO.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse omClientResponse =
         omDirCreateRequestFSO.validateAndUpdateCache(ozoneManager, 100L);
@@ -248,15 +247,13 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequestWithFSO omDirCreateRequestFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmReq =
         omDirCreateRequestFSO.preExecute(ozoneManager);
 
     omDirCreateRequestFSO =
-        new OMDirectoryCreateRequestWithFSO(modifiedOmReq,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(modifiedOmReq, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     omDirCreateRequestFSO.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse omClientResponse =
         omDirCreateRequestFSO.validateAndUpdateCache(ozoneManager, 100L);
@@ -282,7 +279,7 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMDirectoryCreateRequestWithFSO omDirCreateRequestFSO =
         new OMDirectoryCreateRequestWithFSO(
             createDirectoryRequest(volumeName, bucketName, keyName),
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+            BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMClientResponse omClientResponse =
         omDirCreateRequestFSO.validateAndUpdateCache(ozoneManager, 100L);
@@ -302,15 +299,13 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
             keyName);
     OMDirectoryCreateRequestWithFSO omDirCreateRequestFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmRequest =
         omDirCreateRequestFSO.preExecute(ozoneManager);
 
     omDirCreateRequestFSO =
-        new OMDirectoryCreateRequestWithFSO(modifiedOmRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(modifiedOmRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMClientResponse omClientResponse =
         omDirCreateRequestFSO.validateAndUpdateCache(ozoneManager, 100L);
@@ -333,13 +328,12 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
             keyName);
     OMDirectoryCreateRequestWithFSO omDirCreateReqFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmReq = omDirCreateReqFSO.preExecute(ozoneManager);
 
     omDirCreateReqFSO = new OMDirectoryCreateRequestWithFSO(modifiedOmReq,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     OMRequestTestUtils.addVolumeToDB(volumeName, omMetadataManager);
 
     OMClientResponse omClientResponse =
@@ -387,13 +381,12 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
             keyName);
     OMDirectoryCreateRequestWithFSO omDirCreateReqFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmReq = omDirCreateReqFSO.preExecute(ozoneManager);
 
     omDirCreateReqFSO = new OMDirectoryCreateRequestWithFSO(modifiedOmReq,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     omDirCreateReqFSO.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse omClientResponse =
         omDirCreateReqFSO.validateAndUpdateCache(ozoneManager, 100L);
@@ -440,13 +433,12 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
             keyName);
     OMDirectoryCreateRequestWithFSO omDirCreateReqFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmReq = omDirCreateReqFSO.preExecute(ozoneManager);
 
     omDirCreateReqFSO = new OMDirectoryCreateRequestWithFSO(modifiedOmReq,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMClientResponse omClientResponse =
         omDirCreateReqFSO.validateAndUpdateCache(ozoneManager, 100L);
@@ -517,14 +509,13 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
             keyName);
     OMDirectoryCreateRequestWithFSO omDirCreateReqFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmReq =
             omDirCreateReqFSO.preExecute(ozoneManager);
 
     omDirCreateReqFSO = new OMDirectoryCreateRequestWithFSO(modifiedOmReq,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMClientResponse omClientResponse =
         omDirCreateReqFSO.validateAndUpdateCache(ozoneManager, 100L);
@@ -595,14 +586,13 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
             keyName);
     OMDirectoryCreateRequestWithFSO omDirCreateReqFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmReq =
             omDirCreateReqFSO.preExecute(ozoneManager);
 
     omDirCreateReqFSO = new OMDirectoryCreateRequestWithFSO(modifiedOmReq,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMClientResponse omClientResponse =
         omDirCreateReqFSO.validateAndUpdateCache(ozoneManager, 100L);
@@ -640,13 +630,12 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
             OzoneFSUtils.addTrailingSlashIfNeeded(keyName));
     OMDirectoryCreateRequestWithFSO omDirCreateReqFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmReq = omDirCreateReqFSO.preExecute(ozoneManager);
 
     omDirCreateReqFSO = new OMDirectoryCreateRequestWithFSO(modifiedOmReq,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     omDirCreateReqFSO.setUGI(UserGroupInformation.getCurrentUser());
 
     assertEquals(0L, omMetrics.getNumKeys());
@@ -675,13 +664,12 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
             OzoneFSUtils.addTrailingSlashIfNeeded(keyName));
     OMDirectoryCreateRequestWithFSO omDirCreateReqFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmReq = omDirCreateReqFSO.preExecute(ozoneManager);
 
     omDirCreateReqFSO = new OMDirectoryCreateRequestWithFSO(modifiedOmReq,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     omDirCreateReqFSO.setUGI(UserGroupInformation.getCurrentUser());
     assertEquals(0L, omMetrics.getNumKeys());
     OMClientResponse omClientResponse =
@@ -714,13 +702,12 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
             OzoneFSUtils.addTrailingSlashIfNeeded(keyName));
     OMDirectoryCreateRequestWithFSO omDirCreateReqFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedOmReq = omDirCreateReqFSO.preExecute(ozoneManager);
 
     omDirCreateReqFSO = new OMDirectoryCreateRequestWithFSO(modifiedOmReq,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     omDirCreateReqFSO.setUGI(UserGroupInformation.getCurrentUser());
 
     assertEquals(0L, omMetrics.getNumKeys());
@@ -768,12 +755,11 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequestWithFSO omDirCreateReqFSO =
-        new OMDirectoryCreateRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new OMDirectoryCreateRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     OMRequest modifiedOmReq = omDirCreateReqFSO.preExecute(ozoneManager);
 
     omDirCreateReqFSO = new OMDirectoryCreateRequestWithFSO(modifiedOmReq,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     omDirCreateReqFSO.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse omClientResponse =
         omDirCreateReqFSO.validateAndUpdateCache(ozoneManager, 100L);
@@ -805,10 +791,10 @@ public class TestOMDirectoryCreateRequestWithFSO {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         OzoneFSUtils.addTrailingSlashIfNeeded(keyName), aclList);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest = omDirectoryCreateRequest.preExecute(ozoneManager);
-    omDirectoryCreateRequest = new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout());
+    omDirectoryCreateRequest = new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
     omDirectoryCreateRequest.setUGI(UserGroupInformation.getCurrentUser());
 
     OMClientResponse omClientResponse = omDirectoryCreateRequest.validateAndUpdateCache(ozoneManager, 100L);

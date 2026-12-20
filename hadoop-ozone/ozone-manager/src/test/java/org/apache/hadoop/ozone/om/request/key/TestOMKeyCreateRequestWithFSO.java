@@ -234,7 +234,7 @@ public class TestOMKeyCreateRequestWithFSO extends TestOMKeyCreateRequest {
   @Override
   protected OMKeyCreateRequest getOMKeyCreateRequest(OMRequest omRequest) throws IOException {
     OMKeyCreateRequest request = new OMKeyCreateRequestWithFSO(omRequest,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }
@@ -242,7 +242,7 @@ public class TestOMKeyCreateRequestWithFSO extends TestOMKeyCreateRequest {
   @Override
   protected OMKeyCreateRequest getOMKeyCreateRequest(
       OMRequest omRequest, BucketLayout layout) throws IOException {
-    OMKeyCreateRequest request = new OMKeyCreateRequestWithFSO(omRequest, layout);
+    OMKeyCreateRequest request = new OMKeyCreateRequestWithFSO(omRequest, layout, omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }

@@ -258,7 +258,7 @@ public final class BucketLayoutAwareOMKeyRequestFactory {
     // Check if the key is present in the map.
     if (OM_KEY_REQUEST_CLASSES.containsKey(classKey)) {
       try {
-        return getRequestInstanceFromMap(omRequest, classKey, bucketLayout);
+        return getRequestInstanceFromMap(omRequest, classKey, bucketLayout, omMetadataManager);
       } catch (NoSuchMethodException | InvocationTargetException |
           InstantiationException | IllegalAccessException e) {
         String errMsg = "Exception while instantiating OMKeyRequest of type " +
@@ -304,29 +304,23 @@ public final class BucketLayoutAwareOMKeyRequestFactory {
    * @param classKey     key to be looked up in the map.
    * @param bucketLayout Bucket layout of the bucket associated with the
    *                     request.
+   * @param omMetadataManager metadata manager for the request
    * @return OMKeyRequest object
-   * @throws NoSuchMethodException     if the request class does not have a
-   *                                   constructor that takes OMRequest and
-   *                                   BucketLayout as arguments.
+   * @throws NoSuchMethodException     if the request class does not have the required constructor.
    * @throws InstantiationException    if the request class is abstract.
    * @throws IllegalAccessException    if the request class is not public.
    * @throws InvocationTargetException if the request class constructor throws
    *                                   an exception.
    */
   @Nonnull
-  static OMKeyRequest getRequestInstanceFromMap(OMRequest omRequest,
-                                                String classKey,
-                                                BucketLayout bucketLayout)
+  static OMKeyRequest getRequestInstanceFromMap(OMRequest omRequest, String classKey, BucketLayout bucketLayout,
+      OMMetadataManager omMetadataManager)
       throws NoSuchMethodException, InstantiationException,
       IllegalAccessException, InvocationTargetException {
-    // Get the constructor of the request class.
-    // The constructor takes OMRequest and BucketLayout as parameters.
     Constructor<? extends OMKeyRequest> declaredConstructor =
         OM_KEY_REQUEST_CLASSES.get(classKey)
-            .getDeclaredConstructor(OMRequest.class, BucketLayout.class);
-
-    // Invoke the constructor.
-    return declaredConstructor.newInstance(omRequest, bucketLayout);
+            .getDeclaredConstructor(OMRequest.class, BucketLayout.class, OMMetadataManager.class);
+    return declaredConstructor.newInstance(omRequest, bucketLayout, omMetadataManager);
   }
 
   /**

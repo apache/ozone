@@ -105,8 +105,8 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
   private static final Set<ResultCodes> CONDITIONAL_DELETE_ERRORS = EnumSet.of(
       ResultCodes.ETAG_MISMATCH, ResultCodes.ETAG_NOT_AVAILABLE, ResultCodes.DIRECTORY_NOT_EMPTY);
 
-  public OMKeysDeleteRequest(OMRequest omRequest, BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMKeysDeleteRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -169,7 +169,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     final DeleteKeysRequest.Builder checkedRequest = request.toBuilder().clearAclCheckErrors();
 
     if (ozoneManager.getAclsEnabled()) {
-      final String volumeOwner = getVolumeOwner(ozoneManager.getMetadataManager(), volumeName);
+      final String volumeOwner = getVolumeOwner(getMetadataManager(), volumeName);
       final boolean useEntries = args.getEntriesCount() > 0;
       final int count = useEntries ? args.getEntriesCount() : args.getKeysCount();
       final Set<String> allowedEntries = new HashSet<>();
@@ -277,7 +277,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     AuditLogger auditLogger = ozoneManager.getAuditLogger();
     OzoneManagerProtocolProtos.UserInfo userInfo = getOmRequest().getUserInfo();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     boolean acquiredLock = false;
 
@@ -532,7 +532,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
   protected DeletedKeysQuota markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
       List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
       OzoneManager ozoneManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     int emptyKeys = 0;
     long quotaReleased = 0;
     for (OmKeyInfo omKeyInfo : omKeyInfoList) {
@@ -577,7 +577,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
   protected OmKeyInfo getOmKeyInfo(
       OzoneManager ozoneManager,
       String volume, String bucket, String key) throws IOException {
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     String objectKey = omMetadataManager.getOzoneKey(volume, bucket, key);
     return omMetadataManager.getKeyTable(getBucketLayout()).get(objectKey);
   }

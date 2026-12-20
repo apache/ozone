@@ -88,6 +88,6 @@ public class TestS3PutObjectTaggingRequestWithFSO extends TestS3PutObjectTagging
 
   @Override
   protected S3PutObjectTaggingRequest getPutObjectTaggingRequest(OMRequest originalRequest) {
-    return new S3PutObjectTaggingRequestWithFSO(originalRequest, getBucketLayout());
+    return new S3PutObjectTaggingRequestWithFSO(originalRequest, getBucketLayout(), omMetadataManager);
   }
 }

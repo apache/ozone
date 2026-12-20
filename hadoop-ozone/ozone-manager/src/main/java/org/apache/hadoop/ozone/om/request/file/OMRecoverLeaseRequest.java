@@ -80,10 +80,8 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
   private String dbOpenFileKey;
   private boolean force;
 
-  private OMMetadataManager omMetadataManager;
-
-  public OMRecoverLeaseRequest(OMRequest omRequest) {
-    super(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED);
+  public OMRecoverLeaseRequest(OMRequest omRequest, OMMetadataManager metadataManager) {
+    super(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, metadataManager);
     RecoverLeaseRequest recoverLeaseRequest = getOmRequest()
         .getRecoverLeaseRequest();
 
@@ -145,7 +143,6 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
         getOmRequest());
 
-    omMetadataManager = ozoneManager.getMetadataManager();
     OMClientResponse omClientResponse = null;
     Exception exception = null;
     // increment metric
@@ -155,10 +152,10 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
     try {
       // acquire lock
       mergeOmLockDetails(
-          omMetadataManager.getLock().acquireWriteLock(BUCKET_LOCK,
+          getMetadataManager().getLock().acquireWriteLock(BUCKET_LOCK,
               volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(getMetadataManager(), volumeName, bucketName);
 
       RecoverLeaseResponse recoverLeaseResponse = doWork(ozoneManager, context.getIndex());
 
@@ -179,7 +176,7 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
     } finally {
       if (acquiredLock) {
         mergeOmLockDetails(
-            omMetadataManager.getLock().releaseWriteLock(BUCKET_LOCK,
+            getMetadataManager().getLock().releaseWriteLock(BUCKET_LOCK,
                 volumeName, bucketName));
       }
       if (omClientResponse != null) {
@@ -205,7 +202,7 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
         .setVolumeName(volumeName)
         .setBucketName(bucketName)
         .setKeyName(keyName)
-        .setOmMetadataManager(omMetadataManager)
+        .setOmMetadataManager(getMetadataManager())
         .setErrMsg(errMsg)
         .build();
 
@@ -223,7 +220,7 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
     }
 
     dbOpenFileKey = fsoFile.getOpenFileName(Long.parseLong(writerId));
-    openKeyInfo = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenFileKey);
+    openKeyInfo = getMetadataManager().getOpenKeyTable(getBucketLayout()).get(dbOpenFileKey);
     if (openKeyInfo == null) {
       throw new OMException("Open Key " + dbOpenFileKey + " not found in openKeyTable", KEY_NOT_FOUND);
     }
@@ -251,7 +248,7 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
           .build();
       openKeyInfo.setModificationTime(modificationTime);
       // add to cache.
-      omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
+      getMetadataManager().getOpenKeyTable(getBucketLayout()).addCacheEntry(
           dbOpenFileKey, openKeyInfo, transactionLogIndex);
     }
     // override key name with normalizedKeyPath
@@ -334,6 +331,6 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
   }
 
   private OmKeyInfo getKey(String dbOzoneKey) throws IOException {
-    return omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey);
+    return getMetadataManager().getKeyTable(getBucketLayout()).get(dbOzoneKey);
   }
 }

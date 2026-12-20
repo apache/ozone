@@ -83,8 +83,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
 
     createPreRequisites(sourceType);
     OmKeysDeleteRequestWithFSO omKeysDeleteRequest =
-        new OmKeysDeleteRequestWithFSO(getOmRequest(),
-            getBucketLayout());
+        new OmKeysDeleteRequestWithFSO(getOmRequest(), getBucketLayout(), omMetadataManager);
     checkDeleteKeysResponse(omKeysDeleteRequest, sourceType);
 
   }
@@ -106,8 +105,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
         .build());
 
     OmKeysDeleteRequestWithFSO omKeysDeleteRequest =
-        new OmKeysDeleteRequestWithFSO(getOmRequest(),
-            getBucketLayout());
+        new OmKeysDeleteRequestWithFSO(getOmRequest(), getBucketLayout(), omMetadataManager);
     checkDeleteKeysResponseForFailure(omKeysDeleteRequest, Status.PARTIAL_DELETE, sourceType);
   }
 
@@ -128,7 +126,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
                 .addAllKeys(getDeleteKeyList()).addAllUpdateIDs(updateIDList))).build();
 
     OmKeysDeleteRequestWithFSO omKeysDeleteRequest =
-        new OmKeysDeleteRequestWithFSO(omRequest, getBucketLayout());
+        new OmKeysDeleteRequestWithFSO(omRequest, getBucketLayout(), omMetadataManager);
     checkDeleteKeysResponse(omKeysDeleteRequest);
   }
 
@@ -360,7 +358,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
 
   @Override
   protected OMKeysDeleteRequest getOmKeysDeleteRequest(OMRequest request) {
-    return new OmKeysDeleteRequestWithFSO(request, getBucketLayout());
+    return new OmKeysDeleteRequestWithFSO(request, getBucketLayout(), omMetadataManager);
   }
 
   @Override

@@ -60,9 +60,9 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(OMDirectoryCreateRequestWithFSO.class);
 
-  public OMDirectoryCreateRequestWithFSO(OMRequest omRequest,
-                                         BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMDirectoryCreateRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout,
+      OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -85,7 +85,7 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
     omMetrics.incNumCreateDirectory();
 
     Map<String, String> auditMap = buildKeyArgsAuditMap(keyArgs);
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean acquiredLock = false;
     Exception exception = null;
     OMClientResponse omClientResponse = null;
@@ -161,7 +161,7 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
    */
   private PreparedDirCreate prepareDirectoryCreate(OzoneManager ozoneManager,
       KeyArgs keyArgs, long trxnLogIndex) throws IOException {
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     String volumeName = keyArgs.getVolumeName();
     String bucketName = keyArgs.getBucketName();
     String keyName = keyArgs.getKeyName();

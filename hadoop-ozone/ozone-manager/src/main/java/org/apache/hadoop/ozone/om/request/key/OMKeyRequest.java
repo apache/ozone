@@ -132,15 +132,21 @@ public abstract class OMKeyRequest extends OMClientRequest {
   protected static final Logger LOG = LoggerFactory.getLogger(OMKeyRequest.class);
   private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
-  private BucketLayout bucketLayout = BucketLayout.DEFAULT;
+  private final BucketLayout bucketLayout;
+  private final OMMetadataManager metadataManager;
 
-  public OMKeyRequest(OMRequest omRequest) {
-    super(omRequest);
+  protected OMKeyRequest(OMRequest omRequest, OMMetadataManager metadataManager) {
+    this(omRequest, BucketLayout.DEFAULT, metadataManager);
   }
 
-  public OMKeyRequest(OMRequest omRequest, BucketLayout bucketLayoutArg) {
+  protected OMKeyRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
     super(omRequest);
-    this.bucketLayout = bucketLayoutArg;
+    this.bucketLayout = bucketLayout;
+    this.metadataManager = Objects.requireNonNull(metadataManager, "metadataManager");
+  }
+
+  protected final OMMetadataManager getMetadataManager() {
+    return metadataManager;
   }
 
   public BucketLayout getBucketLayout() {
@@ -772,7 +778,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
     String bucketName = keyArgs.getBucketName();
 
     boolean acquireLock = false;
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     newKeyArgs.clearPartIv();
 
     // When TDE is enabled, we are doing a DB read in pre-execute. As for
@@ -835,7 +841,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
       KeyArgs.Builder newKeyArgs, OzoneManager ozoneManager)
       throws IOException {
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     newKeyArgs.clearPartIv();
 
     if (ozoneManager.getKmsProvider() != null) {
@@ -897,14 +903,11 @@ public abstract class OMKeyRequest extends OMClientRequest {
 
   /**
    * Check bucket quota in bytes.
-   * @param metadataManager
    * @param omBucketInfo
    * @param allocateSize
    * @throws IOException
    */
-  protected void checkBucketQuotaInBytes(
-      OMMetadataManager metadataManager, OmBucketInfo omBucketInfo,
-      long allocateSize) throws IOException {
+  protected void checkBucketQuotaInBytes(OmBucketInfo omBucketInfo, long allocateSize) throws IOException {
     if (omBucketInfo.getQuotaInBytes() > OzoneConsts.QUOTA_RESET) {
       long usedBytes = omBucketInfo.getTotalBucketSpace();
       long quotaInBytes = omBucketInfo.getQuotaInBytes();

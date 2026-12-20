@@ -107,8 +107,8 @@ public class OMKeySetTimesRequest extends OMKeyRequest {
         .build();
   }
 
-  public OMKeySetTimesRequest(OMRequest omRequest, BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMKeySetTimesRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
     OzoneManagerProtocolProtos.SetTimesRequest setTimesRequest =
         getOmRequest().getSetTimesRequest();
     volumeName = setTimesRequest.getKeyArgs().getVolumeName();
@@ -200,7 +200,7 @@ public class OMKeySetTimesRequest extends OMKeyRequest {
     OMClientResponse omClientResponse = null;
     Exception exception = null;
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean lockAcquired = false;
     String volume = null;
     String bucket = null;

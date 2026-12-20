@@ -131,7 +131,7 @@ public class TestOMSetTimesRequestWithFSO extends TestOMSetTimesRequest {
   @Override
   protected OMKeySetTimesRequest getOmKeySetTimesRequest(
       OMRequest setTimesRequest) {
-    return new OMKeySetTimesRequestWithFSO(setTimesRequest, getBucketLayout());
+    return new OMKeySetTimesRequestWithFSO(setTimesRequest, getBucketLayout(), omMetadataManager);
   }
 
   @Override

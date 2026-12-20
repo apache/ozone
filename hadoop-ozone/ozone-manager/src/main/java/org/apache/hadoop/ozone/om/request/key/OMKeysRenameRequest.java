@@ -78,8 +78,8 @@ public class OMKeysRenameRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(OMKeysRenameRequest.class);
 
-  public OMKeysRenameRequest(OMRequest omRequest, BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMKeysRenameRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -135,7 +135,7 @@ public class OMKeysRenameRequest extends OMKeyRequest {
         .setBucketName(bucketName);
 
     if (ozoneManager.getAclsEnabled()) {
-      final String volumeOwner = getVolumeOwner(ozoneManager.getMetadataManager(), volumeName);
+      final String volumeOwner = getVolumeOwner(getMetadataManager(), volumeName);
       checkedArgs.clearRenameKeysMap();
       for (RenameKeysMap pair : args.getRenameKeysMapList()) {
         final String fromKeyName = pair.getFromKeyName();
@@ -187,7 +187,7 @@ public class OMKeysRenameRequest extends OMKeyRequest {
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
         getOmRequest());
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     Exception exception = null;
     OmKeyInfo fromKeyValue = null;
     Result result = null;

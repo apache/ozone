@@ -135,7 +135,7 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
    * Subclasses should override to use the layout-appropriate request class.
    */
   protected OMKeyDeleteRequest createDeniedDeleteRequest() {
-    return new OMKeyDeleteRequest(createDeleteKeyRequest(), getBucketLayout()) {
+    return new OMKeyDeleteRequest(createDeleteKeyRequest(), getBucketLayout(), omMetadataManager) {
       @Override
       protected void checkKeyAcls(OzoneManager ozoneManager, String volume,
           String bucket, String key, IAccessAuthorizer.ACLType aclType,
@@ -408,6 +408,6 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
 
   protected OMKeyDeleteRequest getOmKeyDeleteRequest(
       OMRequest modifiedOmRequest) {
-    return new OMKeyDeleteRequest(modifiedOmRequest, BucketLayout.DEFAULT);
+    return new OMKeyDeleteRequest(modifiedOmRequest, BucketLayout.DEFAULT, omMetadataManager);
   }
 }

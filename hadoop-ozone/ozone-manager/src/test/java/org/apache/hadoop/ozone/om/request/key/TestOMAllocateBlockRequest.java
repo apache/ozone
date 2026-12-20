@@ -190,7 +190,7 @@ public class TestOMAllocateBlockRequest extends OMKeyRequestTests {
   @Nonnull
   protected OMAllocateBlockRequest getOmAllocateBlockRequest(
           OMRequest modifiedOmRequest) {
-    return new OMAllocateBlockRequest(modifiedOmRequest, BucketLayout.DEFAULT);
+    return new OMAllocateBlockRequest(modifiedOmRequest, BucketLayout.DEFAULT, omMetadataManager);
   }
 
   @Test

@@ -242,7 +242,7 @@ public class TestS3DeleteObjectTaggingRequest extends OMKeyRequestTests {
   }
 
   protected S3DeleteObjectTaggingRequest getDeleteObjectTaggingRequest(OMRequest originalRequest) {
-    return new S3DeleteObjectTaggingRequest(originalRequest, getBucketLayout());
+    return new S3DeleteObjectTaggingRequest(originalRequest, getBucketLayout(), omMetadataManager);
   }
 
   protected Map<String, String> getTags(int size) {

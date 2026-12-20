@@ -77,9 +77,9 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(S3MultipartUploadCommitPartRequest.class);
 
-  public S3MultipartUploadCommitPartRequest(OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public S3MultipartUploadCommitPartRequest(OMRequest omRequest, BucketLayout bucketLayout,
+      OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -128,7 +128,7 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
     String bucketName = keyArgs.getBucketName();
     String keyName = keyArgs.getKeyName();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     ozoneManager.getMetrics().incNumCommitMultipartUploadParts();
 
     boolean acquiredLock = false;
@@ -296,8 +296,7 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
           keyVersionsToDeleteMap.put(delKeyName, oldVerKeyInfo);
         }
       }
-      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-          correctedSpace);
+      checkBucketQuotaInBytes(omBucketInfo, correctedSpace);
       omBucketInfo.incrUsedBytes(correctedSpace);
 
       // let the uncommitted blocks pretend as key's old version blocks

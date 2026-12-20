@@ -53,9 +53,9 @@ public class S3PutObjectTaggingRequestWithFSO extends S3PutObjectTaggingRequest 
   private static final Logger LOG =
       LoggerFactory.getLogger(S3PutObjectTaggingRequestWithFSO.class);
 
-  public S3PutObjectTaggingRequestWithFSO(OMRequest omRequest,
-                                           BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public S3PutObjectTaggingRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout,
+      OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -77,7 +77,7 @@ public class S3PutObjectTaggingRequestWithFSO extends S3PutObjectTaggingRequest 
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
         getOmRequest());
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean acquiredLock = false;
     OMClientResponse omClientResponse = null;
     IOException exception = null;

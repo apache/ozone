@@ -66,9 +66,8 @@ public class OMOpenKeysDeleteRequest extends OMKeyRequest {
   private static final String AUDIT_PARAM_NUM_OPEN_KEYS = "numOpenKeysDeleted";
   private static final String AUDIT_PARAM_OPEN_KEYS = "openKeysDeleted";
 
-  public OMOpenKeysDeleteRequest(OMRequest omRequest,
-                                 BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMOpenKeysDeleteRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -173,7 +172,7 @@ public class OMOpenKeysDeleteRequest extends OMKeyRequest {
     boolean acquiredLock = false;
     String volumeName = keysPerBucket.getVolumeName();
     String bucketName = keysPerBucket.getBucketName();
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     try {
       mergeOmLockDetails(omMetadataManager.getLock()

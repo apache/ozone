@@ -86,9 +86,8 @@ public class OMDirectoryCreateRequest extends OMKeyRequest {
     FAILURE // The request failed and exception was thrown
   }
 
-  public OMDirectoryCreateRequest(OMRequest omRequest,
-                                  BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMDirectoryCreateRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -144,7 +143,7 @@ public class OMDirectoryCreateRequest extends OMKeyRequest {
     OzoneManagerProtocolProtos.UserInfo userInfo = getOmRequest().getUserInfo();
 
     Map<String, String> auditMap = buildKeyArgsAuditMap(keyArgs);
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean acquiredLock = false;
     Exception exception = null;
     OMClientResponse omClientResponse = null;

@@ -361,7 +361,7 @@ public class TestS3MultipartUploadAbortRequest extends S3MultipartRequestTests {
             multipartUploadID);
 
     S3MultipartUploadAbortRequest s3MultipartUploadAbortRequest =
-        new S3MultipartUploadAbortRequest(abortMPURequest);
+        new S3MultipartUploadAbortRequest(abortMPURequest, omMetadataManager);
 
     OMClientResponse omClientResponse =
         s3MultipartUploadAbortRequest.validateAndUpdateCache(ozoneManager, 2L);
@@ -389,7 +389,7 @@ public class TestS3MultipartUploadAbortRequest extends S3MultipartRequestTests {
             multipartUploadID);
 
     S3MultipartUploadAbortRequest s3MultipartUploadAbortRequest =
-        new S3MultipartUploadAbortRequest(abortMPURequest);
+        new S3MultipartUploadAbortRequest(abortMPURequest, omMetadataManager);
 
     OMClientResponse omClientResponse =
         s3MultipartUploadAbortRequest.validateAndUpdateCache(ozoneManager, 2L);

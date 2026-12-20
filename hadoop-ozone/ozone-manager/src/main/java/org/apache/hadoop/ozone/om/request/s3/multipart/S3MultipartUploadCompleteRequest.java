@@ -115,9 +115,9 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
         return new MultipartCommitRequestPart(partName, dbPartName, StringUtils.equals(partName, dbPartName));
       };
 
-  public S3MultipartUploadCompleteRequest(OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public S3MultipartUploadCompleteRequest(OMRequest omRequest, BucketLayout bucketLayout,
+      OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -173,7 +173,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
 
     ozoneManager.getMetrics().incNumCompleteMultipartUploads();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     boolean acquiredLock = false;
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(

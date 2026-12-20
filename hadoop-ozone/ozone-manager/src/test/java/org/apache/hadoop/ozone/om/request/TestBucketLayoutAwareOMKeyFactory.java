@@ -24,10 +24,12 @@ import static org.apache.hadoop.ozone.om.request.BucketLayoutAwareOMKeyRequestFa
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.Mockito.mock;
 
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.request.key.OMDirectoriesPurgeRequestWithFSO;
 import org.apache.hadoop.ozone.om.request.key.OMKeyRequest;
@@ -43,6 +45,7 @@ import org.slf4j.LoggerFactory;
 public class TestBucketLayoutAwareOMKeyFactory {
   private static final Logger LOG =
       LoggerFactory.getLogger(TestBucketLayoutAwareOMKeyFactory.class);
+  private final OMMetadataManager metadataManager = mock(OMMetadataManager.class);
 
   /**
    * Validates instantiation of each OMKeyRequest present inside the
@@ -64,8 +67,7 @@ public class TestBucketLayoutAwareOMKeyFactory {
               // Get the declared constructor.
               OMKeyRequest omKeyRequest =
                   getRequestInstanceFromMap(
-                      getDummyOMRequest(), k,
-                      BucketLayout.FILE_SYSTEM_OPTIMIZED);
+                      getDummyOMRequest(), k, BucketLayout.FILE_SYSTEM_OPTIMIZED, metadataManager);
 
               assertEquals(BucketLayout.FILE_SYSTEM_OPTIMIZED,
                   omKeyRequest.getBucketLayout());
@@ -83,7 +85,7 @@ public class TestBucketLayoutAwareOMKeyFactory {
             try {
               OMKeyRequest omKeyRequest1 =
                   getRequestInstanceFromMap(
-                      getDummyOMRequest(), k, BucketLayout.LEGACY);
+                      getDummyOMRequest(), k, BucketLayout.LEGACY, metadataManager);
 
               assertEquals(BucketLayout.LEGACY,
                   omKeyRequest1.getBucketLayout());
@@ -91,7 +93,7 @@ public class TestBucketLayoutAwareOMKeyFactory {
 
               OMKeyRequest omKeyRequest2 =
                   getRequestInstanceFromMap(
-                      getDummyOMRequest(), k, BucketLayout.OBJECT_STORE);
+                      getDummyOMRequest(), k, BucketLayout.OBJECT_STORE, metadataManager);
 
               assertEquals(BucketLayout.OBJECT_STORE,
                   omKeyRequest2.getBucketLayout());
@@ -135,8 +137,6 @@ public class TestBucketLayoutAwareOMKeyFactory {
     addRequestClass(Type.PurgeDirectories,
             OMDirectoriesPurgeRequestWithFSO.class,
             BucketLayout.FILE_SYSTEM_OPTIMIZED);
-    // This should fail, since this class does not have a valid constructor -
-    // one that takes an OMRequest and a BucketLayout as parameters.
     assertThrows(NoSuchMethodException.class,
         () -> getRequestInstanceFromMap(
             OMRequest.newBuilder()
@@ -144,7 +144,7 @@ public class TestBucketLayoutAwareOMKeyFactory {
                 .setClientId("xyz")
                 .build(),
             getKey(Type.PurgeDirectories, BucketLayout.FILE_SYSTEM_OPTIMIZED),
-            BucketLayout.FILE_SYSTEM_OPTIMIZED),
+            BucketLayout.FILE_SYSTEM_OPTIMIZED, metadataManager),
         "No exception thrown for invalid OMKeyRequest class");
   }
 

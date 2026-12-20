@@ -441,8 +441,7 @@ public class S3MultipartRequestTests {
 
     S3InitiateMultipartUploadRequestWithFSO
         s3InitiateMultipartUploadRequestWithFSO =
-        new S3InitiateMultipartUploadRequestWithFSO(omRequest,
-            BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        new S3InitiateMultipartUploadRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
     OMRequest modifiedRequest =
         s3InitiateMultipartUploadRequestWithFSO.preExecute(ozoneManager);
@@ -475,7 +474,7 @@ public class S3MultipartRequestTests {
   protected S3MultipartUploadCompleteRequest getS3MultipartUploadCompleteReq(
       OMRequest omRequest) throws IOException {
     S3MultipartUploadCompleteRequest request = new S3MultipartUploadCompleteRequest(omRequest,
-        BucketLayout.DEFAULT);
+        BucketLayout.DEFAULT, omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }
@@ -483,7 +482,7 @@ public class S3MultipartRequestTests {
   protected S3MultipartUploadCommitPartRequest getS3MultipartUploadCommitReq(
       OMRequest omRequest) throws IOException {
     S3MultipartUploadCommitPartRequest request = new S3MultipartUploadCommitPartRequest(omRequest,
-        BucketLayout.DEFAULT);
+        BucketLayout.DEFAULT, omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }
@@ -491,14 +490,14 @@ public class S3MultipartRequestTests {
   protected S3InitiateMultipartUploadRequest getS3InitiateMultipartUploadReq(
       OMRequest initiateMPURequest) throws IOException {
     S3InitiateMultipartUploadRequest request = new S3InitiateMultipartUploadRequest(initiateMPURequest,
-        BucketLayout.DEFAULT);
+        BucketLayout.DEFAULT, ozoneManager.getMetadataManager());
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }
 
   protected S3MultipartUploadAbortRequest getS3MultipartUploadAbortReq(
       OMRequest omRequest) {
-    return new S3MultipartUploadAbortRequest(omRequest, BucketLayout.DEFAULT);
+    return new S3MultipartUploadAbortRequest(omRequest, BucketLayout.DEFAULT, omMetadataManager);
   }
 
   /**

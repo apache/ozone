@@ -64,9 +64,8 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
   private static final Logger LOG =
           LoggerFactory.getLogger(OMKeyRenameRequestWithFSO.class);
 
-  public OMKeyRenameRequestWithFSO(OMRequest omRequest,
-                                   BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMKeyRenameRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -87,7 +86,7 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
             getOmRequest());
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean acquiredLock = false;
     OMClientResponse omClientResponse = null;
     Exception exception = null;
@@ -159,7 +158,7 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
    */
   private PreparedRename prepareRename(OzoneManager ozoneManager, RenameKeyRequest renameKeyRequest)
       throws IOException {
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     KeyArgs keyArgs = renameKeyRequest.getKeyArgs();
     String volumeName = keyArgs.getVolumeName();
     String bucketName = keyArgs.getBucketName();
@@ -342,7 +341,7 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     final OmKeyInfo fromKeyParent = prepared.fromKeyParent;
     final boolean isRenameDirectory = prepared.isRenameDirectory;
     OmKeyInfo fromKeyValue = prepared.fromKeyValue;
-    final OMMetadataManager ommm = ozoneManager.getMetadataManager();
+    final OMMetadataManager ommm = getMetadataManager();
     final long volumeId = ommm.getVolumeId(fromKeyValue.getVolumeName());
     final long bucketId = ommm.getBucketId(fromKeyValue.getVolumeName(),
             fromKeyValue.getBucketName());
@@ -356,7 +355,7 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     } else {
       toKeyFileName = OzoneFSUtils.getFileName(toKeyName);
     }
-    OMMetadataManager metadataMgr = ozoneManager.getMetadataManager();
+    OMMetadataManager metadataMgr = getMetadataManager();
     Table<String, OmDirectoryInfo> dirTable = metadataMgr.getDirectoryTable();
     String bucketKey = metadataMgr.getBucketKey(
         fromKeyValue.getVolumeName(), fromKeyValue.getBucketName());

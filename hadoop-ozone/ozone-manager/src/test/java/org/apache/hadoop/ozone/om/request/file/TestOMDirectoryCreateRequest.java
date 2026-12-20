@@ -135,7 +135,7 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest =
         omDirectoryCreateRequest.preExecute(ozoneManager);
@@ -158,7 +158,7 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMException omException = assertThrows(OMException.class,
         () -> omDirectoryCreateRequest.preExecute(ozoneManager));
@@ -180,13 +180,13 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest =
         omDirectoryCreateRequest.preExecute(ozoneManager);
 
     omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
     omDirectoryCreateRequest.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse omClientResponse =
         omDirectoryCreateRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -220,12 +220,12 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
     OMRequest modifiedOmRequest =
         omDirectoryCreateRequest.preExecute(ozoneManager);
 
     omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
     omDirectoryCreateRequest.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse omClientResponse =
         omDirectoryCreateRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -243,13 +243,13 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest =
         omDirectoryCreateRequest.preExecute(ozoneManager);
 
     omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
 
     OMClientResponse omClientResponse =
         omDirectoryCreateRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -271,13 +271,13 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest =
         omDirectoryCreateRequest.preExecute(ozoneManager);
 
     omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
     OMRequestTestUtils.addVolumeToDB(volumeName, omMetadataManager);
 
     OMClientResponse omClientResponse =
@@ -308,13 +308,13 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest =
         omDirectoryCreateRequest.preExecute(ozoneManager);
 
     omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
     omDirectoryCreateRequest.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse omClientResponse =
         omDirectoryCreateRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -351,13 +351,13 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest =
         omDirectoryCreateRequest.preExecute(ozoneManager);
 
     omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
 
     OMClientResponse omClientResponse =
         omDirectoryCreateRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -393,13 +393,13 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest =
         omDirectoryCreateRequest.preExecute(ozoneManager);
 
     omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
 
     OMClientResponse omClientResponse =
         omDirectoryCreateRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -428,13 +428,13 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         OzoneFSUtils.addTrailingSlashIfNeeded(keyName));
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest =
         omDirectoryCreateRequest.preExecute(ozoneManager);
 
     omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
     omDirectoryCreateRequest.setUGI(UserGroupInformation.getCurrentUser());
 
     assertEquals(0L, omMetrics.getNumKeys());
@@ -479,13 +479,13 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         keyName);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest =
         omDirectoryCreateRequest.preExecute(ozoneManager);
 
     omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
     omDirectoryCreateRequest.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse omClientResponse =
         omDirectoryCreateRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -508,9 +508,9 @@ public class TestOMDirectoryCreateRequest {
     request.getCreateDirectoryRequestBuilder().getKeyArgsBuilder().setType(EC)
         .setEcReplicationConfig(OMRequestTestUtils.invalidEcReplicationConfig());
     OMRequest modifiedRequest =
-        new OMDirectoryCreateRequest(request.build(), getBucketLayout()).preExecute(ozoneManager);
+        new OMDirectoryCreateRequest(request.build(), getBucketLayout(), omMetadataManager).preExecute(ozoneManager);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(modifiedRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(modifiedRequest, getBucketLayout(), omMetadataManager);
     omDirectoryCreateRequest.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse response = omDirectoryCreateRequest.validateAndUpdateCache(ozoneManager, 100L);
     assertEquals(OzoneManagerProtocolProtos.Status.INVALID_REQUEST, response.getOMResponse().getStatus());
@@ -535,10 +535,10 @@ public class TestOMDirectoryCreateRequest {
     OMRequest omRequest = createDirectoryRequest(volumeName, bucketName,
         OzoneFSUtils.addTrailingSlashIfNeeded(keyName), aclList);
     OMDirectoryCreateRequest omDirectoryCreateRequest =
-        new OMDirectoryCreateRequest(omRequest, getBucketLayout());
+        new OMDirectoryCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest = omDirectoryCreateRequest.preExecute(ozoneManager);
-    omDirectoryCreateRequest = new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout());
+    omDirectoryCreateRequest = new OMDirectoryCreateRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
     omDirectoryCreateRequest.setUGI(UserGroupInformation.getCurrentUser());
 
     OMClientResponse omClientResponse = omDirectoryCreateRequest.validateAndUpdateCache(ozoneManager, 100L);

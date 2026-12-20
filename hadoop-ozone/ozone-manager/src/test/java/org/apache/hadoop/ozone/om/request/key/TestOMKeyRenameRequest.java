@@ -94,7 +94,7 @@ public class TestOMKeyRenameRequest extends OMKeyRequestTests {
   protected OMKeyRenameRequest createDeniedRenameRequest() {
     return new OMKeyRenameRequest(
         createRenameKeyRequest(volumeName, bucketName, fromKeyName, toKeyName),
-        getBucketLayout()) {
+        getBucketLayout(), omMetadataManager) {
       @Override
       protected void checkKeyAcls(OzoneManager ozoneManager, String volume,
           String bucket, String key, IAccessAuthorizer.ACLType aclType,
@@ -136,10 +136,11 @@ public class TestOMKeyRenameRequest extends OMKeyRequestTests {
     OMRequest request = createRenameKeyRequest(volumeName, bucketName, fromKeyName, toKeyName);
 
     OMException e = assertThrows(OMException.class,
-        () -> new OMKeyRenameRequest(requireFileSystemOptimized(request, true), layout).preExecute(ozoneManager));
+        () -> new OMKeyRenameRequest(requireFileSystemOptimized(request, true), layout, omMetadataManager)
+            .preExecute(ozoneManager));
     assertEquals(OMException.ResultCodes.NOT_SUPPORTED_OPERATION, e.getResult());
 
-    OMRequest served = new OMKeyRenameRequest(requireFileSystemOptimized(request, false), layout)
+    OMRequest served = new OMKeyRenameRequest(requireFileSystemOptimized(request, false), layout, omMetadataManager)
         .preExecute(ozoneManager);
     assertThat(served.getRenameKeyRequest().getRequireFileSystemOptimized()).isFalse();
   }
@@ -213,7 +214,7 @@ public class TestOMKeyRenameRequest extends OMKeyRequestTests {
         omMetadataManager);
 
     OMKeyRenameRequest omKeyRenameRequest =
-        new OMKeyRenameRequest(omRequest, getBucketLayout());
+        new OMKeyRenameRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMClientResponse omKeyRenameResponse =
         omKeyRenameRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -228,7 +229,7 @@ public class TestOMKeyRenameRequest extends OMKeyRequestTests {
         "not_exist_volume", "not_exist_bucket", fromKeyName, toKeyName);
 
     OMKeyRenameRequest omKeyRenameRequest =
-        new OMKeyRenameRequest(omRequest, getBucketLayout());
+        new OMKeyRenameRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMClientResponse omKeyRenameResponse =
         omKeyRenameRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -246,7 +247,7 @@ public class TestOMKeyRenameRequest extends OMKeyRequestTests {
     OMRequestTestUtils.addVolumeToDB(volumeName, omMetadataManager);
 
     OMKeyRenameRequest omKeyRenameRequest =
-        new OMKeyRenameRequest(omRequest, getBucketLayout());
+        new OMKeyRenameRequest(omRequest, getBucketLayout(), omMetadataManager);
 
     OMClientResponse omKeyRenameResponse =
         omKeyRenameRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -269,7 +270,7 @@ public class TestOMKeyRenameRequest extends OMKeyRequestTests {
         omMetadataManager);
 
     OMKeyRenameRequest omKeyRenameRequest =
-        new OMKeyRenameRequest(modifiedOmRequest, getBucketLayout());
+        new OMKeyRenameRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
 
     OMClientResponse omKeyRenameResponse =
         omKeyRenameRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -292,7 +293,7 @@ public class TestOMKeyRenameRequest extends OMKeyRequestTests {
         omMetadataManager);
 
     OMKeyRenameRequest omKeyRenameRequest =
-        new OMKeyRenameRequest(modifiedOmRequest, getBucketLayout());
+        new OMKeyRenameRequest(modifiedOmRequest, getBucketLayout(), omMetadataManager);
 
     OMClientResponse omKeyRenameResponse =
         omKeyRenameRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -354,7 +355,7 @@ public class TestOMKeyRenameRequest extends OMKeyRequestTests {
   }
 
   protected OMKeyRenameRequest getOMKeyRenameRequest(OMRequest omRequest) {
-    return new OMKeyRenameRequest(omRequest, getBucketLayout());
+    return new OMKeyRenameRequest(omRequest, getBucketLayout(), omMetadataManager);
   }
 
   protected String getDBKeyName(OmKeyInfo keyName) throws IOException {

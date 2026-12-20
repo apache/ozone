@@ -83,8 +83,8 @@ public class OMKeyCommitRequest extends OMKeyRequest {
   @VisibleForTesting
   private static final Logger LOG = LoggerFactory.getLogger(OMKeyCommitRequest.class);
 
-  public OMKeyCommitRequest(OMRequest omRequest, BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMKeyCommitRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -161,7 +161,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
     boolean bucketLockAcquired = false;
     Result result;
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     boolean isHSync = commitKeyRequest.hasHsync() && commitKeyRequest.getHsync();
     boolean isRecovery = commitKeyRequest.hasRecovery() && commitKeyRequest.getRecovery();
@@ -324,8 +324,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       // Same-client hsync re-commit does not consume namespace.
       if (keyToDelete != null && (isSameHsyncKey)) {
         correctedSpace -= keyToDelete.getReplicatedSize();
-        checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-            correctedSpace);
+        checkBucketQuotaInBytes(omBucketInfo, correctedSpace);
       } else if (keyToDelete != null && !omBucketInfo.getIsVersionEnabled()) {
         RepeatedOmKeyInfo oldVerKeyInfo = getOldVersionsToCleanUp(
             keyToDelete, omBucketInfo.getObjectID(), trxnLogIndex);
@@ -361,8 +360,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
           }
         }
         checkBucketQuotaInNamespace(omBucketInfo, 1L);
-        checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-            correctedSpace);
+        checkBucketQuotaInBytes(omBucketInfo, correctedSpace);
         // Subtract the size of blocks to be overwritten.
         omBucketInfo.decrUsedNamespace(totalNamespace, true);
         // Subtract the used namespace of empty overwritten keys.
@@ -371,8 +369,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         omBucketInfo.incrUsedNamespace(1L);
       } else {
         checkBucketQuotaInNamespace(omBucketInfo, 1L);
-        checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-            correctedSpace);
+        checkBucketQuotaInBytes(omBucketInfo, correctedSpace);
         omBucketInfo.incrUsedNamespace(1L);
       }
       // let the uncommitted blocks pretend as key's old version blocks

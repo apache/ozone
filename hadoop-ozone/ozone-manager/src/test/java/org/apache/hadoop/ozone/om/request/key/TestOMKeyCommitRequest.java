@@ -1240,7 +1240,7 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
 
   @Nonnull
   protected OMKeyCommitRequest getOmKeyCommitRequest(OMRequest omRequest) {
-    return new OMKeyCommitRequest(omRequest, BucketLayout.DEFAULT);
+    return new OMKeyCommitRequest(omRequest, BucketLayout.DEFAULT, omMetadataManager);
   }
 
   protected void verifyKeyName(OmKeyInfo omKeyInfo) {
