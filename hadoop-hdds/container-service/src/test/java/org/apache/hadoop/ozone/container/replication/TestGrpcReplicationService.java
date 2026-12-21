@@ -239,8 +239,6 @@ class TestGrpcReplicationService {
 
     // WHEN
     pushReplicator.replicate(task);
-    // let the receiver finish handling the call
-    replicationServer.stop();
 
     // THEN
     assertEquals(Status.FAILED, task.getStatus());
