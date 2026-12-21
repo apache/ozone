@@ -68,6 +68,7 @@ die() {
     print_summary
   fi
   echo "ERROR: $*" >&2
+  FINISHED=1
   exit 2
 }
 
@@ -305,6 +306,8 @@ extract() {
     rm -rf "${dest}.tmp"
     return 1
   fi
+  # Entries without read permission would make find and cmp fail.
+  chmod -R u+rwX "${dest}.tmp"
   mv "${dest}.tmp" "${dest}"
 }
 
@@ -603,6 +606,16 @@ check_src() {
     record src FAIL "pom.xml with -SNAPSHOT: $(short_list "${out}/snapshot-poms.txt")"
     failed=1
   fi
+  local missing="" f
+  for f in LICENSE.txt NOTICE.txt pom.xml; do
+    if [[ ! -f "${SRC_DIR}/${f}" ]]; then
+      missing+="${f} "
+    fi
+  done
+  if [[ -n "${missing}" ]]; then
+    record src FAIL "missing: ${missing% }"
+    failed=1
+  fi
 
   # Binary files are allowed only if they are in the git tag too.
   list_binary_files "${SRC_DIR}" > "${out}/binary.txt"
@@ -644,6 +657,10 @@ check_tag() {
   LC_ALL=C comm -12 "${out}/src-files.txt" "${out}/tag-files.txt" > "${out}/both.txt"
   LC_ALL=C comm -23 "${out}/src-files.txt" "${out}/tag-files.txt" > "${out}/only-src.txt"
   LC_ALL=C comm -13 "${out}/src-files.txt" "${out}/tag-files.txt" > "${out}/only-tag.txt"
+  if [[ ! -s "${out}/both.txt" ]]; then
+    record tag FAIL "no file in common with ${TAG_NAME}"
+    failed=1
+  fi
   : > "${out}/differ.txt"
   : > "${out}/unexpected.txt"
   : > "${out}/generated.txt"
@@ -853,9 +870,25 @@ native_value() {
   awk -F: -v name="$2" '{ key = $1; gsub(/ /, "", key) } key == name { split($2, v, " "); print v[1]; exit }' "$1"
 }
 
+# Status 0 if signatures or checksums recorded a FAIL: the tarballs may not
+# be what the release manager built, so their code should not be run.
+rc_unverified() {
+  local i
+  for ((i = 0; i < ${#RESULT_CHECK[@]}; i++)); do
+    if [[ "${RESULT_STATUS[i]}" == FAIL ]] && [[ "${RESULT_CHECK[i]}" == signatures || "${RESULT_CHECK[i]}" == checksums ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 check_runtime() {
   if [[ "$(linux_runner)" == none ]]; then
     record runtime SKIPPED "needs Linux amd64 (with JDK 17+ and Maven) or Docker"
+    return 0
+  fi
+  if rc_unverified; then
+    record runtime SKIPPED "signatures or checksums failed, not running code from the RC"
     return 0
   fi
   ensure_bin || return 0
@@ -955,19 +988,23 @@ resume_module() {
 }
 
 # Prints how to run a Maven command in the build tree by hand, the same way
-# run_linux would.
+# run_linux would. It creates the build-done marker only if Maven succeeds.
 manual_mvn_command() {
   local src="build/ozone-${VERSION}-src"
   if [[ "$(linux_runner)" == host ]]; then
-    echo "cd ${WORK_DIR}/${src} && mvn -B -Dmaven.repo.local=${WORK_DIR}/m2 $*"
+    echo "cd $(printf '%q' "${WORK_DIR}/${src}") && mvn -B -Dmaven.repo.local=$(printf '%q' "${WORK_DIR}/m2") $* && touch $(printf '%q' "${WORK_DIR}/build-done")"
   else
-    echo "docker run --rm -it --platform linux/amd64 -v ${WORK_DIR}:/work -w /work/${src} ${IMAGE} mvn -B -Dmaven.repo.local=/work/m2 $*"
+    echo "docker run --rm -it --platform linux/amd64 -v $(printf '%q' "${WORK_DIR}:/work") -w /work/${src} ${IMAGE} bash -c 'mvn -B -Dmaven.repo.local=/work/m2 $* && touch /work/build-done'"
   fi
 }
 
 check_build() {
   if [[ "$(linux_runner)" == none ]]; then
     record build SKIPPED "needs Linux amd64 (with JDK 17+ and Maven) or Docker"
+    return 0
+  fi
+  if rc_unverified; then
+    record build SKIPPED "signatures or checksums failed, not running code from the RC"
     return 0
   fi
   ensure_artifacts
@@ -1009,13 +1046,15 @@ check_build() {
     record rat PASS "$(cat "${WORK_DIR}/rat-count") modules, no files without license header"
   fi
 
-  if [[ -f "${dist}" ]]; then
+  # The marker, not the tarball: modules after the dist module may have failed.
+  if [[ -f "${WORK_DIR}/build-done" ]] && [[ -f "${dist}" ]]; then
     record build PASS "reusing existing build output ${dist}"
     return 0
   fi
   echo "Building from the src tarball with an empty Maven repo (takes a while), log: ${WORK_DIR}/build.log" >&2
   if run_linux "" "${WORK_DIR}" "cd \"\$WORK/${src}\" && mvn -B -Dmaven.repo.local=\"\$WORK/m2\" clean install ${build_args}" \
       > "${WORK_DIR}/build.log" 2>&1 && [[ -f "${dist}" ]]; then
+    touch "${WORK_DIR}/build-done"
     record build PASS "mvn clean install ${build_args} in $(( (SECONDS - start) / 60 )) min, m2 $(du -sh "${WORK_DIR}/m2" | cut -f1)"
     return 0
   fi
@@ -1078,8 +1117,17 @@ check_size() {
 }
 
 cleanup() {
+  local rc=$?
   if [[ -n "${WORK_DIR:-}" ]] && [[ -d "${WORK_DIR}/gnupg" ]]; then
     gpgconf --homedir "${WORK_DIR}/gnupg" --kill gpg-agent >/dev/null 2>&1 || true
+  fi
+  # A command failed under set -e: show what ran so far, never a plain exit 1.
+  if [[ -z "${FINISHED:-}" ]]; then
+    if [[ ${#RESULT_CHECK[@]} -gt 0 ]]; then
+      print_summary
+    fi
+    echo "ERROR: unexpected failure (exit code ${rc}), later checks did not run" >&2
+    exit 2
   fi
 }
 
@@ -1100,6 +1148,7 @@ main() {
 
   print_summary
   echo "Work dir: ${WORK_DIR}"
+  FINISHED=1
   exit "$(exit_status)"
 }
 

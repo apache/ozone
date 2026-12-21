@@ -395,3 +395,98 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   run grep -E '^docs \(KB\) +[0-9]+ +0 ' "${BATS_TEST_TMPDIR}/w/size.txt"
   assert_success
 }
+
+make_tag_repo() {  # a local git repo with tag ozone-9.9.9-RC0
+  r="${BATS_TEST_TMPDIR}/repo"
+  git init -q "$r"
+  printf 'x\n' > "$r/A.java"
+  git -C "$r" add A.java
+  git -C "$r" -c user.name=t -c user.email=t@t commit -q -m init
+  git -C "$r" tag ozone-9.9.9-RC0
+  GIT_URL="$r"
+}
+
+@test "tag is FAIL when the src tarball shares no file with the tag" {
+  make_tag_repo
+  make_fake_rc hdds-common-9.9.9.jar
+  ensure_artifacts
+  check_tag
+  run print_summary
+  assert_line --regexp '^tag +FAIL .*no file in common'
+  refute_line --regexp '^tag +PASS'
+}
+
+@test "src is FAIL without LICENSE.txt, NOTICE.txt and pom.xml" {
+  make_fake_rc hdds-common-9.9.9.jar
+  ensure_artifacts
+  check_src
+  run print_summary
+  assert_line --regexp '^src +FAIL .*missing: LICENSE.txt NOTICE.txt pom.xml'
+}
+
+@test "a directory without read permission in the src tarball does not stop the checks" {
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$t/src"
+  python3 -I - "$t/src/ozone-9.9.9-src.tar.gz" <<'PY'
+import io, sys, tarfile
+with tarfile.open(sys.argv[1], "w:gz") as tf:
+    for name, mode in (("ozone-9.9.9-src", 0o755), ("ozone-9.9.9-src/locked", 0o000)):
+        ti = tarfile.TarInfo(name); ti.type = tarfile.DIRTYPE; ti.mode = mode; tf.addfile(ti)
+    data = b"x\n"; ti = tarfile.TarInfo("ozone-9.9.9-src/locked/f.txt"); ti.size = len(data)
+    tf.addfile(ti, io.BytesIO(data))
+PY
+  run bash -c "source dev-support/release/verify-rc.sh; set -euo pipefail
+    parse_args --only src --source '$t/src' --work-dir '$t/w' 9.9.9 0; init_work_dir
+    ensure_artifacts; check_src; print_summary"
+  assert_success
+  assert_line --regexp '^src +FAIL .*missing: LICENSE.txt'
+}
+
+@test "an unexpected error still prints the summary and exits 2" {
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$t/src"
+  run bash -c "source dev-support/release/verify-rc.sh
+    check_src() { record src INFO started; false; }
+    set -euo pipefail
+    main --only src --source '$t/src' --work-dir '$t/w' 9.9.9 0"
+  assert_failure 2
+  assert_line --regexp '^src +INFO +started'
+  assert_output --partial 'ERROR: unexpected failure'
+}
+
+@test "build output is reused only after a successful build" {
+  export VERIFY_RC_RUNNER=host
+  make_fake_rc hdds-common-9.9.9.jar
+  ensure_artifacts
+  w="${BATS_TEST_TMPDIR}/w"
+  mkdir -p "$w/build/ozone-9.9.9-src/hadoop-ozone/dist/target"
+  touch "$w/build/ozone-9.9.9-src/hadoop-ozone/dist/target/ozone-9.9.9.tar.gz" "$w/rat-done" "$w/rat-report.txt"
+  echo 1 > "$w/rat-count"
+  run_linux() { return 1; }
+  check_build
+  run print_summary
+  refute_line --regexp '^build +PASS'
+  touch "$w/build-done"
+  RESULT_CHECK=(); RESULT_STATUS=(); RESULT_MSG=()
+  check_build
+  run print_summary
+  assert_line --regexp '^build +PASS .*reusing'
+}
+
+@test "runtime and build do not run RC code after a signature FAIL" {
+  export VERIFY_RC_RUNNER=host
+  parse_args --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
+  init_work_dir
+  record signatures FAIL "bad signature"
+  ensure_bin() { echo "ensure_bin called" >&2; return 1; }
+  ensure_artifacts() { echo "ensure_artifacts called" >&2; return 1; }
+  run check_runtime
+  refute_output --partial called
+  run check_build
+  refute_output --partial called
+  check_runtime
+  check_build
+  run print_summary
+  assert_line --regexp '^runtime +SKIPPED .*signatures or checksums'
+  assert_line --regexp '^build +SKIPPED .*signatures or checksums'
+}
