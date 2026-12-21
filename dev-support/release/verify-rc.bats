@@ -490,3 +490,22 @@ PY
   assert_line --regexp '^runtime +SKIPPED .*signatures or checksums'
   assert_line --regexp '^build +SKIPPED .*signatures or checksums'
 }
+
+@test "parse_ratis_and_repo reads the Ratis version and source repository" {
+  f="${BATS_TEST_TMPDIR}/version.txt"
+  printf '2.3.0(Kenai Fjords)\n\nSource code repository https://github.com/apache/ozone.git -r d558\nWith Apache Ratis: 3.3.1 from 379c\n\nUsing HDDS 2.3.0\nSource code repository https://github.com/other/ozone.git -r d558\n' > "$f"
+  run parse_ratis_and_repo "$f"
+  assert_output '3.3.1|https://github.com/apache/ozone.git'
+}
+
+@test "Ratis SNAPSHOT or a fork repository is FAIL, an unknown repository is WARNING" {
+  parse_args 2.3.0 0
+  check_version_details '3.3.1|https://github.com/apache/ozone.git'
+  check_version_details '3.4.0-SNAPSHOT|https://github.com/someone/ozone.git'
+  check_version_details '3.3.1|Unknown'
+  run print_summary
+  assert_line --regexp '^runtime +PASS .*Ratis 3.3.1, repository https://github.com/apache/ozone.git'
+  assert_line --regexp '^runtime +FAIL .*Ratis 3.4.0-SNAPSHOT'
+  assert_line --regexp '^runtime +FAIL .*repository https://github.com/someone/ozone.git is not apache/ozone'
+  assert_line --regexp '^runtime +WARNING .*repository Unknown'
+}

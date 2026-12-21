@@ -865,6 +865,35 @@ parse_ozone_version() {
   echo "${version}|${release}|${commit}"
 }
 
+# Prints "Ratis version|source repository" from "ozone version" output.
+parse_ratis_and_repo() {
+  local ratis repo
+  ratis="$(sed -n 's/^With Apache Ratis: \([^ ]*\).*/\1/p' "$1" | head -n 1)"
+  repo="$(sed -n 's/^Source code repository \([^ ]*\) .*/\1/p' "$1" | head -n 1)"
+  echo "${ratis}|${repo}"
+}
+
+# The release guide asks for a released Ratis and a build from apache/ozone.
+check_version_details() {
+  local ratis repo
+  IFS='|' read -r ratis repo <<< "$1"
+  local failed=0
+  if [[ -z "${ratis}" ]] || [[ "${ratis}" == *SNAPSHOT* ]]; then
+    record runtime FAIL "ozone version reports Ratis ${ratis:-unknown}, expected a released version"
+    failed=1
+  fi
+  if [[ "${repo}" == Unknown ]] || [[ -z "${repo}" ]]; then
+    record runtime WARNING "ozone version reports source repository ${repo:-missing}"
+    failed=1
+  elif [[ ! "${repo}" =~ github\.com[:/]apache/ozone(\.git)?$ ]]; then
+    record runtime FAIL "ozone version: repository ${repo} is not apache/ozone"
+    failed=1
+  fi
+  if [[ ${failed} -eq 0 ]]; then
+    record runtime PASS "ozone version: Ratis ${ratis}, repository ${repo}"
+  fi
+}
+
 # Prints true/false for one library in "ozone debug checknative" output.
 native_value() {
   awk -F: -v name="$2" '{ key = $1; gsub(/ /, "", key) } key == name { split($2, v, " "); print v[1]; exit }' "$1"
@@ -931,6 +960,10 @@ check_runtime() {
   else
     record runtime PASS "ozone version ${version} (${release})"
     record runtime INFO "commit ${commit:-unknown} not compared: no tag"
+  fi
+
+  if [[ -n "${version}" ]]; then
+    check_version_details "$(parse_ratis_and_repo "${out}/version.txt")"
   fi
 
   value="$(native_value "${out}/checknative.txt" rocks-tools 2>/dev/null)" || true
