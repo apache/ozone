@@ -137,8 +137,9 @@ setup() {
   for f in ozone-9.9.9-src.tar.gz ozone-9.9.9.tar.gz; do
     echo "$f" > "$d/$f"
   done
-  (cd "$d" && shasum -a 512 ozone-9.9.9-src.tar.gz > ozone-9.9.9-src.tar.gz.sha512 \
-    && shasum -a 512 ozone-9.9.9-src.tar.gz > ozone-9.9.9.tar.gz.sha512)
+  sum="$(sha512_hex "$d/ozone-9.9.9-src.tar.gz")"
+  echo "${sum}  ozone-9.9.9-src.tar.gz" > "$d/ozone-9.9.9-src.tar.gz.sha512"
+  echo "${sum}  ozone-9.9.9-src.tar.gz" > "$d/ozone-9.9.9.tar.gz.sha512"
   parse_args --only checksums --source "$d" --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
   init_work_dir
   ensure_artifacts
@@ -615,4 +616,14 @@ run_main_with() {  # $1 = body of check_src; runs main to the end
   run print_summary
   assert_line --regexp '^runtime +FAIL .*Ratis unknown'
   assert_line --regexp '^runtime +PASS .*Ratis 3.2.1'
+}
+
+@test "on the host, RC code sees paths without spaces" {
+  export VERIFY_RC_RUNNER=host
+  ro="${BATS_TEST_TMPDIR}/r o"
+  rw="${BATS_TEST_TMPDIR}/r w"
+  mkdir -p "$ro" "$rw"
+  echo marker > "$ro/file"
+  run_linux "$ro" "$rw" 'case "$REL$WORK" in *" "*) exit 3 ;; esac; cat "$REL/file" > "$WORK/out"'
+  [ "$(cat "$rw/out")" = marker ]
 }

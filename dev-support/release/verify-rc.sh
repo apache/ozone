@@ -843,7 +843,17 @@ run_linux() {
   local rw="$2"
   local script="$3"
   if [[ "$(linux_runner)" == host ]]; then
-    REL="${ro}" WORK="${rw}" run_cmd bash -c "${script}"
+    # Ozone's launcher scripts break on paths with spaces, so give the
+    # script symlinks without them, like the /rel and /work mounts below.
+    local links rc=0
+    links="$(mktemp -d /tmp/verify-rc-links.XXXXXX)"
+    ln -s "${rw}" "${links}/work"
+    if [[ -n "${ro}" ]]; then
+      ln -s "${ro}" "${links}/rel"
+    fi
+    REL="${ro:+${links}/rel}" WORK="${links}/work" run_cmd bash -c "${script}" || rc=$?
+    rm -rf "${links}"
+    return "${rc}"
   else
     ensure_image
     local args=(--rm --platform linux/amd64 -v "${rw}:/work" -e WORK=/work -w /work)
@@ -925,7 +935,7 @@ check_runtime() {
   rm -rf "${out}"
   mkdir -p "${out}"
   run_linux "${BIN_DIR}" "${out}" '
-    export OZONE_LOG_DIR="$WORK/logs"
+    export OZONE_HOME="$REL" OZONE_LOG_DIR="$WORK/logs"
     "$REL/bin/ozone" version > "$WORK/version.txt" 2>&1
     echo "$?" > "$WORK/version.rc"
     "$REL/bin/ozone" debug checknative > "$WORK/checknative.txt" 2>&1
@@ -1167,7 +1177,7 @@ cleanup() {
 main() {
   FINISHED=""
   parse_args "$@"
-  require_tools curl gpg tar git perl
+  require_tools curl gpg tar git perl cmp diff
   trap cleanup EXIT
   init_work_dir
   echo "Verifying Ozone ${VERSION} RC${RC} from ${SOURCE}" >&2
