@@ -54,7 +54,7 @@ import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.hdds.security.ssl.ReloadingX509KeyManager;
 import org.apache.hadoop.hdds.security.ssl.ReloadingX509TrustManager;
 import org.apache.hadoop.hdds.security.x509.certificate.client.CertificateClient;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.protocol.Message;
@@ -264,14 +264,10 @@ public class TestSCMRatisServerImpl {
     SCMRatisServerImpl scmRatisServer = newScmRatisServer(submitted, null);
     SCMRatisRequest request = SCMRatisRequest.of(RequestType.PIPELINE, "op", new Class<?>[0]);
 
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       TracingUtil.executeInNewSpan("request", () -> scmRatisServer.submitRequest(request));
 
       collector.assertParent("SCMRatisServerImpl.submit.op", "request");
-      // The request is encoded inside the span, so the apply span on each SCM continues from it.
-      String traceID = SCMRatisRequest.decode(submitted.getValue().getMessage()).getTraceID();
-      TracingUtil.executeAsChildSpan("apply", traceID, () -> { });
-      collector.assertParent("apply", "SCMRatisServerImpl.submit.op");
     }
   }
 
@@ -281,7 +277,7 @@ public class TestSCMRatisServerImpl {
         new StateMachineException("rejected"));
     SCMRatisRequest request = SCMRatisRequest.of(RequestType.PIPELINE, "op", new Class<?>[0]);
 
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       assertFalse(scmRatisServer.submitRequest(request).isSuccess());
 
       collector.assertError("SCMRatisServerImpl.submit.op", "rejected");

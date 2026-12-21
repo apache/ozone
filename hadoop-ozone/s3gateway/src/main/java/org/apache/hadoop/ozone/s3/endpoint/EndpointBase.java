@@ -85,7 +85,6 @@ import javax.ws.rs.core.Response;
 import net.jcip.annotations.Immutable;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
@@ -833,8 +832,7 @@ public abstract class EndpointBase {
   /**
    * Parse the key and bucket name from copy header.
    */
-  public static Pair<String, String> parseSourceHeader(String copyHeader)
-      throws OS3Exception {
+  public static CopySource parseSourceHeader(String copyHeader) throws OS3Exception {
     String header = copyHeader;
     if (header.startsWith("/")) {
       header = copyHeader.substring(1);
@@ -850,7 +848,7 @@ public abstract class EndpointBase {
     try {
       String bucket = header.substring(0, pos);
       String key = urlDecode(header.substring(pos + 1));
-      return Pair.of(bucket, key);
+      return new CopySource(bucket, key);
     } catch (UnsupportedEncodingException e) {
       OS3Exception ex = newError(INVALID_ARGUMENT, header, e);
       ex.setErrorMessage("Copy Source header could not be url-decoded");

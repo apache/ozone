@@ -65,6 +65,8 @@
         <include>README.md</include>
         <include>HISTORY.md</include>
         <include>SECURITY.md</include>
+        <include>THREAT_MODEL.md</include>
+        <include>AGENTS.md</include>
         <include>CONTRIBUTING.md</include>
       </includes>
     </fileSet>

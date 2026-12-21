@@ -38,11 +38,14 @@ import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.context.Scope;
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -66,6 +69,7 @@ import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails.Port;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.PipelineCreateInfoProto;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ClosePipelineInfo;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.PipelineAction;
@@ -77,6 +81,8 @@ import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.hdds.security.x509.certificate.client.CertificateClient;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.HddsServerUtil;
+import org.apache.hadoop.hdds.utils.db.Table;
+import org.apache.hadoop.hdds.utils.db.TableIterator;
 import org.apache.hadoop.ozone.HddsDatanodeService;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -147,6 +153,12 @@ public final class XceiverServerRatis implements XceiverServerSpi {
   private final ClientId clientId = ClientId.randomId();
   /** The {@link ReplicationType} of the groups being added by {@link #addGroup}. */
   private final ConcurrentMap<RaftGroupId, ReplicationType> addingGroups = new ConcurrentHashMap<>();
+  /**
+   * The persisted {@link PipelineCreateInfoProto} of the groups, for reloading the groups on restart.
+   * Only {@link ReplicationType#CHAINED} is written; a group without an entry is {@link ReplicationType#RATIS}.
+   * It is null when the container set is read-only.
+   */
+  private final Table<PipelineID, PipelineCreateInfoProto> pipelineCreateInfoTable;
   private final StateContext context;
   private boolean isStarted = false;
   private final DatanodeDetails datanodeDetails;
@@ -203,6 +215,8 @@ public final class XceiverServerRatis implements XceiverServerSpi {
     this.context = context;
     this.dispatcher = dispatcher;
     this.containerController = containerController;
+    this.pipelineCreateInfoTable = containerController == null ? null
+        : containerController.getPipelineCreateInfoTable();
     String threadNamePrefix = datanodeDetails.threadNamePrefix();
     chunkExecutors = createChunkExecutors(conf, threadNamePrefix);
     shouldDeleteRatisLogDirectory =
@@ -260,7 +274,21 @@ public final class XceiverServerRatis implements XceiverServerSpi {
     if (adding != null) {
       return adding;
     }
-    // The group is reloaded on restart or added by a peer.
+    // The group is reloaded on restart or added by a peer (only RATIS adds groups to the peers).
+    // check pipelineCreateInfoTable
+    if (pipelineCreateInfoTable != null) {
+      final PipelineCreateInfoProto info;
+      try {
+        info = pipelineCreateInfoTable.get(PipelineID.valueOf(gid.getUuid()));
+      } catch (IOException e) {
+        // Do not fall back to RATIS: a CHAINED group must not be loaded as a RATIS group.
+        throw new UncheckedIOException("Failed to get the PipelineCreateInfo of " + gid, e);
+      }
+      if (info != null && info.hasReplicationType()) {
+        return info.getReplicationType();
+      }
+    }
+    // check containers
     if (containerController != null) {
       final String pipelineId = gid.getUuid().toString();
       for (Container<?> container : containerController.getContainers()) {
@@ -272,6 +300,51 @@ public final class XceiverServerRatis implements XceiverServerSpi {
     }
     LOG.debug("{}: ReplicationType not found, use {}", gid, RATIS);
     return RATIS;
+  }
+
+  private boolean hasGroup(RaftGroupId groupId) {
+    for (RaftGroupId id : server.getGroupIds()) {
+      if (id.equals(groupId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Delete the persisted {@link PipelineCreateInfoProto} of the given group, if there is any. */
+  private void deletePipelineCreateInfo(RaftGroupId groupId) {
+    if (pipelineCreateInfoTable == null) {
+      return;
+    }
+    final PipelineID pipelineID = PipelineID.valueOf(groupId.getUuid());
+    try {
+      if (pipelineCreateInfoTable.isExist(pipelineID)) {
+        pipelineCreateInfoTable.delete(pipelineID);
+      }
+    } catch (IOException e) {
+      // The stale entry will be removed on restart.
+      LOG.warn("Failed to delete the PipelineCreateInfo of {}", groupId, e);
+    }
+  }
+
+  /** Delete the persisted {@link PipelineCreateInfoProto}s of the groups that no longer exist, e.g. due to a crash. */
+  private void deleteStalePipelineCreateInfos() {
+    if (pipelineCreateInfoTable == null) {
+      return;
+    }
+    final Set<RaftGroupId> groupIds = new HashSet<>();
+    server.getGroupIds().forEach(groupIds::add);
+    try (TableIterator<PipelineID, PipelineID> i = pipelineCreateInfoTable.keyIterator()) {
+      while (i.hasNext()) {
+        final PipelineID pipelineID = i.next();
+        if (!groupIds.contains(pipelineID.getGroupId())) {
+          pipelineCreateInfoTable.delete(pipelineID);
+          LOG.info("Deleted the stale PipelineCreateInfo for {}", pipelineID);
+        }
+      }
+    } catch (IOException e) {
+      LOG.warn("Failed to iterate pipelineCreateInfoTable", e);
+    }
   }
 
   /**
@@ -608,6 +681,7 @@ public final class XceiverServerRatis implements XceiverServerSpi {
         executor.prestartAllCoreThreads();
       }
       server.start();
+      deleteStalePipelineCreateInfos();
       closeChainedPipelines();
 
       RaftServerRpc serverRpc = server.getServerRpc();
@@ -853,12 +927,23 @@ public final class XceiverServerRatis implements XceiverServerSpi {
     GroupManagementRequest request = GroupManagementRequest.newAdd(
         clientId, server.getId(), nextCallId(), group);
 
+    if (type == CHAINED) {
+      if (pipelineCreateInfoTable == null) {
+        throw new IOException("Failed to create CHAINED containers since pipelineCreateInfoTable == null");
+      }
+      // Persist the type before adding the group, so that the group is reloaded as CHAINED on restart.
+      pipelineCreateInfoTable.put(pipelineID, PipelineCreateInfoProto.newBuilder().setReplicationType(type).build());
+    }
+
     final RaftClientReply reply;
     // groupManagement calls getStateMachine(groupId) before it returns.
     addingGroups.put(groupId, type);
     try {
       reply = server.groupManagement(request);
     } catch (Exception e) {
+      if (type == CHAINED && !hasGroup(groupId)) {
+        deletePipelineCreateInfo(groupId);
+      }
       throw new IOException(e.getMessage(), e);
     } finally {
       addingGroups.remove(groupId);
@@ -881,6 +966,8 @@ public final class XceiverServerRatis implements XceiverServerSpi {
       throw new IOException(e.getMessage(), e);
     }
     processReply(reply);
+    // Delete the info after removing the group, so that a crash in between leaves only a stale entry.
+    deletePipelineCreateInfo(groupId);
   }
 
   public void removeGroup(RaftGroupId groupId, GrpcTlsConfig tlsConfig) throws IOException {

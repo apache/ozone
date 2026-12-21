@@ -51,7 +51,7 @@ public interface Table<KEY, VALUE> {
   void put(KEY key, VALUE value) throws RocksDatabaseException, CodecException;
 
   /**
-   * Puts a key-value pair into the store as part of a bath operation.
+   * Puts a key-value pair into the store as part of a batch operation.
    *
    * @param batch the batch operation
    * @param key metadata key

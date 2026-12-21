@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.om.helpers;
 
+import jakarta.annotation.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -41,12 +42,20 @@ public class OmMultipartUploadListParts {
 
   private final List<OmPartInfo> partInfoList = new ArrayList<>();
 
+  private LifecycleAbortInfo lifecycleAbortInfo;
+
   public OmMultipartUploadListParts(ReplicationConfig replicationConfig,
       int nextMarker, boolean truncate) {
     this.replicationConfig = replicationConfig;
 
     this.nextPartNumberMarker = nextMarker;
     this.truncated = truncate;
+  }
+
+  public OmMultipartUploadListParts(ReplicationConfig replicationConfig, int nextMarker, boolean truncate,
+      @Nullable LifecycleAbortInfo lifecycleAbortInfo) {
+    this(replicationConfig, nextMarker, truncate);
+    this.lifecycleAbortInfo = lifecycleAbortInfo;
   }
 
   public void addPart(OmPartInfo partInfo) {
@@ -67,6 +76,15 @@ public class OmMultipartUploadListParts {
 
   public ReplicationConfig getReplicationConfig() {
     return replicationConfig;
+  }
+
+  /**
+   * Returns when the multipart upload becomes eligible for abort under the bucket lifecycle configuration, or null
+   * if no rule applies to it.
+   */
+  @Nullable
+  public LifecycleAbortInfo getLifecycleAbortInfo() {
+    return lifecycleAbortInfo;
   }
 
   public void addPartList(List<OmPartInfo> partInfos) {

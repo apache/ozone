@@ -123,6 +123,7 @@ import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.helpers.WithMetadata;
+import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.lock.HierarchicalResourceLockManager;
 import org.apache.hadoop.ozone.om.lock.IOzoneManagerLock;
 import org.apache.hadoop.ozone.om.lock.OmReadOnlyLock;
@@ -831,6 +832,24 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
     return true;
   }
 
+  @Override
+  public Map<Long, Set<Long>> getCachedChildren(Set<Long> parentIds) {
+    Map<Long, Set<Long>> children = new HashMap<>();
+    addCachedChildren(getDirectoryTable(), parentIds, children);
+    addCachedChildren(getFileTable(), parentIds, children);
+    return children;
+  }
+
+  private static <T extends WithParentObjectId> void addCachedChildren(Table<String, T> table, Set<Long> parentIds,
+      Map<Long, Set<Long>> children) {
+    table.cacheIterator().forEachRemaining(entry -> {
+      T child = entry.getValue().getCacheValue();
+      if (child != null && parentIds.contains(child.getParentObjectID())) {
+        children.computeIfAbsent(child.getParentObjectID(), id -> new HashSet<>()).add(child.getObjectID());
+      }
+    });
+  }
+
   /**
    * Checks if a key starting with a given keyPrefix exists in the table cache.
    *
@@ -1512,6 +1531,14 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
               !openKeyInfo.getMetadata().containsKey(OzoneConsts.LEASE_RECOVERY)) {
             // add hsync'ed keys
             final OmKeyInfo info = kt.get(openKey.getKeyTableDBKey());
+            if (info == null) {
+              // the hsync'ed key is gone from keyTable without its open key being marked, nothing left to commit
+              LOG.warn("Potentially inconsistent DB state: hsync'ed open key {} has no key table entry, deleting it",
+                  dbOpenKeyName);
+              expiredKeys.addOpenKey(openKeyInfo, dbOpenKeyName);
+              num++;
+              continue;
+            }
             // Set keyName from openFileTable which contains keyName with full path like(/a/b/c/d/e/file1),
             // which is required in commit key request.
             // Whereas fileTable contains only leaf in keyName(like file1) and so cannot be used in commit request.

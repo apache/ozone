@@ -78,7 +78,10 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.Maps;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.PrivilegedExceptionAction;
@@ -103,7 +106,6 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension.EncryptedKeyVersion;
@@ -122,6 +124,7 @@ import org.apache.hadoop.hdds.scm.net.NodeImpl;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.storage.BlockLocationInfo;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenSecretManager;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.BackgroundService;
 import org.apache.hadoop.hdds.utils.db.StringCodec;
 import org.apache.hadoop.hdds.utils.db.Table;
@@ -140,6 +143,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketEncryptionKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -158,6 +162,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
@@ -537,10 +542,17 @@ public class KeyManagerImpl implements KeyManager {
         new PrivilegedExceptionAction<EncryptedKeyVersion>() {
           @Override
           public EncryptedKeyVersion run() throws IOException {
-            try {
+            final Span span = TracingUtil.createInternalSpan("KeyProviderCryptoExtension.generateEncryptedKey");
+            try (Scope ignored = span.makeCurrent()) {
               return getKMSProvider().generateEncryptedKey(ezKeyName);
             } catch (GeneralSecurityException e) {
+              TracingUtil.recordError(span, e);
               throw new IOException(e);
+            } catch (IOException e) {
+              TracingUtil.recordError(span, e);
+              throw e;
+            } finally {
+              span.end();
             }
           }
         });
@@ -630,15 +642,7 @@ public class KeyManagerImpl implements KeyManager {
     if (partNumberParam > 0) {
       OmKeyLocationInfoGroup latestLocationVersion = value.getLatestVersionLocations();
       if (latestLocationVersion != null && latestLocationVersion.isMultipartKey()) {
-        List<OmKeyLocationInfo> currentLocations = latestLocationVersion.getBlocksLatestVersionOnly()
-                .stream()
-                .filter(it -> it.getPartNumber() == partNumberParam)
-                .collect(Collectors.toList());
-
-        // A requested part number that has no blocks does not exist in this
-        // object, so it is out of range. Once MULTIPART_PART_RENUMBERING is
-        // finalized, parts are renumbered to 1..N at completion; keys completed
-        // before that may still carry non-contiguous part numbers.
+        List<OmKeyLocationInfo> currentLocations = latestLocationVersion.getBlocksForPart(partNumberParam);
         if (currentLocations.isEmpty()) {
           throw new OMException("Cannot read part " + partNumberParam
               + " of key " + keyName + " because it does not exist",
@@ -1129,6 +1133,7 @@ public class KeyManagerImpl implements KeyManager {
   }
 
   @Override
+  @SuppressWarnings("methodlength")
   public OmMultipartUploadListParts listParts(String volumeName,
       String bucketName, String keyName, String uploadID,
       int partNumberMarker, int maxParts)  throws IOException {
@@ -1159,6 +1164,8 @@ public class KeyManagerImpl implements KeyManager {
         throw new OMException("No Such Multipart upload exists for this key.",
             ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR);
       } else {
+        LifecycleAbortInfo lifecycleAbortInfo =
+            getLifecycleAbortInfo(volumeName, bucketName, keyName, uploadID, bucketLayout, multipartKeyInfo);
         if (multipartKeyInfo.getSchemaVersion()
             == OmMultipartKeyInfo.SPLIT_PARTS_TABLE_SCHEMA_VERSION) {
           SortedMap<Integer, OmMultipartPartInfo> parts =
@@ -1188,7 +1195,7 @@ public class KeyManagerImpl implements KeyManager {
           OmMultipartUploadListParts listParts =
               new OmMultipartUploadListParts(
                   multipartKeyInfo.getReplicationConfig(),
-                  nextPartNumberMarker, isTruncated);
+                  nextPartNumberMarker, isTruncated, lifecycleAbortInfo);
           listParts.addPartList(omPartInfoList);
           return listParts;
         }
@@ -1262,7 +1269,7 @@ public class KeyManagerImpl implements KeyManager {
         }
         OmMultipartUploadListParts omMultipartUploadListParts =
             new OmMultipartUploadListParts(replicationConfig,
-                nextPartNumberMarker, isTruncated);
+                nextPartNumberMarker, isTruncated, lifecycleAbortInfo);
         omMultipartUploadListParts.addPartList(omPartInfoList);
         return omMultipartUploadListParts;
       }
@@ -1279,6 +1286,20 @@ public class KeyManagerImpl implements KeyManager {
       metadataManager.getLock().releaseReadLock(BUCKET_LOCK, volumeName,
           bucketName);
     }
+  }
+
+  /**
+   * Returns when the multipart upload becomes eligible for abort under the bucket lifecycle configuration, for the
+   * S3 x-amz-abort-date and x-amz-abort-rule-id headers.
+   */
+  @Nullable
+  private LifecycleAbortInfo getLifecycleAbortInfo(String volumeName, String bucketName, String keyName,
+      String uploadID, BucketLayout bucketLayout, OmMultipartKeyInfo multipartKeyInfo) {
+    // The tags of a multipart upload are in its open key.
+    return OMMultipartUploadUtils.getLifecycleAbortInfo(ozoneManager, volumeName, bucketName, keyName,
+        multipartKeyInfo.getCreationTime(),
+        () -> metadataManager.getOpenKeyTable(bucketLayout).get(OMMultipartUploadUtils.getMultipartOpenKey(
+            volumeName, bucketName, keyName, uploadID, metadataManager, bucketLayout)), LOG);
   }
 
   private String getPartName(PartKeyInfo partKeyInfo, String volName,
@@ -1312,7 +1333,7 @@ public class KeyManagerImpl implements KeyManager {
   public List<OzoneAcl> getAcl(OzoneObj obj) throws IOException {
     validateOzoneObj(obj);
     ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-        Pair.of(obj.getVolumeName(), obj.getBucketName()));
+        new VolumeBucket(obj.getVolumeName(), obj.getBucketName()));
     String volume = resolvedBucket.realVolume();
     String bucket = resolvedBucket.realBucket();
     String keyName = obj.getKeyName();
@@ -1360,7 +1381,7 @@ public class KeyManagerImpl implements KeyManager {
     ResolvedBucket resolvedBucket;
     try {
       resolvedBucket = ozoneManager.resolveBucketLink(
-          Pair.of(ozObject.getVolumeName(), ozObject.getBucketName()));
+          new VolumeBucket(ozObject.getVolumeName(), ozObject.getBucketName()));
     } catch (IOException e) {
       throw new OMException("Failed to resolveBucketLink:", e, INTERNAL_ERROR);
     }

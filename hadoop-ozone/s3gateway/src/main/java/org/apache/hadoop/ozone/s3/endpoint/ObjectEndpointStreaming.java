@@ -21,7 +21,6 @@ import static org.apache.hadoop.ozone.audit.AuditLogger.PerformanceStringBuilder
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_UPLOAD;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
-import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -29,15 +28,14 @@ import java.security.DigestInputStream;
 import java.util.Map;
 import java.util.function.Consumer;
 import javax.ws.rs.core.HttpHeaders;
-import javax.ws.rs.core.Response;
 import org.apache.commons.codec.binary.Hex;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.io.OzoneDataStreamOutput;
 import org.apache.hadoop.ozone.om.OmConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
@@ -62,7 +60,7 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static Pair<String, Long> put(
+  public static PutResult put(
       OzoneBucket bucket, String keyPath,
       long length, ReplicationConfig replicationConfig,
       int chunkSize, Map<String, String> keyMetadata,
@@ -103,7 +101,7 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static Pair<String, Long> putKeyWithStream(
+  public static PutResult putKeyWithStream(
       OzoneBucket bucket,
       String keyPath,
       long length,
@@ -122,10 +120,11 @@ final class ObjectEndpointStreaming {
     final String amzContentSha256Header = validateSignatureHeader(headers, keyPath, isSignedPayload);
     long writeLen;
     String md5Hash;
+    final OzoneDataStreamOutput streamOutput = openStreamKeyForPut(bucket,
+        keyPath, length, replicationConfig, keyMetadata, tags,
+        writeConditions, derivedKeyPiggyBacking);
     try (S3ObjectStreamingWriteGuard writeGuard =
-        new S3ObjectStreamingWriteGuard(openStreamKeyForPut(bucket,
-            keyPath, length, replicationConfig, keyMetadata, tags,
-            writeConditions, derivedKeyPiggyBacking), length, keyPath)) {
+        new S3ObjectStreamingWriteGuard(streamOutput, length, keyPath)) {
       long metadataLatencyNs = METRICS.updatePutKeyMetadataStats(startNanos);
       writeGuard.onKeyOpened(onKeyOpened);
       writeLen = writeGuard.copyFrom(body, bufferSize);
@@ -144,7 +143,8 @@ final class ObjectEndpointStreaming {
       writeGuard.checkContentSha256(body, amzContentSha256Header);
       writeGuard.markTransferComplete();
     }
-    return Pair.of(md5Hash, writeLen);
+    return new PutResult(md5Hash, writeLen,
+        streamOutput.getCommitInfo().flatMap(OmKeyCommitInfo::getLifecycleExpiration));
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
@@ -209,13 +209,14 @@ final class ObjectEndpointStreaming {
   }
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  public static Response createMultipartKey(OzoneBucket ozoneBucket, String key,
+  static MultipartUploadPart.PartResult createMultipartKey(OzoneBucket ozoneBucket, String key,
       long length, int partNumber, String uploadID, int chunkSize,
       MultiDigestInputStream body, PerformanceStringBuilder perf, HttpHeaders headers,
       boolean derivedKeyPiggyBacking, Consumer<ByteBuffer> onKeyOpened)
       throws IOException, OS3Exception {
     long startNanos = Time.monotonicNowNanos();
     String eTag;
+    long putLength;
     try {
       // Only signed multi-chunk uploads ask OM to piggyback the derived key.
       try (S3ObjectStreamingWriteGuard writeGuard = new S3ObjectStreamingWriteGuard(
@@ -223,7 +224,7 @@ final class ObjectEndpointStreaming {
           length, key)) {
         long metadataLatencyNs = METRICS.updatePutKeyMetadataStats(startNanos);
         writeGuard.onKeyOpened(onKeyOpened);
-        long putLength = writeGuard.copyFrom(body, chunkSize);
+        putLength = writeGuard.copyFrom(body, chunkSize);
         eTag = Hex.encodeHexString(
             body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
         String clientContentMD5 = headers.getHeaderString(S3Consts.CHECKSUM_HEADER);
@@ -253,8 +254,6 @@ final class ObjectEndpointStreaming {
       }
       throw ex;
     }
-    return Response.ok()
-        .header(HttpHeaders.ETAG, wrapInQuotes(eTag))
-        .build();
+    return new MultipartUploadPart.PartResult(eTag, putLength);
   }
 }

@@ -21,7 +21,6 @@ import jakarta.annotation.Nonnull;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -148,9 +147,14 @@ public final class IOUtils {
 
   /** Write {@code properties} to the file at {@code path}, truncating any existing content. */
   public static void writePropertiesToFile(File file, Properties properties) throws IOException {
-    try (OutputStream out = new AtomicFileOutputStream(file)) {
+    final AtomicFileOutputStream out = new AtomicFileOutputStream(file);
+    try {
       properties.store(out, null);
+    } catch (Throwable t) {
+      out.abort();
+      throw t;
     }
+    out.close();
   }
 
   /** Read {@link Properties} from the file at {@code path}. */
