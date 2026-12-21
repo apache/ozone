@@ -27,7 +27,7 @@ import org.apache.hadoop.hdds.protocol.DatanodeDetails;
  */
 public interface ContainerUploader {
   /**
-   * Starts sending a container to {@code target}.  Closing the returned stream completes the upload, unless
+   * Starts sending a container to {@code target}. Closing the returned stream completes the upload, unless
    * {@code callback} has already failed, in which case the upload is cancelled.
    *
    * @param callback completed with the result of the upload
