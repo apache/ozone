@@ -594,13 +594,14 @@ run_main_with() {  # $1 = body of check_src; runs main to the end
   local repo
   for repo in https://github.com/apache/ozone.git http://github.com/apache/ozone https://github.com/apache/ozone/ \
       git@github.com:apache/ozone.git ssh://git@github.com/apache/ozone.git https://github.com/Apache/Ozone.git \
-      https://gitbox.apache.org/repos/asf/ozone.git; do
+      https://gitbox.apache.org/repos/asf/ozone.git https://user@github.com/apache/ozone.git; do
     RESULT_CHECK=(); RESULT_STATUS=(); RESULT_MSG=()
     check_version_details "3.3.1|${repo}"
     [ "${RESULT_STATUS[1]}" = PASS ] || { echo "not PASS: ${repo}"; return 1; }
   done
   for repo in https://github.com/apache/ozone-site.git https://github.com/apache/ozonefoo https://github.com/me/apache/ozone \
-      https://evilgithub.com/apache/ozone.git https://example.com/github.com/apache/ozone.git; do
+      https://evilgithub.com/apache/ozone.git https://example.com/github.com/apache/ozone.git \
+      xhttps://github.com/apache/ozone 'https://e.com/?u=https://github.com/apache/ozone'; do
     RESULT_CHECK=(); RESULT_STATUS=(); RESULT_MSG=()
     check_version_details "3.3.1|${repo}"
     [ "${RESULT_STATUS[1]}" = FAIL ] || { echo "not FAIL: ${repo}"; return 1; }
