@@ -250,6 +250,10 @@ public class ECBlockInputStreamProxy extends BlockExtendedInputStream {
     if (badLocations != null) {
       failedLocations.addAllAbsent(badLocations);
     }
+    if (lastPosition != 0) {
+      // Release streaming permits the replacement may need during seek without closing the original reader.
+      blockReader.unbuffer();
+    }
     BlockExtendedInputStream replacement = createBlockReader(true);
     boolean positioned = false;
     try {

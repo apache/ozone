@@ -26,7 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -75,6 +78,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 
 /**
  * Unit tests for the  ECBlockInputStreamProxy class.
@@ -339,7 +343,7 @@ public class TestECBlockInputStreamProxy {
     when(stripeReader.getLength()).thenReturn((long) data.length);
     when(stripeReader.readStripe(any())).thenThrow(failure);
     ECBlockReconstructedInputStream rejected =
-        new ECBlockReconstructedInputStream(repConfig, new ElasticByteBufferPool(), stripeReader);
+        spy(new ECBlockReconstructedInputStream(repConfig, new ElasticByteBufferPool(), stripeReader));
     AtomicInteger failovers = new AtomicInteger();
     ECBlockInputStreamFactory factory = (reconstruct, failed, replication, block, xceiver, refresh, config) -> {
       if (!reconstruct) {
@@ -365,6 +369,9 @@ public class TestECBlockInputStreamProxy {
 
       assertEquals(offset, stream.getPos());
       assertEquals(data.length - offset, stream.getRemaining());
+      InOrder order = inOrder(direct, rejected);
+      order.verify(direct).unbuffer();
+      order.verify(rejected).seek(explicitSeek ? 2048 : offset);
       verify(stripeReader).close();
       verify(direct, never()).close();
       assertEquals(bytes.length, stream.read(bytes));
@@ -406,6 +413,49 @@ public class TestECBlockInputStreamProxy {
   }
 
   @Test
+  void testFailoverAtZeroSkipsUnbufferAndSeek() throws IOException {
+    BlockLocationInfo info = ECStreamTestUtil.createKeyInfo(repConfig, 5, 4096);
+    BlockExtendedInputStream direct = mock(BlockExtendedInputStream.class);
+    BlockExtendedInputStream replacement = mock(BlockExtendedInputStream.class);
+    doThrow(new IOException("injected seek failure")).when(direct).seek(0);
+    ECBlockInputStreamFactory factory = (reconstruct, failed, replication, block, xceiver, refresh, config) ->
+        reconstruct ? replacement : direct;
+    try (ECBlockInputStreamProxy stream = new ECBlockInputStreamProxy(repConfig, info, null, null,
+        factory, conf.getObject(OzoneClientConfig.class))) {
+      stream.seek(0);
+      verify(direct, never()).unbuffer();
+      verify(direct).close();
+      verify(replacement, never()).seek(anyLong());
+    }
+    verify(replacement).close();
+  }
+
+  @Test
+  void testUnbufferFailureDoesNotAttemptReconstruction() throws IOException {
+    BlockLocationInfo info = ECStreamTestUtil.createKeyInfo(repConfig, 5, 4096);
+    BlockExtendedInputStream direct = mock(BlockExtendedInputStream.class);
+    doThrow(new IOException("injected seek failure")).when(direct).seek(1024);
+    IllegalStateException failure = new IllegalStateException("injected unbuffer failure");
+    doThrow(failure).when(direct).unbuffer();
+    ECBlockInputStreamFactory factory = (reconstruct, failed, replication, block, xceiver, refresh, config) -> {
+      if (reconstruct) {
+        throw new AssertionError("Failed unbuffer should not create a reconstruction reader");
+      }
+      return direct;
+    };
+    XceiverClientMetrics metrics = XceiverClientManager.getXceiverClientMetrics();
+    long attemptsBefore = getLongCounter("EcReconstructionTotal", getMetrics(metrics));
+    long failuresBefore = getLongCounter("EcReconstructionFailsTotal", getMetrics(metrics));
+    try (ECBlockInputStreamProxy stream = new ECBlockInputStreamProxy(repConfig, info, null, null,
+        factory, conf.getObject(OzoneClientConfig.class))) {
+      assertSame(failure, assertThrows(IllegalStateException.class, () -> stream.seek(1024)));
+      verify(direct, never()).close();
+      assertEquals(attemptsBefore, getLongCounter("EcReconstructionTotal", getMetrics(metrics)));
+      assertEquals(failuresBefore, getLongCounter("EcReconstructionFailsTotal", getMetrics(metrics)));
+    }
+  }
+
+  @Test
   void testCloseWaitsForFailoverSeek() throws Exception {
     byte[] data = generateData(4096).array();
     BlockLocationInfo info = ECStreamTestUtil.createKeyInfo(repConfig, data.length,
@@ -438,6 +488,8 @@ public class TestECBlockInputStreamProxy {
         return null;
       });
       assertTrue(positioning.await(10, TimeUnit.SECONDS));
+      verify(direct).unbuffer();
+      verify(direct, never()).close();
       closingThread.start();
       GenericTestUtils.waitFor(() -> closingThread.getState() == Thread.State.BLOCKED || close.isDone(), 10, 10_000);
       finishPositioning.countDown();
