@@ -287,3 +287,43 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   run native_value "$f" OpenSSL
   assert_output ''
 }
+
+@test "same_entry compares symlinks by target, never follows them" {
+  d="${BATS_TEST_TMPDIR}"
+  mkdir -p "$d/a" "$d/b"
+  echo same > "$d/a/f"
+  echo same > "$d/b/f"
+  same_entry "$d/a/f" "$d/b/f"
+  ln -s f "$d/a/l1"
+  ln -s f "$d/b/l1"
+  same_entry "$d/a/l1" "$d/b/l1"
+  ln -s /etc/hosts "$d/a/l2"
+  ln -s f "$d/b/l2"
+  run same_entry "$d/a/l2" "$d/b/l2"
+  assert_failure
+  ln -s f "$d/a/l3"
+  echo same > "$d/b/l3"
+  run same_entry "$d/a/l3" "$d/b/l3"
+  assert_failure
+}
+
+@test "src tarball with an extra top-level entry is FAIL" {
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$t/s/ozone-9.9.9-src" "$t/s/extra" "$t/src"
+  echo x > "$t/s/ozone-9.9.9-src/README.md"
+  echo y > "$t/s/extra/evil.sh"
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src extra
+  parse_args --only src --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+  ensure_artifacts
+  ensure_src
+  run print_summary
+  assert_line --regexp '^src +FAIL .*extra'
+}
+
+@test "work dir stamp includes the git URL" {
+  parse_args --work-dir "${BATS_TEST_TMPDIR}/w" 2.3.0 0
+  init_work_dir
+  run bash -c "source dev-support/release/verify-rc.sh; GIT_URL=https://example.invalid/x.git; parse_args --work-dir '${BATS_TEST_TMPDIR}/w' 2.3.0 0; init_work_dir"
+  assert_failure 2
+}

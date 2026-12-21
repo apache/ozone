@@ -183,7 +183,7 @@ init_work_dir() {
   mkdir -p "${WORK_DIR}"
   local stamp="${WORK_DIR}/.verify-rc"
   local expected
-  expected="$(printf 'version=%s\nrc=%s\nsource=%s\n' "${VERSION}" "${RC}" "${SOURCE}")"
+  expected="$(printf 'version=%s\nrc=%s\nsource=%s\ngit=%s\n' "${VERSION}" "${RC}" "${SOURCE}" "${GIT_URL}")"
   if [[ -f "${stamp}" ]]; then
     if [[ "$(cat "${stamp}")" != "${expected}" ]]; then
       die "work dir ${WORK_DIR} was used for another RC or source: $(tr '\n' ' ' < "${stamp}")"
@@ -448,6 +448,19 @@ short_list() {
   fi
 }
 
+# Records FAIL for anything next to the expected top-level directory of an
+# extracted tarball: only that directory is checked.
+check_top_level() {
+  local dir="$1"
+  local expected="$2"
+  local check="$3"
+  local extra
+  extra="$(cd "${dir}" && ls -A | { grep -vxF "${expected}" || true; } | tr '\n' ' ')"
+  if [[ -n "${extra}" ]]; then
+    record "${check}" FAIL "unexpected top-level entries besides ${expected}: ${extra}"
+  fi
+}
+
 # Extracts the src tarball once. Returns 1 (and records FAIL once) if that
 # is not possible.
 ensure_src() {
@@ -467,6 +480,7 @@ ensure_src() {
     record src FAIL "cannot extract ${tarball}"
     return 1
   fi
+  check_top_level "${WORK_DIR}/src" "ozone-${VERSION}-src" src
   if [[ ! -d "${SRC_DIR}" ]]; then
     record src FAIL "src tarball has no top-level ozone-${VERSION}-src directory"
     return 1
@@ -509,7 +523,6 @@ ensure_tag() {
   TAG_NAME=""
   TAG_COMMIT=""
   TAG_NOTE=""
-  TAG_DIR="${WORK_DIR}/tag"
   local rc_tag="ozone-${VERSION}-RC${RC}"
   local release_tag="ozone-${VERSION}"
   if remote_tag_exists "${rc_tag}"; then
@@ -525,6 +538,8 @@ ensure_tag() {
   else
     return 1
   fi
+  # Keyed by commit, so a tree extracted for another commit is never reused.
+  TAG_DIR="${WORK_DIR}/tag-${TAG_COMMIT}"
   if [[ ! -d "${TAG_DIR}" ]]; then
     rm -rf "${TAG_DIR}.tmp"
     mkdir -p "${TAG_DIR}.tmp"
@@ -543,6 +558,15 @@ list_binary_files() {
   (cd "$1" && find . -type f -size +0 -print0 \
     | xargs -0 perl -e 'for (@ARGV) { print "$_\n" if -B $_ }' \
     | sed 's|^\./||' | LC_ALL=C sort)
+}
+
+# Compares two files; symlinks by their target, never following them.
+same_entry() {
+  if [[ -L "$1" ]] || [[ -L "$2" ]]; then
+    [[ -L "$1" ]] && [[ -L "$2" ]] && [[ "$(readlink "$1")" == "$(readlink "$2")" ]]
+  else
+    cmp -s "$1" "$2"
+  fi
 }
 
 # How to treat a file that is in the src tarball but not in the tag.
@@ -622,7 +646,7 @@ check_tag() {
 
   echo "+ cmp each of $(wc -l < "${out}/both.txt" | tr -d ' ') files in both" >&2
   while IFS= read -r f; do
-    if ! cmp -s "${SRC_DIR}/${f}" "${TAG_DIR}/${f}"; then
+    if ! same_entry "${SRC_DIR}/${f}" "${TAG_DIR}/${f}"; then
       echo "${f}" >> "${out}/differ.txt"
     fi
   done < "${out}/both.txt"
@@ -630,7 +654,7 @@ check_tag() {
   while IFS= read -r f; do
     case "$(classify_tarball_only "${f}")" in
       LICENSE)
-        if ! cmp -s "${SRC_DIR}/${f}" "${TAG_DIR}/${licenses}/${f#licenses/}"; then
+        if ! same_entry "${SRC_DIR}/${f}" "${TAG_DIR}/${licenses}/${f#licenses/}"; then
           echo "${f}" >> "${out}/differ.txt"
         fi
         ;;
@@ -677,6 +701,7 @@ ensure_bin() {
     record bin FAIL "cannot extract ${tarball}"
     return 1
   fi
+  check_top_level "${WORK_DIR}/bin" "ozone-${VERSION}" bin
   if [[ ! -d "${BIN_DIR}" ]]; then
     record bin FAIL "bin tarball has no top-level ozone-${VERSION} directory"
     return 1
