@@ -318,9 +318,7 @@ public class OMKeyDeleteRequest extends OMKeyRequest {
 
     return new OMKeyDeleteMarkerResponse(
         omResponse.setDeleteKeyResponse(DeleteKeyResponse.newBuilder()).build(),
-        inserted.getDeleteMarker(), inserted.getObjectKey(),
-        inserted.getDemotedVersionKey(), inserted.getDemotedVersion(),
-        omBucketInfo.copyObject());
+        inserted, omBucketInfo.copyObject());
   }
 
   /**

@@ -22,7 +22,7 @@ import java.io.IOException;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
-import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.request.key.DeleteMarkerInsertion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 
 /**
@@ -33,21 +33,13 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRespo
  */
 public class OMKeyDeleteMarkerResponse extends OmKeyResponse {
 
-  private OmKeyInfo deleteMarker;
-  private String ozoneKeyName;
-  private String movedVersionedKeyName;
-  private OmKeyInfo movedVersionedKeyInfo;
+  private DeleteMarkerInsertion inserted;
   private OmBucketInfo omBucketInfo;
 
   public OMKeyDeleteMarkerResponse(@Nonnull OMResponse omResponse,
-      @Nonnull OmKeyInfo deleteMarker, @Nonnull String ozoneKeyName,
-      String movedVersionedKeyName, OmKeyInfo movedVersionedKeyInfo,
-      @Nonnull OmBucketInfo omBucketInfo) {
+      @Nonnull DeleteMarkerInsertion inserted, @Nonnull OmBucketInfo omBucketInfo) {
     super(omResponse, omBucketInfo.getBucketLayout());
-    this.deleteMarker = deleteMarker;
-    this.ozoneKeyName = ozoneKeyName;
-    this.movedVersionedKeyName = movedVersionedKeyName;
-    this.movedVersionedKeyInfo = movedVersionedKeyInfo;
+    this.inserted = inserted;
     this.omBucketInfo = omBucketInfo;
   }
 
@@ -55,11 +47,16 @@ public class OMKeyDeleteMarkerResponse extends OmKeyResponse {
   public void addToDBBatch(OMMetadataManager omMetadataManager,
       BatchOperation batchOperation) throws IOException {
     omMetadataManager.getKeyTable(getBucketLayout())
-        .putWithBatch(batchOperation, ozoneKeyName, deleteMarker);
+        .putWithBatch(batchOperation, inserted.getObjectKey(), inserted.getDeleteMarker());
 
-    if (movedVersionedKeyInfo != null) {
+    if (inserted.getDemotedVersion() != null) {
       omMetadataManager.getVersionedKeyTable().putWithBatch(batchOperation,
-          movedVersionedKeyName, movedVersionedKeyInfo);
+          inserted.getDemotedVersionKey(), inserted.getDemotedVersion());
+    }
+
+    if (inserted.getFencedOpenKey() != null) {
+      omMetadataManager.getOpenKeyTable(getBucketLayout()).putWithBatch(
+          batchOperation, inserted.getFencedOpenKeyName(), inserted.getFencedOpenKey());
     }
 
     omMetadataManager.getBucketTable().putWithBatch(batchOperation,

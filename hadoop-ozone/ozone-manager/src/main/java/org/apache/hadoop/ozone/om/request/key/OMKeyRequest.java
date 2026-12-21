@@ -1545,6 +1545,24 @@ public abstract class OMKeyRequest extends OMClientRequest {
     // same request have claimed, which the bucket does not show yet.
     checkBucketQuotaInNamespace(omBucketInfo, pendingNamespace + 1L);
 
+    // The superseded version may still be written by an hsync client. Fence its open key, as an unversioned delete
+    // does, so that open key cleanup reclaims it instead of committing it over the marker.
+    String fencedOpenKeyName = null;
+    OmKeyInfo fencedOpenKey = null;
+    String hsyncClientId = currentVersion == null ? null
+        : currentVersion.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID);
+    if (hsyncClientId != null) {
+      String dbOpenKey = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, Long.parseLong(hsyncClientId));
+      OmKeyInfo openKey = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenKey);
+      if (openKey != null) {
+        fencedOpenKeyName = dbOpenKey;
+        fencedOpenKey = withoutBlocksOf(openKey, currentVersion)
+            .withMetadataMutations(metadata -> metadata.put(OzoneConsts.DELETED_HSYNC_KEY, "true"));
+      } else {
+        LOG.warn("Potentially inconsistent DB state: open key not found with dbOpenKey '{}'", dbOpenKey);
+      }
+    }
+
     OmKeyInfo.Builder markerBuilder;
     if (currentVersion != null) {
       markerBuilder = currentVersion.toBuilder()
@@ -1592,10 +1610,36 @@ public abstract class OMKeyRequest extends OMClientRequest {
 
     omMetadataManager.getKeyTable(getBucketLayout()).addCacheEntry(
         objectKey, deleteMarker, trxnLogIndex);
+    if (fencedOpenKey != null) {
+      omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
+          fencedOpenKeyName, fencedOpenKey, trxnLogIndex);
+    }
 
     // The namespace is left to the caller, so a batch counts its markers once.
     return new DeleteMarkerInsertion(deleteMarker, objectKey,
-        movedVersionedKeyName, movedVersionedKeyInfo, 1L);
+        movedVersionedKeyName, movedVersionedKeyInfo, 1L, fencedOpenKeyName, fencedOpenKey);
+  }
+
+  /**
+   * Returns a copy of an hsync open key without the blocks of the version it committed, for when S3-compatible
+   * versioning keeps that version. Open key cleanup moves every block of a fenced open key to the deletedTable, so
+   * only the blocks the kept version does not reference may stay on it.
+   */
+  protected static OmKeyInfo withoutBlocksOf(OmKeyInfo openKey, OmKeyInfo keptVersion) {
+    Set<ContainerBlockID> keptBlocks = keptVersion.getKeyLocationVersions().stream()
+        .flatMap(group -> group.getLocationLists().stream())
+        .flatMap(List::stream)
+        .map(location -> location.getBlockID().getContainerBlockID())
+        .collect(Collectors.toSet());
+    List<OmKeyLocationInfoGroup> groups = new ArrayList<>();
+    for (OmKeyLocationInfoGroup group : openKey.getKeyLocationVersions()) {
+      groups.add(new OmKeyLocationInfoGroup(group.getVersion(), group.createLocationList().stream()
+          .filter(location -> !keptBlocks.contains(location.getBlockID().getContainerBlockID()))
+          .collect(Collectors.toList()), group.isMultipartKey()));
+    }
+    OmKeyInfo copy = openKey.toBuilder().build();
+    copy.setKeyLocationVersions(groups);
+    return copy;
   }
 
 }

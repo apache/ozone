@@ -212,24 +212,6 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         String keyName = deleteKeyArgs.getKeys(indexFailed);
         String objectKey =
             omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
-        // Evaluate key ACL before existence, so that a missing key without
-        // DELETE permission is refused rather than being recorded as deleted.
-        try {
-          long startNanosDeleteKeysAclCheckLatency = Time.monotonicNowNanos();
-          checkKeyAcls(ozoneManager, volumeName, bucketName, keyName,
-              IAccessAuthorizer.ACLType.DELETE, OzoneObj.ResourceType.KEY,
-              volumeOwner);
-          perfMetrics.setDeleteKeysAclCheckLatencyNs(
-              Time.monotonicNowNanos() - startNanosDeleteKeysAclCheckLatency);
-        } catch (Exception ex) {
-          deleteStatus = false;
-          LOG.error("Acl check failed for Key: {}", objectKey, ex);
-          deleteKeys.remove(keyName);
-          unDeletedKeys.addKeys(keyName);
-          keyToError.put(keyName, new ErrorInfo(OMException.ResultCodes.ACCESS_DENIED.name(), "ACL check failed"));
-          continue;
-        }
-
         OmKeyInfo omKeyInfo = getOmKeyInfo(ozoneManager, omMetadataManager,
             volumeName, bucketName, keyName);
 
@@ -241,6 +223,21 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           // updateID that could match.
           if (omBucketInfo.isS3VersioningEnabled()
               && deleteKeyUpdateIDs == null) {
+            // A key named twice takes one marker.
+            if (resolvedKeys.contains(objectKey)) {
+              deleteKeys.remove(keyName);
+              continue;
+            }
+            // The marker is a write, so a missing key without DELETE permission is refused rather than recorded as
+            // deleted.
+            if (!checkDeleteAcl(ozoneManager, volumeName, bucketName, keyName, volumeOwner, perfMetrics)) {
+              deleteStatus = false;
+              deleteKeys.remove(keyName);
+              unDeletedKeys.addKeys(keyName);
+              keyToError.put(keyName, new ErrorInfo(OMException.ResultCodes.ACCESS_DENIED.name(), "ACL check failed"));
+              continue;
+            }
+            resolvedKeys.add(objectKey);
             markerOnlyKeys.add(keyName);
             continue;
           }
@@ -264,6 +261,14 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
               continue;
             }
           }
+        }
+
+        if (!checkDeleteAcl(ozoneManager, volumeName, bucketName, keyName, volumeOwner, perfMetrics)) {
+          deleteStatus = false;
+          deleteKeys.remove(keyName);
+          unDeletedKeys.addKeys(keyName);
+          keyToError.put(keyName, new ErrorInfo(OMException.ResultCodes.ACCESS_DENIED.name(), "ACL check failed"));
+          continue;
         }
 
         try {
@@ -429,6 +434,21 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     }
 
     return omClientResponse;
+  }
+
+  /** Checks DELETE permission on the key, logging a refusal. */
+  private boolean checkDeleteAcl(OzoneManager ozoneManager, String volumeName, String bucketName, String keyName,
+      String volumeOwner, OMPerformanceMetrics perfMetrics) {
+    try {
+      long startNanos = Time.monotonicNowNanos();
+      checkKeyAcls(ozoneManager, volumeName, bucketName, keyName,
+          IAccessAuthorizer.ACLType.DELETE, OzoneObj.ResourceType.KEY, volumeOwner);
+      perfMetrics.setDeleteKeysAclCheckLatencyNs(Time.monotonicNowNanos() - startNanos);
+      return true;
+    } catch (Exception ex) {
+      LOG.error("Acl check failed for Key: {}/{}/{}", volumeName, bucketName, keyName, ex);
+      return false;
+    }
   }
 
   protected OzoneFileStatus getOzoneKeyStatus(

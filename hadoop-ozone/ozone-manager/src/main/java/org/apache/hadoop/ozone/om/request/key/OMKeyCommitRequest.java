@@ -282,6 +282,11 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         dbOpenKeyToDeleteKey = omMetadataManager.getOpenKey(volumeName, bucketName,
             keyName, Long.parseLong(keyToDelete.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID)));
         openKeyToDelete = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenKeyToDeleteKey);
+        if (omBucketInfo.isS3VersioningEnabled()) {
+          // The overwritten version is kept, so cleanup of its open key may only reclaim the blocks it does not
+          // reference.
+          openKeyToDelete = withoutBlocksOf(openKeyToDelete, keyToDelete);
+        }
         openKeyToDelete = openKeyToDelete.toBuilder()
             .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
             .setUpdateID(trxnLogIndex)

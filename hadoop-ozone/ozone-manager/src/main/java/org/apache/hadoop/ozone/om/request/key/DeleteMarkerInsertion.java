@@ -36,15 +36,20 @@ public final class DeleteMarkerInsertion {
   private final String demotedVersionKey;
   private final OmKeyInfo demotedVersion;
   private final long addedNamespace;
+  private final String fencedOpenKeyName;
+  private final OmKeyInfo fencedOpenKey;
 
+  @SuppressWarnings("checkstyle:ParameterNumber")
   DeleteMarkerInsertion(OmKeyInfo deleteMarker, String objectKey,
       String demotedVersionKey, OmKeyInfo demotedVersion,
-      long addedNamespace) {
+      long addedNamespace, String fencedOpenKeyName, OmKeyInfo fencedOpenKey) {
     this.deleteMarker = deleteMarker;
     this.objectKey = objectKey;
     this.demotedVersionKey = demotedVersionKey;
     this.demotedVersion = demotedVersion;
     this.addedNamespace = addedNamespace;
+    this.fencedOpenKeyName = fencedOpenKeyName;
+    this.fencedOpenKey = fencedOpenKey;
   }
 
   /** Namespace the marker takes, not yet applied to the bucket. */
@@ -72,5 +77,15 @@ public final class DeleteMarkerInsertion {
 
   public OmKeyInfo getDemotedVersion() {
     return demotedVersion;
+  }
+
+  /** openKeyTable dbKey of the fenced hsync open key, or null when the superseded version had none. */
+  public String getFencedOpenKeyName() {
+    return fencedOpenKeyName;
+  }
+
+  /** The superseded version's hsync open key, marked deleted, without the blocks the kept version references. */
+  public OmKeyInfo getFencedOpenKey() {
+    return fencedOpenKey;
   }
 }

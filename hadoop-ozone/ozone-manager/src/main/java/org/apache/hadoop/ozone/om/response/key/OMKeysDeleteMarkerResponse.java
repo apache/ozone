@@ -77,6 +77,10 @@ public class OMKeysDeleteMarkerResponse extends OmKeyResponse {
       }
       omMetadataManager.getKeyTable(getBucketLayout()).putWithBatch(
           batchOperation, inserted.getObjectKey(), inserted.getDeleteMarker());
+      if (inserted.getFencedOpenKey() != null) {
+        omMetadataManager.getOpenKeyTable(getBucketLayout()).putWithBatch(
+            batchOperation, inserted.getFencedOpenKeyName(), inserted.getFencedOpenKey());
+      }
     }
 
     omMetadataManager.getBucketTable().putWithBatch(batchOperation,

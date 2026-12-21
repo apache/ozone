@@ -24,15 +24,26 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.BucketVersioningStatus;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.VersionIdGenerator;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
@@ -45,6 +56,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteK
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
+import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 
@@ -814,5 +827,143 @@ public class TestOMKeyVersioningRequests extends OMKeyRequestTests {
     OmBucketInfo after = omMetadataManager.getBucketTable().get(bucketKey);
     assertEquals(usedBytes, after.getUsedBytes());
     assertEquals(usedNamespace + 1, after.getUsedNamespace());
+  }
+
+  private static OmKeyLocationInfo block(long localId) {
+    return new OmKeyLocationInfo.Builder().setBlockID(new BlockID(1L, localId)).setLength(100L).build();
+  }
+
+  private static Set<Long> localIds(OmKeyInfo keyInfo) {
+    return keyInfo.getKeyLocationVersions().stream()
+        .flatMap(group -> group.getLocationLists().stream())
+        .flatMap(List::stream)
+        .map(OmKeyLocationInfo::getLocalID)
+        .collect(Collectors.toSet());
+  }
+
+  /**
+   * Seeds a current version hsynced by {@code writerClientId} with one block, and that writer's open key, which also
+   * holds a block allocated after the hsync.
+   */
+  private String seedHsyncedCurrentVersion(long writerClientId) throws Exception {
+    OmKeyInfo committed = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig)
+        .setVersionId(100L)
+        .addMetadata(OzoneConsts.HSYNC_CLIENT_ID, String.valueOf(writerClientId))
+        .build();
+    committed.setKeyLocationVersions(Collections.singletonList(
+        new OmKeyLocationInfoGroup(0, Collections.singletonList(block(1L)))));
+    omMetadataManager.getKeyTable(getBucketLayout()).put(
+        omMetadataManager.getOzoneKey(volumeName, bucketName, keyName), committed);
+
+    OmKeyInfo openKey = committed.toBuilder().build();
+    openKey.setKeyLocationVersions(Collections.singletonList(
+        new OmKeyLocationInfoGroup(0, Arrays.asList(block(1L), block(2L)))));
+    String dbOpenKey = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, writerClientId);
+    omMetadataManager.getOpenKeyTable(getBucketLayout()).put(dbOpenKey, openKey);
+    return dbOpenKey;
+  }
+
+  /**
+   * A delete keeps the hsynced version, so its open key is fenced for cleanup to reclaim rather than commit, and keeps
+   * only the block the kept version does not reference.
+   */
+  @Test
+  public void testDeleteFencesTheHsyncOpenKeyWithoutTheKeptBlocks() throws Exception {
+    setupVersionedBucket();
+    String dbOpenKey = seedHsyncedCurrentVersion(clientID);
+
+    deleteAt(200L, PROPOSED);
+
+    OmKeyInfo openKey = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenKey);
+    assertTrue(openKey.getMetadata().containsKey(OzoneConsts.DELETED_HSYNC_KEY));
+    assertEquals(Collections.singleton(2L), localIds(openKey));
+    assertEquals(Collections.singleton(1L), localIds(noncurrentVersion(100L)));
+  }
+
+  @Test
+  public void testBatchDeleteFencesTheHsyncOpenKeyWithoutTheKeptBlocks() throws Exception {
+    setupVersionedBucket();
+    String dbOpenKey = seedHsyncedCurrentVersion(clientID);
+
+    OMClientResponse response = new OMKeysDeleteRequest(batchDeleteRequest(PROPOSED, keyName), getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 200L);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    try (BatchOperation batch = omMetadataManager.getStore().initBatchOperation()) {
+      response.checkAndUpdateDB(omMetadataManager, batch);
+      omMetadataManager.getStore().commitBatchOperation(batch);
+    }
+    omMetadataManager.getOpenKeyTable(getBucketLayout()).cleanupCache(Collections.singletonList(200L));
+
+    OmKeyInfo openKey = omMetadataManager.getOpenKeyTable(getBucketLayout()).getSkipCache(dbOpenKey);
+    assertTrue(openKey.getMetadata().containsKey(OzoneConsts.DELETED_HSYNC_KEY));
+    assertEquals(Collections.singleton(2L), localIds(openKey));
+  }
+
+  /** Another writer's commit keeps the hsynced version, so the overwritten open key keeps only the other block. */
+  @Test
+  public void testOverwriteOfAnHsyncKeyKeepsTheBlocksOfTheKeptVersion() throws Exception {
+    setupVersionedBucket();
+    long hsyncClientId = clientID + 1;
+    String dbOpenKey = seedHsyncedCurrentVersion(hsyncClientId);
+
+    OMClientResponse response = commitAt(600L, PROPOSED, false, 0L, clientID);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+
+    OmKeyInfo openKey = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenKey);
+    assertTrue(openKey.getMetadata().containsKey(OzoneConsts.OVERWRITTEN_HSYNC_KEY));
+    assertEquals(Collections.singleton(2L), localIds(openKey));
+    assertEquals(Collections.singleton(1L), localIds(noncurrentVersion(100L)));
+  }
+
+  /** A missing key named twice in a batch takes one marker and one unit of namespace. */
+  @Test
+  public void testBatchDeleteOfAMissingKeyNamedTwiceInsertsOneMarker() throws Exception {
+    setupVersionedBucket();
+    String absentKey = keyName + "-absent";
+
+    OMClientResponse response = new OMKeysDeleteRequest(
+        batchDeleteRequest(PROPOSED, absentKey, absentKey), getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 200L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    assertEquals(1L, omMetadataManager.getBucketTable()
+        .get(omMetadataManager.getBucketKey(volumeName, bucketName)).getUsedNamespace());
+  }
+
+  private OMKeysDeleteRequest deniedBatchDeleteRequest(String... keys) {
+    return new OMKeysDeleteRequest(batchDeleteRequest(PROPOSED, keys), getBucketLayout()) {
+      @Override
+      @SuppressWarnings("parameternumber")
+      protected void checkKeyAcls(OzoneManager ozoneManager, String volume, String bucket, String key,
+          IAccessAuthorizer.ACLType aclType, OzoneObj.ResourceType resourceType, String volumeOwner)
+          throws IOException {
+        throw new OMException("denied", OMException.ResultCodes.PERMISSION_DENIED);
+      }
+    };
+  }
+
+  /** Existence is checked before permission, so a missing key on an unversioned bucket is reported as not found. */
+  @Test
+  public void testBatchDeleteOfAMissingKeyOnAnUnversionedBucketIsNotFound() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+
+    OMClientResponse response = deniedBatchDeleteRequest(keyName).validateAndUpdateCache(ozoneManager, 200L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.PARTIAL_DELETE, response.getOMResponse().getStatus());
+    assertEquals(OMException.ResultCodes.KEY_NOT_FOUND.name(),
+        response.getOMResponse().getDeleteKeysResponse().getErrors(0).getErrorCode());
+  }
+
+  /** A marker is a write, so a missing key without DELETE permission takes none. */
+  @Test
+  public void testBatchDeleteOfAMissingKeyWithoutPermissionInsertsNoMarker() throws Exception {
+    setupVersionedBucket();
+
+    OMClientResponse response = deniedBatchDeleteRequest(keyName).validateAndUpdateCache(ozoneManager, 200L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.PARTIAL_DELETE, response.getOMResponse().getStatus());
+    assertEquals(OMException.ResultCodes.ACCESS_DENIED.name(),
+        response.getOMResponse().getDeleteKeysResponse().getErrors(0).getErrorCode());
+    assertNull(currentVersion());
   }
 }
