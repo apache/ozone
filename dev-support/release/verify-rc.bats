@@ -504,8 +504,114 @@ PY
   check_version_details '3.4.0-SNAPSHOT|https://github.com/someone/ozone.git'
   check_version_details '3.3.1|Unknown'
   run print_summary
-  assert_line --regexp '^runtime +PASS .*Ratis 3.3.1, repository https://github.com/apache/ozone.git'
+  assert_line --regexp '^runtime +PASS .*Ratis 3.3.1'
+  assert_line --regexp '^runtime +PASS .*repository https://github.com/apache/ozone.git'
   assert_line --regexp '^runtime +FAIL .*Ratis 3.4.0-SNAPSHOT'
   assert_line --regexp '^runtime +FAIL .*repository https://github.com/someone/ozone.git is not apache/ozone'
   assert_line --regexp '^runtime +WARNING .*repository Unknown'
+}
+
+run_main_with() {  # $1 = body of check_src; runs main to the end
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$t/src"
+  run bash -c "source dev-support/release/verify-rc.sh
+    check_src() { $1; }
+    set -euo pipefail
+    main --only src --source '$t/src' --work-dir '$t/w' 9.9.9 0"
+}
+
+@test "main exits 0 with one summary when nothing FAILs" {
+  run_main_with 'record src PASS fine'
+  assert_success
+  [ "$(grep -c '^Summary for' <<< "$output")" -eq 1 ]
+  refute_output --partial 'unexpected failure'
+}
+
+@test "main exits 1 with one summary when a check FAILs" {
+  run_main_with 'record src FAIL broken'
+  assert_failure 1
+  [ "$(grep -c '^Summary for' <<< "$output")" -eq 1 ]
+  refute_output --partial 'unexpected failure'
+}
+
+@test "die prints one summary and no unexpected failure" {
+  run_main_with 'record src INFO started; die stopped'
+  assert_failure 2
+  [ "$(grep -c '^Summary for' <<< "$output")" -eq 1 ]
+  assert_output --partial 'ERROR: stopped'
+  refute_output --partial 'unexpected failure'
+}
+
+@test "an error while creating the work dir exits 2" {
+  run bash -c "source dev-support/release/verify-rc.sh; set -euo pipefail
+    main --only src --work-dir /dev/null/x 9.9.9 0"
+  assert_failure 2
+}
+
+@test "a successful build writes the marker; a new build removes an old one" {
+  export VERIFY_RC_RUNNER=host
+  make_fake_rc hdds-common-9.9.9.jar
+  ensure_artifacts
+  w="${BATS_TEST_TMPDIR}/w"
+  dist="$w/build/ozone-9.9.9-src/hadoop-ozone/dist/target/ozone-9.9.9.tar.gz"
+  touch "$w/rat-done" "$w/rat-report.txt"
+  echo 1 > "$w/rat-count"
+  run_linux() { case "$3" in *install*) mkdir -p "$(dirname "$dist")"; touch "$dist" ;; esac; }
+  check_build
+  [ -f "$w/build-done" ]
+  rm -f "$dist"
+  run_linux() { [ ! -e "$w/build-done" ] || echo "stale marker" >&2; case "$3" in *install*) mkdir -p "$(dirname "$dist")"; touch "$dist" ;; esac; return 1; }
+  run check_build
+  refute_output --partial 'stale marker'
+  [ ! -e "$w/build-done" ]
+}
+
+@test "the resume command creates the marker only after Maven succeeds" {
+  export VERIFY_RC_RUNNER=host
+  parse_args --work-dir "${BATS_TEST_TMPDIR}/w x" 9.9.9 0
+  init_work_dir
+  run manual_mvn_command install -rf :ozone-recon
+  assert_output --regexp 'mvn .*install -rf :ozone-recon && touch .*w\\ x/build-done$'
+  export VERIFY_RC_RUNNER=docker
+  run manual_mvn_command install
+  assert_output --regexp "bash -c 'mvn .* install && touch /work/build-done'$"
+}
+
+@test "runtime and build do not run RC code after a checksum FAIL" {
+  export VERIFY_RC_RUNNER=host
+  parse_args --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
+  init_work_dir
+  record checksums FAIL "bad checksum"
+  check_runtime
+  check_build
+  run print_summary
+  assert_line --regexp '^runtime +SKIPPED'
+  assert_line --regexp '^build +SKIPPED'
+}
+
+@test "repository check accepts only apache/ozone" {
+  parse_args 2.3.0 0
+  local repo
+  for repo in https://github.com/apache/ozone.git http://github.com/apache/ozone https://github.com/apache/ozone/ \
+      git@github.com:apache/ozone.git ssh://git@github.com/apache/ozone.git https://github.com/Apache/Ozone.git \
+      https://gitbox.apache.org/repos/asf/ozone.git; do
+    RESULT_CHECK=(); RESULT_STATUS=(); RESULT_MSG=()
+    check_version_details "3.3.1|${repo}"
+    [ "${RESULT_STATUS[1]}" = PASS ] || { echo "not PASS: ${repo}"; return 1; }
+  done
+  for repo in https://github.com/apache/ozone-site.git https://github.com/apache/ozonefoo https://github.com/me/apache/ozone \
+      https://evilgithub.com/apache/ozone.git https://example.com/github.com/apache/ozone.git; do
+    RESULT_CHECK=(); RESULT_STATUS=(); RESULT_MSG=()
+    check_version_details "3.3.1|${repo}"
+    [ "${RESULT_STATUS[1]}" = FAIL ] || { echo "not FAIL: ${repo}"; return 1; }
+  done
+}
+
+@test "a missing Ratis version is FAIL; Ratis is reported even when the repository is unknown" {
+  parse_args 2.3.0 0
+  check_version_details '|https://github.com/apache/ozone.git'
+  check_version_details '3.2.1|Unknown'
+  run print_summary
+  assert_line --regexp '^runtime +FAIL .*Ratis unknown'
+  assert_line --regexp '^runtime +PASS .*Ratis 3.2.1'
 }

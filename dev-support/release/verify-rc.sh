@@ -875,22 +875,21 @@ parse_ratis_and_repo() {
 
 # The release guide asks for a released Ratis and a build from apache/ozone.
 check_version_details() {
-  local ratis repo
+  local ratis repo lower
   IFS='|' read -r ratis repo <<< "$1"
-  local failed=0
   if [[ -z "${ratis}" ]] || [[ "${ratis}" == *SNAPSHOT* ]]; then
     record runtime FAIL "ozone version reports Ratis ${ratis:-unknown}, expected a released version"
-    failed=1
+  else
+    record runtime PASS "ozone version: Ratis ${ratis}"
   fi
+  lower="$(echo "${repo}" | tr '[:upper:]' '[:lower:]')"
   if [[ "${repo}" == Unknown ]] || [[ -z "${repo}" ]]; then
     record runtime WARNING "ozone version reports source repository ${repo:-missing}"
-    failed=1
-  elif [[ ! "${repo}" =~ github\.com[:/]apache/ozone(\.git)?$ ]]; then
+  elif [[ "${lower}" =~ ^(https?://([^/@]+@)?|ssh://git@|git@)github\.com[:/]apache/ozone(\.git)?/?$ ]] \
+      || [[ "${lower}" =~ ^https://gitbox\.apache\.org/repos/asf/ozone(\.git)?/?$ ]]; then
+    record runtime PASS "ozone version: repository ${repo}"
+  else
     record runtime FAIL "ozone version: repository ${repo} is not apache/ozone"
-    failed=1
-  fi
-  if [[ ${failed} -eq 0 ]]; then
-    record runtime PASS "ozone version: Ratis ${ratis}, repository ${repo}"
   fi
 }
 
@@ -1084,6 +1083,7 @@ check_build() {
     record build PASS "reusing existing build output ${dist}"
     return 0
   fi
+  rm -f "${WORK_DIR}/build-done"
   echo "Building from the src tarball with an empty Maven repo (takes a while), log: ${WORK_DIR}/build.log" >&2
   if run_linux "" "${WORK_DIR}" "cd \"\$WORK/${src}\" && mvn -B -Dmaven.repo.local=\"\$WORK/m2\" clean install ${build_args}" \
       > "${WORK_DIR}/build.log" 2>&1 && [[ -f "${dist}" ]]; then
@@ -1165,10 +1165,11 @@ cleanup() {
 }
 
 main() {
+  FINISHED=""
   parse_args "$@"
   require_tools curl gpg tar git perl
-  init_work_dir
   trap cleanup EXIT
+  init_work_dir
   echo "Verifying Ozone ${VERSION} RC${RC} from ${SOURCE}" >&2
   echo "Work dir: ${WORK_DIR}" >&2
 
