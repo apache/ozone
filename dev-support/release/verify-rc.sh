@@ -303,6 +303,107 @@ extract() {
   mv "${dest}.tmp" "${dest}"
 }
 
+sha512_hex() {
+  local out
+  if command -v shasum >/dev/null 2>&1; then
+    out="$(run_cmd shasum -a 512 "$1")"
+  else
+    out="$(run_cmd sha512sum "$1")"
+  fi
+  echo "${out%% *}" | tr '[:upper:]' '[:lower:]'
+}
+
+# Prints the SHA512 from a "gpg --print-mds" file: the value may span several
+# lines, continuation lines start with spaces.
+mds_sha512() {
+  awk '
+    / SHA512 = / { found = 1; sub(/.* SHA512 = /, ""); print; next }
+    found && /^[^ ]/ { found = 0 }
+    found { print }
+  ' "$1" | tr -d ' \t\n' | tr '[:upper:]' '[:lower:]'
+}
+
+check_signatures() {
+  ensure_artifacts
+  local gnupg="${WORK_DIR}/gnupg"
+  local keys="${WORK_DIR}/KEYS"
+  mkdir -p "${gnupg}"
+  chmod 700 "${gnupg}"
+  if [[ ! -s "${keys}" ]]; then
+    if ! run_cmd curl -fsSL -o "${keys}.part" "${KEYS_URL}"; then
+      rm -f "${keys}.part"
+      die "cannot download ${KEYS_URL}"
+    fi
+    mv "${keys}.part" "${keys}"
+  fi
+  # Some old keys in KEYS may fail to import, that is not an error here.
+  run_cmd gpg --homedir "${gnupg}" --batch --quiet --import "${keys}" 2>/dev/null || true
+
+  local name file asc status fpr pk_algo info len uid
+  for name in $(artifact_names "${VERSION}"); do
+    file="${DL_DIR}/${name}"
+    asc="${file}.asc"
+    if [[ ! -f "${file}" ]] || [[ ! -f "${asc}" ]]; then
+      record signatures FAIL "cannot verify ${name}: tarball or .asc missing"
+      continue
+    fi
+    status="$(run_cmd gpg --homedir "${gnupg}" --batch --status-fd 1 --verify "${asc}" "${file}" 2>/dev/null)" || true
+    if [[ "${status}" != *"[GNUPG:] GOODSIG "* ]] || [[ "${status}" != *"[GNUPG:] VALIDSIG "* ]]; then
+      record signatures FAIL "bad or unknown signature: ${name}"
+      continue
+    fi
+    fpr="$(echo "${status}" | awk '$2 == "VALIDSIG" { print $3 }')"
+    pk_algo="$(echo "${status}" | awk '$2 == "VALIDSIG" { print $9 }')"
+    info="$(gpg --homedir "${gnupg}" --batch --with-colons --list-keys "${fpr}" 2>/dev/null | awk -F: -v fpr="${fpr}" '
+      $1 == "pub" || $1 == "sub" { len = $3 }
+      $1 == "fpr" && $10 == fpr { key_len = len }
+      $1 == "uid" && uid == "" { uid = $10 }
+      END { print key_len ":" uid }')" || true
+    len="${info%%:*}"
+    uid="${info#*:}"
+    if [[ "${pk_algo}" == 1 ]]; then
+      record signatures PASS "${name}: signed by ${uid} (${fpr}, RSA ${len} bits)"
+      if [[ -z "${len}" ]] || [[ "${len}" -lt 4096 ]]; then
+        record signatures WARNING "${name}: RSA key shorter than 4096 bits (${len:-unknown})"
+      fi
+    else
+      record signatures PASS "${name}: signed by ${uid} (${fpr}, algorithm ${pk_algo}, ${len} bits)"
+    fi
+  done
+}
+
+check_checksums() {
+  ensure_artifacts
+  local name file sum_file actual expected listed rest mds
+  for name in $(artifact_names "${VERSION}"); do
+    file="${DL_DIR}/${name}"
+    sum_file="${file}.sha512"
+    if [[ ! -f "${file}" ]] || [[ ! -f "${sum_file}" ]]; then
+      record checksums FAIL "cannot check ${name}: tarball or .sha512 missing"
+      continue
+    fi
+    actual="$(sha512_hex "${file}")"
+    read -r expected listed rest < "${sum_file}" || true
+    expected="$(echo "${expected}" | tr '[:upper:]' '[:lower:]')"
+    listed="${listed#\*}"
+    listed="${listed##*/}"
+    if [[ "${expected}" != "${actual}" ]]; then
+      record checksums FAIL "${name}: SHA512 does not match ${name}.sha512"
+    elif [[ "${listed}" != "${name}" ]]; then
+      record checksums FAIL "${name}.sha512 is for ${listed:-no file name}, not ${name}"
+    elif [[ -f "${file}.mds" ]]; then
+      mds="$(mds_sha512 "${file}.mds")"
+      if [[ "${mds}" != "${actual}" ]]; then
+        record checksums FAIL "${name}: SHA512 in ${name}.mds does not match"
+      else
+        record checksums PASS "${name}: .sha512 and .mds match"
+      fi
+    else
+      record checksums PASS "${name}: .sha512 matches"
+    fi
+  done
+}
+
 cleanup() {
   if [[ -n "${WORK_DIR:-}" ]] && [[ -d "${WORK_DIR}/gnupg" ]]; then
     gpgconf --homedir "${WORK_DIR}/gnupg" --kill gpg-agent >/dev/null 2>&1 || true

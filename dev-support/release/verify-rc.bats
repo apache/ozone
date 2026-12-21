@@ -123,3 +123,27 @@ setup() {
   [ ! -e "${BATS_TEST_TMPDIR}/out" ]
   [ ! -e "${BATS_TEST_TMPDIR}/out.tmp" ]
 }
+
+@test "mds_sha512 joins the multi-line SHA512 field" {
+  f="${BATS_TEST_TMPDIR}/x.mds"
+  printf 'x.tar.gz:    MD5 = AA BB\nx.tar.gz:  SHA512 = 0123 4567 89AB\n                  CDEF\nx.tar.gz:  RMD160 = 11 22\n' > "$f"
+  run mds_sha512 "$f"
+  assert_output '0123456789abcdef'
+}
+
+@test "a .sha512 that names another file is FAIL" {
+  d="${BATS_TEST_TMPDIR}/src"
+  mkdir -p "$d"
+  for f in ozone-9.9.9-src.tar.gz ozone-9.9.9.tar.gz; do
+    echo "$f" > "$d/$f"
+  done
+  (cd "$d" && shasum -a 512 ozone-9.9.9-src.tar.gz > ozone-9.9.9-src.tar.gz.sha512 \
+    && shasum -a 512 ozone-9.9.9-src.tar.gz > ozone-9.9.9.tar.gz.sha512)
+  parse_args --only checksums --source "$d" --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
+  init_work_dir
+  ensure_artifacts
+  check_checksums
+  run print_summary
+  assert_line --regexp '^checksums +FAIL .*ozone-9.9.9.tar.gz'
+  assert_line --regexp '^checksums +PASS .*ozone-9.9.9-src.tar.gz'
+}
