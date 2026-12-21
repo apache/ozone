@@ -92,3 +92,34 @@ setup() {
   run bash -c "source dev-support/release/verify-rc.sh; parse_args --work-dir '${BATS_TEST_TMPDIR}/w' 2.3.0 1; init_work_dir"
   assert_failure 2
 }
+
+@test "artifact names for a version" {
+  run artifact_names 2.2.2
+  assert_line --index 0 'ozone-2.2.2-src.tar.gz'
+  assert_line --index 1 'ozone-2.2.2.tar.gz'
+}
+
+@test "local source with missing .mds and .asc" {
+  d="${BATS_TEST_TMPDIR}/src"
+  mkdir -p "$d"
+  for f in ozone-9.9.9-src.tar.gz ozone-9.9.9.tar.gz; do
+    echo x > "$d/$f"
+    echo y > "$d/$f.sha512"
+  done
+  echo s > "$d/ozone-9.9.9-src.tar.gz.asc"
+  parse_args --source "$d" --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
+  init_work_dir
+  ensure_artifacts
+  run print_summary
+  assert_line --regexp '^files +FAIL .*ozone-9.9.9.tar.gz.asc'
+  assert_line --regexp '^files +INFO .*mds'
+}
+
+@test "extract leaves no partial tree on failure" {
+  declare -F extract
+  echo 'not a tarball' > "${BATS_TEST_TMPDIR}/bad.tar.gz"
+  run extract "${BATS_TEST_TMPDIR}/bad.tar.gz" "${BATS_TEST_TMPDIR}/out"
+  assert_failure
+  [ ! -e "${BATS_TEST_TMPDIR}/out" ]
+  [ ! -e "${BATS_TEST_TMPDIR}/out.tmp" ]
+}

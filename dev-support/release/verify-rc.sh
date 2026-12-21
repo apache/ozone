@@ -217,6 +217,92 @@ exit_status() {
   echo 0
 }
 
+artifact_names() {
+  echo "ozone-$1-src.tar.gz"
+  echo "ozone-$1.tar.gz"
+}
+
+# Copies or downloads one file of the RC into DL_DIR, unless already there.
+# Returns 1 if the source does not have the file.
+fetch_file() {
+  local name="$1"
+  local dest="${DL_DIR}/${name}"
+  if [[ -f "${dest}" ]]; then
+    return 0
+  fi
+  if [[ "${SOURCE}" == *://* ]]; then
+    local code
+    if ! code="$(run_cmd curl -sS -L -o "${dest}.part" -w '%{http_code}' "${SOURCE}${name}")"; then
+      rm -f "${dest}.part"
+      die "download failed: ${SOURCE}${name}"
+    fi
+    if [[ "${code}" == 404 ]]; then
+      rm -f "${dest}.part"
+      return 1
+    fi
+    if [[ "${code}" != 200 ]]; then
+      rm -f "${dest}.part"
+      die "download failed with HTTP ${code}: ${SOURCE}${name}"
+    fi
+  else
+    if [[ ! -f "${SOURCE}/${name}" ]]; then
+      return 1
+    fi
+    run_cmd cp "${SOURCE}/${name}" "${dest}.part"
+  fi
+  mv "${dest}.part" "${dest}"
+}
+
+# Gets both tarballs with their .asc, .sha512 and .mds into DL_DIR, once.
+ensure_artifacts() {
+  if [[ -n "${ARTIFACTS_FETCHED:-}" ]]; then
+    return 0
+  fi
+  ARTIFACTS_FETCHED=1
+  DL_DIR="${WORK_DIR}/dl"
+  mkdir -p "${DL_DIR}"
+
+  local name ext missing=0
+  for name in $(artifact_names "${VERSION}"); do
+    for ext in "" .asc .sha512 .mds; do
+      if fetch_file "${name}${ext}"; then
+        continue
+      fi
+      if [[ "${ext}" == .mds ]]; then
+        record files INFO "no ${name}.mds"
+      else
+        record files FAIL "missing ${name}${ext}"
+        missing=1
+      fi
+    done
+  done
+  if [[ ${missing} -eq 0 ]]; then
+    record files PASS "tarballs, .asc and .sha512 present"
+  fi
+}
+
+# Extracts a tarball into <dest>, via <dest>.tmp so that a failed or
+# interrupted extraction is never reused. bsdtar (macOS) hides AppleDouble
+# ._* entries unless told otherwise.
+extract() {
+  local tarball="$1"
+  local dest="$2"
+  if [[ -d "${dest}" ]]; then
+    return 0
+  fi
+  rm -rf "${dest}.tmp"
+  mkdir -p "${dest}.tmp"
+  local opts=()
+  if [[ "$(tar --version 2>&1)" == *bsdtar* ]]; then
+    opts=(--options '!mac-ext')
+  fi
+  if ! run_cmd tar ${opts[@]+"${opts[@]}"} -xzf "${tarball}" -C "${dest}.tmp"; then
+    rm -rf "${dest}.tmp"
+    return 1
+  fi
+  mv "${dest}.tmp" "${dest}"
+}
+
 cleanup() {
   if [[ -n "${WORK_DIR:-}" ]] && [[ -d "${WORK_DIR}/gnupg" ]]; then
     gpgconf --homedir "${WORK_DIR}/gnupg" --kill gpg-agent >/dev/null 2>&1 || true
