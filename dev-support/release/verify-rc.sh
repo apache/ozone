@@ -183,6 +183,7 @@ init_work_dir() {
     WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/verify-rc.XXXXXX")"
   fi
   mkdir -p "${WORK_DIR}"
+  WORK_DIR="$(cd "${WORK_DIR}" && pwd)"
   local stamp="${WORK_DIR}/.verify-rc"
   local expected
   expected="$(printf 'version=%s\nrc=%s\nsource=%s\ngit=%s\n' "${VERSION}" "${RC}" "${SOURCE}" "${GIT_URL}")"
@@ -844,15 +845,16 @@ run_linux() {
   local script="$3"
   if [[ "$(linux_runner)" == host ]]; then
     # Ozone's launcher scripts break on paths with spaces, so give the
-    # script symlinks without them, like the /rel and /work mounts below.
-    local links rc=0
-    links="$(mktemp -d /tmp/verify-rc-links.XXXXXX)"
-    ln -s "${rw}" "${links}/work"
+    # script symlinks without them. (Maven still sees the real path.)
+    local rc=0
+    LINKS_DIR="$(mktemp -d /tmp/verify-rc-links.XXXXXX)" || return 1
+    ln -s "${rw}" "${LINKS_DIR}/work" || return 1
     if [[ -n "${ro}" ]]; then
-      ln -s "${ro}" "${links}/rel"
+      ln -s "${ro}" "${LINKS_DIR}/rel" || return 1
     fi
-    REL="${ro:+${links}/rel}" WORK="${links}/work" run_cmd bash -c "${script}" || rc=$?
-    rm -rf "${links}"
+    REL="${ro:+${LINKS_DIR}/rel}" WORK="${LINKS_DIR}/work" run_cmd bash -c "${script}" || rc=$?
+    rm -rf "${LINKS_DIR}"
+    LINKS_DIR=""
     return "${rc}"
   else
     ensure_image
@@ -1161,6 +1163,9 @@ check_size() {
 
 cleanup() {
   local rc=$?
+  if [[ -n "${LINKS_DIR:-}" ]]; then
+    rm -rf "${LINKS_DIR}"
+  fi
   if [[ -n "${WORK_DIR:-}" ]] && [[ -d "${WORK_DIR}/gnupg" ]]; then
     gpgconf --homedir "${WORK_DIR}/gnupg" --kill gpg-agent >/dev/null 2>&1 || true
   fi

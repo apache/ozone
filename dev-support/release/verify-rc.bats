@@ -627,3 +627,39 @@ run_main_with() {  # $1 = body of check_src; runs main to the end
   run_linux "$ro" "$rw" 'case "$REL$WORK" in *" "*) exit 3 ;; esac; cat "$REL/file" > "$WORK/out"'
   [ "$(cat "$rw/out")" = marker ]
 }
+
+@test "a relative work dir is made absolute" {
+  cd "${BATS_TEST_TMPDIR}"
+  parse_args --work-dir rel/w 9.9.9 0
+  init_work_dir
+  [ "${WORK_DIR}" = "$(cd "${BATS_TEST_TMPDIR}/rel/w" && pwd)" ]
+}
+
+@test "on the host, run_linux returns the script's exit code and leaves no links behind" {
+  export VERIFY_RC_RUNNER=host
+  before="$(ls -d /tmp/verify-rc-links.* 2>/dev/null | wc -l)"
+  mkdir -p "${BATS_TEST_TMPDIR}/rw"
+  run run_linux "" "${BATS_TEST_TMPDIR}/rw" 'exit 7'
+  assert_failure 7
+  [ "$(ls -d /tmp/verify-rc-links.* 2>/dev/null | wc -l)" = "${before}" ]
+}
+
+@test "on the host, run_linux fails if it cannot make the links" {
+  export VERIFY_RC_RUNNER=host
+  mkdir -p "${BATS_TEST_TMPDIR}/rw"
+  mktemp() { return 1; }
+  run run_linux "" "${BATS_TEST_TMPDIR}/rw" 'echo "ran with WORK=$WORK"'
+  assert_failure
+  refute_output --partial 'ran with' 
+}
+
+@test "cleanup removes links left by an interrupted run" {
+  LINKS_DIR="$(command mktemp -d /tmp/verify-rc-links.XXXXXX)"
+  FINISHED=1
+  cleanup
+  [ ! -e "${LINKS_DIR}" ]
+}
+
+@test "the runtime script sets OZONE_HOME" {
+  grep -q 'export OZONE_HOME="$REL"' dev-support/release/verify-rc.sh
+}
