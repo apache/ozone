@@ -2331,6 +2331,17 @@
                   </restrictImports>
                   <restrictImports>
                     <includeTestCode>true</includeTestCode>
+                    <reason>Avoid Commons Lang tuple types. Use a domain class or record with descriptive field names instead</reason>
+                    <bannedImports>
+                      <bannedImport>org.apache.commons.lang3.tuple.**</bannedImport>
+                    </bannedImports>
+                    <excludedSourceRoots>
+                      <excludedSourceRoot>${project.build.directory}/generated-sources/java</excludedSourceRoot>
+                      <excludedSourceRoot>${project.build.directory}/generated-sources/protobuf/java</excludedSourceRoot>
+                    </excludedSourceRoots>
+                  </restrictImports>
+                  <restrictImports>
+                    <includeTestCode>true</includeTestCode>
                     <reason>Use commons-collections v4</reason>
                     <bannedImports>
                       <bannedImport>org.apache.commons.collections.**</bannedImport>
