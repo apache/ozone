@@ -39,6 +39,7 @@ import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer.RaftServerStatus;
@@ -316,7 +317,7 @@ public class OzoneManagerProtocolServerSideTranslatorPB implements OzoneManagerP
     case NOT_LEADER:
     case LEADER_AND_NOT_READY:
       if (!ozoneManager.getConfig().isFollowerReadLocalLeaseEnabled()) {
-        throw createLeaderErrorException(raftServerStatus);
+        throw createLocalLeaseErrorException(raftServerStatus, "local lease is disabled");
       }
       long localLeaseLogLimit = localLeaseContext != null && localLeaseContext.hasLogLimit() ?
           localLeaseContext.getLogLimit() : ozoneManager.getConfig().getFollowerReadLocalLeaseLogLimit();
@@ -328,7 +329,7 @@ public class OzoneManagerProtocolServerSideTranslatorPB implements OzoneManagerP
         return handler.handleReadRequest(request);
       }
       // The LocalLease lag is too high, trigger failover
-      throw createLeaderErrorException(raftServerStatus);
+      throw createLocalLeaseErrorException(raftServerStatus, "the local lease check failed");
     case LEADER_AND_READY:
       // Although local lease does not apply for leader (since leader is always up-to-date)
       // We still add the local lease metrics for compatibility reasons
@@ -452,6 +453,17 @@ public class OzoneManagerProtocolServerSideTranslatorPB implements OzoneManagerP
       RaftServerStatus raftServerStatus) {
     if (raftServerStatus == NOT_LEADER) {
       return new ServiceException(omRatisServer.newOMNotLeaderException());
+    } else {
+      return createLeaderNotReadyException();
+    }
+  }
+
+  private ServiceException createLocalLeaseErrorException(RaftServerStatus raftServerStatus, String reason) {
+    if (raftServerStatus == NOT_LEADER) {
+      final RaftPeerId leaderId = omRatisServer.getLeaderId();
+      final String message = omRatisServer.getRaftPeerId() + " rejected the LOCAL_LEASE read: " + reason + ".";
+      return new ServiceException(leaderId == null ? new OMLocalLeaseReadException(message)
+          : new OMLocalLeaseReadException(message + " Suggested leader is " + leaderId + ".", leaderId.toString()));
     } else {
       return createLeaderNotReadyException();
     }

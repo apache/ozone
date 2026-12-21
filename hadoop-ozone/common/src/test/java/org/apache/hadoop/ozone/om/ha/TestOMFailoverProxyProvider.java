@@ -43,6 +43,7 @@ import org.apache.hadoop.io.Text;
 import org.apache.hadoop.io.retry.RetryPolicy;
 import org.apache.hadoop.ipc_.RPC;
 import org.apache.hadoop.ozone.ha.ConfUtils;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -143,6 +144,19 @@ public class TestOMFailoverProxyProvider {
 
     final RetryPolicy.RetryAction action = provider.getRetryPolicy(10).shouldRetry(
         new ServiceException(new OMNotLeaderException("not the leader", suggestedLeader)), 0, 0, true);
+
+    assertEquals(RetryPolicy.RetryAction.RetryDecision.FAILOVER_AND_RETRY, action.action);
+    assertEquals(suggestedLeader, provider.getNextProxyOMNodeId());
+  }
+
+  @Test
+  public void testLocalLeaseReadFailureFailsOverToSuggestedLeader() throws Exception {
+    final List<String> nodeIds = new ArrayList<>(provider.getOMProxyMap().getNodeIds());
+    // Not the next node, which a failover without the suggested leader would try.
+    final String suggestedLeader = nodeIds.get((nodeIds.indexOf(provider.getCurrentProxyOMNodeId()) + 2) % numNodes);
+
+    final RetryPolicy.RetryAction action = provider.getRetryPolicy(10).shouldRetry(
+        new ServiceException(new OMLocalLeaseReadException("local lease check failed", suggestedLeader)), 0, 0, true);
 
     assertEquals(RetryPolicy.RetryAction.RetryDecision.FAILOVER_AND_RETRY, action.action);
     assertEquals(suggestedLeader, provider.getNextProxyOMNodeId());

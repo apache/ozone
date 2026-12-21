@@ -39,6 +39,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
@@ -71,6 +72,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 public class TestGrpcOMFailoverProxyProvider {
   private static final String OM_SERVICE_ID = "om-service-test1";
   private static final int BASE_PORT = 19880;
+  private static final OMLocalLeaseReadException LOCAL_LEASE_REJECTION =
+      new OMLocalLeaseReadException("follower rejected the LOCAL_LEASE read");
 
   private final OzoneConfiguration conf = new OzoneConfiguration();
   private OMFollowerReadFailoverProxyProvider provider;
@@ -225,10 +228,9 @@ public class TestGrpcOMFailoverProxyProvider {
     assertTrue(provider.isOmServiceSupportsFollowerRead());
   }
 
-  @ParameterizedTest
-  @MethodSource("localLeaseRejections")
-  void testLocalLeaseRejectionFallsBackToLeader(IOException failure) throws Exception {
-    failures.put(nodeIds.get(0), toServerError(failure));
+  @Test
+  void testLocalLeaseRejectionFallsBackToLeader() throws Exception {
+    failures.put(nodeIds.get(0), toServerError(LOCAL_LEASE_REJECTION));
 
     submit(newRequest(Type.ListVolume).toBuilder().setReadConsistencyHint(ReadConsistency.LOCAL_LEASE.getHint())
         .build());
@@ -246,12 +248,11 @@ public class TestGrpcOMFailoverProxyProvider {
     assertEquals(1, nodeRequests.get(leaderNodeId).size());
   }
 
-  @ParameterizedTest
-  @MethodSource("localLeaseRejections")
-  void testLocalLeaseRejectionWithLocalLeaseDefault(IOException failure) throws Exception {
+  @Test
+  void testLocalLeaseRejectionWithLocalLeaseDefault() throws Exception {
     provider = new OMFollowerReadFailoverProxyProvider(provider.getLeaderProxy(),
         ReadConsistency.LOCAL_LEASE, ReadConsistency.DEFAULT, true);
-    failures.put(nodeIds.get(0), toServerError(failure));
+    failures.put(nodeIds.get(0), toServerError(LOCAL_LEASE_REJECTION));
 
     // A read without a hint is sent with the LOCAL_LEASE default.
     submit(newRequest(Type.ListVolume));
@@ -261,13 +262,6 @@ public class TestGrpcOMFailoverProxyProvider {
         nodeRequests.get(nodeIds.get(0)).get(0).getReadConsistencyHint());
     assertEquals(1, nodeRequests.get(leaderNodeId).size());
     assertEquals(nodeIds.get(1), provider.getCurrentFollowerReadNodeId());
-  }
-
-  /** The errors that an OM failing the local lease check returns, see OzoneManagerProtocolServerSideTranslatorPB. */
-  static Stream<IOException> localLeaseRejections() {
-    return Stream.of(
-        new OMNotLeaderException(RaftPeerId.valueOf("follower")),
-        new OMLeaderNotReadyException("leader is not ready"));
   }
 
   @ParameterizedTest

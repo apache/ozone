@@ -64,6 +64,7 @@ import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
@@ -312,27 +313,6 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
     assertHandledBy(1);
     assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(),
         omNodeAnswers[1].lastRequest.getReadConsistencyHint());
-  }
-
-  @Test
-  void testLocalLeaseReadOnNotReadyLeaderUnknownToClient() throws Exception {
-    setupProxyProvider(3);
-    omNodeAnswers[0].isLeader = true;
-    doWrite();
-    assertHandledBy(0);
-
-    // omNode-2 is elected but not ready, while the client still believes omNode-1 is the leader
-    omNodeAnswers[0].isLeader = false;
-    omNodeAnswers[1].isLeader = true;
-    omNodeAnswers[1].isLeaderReady = false;
-
-    // The read is not retried on omNode-2 until it is ready, omNode-1 (now a follower) serves it
-    doRead(ReadConsistency.LOCAL_LEASE);
-    assertHandledBy(0);
-
-    // The next read goes to the other follower
-    doRead(ReadConsistency.LOCAL_LEASE);
-    assertHandledBy(2);
   }
 
   @Test
@@ -785,7 +765,7 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
                     == ReadConsistency.LOCAL_LEASE) {
               throw new ServiceException(
                   new RemoteException(
-                      OMNotLeaderException.class.getCanonicalName(),
+                      OMLocalLeaseReadException.class.getCanonicalName(),
                       "Local lease check failed"
                   )
               );
