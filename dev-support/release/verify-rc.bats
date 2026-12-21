@@ -204,3 +204,45 @@ setup() {
   run list_binary_files "$d"
   assert_output 'a/img.png'
 }
+
+make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$t/s/ozone-9.9.9-src/hadoop-ozone/dist/src/main/license" "$t/b/ozone-9.9.9/share/ozone/lib" "$t/src"
+  if [ -n "$1" ]; then
+    touch "$t/b/ozone-9.9.9/share/ozone/lib/$1"
+  fi
+  printf 'share/ozone/lib/zz.jar\nshare/ozone/lib/hdds-common.jar\n' \
+    > "$t/s/ozone-9.9.9-src/hadoop-ozone/dist/src/main/license/jar-report.txt"
+  touch "$t/b/ozone-9.9.9/share/ozone/lib/zz-1.0.jar"
+  # without macOS metadata (._* entries)
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9.tar.gz" -C "$t/b" ozone-9.9.9
+  parse_args --only bin --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+}
+
+@test "jar_report strips versions like update-jar-report.sh" {
+  d="${BATS_TEST_TMPDIR}/dist"
+  mkdir -p "$d/share/ozone/lib"
+  touch "$d/share/ozone/lib/guava-33.4.8-jre.jar" "$d/share/ozone/lib/hdds-common-2.3.0.jar" "$d/share/ozone/lib/jacoco-1.jar"
+  run jar_report "$d"
+  assert_line 'share/ozone/lib/guava-jre.jar'
+  assert_line 'share/ozone/lib/hdds-common.jar'
+  refute_output --partial jacoco
+}
+
+@test "--only bin on a fresh work dir extracts src; unsorted jar-report still matches" {
+  make_fake_rc hdds-common-9.9.9.jar
+  ensure_artifacts
+  check_bin
+  run print_summary
+  assert_line --regexp '^bin +PASS'
+}
+
+@test "bin with no Ozone jars is FAIL" {
+  make_fake_rc ""
+  ensure_artifacts
+  check_bin
+  run print_summary
+  assert_line --regexp '^bin +FAIL .*no hdds-\* or ozone-\* jars'
+}

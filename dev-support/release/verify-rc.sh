@@ -655,6 +655,91 @@ check_tag() {
   fi
 }
 
+# Extracts the bin tarball once. Returns 1 (and records FAIL once) if that
+# is not possible.
+ensure_bin() {
+  if [[ -n "${BIN_STATE:-}" ]]; then
+    [[ "${BIN_STATE}" == ok ]]
+    return
+  fi
+  BIN_STATE=failed
+  ensure_artifacts
+  local tarball="${DL_DIR}/ozone-${VERSION}.tar.gz"
+  BIN_DIR="${WORK_DIR}/bin/ozone-${VERSION}"
+  if [[ ! -f "${tarball}" ]]; then
+    record bin FAIL "no bin tarball"
+    return 1
+  fi
+  if ! extract "${tarball}" "${WORK_DIR}/bin"; then
+    record bin FAIL "cannot extract ${tarball}"
+    return 1
+  fi
+  if [[ ! -d "${BIN_DIR}" ]]; then
+    record bin FAIL "bin tarball has no top-level ozone-${VERSION} directory"
+    return 1
+  fi
+  BIN_STATE=ok
+}
+
+# Lists the jars of a distribution without versions, the same way as
+# hadoop-ozone/dist/src/main/license/update-jar-report.sh.
+jar_report() {
+  (cd "$1" && find . -type f -name "*.jar" | cut -c3- \
+    | perl -wpl -e 's/-[0-9]+(\.[0-9]+)*(-([0-9a-z]+-)?SNAPSHOT)?+//g; s/\.v\d+\.jar/.jar/g;' \
+    | { grep -v -e jacoco -e hdds-test-utils || true; } | sort)
+}
+
+check_bin() {
+  ensure_bin || return 0
+  local out="${WORK_DIR}/check-bin"
+  local lib="${BIN_DIR}/share/ozone/lib"
+  local failed=0 count
+  mkdir -p "${out}"
+
+  (cd "${WORK_DIR}/bin" && find . -name '*-SNAPSHOT*' | sed 's|^\./||') > "${out}/snapshot.txt"
+  (cd "${WORK_DIR}/bin" && find . -name '._*' | sed 's|^\./||') > "${out}/apple-double.txt"
+  if [[ -s "${out}/snapshot.txt" ]]; then
+    record bin FAIL "SNAPSHOT files: $(short_list "${out}/snapshot.txt")"
+    failed=1
+  fi
+  if [[ -s "${out}/apple-double.txt" ]]; then
+    record bin FAIL "AppleDouble ._* files: $(short_list "${out}/apple-double.txt")"
+    failed=1
+  fi
+
+  if [[ -d "${lib}" ]]; then
+    (cd "${lib}" && find . -maxdepth 1 -type f \( -name 'hdds-*.jar' -o -name 'ozone-*.jar' \) | sed 's|^\./||' | LC_ALL=C sort) > "${out}/ozone-jars.txt"
+  else
+    : > "${out}/ozone-jars.txt"
+  fi
+  count="$(wc -l < "${out}/ozone-jars.txt" | tr -d ' ')"
+  if [[ "${count}" -eq 0 ]]; then
+    record bin FAIL "no hdds-* or ozone-* jars in share/ozone/lib"
+    failed=1
+  else
+    { grep -v -e "-${VERSION}\.jar\$" "${out}/ozone-jars.txt" || true; } > "${out}/wrong-version.txt"
+    if [[ -s "${out}/wrong-version.txt" ]]; then
+      record bin FAIL "Ozone jars not at version ${VERSION}: $(short_list "${out}/wrong-version.txt")"
+      failed=1
+    fi
+  fi
+
+  if ensure_src; then
+    if ! diff -uw <(sort -u "${SRC_DIR}/hadoop-ozone/dist/src/main/license/jar-report.txt") \
+        <(jar_report "${BIN_DIR}" | sort -u) > "${out}/jar-report.diff"; then
+      record bin FAIL "jar-report.txt does not match the jars in the tarball, see ${out}/jar-report.diff"
+      failed=1
+    fi
+  else
+    record bin FAIL "jar-report.txt not compared: src tarball not available"
+    failed=1
+  fi
+
+  if [[ ${failed} -eq 0 ]]; then
+    record bin PASS "no SNAPSHOT or ._* files, ${count} Ozone jars at ${VERSION}, jar-report.txt matches"
+  fi
+}
+
 cleanup() {
   if [[ -n "${WORK_DIR:-}" ]] && [[ -d "${WORK_DIR}/gnupg" ]]; then
     gpgconf --homedir "${WORK_DIR}/gnupg" --kill gpg-agent >/dev/null 2>&1 || true
