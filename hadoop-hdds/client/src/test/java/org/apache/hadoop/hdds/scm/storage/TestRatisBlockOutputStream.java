@@ -332,6 +332,7 @@ class TestRatisBlockOutputStream {
     stream.close();
 
     assertEquals(2, pipeline.getReceivedBlockData().size());
+    assertEquals(putBlockPiggybacking ? 1 : 2, pipeline.getReceivedPutBlocks().size());
     assertEquals(pipeline.getLastPutBlockIndex(), stream.getBlockID().getBlockCommitSequenceId());
   }
 
