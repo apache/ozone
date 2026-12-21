@@ -60,14 +60,13 @@ public class MockRatisPipeline {
   private final BlockID blockID;
 
   private final List<byte[]> receivedChunks = Collections.synchronizedList(new ArrayList<>());
-  private final List<ContainerCommandRequestProto> receivedWriteChunks =
-      Collections.synchronizedList(new ArrayList<>());
   private final List<ContainerCommandRequestProto> receivedPutBlocks =
       Collections.synchronizedList(new ArrayList<>());
   private final List<BlockData> receivedBlockData = Collections.synchronizedList(new ArrayList<>());
   private final AtomicInteger watchForCommitCount = new AtomicInteger(0);
 
   private final AtomicLong nextLogIndex = new AtomicLong(1);
+  private volatile long lastPutBlockIndex;
 
   private volatile Supplier<Throwable> writeChunkFailure = null;
   private volatile int writeChunkFailAfter = Integer.MAX_VALUE;
@@ -115,10 +114,6 @@ public class MockRatisPipeline {
     return receivedChunks;
   }
 
-  public List<ContainerCommandRequestProto> getReceivedWriteChunks() {
-    return receivedWriteChunks;
-  }
-
   public List<ContainerCommandRequestProto> getReceivedPutBlocks() {
     return receivedPutBlocks;
   }
@@ -130,6 +125,11 @@ public class MockRatisPipeline {
 
   public int getWatchForCommitCount() {
     return watchForCommitCount.get();
+  }
+
+  /** @return log index of the last successful PutBlock, standalone or piggybacked on a WriteChunk. */
+  public long getLastPutBlockIndex() {
+    return lastPutBlockIndex;
   }
 
   /** Concatenate all received chunk payloads into a single byte array. */
@@ -163,7 +163,6 @@ public class MockRatisPipeline {
   }
 
   private XceiverClientReply handleWriteChunk(ContainerCommandRequestProto request) {
-    receivedWriteChunks.add(request);
     int count = writeChunkCount.incrementAndGet();
     if (count > writeChunkFailAfter && writeChunkFailure != null) {
       return failedReply(writeChunkFailure.get());
@@ -173,21 +172,26 @@ public class MockRatisPipeline {
     receivedChunks.add(writeChunk.getData().toByteArray());
 
     WriteChunkResponseProto.Builder writeChunkResponse = WriteChunkResponseProto.newBuilder();
+    final long logIndex;
     if (writeChunk.hasBlock()) {
       int putBlockCall = putBlockCount.incrementAndGet();
       if (putBlockCall > putBlockFailAfter && putBlockFailure != null) {
         return failedReply(putBlockFailure.get());
       }
+      logIndex = nextLogIndex.getAndIncrement();
+      lastPutBlockIndex = logIndex;
       BlockData blockData = writeChunk.getBlock().getBlockData();
       receivedBlockData.add(blockData);
-      writeChunkResponse.setCommittedBlockLength(committedBlockLength(blockData));
+      writeChunkResponse.setCommittedBlockLength(committedBlockLength(blockData, logIndex));
+    } else {
+      logIndex = nextLogIndex.getAndIncrement();
     }
 
     return successfulReply(ContainerCommandResponseProto.newBuilder()
         .setCmdType(Type.WriteChunk)
         .setResult(Result.SUCCESS)
         .setWriteChunk(writeChunkResponse)
-        .build());
+        .build(), logIndex);
   }
 
   private XceiverClientReply handlePutBlock(ContainerCommandRequestProto request) {
@@ -197,20 +201,26 @@ public class MockRatisPipeline {
       return failedReply(putBlockFailure.get());
     }
 
+    long logIndex = nextLogIndex.getAndIncrement();
+    lastPutBlockIndex = logIndex;
     BlockData blockData = request.getPutBlock().getBlockData();
     receivedBlockData.add(blockData);
     return successfulReply(ContainerCommandResponseProto.newBuilder()
         .setCmdType(Type.PutBlock)
         .setResult(Result.SUCCESS)
         .setPutBlock(PutBlockResponseProto.newBuilder()
-            .setCommittedBlockLength(committedBlockLength(blockData))
+            .setCommittedBlockLength(committedBlockLength(blockData, logIndex))
             .build())
-        .build());
+        .build(), logIndex);
   }
 
   private XceiverClientReply successfulReply(ContainerCommandResponseProto response) {
+    return successfulReply(response, nextLogIndex.getAndIncrement());
+  }
+
+  private XceiverClientReply successfulReply(ContainerCommandResponseProto response, long logIndex) {
     XceiverClientReply reply = new XceiverClientReply(CompletableFuture.completedFuture(response));
-    reply.setLogIndex(nextLogIndex.getAndIncrement());
+    reply.setLogIndex(logIndex);
     return reply;
   }
 
@@ -222,12 +232,12 @@ public class MockRatisPipeline {
     return reply;
   }
 
-  private static GetCommittedBlockLengthResponseProto committedBlockLength(BlockData blockData) {
+  private static GetCommittedBlockLengthResponseProto committedBlockLength(BlockData blockData, long logIndex) {
     long length = blockData.getChunksList().stream()
         .mapToLong(ContainerProtos.ChunkInfo::getLen)
         .sum();
     return GetCommittedBlockLengthResponseProto.newBuilder()
-        .setBlockID(blockData.getBlockID())
+        .setBlockID(blockData.getBlockID().toBuilder().setBlockCommitSequenceId(logIndex))
         .setBlockLength(length)
         .build();
   }

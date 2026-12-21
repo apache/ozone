@@ -17,7 +17,7 @@
 
 package org.apache.hadoop.ozone.client.io;
 
-import static java.util.concurrent.Executors.newFixedThreadPool;
+import static java.util.concurrent.Executors.newCachedThreadPool;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -43,6 +43,7 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map.Entry;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -87,10 +88,13 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.helpers.OpenKeySession;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.ozone.test.GenericTestUtils;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.slf4j.event.Level;
 
 /**
@@ -103,9 +107,21 @@ public class TestKeyOutputStream {
   private static final long FLUSH_SIZE = 400;
   private static final long BLOCK_SIZE = 800;
 
+  private ExecutorService executor;
+
   @BeforeAll
   static void init() {
     GenericTestUtils.setLogLevel(KeyOutputStreamSemaphore.class, Level.DEBUG);
+  }
+
+  @BeforeEach
+  void startExecutor() {
+    executor = newCachedThreadPool();
+  }
+
+  @AfterEach
+  void stopExecutor() {
+    executor.shutdownNow();
   }
 
   private static OzoneClientConfig createConfig() {
@@ -175,7 +191,7 @@ public class TestKeyOutputStream {
         .setStreamBufferArgs(streamBufferArgs)
         .setReplicationConfig(replicationConfig)
         .setClientMetrics(ContainerClientMetrics.acquire())
-        .setExecutorServiceSupplier(() -> newFixedThreadPool(4))
+        .setExecutorServiceSupplier(() -> executor)
         .setOmVersion(OzoneManagerVersion.SOFTWARE_VERSION)
         .build();
 
@@ -220,7 +236,14 @@ public class TestKeyOutputStream {
       writeRandom(stream, 300);
     }
 
-    verify(omClient, times(1)).commitKey(any(OmKeyArgs.class), anyLong());
+    ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
+    verify(omClient, times(1)).commitKey(args.capture(), anyLong());
+    OmKeyArgs committed = args.getValue();
+    assertEquals(300, committed.getDataSize());
+    List<OmKeyLocationInfo> locations = committed.getLocationInfoList();
+    assertEquals(1, locations.size());
+    assertEquals(300, locations.get(0).getLength());
+    assertEquals(pipeline.getLastPutBlockIndex(), locations.get(0).getBlockCommitSequenceId());
   }
 
   @Test
@@ -238,7 +261,14 @@ public class TestKeyOutputStream {
 
     // allocateBlock should have been called for the second block
     verify(omClient, times(1)).allocateBlock(any(OmKeyArgs.class), anyLong(), any(ExcludeList.class));
-    verify(omClient, times(1)).commitKey(any(OmKeyArgs.class), anyLong());
+    ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
+    verify(omClient, times(1)).commitKey(args.capture(), anyLong());
+    OmKeyArgs committed = args.getValue();
+    assertEquals(850, committed.getDataSize());
+    List<OmKeyLocationInfo> locations = committed.getLocationInfoList();
+    assertEquals(2, locations.size());
+    assertEquals(800, locations.get(0).getLength());
+    assertEquals(50, locations.get(1).getLength());
 
     // pipeline1 should have received 800 bytes, pipeline2 should have received 50
     assertEquals(800, totalReceived(pipeline1));
@@ -300,7 +330,7 @@ public class TestKeyOutputStream {
   }
 
   @Test
-  void multipleHsyncsCallOmAtLeastOnce() throws Exception {
+  void repeatedHsyncOnSameBlockCallsOmOnce() throws Exception {
     MockRatisPipeline pipeline = new MockRatisPipeline();
     OzoneManagerProtocol omClient = createOmClient(pipeline);
 
@@ -311,7 +341,7 @@ public class TestKeyOutputStream {
       writeRandom(stream, 200);
       stream.hsync();
 
-      // hsyncKey is called at least once; the second call is skipped because the block ID hasn't changed
+      // hsyncKey is called only once; the second call is skipped because the block ID hasn't changed
       // (OM optimization at BlockOutputStreamEntryPool.hsyncKey).
       verify(omClient, times(1)).hsyncKey(any(OmKeyArgs.class), anyLong());
 
@@ -556,7 +586,7 @@ public class TestKeyOutputStream {
     config.setStreamBufferMaxSize(1024);
     config.setChecksumType(ChecksumType.NONE);
     RatisReplicationConfig replication = RatisReplicationConfig.getInstance(ReplicationFactor.THREE);
-    ExecutorService executor = Executors.newSingleThreadExecutor();
+    ExecutorService singleThreadExecutor = Executors.newSingleThreadExecutor();
     KeyOutputStream out = new KeyOutputStream.Builder()
         .setHandler(new OpenKeySession(1, new OmKeyInfo.Builder()
             .setVolumeName("v").setBucketName("b").setKeyName("k").setReplicationConfig(replication).build(), 0))
@@ -567,7 +597,7 @@ public class TestKeyOutputStream {
         .setReplicationConfig(replication)
         .setClientMetrics(ContainerClientMetrics.acquire())
         .setStreamBufferArgs(StreamBufferArgs.getDefaultStreamBufferArgs(replication, config))
-        .setExecutorServiceSupplier(() -> executor)
+        .setExecutorServiceSupplier(() -> singleThreadExecutor)
         .build();
     out.addPreallocateBlocks(new OmKeyLocationInfoGroup(0, Collections.singletonList(new OmKeyLocationInfo.Builder()
         .setBlockID(new BlockID(1, 1)).setLength(4096).setPipeline(pipeline).build())), 0);
@@ -618,7 +648,7 @@ public class TestKeyOutputStream {
         writer.interrupt();
         writer.join(10_000);
       }
-      executor.shutdownNow();
+      singleThreadExecutor.shutdownNow();
       ContainerClientMetrics.release();
     }
   }

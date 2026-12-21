@@ -17,16 +17,16 @@
 
 package org.apache.hadoop.hdds.scm.storage;
 
-import static java.util.concurrent.Executors.newFixedThreadPool;
+import static java.util.concurrent.Executors.newCachedThreadPool;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
 import org.apache.commons.lang3.RandomUtils;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
@@ -37,7 +37,11 @@ import org.apache.hadoop.hdds.scm.ContainerClientMetrics;
 import org.apache.hadoop.hdds.scm.OzoneClientConfig;
 import org.apache.hadoop.hdds.scm.StreamBufferArgs;
 import org.apache.hadoop.ozone.common.ChunkBuffer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Unit tests for {@link RatisBlockOutputStream} exercised through {@link java.io.OutputStream} with a
@@ -54,7 +58,23 @@ class TestRatisBlockOutputStream {
   private static final long BUFFER_MAX_SIZE = 800;
   private static final int BUFFER_POOL_CAPACITY = (int) (BUFFER_MAX_SIZE / CHUNK_SIZE);
 
+  private ExecutorService executor;
+
+  @BeforeEach
+  void startExecutor() {
+    executor = newCachedThreadPool();
+  }
+
+  @AfterEach
+  void stopExecutor() {
+    executor.shutdownNow();
+  }
+
   private static OzoneClientConfig createConfig() {
+    return createConfig(false);
+  }
+
+  private static OzoneClientConfig createConfig(boolean putBlockPiggybacking) {
     OzoneClientConfig config = new OzoneClientConfig();
     config.setStreamBufferSize(CHUNK_SIZE);
     config.setStreamBufferFlushSize(FLUSH_SIZE);
@@ -62,8 +82,7 @@ class TestRatisBlockOutputStream {
     config.setStreamBufferFlushDelay(false);
     config.setChecksumType(ContainerProtos.ChecksumType.NONE);
     config.setBytesPerChecksum(CHUNK_SIZE);
-    // Prefer standalone PutBlock RPCs so assertions can use getReceivedPutBlocks().
-    config.setEnablePutblockPiggybacking(false);
+    config.setEnablePutblockPiggybacking(putBlockPiggybacking);
     return config;
   }
 
@@ -96,7 +115,7 @@ class TestRatisBlockOutputStream {
         null,
         ContainerClientMetrics.acquire(),
         streamBufferArgs,
-        () -> newFixedThreadPool(4));
+        () -> executor);
   }
 
   /**
@@ -113,19 +132,21 @@ class TestRatisBlockOutputStream {
     return firstCommittedBlockData(pipeline).getChunksList();
   }
 
-  @Test
-  void writeSubChunkThenClose() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void writeSubChunkThenClose(boolean putBlockPiggybacking) throws Exception {
     MockRatisPipeline pipeline = new MockRatisPipeline();
-    try (RatisBlockOutputStream stream = createStream(pipeline)) {
+    try (RatisBlockOutputStream stream = createStream(pipeline, createConfig(putBlockPiggybacking))) {
       byte[] data = randomBytes(50);
       stream.write(data, 0, data.length);
       // No chunk shipped yet — data is in currentBuffer
       assertEquals(0, pipeline.getReceivedChunks().size(),
           "No chunk should be shipped before close for sub-chunk write");
     }
-    // After close: 1 chunk flushed + 1 putBlock
+    // After close: 1 chunk flushed + 1 putBlock, piggybacked on the WriteChunk if enabled
     assertEquals(1, pipeline.getReceivedChunks().size());
-    assertEquals(1, pipeline.getReceivedPutBlocks().size());
+    assertEquals(1, pipeline.getReceivedBlockData().size());
+    assertEquals(putBlockPiggybacking ? 0 : 1, pipeline.getReceivedPutBlocks().size());
   }
 
   @Test
@@ -193,16 +214,24 @@ class TestRatisBlockOutputStream {
     }
   }
 
-  @Test
-  void hsyncPropagatesIOException() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void hsyncPropagatesIOException(boolean putBlockPiggybacking) throws Exception {
     MockRatisPipeline pipeline = new MockRatisPipeline();
-    pipeline.failPutBlockAfter(0, () -> new IOException("simulated putBlock fail"));
-    RatisBlockOutputStream stream = createStream(pipeline);
-    stream.write(randomBytes(200), 0, 200);
+    String errorMessage = "simulated putBlock fail";
+    pipeline.failPutBlockAfter(0, () -> new IOException(errorMessage));
+    RatisBlockOutputStream stream = createStream(pipeline, createConfig(putBlockPiggybacking));
+    // The trailing partial chunk lets hsync piggyback the PutBlock on its WriteChunk if enabled.
+    stream.write(randomBytes(250), 0, 250);
 
     // hsync should propagate the IOException from the failed putBlock
-    assertThrows(IOException.class, stream::hsync, "hsync() must propagate IOException from failed putBlock");
-    assertThrows(IOException.class, stream::close);
+    IOException e = assertThrows(IOException.class, stream::hsync,
+        "hsync() must propagate IOException from failed putBlock");
+    assertThat(e).hasRootCauseInstanceOf(IOException.class).hasRootCauseMessage(errorMessage);
+    assertEquals(putBlockPiggybacking ? 0 : 1, pipeline.getReceivedPutBlocks().size());
+
+    IOException closeException = assertThrows(IOException.class, stream::close);
+    assertThat(closeException).hasRootCauseInstanceOf(IOException.class).hasRootCauseMessage(errorMessage);
   }
 
   @Test
@@ -213,8 +242,11 @@ class TestRatisBlockOutputStream {
     stream.write(randomBytes(200), 0, 200);
 
     // hsync should propagate the watch failure
-    assertThrows(IOException.class, stream::hsync, "hsync() must propagate IOException from failed watchForCommit");
-    assertThrows(IOException.class, stream::close);
+    IOException e = assertThrows(IOException.class, stream::hsync,
+        "hsync() must propagate IOException from failed watchForCommit");
+    assertThat(e).hasRootCauseInstanceOf(IOException.class).hasRootCauseMessage("simulated watch timeout");
+    IOException closeException = assertThrows(IOException.class, stream::close);
+    assertThat(closeException).hasRootCauseInstanceOf(IOException.class).hasRootCauseMessage("simulated watch timeout");
   }
 
   @Test
@@ -253,40 +285,61 @@ class TestRatisBlockOutputStream {
         "After close, all written data should be acknowledged");
   }
 
-  @Test
-  void chunkDataIntegrity() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void chunkDataIntegrity(boolean putBlockPiggybacking) throws Exception {
     MockRatisPipeline pipeline = new MockRatisPipeline();
     byte[] data = randomBytes(350);
-    try (RatisBlockOutputStream stream = createStream(pipeline)) {
+    try (RatisBlockOutputStream stream = createStream(pipeline, createConfig(putBlockPiggybacking))) {
       stream.write(data, 0, data.length);
     }
     // 3 full chunks of 100B + 1 partial chunk of 50B
     assertEquals(4, pipeline.getReceivedChunks().size());
     assertArrayEquals(data, pipeline.getAllReceivedData(), "Concatenated chunk data must match original input");
+    assertEquals(1, pipeline.getReceivedBlockData().size());
+    assertEquals(putBlockPiggybacking ? 0 : 1, pipeline.getReceivedPutBlocks().size());
   }
 
-  @Test
-  void putBlockContainsAllChunkMetadata() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void putBlockContainsAllChunkMetadata(boolean putBlockPiggybacking) throws Exception {
     MockRatisPipeline pipeline = new MockRatisPipeline();
-    try (RatisBlockOutputStream stream = createStream(pipeline)) {
-      stream.write(randomBytes(300), 0, 300);
+    try (RatisBlockOutputStream stream = createStream(pipeline, createConfig(putBlockPiggybacking))) {
+      stream.write(randomBytes(250), 0, 250);
     }
 
-    // One putBlock should have been sent
-    assertEquals(1, pipeline.getReceivedPutBlocks().size());
+    // One putBlock should have been sent, piggybacked on the last WriteChunk if enabled
+    assertEquals(1, pipeline.getReceivedBlockData().size());
+    assertEquals(putBlockPiggybacking ? 0 : 1, pipeline.getReceivedPutBlocks().size());
 
-    // 3 chunks with 300 bytes were sent and all chunk file name is correct.
+    // 2 full chunks of 100B + 1 partial chunk of 50B, laid out back to back in the block
     List<ContainerProtos.ChunkInfo> chunksList = firstPutBlockChunkList(pipeline);
-
-    assertEquals(3, chunksList.size());
-    assertEquals(300, chunksList.stream().mapToLong(ContainerProtos.ChunkInfo::getLen).sum());
-    assertTrue(chunksList.stream().allMatch(c -> c.getChunkName().contains("_chunk_")));
+    long[] expectedLengths = {100, 100, 50};
+    assertEquals(expectedLengths.length, chunksList.size());
+    for (int i = 0; i < expectedLengths.length; i++) {
+      assertEquals(i * CHUNK_SIZE, chunksList.get(i).getOffset(), "offset of chunk " + i);
+      assertEquals(expectedLengths[i], chunksList.get(i).getLen(), "length of chunk " + i);
+    }
   }
 
-  @Test
-  void writeOnRetryReplaysBufferedData() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void bcsIdMatchesLastPutBlock(boolean putBlockPiggybacking) throws Exception {
     MockRatisPipeline pipeline = new MockRatisPipeline();
-    OzoneClientConfig config = createConfig();
+    RatisBlockOutputStream stream = createStream(pipeline, createConfig(putBlockPiggybacking));
+    // Crossing the flush boundary sends one PutBlock, close sends another.
+    stream.write(randomBytes(450), 0, 450);
+    stream.close();
+
+    assertEquals(2, pipeline.getReceivedBlockData().size());
+    assertEquals(pipeline.getLastPutBlockIndex(), stream.getBlockID().getBlockCommitSequenceId());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void writeOnRetryReplaysBufferedData(boolean putBlockPiggybacking) throws Exception {
+    MockRatisPipeline pipeline = new MockRatisPipeline();
+    OzoneClientConfig config = createConfig(putBlockPiggybacking);
     StreamBufferArgs streamBufferArgs = StreamBufferArgs.getDefaultStreamBufferArgs(
         RatisReplicationConfig.getInstance(ReplicationFactor.THREE), config);
     BufferPool bufferPool = new BufferPool(streamBufferArgs.getStreamBufferSize(), BUFFER_POOL_CAPACITY);
@@ -311,8 +364,9 @@ class TestRatisBlockOutputStream {
           Arrays.copyOfRange(data, i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
           pipeline.getReceivedChunks().get(i));
     }
-    assertEquals(3, pipeline.getReceivedPutBlocks().size(),
+    assertEquals(3, pipeline.getReceivedBlockData().size(),
         "writeOnRetry should PutBlock once per buffer in the retry loop");
+    assertEquals(putBlockPiggybacking ? 0 : 3, pipeline.getReceivedPutBlocks().size());
     assertEquals(3, pipeline.getWatchForCommitCount(),
         "writeOnRetry should synchronously watchForCommit once per buffer");
 
