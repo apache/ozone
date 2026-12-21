@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Tests for the helper functions of verify-rc.sh.
+#
+# Usage:
+#     hadoop-ozone/dev-support/checks/bats.sh dev-support/release/verify-rc.bats
+
+: ${TOOLS_DIR:="${BATS_ROOT}/../.."}
+load ${TOOLS_DIR}/bats/bats-support/load.bash
+load ${TOOLS_DIR}/bats/bats-assert/load.bash
+
+setup() {
+  source dev-support/release/verify-rc.sh
+}
+
+@test "default source uses lowercase rc directory" {
+  run default_source 2.3.0 0
+  assert_output 'https://dist.apache.org/repos/dist/dev/ozone/2.3.0-rc0/'
+}
+
+@test "missing arguments exit 2" {
+  run dev-support/release/verify-rc.sh 2.3.0
+  assert_failure 2
+}
+
+@test "unknown check name in --only exits 2" {
+  run dev-support/release/verify-rc.sh --only signatures,bogus 2.3.0 0
+  assert_failure 2
+  assert_output --partial 'bogus'
+}
+
+@test "check_enabled honors --only and --skip" {
+  parse_args --only signatures,checksums --skip checksums 2.3.0 0
+  check_enabled signatures
+  run check_enabled checksums
+  assert_failure
+  run check_enabled build
+  assert_failure
+}
+
+@test "size is off without --previous" {
+  parse_args 2.3.0 0
+  run check_enabled size
+  assert_failure
+  parse_args --previous 2.2.2 2.3.0 0
+  check_enabled size
+}
+
+@test "exit_status is 1 only when a FAIL is recorded" {
+  record a PASS ok
+  record b WARNING short key
+  record c SKIPPED no docker
+  run exit_status
+  assert_output 0
+  record d FAIL bad
+  run exit_status
+  assert_output 1
+}
+
+@test "die after a record prints the summary and exits 2" {
+  run bash -c 'source dev-support/release/verify-rc.sh; record signatures PASS ok; die "network down"'
+  assert_failure 2
+  assert_output --partial 'signatures'
+  assert_output --partial 'network down'
+}
+
+@test "work dir with spaces is accepted and reused for the same RC" {
+  parse_args --work-dir "${BATS_TEST_TMPDIR}/a b" 2.3.0 0
+  init_work_dir
+  init_work_dir
+  [ -f "${BATS_TEST_TMPDIR}/a b/.verify-rc" ]
+}
+
+@test "work dir for another RC is refused" {
+  parse_args --work-dir "${BATS_TEST_TMPDIR}/w" 2.3.0 0
+  init_work_dir
+  run bash -c "source dev-support/release/verify-rc.sh; parse_args --work-dir '${BATS_TEST_TMPDIR}/w' 2.3.0 1; init_work_dir"
+  assert_failure 2
+}
