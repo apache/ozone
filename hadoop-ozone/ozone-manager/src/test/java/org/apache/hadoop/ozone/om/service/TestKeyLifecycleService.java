@@ -1034,9 +1034,10 @@ class TestKeyLifecycleService extends OzoneTestBase {
           // dir1 evaluation pushes itself and dir4, then overflows at dir1/dir5 so dir5 is skipped.
           // Only dir1/dir4's keys are expired. dir2 and dir4 are expired as empty or fully expired directories,
           // while dir1 is kept since its skipped sub directory dir5 is not expired.
-          arguments(3L, 2, 2, 3L),
+          arguments(3L, 2, 2, 3L, true),
+          arguments(3L, 2, 2, 3L, false),
           // Root evaluation pushes itself, then overflows at its first sub directory, so nothing is evaluated
-          arguments(1L, 0, 0, 4L)
+          arguments(1L, 0, 0, 4L, false)
       );
     }
 
@@ -1048,7 +1049,11 @@ class TestKeyLifecycleService extends OzoneTestBase {
     @ParameterizedTest
     @MethodSource("cachedDirLimitParameters")
     void testFSOScanSkipsDirectoriesWhenCachedDirectoryMaxCountExceeded(long cachedDirLimit,
-        int expectedDeletedKeys, int expectedDeletedDirs, long expectedSkippedDirectories) throws Exception {
+        int expectedDeletedKeys, int expectedDeletedDirs, long expectedSkippedDirectories, boolean saveEveryKey)
+        throws Exception {
+      if (saveEveryKey) {
+        keyLifecycleService.setMaxKeysProcessedPerState(1);
+      }
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       final int testKeyCount = 8;
