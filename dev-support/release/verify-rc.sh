@@ -32,6 +32,9 @@ CHECKS="signatures checksums src tag bin runtime build size"
 KEYS_URL="https://dist.apache.org/repos/dist/release/ozone/KEYS"
 GIT_URL="${VERIFY_RC_GIT_URL:-https://github.com/apache/ozone.git}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." >/dev/null 2>&1 && pwd)"
+IMAGE="${OZONE_RELEASE_IMAGE:-ozone-release-build}"
+GLIBC_MAX=2.34
+GLIBCXX_MAX=3.4.29
 
 RESULT_CHECK=()
 RESULT_STATUS=()
@@ -737,6 +740,178 @@ check_bin() {
 
   if [[ ${failed} -eq 0 ]]; then
     record bin PASS "no SNAPSHOT or ._* files, ${count} Ozone jars at ${VERSION}, jar-report.txt matches"
+  fi
+}
+
+# Status 0 if version $1 <= $2, 1 if not, 2 if either is empty.
+version_le() {
+  if [[ -z "$1" ]] || [[ -z "$2" ]]; then
+    return 2
+  fi
+  [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" == "$1" ]]
+}
+
+java_17_or_newer() {
+  local line major
+  line="$(java -version 2>&1 | head -n 1)" || return 1
+  major="$(echo "${line}" | sed -E 's/.*version "([0-9]+).*/\1/')"
+  [[ "${major}" =~ ^[0-9]+$ ]] && [[ "${major}" -ge 17 ]]
+}
+
+# Where Linux amd64 checks run: host, docker or none.
+linux_runner() {
+  if [[ -n "${VERIFY_RC_RUNNER:-}" ]]; then
+    echo "${VERIFY_RC_RUNNER}"
+  elif [[ "$(uname -s)" == Linux ]] && [[ "$(uname -m)" == x86_64 ]] && java_17_or_newer \
+      && command -v mvn >/dev/null 2>&1 && command -v objdump >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
+    echo host
+  elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    echo docker
+  else
+    echo none
+  fi
+}
+
+# Builds the release image from this checkout, once per run (same arguments
+# as run-in-docker.sh).
+ensure_image() {
+  if [[ -n "${IMAGE_READY:-}" ]]; then
+    return 0
+  fi
+  local log="${WORK_DIR}/docker-build.log"
+  echo "Building image ${IMAGE} (the first build takes a while)" >&2
+  if ! run_cmd docker build --load --platform linux/amd64 \
+      --build-arg "USER_ID=$(id -u)" --build-arg "GROUP_ID=$(id -g)" \
+      -t "${IMAGE}" "${REPO_ROOT}/dev-support/release" > "${log}" 2>&1; then
+    tail -n 20 "${log}" >&2
+    die "cannot build image ${IMAGE}, see ${log}"
+  fi
+  IMAGE_READY=1
+}
+
+# Runs a bash script on Linux amd64: on the host, or in the release image.
+# The script sees $REL (read-only input dir, may be empty) and $WORK
+# (writable dir) as environment variables.
+run_linux() {
+  local ro="$1"
+  local rw="$2"
+  local script="$3"
+  if [[ "$(linux_runner)" == host ]]; then
+    REL="${ro}" WORK="${rw}" run_cmd bash -c "${script}"
+  else
+    ensure_image
+    local args=(--rm --platform linux/amd64 -v "${rw}:/work" -e WORK=/work -w /work)
+    if [[ -n "${ro}" ]]; then
+      args+=(-v "${ro}:/rel:ro" -e REL=/rel)
+    fi
+    run_cmd docker run "${args[@]}" "${IMAGE}" bash -c "${script}"
+  fi
+}
+
+# Prints "version|release name|commit" from "ozone version" output.
+parse_ozone_version() {
+  local line version release commit
+  line="$(grep -E '^[0-9][0-9A-Za-z.-]*\(.*\)$' "$1" | head -n 1)" || true
+  version="${line%%(*}"
+  release="${line#*(}"
+  release="${release%)}"
+  commit="$(grep -oE -e '-r [0-9a-f]{40}' "$1" | head -n 1 | cut -c4-)" || true
+  echo "${version}|${release}|${commit}"
+}
+
+# Prints true/false for one library in "ozone debug checknative" output.
+native_value() {
+  awk -F: -v name="$2" '{ key = $1; gsub(/ /, "", key) } key == name { split($2, v, " "); print v[1]; exit }' "$1"
+}
+
+check_runtime() {
+  if [[ "$(linux_runner)" == none ]]; then
+    record runtime SKIPPED "needs Linux amd64 (with JDK 17+ and Maven) or Docker"
+    return 0
+  fi
+  ensure_bin || return 0
+  ensure_tag || true
+  local out="${WORK_DIR}/check-runtime"
+  rm -rf "${out}"
+  mkdir -p "${out}"
+  run_linux "${BIN_DIR}" "${out}" '
+    export OZONE_LOG_DIR="$WORK/logs"
+    "$REL/bin/ozone" version > "$WORK/version.txt" 2>&1
+    echo "$?" > "$WORK/version.rc"
+    "$REL/bin/ozone" debug checknative > "$WORK/checknative.txt" 2>&1
+    mkdir -p "$WORK/so"
+    unzip -o -q "$REL/share/ozone/lib/hdds-rocks-native-'"${VERSION}"'.jar" libozone_rocksdb_tools.so -d "$WORK/so"
+    for f in "$WORK"/so/*.so "$REL"/lib/native/*.so*; do
+      if [ ! -f "$f" ] || [ -L "$f" ]; then
+        continue
+      fi
+      if syms="$(objdump -T "$f" 2>/dev/null)"; then
+        g="$(printf "%s\n" "$syms" | grep -oE "GLIBC_[0-9.]+" | sed "s/GLIBC_//" | sort -uV | tail -n 1)"
+        gx="$(printf "%s\n" "$syms" | grep -oE "GLIBCXX_[0-9.]+" | sed "s/GLIBCXX_//" | sort -uV | tail -n 1)"
+        echo "$(basename "$f") readable ${g:-none} ${gx:-none}"
+      else
+        echo "$(basename "$f") unreadable"
+      fi
+    done > "$WORK/glibc.txt"
+  ' || true
+
+  local parsed version release commit value
+  parsed="$(parse_ozone_version "${out}/version.txt" 2>/dev/null)" || parsed="||"
+  IFS='|' read -r version release commit <<< "${parsed}"
+  if [[ "$(cat "${out}/version.rc" 2>/dev/null)" != 0 ]] || [[ -z "${version}" ]]; then
+    record runtime FAIL "ozone version failed, see ${out}/version.txt"
+  elif [[ "${version}" != "${VERSION}" ]]; then
+    record runtime FAIL "ozone version reports ${version}, expected ${VERSION}"
+  elif [[ -n "${TAG_COMMIT:-}" ]] && [[ "${commit}" != "${TAG_COMMIT}" ]]; then
+    record runtime FAIL "ozone version commit ${commit:-unknown} is not ${TAG_NAME} (${TAG_COMMIT})"
+  elif [[ -n "${TAG_COMMIT:-}" ]]; then
+    record runtime PASS "ozone version ${version} (${release}), commit ${commit} = ${TAG_NAME}"
+  else
+    record runtime PASS "ozone version ${version} (${release})"
+    record runtime INFO "commit ${commit:-unknown} not compared: no tag"
+  fi
+
+  value="$(native_value "${out}/checknative.txt" rocks-tools 2>/dev/null)" || true
+  if [[ "${value}" == true ]]; then
+    record runtime PASS "checknative: rocks-tools true"
+  else
+    record runtime FAIL "checknative: rocks-tools ${value:-missing}, see ${out}/checknative.txt"
+  fi
+  value="$(native_value "${out}/checknative.txt" hadoop 2>/dev/null)" || true
+  if [[ -d "${BIN_DIR}/lib/native" ]]; then
+    if [[ "${value}" == true ]]; then
+      record runtime PASS "checknative: hadoop true"
+    else
+      record runtime FAIL "checknative: hadoop ${value:-missing} although lib/native is bundled"
+    fi
+  else
+    record runtime INFO "checknative: hadoop ${value:-missing} (no lib/native in this release)"
+  fi
+  record runtime INFO "checknative: ISA-L $(native_value "${out}/checknative.txt" ISA-L 2>/dev/null), OpenSSL $(native_value "${out}/checknative.txt" OpenSSL 2>/dev/null) (not required)"
+
+  local name state glibc glibcxx found_rocks=0 bad=0
+  while read -r name state glibc glibcxx; do
+    if [[ "${state}" != readable ]]; then
+      record runtime INFO "${name}: objdump cannot read it (other architecture?)"
+      continue
+    fi
+    if [[ "${name}" == libozone_rocksdb_tools.so ]] && [[ "${glibc}" != none ]]; then
+      found_rocks=1
+    fi
+    if [[ "${glibc}" != none ]] && ! version_le "${glibc}" "${GLIBC_MAX}"; then
+      record runtime FAIL "${name} needs GLIBC ${glibc} > ${GLIBC_MAX}"
+      bad=1
+    fi
+    if [[ "${glibcxx}" != none ]] && ! version_le "${glibcxx}" "${GLIBCXX_MAX}"; then
+      record runtime FAIL "${name} needs GLIBCXX ${glibcxx} > ${GLIBCXX_MAX}"
+      bad=1
+    fi
+    echo "${name}: GLIBC ${glibc}, GLIBCXX ${glibcxx}" >&2
+  done < <(cat "${out}/glibc.txt" 2>/dev/null)
+  if [[ ${found_rocks} -eq 0 ]]; then
+    record runtime FAIL "no GLIBC symbols found in libozone_rocksdb_tools.so, see ${out}/glibc.txt"
+  elif [[ ${bad} -eq 0 ]]; then
+    record runtime PASS "native libraries need at most GLIBC ${GLIBC_MAX} and GLIBCXX ${GLIBCXX_MAX}"
   fi
 }
 

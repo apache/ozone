@@ -246,3 +246,44 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   run print_summary
   assert_line --regexp '^bin +FAIL .*no hdds-\* or ozone-\* jars'
 }
+
+@test "version_le compares dotted versions and rejects empty input" {
+  version_le 2.32 2.34
+  version_le 3.4.14 3.4.29
+  run version_le 2.35 2.34
+  assert_failure 1
+  run version_le 3.4.30 3.4.29
+  assert_failure 1
+  run version_le "" 2.34
+  assert_failure 2
+}
+
+@test "runtime is SKIPPED without a Linux runner, before downloading anything" {
+  export VERIFY_RC_RUNNER=none
+  parse_args --only runtime --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
+  init_work_dir
+  check_runtime
+  run print_summary
+  assert_line --regexp '^runtime +SKIPPED'
+  run exit_status
+  assert_output 0
+  [ ! -e "${BATS_TEST_TMPDIR}/w/dl" ]
+}
+
+@test "parse_ozone_version reads version, release name and commit" {
+  f="${BATS_TEST_TMPDIR}/version.txt"
+  printf 'log4j:ERROR x\n   :..\n\n2.2.2(Katmai)\n\nSource code repository Unknown -r 01e1be11f064b770dec1c0452f3e669e1125563f\nUsing HDDS 2.2.2\nSource code repository Unknown -r 1111111111111111111111111111111111111111\n' > "$f"
+  run parse_ozone_version "$f"
+  assert_output '2.2.2|Katmai|01e1be11f064b770dec1c0452f3e669e1125563f'
+}
+
+@test "native_value reads one library from checknative output" {
+  f="${BATS_TEST_TMPDIR}/checknative.txt"
+  printf 'Native library checking:\n     hadoop:  false  \n      ISA-L:  false  hadoop native library cannot be loaded.\nrocks-tools:  true   libozone_rocksdb_tools.so\n' > "$f"
+  run native_value "$f" rocks-tools
+  assert_output true
+  run native_value "$f" hadoop
+  assert_output false
+  run native_value "$f" OpenSSL
+  assert_output ''
+}
