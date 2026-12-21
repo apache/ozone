@@ -363,3 +363,35 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   assert_line --regexp '^src +FAIL'
 }
 
+@test "size compares with the previous release and is only INFO" {
+  make_fake_rc hdds-common-9.9.9.jar
+  p="${BATS_TEST_TMPDIR}/prev"
+  mkdir -p "$p/ozone-9.9.8/share/ozone/lib" "$p/9.9.8"
+  head -c 5000 /dev/urandom > "$p/ozone-9.9.8/share/ozone/lib/big.jar"
+  COPYFILE_DISABLE=1 tar -czf "$p/9.9.8/ozone-9.9.8.tar.gz" -C "$p" ozone-9.9.8
+  cp "${BATS_TEST_TMPDIR}/src/ozone-9.9.9-src.tar.gz" "$p/9.9.8/ozone-9.9.8-src.tar.gz"
+  PREVIOUS_URL="$p/"
+  PREVIOUS=9.9.8
+  check_size
+  run print_summary
+  assert_line --regexp '^size +INFO .*KB vs 9.9.8'
+  refute_line --regexp '^size +(PASS|WARNING|FAIL)'
+}
+
+@test "size handles a directory that only one release has" {
+  make_fake_rc hdds-common-9.9.9.jar
+  p="${BATS_TEST_TMPDIR}/prev"
+  mkdir -p "$p/ozone-9.9.8/share/ozone/lib" "$p/ozone-9.9.8/docs" "$p/9.9.8"
+  echo doc > "$p/ozone-9.9.8/docs/index.html"
+  COPYFILE_DISABLE=1 tar -czf "$p/9.9.8/ozone-9.9.8.tar.gz" -C "$p" ozone-9.9.8
+  cp "${BATS_TEST_TMPDIR}/src/ozone-9.9.9-src.tar.gz" "$p/9.9.8/ozone-9.9.8-src.tar.gz"
+  PREVIOUS_URL="$p/"
+  PREVIOUS=9.9.8
+  run bash -c "source dev-support/release/verify-rc.sh; set -euo pipefail
+    parse_args --only size --previous 9.9.8 --source '${BATS_TEST_TMPDIR}/src' --work-dir '${BATS_TEST_TMPDIR}/w' 9.9.9 0
+    PREVIOUS_URL='$p/'; init_work_dir; check_size; print_summary"
+  assert_success
+  assert_line --regexp '^size +INFO'
+  run grep -E '^docs \(KB\) +[0-9]+ +0 ' "${BATS_TEST_TMPDIR}/w/size.txt"
+  assert_success
+}

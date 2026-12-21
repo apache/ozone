@@ -33,6 +33,7 @@ KEYS_URL="https://dist.apache.org/repos/dist/release/ozone/KEYS"
 GIT_URL="${VERIFY_RC_GIT_URL:-https://github.com/apache/ozone.git}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." >/dev/null 2>&1 && pwd)"
 IMAGE="${OZONE_RELEASE_IMAGE:-ozone-release-build}"
+PREVIOUS_URL="${VERIFY_RC_PREVIOUS_URL:-https://archive.apache.org/dist/ozone/}"
 GLIBC_MAX=2.34
 GLIBCXX_MAX=3.4.29
 
@@ -229,15 +230,16 @@ artifact_names() {
 # Returns 1 if the source does not have the file.
 fetch_file() {
   local name="$1"
-  local dest="${DL_DIR}/${name}"
+  local base="${2:-${SOURCE}}"
+  local dest="${3:-${DL_DIR}}/${name}"
   if [[ -f "${dest}" ]]; then
     return 0
   fi
-  if [[ "${SOURCE}" == *://* ]]; then
+  if [[ "${base}" == *://* ]]; then
     local code
-    if ! code="$(run_cmd curl -sS -L -o "${dest}.part" -w '%{http_code}' "${SOURCE}${name}")"; then
+    if ! code="$(run_cmd curl -sS -L -o "${dest}.part" -w '%{http_code}' "${base}${name}")"; then
       rm -f "${dest}.part"
-      die "download failed: ${SOURCE}${name}"
+      die "download failed: ${base}${name}"
     fi
     if [[ "${code}" == 404 ]]; then
       rm -f "${dest}.part"
@@ -245,13 +247,13 @@ fetch_file() {
     fi
     if [[ "${code}" != 200 ]]; then
       rm -f "${dest}.part"
-      die "download failed with HTTP ${code}: ${SOURCE}${name}"
+      die "download failed with HTTP ${code}: ${base}${name}"
     fi
   else
-    if [[ ! -f "${SOURCE}/${name}" ]]; then
+    if [[ ! -f "${base}/${name}" ]]; then
       return 1
     fi
-    run_cmd cp "${SOURCE}/${name}" "${dest}.part"
+    run_cmd cp "${base}/${name}" "${dest}.part"
   fi
   mv "${dest}.part" "${dest}"
 }
@@ -1026,6 +1028,53 @@ check_build() {
     die "network error during build, see ${WORK_DIR}/build.log"
   fi
   record build FAIL "build failed, see ${WORK_DIR}/build.log"
+}
+
+# Size of a directory in KB, 0 if it does not exist.
+size_kb() {
+  if [[ -e "$1" ]]; then
+    du -sk "$1" | cut -f1
+  else
+    echo 0
+  fi
+}
+
+# Compares tarball and directory sizes with the previous release (INFO only).
+check_size() {
+  ensure_bin || return 0
+  local prev="${WORK_DIR}/previous"
+  local base="${PREVIOUS_URL}${PREVIOUS}/"
+  local report="${WORK_DIR}/size.txt"
+  local name old new dir
+  mkdir -p "${prev}"
+  for name in "ozone-${PREVIOUS}-src.tar.gz" "ozone-${PREVIOUS}.tar.gz"; do
+    if ! fetch_file "${name}" "${base}" "${prev}"; then
+      record size INFO "no ${name} at ${base}, sizes not compared"
+      return 0
+    fi
+  done
+  if ! extract "${prev}/ozone-${PREVIOUS}.tar.gz" "${prev}/bin" || [[ ! -d "${prev}/bin/ozone-${PREVIOUS}" ]]; then
+    record size INFO "cannot extract ozone-${PREVIOUS}.tar.gz, sizes not compared"
+    return 0
+  fi
+
+  {
+    printf '%-24s %14s %14s %14s\n' "" "${PREVIOUS}" "${VERSION}" "difference"
+    for name in "-src.tar.gz" ".tar.gz"; do
+      old="$(wc -c < "${prev}/ozone-${PREVIOUS}${name}" | tr -d ' ')"
+      new="$(wc -c < "${DL_DIR}/ozone-${VERSION}${name}" | tr -d ' ')"
+      printf '%-24s %14s %14s %+14d\n' "ozone-*${name} (bytes)" "${old}" "${new}" "$((new - old))"
+    done
+    for dir in $( (cd "${prev}/bin/ozone-${PREVIOUS}" && find . -mindepth 1 -maxdepth 1 -type d; cd "${BIN_DIR}" && find . -mindepth 1 -maxdepth 1 -type d) | cut -c3- | sort -u) share/ozone/lib; do
+      old="$(size_kb "${prev}/bin/ozone-${PREVIOUS}/${dir}")"
+      new="$(size_kb "${BIN_DIR}/${dir}")"
+      printf '%-24s %14s %14s %+14d\n' "${dir} (KB)" "${old}" "${new}" "$((new - old))"
+    done
+  } > "${report}"
+  cat "${report}" >&2
+  old="$(size_kb "${prev}/bin/ozone-${PREVIOUS}/share/ozone/lib")"
+  new="$(size_kb "${BIN_DIR}/share/ozone/lib")"
+  record size INFO "share/ozone/lib $((new - old)) KB vs ${PREVIOUS}, see ${report}"
 }
 
 cleanup() {
