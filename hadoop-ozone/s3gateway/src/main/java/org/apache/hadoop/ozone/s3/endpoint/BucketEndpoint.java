@@ -467,8 +467,9 @@ public class BucketEndpoint extends BucketOperationHandler {
         continue;
       }
       failedDeletes.add(object.getKey());
-      S3ErrorTable s3Error = missing ? PRECOND_FAILED : S3ErrorTable.translateResultCode(code);
-      String message = s3Error == PRECOND_FAILED ? s3Error.getErrorMessage() : error.getMessage();
+      // A condition cannot match a missing key, so report NoSuchKey rather than PreconditionFailed.
+      S3ErrorTable s3Error = S3ErrorTable.translateResultCode(code);
+      String message = s3Error == PRECOND_FAILED || missing ? s3Error.getErrorMessage() : error.getMessage();
       addError(result, object, s3Error.getCode(), message);
     }
 
