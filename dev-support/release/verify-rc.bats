@@ -327,3 +327,39 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   run bash -c "source dev-support/release/verify-rc.sh; GIT_URL=https://example.invalid/x.git; parse_args --work-dir '${BATS_TEST_TMPDIR}/w' 2.3.0 0; init_work_dir"
   assert_failure 2
 }
+
+@test "network errors are recognized and the resume module extracted" {
+  f="${BATS_TEST_TMPDIR}/build.log"
+  printf '[ERROR] Failed ... Could not transfer artifact x:y:pom:1 from/to central\n[ERROR]   mvn <args> -rf :ozone-recon\n' > "$f"
+  is_network_error "$f"
+  run resume_module "$f"
+  assert_output ':ozone-recon'
+}
+
+@test "a compile error is not a network error" {
+  f="${BATS_TEST_TMPDIR}/build.log"
+  printf '[ERROR] COMPILATION ERROR\n' > "$f"
+  run is_network_error "$f"
+  assert_failure
+  run resume_module "$f"
+  assert_output ''
+}
+
+@test "build is SKIPPED without a Linux runner, before downloading anything" {
+  export VERIFY_RC_RUNNER=none
+  parse_args --only build --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
+  init_work_dir
+  check_build
+  run print_summary
+  assert_line --regexp '^build +SKIPPED'
+  [ ! -e "${BATS_TEST_TMPDIR}/w/dl" ]
+}
+
+@test "a top-level entry with a newline in its name is still found" {
+  d="${BATS_TEST_TMPDIR}/top"
+  mkdir -p "$d/ozone-9.9.9-src" "$d/ozone-9.9.9-src"$'\n'"ozone-9.9.9-src"
+  check_top_level "$d" ozone-9.9.9-src src
+  run print_summary
+  assert_line --regexp '^src +FAIL'
+}
+

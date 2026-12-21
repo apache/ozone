@@ -454,8 +454,10 @@ check_top_level() {
   local dir="$1"
   local expected="$2"
   local check="$3"
-  local extra
-  extra="$(cd "${dir}" && ls -A | { grep -vxF "${expected}" || true; } | tr '\n' ' ')"
+  local extra="" entry
+  while IFS= read -r -d '' entry; do
+    extra+="$(printf '%q ' "${entry##*/}")"
+  done < <(find "${dir}" -mindepth 1 -maxdepth 1 ! -name "${expected}" -print0)
   if [[ -n "${extra}" ]]; then
     record "${check}" FAIL "unexpected top-level entries besides ${expected}: ${extra}"
   fi
@@ -938,6 +940,92 @@ check_runtime() {
   elif [[ ${bad} -eq 0 ]]; then
     record runtime PASS "native libraries need at most GLIBC ${GLIBC_MAX} and GLIBCXX ${GLIBCXX_MAX}"
   fi
+}
+
+# Status 0 if a Maven log shows a download problem rather than a real failure.
+is_network_error() {
+  grep -qE 'Could not transfer artifact|Premature end of Content-Length|Remote host terminated the handshake|Connection reset|Read timed out' "$1"
+}
+
+# Prints the ":module" from Maven's "-rf :module" hint, or nothing.
+resume_module() {
+  { grep -oE -e '-rf :[^ ]+' "$1" || true; } | tail -n 1 | cut -c5-
+}
+
+# Prints how to run a Maven command in the build tree by hand, the same way
+# run_linux would.
+manual_mvn_command() {
+  local src="build/ozone-${VERSION}-src"
+  if [[ "$(linux_runner)" == host ]]; then
+    echo "cd ${WORK_DIR}/${src} && mvn -B -Dmaven.repo.local=${WORK_DIR}/m2 $*"
+  else
+    echo "docker run --rm -it --platform linux/amd64 -v ${WORK_DIR}:/work -w /work/${src} ${IMAGE} mvn -B -Dmaven.repo.local=/work/m2 $*"
+  fi
+}
+
+check_build() {
+  if [[ "$(linux_runner)" == none ]]; then
+    record build SKIPPED "needs Linux amd64 (with JDK 17+ and Maven) or Docker"
+    return 0
+  fi
+  ensure_artifacts
+  local tarball="${DL_DIR}/ozone-${VERSION}-src.tar.gz"
+  local src="build/ozone-${VERSION}-src"
+  local dist="${WORK_DIR}/${src}/hadoop-ozone/dist/target/ozone-${VERSION}.tar.gz"
+  local build_args="-DskipTests -Prelease,dist -Dtar -Drocks_tools_native"
+  local module start
+  if [[ ! -f "${tarball}" ]]; then
+    record build FAIL "no src tarball"
+    return 0
+  fi
+  # Separate copy, so the build does not change what the other checks read.
+  if [[ ! -d "${WORK_DIR}/build" ]] && ! extract "${tarball}" "${WORK_DIR}/build"; then
+    record build FAIL "cannot extract ${tarball}"
+    return 0
+  fi
+  mkdir -p "${WORK_DIR}/m2"
+  start=${SECONDS}
+
+  # RAT runs on the fresh tree, before the build adds generated files. The
+  # result is kept outside target/ because the build cleans it.
+  if [[ ! -f "${WORK_DIR}/rat-done" ]]; then
+    run_linux "" "${WORK_DIR}" "cd \"\$WORK/${src}\" && mvn -B -fn -Dmaven.repo.local=\"\$WORK/m2\" org.apache.rat:apache-rat-plugin:check" \
+      > "${WORK_DIR}/rat.log" 2>&1 || true
+    if is_network_error "${WORK_DIR}/rat.log"; then
+      echo "RAT stopped on a download error, see ${WORK_DIR}/rat.log. Re-run the same verify-rc.sh command to retry." >&2
+      die "network error during RAT"
+    fi
+    (cd "${WORK_DIR}/${src}" && find . -name rat.txt | wc -l | tr -d ' ') > "${WORK_DIR}/rat-count"
+    (cd "${WORK_DIR}/${src}" && grep -r --include=rat.txt '!????' . || true) > "${WORK_DIR}/rat-report.txt"
+    touch "${WORK_DIR}/rat-done"
+  fi
+  if [[ "$(cat "${WORK_DIR}/rat-count")" -eq 0 ]]; then
+    record rat FAIL "no rat.txt produced, see ${WORK_DIR}/rat.log"
+  elif [[ -s "${WORK_DIR}/rat-report.txt" ]]; then
+    record rat FAIL "files without license header: $(short_list "${WORK_DIR}/rat-report.txt")"
+  else
+    record rat PASS "$(cat "${WORK_DIR}/rat-count") modules, no files without license header"
+  fi
+
+  if [[ -f "${dist}" ]]; then
+    record build PASS "reusing existing build output ${dist}"
+    return 0
+  fi
+  echo "Building from the src tarball with an empty Maven repo (takes a while), log: ${WORK_DIR}/build.log" >&2
+  if run_linux "" "${WORK_DIR}" "cd \"\$WORK/${src}\" && mvn -B -Dmaven.repo.local=\"\$WORK/m2\" clean install ${build_args}" \
+      > "${WORK_DIR}/build.log" 2>&1 && [[ -f "${dist}" ]]; then
+    record build PASS "mvn clean install ${build_args} in $(( (SECONDS - start) / 60 )) min, m2 $(du -sh "${WORK_DIR}/m2" | cut -f1)"
+    return 0
+  fi
+  tail -n 50 "${WORK_DIR}/build.log" >&2
+  if is_network_error "${WORK_DIR}/build.log"; then
+    module="$(resume_module "${WORK_DIR}/build.log")"
+    echo "The build stopped on a download error. To resume it, run:" >&2
+    echo "  $(manual_mvn_command install ${build_args} ${module:+-rf ${module}})" >&2
+    echo "then re-run the same verify-rc.sh command." >&2
+    die "network error during build, see ${WORK_DIR}/build.log"
+  fi
+  record build FAIL "build failed, see ${WORK_DIR}/build.log"
 }
 
 cleanup() {
