@@ -36,7 +36,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.commons.io.IOUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationFactor;
 import org.apache.hadoop.hdds.client.ReplicationType;
@@ -133,7 +132,7 @@ public class TestClientRetryContainerStateMachineFailures {
     }
 
     // 2. mark leader pipeline dn's volume as full to induce failure
-    List<Pair<StorageVolume, Long>> increasedVolumeSpace = new ArrayList<>();
+    List<UsedSpaceChange> increasedVolumeSpace = new ArrayList<>();
     cluster.getHddsDatanodes().forEach(dn -> {
           AtomicBoolean isLeader = new AtomicBoolean(false);
           OzoneContainer container = dn.getDatanodeStateMachine().getContainer();
@@ -141,7 +140,7 @@ public class TestClientRetryContainerStateMachineFailures {
           if (isLeader.get()) {
             List<StorageVolume> volumesList = container.getVolumeSet().getVolumesList();
             volumesList.forEach(sv -> {
-              increasedVolumeSpace.add(Pair.of(sv, sv.getCurrentUsage().getAvailable()));
+              increasedVolumeSpace.add(new UsedSpaceChange(sv, sv.getCurrentUsage().getAvailable()));
               sv.incrementUsedSpace(sv.getCurrentUsage().getAvailable());
             });
           }
@@ -168,7 +167,7 @@ public class TestClientRetryContainerStateMachineFailures {
       }
       GenericTestUtils.waitFor(() -> cnt.get() == 0, 1000, 120000);
     } finally {
-      increasedVolumeSpace.forEach(e -> e.getLeft().decrementUsedSpace(e.getRight()));
+      increasedVolumeSpace.forEach(e -> e.volume().decrementUsedSpace(e.bytes()));
       System.out.println("Time taken: " + (Time.monotonicNow() - startTime));
     }
   }
@@ -187,7 +186,7 @@ public class TestClientRetryContainerStateMachineFailures {
     }
 
     // 2. mark leader pipeline dn's volume as full to induce failure
-    List<Pair<StorageVolume, Long>> increasedVolumeSpace = new ArrayList<>();
+    List<UsedSpaceChange> increasedVolumeSpace = new ArrayList<>();
     cluster.getHddsDatanodes().forEach(dn -> {
           AtomicBoolean isLeader = new AtomicBoolean(false);
           OzoneContainer container = dn.getDatanodeStateMachine().getContainer();
@@ -195,7 +194,7 @@ public class TestClientRetryContainerStateMachineFailures {
           if (isLeader.get()) {
             List<StorageVolume> volumesList = container.getVolumeSet().getVolumesList();
             volumesList.forEach(sv -> {
-              increasedVolumeSpace.add(Pair.of(sv, sv.getCurrentUsage().getAvailable()));
+              increasedVolumeSpace.add(new UsedSpaceChange(sv, sv.getCurrentUsage().getAvailable()));
               sv.incrementUsedSpace(sv.getCurrentUsage().getAvailable());
             });
           }
@@ -214,7 +213,7 @@ public class TestClientRetryContainerStateMachineFailures {
         fail(ex.getMessage());
       }
     } finally {
-      increasedVolumeSpace.forEach(e -> e.getLeft().decrementUsedSpace(e.getRight()));
+      increasedVolumeSpace.forEach(e -> e.volume().decrementUsedSpace(e.bytes()));
       System.out.println("Time taken: " + (Time.monotonicNow() - startTime));
     }
     validateBlockData("testkey123", 2, true);
@@ -228,7 +227,7 @@ public class TestClientRetryContainerStateMachineFailures {
         StorageUnit.BYTES);
     int size = chunkSize +  1024;
     // 1. mark leader pipeline dn's volume as full to induce failure
-    List<Pair<StorageVolume, Long>> increasedVolumeSpace = new ArrayList<>();
+    List<UsedSpaceChange> increasedVolumeSpace = new ArrayList<>();
     cluster.getHddsDatanodes().forEach(dn -> {
       AtomicBoolean isLeader = new AtomicBoolean(false);
       OzoneContainer container = dn.getDatanodeStateMachine().getContainer();
@@ -236,7 +235,7 @@ public class TestClientRetryContainerStateMachineFailures {
       if (isLeader.get()) {
             List<StorageVolume> volumesList = container.getVolumeSet().getVolumesList();
             volumesList.forEach(sv -> {
-              increasedVolumeSpace.add(Pair.of(sv, sv.getCurrentUsage().getAvailable()));
+              increasedVolumeSpace.add(new UsedSpaceChange(sv, sv.getCurrentUsage().getAvailable()));
             });
           }
         }
@@ -250,14 +249,14 @@ public class TestClientRetryContainerStateMachineFailures {
         key.write(generateData(chunkSize));
         key.flush();
         // Fail writing second chunk
-        increasedVolumeSpace.forEach(e -> e.getLeft().incrementUsedSpace(e.getRight()));
+        increasedVolumeSpace.forEach(e -> e.volume().incrementUsedSpace(e.bytes()));
         key.write(generateData(1024));
         key.flush();
       } catch (IOException ex) {
         fail(ex.getMessage());
       }
     } finally {
-      increasedVolumeSpace.forEach(e -> e.getLeft().decrementUsedSpace(e.getRight()));
+      increasedVolumeSpace.forEach(e -> e.volume().decrementUsedSpace(e.bytes()));
       System.out.println("Time taken: " + (Time.monotonicNow() - startTime));
     }
     validateBlockData("testkey1", 2, false);
@@ -277,7 +276,7 @@ public class TestClientRetryContainerStateMachineFailures {
     }
 
     // 2. mark leader pipeline dn's volume as full to induce failure
-    List<Pair<StorageVolume, Long>> increasedVolumeSpace = new ArrayList<>();
+    List<UsedSpaceChange> increasedVolumeSpace = new ArrayList<>();
     for (HddsDatanodeService dn: cluster.getHddsDatanodes()) {
       AtomicBoolean isLeader = new AtomicBoolean(false);
       OzoneContainer container = dn.getDatanodeStateMachine().getContainer();
@@ -285,7 +284,7 @@ public class TestClientRetryContainerStateMachineFailures {
       if (!isLeader.get()) {
         List<StorageVolume> volumesList = container.getVolumeSet().getVolumesList();
         volumesList.forEach(sv -> {
-          increasedVolumeSpace.add(Pair.of(sv, sv.getCurrentUsage().getAvailable()));
+          increasedVolumeSpace.add(new UsedSpaceChange(sv, sv.getCurrentUsage().getAvailable()));
           sv.incrementUsedSpace(sv.getCurrentUsage().getAvailable());
         });
         break;
@@ -303,7 +302,7 @@ public class TestClientRetryContainerStateMachineFailures {
         fail(ex.getMessage());
       }
     } finally {
-      increasedVolumeSpace.forEach(e -> e.getLeft().decrementUsedSpace(e.getRight()));
+      increasedVolumeSpace.forEach(e -> e.volume().decrementUsedSpace(e.bytes()));
       System.out.println("Time taken: " + (Time.monotonicNow() - startTime));
     }
     validateBlockData("testkey1", 2, true);
@@ -318,7 +317,7 @@ public class TestClientRetryContainerStateMachineFailures {
         StorageUnit.BYTES);
     int size = chunkSize +  1024;
     // 2. mark leader pipeline dn's volume as full to induce failure
-    List<Pair<StorageVolume, Long>> increasedVolumeSpace = new ArrayList<>();
+    List<UsedSpaceChange> increasedVolumeSpace = new ArrayList<>();
     for (HddsDatanodeService dn: cluster.getHddsDatanodes()) {
       AtomicBoolean isLeader = new AtomicBoolean(false);
       OzoneContainer container = dn.getDatanodeStateMachine().getContainer();
@@ -326,7 +325,7 @@ public class TestClientRetryContainerStateMachineFailures {
       if (isLeader.get()) {
         List<StorageVolume> volumesList = container.getVolumeSet().getVolumesList();
         volumesList.forEach(sv -> {
-          increasedVolumeSpace.add(Pair.of(sv, sv.getCurrentUsage().getAvailable()));
+          increasedVolumeSpace.add(new UsedSpaceChange(sv, sv.getCurrentUsage().getAvailable()));
         });
       }
     }
@@ -339,14 +338,14 @@ public class TestClientRetryContainerStateMachineFailures {
         key.write(generateData(chunkSize));
         key.flush();
         // Fail writing second chunk
-        increasedVolumeSpace.forEach(e -> e.getLeft().incrementUsedSpace(e.getRight()));
+        increasedVolumeSpace.forEach(e -> e.volume().incrementUsedSpace(e.bytes()));
         key.write(generateData(1024));
         key.flush();
       } catch (IOException ex) {
         fail(ex.getMessage());
       }
     } finally {
-      increasedVolumeSpace.forEach(e -> e.getLeft().decrementUsedSpace(e.getRight()));
+      increasedVolumeSpace.forEach(e -> e.volume().decrementUsedSpace(e.bytes()));
       System.out.println("Time taken: " + (Time.monotonicNow() - startTime));
     }
     validateBlockData("testkey1", 2, false);
@@ -402,5 +401,12 @@ public class TestClientRetryContainerStateMachineFailures {
         System.out.println("Block max bcsid: " + max + ", count: " + count + ", block list: " + blockList);
       }
     });
+  }
+
+  /**
+   * A volume paired with the number of bytes added to its used space,
+   * used to undo the change at the end of a test.
+   */
+  private record UsedSpaceChange(StorageVolume volume, long bytes) {
   }
 }
