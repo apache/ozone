@@ -323,6 +323,32 @@ mds_sha512() {
   ' "$1" | tr -d ' \t\n' | tr '[:upper:]' '[:lower:]'
 }
 
+# Accepts gpg --status-fd output only for exactly one good, valid signature
+# over external data: no embedded plaintext, no bad, expired or revoked one.
+signature_status_ok() {
+  local status="$1"
+  local line count_new=0 count_good=0 count_valid=0
+  while IFS= read -r line; do
+    case "${line}" in
+      "[GNUPG:] NEWSIG"*) count_new=$((count_new + 1)) ;;
+      "[GNUPG:] GOODSIG "*) count_good=$((count_good + 1)) ;;
+      "[GNUPG:] VALIDSIG "*) count_valid=$((count_valid + 1)) ;;
+      "[GNUPG:] PLAINTEXT"*|"[GNUPG:] BADSIG "*|"[GNUPG:] ERRSIG "*|"[GNUPG:] EXPSIG "*|"[GNUPG:] EXPKEYSIG "*|"[GNUPG:] REVKEYSIG "*)
+        return 1
+        ;;
+    esac
+  done <<< "${status}"
+  [[ ${count_new} -le 1 ]] && [[ ${count_good} -eq 1 ]] && [[ ${count_valid} -eq 1 ]]
+}
+
+# A detached ASCII-armored signature, not a signed message that carries its
+# own data (gpg would verify that data and ignore the tarball).
+is_detached_signature() {
+  local first
+  first="$(head -n 1 "$1" | tr -d '\r')"
+  [[ "${first}" == "-----BEGIN PGP SIGNATURE-----" ]]
+}
+
 check_signatures() {
   ensure_artifacts
   local gnupg="${WORK_DIR}/gnupg"
@@ -347,9 +373,13 @@ check_signatures() {
       record signatures FAIL "cannot verify ${name}: tarball or .asc missing"
       continue
     fi
+    if ! is_detached_signature "${asc}"; then
+      record signatures FAIL "${name}.asc is not a detached ASCII-armored signature"
+      continue
+    fi
     status="$(run_cmd gpg --homedir "${gnupg}" --batch --status-fd 1 --verify "${asc}" "${file}" 2>/dev/null)" || true
-    if [[ "${status}" != *"[GNUPG:] GOODSIG "* ]] || [[ "${status}" != *"[GNUPG:] VALIDSIG "* ]]; then
-      record signatures FAIL "bad or unknown signature: ${name}"
+    if ! signature_status_ok "${status}"; then
+      record signatures FAIL "bad, unknown, expired or revoked signature: ${name}"
       continue
     fi
     fpr="$(echo "${status}" | awk '$2 == "VALIDSIG" { print $3 }')"
@@ -402,6 +432,227 @@ check_checksums() {
       record checksums PASS "${name}: .sha512 matches"
     fi
   done
+}
+
+# Prints the first lines of a list file on one line, with the total count.
+short_list() {
+  local count
+  count="$(wc -l < "$1" | tr -d ' ')"
+  if [[ "${count}" -gt 10 ]]; then
+    echo "$(head -n 10 "$1" | tr '\n' ' ')(+$((count - 10)) more, see $1)"
+  else
+    tr '\n' ' ' < "$1" | sed 's/ $//'
+  fi
+}
+
+# Extracts the src tarball once. Returns 1 (and records FAIL once) if that
+# is not possible.
+ensure_src() {
+  if [[ -n "${SRC_STATE:-}" ]]; then
+    [[ "${SRC_STATE}" == ok ]]
+    return
+  fi
+  SRC_STATE=failed
+  ensure_artifacts
+  local tarball="${DL_DIR}/ozone-${VERSION}-src.tar.gz"
+  SRC_DIR="${WORK_DIR}/src/ozone-${VERSION}-src"
+  if [[ ! -f "${tarball}" ]]; then
+    record src FAIL "no src tarball"
+    return 1
+  fi
+  if ! extract "${tarball}" "${WORK_DIR}/src"; then
+    record src FAIL "cannot extract ${tarball}"
+    return 1
+  fi
+  if [[ ! -d "${SRC_DIR}" ]]; then
+    record src FAIL "src tarball has no top-level ozone-${VERSION}-src directory"
+    return 1
+  fi
+  SRC_STATE=ok
+}
+
+# Returns 0 if the tag exists at GIT_URL, 1 if not; exits 2 on other errors.
+remote_tag_exists() {
+  local rc=0
+  run_cmd git ls-remote --exit-code "${GIT_URL}" "refs/tags/$1" >/dev/null || rc=$?
+  case "${rc}" in
+    0) return 0 ;;
+    2) return 1 ;;
+    *) die "cannot query ${GIT_URL} (git ls-remote exit code ${rc})" ;;
+  esac
+}
+
+fetch_remote_tag() {
+  TAG_GIT_DIR="${WORK_DIR}/git"
+  if [[ ! -d "${TAG_GIT_DIR}" ]]; then
+    run_cmd git init -q --bare "${TAG_GIT_DIR}"
+  fi
+  if ! run_cmd git -C "${TAG_GIT_DIR}" fetch -q --depth 1 "${GIT_URL}" "refs/tags/$1"; then
+    die "cannot fetch tag $1 from ${GIT_URL}"
+  fi
+  TAG_NAME="$1"
+  TAG_COMMIT="$(git -C "${TAG_GIT_DIR}" rev-parse 'FETCH_HEAD^{commit}')"
+}
+
+# Finds the tag to compare with: the RC tag at apache, the RC tag in this
+# checkout (not pushed yet), or the release tag at apache. Extracts its tree.
+# Returns 1 if there is none.
+ensure_tag() {
+  if [[ -n "${TAG_STATE:-}" ]]; then
+    [[ "${TAG_STATE}" == ok ]]
+    return
+  fi
+  TAG_STATE=none
+  TAG_NAME=""
+  TAG_COMMIT=""
+  TAG_NOTE=""
+  TAG_DIR="${WORK_DIR}/tag"
+  local rc_tag="ozone-${VERSION}-RC${RC}"
+  local release_tag="ozone-${VERSION}"
+  if remote_tag_exists "${rc_tag}"; then
+    fetch_remote_tag "${rc_tag}"
+    TAG_NOTE="RC tag at ${GIT_URL}"
+  elif TAG_COMMIT="$(git -C "${REPO_ROOT}" rev-parse -q --verify "refs/tags/${rc_tag}^{commit}" 2>/dev/null)"; then
+    TAG_NAME="${rc_tag}"
+    TAG_GIT_DIR="${REPO_ROOT}"
+    TAG_NOTE="local tag, not pushed yet"
+  elif remote_tag_exists "${release_tag}"; then
+    fetch_remote_tag "${release_tag}"
+    TAG_NOTE="release tag at ${GIT_URL}"
+  else
+    return 1
+  fi
+  if [[ ! -d "${TAG_DIR}" ]]; then
+    rm -rf "${TAG_DIR}.tmp"
+    mkdir -p "${TAG_DIR}.tmp"
+    if ! git -C "${TAG_GIT_DIR}" archive "${TAG_COMMIT}" | tar -x -C "${TAG_DIR}.tmp"; then
+      die "cannot extract ${TAG_NAME}"
+    fi
+    mv "${TAG_DIR}.tmp" "${TAG_DIR}"
+  fi
+  echo "Tag: ${TAG_NAME} (${TAG_NOTE}), commit ${TAG_COMMIT}" >&2
+  TAG_STATE=ok
+}
+
+# Lists non-empty binary files under a directory, relative and sorted.
+# (BSD grep -IL skips binary files instead of listing them, so use perl.)
+list_binary_files() {
+  (cd "$1" && find . -type f -size +0 -print0 \
+    | xargs -0 perl -e 'for (@ARGV) { print "$_\n" if -B $_ }' \
+    | sed 's|^\./||' | LC_ALL=C sort)
+}
+
+# How to treat a file that is in the src tarball but not in the tag.
+classify_tarball_only() {
+  case "$1" in
+    licenses/LICENSE-*.txt) echo LICENSE ;;
+    dependency-reduced-pom.xml|*/dependency-reduced-pom.xml) echo INFO ;;
+    *) echo FAIL ;;
+  esac
+}
+
+check_src() {
+  ensure_src || return 0
+  local out="${WORK_DIR}/check-src"
+  local failed=0
+  mkdir -p "${out}"
+
+  (cd "${SRC_DIR}" && find . -name pom.xml.versionsBackup | sed 's|^\./||') > "${out}/versions-backup.txt"
+  (cd "${WORK_DIR}/src" && find . -name '._*' | sed 's|^\./||') > "${out}/apple-double.txt"
+  (cd "${SRC_DIR}" && grep -rl --include=pom.xml -e '-SNAPSHOT' . | sed 's|^\./||') > "${out}/snapshot-poms.txt" || true
+  if [[ -s "${out}/versions-backup.txt" ]]; then
+    record src FAIL "pom.xml.versionsBackup files: $(short_list "${out}/versions-backup.txt")"
+    failed=1
+  fi
+  if [[ -s "${out}/apple-double.txt" ]]; then
+    record src FAIL "AppleDouble ._* files: $(short_list "${out}/apple-double.txt")"
+    failed=1
+  fi
+  if [[ -s "${out}/snapshot-poms.txt" ]]; then
+    record src FAIL "pom.xml with -SNAPSHOT: $(short_list "${out}/snapshot-poms.txt")"
+    failed=1
+  fi
+
+  # Binary files are allowed only if they are in the git tag too.
+  list_binary_files "${SRC_DIR}" > "${out}/binary.txt"
+  if [[ -s "${out}/binary.txt" ]]; then
+    if ensure_tag; then
+      local f
+      : > "${out}/binary-not-in-tag.txt"
+      while IFS= read -r f; do
+        if [[ ! -e "${TAG_DIR}/${f}" ]]; then
+          echo "${f}" >> "${out}/binary-not-in-tag.txt"
+        fi
+      done < "${out}/binary.txt"
+      if [[ -s "${out}/binary-not-in-tag.txt" ]]; then
+        record src FAIL "binary files not in ${TAG_NAME}: $(short_list "${out}/binary-not-in-tag.txt")"
+        failed=1
+      fi
+    else
+      record src INFO "binary files (no tag to compare): $(short_list "${out}/binary.txt")"
+    fi
+  fi
+
+  if [[ ${failed} -eq 0 ]]; then
+    record src PASS "no versionsBackup, ._*, SNAPSHOT poms or unexpected binary files ($(wc -l < "${out}/binary.txt" | tr -d ' ') binary files checked)"
+  fi
+}
+
+check_tag() {
+  ensure_src || return 0
+  if ! ensure_tag; then
+    record tag SKIPPED "no tag ozone-${VERSION}-RC${RC} or ozone-${VERSION} at ${GIT_URL} or in ${REPO_ROOT}"
+    return 0
+  fi
+  local out="${WORK_DIR}/check-tag"
+  local licenses="hadoop-ozone/dist/src/main/license/src/licenses"
+  local failed=0 f
+  mkdir -p "${out}"
+  (cd "${SRC_DIR}" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort) > "${out}/src-files.txt"
+  (cd "${TAG_DIR}" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort) > "${out}/tag-files.txt"
+  LC_ALL=C comm -12 "${out}/src-files.txt" "${out}/tag-files.txt" > "${out}/both.txt"
+  LC_ALL=C comm -23 "${out}/src-files.txt" "${out}/tag-files.txt" > "${out}/only-src.txt"
+  LC_ALL=C comm -13 "${out}/src-files.txt" "${out}/tag-files.txt" > "${out}/only-tag.txt"
+  : > "${out}/differ.txt"
+  : > "${out}/unexpected.txt"
+  : > "${out}/generated.txt"
+
+  echo "+ cmp each of $(wc -l < "${out}/both.txt" | tr -d ' ') files in both" >&2
+  while IFS= read -r f; do
+    if ! cmp -s "${SRC_DIR}/${f}" "${TAG_DIR}/${f}"; then
+      echo "${f}" >> "${out}/differ.txt"
+    fi
+  done < "${out}/both.txt"
+
+  while IFS= read -r f; do
+    case "$(classify_tarball_only "${f}")" in
+      LICENSE)
+        if ! cmp -s "${SRC_DIR}/${f}" "${TAG_DIR}/${licenses}/${f#licenses/}"; then
+          echo "${f}" >> "${out}/differ.txt"
+        fi
+        ;;
+      INFO) echo "${f}" >> "${out}/generated.txt" ;;
+      *) echo "${f}" >> "${out}/unexpected.txt" ;;
+    esac
+  done < "${out}/only-src.txt"
+
+  if [[ -s "${out}/differ.txt" ]]; then
+    record tag FAIL "files differ from ${TAG_NAME}: $(short_list "${out}/differ.txt")"
+    failed=1
+  fi
+  if [[ -s "${out}/unexpected.txt" ]]; then
+    record tag FAIL "files only in the src tarball: $(short_list "${out}/unexpected.txt")"
+    failed=1
+  fi
+  if [[ -s "${out}/generated.txt" ]]; then
+    record tag INFO "generated files only in the src tarball: $(short_list "${out}/generated.txt")"
+  fi
+  if [[ -s "${out}/only-tag.txt" ]]; then
+    record tag INFO "$(wc -l < "${out}/only-tag.txt" | tr -d ' ') files only in the tag (not packaged): $(short_list "${out}/only-tag.txt")"
+  fi
+  if [[ ${failed} -eq 0 ]]; then
+    record tag PASS "src tarball matches ${TAG_NAME} (${TAG_NOTE}, ${TAG_COMMIT})"
+  fi
 }
 
 cleanup() {

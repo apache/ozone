@@ -147,3 +147,60 @@ setup() {
   assert_line --regexp '^checksums +FAIL .*ozone-9.9.9.tar.gz'
   assert_line --regexp '^checksums +PASS .*ozone-9.9.9-src.tar.gz'
 }
+
+@test "classify files that are only in the src tarball" {
+  run classify_tarball_only licenses/LICENSE-guava.txt
+  assert_output LICENSE
+  run classify_tarball_only hadoop-ozone/ozonefs-shaded/dependency-reduced-pom.xml
+  assert_output INFO
+  run classify_tarball_only pom.xml.versionsBackup
+  assert_output FAIL
+  run classify_tarball_only licenses/NOTICE-x.txt
+  assert_output FAIL
+}
+
+@test "AppleDouble files made on macOS are found in the src tarball" {
+  [ "$(uname -s)" = Darwin ] || skip "needs macOS xattr and bsdtar"
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$t/s/ozone-9.9.9-src" "$t/src"
+  echo '<project/>' > "$t/s/ozone-9.9.9-src/pom.xml"
+  xattr -w com.example.test 1 "$t/s/ozone-9.9.9-src/pom.xml"
+  tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
+  parse_args --only src --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+  ensure_artifacts
+  check_src
+  run print_summary
+  assert_line --regexp '^src +FAIL .*\._pom\.xml'
+}
+
+@test "only a single good detached signature is accepted" {
+  good=$'[GNUPG:] NEWSIG\n[GNUPG:] GOODSIG ABCD Someone\n[GNUPG:] VALIDSIG F00D 2026-01-01 0 0 4 0 1 10 00 F00D'
+  signature_status_ok "${good}"
+  run signature_status_ok $'[GNUPG:] PLAINTEXT 62 0 \n'"${good}"
+  assert_failure
+  run signature_status_ok "${good}"$'\n[GNUPG:] NEWSIG\n[GNUPG:] BADSIG ABCD Someone'
+  assert_failure
+  run signature_status_ok "${good}"$'\n[GNUPG:] REVKEYSIG ABCD Someone'
+  assert_failure
+  run signature_status_ok "${good}"$'\n[GNUPG:] NEWSIG\n[GNUPG:] GOODSIG ABCD Other\n[GNUPG:] VALIDSIG BEEF'
+  assert_failure
+}
+
+@test "an armored signed message is not a detached signature" {
+  printf -- '-----BEGIN PGP MESSAGE-----\nabc\n' > "${BATS_TEST_TMPDIR}/m.asc"
+  run is_detached_signature "${BATS_TEST_TMPDIR}/m.asc"
+  assert_failure
+  printf -- '-----BEGIN PGP SIGNATURE-----\nabc\n' > "${BATS_TEST_TMPDIR}/s.asc"
+  is_detached_signature "${BATS_TEST_TMPDIR}/s.asc"
+}
+
+@test "list_binary_files finds binary files and skips text" {
+  d="${BATS_TEST_TMPDIR}/tree"
+  mkdir -p "$d/a"
+  echo 'hello' > "$d/a/text.txt"
+  printf '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x01' > "$d/a/img.png"
+  : > "$d/empty"
+  run list_binary_files "$d"
+  assert_output 'a/img.png'
+}
