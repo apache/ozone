@@ -77,8 +77,8 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(S3MultipartUploadCommitPartRequest.class);
 
-  public S3MultipartUploadCommitPartRequest(OMRequest omRequest, BucketLayout bucketLayout,
-      OMMetadataManager metadataManager) {
+  public S3MultipartUploadCommitPartRequest(OMRequest omRequest,
+      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
     super(omRequest, bucketLayout, metadataManager);
   }
 
@@ -161,12 +161,14 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
       validateBucketAndVolume(volumeName, bucketName);
       bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
       String uploadID = keyArgs.getMultipartUploadID();
-      multipartKey = getMultipartKey(volumeName, bucketName, keyName, uploadID);
+      multipartKey = getMultipartKey(volumeName, bucketName, keyName,
+              uploadID);
 
       multipartKeyInfo = omMetadataManager.getMultipartInfoTable()
           .get(multipartKey);
 
-      openKey = getOpenKey(volumeName, bucketName, keyName, clientID);
+      openKey = getOpenKey(volumeName, bucketName, keyName,
+              clientID);
 
       String ozoneKey = omMetadataManager.getOzoneKey(
           volumeName, bucketName, keyName);
@@ -294,7 +296,8 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
           keyVersionsToDeleteMap.put(delKeyName, oldVerKeyInfo);
         }
       }
-      checkBucketQuotaInBytes(omBucketInfo, correctedSpace);
+      checkBucketQuotaInBytes(omBucketInfo,
+          correctedSpace);
       omBucketInfo.incrUsedBytes(correctedSpace);
 
       // let the uncommitted blocks pretend as key's old version blocks
@@ -385,12 +388,15 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
         omBucketInfo, bucketId, getBucketLayout());
   }
 
-  protected OmKeyInfo getOmKeyInfo(String openKey, String keyName) throws IOException {
+  protected OmKeyInfo getOmKeyInfo(
+      String openKey, String keyName) throws IOException {
 
     return getMetadataManager().getOpenKeyTable(getBucketLayout()).get(openKey);
   }
 
-  protected String getOpenKey(String volumeName, String bucketName, String keyName, long clientID) throws IOException {
+  protected String getOpenKey(String volumeName, String bucketName,
+      String keyName, long clientID)
+      throws IOException {
 
     return getMetadataManager()
         .getOpenKey(volumeName, bucketName, keyName, clientID);
@@ -429,7 +435,8 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
     }
   }
 
-  private String getMultipartKey(String volumeName, String bucketName, String keyName, String uploadID) {
+  private String getMultipartKey(String volumeName, String bucketName,
+      String keyName, String uploadID) {
     return getMetadataManager().getMultipartKey(volumeName, bucketName,
         keyName, uploadID);
   }

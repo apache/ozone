@@ -64,7 +64,8 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
   private static final Logger LOG =
           LoggerFactory.getLogger(OMKeyRenameRequestWithFSO.class);
 
-  public OMKeyRenameRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+  public OMKeyRenameRequestWithFSO(OMRequest omRequest,
+                                   BucketLayout bucketLayout, OMMetadataManager metadataManager) {
     super(omRequest, bucketLayout, metadataManager);
   }
 
@@ -109,7 +110,7 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
         acquiredLock = getOmLockDetails().isLockAcquired();
 
         omClientResponse = renameKey(prepared, fromKeyName,
-            keyArgs.getModificationTime(), omResponse,
+            keyArgs.getModificationTime(), ozoneManager, omResponse,
             trxnLogIndex);
       } else {
         // Nothing to rename, so reply with a response that changes no table.
@@ -164,11 +165,13 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     String fromKeyName = keyArgs.getKeyName();
     String toKeyName = renameKeyRequest.getToKeyName();
 
-    OmBucketInfo bucketInfo = validateBucketAndVolume(volumeName, bucketName);
-    long volumeId = getMetadataManager().getVolumeId(volumeName);
+    // Validate bucket and volume exists or not.
+    validateBucketAndVolume(volumeName, bucketName);
 
     // Check if fromKey exists
-    OzoneFileStatus fromKeyFileStatus = getFileStatus(ozoneManager, volumeId, bucketInfo, fromKeyName);
+    OzoneFileStatus fromKeyFileStatus = getOMKeyInfoIfExists(
+        volumeName, bucketName, fromKeyName,
+        ozoneManager.getDefaultReplicationConfig());
 
     // case-1) fromKeyName should exist, otw throws exception
     if (fromKeyFileStatus == null) {
@@ -198,7 +201,9 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     OMFileRequest.verifyToDirIsASubDirOfFromDirectory(fromKeyName,
             toKeyName, fromKeyFileStatus.isDirectory());
 
-    OzoneFileStatus toKeyFileStatus = getFileStatus(ozoneManager, volumeId, bucketInfo, toKeyName);
+    OzoneFileStatus toKeyFileStatus = getOMKeyInfoIfExists(
+        volumeName, bucketName, toKeyName,
+        ozoneManager.getDefaultReplicationConfig());
 
     // Resolved rename target: the parent directory the source moves under, and the destination name.
     OmKeyInfo renameToParent;
@@ -226,7 +231,10 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
         String fromFileName = OzoneFSUtils.getFileName(fromKeyName);
         String newToKeyName = OzoneFSUtils.appendFileNameToKeyPath(toKeyName,
                 fromFileName);
-        OzoneFileStatus newToOzoneFileStatus = getFileStatus(ozoneManager, volumeId, bucketInfo, newToKeyName);
+        OzoneFileStatus newToOzoneFileStatus =
+            getOMKeyInfoIfExists(
+                volumeName, bucketName, newToKeyName,
+                ozoneManager.getDefaultReplicationConfig());
 
         if (newToOzoneFileStatus != null) {
           // case-5) If new destin '/dst/source' exists then throws exception
@@ -251,8 +259,8 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
         // file name. As in case-5, that name must not be taken there already,
         // unless the source itself is at the bucket root.
         String newToKeyName = OzoneFSUtils.getFileName(fromKeyName);
-        if (!newToKeyName.equals(fromKeyName) &&
-            getFileStatus(ozoneManager, volumeId, bucketInfo, newToKeyName) != null) {
+        if (!newToKeyName.equals(fromKeyName) && getOMKeyInfoIfExists(volumeName,
+            bucketName, newToKeyName, ozoneManager.getDefaultReplicationConfig()) != null) {
           throw new OMException(String.format(
               "Failed to rename %s to %s, file already exists or not empty!", fromKeyName, newToKeyName),
               OMException.ResultCodes.KEY_ALREADY_EXISTS);
@@ -261,7 +269,8 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
       // case-8) Check whether dst parent dir exists or not. If parent
       // doesn't exist then throw exception, otw the source can be renamed to
       // destination path.
-      renameToParent = getKeyParentDir(ozoneManager, volumeId, bucketInfo, toKeyName);
+      renameToParent = getKeyParentDir(volumeName,
+              bucketName, toKeyName, ozoneManager);
       renameToKeyName = toKeyName;
     }
 
@@ -269,28 +278,52 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     // instead of inside renameKey: that keeps the last path walk out of the write lock, and it makes
     // this walk's KEY_RENAME_ERROR precede every cache mutation rather than follow the destination
     // parent's.
-    OmKeyInfo fromKeyParent = getKeyParentDir(ozoneManager, volumeId, bucketInfo, fromKeyName);
+    OmKeyInfo fromKeyParent = getKeyParentDir(volumeName,
+            bucketName, fromKeyName, ozoneManager);
 
-    return new PreparedRename(fromKeyValue, isRenameDirectory, renameToParent, renameToKeyName, fromKeyParent,
-        volumeId, bucketInfo.getObjectID());
+    return new PreparedRename(fromKeyValue, isRenameDirectory, renameToParent, renameToKeyName,
+        fromKeyParent);
   }
 
-  private OmKeyInfo getKeyParentDir(OzoneManager ozoneManager, long volumeId, OmBucketInfo bucketInfo, String keyName)
-      throws IOException {
-    if (OzoneFSUtils.getFileCount(keyName) <= 1) {
+  /**
+   * Verify parent exists for the destination path and return destination
+   * path parent.
+   * <p>
+   * Check whether dst parent dir exists or not. If the parent exists, then the
+   * source can be renamed to dst path.
+   *
+   * @param volumeName volume name
+   * @param bucketName bucket name
+   * @param toKeyName destination path
+   * @param ozoneManager
+   * @return omDirectoryInfo object of destination path's parent
+   * or null if parent is bucket
+   * @throws IOException if the destination parent is not a directory.
+   */
+  private OmKeyInfo getKeyParentDir(
+      String volumeName, String bucketName, String toKeyName,
+      OzoneManager ozoneManager) throws IOException {
+    int totalDirsCount = OzoneFSUtils.getFileCount(toKeyName);
+    // skip parent is root '/'
+    if (totalDirsCount <= 1) {
       return null;
     }
-    String parent = OzoneFSUtils.getParentDir(keyName);
-    OzoneFileStatus status = getFileStatus(ozoneManager, volumeId, bucketInfo, parent);
-    if (status == null) {
-      throw new OMException(String.format("Failed to get parent dir %s, %s doesn't exist", keyName, parent),
-          OMException.ResultCodes.KEY_RENAME_ERROR);
+    String toKeyParentDir = OzoneFSUtils.getParentDir(toKeyName);
+    OzoneFileStatus toKeyParentDirStatus = getOMKeyInfoIfExists(
+        volumeName, bucketName, toKeyParentDir,
+        ozoneManager.getDefaultReplicationConfig());
+    // check if the immediate parent exists
+    if (toKeyParentDirStatus == null) {
+      throw new OMException(String.format(
+              "Failed to get parent dir %s, %s doesn't exist",
+              toKeyName, toKeyParentDir),
+              OMException.ResultCodes.KEY_RENAME_ERROR);
+    } else if (toKeyParentDirStatus.isFile()) {
+      throw new OMException(String.format(
+              "Failed to get parent dir %s, %s is a file", toKeyName,
+              toKeyParentDir), OMException.ResultCodes.KEY_RENAME_ERROR);
     }
-    if (status.isFile()) {
-      throw new OMException(String.format("Failed to get parent dir %s, %s is a file", keyName, parent),
-          OMException.ResultCodes.KEY_RENAME_ERROR);
-    }
-    return status.getKeyInfo();
+    return toKeyParentDirStatus.getKeyInfo();
   }
 
   /**
@@ -304,18 +337,14 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     private final OmKeyInfo renameToParent;
     private final String renameToKeyName;
     private final OmKeyInfo fromKeyParent;
-    private final long volumeId;
-    private final long bucketId;
 
     PreparedRename(OmKeyInfo fromKeyValue, boolean isRenameDirectory, OmKeyInfo renameToParent,
-        String renameToKeyName, OmKeyInfo fromKeyParent, long volumeId, long bucketId) {
+        String renameToKeyName, OmKeyInfo fromKeyParent) {
       this.fromKeyValue = fromKeyValue;
       this.isRenameDirectory = isRenameDirectory;
       this.renameToParent = renameToParent;
       this.renameToKeyName = renameToKeyName;
       this.fromKeyParent = fromKeyParent;
-      this.volumeId = volumeId;
-      this.bucketId = bucketId;
     }
   }
 
@@ -353,18 +382,19 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
    * copy.
    */
   private OMClientResponse renameKey(PreparedRename prepared, String fromKeyName,
-      long modificationTime, OMResponse.Builder omResponse,
+      long modificationTime, OzoneManager ozoneManager, OMResponse.Builder omResponse,
       long trxnLogIndex) throws IOException {
     final OmKeyInfo toKeyParent = prepared.renameToParent;
     final String toKeyName = prepared.renameToKeyName;
     final OmKeyInfo fromKeyParent = prepared.fromKeyParent;
     final boolean isRenameDirectory = prepared.isRenameDirectory;
     OmKeyInfo fromKeyValue = prepared.fromKeyValue;
-    final OMMetadataManager metadataMgr = getMetadataManager();
-    final long volumeId = prepared.volumeId;
-    final long bucketId = prepared.bucketId;
+    final OMMetadataManager ommm = getMetadataManager();
+    final long volumeId = ommm.getVolumeId(fromKeyValue.getVolumeName());
+    final long bucketId = ommm.getBucketId(fromKeyValue.getVolumeName(),
+            fromKeyValue.getBucketName());
     OmBucketInfo omBucketInfo = null;
-    final String dbFromKey = metadataMgr.getOzonePathKey(volumeId, bucketId,
+    final String dbFromKey = ommm.getOzonePathKey(volumeId, bucketId,
             fromKeyValue.getParentObjectID(), fromKeyValue.getFileName());
     String toKeyFileName;
     if (toKeyName.isEmpty()) {
@@ -373,6 +403,7 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     } else {
       toKeyFileName = OzoneFSUtils.getFileName(toKeyName);
     }
+    OMMetadataManager metadataMgr = getMetadataManager();
     Table<String, OmDirectoryInfo> dirTable = metadataMgr.getDirectoryTable();
     String bucketKey = metadataMgr.getBucketKey(
         fromKeyValue.getVolumeName(), fromKeyValue.getBucketName());
@@ -413,7 +444,7 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
         bucketId, modificationTime, dirTable, trxnLogIndex);
 
     // destination dbKeyName
-    String dbToKey = metadataMgr.getOzonePathKey(volumeId, bucketId,
+    String dbToKey = ommm.getOzonePathKey(volumeId, bucketId,
             fromKeyValue.getParentObjectID(), toKeyFileName);
 
     // Add to cache.
@@ -445,9 +476,11 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     return omClientResponse;
   }
 
-  private OmBucketInfo setModificationTime(OmBucketInfo bucketInfo, OmKeyInfo keyParent,
+  private OmBucketInfo setModificationTime(
+      OmBucketInfo bucketInfo, OmKeyInfo keyParent,
       long volumeId, long bucketId, long modificationTime,
-      Table<String, OmDirectoryInfo> dirTable, long trxnLogIndex) throws OMException {
+      Table<String, OmDirectoryInfo> dirTable, long trxnLogIndex)
+      throws OMException {
     OMMetadataManager omMetadataManager = getMetadataManager();
     // For Filesystem. rename will change renamed file parent directory
     // modification time but not change its modification time.

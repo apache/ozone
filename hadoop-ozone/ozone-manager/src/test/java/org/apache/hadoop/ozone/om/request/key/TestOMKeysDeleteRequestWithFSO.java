@@ -25,7 +25,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
@@ -85,7 +84,8 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
 
     createPreRequisites(sourceType);
     OmKeysDeleteRequestWithFSO omKeysDeleteRequest =
-        new OmKeysDeleteRequestWithFSO(getOmRequest(), getBucketLayout(), omMetadataManager);
+        new OmKeysDeleteRequestWithFSO(getOmRequest(),
+            getBucketLayout(), omMetadataManager);
     checkDeleteKeysResponse(omKeysDeleteRequest, sourceType);
 
   }
@@ -107,7 +107,8 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
         .build());
 
     OmKeysDeleteRequestWithFSO omKeysDeleteRequest =
-        new OmKeysDeleteRequestWithFSO(getOmRequest(), getBucketLayout(), omMetadataManager);
+        new OmKeysDeleteRequestWithFSO(getOmRequest(),
+            getBucketLayout(), omMetadataManager);
     checkDeleteKeysResponseForFailure(omKeysDeleteRequest, Status.PARTIAL_DELETE, sourceType);
   }
 
@@ -264,16 +265,10 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   @Test
   public void testS3RequestDeletesFileWithoutDirectories() throws Exception {
     addFile("a/b", "file");
-    Table<String, OmKeyInfo> files = spy(omMetadataManager.getKeyTable(getBucketLayout()));
-    when(omMetadataManager.getKeyTable(getBucketLayout())).thenReturn(files);
-    clearInvocations(omMetadataManager);
 
     OMResponse response = deleteKeys(true, "a/b/file");
 
     assertEquals(Status.OK, response.getStatus());
-    verify(files).get(anyString());
-    verify(omMetadataManager).getVolumeId(volumeName);
-    verify(omMetadataManager, never()).getBucketId(volumeName, bucketName);
     assertNull(getFileStatus("a/b/file"));
     assertNotNull(getFileStatus("a/b/"));
   }

@@ -38,7 +38,8 @@ public class TestS3MultipartUploadAbortRequestWithFSO
   @Override
   protected S3MultipartUploadAbortRequest getS3MultipartUploadAbortReq(
       OMRequest omRequest) {
-    return new S3MultipartUploadAbortRequestWithFSO(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
+    return new S3MultipartUploadAbortRequestWithFSO(omRequest,
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
   }
 
   @Override

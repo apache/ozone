@@ -55,8 +55,8 @@ public class OMKeySetTimesRequestWithFSO extends OMKeySetTimesRequest {
     return super.preExecute(ozoneManager);
   }
 
-  public OMKeySetTimesRequestWithFSO(OzoneManagerProtocolProtos.OMRequest omReq, BucketLayout bucketLayout,
-      OMMetadataManager metadataManager) {
+  public OMKeySetTimesRequestWithFSO(
+      OzoneManagerProtocolProtos.OMRequest omReq, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
     super(omReq, bucketLayout, metadataManager);
   }
 
@@ -84,8 +84,8 @@ public class OMKeySetTimesRequestWithFSO extends OMKeySetTimesRequest {
       mergeOmLockDetails(omMetadataManager.getLock()
           .acquireWriteLock(BUCKET_LOCK, volume, bucket));
       lockAcquired = getOmLockDetails().isLockAcquired();
-      OzoneFileStatus keyStatus = OMFileRequest.getOMKeyInfoIfExists(
-          omMetadataManager, volume, bucket, key, 0,
+      OzoneFileStatus keyStatus = getOMKeyInfoIfExists(
+          volume, bucket, key,
           ozoneManager.getDefaultReplicationConfig());
       if (keyStatus == null) {
         throw new OMException("Key not found. Key:" + key, KEY_NOT_FOUND);

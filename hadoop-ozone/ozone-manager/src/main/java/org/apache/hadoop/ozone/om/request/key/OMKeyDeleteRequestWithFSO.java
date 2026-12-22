@@ -64,7 +64,8 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(OMKeyDeleteRequestWithFSO.class);
 
-  public OMKeyDeleteRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+  public OMKeyDeleteRequestWithFSO(OMRequest omRequest,
+      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
     super(omRequest, bucketLayout, metadataManager);
   }
 
@@ -104,7 +105,8 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      omClientResponse = applyKeyDelete(keyArgs, prepared, trxnLogIndex, omResponse);
+      omClientResponse = applyKeyDelete(keyArgs, prepared,
+          trxnLogIndex, omResponse);
 
       result = Result.SUCCESS;
       long endNanosDeleteKeySuccessLatencyNs = Time.monotonicNowNanos();
@@ -161,10 +163,11 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
     String keyName = keyArgs.getKeyName();
 
     // Validate bucket and volume exists or not.
-    OmBucketInfo bucketInfo = validateBucketAndVolume(volumeName, bucketName);
+    validateBucketAndVolume(volumeName, bucketName);
 
-    final long volumeId = omMetadataManager.getVolumeId(volumeName);
-    OzoneFileStatus keyStatus = getFileStatus(ozoneManager, volumeId, bucketInfo, keyName);
+    OzoneFileStatus keyStatus = getOMKeyInfoIfExists(
+        volumeName, bucketName, keyName,
+        ozoneManager.getDefaultReplicationConfig());
 
     if (keyStatus == null) {
       throw new OMException("Key not found. Key:" + keyName, KEY_NOT_FOUND);
@@ -189,7 +192,9 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
         .setUpdateID(trxnLogIndex)
         .build();
 
-    final long bucketId = bucketInfo.getObjectID();
+    final long volumeId = omMetadataManager.getVolumeId(volumeName);
+    final long bucketId = omMetadataManager.getBucketId(volumeName,
+            bucketName);
     String ozonePathKey = omMetadataManager.getOzonePathKey(volumeId,
             bucketId, omKeyInfo.getParentObjectID(),
             omKeyInfo.getFileName());
@@ -232,8 +237,9 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
    * in the directory or file table, marks any hsync open key deleted, applies the bucket quota
    * release and publishes the bucket copy.
    */
-  private OMClientResponse applyKeyDelete(OzoneManagerProtocolProtos.KeyArgs keyArgs, PreparedKeyDelete prepared,
-      long trxnLogIndex, OMResponse.Builder omResponse) throws IOException {
+  private OMClientResponse applyKeyDelete(
+      OzoneManagerProtocolProtos.KeyArgs keyArgs, PreparedKeyDelete prepared, long trxnLogIndex,
+      OMResponse.Builder omResponse) throws IOException {
     OMMetadataManager omMetadataManager = getMetadataManager();
     String volumeName = keyArgs.getVolumeName();
     String bucketName = keyArgs.getBucketName();

@@ -439,8 +439,8 @@ public class TestOMDirectoriesPurgeRequestAndResponse extends OMKeyRequestTests 
     OMRequest omRequest = createPurgeKeysRequest(snapshotInfo == null ? null : snapshotInfo.getTableKey(),
         purgeDirectory ? deletedDirKey : null, subDirs, subFiles, bucketInfo);
     OMRequest preExecutedRequest = preExecute(omRequest);
-    OMDirectoriesPurgeRequestWithFSO omKeyPurgeRequest =
-        new OMDirectoriesPurgeRequestWithFSO(preExecutedRequest, omMetadataManager);
+    OMDirectoriesPurgeRequestWithFSO omKeyPurgeRequest = new OMDirectoriesPurgeRequestWithFSO(preExecutedRequest,
+        omMetadataManager);
     OMDirectoriesPurgeResponseWithFSO omClientResponse = (OMDirectoriesPurgeResponseWithFSO) omKeyPurgeRequest
         .validateAndUpdateCache(ozoneManager, 100L);
 

@@ -227,8 +227,8 @@ public class TestOMClientRequestWithUserInfo {
           .setS3Authentication(s3Authentication);
 
       final OMRequest omRequest = omRequestBuilder.build();
-      final OMClientRequest omClientRequest =
-          new OMKeyCommitRequest(omRequest, mock(BucketLayout.class), omMetadataManager);
+      final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class),
+          omMetadataManager);
 
       final OzoneManagerProtocolProtos.UserInfo userInfo = omClientRequest.getUserInfo();
       assertEquals(originalAccessKeyId, userInfo.getUserName());
@@ -328,8 +328,8 @@ public class TestOMClientRequestWithUserInfo {
             .build())
         .build();
 
-    final OMClientRequest omClientRequest =
-        new OMKeyCommitRequest(omRequest, mock(BucketLayout.class), omMetadataManager);
+    final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class),
+        omMetadataManager);
     final IOException ex = assertThrows(IOException.class, omClientRequest::getUserInfo);
 
     assertEquals("Error with STS token", ex.getMessage());
@@ -360,8 +360,8 @@ public class TestOMClientRequestWithUserInfo {
     OzoneManager.setStsTokenIdentifier(null);
 
     try {
-      final OMClientRequest omClientRequest =
-          new OMKeyCommitRequest(omRequest, mock(BucketLayout.class), omMetadataManager);
+      final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class),
+          omMetadataManager);
       final IOException ex = assertThrows(IOException.class, omClientRequest::getUserInfo);
 
       assertEquals("Error with STS Token", ex.getMessage());
@@ -399,8 +399,8 @@ public class TestOMClientRequestWithUserInfo {
           .setS3Authentication(s3Authentication)
           .build();
 
-      final OMClientRequest omClientRequest =
-          new OMKeyCommitRequest(omRequest, mock(BucketLayout.class), omMetadataManager);
+      final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class),
+          omMetadataManager);
       final IOException ex = assertThrows(IOException.class, omClientRequest::getUserInfo);
 
       assertEquals("Error with STS Token", ex.getMessage());

@@ -206,7 +206,8 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         }
         // Ensure the parent exist.
         if (!"".equals(OzoneFSUtils.getParent(keyName))
-            && !checkDirectoryAlreadyExists(volumeName, bucketName, OzoneFSUtils.getParent(keyName))) {
+            && !checkDirectoryAlreadyExists(volumeName, bucketName,
+            OzoneFSUtils.getParent(keyName))) {
           throw new OMException("Cannot create file : " + keyName
               + " as parent directory doesn't exist",
               OMException.ResultCodes.DIRECTORY_NOT_FOUND);
@@ -322,7 +323,8 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       // Same-client hsync re-commit does not consume namespace.
       if (keyToDelete != null && (isSameHsyncKey)) {
         correctedSpace -= keyToDelete.getReplicatedSize();
-        checkBucketQuotaInBytes(omBucketInfo, correctedSpace);
+        checkBucketQuotaInBytes(omBucketInfo,
+            correctedSpace);
       } else if (keyToDelete != null && !omBucketInfo.getIsVersionEnabled()) {
         RepeatedOmKeyInfo oldVerKeyInfo = getOldVersionsToCleanUp(
             keyToDelete, omBucketInfo.getObjectID(), trxnLogIndex);
@@ -358,7 +360,8 @@ public class OMKeyCommitRequest extends OMKeyRequest {
           }
         }
         checkBucketQuotaInNamespace(omBucketInfo, 1L);
-        checkBucketQuotaInBytes(omBucketInfo, correctedSpace);
+        checkBucketQuotaInBytes(omBucketInfo,
+            correctedSpace);
         // Subtract the size of blocks to be overwritten.
         omBucketInfo.decrUsedNamespace(totalNamespace, true);
         // Subtract the used namespace of empty overwritten keys.
@@ -367,7 +370,8 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         omBucketInfo.incrUsedNamespace(1L);
       } else {
         checkBucketQuotaInNamespace(omBucketInfo, 1L);
-        checkBucketQuotaInBytes(omBucketInfo, correctedSpace);
+        checkBucketQuotaInBytes(omBucketInfo,
+            correctedSpace);
         omBucketInfo.incrUsedNamespace(1L);
       }
       // let the uncommitted blocks pretend as key's old version blocks

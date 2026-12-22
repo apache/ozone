@@ -74,8 +74,8 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(S3InitiateMultipartUploadRequest.class);
 
-  public S3InitiateMultipartUploadRequest(OMRequest omRequest, BucketLayout bucketLayout,
-      OMMetadataManager metadataManager) {
+  public S3InitiateMultipartUploadRequest(OMRequest omRequest,
+      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
     super(omRequest, bucketLayout, metadataManager);
   }
 
@@ -160,7 +160,7 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
               bucketName));
       acquiredBucketLock = getOmLockDetails().isLockAcquired();
 
-      OmBucketInfo bucketInfo = validateBucketAndVolume(volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
       // We are adding uploadId to key, because if multiple users try to
       // perform multipart upload on the same key, each will try to upload, who
@@ -185,8 +185,11 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
       // care of in the final complete multipart upload. AWS S3 behavior is
       // also like this, even when key exists in a bucket, user can still
       // initiate MPU.
+      final OmBucketInfo bucketInfo = omMetadataManager.getBucketTable()
+          .get(omMetadataManager.getBucketKey(volumeName, bucketName));
+
       OMFileRequest.OMPathInfo pathInfo = null;
-      if (bucketInfo.getBucketLayout()
+      if (bucketInfo != null && bucketInfo.getBucketLayout()
           .shouldNormalizePaths(ozoneManager.getEnableFileSystemPaths())) {
         pathInfo = OMFileRequest.verifyFilesInPath(omMetadataManager,
             volumeName, bucketName, keyName, Paths.get(keyName));
@@ -194,7 +197,9 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
       final ReplicationConfig replicationConfig = OzoneConfigUtil
           .resolveReplicationConfigPreference(keyArgs.getType(),
               keyArgs.getFactor(), keyArgs.getEcReplicationConfig(),
-              bucketInfo.getDefaultReplicationConfig(), ozoneManager);
+              bucketInfo != null ?
+                  bucketInfo.getDefaultReplicationConfig() :
+                  null, ozoneManager);
 
       multipartKeyInfo = new OmMultipartKeyInfo.Builder()
           .setUploadID(keyArgs.getMultipartUploadID())

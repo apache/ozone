@@ -31,7 +31,6 @@ import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
-import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
@@ -54,8 +53,8 @@ public class S3PutObjectTaggingRequestWithFSO extends S3PutObjectTaggingRequest 
   private static final Logger LOG =
       LoggerFactory.getLogger(S3PutObjectTaggingRequestWithFSO.class);
 
-  public S3PutObjectTaggingRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout,
-      OMMetadataManager metadataManager) {
+  public S3PutObjectTaggingRequestWithFSO(OMRequest omRequest,
+                                           BucketLayout bucketLayout, OMMetadataManager metadataManager) {
     super(omRequest, bucketLayout, metadataManager);
   }
 
@@ -90,10 +89,11 @@ public class S3PutObjectTaggingRequestWithFSO extends S3PutObjectTaggingRequest 
       );
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      OmBucketInfo bucketInfo = validateBucketAndVolume(volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
-      final long volumeId = omMetadataManager.getVolumeId(volumeName);
-      OzoneFileStatus keyStatus = getFileStatus(ozoneManager, volumeId, bucketInfo, keyName);
+      OzoneFileStatus keyStatus = getOMKeyInfoIfExists(
+          volumeName, bucketName, keyName,
+          ozoneManager.getDefaultReplicationConfig());
 
       if (keyStatus == null) {
         throw new OMException("Key not found. Key: " + keyName, ResultCodes.KEY_NOT_FOUND);
@@ -110,7 +110,8 @@ public class S3PutObjectTaggingRequestWithFSO extends S3PutObjectTaggingRequest 
       // Reverting back the full path to key name
       // Eg: a/b/c/d/e/file1 -> file1
       omKeyInfo.setKeyName(OzoneFSUtils.getFileName(keyName));
-      final long bucketId = bucketInfo.getObjectID();
+      final long volumeId = omMetadataManager.getVolumeId(volumeName);
+      final long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
       final String dbKey = omMetadataManager.getOzonePathKey(volumeId, bucketId,
           omKeyInfo.getParentObjectID(), omKeyInfo.getFileName());
 

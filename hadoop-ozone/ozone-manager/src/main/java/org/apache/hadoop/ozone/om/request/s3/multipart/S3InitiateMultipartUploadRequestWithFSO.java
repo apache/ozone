@@ -21,6 +21,7 @@ import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.B
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -56,8 +57,8 @@ import org.apache.hadoop.ozone.protocolPB.OMPBHelper;
 public class S3InitiateMultipartUploadRequestWithFSO
         extends S3InitiateMultipartUploadRequest {
 
-  public S3InitiateMultipartUploadRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout,
-      OMMetadataManager metadataManager) {
+  public S3InitiateMultipartUploadRequestWithFSO(OMRequest omRequest,
+      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
     super(omRequest, bucketLayout, metadataManager);
   }
 
@@ -102,15 +103,17 @@ public class S3InitiateMultipartUploadRequestWithFSO
               bucketName));
       acquiredBucketLock = getOmLockDetails().isLockAcquired();
 
-      OmBucketInfo bucketInfo = validateBucketAndVolume(volumeName, bucketName);
-      final long volumeId = omMetadataManager.getVolumeId(volumeName);
+      validateBucketAndVolume(volumeName, bucketName);
+
       OMFileRequest.OMPathInfoWithFSO pathInfoFSO =
-          OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager, volumeId, bucketInfo, keyName);
+          verifyDirectoryKeysInPath(volumeName, bucketName,
+              keyName, Paths.get(keyName));
 
       // check if the directory already existed in OM
       OMFileRequest.checkDirectoryResult(keyName, true, pathInfoFSO.getDirectoryResult());
 
-      bucketInfo = bucketInfo.copyObject();
+      final OmBucketInfo bucketInfo = getBucketInfoForUpdate(omMetadataManager,
+          volumeName, bucketName);
 
       // add all missing parents to dir table
       missingParentInfos = getAllMissingParentDirInfo(ozoneManager, keyArgs, bucketInfo,
@@ -135,7 +138,9 @@ public class S3InitiateMultipartUploadRequestWithFSO
           volumeName, bucketName, keyName,
           keyArgs.getMultipartUploadID());
 
-      final long bucketId = bucketInfo.getObjectID();
+      final long volumeId = omMetadataManager.getVolumeId(volumeName);
+      final long bucketId = omMetadataManager.getBucketId(volumeName,
+              bucketName);
 
       String multipartOpenKey = omMetadataManager
           .getMultipartKey(volumeId, bucketId,

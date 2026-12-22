@@ -66,7 +66,8 @@ public class OMOpenKeysDeleteRequest extends OMKeyRequest {
   private static final String AUDIT_PARAM_NUM_OPEN_KEYS = "numOpenKeysDeleted";
   private static final String AUDIT_PARAM_OPEN_KEYS = "openKeysDeleted";
 
-  public OMOpenKeysDeleteRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+  public OMOpenKeysDeleteRequest(OMRequest omRequest,
+                                 BucketLayout bucketLayout, OMMetadataManager metadataManager) {
     super(omRequest, bucketLayout, metadataManager);
   }
 
@@ -232,7 +233,8 @@ public class OMOpenKeysDeleteRequest extends OMKeyRequest {
     }
   }
 
-  private boolean isReferencedByCommittedKey(String openKeyName, String hsyncClientId) throws IOException {
+  private boolean isReferencedByCommittedKey(String openKeyName,
+      String hsyncClientId) throws IOException {
     final OpenKeyDBKey openKey = new OpenKeyDBKey(openKeyName);
     if (openKey.isUpload() || !hsyncClientId.equals(String.valueOf(openKey.getClientId()))) {
       return false;

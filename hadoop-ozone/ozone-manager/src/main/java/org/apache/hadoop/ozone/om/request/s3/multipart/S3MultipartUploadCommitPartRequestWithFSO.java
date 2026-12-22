@@ -41,13 +41,15 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 public class S3MultipartUploadCommitPartRequestWithFSO
         extends S3MultipartUploadCommitPartRequest {
 
-  public S3MultipartUploadCommitPartRequestWithFSO(OMRequest omRequest, BucketLayout bucketLayout,
-      OMMetadataManager metadataManager) {
+  public S3MultipartUploadCommitPartRequestWithFSO(OMRequest omRequest,
+      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
     super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
-  protected String getOpenKey(String volumeName, String bucketName, String keyName, long clientID) throws IOException {
+  protected String getOpenKey(String volumeName, String bucketName,
+      String keyName, long clientID)
+      throws IOException {
 
     return new OmFSOFile.Builder()
           .setVolumeName(volumeName)
@@ -58,7 +60,8 @@ public class S3MultipartUploadCommitPartRequestWithFSO
   }
 
   @Override
-  protected OmKeyInfo getOmKeyInfo(String openKey, String keyName) throws IOException {
+  protected OmKeyInfo getOmKeyInfo(
+      String openKey, String keyName) throws IOException {
 
     return OMFileRequest.getOmKeyInfoFromFileTable(true,
         getMetadataManager(), openKey, keyName);

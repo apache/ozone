@@ -686,8 +686,8 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
   private OMClientResponse validateAndUpdateCacheForCommit(KeyArgs keyArgs, boolean newClientID,
       boolean recovery) throws Exception {
     OMRequest omRequest = createKeyCommitRequest(keyArgs, newClientID, recovery);
-    OMKeyCommitRequestWithFSO omKeyCommitRequest =
-        new OMKeyCommitRequestWithFSO(omRequest, getBucketLayout(), omMetadataManager);
+    OMKeyCommitRequestWithFSO omKeyCommitRequest = new OMKeyCommitRequestWithFSO(omRequest, getBucketLayout(),
+        omMetadataManager);
     OMRequest modifiedOmRequest = omKeyCommitRequest.preExecute(ozoneManager);
     assertNotNull(modifiedOmRequest.getUserInfo());
 

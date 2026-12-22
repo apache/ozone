@@ -258,8 +258,8 @@ public class TestOMKeysRenameRequest extends OMKeyRequestTests {
         deniedSource.getFromKeyName(), denied, deniedDestination.getToKeyName(), denied,
         invalidSource.getFromKeyName(), new InvalidPathException(invalidSource.getFromKeyName(), "invalid in test")));
 
-    OMRequest preExecuted = preExecute(new OMKeysRenameRequest(
-        createRenameKeyRequest(requested), getBucketLayout(), omMetadataManager));
+    OMRequest preExecuted = preExecute(new OMKeysRenameRequest(createRenameKeyRequest(requested), getBucketLayout(),
+        omMetadataManager));
     for (RenameKeysMap pair : pairs) {
       if (!failed.contains(pair)) {
         verifyAclCheck(omMetadataReader, OzoneObj.ResourceType.KEY, ACLType.DELETE, pair.getFromKeyName());
@@ -282,8 +282,8 @@ public class TestOMKeysRenameRequest extends OMKeyRequestTests {
 
   @Test
   public void testUnreadableLinkIsAudited() throws Exception {
-    assertUnreadableLinkIsAudited(new OMKeysRenameRequest(
-        createRenameKeyRequest(false), getBucketLayout(), omMetadataManager),
+    assertUnreadableLinkIsAudited(new OMKeysRenameRequest(createRenameKeyRequest(false), getBucketLayout(),
+        omMetadataManager),
         OMAction.RENAME_KEYS);
   }
 
@@ -297,8 +297,8 @@ public class TestOMKeysRenameRequest extends OMKeyRequestTests {
     OMRequest linkRequest = omRequest.toBuilder().setRenameKeysRequest(RenameKeysRequest.newBuilder()
         .setRenameKeysArgs(args.toBuilder().setVolumeName("link-volume").setBucketName("link-bucket"))).build();
 
-    OMRequest preExecuted = preExecuteThenReplaceLink(new OMKeysRenameRequest(
-        linkRequest, getBucketLayout(), omMetadataManager),
+    OMRequest preExecuted = preExecuteThenReplaceLink(new OMKeysRenameRequest(linkRequest, getBucketLayout(),
+        omMetadataManager),
         "link-volume", "link-bucket");
     OMClientResponse response = new OMKeysRenameRequest(preExecuted, getBucketLayout(), omMetadataManager)
         .validateAndUpdateCache(ozoneManager, 100L);

@@ -45,7 +45,6 @@ import org.apache.hadoop.hdds.utils.db.TableIterator;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneAcl;
-import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
@@ -59,7 +58,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * File and directory operations shared by OM requests, responses and readers.
+ * Base class for file requests.
  */
 public final class OMFileRequest {
 
@@ -191,132 +190,11 @@ public final class OMFileRequest {
    *
    * @return the directory's objectID, or null if there is no directory under that key.
    */
-  private static Long getDirObjectId(OMMetadataManager omMetadataManager, String dbNodeName)
+  public static Long getDirObjectId(OMMetadataManager omMetadataManager, String dbNodeName)
       throws IOException {
     return omMetadataManager.getDirectoryTable().getProjected(dbNodeName,
         OmDirectoryInfo::getObjectID,
         SnapshotDiffValueParser::parseDirectoryInfoObjectId);
-  }
-
-  /**
-   * Verify any dir/key exist in the given path in the specified
-   * volume/bucket by iterating through directory table.
-   *
-   * @param omMetadataManager OM metadata manager
-   * @param volumeId volume ID
-   * @param omBucketInfo validated bucket
-   * @param keyName key name
-   * @return OMPathInfoWithFSO path info object
-   * @throws IOException on DB failure
-   */
-  public static OMPathInfoWithFSO verifyDirectoryKeysInPath(@Nonnull OMMetadataManager omMetadataManager,
-      long volumeId, @Nonnull OmBucketInfo omBucketInfo, @Nonnull String keyName) throws IOException {
-    String volumeName = omBucketInfo.getVolumeName();
-    String bucketName = omBucketInfo.getBucketName();
-    String leafNodeName = OzoneFSUtils.getFileName(keyName);
-    List<String> missing = new ArrayList<>();
-
-    // Found no files/ directories in the given path.
-    OMDirectoryResult result = OMDirectoryResult.NONE;
-
-    Iterator<Path> elements = Paths.get(keyName).iterator();
-    String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
-    final long bucketId = omBucketInfo.getObjectID();
-
-    // Get parent all acls including ACCESS and DEFAULT acls
-    // The logic of specific inherited acl should be when creating dir/file
-    List<OzoneAcl> acls = omBucketInfo.getAcls();
-    // Directory table key of the deepest existing directory on the path, i.e. the one the ACLs above
-    // are replaced with below; null means the path has no such directory and the bucket ACLs apply.
-    String aclParentDbKey = null;
-
-    long lastKnownParentId = bucketId;
-    StringBuilder dbDirName = new StringBuilder(); // absolute path for trace logs
-    // for better logging
-    StringBuilder fullKeyPath = new StringBuilder(bucketKey);
-    while (elements.hasNext()) {
-      String fileName = elements.next().toString();
-      fullKeyPath.append(OzoneConsts.OM_KEY_PREFIX)
-          .append(fileName);
-      if (!missing.isEmpty()) {
-        // Add all the sub-dirs to the missing list except the leaf element.
-        // For example, /vol1/buck1/a/b/c/d/e/f/file1.txt.
-        // Assume /vol1/buck1/a/b/c exists, then add d, e, f into missing list.
-        if (elements.hasNext()) {
-          // skips leaf node.
-          missing.add(fileName);
-        }
-        continue;
-      }
-
-      // For example, /vol1/buck1/a/b/c/d/e/f/file1.txt
-      // 1. Do lookup on directoryTable. If not exists goto next step.
-      // 2. Do look on keyTable. If not exists goto next step.
-      // 3. Add 'sub-dir' to missing parents list
-      String dbNodeName = omMetadataManager.getOzonePathKey(volumeId, bucketId,
-              lastKnownParentId, fileName);
-      final Long dirObjectId = getDirObjectId(omMetadataManager, dbNodeName);
-      if (dirObjectId != null) {
-        // dbNodeName ends with the directory's name, so fileName is what the stored name field holds.
-        dbDirName.append(fileName).append(OzoneConsts.OZONE_URI_DELIMITER);
-        if (elements.hasNext()) {
-          result = OMDirectoryResult.DIRECTORY_EXISTS_IN_GIVENPATH;
-          lastKnownParentId = dirObjectId;
-          aclParentDbKey = dbNodeName;
-          continue;
-        } else {
-          // Checked all the sub-dirs till the leaf node.
-          // Found a directory in the given path.
-          result = OMDirectoryResult.DIRECTORY_EXISTS;
-        }
-      } else {
-        // Get parentID from the lastKnownParent. For any files, directly under
-        // the bucket, the parent is the bucketID. Say, "/vol1/buck1/file1"
-        // TODO: Need to add UT for this case along with OMFileCreateRequest.
-        if (omMetadataManager.getKeyTable(BucketLayout.FILE_SYSTEM_OPTIMIZED)
-            .isExist(dbNodeName)) {
-          if (elements.hasNext()) {
-            // Found a file in the given key name.
-            result = OMDirectoryResult.FILE_EXISTS_IN_GIVENPATH;
-          } else {
-            // Checked all the sub-dirs till the leaf file.
-            // Found a file with the given key name.
-            result = OMDirectoryResult.FILE_EXISTS;
-          }
-          break; // Skip directory traversal as it hits key.
-        }
-
-        // Add to missing list, there is no such file/directory with given name.
-        if (elements.hasNext()) {
-          missing.add(fileName);
-        }
-      }
-    }
-
-    LOG.trace("verifyFiles/Directories in Path : /{}/{}/{} : {}",
-        volumeName, bucketName, keyName, result);
-
-    // Inherited ACLs come from the deepest existing directory on the path, so they are read once here
-    // instead of on every segment of the walk above.
-    if (aclParentDbKey != null) {
-      OmDirectoryInfo aclParent = omMetadataManager.getDirectoryTable().get(aclParentDbKey);
-      if (aclParent != null) {
-        acls = aclParent.getAcls();
-      }
-    }
-
-    if (result == OMDirectoryResult.FILE_EXISTS_IN_GIVENPATH || result ==
-            OMDirectoryResult.FILE_EXISTS) {
-      return new OMPathInfoWithFSO(leafNodeName, lastKnownParentId, missing,
-              result, acls, fullKeyPath.toString());
-    }
-
-    String dbDirKeyName = omMetadataManager.getOzoneDirKey(volumeName,
-        bucketName, dbDirName.toString());
-    LOG.trace("Acls from parent {} are : {}", dbDirKeyName, acls);
-
-    return new OMPathInfoWithFSO(leafNodeName, lastKnownParentId, missing,
-            result, acls);
   }
 
   /**
@@ -704,18 +582,13 @@ public final class OMFileRequest {
       OMFileRequest.validateBucket(omMetadataMgr, volumeName, bucketName);
     }
 
+    Path keyPath = Paths.get(keyName);
+    Iterator<Path> elements = keyPath.iterator();
     final long volumeId = omMetadataMgr.getVolumeId(volumeName);
     String bucketKey = omMetadataMgr.getBucketKey(volumeName, bucketName);
-    OmBucketInfo omBucketInfo = omMetadataMgr.getBucketTable().get(bucketKey);
-    return getOMKeyInfoIfExists(omMetadataMgr, volumeId, omBucketInfo, keyName, scmBlockSize, defaultReplication);
-  }
+    OmBucketInfo omBucketInfo =
+            omMetadataMgr.getBucketTable().get(bucketKey);
 
-  /** Look up an FSO path using the volume and bucket already resolved by the caller. */
-  @Nullable
-  public static OzoneFileStatus getOMKeyInfoIfExists(OMMetadataManager omMetadataMgr, long volumeId,
-      OmBucketInfo omBucketInfo, String keyName, long scmBlockSize, ReplicationConfig defaultReplication)
-      throws IOException {
-    Iterator<Path> elements = Paths.get(keyName).iterator();
     long lastKnownParentId = omBucketInfo.getObjectID();
     OmDirectoryInfo omDirInfo = null;
     while (elements.hasNext()) {
@@ -760,8 +633,8 @@ public final class OMFileRequest {
     }
 
     if (omDirInfo != null) {
-      OmKeyInfo omKeyInfo = getOmKeyInfo(omBucketInfo.getVolumeName(), omBucketInfo.getBucketName(),
-          omDirInfo, keyName);
+      OmKeyInfo omKeyInfo = getOmKeyInfo(volumeName, bucketName, omDirInfo,
+              keyName);
       ReplicationConfig replicationConfig =
           Optional.ofNullable(omBucketInfo.getDefaultReplicationConfig())
               .map(DefaultReplicationConfig::getReplicationConfig)
@@ -1088,6 +961,29 @@ public final class OMFileRequest {
     }
 
     return lastKnownParentId;
+  }
+
+  /**
+   * Get parent ID for the user given keyName.
+   *
+   * @param omMetadataManager
+   * @param volumeName        - volume name.
+   * @param bucketName        - bucket name.
+   * @param keyName           - key name.
+   * @return {@code long}
+   * @throws IOException
+   */
+  public static long getParentId(OMMetadataManager omMetadataManager,
+                                 String volumeName, String bucketName,
+                                 String keyName)
+      throws IOException {
+
+
+    final long volumeId = omMetadataManager.getVolumeId(volumeName);
+    final long bucketId = omMetadataManager.getBucketId(volumeName,
+            bucketName);
+    return OMFileRequest.getParentID(volumeId, bucketId,
+            keyName, omMetadataManager);
   }
 
   /**

@@ -72,7 +72,8 @@ public class TestOMKeyDeleteRequestWithFSO extends TestOMKeyDeleteRequest {
   @Override
   protected OMKeyDeleteRequest getOmKeyDeleteRequest(
       OMRequest modifiedOmRequest) {
-    return new OMKeyDeleteRequestWithFSO(modifiedOmRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
+    return new OMKeyDeleteRequestWithFSO(modifiedOmRequest,
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
   }
 
   @Override
@@ -445,8 +446,8 @@ public class TestOMKeyDeleteRequestWithFSO extends TestOMKeyDeleteRequest {
         .setClientId(UUID.randomUUID().toString())
         .build();
 
-    OMDirectoriesPurgeRequestWithFSO omPurgeRequest =
-        new OMDirectoriesPurgeRequestWithFSO(purgeRequest, omMetadataManager);
+    OMDirectoriesPurgeRequestWithFSO omPurgeRequest = new OMDirectoriesPurgeRequestWithFSO(purgeRequest,
+        omMetadataManager);
     OMClientResponse purgeResponse = omPurgeRequest.validateAndUpdateCache(ozoneManager, txnId);
     assertEquals(OzoneManagerProtocolProtos.Status.OK, purgeResponse.getOMResponse().getStatus());
 
