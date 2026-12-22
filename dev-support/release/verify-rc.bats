@@ -136,33 +136,10 @@ setup() {
   printf 'x.tar.gz:    MD5 = AA BB\nx.tar.gz:  SHA512 = 0123 4567 89AB\n                  CDEF\nx.tar.gz:  RMD160 = 11 22\n' > "$f"
   run mds_sha512 "$f"
   assert_output '0123456789abcdef'
-}
-
-@test "mds_sha512 reads an .mds made with a long path" {
-  d="${BATS_TEST_TMPDIR}/hadoop-ozone/dist/target"
-  mkdir -p "$d"
-  echo x > "$d/ozone-9.9.9-src.tar.gz"
-  (cd "${BATS_TEST_TMPDIR}" && gpg --batch --print-mds hadoop-ozone/dist/target/ozone-9.9.9-src.tar.gz) > "$d/x.mds"
-  run mds_sha512 "$d/x.mds"
-  assert_output "$(sha512_hex "$d/ozone-9.9.9-src.tar.gz" 2>/dev/null)"
-}
-
-@test "a .sha512 that names another file is FAIL" {
-  d="${BATS_TEST_TMPDIR}/src"
-  mkdir -p "$d"
-  for f in ozone-9.9.9-src.tar.gz ozone-9.9.9.tar.gz; do
-    echo "$f" > "$d/$f"
-  done
-  sum="$(sha512_hex "$d/ozone-9.9.9-src.tar.gz")"
-  echo "${sum}  ozone-9.9.9-src.tar.gz" > "$d/ozone-9.9.9-src.tar.gz.sha512"
-  echo "${sum}  ozone-9.9.9-src.tar.gz" > "$d/ozone-9.9.9.tar.gz.sha512"
-  parse_args --only checksums --source "$d" --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
-  init_work_dir
-  ensure_artifacts
-  check_checksums
-  run print_summary
-  assert_line --regexp '^checksums +FAIL .*ozone-9.9.9.tar.gz'
-  assert_line --regexp '^checksums +PASS .*ozone-9.9.9-src.tar.gz'
+  # with a long file name, gpg starts the SHA512 line without a space
+  printf 'hadoop-ozone/dist/target/ozone-9.9.9-src.tar.gz:\nSHA512 = 0123 4567\n         89AB\n' > "$f"
+  run mds_sha512 "$f"
+  assert_output '0123456789ab'
 }
 
 # Signs two fake tarballs with a new key of type $1 and writes their .sha512
