@@ -51,6 +51,7 @@ import org.apache.ratis.thirdparty.io.grpc.Context;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.apache.ratis.thirdparty.io.grpc.netty.GrpcSslContexts;
+import org.apache.ratis.thirdparty.io.grpc.netty.InternalNettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.netty.handler.ssl.SslContextBuilder;
 import org.slf4j.Logger;
@@ -119,6 +120,9 @@ public class GrpcOmTransport implements OmTransport {
         NettyChannelBuilder.forAddress(address.getHostString(), address.getPort())
             .proxyDetector(uri -> null)
             .maxInboundMessageSize(maxSize);
+    // grpc-census is not bundled in ratis-thirdparty, so the lookup in build() always fails and is not cached.
+    InternalNettyChannelBuilder.setStatsEnabled(channelBuilder, false);
+    InternalNettyChannelBuilder.setTracingEnabled(channelBuilder, false);
 
     if (secConfig.isSecurityEnabled() && secConfig.isGrpcTlsEnabled()) {
       try {

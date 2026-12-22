@@ -40,7 +40,6 @@ import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.Status;
 import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.AuditLogger.PerformanceStringBuilder;
@@ -87,9 +86,9 @@ final class ObjectCopy {
 
   private CopyObjectResponse execute(String copyHeader, ReplicationConfig replicationConfig,
       Map<String, String> sseHeaders) throws OS3Exception, IOException {
-    final Pair<String, String> result = parseSourceHeader(copyHeader);
-    final String sourceBucket = result.getLeft();
-    final String sourceKey = result.getRight();
+    final CopySource copySource = parseSourceHeader(copyHeader);
+    final String sourceBucket = copySource.bucket();
+    final String sourceKey = copySource.key();
     String keyForError = sourceKey;
     final MessageDigest md5Digest = getMD5DigestInstance();
 
