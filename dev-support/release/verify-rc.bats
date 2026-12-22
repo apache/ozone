@@ -53,6 +53,21 @@ setup() {
   assert_failure
 }
 
+@test "spaces in --only and --skip are ignored" {
+  parse_args --only "signatures, checksums" --skip " checksums" 2.3.0 0
+  check_enabled signatures
+  run check_enabled checksums
+  assert_failure
+  parse_args --only "signatures, checksums" 2.3.0 0
+  check_enabled checksums
+}
+
+@test "selecting no check exits 2" {
+  run dev-support/release/verify-rc.sh --only src --skip src 9.9.9 0
+  assert_failure 2
+  assert_output --partial 'no check selected'
+}
+
 @test "exit_status is 1 only when a FAIL is recorded" {
   record a PASS ok
   record b WARNING short key

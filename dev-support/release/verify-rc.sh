@@ -140,8 +140,19 @@ parse_args() {
     die "rc must be a number: ${RC}"
   fi
 
+  ONLY="${ONLY// /}"
+  SKIP="${SKIP// /}"
   validate_checks "${ONLY}"
   validate_checks "${SKIP}"
+  local name selected=""
+  for name in ${CHECKS}; do
+    if check_enabled "${name}"; then
+      selected=1
+    fi
+  done
+  if [[ -z "${selected}" ]]; then
+    die "no check selected (known: ${CHECKS// /,})"
+  fi
 
   if [[ -z "${SOURCE}" ]]; then
     SOURCE="$(default_source "${VERSION}" "${RC}")"
