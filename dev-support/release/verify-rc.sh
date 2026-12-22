@@ -322,10 +322,11 @@ sha512_hex() {
 }
 
 # Prints the SHA512 from a "gpg --print-mds" file: the value may span several
-# lines, continuation lines start with spaces.
+# lines, continuation lines start with spaces. With a long file name, gpg puts
+# "SHA512 = " at the start of its own line.
 mds_sha512() {
   awk '
-    / SHA512 = / { found = 1; sub(/.* SHA512 = /, ""); print; next }
+    /(^| )SHA512 = / { found = 1; sub(/^.*SHA512 = /, ""); print; next }
     found && /^[^ ]/ { found = 0 }
     found { print }
   ' "$1" | tr -d ' \t\n' | tr '[:upper:]' '[:lower:]'

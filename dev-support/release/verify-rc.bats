@@ -138,6 +138,15 @@ setup() {
   assert_output '0123456789abcdef'
 }
 
+@test "mds_sha512 reads an .mds made with a long path" {
+  d="${BATS_TEST_TMPDIR}/hadoop-ozone/dist/target"
+  mkdir -p "$d"
+  echo x > "$d/ozone-9.9.9-src.tar.gz"
+  (cd "${BATS_TEST_TMPDIR}" && gpg --batch --print-mds hadoop-ozone/dist/target/ozone-9.9.9-src.tar.gz) > "$d/x.mds"
+  run mds_sha512 "$d/x.mds"
+  assert_output "$(sha512_hex "$d/ozone-9.9.9-src.tar.gz" 2>/dev/null)"
+}
+
 @test "a .sha512 that names another file is FAIL" {
   d="${BATS_TEST_TMPDIR}/src"
   mkdir -p "$d"
