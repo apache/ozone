@@ -786,10 +786,15 @@ public class KeyLifecycleService extends BackgroundService {
           continue;
         }
 
-        lastScannedDir = currentDirPath;
-        lastScannedDirKey = currentDirTableKey;
-        if (shouldSaveState()) {
-          flushAndSaveState(bucket, keyList, dirList, scanStateBuilder);
+        // An empty lastScannedDir makes canSkipDir skip every top-level directory on resume, so it is not recorded on
+        // the bucket root's first visit, where its sub directories are still pending, but only once its keys are next.
+        boolean rootFirstVisit = currentDirPath.isEmpty() && item.isFirstEvaluate();
+        if (!rootFirstVisit) {
+          lastScannedDir = currentDirPath;
+          lastScannedDirKey = currentDirTableKey;
+          if (shouldSaveState()) {
+            flushAndSaveState(bucket, keyList, dirList, scanStateBuilder);
+          }
         }
 
         // use current directory's object ID to iterate the keys and directories under it
@@ -870,6 +875,11 @@ public class KeyLifecycleService extends BackgroundService {
 
         if (newSubDirPushed) {
           continue;
+        }
+        if (rootFirstVisit) {
+          // The bucket root has no pending sub directory, so its keys are evaluated in this visit
+          lastScannedDir = currentDirPath;
+          lastScannedDirKey = currentDirTableKey;
         }
 
         // evaluate direct files, first check cache, then check table
