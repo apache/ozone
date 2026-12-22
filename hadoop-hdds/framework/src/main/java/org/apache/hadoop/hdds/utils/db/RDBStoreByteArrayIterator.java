@@ -52,11 +52,6 @@ class RDBStoreByteArrayIterator extends RDBStoreAbstractIterator<byte[]> {
   }
 
   @Override
-  void delete(byte[] key) throws RocksDatabaseException {
-    getRocksDBTable().delete(key);
-  }
-
-  @Override
   boolean startsWithPrefix(byte[] value) {
     final byte[] prefix = getPrefix();
     if (prefix == null) {

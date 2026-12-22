@@ -66,11 +66,6 @@ public class MapBackedTableIterator<V> implements Table.KeyValueIterator<String,
   }
 
   @Override
-  public void removeFromDB() {
-
-  }
-
-  @Override
   public void close() {
 
   }

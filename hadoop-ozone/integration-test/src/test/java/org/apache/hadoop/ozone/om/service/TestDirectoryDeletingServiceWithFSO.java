@@ -828,28 +828,11 @@ public class TestDirectoryDeletingServiceWithFSO {
   }
 
   private void cleanupTables() throws IOException {
-    OMMetadataManager metadataManager =
-        cluster.getOzoneManager().getMetadataManager();
+    OMMetadataManager metadataManager = cluster.getOzoneManager().getMetadataManager();
 
-    try (Table.KeyValueIterator<String, OmKeyInfo> it = metadataManager.getDeletedDirTable()
-        .iterator()) {
-      removeAllFromDB(it);
-    }
-    try (Table.KeyValueIterator<String, OmKeyInfo> it = metadataManager.getFileTable().iterator()) {
-      removeAllFromDB(it);
-    }
-    try (Table.KeyValueIterator<String, OmDirectoryInfo> it = metadataManager.getDirectoryTable()
-        .iterator()) {
-      removeAllFromDB(it);
-    }
-  }
-
-  private static void removeAllFromDB(Table.KeyValueIterator<?, ?> iterator)
-      throws IOException {
-    while (iterator.hasNext()) {
-      iterator.next();
-      iterator.removeFromDB();
-    }
+    metadataManager.getDeletedDirTable().clear();
+    metadataManager.getFileTable().clear();
+    metadataManager.getDirectoryTable().clear();
   }
 
   static void assertSubPathsCount(LongSupplier pathCount, long expectedCount)
