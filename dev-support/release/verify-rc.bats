@@ -392,15 +392,22 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   assert_line --regexp '^src +FAIL +binary files not in ozone-9.9.9-RC0: blob.bin$'
 }
 
-@test "a jar in jar-report.txt that is not in the bin tarball is FAIL" {
+@test "a jar missing from jar-report.txt is FAIL, an extra one in it is WARNING" {
   make_fake_rc hdds-common-9.9.9.jar
   echo share/ozone/lib/missing.jar >> "$t/s/ozone-9.9.9-src/hadoop-ozone/dist/src/main/license/jar-report.txt"
   COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
   ensure_artifacts
   check_bin
   run print_summary
-  assert_line --regexp '^bin +FAIL +jar-report.txt does not match the jars in the tarball'
-  grep -q '^-share/ozone/lib/missing.jar' "$t/w/check-bin/jar-report.diff"
+  assert_line --regexp '^bin +WARNING +jars in jar-report.txt but not in the tarball: share/ozone/lib/missing.jar$'
+  refute_line --regexp '^bin +(FAIL|PASS)'
+  touch "$t/b/ozone-9.9.9/share/ozone/lib/unlisted-1.0.jar"
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9.tar.gz" -C "$t/b" ozone-9.9.9
+  ARTIFACTS_FETCHED="" BIN_STATE=""
+  ensure_artifacts
+  check_bin
+  run print_summary
+  assert_line --regexp '^bin +FAIL +jars not in jar-report.txt, check that LICENSE covers them: share/ozone/lib/unlisted.jar$'
 }
 
 @test "SNAPSHOT files in the bin tarball are FAIL" {

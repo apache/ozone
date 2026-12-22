@@ -782,7 +782,7 @@ check_bin() {
   ensure_bin || return 0
   local out="${WORK_DIR}/check-bin"
   local lib="${BIN_DIR}/share/ozone/lib"
-  local failed=0 count
+  local failed=0 warned=0 count
   mkdir -p "${out}"
 
   (cd "${WORK_DIR}/bin" && find . -name '*-SNAPSHOT*' | sed 's|^\./||') > "${out}/snapshot.txt"
@@ -813,18 +813,27 @@ check_bin() {
     fi
   fi
 
+  # A jar missing from jar-report.txt may be missing from LICENSE too; one
+  # listed but not shipped only makes LICENSE longer.
   if ensure_src; then
-    if ! diff -uw <(sort -u "${SRC_DIR}/hadoop-ozone/dist/src/main/license/jar-report.txt") \
-        <(jar_report "${BIN_DIR}" | sort -u) > "${out}/jar-report.diff"; then
-      record bin FAIL "jar-report.txt does not match the jars in the tarball, see ${out}/jar-report.diff"
+    tr -d ' \t\r' < "${SRC_DIR}/hadoop-ozone/dist/src/main/license/jar-report.txt" | LC_ALL=C sort -u > "${out}/jar-report.txt"
+    jar_report "${BIN_DIR}" | LC_ALL=C sort -u > "${out}/jars.txt"
+    LC_ALL=C comm -13 "${out}/jar-report.txt" "${out}/jars.txt" > "${out}/not-in-report.txt"
+    LC_ALL=C comm -23 "${out}/jar-report.txt" "${out}/jars.txt" > "${out}/not-shipped.txt"
+    if [[ -s "${out}/not-in-report.txt" ]]; then
+      record bin FAIL "jars not in jar-report.txt, check that LICENSE covers them: $(short_list "${out}/not-in-report.txt")"
       failed=1
+    fi
+    if [[ -s "${out}/not-shipped.txt" ]]; then
+      record bin WARNING "jars in jar-report.txt but not in the tarball: $(short_list "${out}/not-shipped.txt")"
+      warned=1
     fi
   else
     record bin FAIL "jar-report.txt not compared: src tarball not available"
     failed=1
   fi
 
-  if [[ ${failed} -eq 0 ]]; then
+  if [[ ${failed} -eq 0 ]] && [[ ${warned} -eq 0 ]]; then
     record bin PASS "no SNAPSHOT or ._* files, ${count} Ozone jars at ${VERSION}, jar-report.txt matches"
   fi
 }
@@ -847,7 +856,7 @@ cleanup() {
 main() {
   FINISHED=""
   parse_args "$@"
-  require_tools curl gpg tar git perl cmp diff
+  require_tools curl gpg tar git perl cmp
   trap cleanup EXIT
   init_work_dir
   echo "Verifying Ozone ${VERSION} RC${RC} from ${SOURCE}" >&2
