@@ -1409,7 +1409,7 @@ public class TestRpcClient {
 
   @ParameterizedTest
   @EnumSource(value = OzoneManagerVersion.class,
-      names = {"S3_DERIVED_KEY", "RENAME_KEY_REJECTS_NON_FSO", "CONDITIONAL_DELETE_BY_MODIFICATION_TIME"})
+      names = {"RENAME_KEY_REJECTS_NON_FSO", "CONDITIONAL_DELETE_BY_MODIFICATION_TIME"})
   public void testConditionalDeleteByModificationTimeOmVersion(OzoneManagerVersion version) throws IOException {
     List<OMRequest> requests = new ArrayList<>();
     RpcClient client = createConditionalRequestClient(requests, version);
