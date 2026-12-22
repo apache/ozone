@@ -251,7 +251,11 @@ fetch_file() {
     if [[ ! -f "${base}/${name}" ]]; then
       return 1
     fi
-    run_cmd cp "${base}/${name}" "${dest}.part"
+    # Callers test the result, so set -e does not stop a failed copy here.
+    if ! run_cmd cp "${base}/${name}" "${dest}.part"; then
+      rm -f "${dest}.part"
+      die "cannot copy ${base}/${name}"
+    fi
   fi
   mv "${dest}.part" "${dest}"
 }
@@ -385,7 +389,12 @@ check_signatures() {
       record signatures FAIL "${name}.asc is not a detached ASCII-armored signature"
       continue
     fi
-    status="$(run_cmd gpg --homedir "${gnupg}" --batch --status-fd 1 --verify "${asc}" "${file}" 2>/dev/null)" || true
+    status="$(run_cmd gpg --homedir "${gnupg}" --batch --status-fd 1 --verify "${asc}" "${file}" 2>"${WORK_DIR}/gpg.log")" || true
+    # No signature looked at and an error, or no output at all: gpg itself is broken.
+    if [[ "${status}" != *"[GNUPG:] NEWSIG"* ]] && [[ -z "${status}" || "${status}" == *"[GNUPG:] ERROR "* ]]; then
+      cat "${WORK_DIR}/gpg.log" >&2
+      die "gpg could not verify ${name}, see the gpg output above"
+    fi
     if ! signature_status_ok "${status}"; then
       record signatures FAIL "bad, unknown, expired or revoked signature: ${name}"
       continue

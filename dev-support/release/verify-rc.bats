@@ -249,6 +249,45 @@ new_key() {  # $1 = gpg home, $2 = key type
   assert_line --regexp '^checksums +PASS +ozone-9.9.9-src.tar.gz'
 }
 
+@test "a corrupt .asc is FAIL" {
+  make_signed_rc ed25519
+  printf -- '-----BEGIN PGP SIGNATURE-----\n\nZm9vYmFy\n-----END PGP SIGNATURE-----\n' > "$t/src/ozone-9.9.9.tar.gz.asc"
+  check_signatures
+  run print_summary
+  assert_line --regexp '^signatures +FAIL +bad, unknown, expired or revoked signature: ozone-9.9.9.tar.gz$'
+}
+
+@test "gpg itself failing is an execution error, not a bad signature" {
+  make_signed_rc ed25519
+  gpg() {
+    if [[ " $* " == *" --verify "* ]]; then
+      echo '[GNUPG:] ERROR add_keyblock_resource 33587201'
+      echo 'gpg: keyblock resource: Permission denied' >&2
+      return 2
+    fi
+    command gpg "$@"
+  }
+  run check_signatures
+  assert_failure 2
+  assert_output --partial 'gpg could not verify ozone-9.9.9-src.tar.gz'
+  assert_output --partial 'Permission denied'
+  refute_output --partial 'bad, unknown, expired or revoked'
+}
+
+@test "a failed copy leaves no file behind and exits 2" {
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$t/src"
+  echo full > "$t/src/ozone-9.9.9-src.tar.gz"
+  run bash -c "source dev-support/release/verify-rc.sh
+    cp() { echo half > \"\${@: -1}\"; return 1; }
+    set -euo pipefail
+    main --only checksums --source '$t/src' --work-dir '$t/w' 9.9.9 0"
+  assert_failure 2
+  assert_output --partial 'cannot copy'
+  [ ! -e "$t/w/dl/ozone-9.9.9-src.tar.gz" ]
+  [ ! -e "$t/w/dl/ozone-9.9.9-src.tar.gz.part" ]
+}
+
 @test "classify files that are only in the src tarball" {
   run classify_tarball_only licenses/LICENSE-guava.txt
   assert_output LICENSE
