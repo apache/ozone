@@ -40,6 +40,13 @@ setup() {
   assert_failure 2
 }
 
+@test "a source without the tarballs exits 2" {
+  mkdir -p "${BATS_TEST_TMPDIR}/empty"
+  run dev-support/release/verify-rc.sh --source "${BATS_TEST_TMPDIR}/empty" --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
+  assert_failure 2
+  assert_output --partial 'no ozone-9.9.9 tarballs at'
+}
+
 @test "unknown check name in --only exits 2" {
   run dev-support/release/verify-rc.sh --only signatures,bogus 2.3.0 0
   assert_failure 2
@@ -391,8 +398,13 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   refute_line --regexp '^src +PASS'
 }
 
-@test "a binary file that is not in the tag is FAIL" {
+@test "a binary file is FAIL only if it is not in the tag" {
   make_tag_and_src LICENSE.txt NOTICE.txt pom.xml
+  printf '\0\1\2' > "$r/known.bin"
+  git -C "$r" add known.bin
+  git -C "$r" -c user.name=t -c user.email=t@t commit -q -m bin
+  git -C "$r" tag -f ozone-9.9.9-RC0 >/dev/null
+  cp "$r/known.bin" "$t/s/ozone-9.9.9-src/"
   printf '\0\1\2' > "$t/s/ozone-9.9.9-src/blob.bin"
   COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
   parse_args --only src --source "$t/src" --work-dir "$t/w" 9.9.9 0
@@ -421,14 +433,105 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   assert_line --regexp '^bin +FAIL +jars not in jar-report.txt, check that LICENSE covers them: share/ozone/lib/unlisted.jar$'
 }
 
-@test "SNAPSHOT files in the bin tarball are FAIL" {
+@test "bin tarball problems are FAIL and there is no PASS" {
   make_fake_rc hdds-common-9.9.9.jar
-  touch "$t/b/ozone-9.9.9/share/ozone/lib/foo-1.0-SNAPSHOT.jar"
-  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9.tar.gz" -C "$t/b" ozone-9.9.9
+  b="$t/b/ozone-9.9.9"
+  touch "$b/share/ozone/lib/foo-1.0-SNAPSHOT.jar" "$b/share/ozone/lib/ozone-old-9.9.8.jar" "$b/._x" "$t/b/extra"
+  rm "$b/NOTICE.txt"
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9.tar.gz" -C "$t/b" ozone-9.9.9 extra
   ensure_artifacts
   check_bin
   run print_summary
+  assert_line --regexp '^bin +FAIL +unexpected top-level entries besides ozone-9.9.9: extra $'
   assert_line --regexp '^bin +FAIL +SNAPSHOT files: ozone-9.9.9/share/ozone/lib/foo-1.0-SNAPSHOT.jar$'
+  assert_line --regexp '^bin +FAIL +AppleDouble ._\* files: ozone-9.9.9/._x$'
+  assert_line --regexp '^bin +FAIL +Ozone jars not at version 9.9.9: ozone-old-9.9.8.jar$'
+  assert_line --regexp '^bin +FAIL +missing: NOTICE.txt$'
+  refute_line --regexp '^bin +PASS'
+}
+
+@test "a corrupt tarball is FAIL, a local extraction error exits 2" {
+  make_fake_rc hdds-common-9.9.9.jar
+  echo 'not a tarball' > "$t/src/ozone-9.9.9.tar.gz"
+  ensure_artifacts
+  check_bin
+  run print_summary
+  assert_line --regexp '^bin +FAIL +cannot extract'
+  # a good tarball that cannot be written out, e.g. a full disk
+  make_fake_rc hdds-common-9.9.9.jar
+  ARTIFACTS_FETCHED="" BIN_STATE=""
+  tar() { if [[ " $* " == *" -xzf "* ]]; then return 1; fi; command tar "$@"; }
+  ensure_artifacts
+  run check_bin
+  assert_failure 2
+  assert_output --partial 'is readable but could not be extracted'
+}
+
+@test "a download that is not found is missing; other HTTP errors exit 2" {
+  t="${BATS_TEST_TMPDIR}"
+  parse_args --source https://dist.example/rc --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+  DL_DIR="$t/w/dl"
+  mkdir -p "${DL_DIR}"
+  curl() {
+    local out url
+    while [ $# -gt 0 ]; do
+      case "$1" in -o|-w) [ "$1" = -o ] && out="$2"; shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac
+    done
+    case "${url}" in
+      */x.ok) echo data > "${out}"; echo 200 ;;
+      */x.gone) echo 'Not Found' > "${out}"; echo 404 ;;
+      */x.busy) echo '<html>busy</html>' > "${out}"; echo 503 ;;
+      *) return 7 ;;
+    esac
+  }
+  fetch_file x.ok
+  [ "$(cat "${DL_DIR}/x.ok")" = data ]
+  run fetch_file x.gone
+  assert_failure 1
+  [ ! -e "${DL_DIR}/x.gone" ]
+  run fetch_file x.busy
+  assert_failure 2
+  assert_output --partial 'HTTP 503'
+  [ ! -e "${DL_DIR}/x.busy" ]
+  run fetch_file x.down
+  assert_failure 2
+  assert_output --partial 'download failed'
+}
+
+@test "the tag is the remote RC tag, else a local RC tag, else the remote release tag" {
+  t="${BATS_TEST_TMPDIR}"
+  commit() {  # $1 = repo, $2 = tag; prints the commit
+    echo "$2" > "$1/f"
+    git -C "$1" add f
+    git -C "$1" -c user.name=t -c user.email=t@t commit -q -m "$2"
+    git -C "$1" tag "$2"
+    git -C "$1" rev-parse HEAD
+  }
+  git init -q "$t/remote"
+  git init -q "$t/local"
+  release="$(commit "$t/remote" ozone-9.9.9)"
+  remote_rc="$(commit "$t/remote" ozone-9.9.9-RC0)"
+  local_rc="$(commit "$t/local" ozone-9.9.9-RC0)"
+  GIT_URL="$t/remote"
+  REPO_ROOT="$t/local"
+  parse_args --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+  ensure_tag
+  [ "${TAG_COMMIT}" = "${remote_rc}" ]
+  git -C "$t/remote" tag -d ozone-9.9.9-RC0 >/dev/null
+  TAG_STATE=""
+  ensure_tag
+  [ "${TAG_COMMIT}" = "${local_rc}" ]
+  git -C "$t/local" tag -d ozone-9.9.9-RC0 >/dev/null
+  TAG_STATE=""
+  ensure_tag
+  [ "${TAG_COMMIT}" = "${release}" ]
+  # a repo that cannot be reached is an error, not "no tag"
+  GIT_URL="$t/nowhere"
+  TAG_STATE=""
+  run ensure_tag
+  assert_failure 2
 }
 
 @test "classify files that are only in the src tarball" {
@@ -511,6 +614,7 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
 @test "KEYS and the keyring are fresh when the work dir is reused" {
   t="${BATS_TEST_TMPDIR}"
   mkdir -p "$t/src" "$t/w"
+  touch "$t/src/ozone-9.9.9-src.tar.gz"
   new_key "$t/k" ed25519
   gpg --homedir "$t/k" --batch --armor --export > "$t/KEYS"
   KEYS_URL="file://$t/KEYS"
@@ -551,7 +655,7 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   fi
   printf 'share/ozone/lib/zz.jar\nshare/ozone/lib/hdds-common.jar\n' \
     > "$t/s/ozone-9.9.9-src/hadoop-ozone/dist/src/main/license/jar-report.txt"
-  touch "$t/b/ozone-9.9.9/share/ozone/lib/zz-1.0.jar"
+  touch "$t/b/ozone-9.9.9/share/ozone/lib/zz-1.0.jar" "$t/b/ozone-9.9.9/LICENSE.txt" "$t/b/ozone-9.9.9/NOTICE.txt"
   # without macOS metadata (._* entries)
   COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
   COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9.tar.gz" -C "$t/b" ozone-9.9.9
@@ -607,7 +711,7 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
 @test "src tarball with an extra top-level entry is FAIL" {
   t="${BATS_TEST_TMPDIR}"
   mkdir -p "$t/s/ozone-9.9.9-src" "$t/s/extra" "$t/src"
-  echo x > "$t/s/ozone-9.9.9-src/README.md"
+  for f in LICENSE.txt NOTICE.txt pom.xml; do echo x > "$t/s/ozone-9.9.9-src/$f"; done
   echo y > "$t/s/extra/evil.sh"
   COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src extra
   parse_args --only src --source "$t/src" --work-dir "$t/w" 9.9.9 0
@@ -616,6 +720,9 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   ensure_src
   run print_summary
   assert_line --regexp '^src +FAIL .*extra'
+  check_src
+  run print_summary
+  refute_line --regexp '^src +PASS'
 }
 
 make_tag_repo() {  # a local git repo with tag ozone-9.9.9-RC0

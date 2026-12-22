@@ -204,6 +204,17 @@ record() {
   echo "[$2] $1: $3" >&2
 }
 
+# Succeeds if <check> has a FAIL or WARNING recorded, by any function.
+has_problem() {
+  local i
+  for i in ${RESULT_CHECK[@]+"${!RESULT_CHECK[@]}"}; do
+    if [[ "${RESULT_CHECK[i]}" == "$1" ]] && [[ "${RESULT_STATUS[i]}" == FAIL || "${RESULT_STATUS[i]}" == WARNING ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 print_summary() {
   local i
   echo
@@ -287,6 +298,9 @@ ensure_artifacts() {
       fi
     done
   done
+  if [[ ! -f "${DL_DIR}/ozone-${VERSION}-src.tar.gz" ]] && [[ ! -f "${DL_DIR}/ozone-${VERSION}.tar.gz" ]]; then
+    die "no ozone-${VERSION} tarballs at ${SOURCE}: check the version, rc and --source"
+  fi
   if [[ ${missing} -eq 0 ]]; then
     record files PASS "tarballs, .asc and .sha512 present"
   fi
@@ -473,8 +487,8 @@ short_list() {
   fi
 }
 
-# Records FAIL for anything next to the expected top-level directory of an
-# extracted tarball: only that directory is checked.
+# Records FAIL for anything next to the expected top-level
+# directory of an extracted tarball: only that directory is checked.
 check_top_level() {
   local dir="$1"
   local expected="$2"
@@ -486,6 +500,22 @@ check_top_level() {
   if [[ -n "${extra}" ]]; then
     record "${check}" FAIL "unexpected top-level entries besides ${expected}: ${extra}"
   fi
+}
+
+# Extracts a tarball. If that fails, records FAIL when the tarball is broken,
+# but exits 2 when it can be read: then the problem is local (a full disk...).
+extract_or_fail() {
+  local tarball="$1"
+  local dest="$2"
+  local check="$3"
+  if extract "${tarball}" "${dest}"; then
+    return 0
+  fi
+  if tar -tzf "${tarball}" >/dev/null 2>&1; then
+    die "${tarball} is readable but could not be extracted to ${dest} (disk full?)"
+  fi
+  record "${check}" FAIL "cannot extract ${tarball}"
+  return 1
 }
 
 # Extracts the src tarball once. Returns 1 (and records FAIL once) if that
@@ -503,10 +533,7 @@ ensure_src() {
     record src FAIL "no src tarball"
     return 1
   fi
-  if ! extract "${tarball}" "${WORK_DIR}/src"; then
-    record src FAIL "cannot extract ${tarball}"
-    return 1
-  fi
+  extract_or_fail "${tarball}" "${WORK_DIR}/src" src || return 1
   check_top_level "${WORK_DIR}/src" "ozone-${VERSION}-src" src
   if [[ ! -d "${SRC_DIR}" ]]; then
     record src FAIL "src tarball has no top-level ozone-${VERSION}-src directory"
@@ -619,7 +646,6 @@ classify_tag_only() {
 check_src() {
   ensure_src || return 0
   local out="${WORK_DIR}/check-src"
-  local failed=0
   mkdir -p "${out}"
 
   (cd "${SRC_DIR}" && find . -name pom.xml.versionsBackup | sed 's|^\./||') > "${out}/versions-backup.txt"
@@ -627,15 +653,12 @@ check_src() {
   (cd "${SRC_DIR}" && grep -rl --include=pom.xml -e '-SNAPSHOT' . | sed 's|^\./||') > "${out}/snapshot-poms.txt" || true
   if [[ -s "${out}/versions-backup.txt" ]]; then
     record src FAIL "pom.xml.versionsBackup files: $(short_list "${out}/versions-backup.txt")"
-    failed=1
   fi
   if [[ -s "${out}/apple-double.txt" ]]; then
     record src FAIL "AppleDouble ._* files: $(short_list "${out}/apple-double.txt")"
-    failed=1
   fi
   if [[ -s "${out}/snapshot-poms.txt" ]]; then
     record src FAIL "pom.xml with -SNAPSHOT: $(short_list "${out}/snapshot-poms.txt")"
-    failed=1
   fi
   local missing="" f
   for f in LICENSE.txt NOTICE.txt pom.xml; do
@@ -645,7 +668,6 @@ check_src() {
   done
   if [[ -n "${missing}" ]]; then
     record src FAIL "missing: ${missing% }"
-    failed=1
   fi
 
   # Binary files are allowed only if they are in the git tag too.
@@ -663,7 +685,6 @@ check_src() {
       done < "${out}/binary.txt"
       if [[ -s "${out}/binary-not-in-tag.txt" ]]; then
         record src FAIL "binary files not in ${TAG_NAME}: $(short_list "${out}/binary-not-in-tag.txt")"
-        failed=1
       fi
     else
       record src INFO "binary files (no tag to compare): $(short_list "${out}/binary.txt")"
@@ -671,7 +692,7 @@ check_src() {
     fi
   fi
 
-  if [[ ${failed} -eq 0 ]]; then
+  if ! has_problem src; then
     record src PASS "no versionsBackup, ._* or SNAPSHOT poms (${binaries})"
   fi
 }
@@ -684,7 +705,7 @@ check_tag() {
   fi
   local out="${WORK_DIR}/check-tag"
   local licenses="hadoop-ozone/dist/src/main/license/src/licenses"
-  local failed=0 warned=0 f
+  local f
   mkdir -p "${out}"
   (cd "${SRC_DIR}" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort) > "${out}/src-files.txt"
   (cd "${TAG_DIR}" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort) > "${out}/tag-files.txt"
@@ -693,7 +714,6 @@ check_tag() {
   LC_ALL=C comm -13 "${out}/src-files.txt" "${out}/tag-files.txt" > "${out}/only-tag.txt"
   if [[ ! -s "${out}/both.txt" ]]; then
     record tag FAIL "no file in common with ${TAG_NAME}"
-    failed=1
   fi
   : > "${out}/differ.txt"
   : > "${out}/unexpected.txt"
@@ -730,23 +750,20 @@ check_tag() {
 
   if [[ -s "${out}/differ.txt" ]]; then
     record tag FAIL "files differ from ${TAG_NAME}: $(short_list "${out}/differ.txt")"
-    failed=1
   fi
   if [[ -s "${out}/unexpected.txt" ]]; then
     record tag FAIL "files only in the src tarball: $(short_list "${out}/unexpected.txt")"
-    failed=1
   fi
   if [[ -s "${out}/generated.txt" ]]; then
     record tag INFO "generated files only in the src tarball: $(short_list "${out}/generated.txt")"
   fi
   if [[ -s "${out}/missing.txt" ]]; then
     record tag WARNING "files in ${TAG_NAME} but not in the src tarball: $(short_list "${out}/missing.txt")"
-    warned=1
   fi
   if [[ -s "${out}/not-packaged.txt" ]]; then
     record tag INFO "$(wc -l < "${out}/not-packaged.txt" | tr -d ' ') files only in the tag (never packaged): $(short_list "${out}/not-packaged.txt")"
   fi
-  if [[ ${failed} -eq 0 ]] && [[ ${warned} -eq 0 ]]; then
+  if ! has_problem tag; then
     record tag PASS "src tarball matches ${TAG_NAME} (${TAG_NOTE}, ${TAG_COMMIT})"
   fi
 }
@@ -766,10 +783,7 @@ ensure_bin() {
     record bin FAIL "no bin tarball"
     return 1
   fi
-  if ! extract "${tarball}" "${WORK_DIR}/bin"; then
-    record bin FAIL "cannot extract ${tarball}"
-    return 1
-  fi
+  extract_or_fail "${tarball}" "${WORK_DIR}/bin" bin || return 1
   check_top_level "${WORK_DIR}/bin" "ozone-${VERSION}" bin
   if [[ ! -d "${BIN_DIR}" ]]; then
     record bin FAIL "bin tarball has no top-level ozone-${VERSION} directory"
@@ -790,18 +804,25 @@ check_bin() {
   ensure_bin || return 0
   local out="${WORK_DIR}/check-bin"
   local lib="${BIN_DIR}/share/ozone/lib"
-  local failed=0 warned=0 count
+  local count f missing=""
   mkdir -p "${out}"
+
+  for f in LICENSE.txt NOTICE.txt; do
+    if [[ ! -f "${BIN_DIR}/${f}" ]]; then
+      missing+="${f} "
+    fi
+  done
+  if [[ -n "${missing}" ]]; then
+    record bin FAIL "missing: ${missing% }"
+  fi
 
   (cd "${WORK_DIR}/bin" && find . -name '*-SNAPSHOT*' | sed 's|^\./||') > "${out}/snapshot.txt"
   (cd "${WORK_DIR}/bin" && find . -name '._*' | sed 's|^\./||') > "${out}/apple-double.txt"
   if [[ -s "${out}/snapshot.txt" ]]; then
     record bin FAIL "SNAPSHOT files: $(short_list "${out}/snapshot.txt")"
-    failed=1
   fi
   if [[ -s "${out}/apple-double.txt" ]]; then
     record bin FAIL "AppleDouble ._* files: $(short_list "${out}/apple-double.txt")"
-    failed=1
   fi
 
   if [[ -d "${lib}" ]]; then
@@ -812,12 +833,10 @@ check_bin() {
   count="$(wc -l < "${out}/ozone-jars.txt" | tr -d ' ')"
   if [[ "${count}" -eq 0 ]]; then
     record bin FAIL "no hdds-* or ozone-* jars in share/ozone/lib"
-    failed=1
   else
     { grep -v -e "-${VERSION}\.jar\$" "${out}/ozone-jars.txt" || true; } > "${out}/wrong-version.txt"
     if [[ -s "${out}/wrong-version.txt" ]]; then
       record bin FAIL "Ozone jars not at version ${VERSION}: $(short_list "${out}/wrong-version.txt")"
-      failed=1
     fi
   fi
 
@@ -826,10 +845,8 @@ check_bin() {
   local report
   if ! ensure_src; then
     record bin FAIL "jar-report.txt not compared: src tarball not available"
-    failed=1
   elif report="${SRC_DIR}/hadoop-ozone/dist/src/main/license/jar-report.txt"; [[ ! -f "${report}" ]]; then
     record bin FAIL "jar-report.txt not compared: not in the src tarball"
-    failed=1
   else
     tr -d ' \t\r' < "${report}" | LC_ALL=C sort -u > "${out}/jar-report.txt"
     jar_report "${BIN_DIR}" | LC_ALL=C sort -u > "${out}/jars.txt"
@@ -837,15 +854,13 @@ check_bin() {
     LC_ALL=C comm -23 "${out}/jar-report.txt" "${out}/jars.txt" > "${out}/not-shipped.txt"
     if [[ -s "${out}/not-in-report.txt" ]]; then
       record bin FAIL "jars not in jar-report.txt, check that LICENSE covers them: $(short_list "${out}/not-in-report.txt")"
-      failed=1
     fi
     if [[ -s "${out}/not-shipped.txt" ]]; then
       record bin WARNING "jars in jar-report.txt but not in the tarball: $(short_list "${out}/not-shipped.txt")"
-      warned=1
     fi
   fi
 
-  if [[ ${failed} -eq 0 ]] && [[ ${warned} -eq 0 ]]; then
+  if ! has_problem bin; then
     record bin PASS "no SNAPSHOT or ._* files, ${count} Ozone jars at ${VERSION}, jar-report.txt matches"
   fi
 }
