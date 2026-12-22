@@ -640,7 +640,9 @@ check_src() {
   fi
 
   # Binary files are allowed only if they are in the git tag too.
+  local binaries
   list_binary_files "${SRC_DIR}" > "${out}/binary.txt"
+  binaries="$(wc -l < "${out}/binary.txt" | tr -d ' ') binary files checked against the tag"
   if [[ -s "${out}/binary.txt" ]]; then
     if ensure_tag; then
       local f
@@ -656,18 +658,19 @@ check_src() {
       fi
     else
       record src INFO "binary files (no tag to compare): $(short_list "${out}/binary.txt")"
+      binaries="$(wc -l < "${out}/binary.txt" | tr -d ' ') binary files not compared, no tag"
     fi
   fi
 
   if [[ ${failed} -eq 0 ]]; then
-    record src PASS "no versionsBackup, ._*, SNAPSHOT poms or unexpected binary files ($(wc -l < "${out}/binary.txt" | tr -d ' ') binary files checked)"
+    record src PASS "no versionsBackup, ._* or SNAPSHOT poms (${binaries})"
   fi
 }
 
 check_tag() {
   ensure_src || return 0
   if ! ensure_tag; then
-    record tag SKIPPED "no tag ozone-${VERSION}-RC${RC} or ozone-${VERSION} at ${GIT_URL} or in ${REPO_ROOT}"
+    record tag WARNING "no tag ozone-${VERSION}-RC${RC} or ozone-${VERSION} at ${GIT_URL} or in ${REPO_ROOT}"
     return 0
   fi
   local out="${WORK_DIR}/check-tag"

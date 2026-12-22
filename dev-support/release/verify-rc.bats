@@ -370,6 +370,25 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   refute_output --partial 'bad, unknown, expired or revoked'
 }
 
+@test "no RC tag is WARNING, and src then does not claim to have checked binary files" {
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$t/s/ozone-9.9.9-src" "$t/src"
+  for f in LICENSE.txt NOTICE.txt pom.xml; do echo x > "$t/s/ozone-9.9.9-src/$f"; done
+  printf '\0\1\2' > "$t/s/ozone-9.9.9-src/blob.bin"
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
+  git init -q --bare "$t/repo.git"
+  GIT_URL="$t/repo.git"
+  parse_args --only src,tag --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+  ensure_artifacts
+  check_src
+  check_tag
+  run print_summary
+  assert_line --regexp '^tag +WARNING +no tag ozone-9.9.9-RC0 or ozone-9.9.9'
+  assert_line --regexp '^src +PASS .*1 binary files not compared'
+  refute_line --regexp '^src +PASS .*unexpected binary files'
+}
+
 @test "classify files that are only in the src tarball" {
   run classify_tarball_only licenses/LICENSE-guava.txt
   assert_output LICENSE
