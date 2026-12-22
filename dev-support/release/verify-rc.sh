@@ -41,7 +41,8 @@ Verifies the release candidate <version>-rc<rc>, for example: 2.3.0 0
 Options:
   --source <url-or-dir>  where to get the artifacts from
                          (default: https://dist.apache.org/repos/dist/dev/ozone/<version>-rc<rc>/)
-  --work-dir <dir>       use this directory (default: a new temporary one)
+  --work-dir <dir>       use this directory, empty or from an earlier run
+                         (default: a new temporary one)
   --only <checks>        run only these checks (comma-separated)
   --skip <checks>        skip these checks (comma-separated)
   -h, --help             show this help
@@ -173,7 +174,8 @@ check_enabled() {
 }
 
 # Creates the work dir, or checks that an existing one was used for the same
-# RC and source (RC0 and RC1 files have the same names).
+# RC and source (RC0 and RC1 files have the same names). Refuses any other
+# non-empty directory, since a run replaces folders in it.
 init_work_dir() {
   if [[ -z "${WORK_DIR}" ]]; then
     WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/verify-rc.XXXXXX")"
@@ -187,6 +189,9 @@ init_work_dir() {
     if [[ "$(cat "${stamp}")" != "${expected}" ]]; then
       die "work dir ${WORK_DIR} was used for another RC or source: $(tr '\n' ' ' < "${stamp}")"
     fi
+  elif [[ -n "$(ls -A "${WORK_DIR}")" ]]; then
+    # Each run replaces src/, bin/ and other folders in it.
+    die "work dir ${WORK_DIR} is not empty and not a verify-rc work dir"
   else
     echo "${expected}" > "${stamp}"
   fi

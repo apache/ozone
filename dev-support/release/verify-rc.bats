@@ -86,6 +86,16 @@ setup() {
   [ -f "${BATS_TEST_TMPDIR}/a b/.verify-rc" ]
 }
 
+@test "a non-empty dir that verify-rc did not create is refused as work dir" {
+  d="${BATS_TEST_TMPDIR}/home"
+  mkdir -p "$d/src"
+  echo mine > "$d/src/Main.java"
+  run dev-support/release/verify-rc.sh --only src --work-dir "$d" 9.9.9 0
+  assert_failure 2
+  assert_output --partial 'not empty and not a verify-rc work dir'
+  [ "$(cat "$d/src/Main.java")" = mine ]
+}
+
 @test "work dir for another RC is refused" {
   parse_args --work-dir "${BATS_TEST_TMPDIR}/w" 2.3.0 0
   init_work_dir
