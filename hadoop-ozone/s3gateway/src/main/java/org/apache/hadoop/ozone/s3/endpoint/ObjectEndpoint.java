@@ -47,6 +47,7 @@ import com.google.common.collect.ImmutableMap;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -119,6 +120,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
   private static final String BUCKET = "bucket";
   private static final String PATH = "path";
+  private static final int INITIAL_OPEN_ENDED_READ_SIZE = 64 * 1024;
+  private static final int STREAM_COPY_SIZE = 512 * 1024;
+  private static final int OPEN_ENDED_COPY_SIZE = 2 * 1024 * 1024;
   // Default Content-Type for objects stored without one, matching S3.
   private static final String DEFAULT_CONTENT_TYPE = "binary/octet-stream";
   // Content-Type of FSO directory keys, the marker clients use to recognize directories.
@@ -439,20 +443,11 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         long startOffset = rangeHeader.getStartOffset();
         long endOffset = rangeHeader.getEndOffset();
         long copyLength = endOffset - startOffset + 1;
+        boolean openEnded = rangeHeaderVal.endsWith("-");
 
         StreamingOutput output = dest -> {
           try (OzoneInputStream ozoneInputStream = keyDetails.getContent()) {
-            byte[] buffer = new byte[getIOBufferSize(copyLength)];
-            long readLength;
-            if (copyLength <= buffer.length && ozoneInputStream.hasCapability(StreamCapabilities.PREADBYTEBUFFER)) {
-              // A positioned read asks the datanode for the range only, without pre-read.
-              ozoneInputStream.readFully(startOffset, buffer, 0, (int) copyLength);
-              dest.write(buffer, 0, (int) copyLength);
-              readLength = copyLength;
-            } else {
-              ozoneInputStream.seek(startOffset);
-              readLength = IOUtils.copyLarge(ozoneInputStream, dest, 0, copyLength, buffer);
-            }
+            long readLength = copyRange(ozoneInputStream, dest, startOffset, copyLength, openEnded);
             getMetrics().incGetKeySuccessLength(readLength);
             perf.appendSizeBytes(readLength);
           }
@@ -488,6 +483,67 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       getMetrics().updateGetKeyFailureStats(startNanos);
       throw ex;
     }
+  }
+
+  private long copyRange(OzoneInputStream key, OutputStream dest, long start, long length, boolean openEnded)
+      throws IOException {
+    int bufferSize = getIOBufferSize(length);
+    // A small range or a small configured buffer already bounds the first read.
+    boolean largeOpenEndedRange = openEnded && bufferSize > OPEN_ENDED_COPY_SIZE;
+    boolean positioned = (largeOpenEndedRange || length <= bufferSize)
+        && key.hasCapability(StreamCapabilities.PREADBYTEBUFFER);
+    long copied = 0;
+    if (largeOpenEndedRange && positioned) {
+      // A bytes=start- reader may close after the first write. Keep the next in-flight read small too.
+      byte[] prefix = new byte[INITIAL_OPEN_ENDED_READ_SIZE];
+      int prefixLength = 2 * prefix.length;
+      // Keep one gRPC stream per block. Allow one in-flight read past the first MiB before starting pre-read.
+      if (key.setPreReadWindow(start + prefixLength + 3 * STREAM_COPY_SIZE, OPEN_ENDED_COPY_SIZE)) {
+        key.seek(start);
+        copied = IOUtils.copyLarge(key, dest, 0, prefixLength, prefix);
+        if (copied < prefixLength) {
+          return copied;
+        }
+        return copied + IOUtils.copyLarge(key, dest, 0, length - copied, new byte[STREAM_COPY_SIZE]);
+      }
+      while (copied < prefixLength) {
+        key.readFully(start + copied, prefix, 0, prefix.length);
+        dest.write(prefix, 0, prefix.length);
+        copied += prefix.length;
+      }
+    }
+    if (positioned && length - copied <= bufferSize) {
+      byte[] buffer = new byte[(int) (length - copied)];
+      key.readFully(start + copied, buffer, 0, buffer.length);
+      dest.write(buffer, 0, buffer.length);
+      return length;
+    }
+
+    key.seek(start + copied);
+    if (copied == 0) {
+      return IOUtils.copyLarge(key, dest, 0, length, new byte[bufferSize]);
+    }
+    return copied + copyRangeTail(key, dest, start + copied, length - copied, bufferSize);
+  }
+
+  private static long copyRangeTail(OzoneInputStream key, OutputStream dest, long start, long length, int bufferSize)
+      throws IOException {
+    // Allow one in-flight read past two default 4 MiB buffers before switching to the configured buffer size.
+    long count = Math.min(length, 5L * OPEN_ENDED_COPY_SIZE);
+    long copied = IOUtils.copyLarge(key, dest, 0, count, new byte[OPEN_ENDED_COPY_SIZE]);
+    if (copied < count || copied == length) {
+      return copied;
+    }
+    byte[] buffer = new byte[(int) Math.min(bufferSize, length - copied)];
+    int offset = (int) ((start + copied) % bufferSize);
+    if (offset != 0 && length - copied > bufferSize) {
+      // Align subsequent reads so they don't span two chunks when the buffer and chunk sizes match.
+      int toBoundary = bufferSize - offset;
+      IOUtils.readFully(key, buffer, 0, toBoundary);
+      dest.write(buffer, 0, toBoundary);
+      copied += toBoundary;
+    }
+    return copied + IOUtils.copyLarge(key, dest, 0, length - copied, buffer);
   }
 
   private int parsePartNumber(String rangeHeaderVal, String keyPath) {

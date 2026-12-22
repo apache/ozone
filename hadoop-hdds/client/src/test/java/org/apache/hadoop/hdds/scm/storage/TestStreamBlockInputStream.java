@@ -802,6 +802,48 @@ public class TestStreamBlockInputStream {
     assertEquals(Arrays.asList("0+" + requestKb, requestKb + "+" + requestKb), requestedRangesInKb(client));
   }
 
+  @Test
+  void testPreReadWindowAcrossBlocks() throws Exception {
+    byte[] data = sequentialBytes(1024 * KB);
+    XceiverClientGrpc first = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+    XceiverClientGrpc second = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+    XceiverClientGrpc third = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+    try (MultipartInputStream key = new MultipartInputStream("key", Arrays.asList(
+        newStreamWithPreRead(first, data.length, 128 * KB, 1024 * KB),
+        newStreamWithPreRead(second, data.length, 128 * KB, 1024 * KB),
+        newStreamWithPreRead(third, data.length, 128 * KB, 1024 * KB)))) {
+      assertTrue(key.setPreReadWindow(data.length + 128L * KB, 512 * KB));
+      key.seek(data.length - 128L * KB);
+      byte[] buffer = new byte[64 * KB];
+      for (int i = 0; i < 5; i++) {
+        int offset = (int) (key.getPos() % data.length);
+        assertEquals(buffer.length, key.read(buffer));
+        assertArrayEquals(Arrays.copyOfRange(data, offset, offset + buffer.length), buffer);
+      }
+      key.seek(2L * data.length);
+      assertEquals(buffer.length, key.read(buffer));
+    }
+
+    assertEquals(Arrays.asList("896+64", "960+64"), requestedRangesInKb(first));
+    assertEquals(Arrays.asList("0+64", "64+64", "128+576"), requestedRangesInKb(second));
+    assertEquals(Collections.singletonList("0+576"), requestedRangesInKb(third));
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 32})
+  void testUnsupportedPreReadWindowLeavesEarlierBlocksUnchanged(int maxKb) throws Exception {
+    byte[] data = sequentialBytes(1024 * KB);
+    XceiverClientGrpc client = mockOffsetAwareStreamingReadClient(data, mock(ClientCallStreamObserver.class));
+    try (MultipartInputStream key = new MultipartInputStream("key", Arrays.asList(
+        newStreamWithPreRead(client, data.length, 128 * KB, 1024 * KB),
+        newStreamWithPreRead(client, data.length, maxKb * KB, maxKb * KB)))) {
+      assertThat(key.setPreReadWindow(128 * KB, 512 * KB)).isFalse();
+      assertEquals(64 * KB, key.read(new byte[64 * KB]));
+    }
+
+    assertEquals(Collections.singletonList("0+192"), requestedRangesInKb(client));
+  }
+
   private static byte[] sequentialBytes(int length) {
     final byte[] data = new byte[length];
     for (int i = 0; i < data.length; i++) {

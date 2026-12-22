@@ -45,17 +45,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -414,7 +421,7 @@ public class TestObjectGet {
 
   @Test
   public void getRangeWithPositionedRead() throws IOException, OS3Exception {
-    PositionedStreamForTesting stream = new PositionedStreamForTesting();
+    PositionedStreamForTesting stream = new PositionedStreamForTesting(CONTENT);
 
     assertEquals("2345", getRange("bytes=2-5", stream));
     assertThat(stream.positionedReads()).containsExactly("2+4");
@@ -423,7 +430,7 @@ public class TestObjectGet {
 
   @Test
   public void getRangeLargerThanBuffer() throws IOException, OS3Exception {
-    PositionedStreamForTesting stream = new PositionedStreamForTesting();
+    PositionedStreamForTesting stream = new PositionedStreamForTesting(CONTENT);
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.set(OZONE_S3G_CLIENT_BUFFER_SIZE_KEY, "3B");
 
@@ -434,19 +441,127 @@ public class TestObjectGet {
 
   @Test
   public void getRangeWithoutPositionedRead() throws IOException, OS3Exception {
-    SeekableStreamForTesting stream = new SeekableStreamForTesting();
+    SeekableStreamForTesting stream = new SeekableStreamForTesting(CONTENT);
 
     assertEquals("2345", getRange("bytes=2-5", stream));
     assertThat(stream.seeks()).containsExactly(2L);
   }
 
-  private String getRange(String range, InputStream stream) throws IOException, OS3Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void getOpenEndedRangeStopsOnDisconnect(boolean streaming) throws Exception {
+    PositionedStreamForTesting stream = new PositionedStreamForTesting(CONTENT.repeat(450_000));
+    OutputStream dest = mock(OutputStream.class);
+    doNothing().doThrow(new IOException("client disconnected")).when(dest).write(any(byte[].class), anyInt(), anyInt());
+
+    OzoneInputStream key = spy(new OzoneInputStream(stream));
+    doReturn(streaming).when(key).setPreReadWindow(5L + 2 * 65536 + 3 * 512 * 1024, 2 * 1024 * 1024);
+    assertThrows(IOException.class, () -> writeRange("bytes=5-", key, new OzoneConfiguration(), dest));
+    if (streaming) {
+      assertThat(stream.positionedReads()).isEmpty();
+      assertEquals(5 + 2 * 65536, stream.getPos());
+    } else {
+      assertThat(stream.positionedReads()).containsExactly("5+65536", "65541+65536");
+      assertThat(stream.seeks()).isEmpty();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"64KB", "2MB"})
+  void getOpenEndedRangeWithSmallBuffer(String bufferSize) throws Exception {
+    String data = CONTENT.repeat(220_000);
+    PositionedStreamForTesting stream = new PositionedStreamForTesting(data);
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OZONE_S3G_CLIENT_BUFFER_SIZE_KEY, bufferSize);
+
+    assertEquals(data.substring(5), getRange("bytes=5-", stream, conf));
+    assertThat(stream.positionedReads()).isEmpty();
+    assertThat(stream.seeks()).containsExactly(5L);
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {2097151, 2097152, 2097153})
+  void getOpenEndedRangeNearInitialReadBoundary(int length) throws Exception {
+    String data = CONTENT.repeat(220_000);
+    PositionedStreamForTesting stream = new PositionedStreamForTesting(data);
+    int start = data.length() - length;
+    assertEquals(data.substring(start), getRange("bytes=" + start + "-", stream));
+    assertThat(stream.seeks()).isEmpty();
+    if (length <= 2 * 1024 * 1024) {
+      assertThat(stream.positionedReads()).containsExactly(start + "+" + length);
+    } else {
+      assertThat(stream.positionedReads()).containsExactly(start + "+65536", (start + 65536) + "+65536",
+          (start + 131072) + "+" + (length - 131072));
+    }
+  }
+
+  @Test
+  void getOpenEndedRangeSwitchesToSequentialRead() throws Exception {
+    String data = CONTENT.repeat(1_800_000);
+    PositionedStreamForTesting stream = spy(new PositionedStreamForTesting(data));
+
+    assertEquals(data.substring(5), getRange("bytes=5-", stream));
+    assertThat(stream.positionedReads()).containsExactly("5+65536", "65541+65536");
+    assertThat(stream.seeks()).containsExactly(131077L);
+    int step = 2 * 1024 * 1024;
+    verify(stream, times(5)).read(any(byte[].class), eq(0), eq(step));
+    verify(stream).read(any(byte[].class), eq(0), eq(step - 131077));
+    verify(stream).read(any(byte[].class), eq(0), eq(2 * step));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"300000, 5", "450000, 8"})
+  void getOpenEndedRangeWithStreamingPreRead(int repeats, int copies) throws Exception {
+    String data = CONTENT.repeat(repeats);
+    PositionedStreamForTesting stream = spy(new PositionedStreamForTesting(data));
+    OzoneInputStream key = spy(new OzoneInputStream(stream));
+    long preReadStart = 5L + 2 * 65536 + 3 * 512 * 1024;
+    doReturn(true).when(key).setPreReadWindow(preReadStart, 2 * 1024 * 1024);
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+
+    writeRange("bytes=5-", key, new OzoneConfiguration(), output);
+
+    assertEquals(data.substring(5), output.toString(UTF_8));
+    assertThat(stream.positionedReads()).isEmpty();
+    assertThat(stream.seeks()).containsExactly(5L);
+    verify(stream, times(2)).read(any(byte[].class), eq(0), eq(65536));
+    verify(stream, times(copies)).read(any(byte[].class), eq(0), eq(512 * 1024));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"bytes=5-2199999", "bytes=-2199995"})
+  void getBoundedRangeEndingAtEof(String range) throws Exception {
+    String data = CONTENT.repeat(220_000);
+    PositionedStreamForTesting stream = new PositionedStreamForTesting(data);
+    assertEquals(data.substring(5), getRange(range, stream));
+    assertThat(stream.positionedReads()).containsExactly("5+2199995");
+  }
+
+  @Test
+  void getOpenEndedRangeWithoutPositionedRead() throws Exception {
+    String data = CONTENT.repeat(220_000);
+    SeekableStreamForTesting stream = spy(new SeekableStreamForTesting(data));
+    assertEquals(data.substring(5), getRange("bytes=5-", stream));
+    assertThat(stream.seeks()).containsExactly(5L);
+    verify(stream).read(any(byte[].class), eq(0), eq(data.length() - 5));
+  }
+
+  private String getRange(String range, ByteArrayInputStream stream) throws IOException, OS3Exception {
     return getRange(range, stream, new OzoneConfiguration());
   }
 
-  private String getRange(String range, InputStream stream, OzoneConfiguration conf) throws IOException, OS3Exception {
+  private String getRange(String range, ByteArrayInputStream stream, OzoneConfiguration conf)
+      throws IOException, OS3Exception {
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    writeRange(range, new OzoneInputStream(stream), conf, output);
+    return output.toString(UTF_8);
+  }
+
+  private void writeRange(String range, OzoneInputStream stream, OzoneConfiguration conf, OutputStream output)
+      throws IOException, OS3Exception {
     OzoneKeyDetails keyDetails = spy(bucket.getKey(KEY_NAME));
-    doReturn(new OzoneInputStream(stream)).when(keyDetails).getContent();
+    doReturn(stream).when(keyDetails).getContent();
+    doReturn((long) stream.available()).when(keyDetails).getDataSize();
     ClientProtocol proxy = mock(ClientProtocol.class);
     when(proxy.getS3KeyDetailsWithExpiration(BUCKET_NAME, KEY_NAME))
         .thenReturn(new S3KeyReadResult<>(keyDetails, null));
@@ -458,9 +573,7 @@ public class TestObjectGet {
           .setHeaders(headers)
           .setConfig(conf)
           .build();
-      ByteArrayOutputStream output = new ByteArrayOutputStream();
       ((StreamingOutput) get(endpoint, BUCKET_NAME, KEY_NAME).getEntity()).write(output);
-      return output.toString(UTF_8);
     }
   }
 
@@ -468,8 +581,8 @@ public class TestObjectGet {
   private static class SeekableStreamForTesting extends ByteArrayInputStream implements Seekable {
     private final List<Long> seeks = new ArrayList<>();
 
-    SeekableStreamForTesting() {
-      super(CONTENT.getBytes(UTF_8));
+    SeekableStreamForTesting(String content) {
+      super(content.getBytes(UTF_8));
     }
 
     List<Long> seeks() {
@@ -497,6 +610,10 @@ public class TestObjectGet {
   private static final class PositionedStreamForTesting extends SeekableStreamForTesting
       implements ByteBufferPositionedReadable {
     private final List<String> positionedReads = new ArrayList<>();
+
+    PositionedStreamForTesting(String content) {
+      super(content);
+    }
 
     List<String> positionedReads() {
       return positionedReads;
