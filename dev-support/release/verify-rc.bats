@@ -288,6 +288,29 @@ new_key() {  # $1 = gpg home, $2 = key type
   [ ! -e "$t/w/dl/ozone-9.9.9-src.tar.gz.part" ]
 }
 
+@test "a reused work dir checks the source again, not old copies" {
+  make_signed_rc ed25519
+  run dev-support/release/verify-rc.sh --only checksums --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  assert_success
+  echo changed >> "$t/src/ozone-9.9.9.tar.gz"
+  run dev-support/release/verify-rc.sh --only checksums --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  assert_failure 1
+  assert_line --regexp '^checksums +FAIL +ozone-9.9.9.tar.gz: SHA512 does not match'
+}
+
+@test "extract replaces an earlier extraction" {
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$t/a/x" "$t/b/x"
+  echo old > "$t/a/x/old.txt"
+  echo new > "$t/b/x/new.txt"
+  tar -czf "$t/a.tar.gz" -C "$t/a" x
+  tar -czf "$t/b.tar.gz" -C "$t/b" x
+  extract "$t/a.tar.gz" "$t/out"
+  extract "$t/b.tar.gz" "$t/out"
+  [ -f "$t/out/x/new.txt" ]
+  [ ! -e "$t/out/x/old.txt" ]
+}
+
 @test "classify files that are only in the src tarball" {
   run classify_tarball_only licenses/LICENSE-guava.txt
   assert_output LICENSE

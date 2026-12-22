@@ -41,7 +41,7 @@ Verifies the release candidate <version>-rc<rc>, for example: 2.3.0 0
 Options:
   --source <url-or-dir>  where to get the artifacts from
                          (default: https://dist.apache.org/repos/dist/dev/ozone/<version>-rc<rc>/)
-  --work-dir <dir>       reuse this directory (default: a new temporary one)
+  --work-dir <dir>       use this directory (default: a new temporary one)
   --only <checks>        run only these checks (comma-separated)
   --skip <checks>        skip these checks (comma-separated)
   -h, --help             show this help
@@ -224,15 +224,14 @@ artifact_names() {
   echo "ozone-$1.tar.gz"
 }
 
-# Copies or downloads one file of the RC into DL_DIR, unless already there.
-# Returns 1 if the source does not have the file.
+# Copies or downloads one file of the RC into DL_DIR, replacing any copy from
+# an earlier run: the RC files may have changed since. Returns 1 if the source
+# does not have the file.
 fetch_file() {
   local name="$1"
   local base="${SOURCE}"
   local dest="${DL_DIR}/${name}"
-  if [[ -f "${dest}" ]]; then
-    return 0
-  fi
+  rm -f "${dest}"
   if [[ "${base}" == *://* ]]; then
     local code
     if ! code="$(run_cmd curl -sS -L -o "${dest}.part" -w '%{http_code}' "${base}${name}")"; then
@@ -288,16 +287,13 @@ ensure_artifacts() {
   fi
 }
 
-# Extracts a tarball into <dest>, via <dest>.tmp so that a failed or
-# interrupted extraction is never reused. bsdtar (macOS) hides AppleDouble
-# ._* entries unless told otherwise.
+# Extracts a tarball into a new <dest>, via <dest>.tmp so that a failed or
+# interrupted extraction is never used. bsdtar (macOS) hides AppleDouble ._*
+# entries unless told otherwise.
 extract() {
   local tarball="$1"
   local dest="$2"
-  if [[ -d "${dest}" ]]; then
-    return 0
-  fi
-  rm -rf "${dest}.tmp"
+  rm -rf "${dest}" "${dest}.tmp"
   mkdir -p "${dest}.tmp"
   local opts=()
   if [[ "$(tar --version 2>&1)" == *bsdtar* ]]; then
