@@ -49,16 +49,8 @@ setup() {
   check_enabled signatures
   run check_enabled checksums
   assert_failure
-  run check_enabled build
+  run check_enabled bin
   assert_failure
-}
-
-@test "size is off without --previous" {
-  parse_args 2.3.0 0
-  run check_enabled size
-  assert_failure
-  parse_args --previous 2.2.2 2.3.0 0
-  check_enabled size
 }
 
 @test "exit_status is 1 only when a FAIL is recorded" {
@@ -248,47 +240,6 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   assert_line --regexp '^bin +FAIL .*no hdds-\* or ozone-\* jars'
 }
 
-@test "version_le compares dotted versions and rejects empty input" {
-  version_le 2.32 2.34
-  version_le 3.4.14 3.4.29
-  run version_le 2.35 2.34
-  assert_failure 1
-  run version_le 3.4.30 3.4.29
-  assert_failure 1
-  run version_le "" 2.34
-  assert_failure 2
-}
-
-@test "runtime is SKIPPED without a Linux runner, before downloading anything" {
-  export VERIFY_RC_RUNNER=none
-  parse_args --only runtime --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
-  init_work_dir
-  check_runtime
-  run print_summary
-  assert_line --regexp '^runtime +SKIPPED'
-  run exit_status
-  assert_output 0
-  [ ! -e "${BATS_TEST_TMPDIR}/w/dl" ]
-}
-
-@test "parse_ozone_version reads version, release name and commit" {
-  f="${BATS_TEST_TMPDIR}/version.txt"
-  printf 'log4j:ERROR x\n   :..\n\n2.2.2(Katmai)\n\nSource code repository Unknown -r 01e1be11f064b770dec1c0452f3e669e1125563f\nUsing HDDS 2.2.2\nSource code repository Unknown -r 1111111111111111111111111111111111111111\n' > "$f"
-  run parse_ozone_version "$f"
-  assert_output '2.2.2|Katmai|01e1be11f064b770dec1c0452f3e669e1125563f'
-}
-
-@test "native_value reads one library from checknative output" {
-  f="${BATS_TEST_TMPDIR}/checknative.txt"
-  printf 'Native library checking:\n     hadoop:  false  \n      ISA-L:  false  hadoop native library cannot be loaded.\nrocks-tools:  true   libozone_rocksdb_tools.so\n' > "$f"
-  run native_value "$f" rocks-tools
-  assert_output true
-  run native_value "$f" hadoop
-  assert_output false
-  run native_value "$f" OpenSSL
-  assert_output ''
-}
-
 @test "same_entry compares symlinks by target, never follows them" {
   d="${BATS_TEST_TMPDIR}"
   mkdir -p "$d/a" "$d/b"
@@ -329,72 +280,12 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   assert_failure 2
 }
 
-@test "network errors are recognized and the resume module extracted" {
-  f="${BATS_TEST_TMPDIR}/build.log"
-  printf '[ERROR] Failed ... Could not transfer artifact x:y:pom:1 from/to central\n[ERROR]   mvn <args> -rf :ozone-recon\n' > "$f"
-  is_network_error "$f"
-  run resume_module "$f"
-  assert_output ':ozone-recon'
-}
-
-@test "a compile error is not a network error" {
-  f="${BATS_TEST_TMPDIR}/build.log"
-  printf '[ERROR] COMPILATION ERROR\n' > "$f"
-  run is_network_error "$f"
-  assert_failure
-  run resume_module "$f"
-  assert_output ''
-}
-
-@test "build is SKIPPED without a Linux runner, before downloading anything" {
-  export VERIFY_RC_RUNNER=none
-  parse_args --only build --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
-  init_work_dir
-  check_build
-  run print_summary
-  assert_line --regexp '^build +SKIPPED'
-  [ ! -e "${BATS_TEST_TMPDIR}/w/dl" ]
-}
-
 @test "a top-level entry with a newline in its name is still found" {
   d="${BATS_TEST_TMPDIR}/top"
   mkdir -p "$d/ozone-9.9.9-src" "$d/ozone-9.9.9-src"$'\n'"ozone-9.9.9-src"
   check_top_level "$d" ozone-9.9.9-src src
   run print_summary
   assert_line --regexp '^src +FAIL'
-}
-
-@test "size compares with the previous release and is only INFO" {
-  make_fake_rc hdds-common-9.9.9.jar
-  p="${BATS_TEST_TMPDIR}/prev"
-  mkdir -p "$p/ozone-9.9.8/share/ozone/lib" "$p/9.9.8"
-  head -c 5000 /dev/urandom > "$p/ozone-9.9.8/share/ozone/lib/big.jar"
-  COPYFILE_DISABLE=1 tar -czf "$p/9.9.8/ozone-9.9.8.tar.gz" -C "$p" ozone-9.9.8
-  cp "${BATS_TEST_TMPDIR}/src/ozone-9.9.9-src.tar.gz" "$p/9.9.8/ozone-9.9.8-src.tar.gz"
-  PREVIOUS_URL="$p/"
-  PREVIOUS=9.9.8
-  check_size
-  run print_summary
-  assert_line --regexp '^size +INFO .*KB vs 9.9.8'
-  refute_line --regexp '^size +(PASS|WARNING|FAIL)'
-}
-
-@test "size handles a directory that only one release has" {
-  make_fake_rc hdds-common-9.9.9.jar
-  p="${BATS_TEST_TMPDIR}/prev"
-  mkdir -p "$p/ozone-9.9.8/share/ozone/lib" "$p/ozone-9.9.8/docs" "$p/9.9.8"
-  echo doc > "$p/ozone-9.9.8/docs/index.html"
-  COPYFILE_DISABLE=1 tar -czf "$p/9.9.8/ozone-9.9.8.tar.gz" -C "$p" ozone-9.9.8
-  cp "${BATS_TEST_TMPDIR}/src/ozone-9.9.9-src.tar.gz" "$p/9.9.8/ozone-9.9.8-src.tar.gz"
-  PREVIOUS_URL="$p/"
-  PREVIOUS=9.9.8
-  run bash -c "source dev-support/release/verify-rc.sh; set -euo pipefail
-    parse_args --only size --previous 9.9.8 --source '${BATS_TEST_TMPDIR}/src' --work-dir '${BATS_TEST_TMPDIR}/w' 9.9.9 0
-    PREVIOUS_URL='$p/'; init_work_dir; check_size; print_summary"
-  assert_success
-  assert_line --regexp '^size +INFO'
-  run grep -E '^docs \(KB\) +[0-9]+ +0 ' "${BATS_TEST_TMPDIR}/w/size.txt"
-  assert_success
 }
 
 make_tag_repo() {  # a local git repo with tag ozone-9.9.9-RC0
@@ -455,63 +346,6 @@ PY
   assert_output --partial 'ERROR: unexpected failure'
 }
 
-@test "build output is reused only after a successful build" {
-  export VERIFY_RC_RUNNER=host
-  make_fake_rc hdds-common-9.9.9.jar
-  ensure_artifacts
-  w="${BATS_TEST_TMPDIR}/w"
-  mkdir -p "$w/build/ozone-9.9.9-src/hadoop-ozone/dist/target"
-  touch "$w/build/ozone-9.9.9-src/hadoop-ozone/dist/target/ozone-9.9.9.tar.gz" "$w/rat-done" "$w/rat-report.txt"
-  echo 1 > "$w/rat-count"
-  run_linux() { return 1; }
-  check_build
-  run print_summary
-  refute_line --regexp '^build +PASS'
-  touch "$w/build-done"
-  RESULT_CHECK=(); RESULT_STATUS=(); RESULT_MSG=()
-  check_build
-  run print_summary
-  assert_line --regexp '^build +PASS .*reusing'
-}
-
-@test "runtime and build do not run RC code after a signature FAIL" {
-  export VERIFY_RC_RUNNER=host
-  parse_args --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
-  init_work_dir
-  record signatures FAIL "bad signature"
-  ensure_bin() { echo "ensure_bin called" >&2; return 1; }
-  ensure_artifacts() { echo "ensure_artifacts called" >&2; return 1; }
-  run check_runtime
-  refute_output --partial called
-  run check_build
-  refute_output --partial called
-  check_runtime
-  check_build
-  run print_summary
-  assert_line --regexp '^runtime +SKIPPED .*signatures or checksums'
-  assert_line --regexp '^build +SKIPPED .*signatures or checksums'
-}
-
-@test "parse_ratis_and_repo reads the Ratis version and source repository" {
-  f="${BATS_TEST_TMPDIR}/version.txt"
-  printf '2.3.0(Kenai Fjords)\n\nSource code repository https://github.com/apache/ozone.git -r d558\nWith Apache Ratis: 3.3.1 from 379c\n\nUsing HDDS 2.3.0\nSource code repository https://github.com/other/ozone.git -r d558\n' > "$f"
-  run parse_ratis_and_repo "$f"
-  assert_output '3.3.1|https://github.com/apache/ozone.git'
-}
-
-@test "Ratis SNAPSHOT or a fork repository is FAIL, an unknown repository is WARNING" {
-  parse_args 2.3.0 0
-  check_version_details '3.3.1|https://github.com/apache/ozone.git'
-  check_version_details '3.4.0-SNAPSHOT|https://github.com/someone/ozone.git'
-  check_version_details '3.3.1|Unknown'
-  run print_summary
-  assert_line --regexp '^runtime +PASS .*Ratis 3.3.1'
-  assert_line --regexp '^runtime +PASS .*repository https://github.com/apache/ozone.git'
-  assert_line --regexp '^runtime +FAIL .*Ratis 3.4.0-SNAPSHOT'
-  assert_line --regexp '^runtime +FAIL .*repository https://github.com/someone/ozone.git is not apache/ozone'
-  assert_line --regexp '^runtime +WARNING .*repository Unknown'
-}
-
 run_main_with() {  # $1 = body of check_src; runs main to the end
   t="${BATS_TEST_TMPDIR}"
   mkdir -p "$t/src"
@@ -549,117 +383,9 @@ run_main_with() {  # $1 = body of check_src; runs main to the end
   assert_failure 2
 }
 
-@test "a successful build writes the marker; a new build removes an old one" {
-  export VERIFY_RC_RUNNER=host
-  make_fake_rc hdds-common-9.9.9.jar
-  ensure_artifacts
-  w="${BATS_TEST_TMPDIR}/w"
-  dist="$w/build/ozone-9.9.9-src/hadoop-ozone/dist/target/ozone-9.9.9.tar.gz"
-  touch "$w/rat-done" "$w/rat-report.txt"
-  echo 1 > "$w/rat-count"
-  run_linux() { case "$3" in *install*) mkdir -p "$(dirname "$dist")"; touch "$dist" ;; esac; }
-  check_build
-  [ -f "$w/build-done" ]
-  rm -f "$dist"
-  run_linux() { [ ! -e "$w/build-done" ] || echo "stale marker" >&2; case "$3" in *install*) mkdir -p "$(dirname "$dist")"; touch "$dist" ;; esac; return 1; }
-  run check_build
-  refute_output --partial 'stale marker'
-  [ ! -e "$w/build-done" ]
-}
-
-@test "the resume command creates the marker only after Maven succeeds" {
-  export VERIFY_RC_RUNNER=host
-  parse_args --work-dir "${BATS_TEST_TMPDIR}/w x" 9.9.9 0
-  init_work_dir
-  run manual_mvn_command install -rf :ozone-recon
-  assert_output --regexp 'mvn .*install -rf :ozone-recon && touch .*w\\ x/build-done$'
-  export VERIFY_RC_RUNNER=docker
-  run manual_mvn_command install
-  assert_output --regexp "bash -c 'mvn .* install && touch /work/build-done'$"
-}
-
-@test "runtime and build do not run RC code after a checksum FAIL" {
-  export VERIFY_RC_RUNNER=host
-  parse_args --work-dir "${BATS_TEST_TMPDIR}/w" 9.9.9 0
-  init_work_dir
-  record checksums FAIL "bad checksum"
-  check_runtime
-  check_build
-  run print_summary
-  assert_line --regexp '^runtime +SKIPPED'
-  assert_line --regexp '^build +SKIPPED'
-}
-
-@test "repository check accepts only apache/ozone" {
-  parse_args 2.3.0 0
-  local repo
-  for repo in https://github.com/apache/ozone.git http://github.com/apache/ozone https://github.com/apache/ozone/ \
-      git@github.com:apache/ozone.git ssh://git@github.com/apache/ozone.git https://github.com/Apache/Ozone.git \
-      https://gitbox.apache.org/repos/asf/ozone.git https://user@github.com/apache/ozone.git; do
-    RESULT_CHECK=(); RESULT_STATUS=(); RESULT_MSG=()
-    check_version_details "3.3.1|${repo}"
-    [ "${RESULT_STATUS[1]}" = PASS ] || { echo "not PASS: ${repo}"; return 1; }
-  done
-  for repo in https://github.com/apache/ozone-site.git https://github.com/apache/ozonefoo https://github.com/me/apache/ozone \
-      https://evilgithub.com/apache/ozone.git https://example.com/github.com/apache/ozone.git \
-      xhttps://github.com/apache/ozone 'https://e.com/?u=https://github.com/apache/ozone'; do
-    RESULT_CHECK=(); RESULT_STATUS=(); RESULT_MSG=()
-    check_version_details "3.3.1|${repo}"
-    [ "${RESULT_STATUS[1]}" = FAIL ] || { echo "not FAIL: ${repo}"; return 1; }
-  done
-}
-
-@test "a missing Ratis version is FAIL; Ratis is reported even when the repository is unknown" {
-  parse_args 2.3.0 0
-  check_version_details '|https://github.com/apache/ozone.git'
-  check_version_details '3.2.1|Unknown'
-  run print_summary
-  assert_line --regexp '^runtime +FAIL .*Ratis unknown'
-  assert_line --regexp '^runtime +PASS .*Ratis 3.2.1'
-}
-
-@test "on the host, RC code sees paths without spaces" {
-  export VERIFY_RC_RUNNER=host
-  ro="${BATS_TEST_TMPDIR}/r o"
-  rw="${BATS_TEST_TMPDIR}/r w"
-  mkdir -p "$ro" "$rw"
-  echo marker > "$ro/file"
-  run_linux "$ro" "$rw" 'case "$REL$WORK" in *" "*) exit 3 ;; esac; cat "$REL/file" > "$WORK/out"'
-  [ "$(cat "$rw/out")" = marker ]
-}
-
 @test "a relative work dir is made absolute" {
   cd "${BATS_TEST_TMPDIR}"
   parse_args --work-dir rel/w 9.9.9 0
   init_work_dir
   [ "${WORK_DIR}" = "$(cd "${BATS_TEST_TMPDIR}/rel/w" && pwd)" ]
-}
-
-@test "on the host, run_linux returns the script's exit code and leaves no links behind" {
-  export VERIFY_RC_RUNNER=host
-  before="$(ls -d /tmp/verify-rc-links.* 2>/dev/null | wc -l)"
-  mkdir -p "${BATS_TEST_TMPDIR}/rw"
-  run run_linux "" "${BATS_TEST_TMPDIR}/rw" 'exit 7'
-  assert_failure 7
-  [ "$(ls -d /tmp/verify-rc-links.* 2>/dev/null | wc -l)" = "${before}" ]
-}
-
-@test "on the host, run_linux fails if it cannot make the links" {
-  export VERIFY_RC_RUNNER=host
-  mkdir -p "${BATS_TEST_TMPDIR}/rw"
-  mktemp() { return 1; }
-  run run_linux "" "${BATS_TEST_TMPDIR}/rw" 'echo "ran with WORK=$WORK"'
-  assert_failure
-  refute_output --partial 'ran with' 
-}
-
-@test "cleanup removes links left by an interrupted run" {
-  LINKS_DIR="$(command mktemp -d /tmp/verify-rc-links.XXXXXX)"
-  FINISHED=1
-  cleanup
-  [ ! -e "${LINKS_DIR}" ]
-}
-
-@test "the runtime script sets OZONE_HOME" {
-  grep -q 'export OZONE_HOME="$REL"' dev-support/release/verify-rc.sh
 }

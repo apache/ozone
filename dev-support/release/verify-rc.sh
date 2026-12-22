@@ -16,26 +16,17 @@
 # limitations under the License.
 
 # Verifies an Apache Ozone release candidate: signatures, checksums, the src
-# and bin tarballs, the src tarball against the RC tag, a build from the src
-# tarball with an empty Maven repository, and runtime checks of the binary.
-# It only reads: it needs no keys or accounts, and writes only to its work
-# directory (temporary keyring, Maven repository, extracted tarballs).
+# and bin tarballs, and the src tarball against the RC tag. It only reads: it
+# needs no keys or accounts, and writes only to its work directory (temporary
+# keyring, extracted tarballs).
 #
 # Run it from a git checkout of Ozone (master recommended), not from the RC's
 # src tarball. See usage() for options.
-#
-# Checks that need Linux amd64 (build, runtime) run on the host if it is
-# Linux amd64 with JDK 17+ and Maven, otherwise in the release image built
-# from dev-support/release/Dockerfile, otherwise they are skipped.
 
-CHECKS="signatures checksums src tag bin runtime build size"
+CHECKS="signatures checksums src tag bin"
 KEYS_URL="https://dist.apache.org/repos/dist/release/ozone/KEYS"
 GIT_URL="${VERIFY_RC_GIT_URL:-https://github.com/apache/ozone.git}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." >/dev/null 2>&1 && pwd)"
-IMAGE="${OZONE_RELEASE_IMAGE:-ozone-release-build}"
-PREVIOUS_URL="${VERIFY_RC_PREVIOUS_URL:-https://archive.apache.org/dist/ozone/}"
-GLIBC_MAX=2.34
-GLIBCXX_MAX=3.4.29
 
 RESULT_CHECK=()
 RESULT_STATUS=()
@@ -50,13 +41,12 @@ Verifies the release candidate <version>-rc<rc>, for example: 2.3.0 0
 Options:
   --source <url-or-dir>  where to get the artifacts from
                          (default: https://dist.apache.org/repos/dist/dev/ozone/<version>-rc<rc>/)
-  --previous <version>   compare sizes with this released version
   --work-dir <dir>       reuse this directory (default: a new temporary one)
   --only <checks>        run only these checks (comma-separated)
   --skip <checks>        skip these checks (comma-separated)
   -h, --help             show this help
 
-Checks: ${CHECKS// /,} (size only with --previous)
+Checks: ${CHECKS// /,}
 
 Exit codes: 0 no FAIL, 1 at least one FAIL, 2 execution error
 (bad arguments, missing tool, download or network failure).
@@ -107,7 +97,6 @@ parse_args() {
   VERSION=""
   RC=""
   SOURCE=""
-  PREVIOUS=""
   WORK_DIR=""
   ONLY=""
   SKIP=""
@@ -115,13 +104,12 @@ parse_args() {
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --source|--previous|--work-dir|--only|--skip)
+      --source|--work-dir|--only|--skip)
         if [[ $# -lt 2 ]]; then
           die "missing value for $1"
         fi
         case "$1" in
           --source) SOURCE="$2" ;;
-          --previous) PREVIOUS="$2" ;;
           --work-dir) WORK_DIR="$2" ;;
           --only) ONLY="$2" ;;
           --skip) SKIP="$2" ;;
@@ -164,9 +152,6 @@ parse_args() {
 
 check_enabled() {
   local name="$1"
-  if [[ "${name}" == size ]] && [[ -z "${PREVIOUS}" ]]; then
-    return 1
-  fi
   if [[ -n "${ONLY}" ]] && [[ ",${ONLY}," != *",${name},"* ]]; then
     return 1
   fi
@@ -232,8 +217,8 @@ artifact_names() {
 # Returns 1 if the source does not have the file.
 fetch_file() {
   local name="$1"
-  local base="${2:-${SOURCE}}"
-  local dest="${3:-${DL_DIR}}/${name}"
+  local base="${SOURCE}"
+  local dest="${DL_DIR}/${name}"
   if [[ -f "${dest}" ]]; then
     return 0
   fi
@@ -790,382 +775,8 @@ check_bin() {
   fi
 }
 
-# Status 0 if version $1 <= $2, 1 if not, 2 if either is empty.
-version_le() {
-  if [[ -z "$1" ]] || [[ -z "$2" ]]; then
-    return 2
-  fi
-  [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" == "$1" ]]
-}
-
-java_17_or_newer() {
-  local line major
-  line="$(java -version 2>&1 | head -n 1)" || return 1
-  major="$(echo "${line}" | sed -E 's/.*version "([0-9]+).*/\1/')"
-  [[ "${major}" =~ ^[0-9]+$ ]] && [[ "${major}" -ge 17 ]]
-}
-
-# Where Linux amd64 checks run: host, docker or none.
-linux_runner() {
-  if [[ -n "${VERIFY_RC_RUNNER:-}" ]]; then
-    echo "${VERIFY_RC_RUNNER}"
-  elif [[ "$(uname -s)" == Linux ]] && [[ "$(uname -m)" == x86_64 ]] && java_17_or_newer \
-      && command -v mvn >/dev/null 2>&1 && command -v objdump >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
-    echo host
-  elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    echo docker
-  else
-    echo none
-  fi
-}
-
-# Builds the release image from this checkout, once per run (same arguments
-# as run-in-docker.sh).
-ensure_image() {
-  if [[ -n "${IMAGE_READY:-}" ]]; then
-    return 0
-  fi
-  local log="${WORK_DIR}/docker-build.log"
-  echo "Building image ${IMAGE} (the first build takes a while)" >&2
-  if ! run_cmd docker build --load --platform linux/amd64 \
-      --build-arg "USER_ID=$(id -u)" --build-arg "GROUP_ID=$(id -g)" \
-      -t "${IMAGE}" "${REPO_ROOT}/dev-support/release" > "${log}" 2>&1; then
-    tail -n 20 "${log}" >&2
-    die "cannot build image ${IMAGE}, see ${log}"
-  fi
-  IMAGE_READY=1
-}
-
-# Runs a bash script on Linux amd64: on the host, or in the release image.
-# The script sees $REL (read-only input dir, may be empty) and $WORK
-# (writable dir) as environment variables.
-run_linux() {
-  local ro="$1"
-  local rw="$2"
-  local script="$3"
-  if [[ "$(linux_runner)" == host ]]; then
-    # Ozone's launcher scripts break on paths with spaces, so give the
-    # script symlinks without them. (Maven still sees the real path.)
-    local rc=0
-    LINKS_DIR="$(mktemp -d /tmp/verify-rc-links.XXXXXX)" || return 1
-    ln -s "${rw}" "${LINKS_DIR}/work" || return 1
-    if [[ -n "${ro}" ]]; then
-      ln -s "${ro}" "${LINKS_DIR}/rel" || return 1
-    fi
-    REL="${ro:+${LINKS_DIR}/rel}" WORK="${LINKS_DIR}/work" run_cmd bash -c "${script}" || rc=$?
-    rm -rf "${LINKS_DIR}"
-    LINKS_DIR=""
-    return "${rc}"
-  else
-    ensure_image
-    local args=(--rm --platform linux/amd64 -v "${rw}:/work" -e WORK=/work -w /work)
-    if [[ -n "${ro}" ]]; then
-      args+=(-v "${ro}:/rel:ro" -e REL=/rel)
-    fi
-    run_cmd docker run "${args[@]}" "${IMAGE}" bash -c "${script}"
-  fi
-}
-
-# Prints "version|release name|commit" from "ozone version" output.
-parse_ozone_version() {
-  local line version release commit
-  line="$(grep -E '^[0-9][0-9A-Za-z.-]*\(.*\)$' "$1" | head -n 1)" || true
-  version="${line%%(*}"
-  release="${line#*(}"
-  release="${release%)}"
-  commit="$(grep -oE -e '-r [0-9a-f]{40}' "$1" | head -n 1 | cut -c4-)" || true
-  echo "${version}|${release}|${commit}"
-}
-
-# Prints "Ratis version|source repository" from "ozone version" output.
-parse_ratis_and_repo() {
-  local ratis repo
-  ratis="$(sed -n 's/^With Apache Ratis: \([^ ]*\).*/\1/p' "$1" | head -n 1)"
-  repo="$(sed -n 's/^Source code repository \([^ ]*\) .*/\1/p' "$1" | head -n 1)"
-  echo "${ratis}|${repo}"
-}
-
-# The release guide asks for a released Ratis and a build from apache/ozone.
-check_version_details() {
-  local ratis repo lower
-  IFS='|' read -r ratis repo <<< "$1"
-  if [[ -z "${ratis}" ]] || [[ "${ratis}" == *SNAPSHOT* ]]; then
-    record runtime FAIL "ozone version reports Ratis ${ratis:-unknown}, expected a released version"
-  else
-    record runtime PASS "ozone version: Ratis ${ratis}"
-  fi
-  lower="$(echo "${repo}" | tr '[:upper:]' '[:lower:]')"
-  if [[ "${repo}" == Unknown ]] || [[ -z "${repo}" ]]; then
-    record runtime WARNING "ozone version reports source repository ${repo:-missing}"
-  elif [[ "${lower}" =~ ^(https?://([^/@]+@)?|ssh://git@|git@)github\.com[:/]apache/ozone(\.git)?/?$ ]] \
-      || [[ "${lower}" =~ ^https://gitbox\.apache\.org/repos/asf/ozone(\.git)?/?$ ]]; then
-    record runtime PASS "ozone version: repository ${repo}"
-  else
-    record runtime FAIL "ozone version: repository ${repo} is not apache/ozone"
-  fi
-}
-
-# Prints true/false for one library in "ozone debug checknative" output.
-native_value() {
-  awk -F: -v name="$2" '{ key = $1; gsub(/ /, "", key) } key == name { split($2, v, " "); print v[1]; exit }' "$1"
-}
-
-# Status 0 if signatures or checksums recorded a FAIL: the tarballs may not
-# be what the release manager built, so their code should not be run.
-rc_unverified() {
-  local i
-  for ((i = 0; i < ${#RESULT_CHECK[@]}; i++)); do
-    if [[ "${RESULT_STATUS[i]}" == FAIL ]] && [[ "${RESULT_CHECK[i]}" == signatures || "${RESULT_CHECK[i]}" == checksums ]]; then
-      return 0
-    fi
-  done
-  return 1
-}
-
-check_runtime() {
-  if [[ "$(linux_runner)" == none ]]; then
-    record runtime SKIPPED "needs Linux amd64 (with JDK 17+ and Maven) or Docker"
-    return 0
-  fi
-  if rc_unverified; then
-    record runtime SKIPPED "signatures or checksums failed, not running code from the RC"
-    return 0
-  fi
-  ensure_bin || return 0
-  ensure_tag || true
-  local out="${WORK_DIR}/check-runtime"
-  rm -rf "${out}"
-  mkdir -p "${out}"
-  run_linux "${BIN_DIR}" "${out}" '
-    export OZONE_HOME="$REL" OZONE_LOG_DIR="$WORK/logs"
-    "$REL/bin/ozone" version > "$WORK/version.txt" 2>&1
-    echo "$?" > "$WORK/version.rc"
-    "$REL/bin/ozone" debug checknative > "$WORK/checknative.txt" 2>&1
-    mkdir -p "$WORK/so"
-    unzip -o -q "$REL/share/ozone/lib/hdds-rocks-native-'"${VERSION}"'.jar" libozone_rocksdb_tools.so -d "$WORK/so"
-    for f in "$WORK"/so/*.so "$REL"/lib/native/*.so*; do
-      if [ ! -f "$f" ] || [ -L "$f" ]; then
-        continue
-      fi
-      if syms="$(objdump -T "$f" 2>/dev/null)"; then
-        g="$(printf "%s\n" "$syms" | grep -oE "GLIBC_[0-9.]+" | sed "s/GLIBC_//" | sort -uV | tail -n 1)"
-        gx="$(printf "%s\n" "$syms" | grep -oE "GLIBCXX_[0-9.]+" | sed "s/GLIBCXX_//" | sort -uV | tail -n 1)"
-        echo "$(basename "$f") readable ${g:-none} ${gx:-none}"
-      else
-        echo "$(basename "$f") unreadable"
-      fi
-    done > "$WORK/glibc.txt"
-  ' || true
-
-  local parsed version release commit value
-  parsed="$(parse_ozone_version "${out}/version.txt" 2>/dev/null)" || parsed="||"
-  IFS='|' read -r version release commit <<< "${parsed}"
-  if [[ "$(cat "${out}/version.rc" 2>/dev/null)" != 0 ]] || [[ -z "${version}" ]]; then
-    record runtime FAIL "ozone version failed, see ${out}/version.txt"
-  elif [[ "${version}" != "${VERSION}" ]]; then
-    record runtime FAIL "ozone version reports ${version}, expected ${VERSION}"
-  elif [[ -n "${TAG_COMMIT:-}" ]] && [[ "${commit}" != "${TAG_COMMIT}" ]]; then
-    record runtime FAIL "ozone version commit ${commit:-unknown} is not ${TAG_NAME} (${TAG_COMMIT})"
-  elif [[ -n "${TAG_COMMIT:-}" ]]; then
-    record runtime PASS "ozone version ${version} (${release}), commit ${commit} = ${TAG_NAME}"
-  else
-    record runtime PASS "ozone version ${version} (${release})"
-    record runtime INFO "commit ${commit:-unknown} not compared: no tag"
-  fi
-
-  if [[ -n "${version}" ]]; then
-    check_version_details "$(parse_ratis_and_repo "${out}/version.txt")"
-  fi
-
-  value="$(native_value "${out}/checknative.txt" rocks-tools 2>/dev/null)" || true
-  if [[ "${value}" == true ]]; then
-    record runtime PASS "checknative: rocks-tools true"
-  else
-    record runtime FAIL "checknative: rocks-tools ${value:-missing}, see ${out}/checknative.txt"
-  fi
-  value="$(native_value "${out}/checknative.txt" hadoop 2>/dev/null)" || true
-  if [[ -d "${BIN_DIR}/lib/native" ]]; then
-    if [[ "${value}" == true ]]; then
-      record runtime PASS "checknative: hadoop true"
-    else
-      record runtime FAIL "checknative: hadoop ${value:-missing} although lib/native is bundled"
-    fi
-  else
-    record runtime INFO "checknative: hadoop ${value:-missing} (no lib/native in this release)"
-  fi
-  record runtime INFO "checknative: ISA-L $(native_value "${out}/checknative.txt" ISA-L 2>/dev/null), OpenSSL $(native_value "${out}/checknative.txt" OpenSSL 2>/dev/null) (not required)"
-
-  local name state glibc glibcxx found_rocks=0 bad=0
-  while read -r name state glibc glibcxx; do
-    if [[ "${state}" != readable ]]; then
-      record runtime INFO "${name}: objdump cannot read it (other architecture?)"
-      continue
-    fi
-    if [[ "${name}" == libozone_rocksdb_tools.so ]] && [[ "${glibc}" != none ]]; then
-      found_rocks=1
-    fi
-    if [[ "${glibc}" != none ]] && ! version_le "${glibc}" "${GLIBC_MAX}"; then
-      record runtime FAIL "${name} needs GLIBC ${glibc} > ${GLIBC_MAX}"
-      bad=1
-    fi
-    if [[ "${glibcxx}" != none ]] && ! version_le "${glibcxx}" "${GLIBCXX_MAX}"; then
-      record runtime FAIL "${name} needs GLIBCXX ${glibcxx} > ${GLIBCXX_MAX}"
-      bad=1
-    fi
-    echo "${name}: GLIBC ${glibc}, GLIBCXX ${glibcxx}" >&2
-  done < <(cat "${out}/glibc.txt" 2>/dev/null)
-  if [[ ${found_rocks} -eq 0 ]]; then
-    record runtime FAIL "no GLIBC symbols found in libozone_rocksdb_tools.so, see ${out}/glibc.txt"
-  elif [[ ${bad} -eq 0 ]]; then
-    record runtime PASS "native libraries need at most GLIBC ${GLIBC_MAX} and GLIBCXX ${GLIBCXX_MAX}"
-  fi
-}
-
-# Status 0 if a Maven log shows a download problem rather than a real failure.
-is_network_error() {
-  grep -qE 'Could not transfer artifact|Premature end of Content-Length|Remote host terminated the handshake|Connection reset|Read timed out' "$1"
-}
-
-# Prints the ":module" from Maven's "-rf :module" hint, or nothing.
-resume_module() {
-  { grep -oE -e '-rf :[^ ]+' "$1" || true; } | tail -n 1 | cut -c5-
-}
-
-# Prints how to run a Maven command in the build tree by hand, the same way
-# run_linux would. It creates the build-done marker only if Maven succeeds.
-manual_mvn_command() {
-  local src="build/ozone-${VERSION}-src"
-  if [[ "$(linux_runner)" == host ]]; then
-    echo "cd $(printf '%q' "${WORK_DIR}/${src}") && mvn -B -Dmaven.repo.local=$(printf '%q' "${WORK_DIR}/m2") $* && touch $(printf '%q' "${WORK_DIR}/build-done")"
-  else
-    echo "docker run --rm -it --platform linux/amd64 -v $(printf '%q' "${WORK_DIR}:/work") -w /work/${src} ${IMAGE} bash -c 'mvn -B -Dmaven.repo.local=/work/m2 $* && touch /work/build-done'"
-  fi
-}
-
-check_build() {
-  if [[ "$(linux_runner)" == none ]]; then
-    record build SKIPPED "needs Linux amd64 (with JDK 17+ and Maven) or Docker"
-    return 0
-  fi
-  if rc_unverified; then
-    record build SKIPPED "signatures or checksums failed, not running code from the RC"
-    return 0
-  fi
-  ensure_artifacts
-  local tarball="${DL_DIR}/ozone-${VERSION}-src.tar.gz"
-  local src="build/ozone-${VERSION}-src"
-  local dist="${WORK_DIR}/${src}/hadoop-ozone/dist/target/ozone-${VERSION}.tar.gz"
-  local build_args="-DskipTests -Prelease,dist -Dtar -Drocks_tools_native"
-  local module start
-  if [[ ! -f "${tarball}" ]]; then
-    record build FAIL "no src tarball"
-    return 0
-  fi
-  # Separate copy, so the build does not change what the other checks read.
-  if [[ ! -d "${WORK_DIR}/build" ]] && ! extract "${tarball}" "${WORK_DIR}/build"; then
-    record build FAIL "cannot extract ${tarball}"
-    return 0
-  fi
-  mkdir -p "${WORK_DIR}/m2"
-  start=${SECONDS}
-
-  # RAT runs on the fresh tree, before the build adds generated files. The
-  # result is kept outside target/ because the build cleans it.
-  if [[ ! -f "${WORK_DIR}/rat-done" ]]; then
-    run_linux "" "${WORK_DIR}" "cd \"\$WORK/${src}\" && mvn -B -fn -Dmaven.repo.local=\"\$WORK/m2\" org.apache.rat:apache-rat-plugin:check" \
-      > "${WORK_DIR}/rat.log" 2>&1 || true
-    if is_network_error "${WORK_DIR}/rat.log"; then
-      echo "RAT stopped on a download error, see ${WORK_DIR}/rat.log. Re-run the same verify-rc.sh command to retry." >&2
-      die "network error during RAT"
-    fi
-    (cd "${WORK_DIR}/${src}" && find . -name rat.txt | wc -l | tr -d ' ') > "${WORK_DIR}/rat-count"
-    (cd "${WORK_DIR}/${src}" && grep -r --include=rat.txt '!????' . || true) > "${WORK_DIR}/rat-report.txt"
-    touch "${WORK_DIR}/rat-done"
-  fi
-  if [[ "$(cat "${WORK_DIR}/rat-count")" -eq 0 ]]; then
-    record rat FAIL "no rat.txt produced, see ${WORK_DIR}/rat.log"
-  elif [[ -s "${WORK_DIR}/rat-report.txt" ]]; then
-    record rat FAIL "files without license header: $(short_list "${WORK_DIR}/rat-report.txt")"
-  else
-    record rat PASS "$(cat "${WORK_DIR}/rat-count") modules, no files without license header"
-  fi
-
-  # The marker, not the tarball: modules after the dist module may have failed.
-  if [[ -f "${WORK_DIR}/build-done" ]] && [[ -f "${dist}" ]]; then
-    record build PASS "reusing existing build output ${dist}"
-    return 0
-  fi
-  rm -f "${WORK_DIR}/build-done"
-  echo "Building from the src tarball with an empty Maven repo (takes a while), log: ${WORK_DIR}/build.log" >&2
-  if run_linux "" "${WORK_DIR}" "cd \"\$WORK/${src}\" && mvn -B -Dmaven.repo.local=\"\$WORK/m2\" clean install ${build_args}" \
-      > "${WORK_DIR}/build.log" 2>&1 && [[ -f "${dist}" ]]; then
-    touch "${WORK_DIR}/build-done"
-    record build PASS "mvn clean install ${build_args} in $(( (SECONDS - start) / 60 )) min, m2 $(du -sh "${WORK_DIR}/m2" | cut -f1)"
-    return 0
-  fi
-  tail -n 50 "${WORK_DIR}/build.log" >&2
-  if is_network_error "${WORK_DIR}/build.log"; then
-    module="$(resume_module "${WORK_DIR}/build.log")"
-    echo "The build stopped on a download error. To resume it, run:" >&2
-    echo "  $(manual_mvn_command install ${build_args} ${module:+-rf ${module}})" >&2
-    echo "then re-run the same verify-rc.sh command." >&2
-    die "network error during build, see ${WORK_DIR}/build.log"
-  fi
-  record build FAIL "build failed, see ${WORK_DIR}/build.log"
-}
-
-# Size of a directory in KB, 0 if it does not exist.
-size_kb() {
-  if [[ -e "$1" ]]; then
-    du -sk "$1" | cut -f1
-  else
-    echo 0
-  fi
-}
-
-# Compares tarball and directory sizes with the previous release (INFO only).
-check_size() {
-  ensure_bin || return 0
-  local prev="${WORK_DIR}/previous"
-  local base="${PREVIOUS_URL}${PREVIOUS}/"
-  local report="${WORK_DIR}/size.txt"
-  local name old new dir
-  mkdir -p "${prev}"
-  for name in "ozone-${PREVIOUS}-src.tar.gz" "ozone-${PREVIOUS}.tar.gz"; do
-    if ! fetch_file "${name}" "${base}" "${prev}"; then
-      record size INFO "no ${name} at ${base}, sizes not compared"
-      return 0
-    fi
-  done
-  if ! extract "${prev}/ozone-${PREVIOUS}.tar.gz" "${prev}/bin" || [[ ! -d "${prev}/bin/ozone-${PREVIOUS}" ]]; then
-    record size INFO "cannot extract ozone-${PREVIOUS}.tar.gz, sizes not compared"
-    return 0
-  fi
-
-  {
-    printf '%-24s %14s %14s %14s\n' "" "${PREVIOUS}" "${VERSION}" "difference"
-    for name in "-src.tar.gz" ".tar.gz"; do
-      old="$(wc -c < "${prev}/ozone-${PREVIOUS}${name}" | tr -d ' ')"
-      new="$(wc -c < "${DL_DIR}/ozone-${VERSION}${name}" | tr -d ' ')"
-      printf '%-24s %14s %14s %+14d\n' "ozone-*${name} (bytes)" "${old}" "${new}" "$((new - old))"
-    done
-    for dir in $( (cd "${prev}/bin/ozone-${PREVIOUS}" && find . -mindepth 1 -maxdepth 1 -type d; cd "${BIN_DIR}" && find . -mindepth 1 -maxdepth 1 -type d) | cut -c3- | sort -u) share/ozone/lib; do
-      old="$(size_kb "${prev}/bin/ozone-${PREVIOUS}/${dir}")"
-      new="$(size_kb "${BIN_DIR}/${dir}")"
-      printf '%-24s %14s %14s %+14d\n' "${dir} (KB)" "${old}" "${new}" "$((new - old))"
-    done
-  } > "${report}"
-  cat "${report}" >&2
-  old="$(size_kb "${prev}/bin/ozone-${PREVIOUS}/share/ozone/lib")"
-  new="$(size_kb "${BIN_DIR}/share/ozone/lib")"
-  record size INFO "share/ozone/lib $((new - old)) KB vs ${PREVIOUS}, see ${report}"
-}
-
 cleanup() {
   local rc=$?
-  if [[ -n "${LINKS_DIR:-}" ]]; then
-    rm -rf "${LINKS_DIR}"
-  fi
   if [[ -n "${WORK_DIR:-}" ]] && [[ -d "${WORK_DIR}/gnupg" ]]; then
     gpgconf --homedir "${WORK_DIR}/gnupg" --kill gpg-agent >/dev/null 2>&1 || true
   fi
