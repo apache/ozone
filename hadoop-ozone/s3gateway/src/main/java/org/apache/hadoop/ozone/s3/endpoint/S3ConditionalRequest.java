@@ -177,19 +177,7 @@ final class S3ConditionalRequest {
   }
 
   private static Long parseIfMatchSize(HttpHeaders headers, String keyPath) throws OS3Exception {
-    return parseExpectedSize(headers.getHeaderString(S3Consts.IF_MATCH_SIZE_HEADER),
-        S3Consts.IF_MATCH_SIZE_HEADER + " header", keyPath);
-  }
-
-  /**
-   * Parses an expected object size condition.
-   * @param value the size value, or null for no size condition
-   * @param name name of the header or element, used in the error message
-   * @param resource resource reported in the error
-   * @return the size, or null if value is null
-   * @throws OS3Exception InvalidArgument if value is not a non-negative integer
-   */
-  static Long parseExpectedSize(String value, String name, String resource) throws OS3Exception {
+    String value = headers.getHeaderString(S3Consts.IF_MATCH_SIZE_HEADER);
     if (value == null) {
       return null;
     }
@@ -200,8 +188,8 @@ final class S3ConditionalRequest {
       size = -1;
     }
     if (size < 0) {
-      OS3Exception ex = newError(INVALID_ARGUMENT, resource);
-      ex.setErrorMessage(name + " must be a non-negative integer.");
+      OS3Exception ex = newError(INVALID_ARGUMENT, keyPath);
+      ex.setErrorMessage(S3Consts.IF_MATCH_SIZE_HEADER + " header must be a non-negative integer.");
       throw ex;
     }
     return size;

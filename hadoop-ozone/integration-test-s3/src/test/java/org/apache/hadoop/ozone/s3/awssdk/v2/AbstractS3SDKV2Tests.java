@@ -28,7 +28,6 @@ import static org.apache.http.HttpStatus.SC_OK;
 import static org.apache.http.HttpStatus.SC_PARTIAL_CONTENT;
 import static org.apache.http.HttpStatus.SC_REQUESTED_RANGE_NOT_SATISFIABLE;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1165,32 +1164,6 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     DeleteObjectResponse response = s3Client.deleteObject(b -> b.bucket(bucketName).key(keyName).ifMatchSize(0L));
 
     assertEquals(204, response.sdkHttpResponse().statusCode());
-  }
-
-  @Test
-  public void testDeleteObjectsWithSize() {
-    final String bucketName = getBucketName();
-    final String matchingKey = getKeyName() + "-matching";
-    final String mismatchingKey = getKeyName() + "-mismatching";
-    final String eTagMismatchingKey = getKeyName() + "-etag-mismatching";
-    final String content = "bar";
-    s3Client.createBucket(b -> b.bucket(bucketName));
-    PutObjectResponse matching =
-        s3Client.putObject(b -> b.bucket(bucketName).key(matchingKey), RequestBody.fromString(content));
-    s3Client.putObject(b -> b.bucket(bucketName).key(mismatchingKey), RequestBody.fromString(content));
-    s3Client.putObject(b -> b.bucket(bucketName).key(eTagMismatchingKey), RequestBody.fromString(content));
-
-    DeleteObjectsResponse response = s3Client.deleteObjects(b -> b.bucket(bucketName).delete(d -> d.objects(
-        ObjectIdentifier.builder().key(matchingKey).eTag(matching.eTag()).size((long) content.length()).build(),
-        ObjectIdentifier.builder().key(mismatchingKey).size(content.length() + 1L).build(),
-        ObjectIdentifier.builder().key(eTagMismatchingKey).eTag("\"wrong\"").size((long) content.length()).build())));
-
-    assertThat(response.deleted()).extracting(DeletedObject::key).containsExactly(matchingKey);
-    assertThat(response.errors()).extracting(S3Error::key, S3Error::code).containsExactly(
-        tuple(mismatchingKey, "PreconditionFailed"), tuple(eTagMismatchingKey, "PreconditionFailed"));
-    assertThrows(NoSuchKeyException.class, () -> s3Client.headObject(b -> b.bucket(bucketName).key(matchingKey)));
-    s3Client.headObject(b -> b.bucket(bucketName).key(mismatchingKey));
-    s3Client.headObject(b -> b.bucket(bucketName).key(eTagMismatchingKey));
   }
 
   @Test
