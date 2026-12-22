@@ -1879,6 +1879,11 @@ public class KeyLifecycleService extends BackgroundService {
     this.cachedDirMaxCount = count;
   }
 
+  @VisibleForTesting
+  public void setMaxKeysProcessedPerState(long count) {
+    this.maxKeysProcessedPerState = count;
+  }
+
   // Returns the test-injected OzoneTrash if set, otherwise the live instance
   // from OzoneManager. This is needed because startTrashEmptier() runs after
   // keyManager.start() in all OzoneManager startup paths, so the field cannot
