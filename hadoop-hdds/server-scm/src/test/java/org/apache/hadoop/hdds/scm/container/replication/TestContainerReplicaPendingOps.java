@@ -321,6 +321,44 @@ public class TestContainerReplicaPendingOps {
   }
 
   @Test
+  public void testDeleteTimeoutCountedOncePerScheduledOp() {
+    ContainerID ratisContainer = ContainerID.valueOf(1);
+    ContainerID ecContainer = ContainerID.valueOf(2);
+    DeleteContainerCommand ecDeleteCmd = new DeleteContainerCommand(ecContainer, false);
+    ecDeleteCmd.setReplicaIndex(1);
+    pendingOps.scheduleDeleteReplica(ratisContainer, dn1, 0, deleteCmd, deadline);
+    pendingOps.scheduleDeleteReplica(ecContainer, dn2, 1, ecDeleteCmd, deadline);
+
+    for (int scan = 1; scan <= 3; scan++) {
+      clock.set(Instant.ofEpochMilli(deadline + scan));
+      pendingOps.removeExpiredEntries();
+      assertEquals(1, metrics.getReplicaDeleteTimeoutTotal(), "RATIS timeout count after scan " + scan);
+      assertEquals(1, metrics.getEcReplicaDeleteTimeoutTotal(), "EC timeout count after scan " + scan);
+    }
+
+    assertTrue(isOpPresent(pendingOps.getPendingOps(ratisContainer), dn1, 0, DELETE));
+    assertTrue(isOpPresent(pendingOps.getPendingOps(ecContainer), dn2, 1, DELETE));
+
+    long newDeadline = clock.millis() + 1000;
+    pendingOps.scheduleDeleteReplica(ratisContainer, dn1, 0, deleteCmd, newDeadline);
+    List<ContainerReplicaOp> ops = pendingOps.getPendingOps(ratisContainer);
+    assertEquals(1, ops.size());
+    assertTrue(isOpPresent(ops, dn1, 0, DELETE));
+    assertEquals(newDeadline, ops.get(0).getDeadlineEpochMillis());
+
+    pendingOps.removeExpiredEntries();
+    assertEquals(1, metrics.getReplicaDeleteTimeoutTotal());
+    assertEquals(1, metrics.getEcReplicaDeleteTimeoutTotal());
+
+    for (int scan = 1; scan <= 2; scan++) {
+      clock.set(Instant.ofEpochMilli(newDeadline + scan));
+      pendingOps.removeExpiredEntries();
+      assertEquals(2, metrics.getReplicaDeleteTimeoutTotal(), "RATIS timeout count after rescheduling, scan " + scan);
+      assertEquals(1, metrics.getEcReplicaDeleteTimeoutTotal(), "EC timeout count after rescheduling, scan " + scan);
+    }
+  }
+
+  @Test
   public void testReplicationMetrics() {
     long expiry = clock.millis() + 1000;
     pendingOps.scheduleDeleteReplica(ContainerID.valueOf(1), dn1, 1, deleteCmd, expiry);
@@ -435,6 +473,12 @@ public class TestContainerReplicaPendingOps {
     verify(subscriber1, times(1)).opCompleted(deleteOp, containerID, true);
     verify(subscriber2, times(1)).opCompleted(addOp, containerID, true);
     verify(subscriber2, times(1)).opCompleted(deleteOp, containerID, true);
+
+    pendingOps.removeExpiredEntries();
+    verify(subscriber1, times(1)).opCompleted(addOp, containerID, true);
+    verify(subscriber1, times(2)).opCompleted(deleteOp, containerID, true);
+    verify(subscriber2, times(1)).opCompleted(addOp, containerID, true);
+    verify(subscriber2, times(2)).opCompleted(deleteOp, containerID, true);
   }
 
   @Test
