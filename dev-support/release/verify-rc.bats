@@ -156,6 +156,99 @@ setup() {
   assert_line --regexp '^checksums +PASS .*ozone-9.9.9-src.tar.gz'
 }
 
+# Signs two fake tarballs with a new key of type $1 and writes their .sha512
+# and .mds; KEYS has the public key of type $2 (default: the signer's).
+make_signed_rc() {
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$t/src"
+  new_key "$t/signer" "$1"
+  if [ -n "${2:-}" ]; then
+    new_key "$t/other" "$2"
+    gpg --homedir "$t/other" --batch --armor --export > "$t/KEYS"
+  else
+    gpg --homedir "$t/signer" --batch --armor --export > "$t/KEYS"
+  fi
+  for f in ozone-9.9.9-src.tar.gz ozone-9.9.9.tar.gz; do
+    echo "$f" > "$t/src/$f"
+    gpg --homedir "$t/signer" --batch --quiet --pinentry-mode loopback --passphrase '' \
+      --armor --detach-sign -o "$t/src/$f.asc" "$t/src/$f"
+    echo "$(sha512_hex "$t/src/$f" 2>/dev/null)  $f" > "$t/src/$f.sha512"
+    (cd "$t/src" && gpg --batch --print-mds "$f" > "$f.mds")
+  done
+  gpgconf --homedir "$t/signer" --kill gpg-agent || true
+  KEYS_URL="file://$t/KEYS"
+  parse_args --only signatures,checksums --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+}
+
+new_key() {  # $1 = gpg home, $2 = key type
+  mkdir -p "$1"
+  chmod 700 "$1"
+  gpg --homedir "$1" --batch --quiet --pinentry-mode loopback --passphrase '' \
+    --quick-gen-key "Test RM <rm@example.org>" "$2" sign never
+  gpgconf --homedir "$1" --kill gpg-agent || true
+}
+
+@test "a good signature is PASS and names the signer" {
+  make_signed_rc ed25519
+  check_signatures
+  run print_summary
+  assert_line --regexp '^signatures +PASS +ozone-9.9.9-src.tar.gz: signed by Test RM'
+  assert_line --regexp '^signatures +PASS +ozone-9.9.9.tar.gz: signed by Test RM'
+  refute_line --regexp '^signatures +(FAIL|WARNING)'
+}
+
+@test "a signature with an RSA key shorter than 4096 bits is WARNING" {
+  make_signed_rc rsa2048
+  check_signatures
+  run print_summary
+  assert_line --regexp '^signatures +PASS +ozone-9.9.9.tar.gz: .*RSA 2048 bits'
+  assert_line --regexp '^signatures +WARNING +ozone-9.9.9.tar.gz: RSA key shorter than 4096 bits \(2048\)'
+}
+
+@test "a changed tarball fails the signature check" {
+  make_signed_rc ed25519
+  echo changed >> "$t/src/ozone-9.9.9.tar.gz"
+  check_signatures
+  run print_summary
+  assert_line --regexp '^signatures +FAIL +bad, unknown, expired or revoked signature: ozone-9.9.9.tar.gz$'
+  assert_line --regexp '^signatures +PASS +ozone-9.9.9-src.tar.gz'
+}
+
+@test "a signature by a key that is not in KEYS is FAIL" {
+  make_signed_rc ed25519 ed25519
+  check_signatures
+  run print_summary
+  assert_line --regexp '^signatures +FAIL +bad, unknown, expired or revoked signature: ozone-9.9.9-src.tar.gz$'
+  refute_line --regexp '^signatures +PASS'
+}
+
+@test "matching .sha512 and .mds are PASS, a changed tarball is FAIL" {
+  make_signed_rc ed25519
+  echo changed >> "$t/src/ozone-9.9.9.tar.gz"
+  check_checksums
+  run print_summary
+  assert_line --regexp '^checksums +PASS +ozone-9.9.9-src.tar.gz: .sha512 and .mds match$'
+  assert_line --regexp '^checksums +FAIL +ozone-9.9.9.tar.gz: SHA512 does not match'
+}
+
+@test "a .sha512 with the right sum for another file name is FAIL" {
+  make_signed_rc ed25519
+  sed -i.bak 's/ozone-9.9.9.tar.gz$/other.tar.gz/' "$t/src/ozone-9.9.9.tar.gz.sha512"
+  check_checksums
+  run print_summary
+  assert_line --regexp '^checksums +FAIL +ozone-9.9.9.tar.gz.sha512 is for other.tar.gz'
+}
+
+@test "an .mds that does not match is FAIL" {
+  make_signed_rc ed25519
+  (cd "$t/src" && gpg --batch --print-mds ozone-9.9.9-src.tar.gz > ozone-9.9.9.tar.gz.mds)
+  check_checksums
+  run print_summary
+  assert_line --regexp '^checksums +FAIL +ozone-9.9.9.tar.gz: SHA512 in ozone-9.9.9.tar.gz.mds does not match'
+  assert_line --regexp '^checksums +PASS +ozone-9.9.9-src.tar.gz'
+}
+
 @test "classify files that are only in the src tarball" {
   run classify_tarball_only licenses/LICENSE-guava.txt
   assert_output LICENSE
