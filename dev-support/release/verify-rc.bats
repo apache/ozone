@@ -230,6 +230,22 @@ setup() {
   assert_failure
 }
 
+@test "KEYS and the keyring are fresh when the work dir is reused" {
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$t/src" "$t/w"
+  echo new > "$t/KEYS"
+  KEYS_URL="file://$t/KEYS"
+  parse_args --only signatures --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+  echo old > "$t/w/KEYS"
+  mkdir -p "$t/w/gnupg"
+  touch "$t/w/gnupg/old-keyring"
+  check_signatures
+  [ "$(cat "$t/w/KEYS")" = new ]
+  # a key removed from KEYS must not stay trusted
+  [ ! -e "$t/w/gnupg/old-keyring" ]
+}
+
 @test "an armored signed message is not a detached signature" {
   printf -- '-----BEGIN PGP MESSAGE-----\nabc\n' > "${BATS_TEST_TMPDIR}/m.asc"
   run is_detached_signature "${BATS_TEST_TMPDIR}/m.asc"

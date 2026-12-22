@@ -358,15 +358,18 @@ check_signatures() {
   ensure_artifacts
   local gnupg="${WORK_DIR}/gnupg"
   local keys="${WORK_DIR}/KEYS"
+  if [[ -d "${gnupg}" ]]; then
+    gpgconf --homedir "${gnupg}" --kill gpg-agent >/dev/null 2>&1 || true
+    rm -rf "${gnupg}"
+  fi
   mkdir -p "${gnupg}"
   chmod 700 "${gnupg}"
-  if [[ ! -s "${keys}" ]]; then
-    if ! run_cmd curl -fsSL -o "${keys}.part" "${KEYS_URL}"; then
-      rm -f "${keys}.part"
-      die "cannot download ${KEYS_URL}"
-    fi
-    mv "${keys}.part" "${keys}"
+  # Always downloaded again: the release manager may have just added a key.
+  if ! run_cmd curl -fsSL -o "${keys}.part" "${KEYS_URL}"; then
+    rm -f "${keys}.part"
+    die "cannot download ${KEYS_URL}"
   fi
+  mv "${keys}.part" "${keys}"
   # Some old keys in KEYS may fail to import, that is not an error here.
   run_cmd gpg --homedir "${gnupg}" --batch --quiet --import "${keys}" 2>/dev/null || true
 
