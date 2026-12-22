@@ -70,6 +70,14 @@ setup() {
   assert_output --partial 'no check selected'
 }
 
+@test "grep_or_none fails only on a grep error, not on no match" {
+  : > "${BATS_TEST_TMPDIR}/empty"
+  run grep_or_none x "${BATS_TEST_TMPDIR}/empty"
+  assert_success
+  run grep_or_none x "${BATS_TEST_TMPDIR}/nowhere"
+  assert_failure
+}
+
 @test "exit_status is 1 only when a FAIL is recorded" {
   record a PASS ok
   record b WARNING short key
@@ -415,7 +423,7 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   assert_line --regexp '^src +FAIL +binary files not in ozone-9.9.9-RC0: blob.bin$'
 }
 
-@test "a jar missing from jar-report.txt is FAIL, an extra one in it is WARNING" {
+@test "a jar missing from jar-report.txt or no jar-report.txt is FAIL, an extra jar in it is WARNING" {
   make_fake_rc hdds-common-9.9.9.jar
   echo share/ozone/lib/missing.jar >> "$t/s/ozone-9.9.9-src/hadoop-ozone/dist/src/main/license/jar-report.txt"
   COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
@@ -431,6 +439,13 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   check_bin
   run print_summary
   assert_line --regexp '^bin +FAIL +jars not in jar-report.txt, check that LICENSE covers them: share/ozone/lib/unlisted.jar$'
+  rm "$t/s/ozone-9.9.9-src/hadoop-ozone/dist/src/main/license/jar-report.txt"
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
+  ARTIFACTS_FETCHED="" SRC_STATE="" BIN_STATE=""
+  ensure_artifacts
+  check_bin
+  run print_summary
+  assert_line --regexp '^bin +FAIL +jar-report.txt not compared: not in the src tarball$'
 }
 
 @test "bin tarball problems are FAIL and there is no PASS" {

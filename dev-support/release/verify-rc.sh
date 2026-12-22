@@ -22,6 +22,12 @@
 #
 # Run it from a git checkout of Ozone (master recommended), not from the RC's
 # src tarball. See usage() for options.
+#
+# Exit codes: a check records FAIL only when the RC's own files are wrong
+# (missing, bad signature or checksum, unexpected content). Anything that
+# stops the script from judging them, like bad arguments, a network, disk or
+# tool error, or a source without the tarballs, exits 2 instead, so a local
+# problem is never reported as a bad RC.
 
 CHECKS="signatures checksums src tag bin"
 KEYS_URL="https://dist.apache.org/repos/dist/release/ozone/KEYS"
@@ -49,8 +55,8 @@ Options:
 
 Checks: ${CHECKS// /,}
 
-Exit codes: 0 no FAIL, 1 at least one FAIL, 2 execution error
-(bad arguments, missing tool, download or network failure).
+Exit codes: 0 no FAIL, 1 at least one FAIL, 2 the RC could not be checked
+(bad arguments, wrong version or rc, missing tool, network or disk error).
 USAGE
 }
 
@@ -650,7 +656,7 @@ check_src() {
 
   (cd "${SRC_DIR}" && find . -name pom.xml.versionsBackup | sed 's|^\./||') > "${out}/versions-backup.txt"
   (cd "${WORK_DIR}/src" && find . -name '._*' | sed 's|^\./||') > "${out}/apple-double.txt"
-  (cd "${SRC_DIR}" && grep -rl --include=pom.xml -e '-SNAPSHOT' . | sed 's|^\./||') > "${out}/snapshot-poms.txt" || true
+  (cd "${SRC_DIR}" && grep_or_none -rl --include=pom.xml -e '-SNAPSHOT' . | sed 's|^\./||') > "${out}/snapshot-poms.txt"
   if [[ -s "${out}/versions-backup.txt" ]]; then
     record src FAIL "pom.xml.versionsBackup files: $(short_list "${out}/versions-backup.txt")"
   fi
@@ -792,12 +798,19 @@ ensure_bin() {
   BIN_STATE=ok
 }
 
+# grep that fails only on an error (exit 2), not when nothing matches (exit 1).
+grep_or_none() {
+  local rc=0
+  grep "$@" || rc=$?
+  [[ ${rc} -le 1 ]]
+}
+
 # Lists the jars of a distribution without versions, the same way as
 # hadoop-ozone/dist/src/main/license/update-jar-report.sh.
 jar_report() {
   (cd "$1" && find . -type f -name "*.jar" | cut -c3- \
     | perl -wpl -e 's/-[0-9]+(\.[0-9]+)*(-([0-9a-z]+-)?SNAPSHOT)?+//g; s/\.v\d+\.jar/.jar/g;' \
-    | { grep -v -e jacoco -e hdds-test-utils || true; } | sort)
+    | grep_or_none -v -e jacoco -e hdds-test-utils | sort)
 }
 
 check_bin() {
@@ -834,7 +847,7 @@ check_bin() {
   if [[ "${count}" -eq 0 ]]; then
     record bin FAIL "no hdds-* or ozone-* jars in share/ozone/lib"
   else
-    { grep -v -e "-${VERSION}\.jar\$" "${out}/ozone-jars.txt" || true; } > "${out}/wrong-version.txt"
+    grep_or_none -v -e "-${VERSION}\.jar\$" "${out}/ozone-jars.txt" > "${out}/wrong-version.txt"
     if [[ -s "${out}/wrong-version.txt" ]]; then
       record bin FAIL "Ozone jars not at version ${VERSION}: $(short_list "${out}/wrong-version.txt")"
     fi
