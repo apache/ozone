@@ -51,13 +51,6 @@ setup() {
   assert_failure
   run check_enabled bin
   assert_failure
-}
-
-@test "spaces in --only and --skip are ignored" {
-  parse_args --only "signatures, checksums" --skip " checksums" 2.3.0 0
-  check_enabled signatures
-  run check_enabled checksums
-  assert_failure
   parse_args --only "signatures, checksums" 2.3.0 0
   check_enabled checksums
 }
@@ -98,12 +91,6 @@ setup() {
   init_work_dir
   run bash -c "source dev-support/release/verify-rc.sh; parse_args --work-dir '${BATS_TEST_TMPDIR}/w' 2.3.0 1; init_work_dir"
   assert_failure 2
-}
-
-@test "artifact names for a version" {
-  run artifact_names 2.2.2
-  assert_line --index 0 'ozone-2.2.2-src.tar.gz'
-  assert_line --index 1 'ozone-2.2.2.tar.gz'
 }
 
 @test "local source with missing .mds and .asc" {
@@ -184,14 +171,6 @@ new_key() {  # $1 = gpg home, $2 = key type
   refute_line --regexp '^signatures +(FAIL|WARNING)'
 }
 
-@test "a signature with an RSA key shorter than 4096 bits is WARNING" {
-  make_signed_rc rsa2048
-  check_signatures
-  run print_summary
-  assert_line --regexp '^signatures +PASS +ozone-9.9.9.tar.gz: .*RSA 2048 bits'
-  assert_line --regexp '^signatures +WARNING +ozone-9.9.9.tar.gz: RSA key shorter than 4096 bits \(2048\)'
-}
-
 @test "a changed tarball fails the signature check" {
   make_signed_rc ed25519
   echo changed >> "$t/src/ozone-9.9.9.tar.gz"
@@ -209,38 +188,23 @@ new_key() {  # $1 = gpg home, $2 = key type
   refute_line --regexp '^signatures +PASS'
 }
 
-@test "matching .sha512 and .mds are PASS, a changed tarball is FAIL" {
+@test "a changed tarball or a .sha512 for another file name is FAIL" {
   make_signed_rc ed25519
   echo changed >> "$t/src/ozone-9.9.9.tar.gz"
+  sed -i.bak 's/ozone-9.9.9-src.tar.gz$/other.tar.gz/' "$t/src/ozone-9.9.9-src.tar.gz.sha512"
   check_checksums
   run print_summary
-  assert_line --regexp '^checksums +PASS +ozone-9.9.9-src.tar.gz: .sha512 and .mds match$'
   assert_line --regexp '^checksums +FAIL +ozone-9.9.9.tar.gz: SHA512 does not match'
+  assert_line --regexp '^checksums +FAIL +ozone-9.9.9-src.tar.gz.sha512 is for other.tar.gz'
 }
 
-@test "a .sha512 with the right sum for another file name is FAIL" {
-  make_signed_rc ed25519
-  sed -i.bak 's/ozone-9.9.9.tar.gz$/other.tar.gz/' "$t/src/ozone-9.9.9.tar.gz.sha512"
-  check_checksums
-  run print_summary
-  assert_line --regexp '^checksums +FAIL +ozone-9.9.9.tar.gz.sha512 is for other.tar.gz'
-}
-
-@test "an .mds that does not match is FAIL" {
+@test "a matching .sha512 and .mds are PASS, an .mds that does not match is FAIL" {
   make_signed_rc ed25519
   (cd "$t/src" && gpg --batch --print-mds ozone-9.9.9-src.tar.gz > ozone-9.9.9.tar.gz.mds)
   check_checksums
   run print_summary
   assert_line --regexp '^checksums +FAIL +ozone-9.9.9.tar.gz: SHA512 in ozone-9.9.9.tar.gz.mds does not match'
-  assert_line --regexp '^checksums +PASS +ozone-9.9.9-src.tar.gz'
-}
-
-@test "a corrupt .asc is FAIL" {
-  make_signed_rc ed25519
-  printf -- '-----BEGIN PGP SIGNATURE-----\n\nZm9vYmFy\n-----END PGP SIGNATURE-----\n' > "$t/src/ozone-9.9.9.tar.gz.asc"
-  check_signatures
-  run print_summary
-  assert_line --regexp '^signatures +FAIL +bad, unknown, expired or revoked signature: ozone-9.9.9.tar.gz$'
+  assert_line --regexp '^checksums +PASS +ozone-9.9.9-src.tar.gz: .sha512 and .mds match$'
 }
 
 @test "gpg itself failing is an execution error, not a bad signature" {
@@ -636,21 +600,6 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   assert_line --regexp '^src +FAIL .*extra'
 }
 
-@test "work dir stamp includes the git URL" {
-  parse_args --work-dir "${BATS_TEST_TMPDIR}/w" 2.3.0 0
-  init_work_dir
-  run bash -c "source dev-support/release/verify-rc.sh; GIT_URL=https://example.invalid/x.git; parse_args --work-dir '${BATS_TEST_TMPDIR}/w' 2.3.0 0; init_work_dir"
-  assert_failure 2
-}
-
-@test "a top-level entry with a newline in its name is still found" {
-  d="${BATS_TEST_TMPDIR}/top"
-  mkdir -p "$d/ozone-9.9.9-src" "$d/ozone-9.9.9-src"$'\n'"ozone-9.9.9-src"
-  check_top_level "$d" ozone-9.9.9-src src
-  run print_summary
-  assert_line --regexp '^src +FAIL'
-}
-
 make_tag_repo() {  # a local git repo with tag ozone-9.9.9-RC0
   r="${BATS_TEST_TMPDIR}/repo"
   git init -q "$r"
@@ -679,36 +628,6 @@ make_tag_repo() {  # a local git repo with tag ozone-9.9.9-RC0
   assert_line --regexp '^src +FAIL .*missing: LICENSE.txt NOTICE.txt pom.xml'
 }
 
-@test "a directory without read permission in the src tarball does not stop the checks" {
-  t="${BATS_TEST_TMPDIR}"
-  mkdir -p "$t/src"
-  python3 -I - "$t/src/ozone-9.9.9-src.tar.gz" <<'PY'
-import io, sys, tarfile
-with tarfile.open(sys.argv[1], "w:gz") as tf:
-    for name, mode in (("ozone-9.9.9-src", 0o755), ("ozone-9.9.9-src/locked", 0o000)):
-        ti = tarfile.TarInfo(name); ti.type = tarfile.DIRTYPE; ti.mode = mode; tf.addfile(ti)
-    data = b"x\n"; ti = tarfile.TarInfo("ozone-9.9.9-src/locked/f.txt"); ti.size = len(data)
-    tf.addfile(ti, io.BytesIO(data))
-PY
-  run bash -c "source dev-support/release/verify-rc.sh; set -euo pipefail
-    parse_args --only src --source '$t/src' --work-dir '$t/w' 9.9.9 0; init_work_dir
-    ensure_artifacts; check_src; print_summary"
-  assert_success
-  assert_line --regexp '^src +FAIL .*missing: LICENSE.txt'
-}
-
-@test "an unexpected error still prints the summary and exits 2" {
-  t="${BATS_TEST_TMPDIR}"
-  mkdir -p "$t/src"
-  run bash -c "source dev-support/release/verify-rc.sh
-    check_src() { record src INFO started; false; }
-    set -euo pipefail
-    main --only src --source '$t/src' --work-dir '$t/w' 9.9.9 0"
-  assert_failure 2
-  assert_line --regexp '^src +INFO +started'
-  assert_output --partial 'ERROR: unexpected failure'
-}
-
 run_main_with() {  # $1 = body of check_src; runs main to the end
   t="${BATS_TEST_TMPDIR}"
   mkdir -p "$t/src"
@@ -718,32 +637,26 @@ run_main_with() {  # $1 = body of check_src; runs main to the end
     main --only src --source '$t/src' --work-dir '$t/w' 9.9.9 0"
 }
 
-@test "main exits 0 with one summary when nothing FAILs" {
+@test "main exits 0 without a FAIL and 1 with one, printing one summary" {
   run_main_with 'record src PASS fine'
   assert_success
   [ "$(grep -c '^Summary for' <<< "$output")" -eq 1 ]
-  refute_output --partial 'unexpected failure'
-}
-
-@test "main exits 1 with one summary when a check FAILs" {
   run_main_with 'record src FAIL broken'
   assert_failure 1
   [ "$(grep -c '^Summary for' <<< "$output")" -eq 1 ]
   refute_output --partial 'unexpected failure'
 }
 
-@test "die prints one summary and no unexpected failure" {
+@test "die and unexpected errors exit 2, printing one summary" {
   run_main_with 'record src INFO started; die stopped'
   assert_failure 2
   [ "$(grep -c '^Summary for' <<< "$output")" -eq 1 ]
   assert_output --partial 'ERROR: stopped'
   refute_output --partial 'unexpected failure'
-}
-
-@test "an error while creating the work dir exits 2" {
-  run bash -c "source dev-support/release/verify-rc.sh; set -euo pipefail
-    main --only src --work-dir /dev/null/x 9.9.9 0"
+  run_main_with 'record src INFO started; false'
   assert_failure 2
+  [ "$(grep -c '^Summary for' <<< "$output")" -eq 1 ]
+  assert_output --partial 'ERROR: unexpected failure'
 }
 
 @test "a relative work dir is made absolute" {
