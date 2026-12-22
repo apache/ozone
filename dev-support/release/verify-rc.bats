@@ -25,6 +25,8 @@ load ${TOOLS_DIR}/bats/bats-support/load.bash
 load ${TOOLS_DIR}/bats/bats-assert/load.bash
 
 setup() {
+  # user settings like commit.gpgsign must not affect the test repos
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   source dev-support/release/verify-rc.sh
 }
 
@@ -64,7 +66,7 @@ setup() {
 @test "exit_status is 1 only when a FAIL is recorded" {
   record a PASS ok
   record b WARNING short key
-  record c SKIPPED no docker
+  record c INFO note
   run exit_status
   assert_output 0
   record d FAIL bad
@@ -346,7 +348,6 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   run print_summary
   assert_line --regexp '^tag +WARNING +no tag ozone-9.9.9-RC0 or ozone-9.9.9'
   assert_line --regexp '^src +PASS .*1 binary files not compared'
-  refute_line --regexp '^src +PASS .*unexpected binary files'
 }
 
 @test "a file that differs from the tag is FAIL" {

@@ -181,7 +181,7 @@ init_work_dir() {
     WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/verify-rc.XXXXXX")"
   fi
   mkdir -p "${WORK_DIR}"
-  WORK_DIR="$(cd "${WORK_DIR}" && pwd)"
+  WORK_DIR="$(cd "${WORK_DIR}" >/dev/null && pwd)"
   local stamp="${WORK_DIR}/.verify-rc"
   local expected
   expected="$(printf 'version=%s\nrc=%s\nsource=%s\ngit=%s\n' "${VERSION}" "${RC}" "${SOURCE}" "${GIT_URL}")"
@@ -385,7 +385,7 @@ check_signatures() {
     die "no key imported from ${KEYS_URL}"
   fi
 
-  local name file asc status fpr pk_algo info len uid
+  local name file asc log status fpr pk_algo info len uid
   for name in $(artifact_names "${VERSION}"); do
     file="${DL_DIR}/${name}"
     asc="${file}.asc"
@@ -397,13 +397,16 @@ check_signatures() {
       record signatures FAIL "${name}.asc is not a detached ASCII-armored signature"
       continue
     fi
-    status="$(run_cmd gpg --homedir "${gnupg}" --batch --status-fd 1 --verify "${asc}" "${file}" 2>"${WORK_DIR}/gpg.log")" || true
+    log="${WORK_DIR}/gpg-${name}.log"
+    status="$(run_cmd gpg --homedir "${gnupg}" --batch --status-fd 1 --verify "${asc}" "${file}" 2>"${log}")" || true
     # No signature looked at and an error, or no output at all: gpg itself is broken.
     if [[ "${status}" != *"[GNUPG:] NEWSIG"* ]] && [[ -z "${status}" || "${status}" == *"[GNUPG:] ERROR "* ]]; then
-      cat "${WORK_DIR}/gpg.log" >&2
+      cat "${log}" >&2
       die "gpg could not verify ${name}, see the gpg output above"
     fi
     if ! signature_status_ok "${status}"; then
+      # gpg tells why: unknown key (not in KEYS), bad signature, expired key...
+      cat "${log}" >&2
       record signatures FAIL "bad, unknown, expired or revoked signature: ${name}"
       continue
     fi
@@ -820,8 +823,15 @@ check_bin() {
 
   # A jar missing from jar-report.txt may be missing from LICENSE too; one
   # listed but not shipped only makes LICENSE longer.
-  if ensure_src; then
-    tr -d ' \t\r' < "${SRC_DIR}/hadoop-ozone/dist/src/main/license/jar-report.txt" | LC_ALL=C sort -u > "${out}/jar-report.txt"
+  local report
+  if ! ensure_src; then
+    record bin FAIL "jar-report.txt not compared: src tarball not available"
+    failed=1
+  elif report="${SRC_DIR}/hadoop-ozone/dist/src/main/license/jar-report.txt"; [[ ! -f "${report}" ]]; then
+    record bin FAIL "jar-report.txt not compared: not in the src tarball"
+    failed=1
+  else
+    tr -d ' \t\r' < "${report}" | LC_ALL=C sort -u > "${out}/jar-report.txt"
     jar_report "${BIN_DIR}" | LC_ALL=C sort -u > "${out}/jars.txt"
     LC_ALL=C comm -13 "${out}/jar-report.txt" "${out}/jars.txt" > "${out}/not-in-report.txt"
     LC_ALL=C comm -23 "${out}/jar-report.txt" "${out}/jars.txt" > "${out}/not-shipped.txt"
@@ -833,9 +843,6 @@ check_bin() {
       record bin WARNING "jars in jar-report.txt but not in the tarball: $(short_list "${out}/not-shipped.txt")"
       warned=1
     fi
-  else
-    record bin FAIL "jar-report.txt not compared: src tarball not available"
-    failed=1
   fi
 
   if [[ ${failed} -eq 0 ]] && [[ ${warned} -eq 0 ]]; then
