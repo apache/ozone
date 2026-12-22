@@ -209,6 +209,9 @@ setup() {
   echo '<project/>' > "$t/s/ozone-9.9.9-src/pom.xml"
   xattr -w com.example.test 1 "$t/s/ozone-9.9.9-src/pom.xml"
   tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
+  # a repo without the tag, so the test needs no network
+  git init -q --bare "$t/repo.git"
+  GIT_URL="$t/repo.git"
   parse_args --only src --source "$t/src" --work-dir "$t/w" 9.9.9 0
   init_work_dir
   ensure_artifacts
