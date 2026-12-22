@@ -68,6 +68,7 @@ import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolPro
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ContainerBalancerStatusInfoResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.DecommissionScmResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.DecommissionScmResponseProto.Builder;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.SafeModeRuleStatusProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.StartContainerBalancerResponseProto;
 import org.apache.hadoop.hdds.protocolPB.ReconfigureProtocolPB;
@@ -82,6 +83,7 @@ import org.apache.hadoop.hdds.scm.container.ContainerListResult;
 import org.apache.hadoop.hdds.scm.container.ContainerNotFoundException;
 import org.apache.hadoop.hdds.scm.container.ContainerReplica;
 import org.apache.hadoop.hdds.scm.container.ReplicationManagerReport;
+import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting;
 import org.apache.hadoop.hdds.scm.container.balancer.ContainerBalancer;
 import org.apache.hadoop.hdds.scm.container.balancer.ContainerBalancerConfiguration;
 import org.apache.hadoop.hdds.scm.container.balancer.ContainerBalancerStatusInfo;
@@ -1730,7 +1732,7 @@ public class SCMClientProtocolServer implements
 
     try {
       EligibilityResult result = ReconciliationEligibilityHandler.isEligibleForReconciliation(containerID,
-          getScm().getContainerManager());
+          getScm().getContainerManager(), getScm().getScmNodeManager());
       if (!result.isOk()) {
         switch (result.getResult()) {
         case OK:
@@ -1743,6 +1745,7 @@ public class SCMClientProtocolServer implements
         case INELIGIBLE_REPLICATION_TYPE:
         case NOT_ENOUGH_REQUIRED_NODES:
         case NO_REPLICAS_FOUND:
+        case NO_ELIGIBLE_TARGETS:
           throw new SCMException(result.toString(), ResultCodes.UNSUPPORTED_OPERATION);
         default:
           throw new SCMException("Unknown reconciliation eligibility result " + result, ResultCodes.INTERNAL_ERROR);
@@ -1770,6 +1773,71 @@ public class SCMClientProtocolServer implements
       }
     }
     return failedContainerIDs;
+  }
+
+  @Override
+  public String submitContainerIdExport(ContainerID startContainerId, HddsProtos.LifeCycleState lifeCycleState,
+      SimplifiedContainerHealthStateForReporting healthState, long maxRows, int batchSize, int partSize, 
+      String requestId) throws IOException {
+    getScm().checkAdminAccess(getRemoteUser(), false);
+    final Map<String, String> auditMap = Maps.newHashMap();
+    auditMap.put("startContainerID", String.valueOf(startContainerId));
+    auditMap.put("lifeCycleState", String.valueOf(lifeCycleState));
+    auditMap.put("healthState", String.valueOf(healthState));
+    auditMap.put("maxRows", String.valueOf(maxRows));
+    auditMap.put("batchSize", String.valueOf(batchSize));
+    auditMap.put("partSize", String.valueOf(partSize));
+    auditMap.put("requestId", String.valueOf(requestId));
+    try {
+      final String jobId = scm.getContainerExportManager().submitJob(
+          startContainerId, lifeCycleState, healthState, maxRows, batchSize, partSize, requestId).getId().toString();
+      auditMap.put("jobId", jobId);
+      AUDIT.logWriteSuccess(buildAuditMessageForSuccess(SCMAction.EXPORT_CONTAINER_IDS, auditMap));
+      return jobId;
+    } catch (IllegalArgumentException ex) {
+      AUDIT.logWriteFailure(buildAuditMessageForFailure(SCMAction.EXPORT_CONTAINER_IDS, auditMap, ex));
+      throw new NonRetriableException(ex.getMessage());
+    } catch (SCMException ex) {
+      AUDIT.logWriteFailure(buildAuditMessageForFailure(SCMAction.EXPORT_CONTAINER_IDS, auditMap, ex));
+      if (ex.getResult() == SCMException.ResultCodes.SCM_NOT_LEADER) {
+        // This SCM lost leadership after the request was accepted. SCMException is never retried by the client,
+        // so raise the Ratis not-leader error, which makes the client fail over to the new leader and resubmit.
+        throw scm.getScmHAManager().getRatisServer().triggerNotLeaderException();
+      }
+      throw ex;
+    } catch (IOException ex) {
+      AUDIT.logWriteFailure(buildAuditMessageForFailure(SCMAction.EXPORT_CONTAINER_IDS, auditMap, ex));
+      throw ex;
+    }
+  }
+
+  @Override
+  public GetContainerIdExportStatusResponseProto getContainerIdExportStatus(String jobId) throws IOException {
+    getScm().checkAdminAccess(getRemoteUser(), true);
+    final Map<String, String> auditMap = Maps.newHashMap();
+    auditMap.put("jobId", jobId);
+    final GetContainerIdExportStatusResponseProto jobStatus =
+        scm.getContainerExportManager().getContainerExportStatus(jobId);
+    if (jobStatus == null) {
+      // Jobs are kept in memory by the SCM leader that started them, so after a leader change the new leader does
+      // not know them either.
+      final IOException ex = new NonRetriableException("Container ID export job not found: " + jobId
+          + ". Only the SCM that ran a job knows it, so the job may have been evicted, or this SCM may have restarted"
+          + " or taken over as leader since. A finished export may still be on the SCM that ran it: before submitting"
+          + " the export again, look for a file named *_job" + jobId + ".tar.gz in the exports directory under the"
+          + " SCM DB directory of each SCM.");
+      AUDIT.logReadFailure(buildAuditMessageForFailure(SCMAction.GET_CONTAINER_ID_EXPORT_STATUS, auditMap, ex));
+      throw ex;
+    }
+    AUDIT.logReadSuccess(buildAuditMessageForSuccess(SCMAction.GET_CONTAINER_ID_EXPORT_STATUS, auditMap));
+    final GetContainerIdExportStatusResponseProto.Builder status = jobStatus.toBuilder();
+    if (scm.getHostname() != null) {
+      status.setScmHostname(scm.getHostname());
+    }
+    if (scm.getSCMNodeId() != null) {
+      status.setScmNodeId(scm.getSCMNodeId());
+    }
+    return status.build();
   }
 
   private void persistContainerSuppression(long longContainerID, boolean suppress, SCMAction action)

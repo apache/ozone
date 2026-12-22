@@ -58,8 +58,8 @@ public class ReconDeadNodeHandler extends DeadNodeHandler {
   public void onMessage(final DatanodeDetails datanodeDetails,
                         final EventPublisher publisher) {
 
-    super.onMessage(datanodeDetails, publisher);
     ReconNodeManager nodeManager = (ReconNodeManager) getNodeManager();
+    boolean checkedWithScm = false;
     try {
       List<Node> nodes = scmClient.getNodes();
       Optional<Node> matchedDn = nodes.stream()
@@ -74,11 +74,23 @@ public class ReconDeadNodeHandler extends DeadNodeHandler {
         LOG.warn("Node {} has reached DEAD state, but SCM does not have " +
             "information about it.", datanodeDetails);
       }
-      containerHealthTask.initializeAndRunTask();
-      pipelineSyncTask.initializeAndRunTask();
+      checkedWithScm = true;
     } catch (Exception ioEx) {
       LOG.error("Error trying to verify Node operational state from SCM.",
           ioEx);
+    }
+    // Only now decide on the replicas: Recon learns the operational state of a live node from its
+    // heartbeats, so it can miss that SCM has put the node IN_MAINTENANCE before it stopped.
+    super.onMessage(datanodeDetails, publisher);
+    if (!checkedWithScm) {
+      // As before, skip the tasks when SCM did not answer: the pipeline sync would wait for SCM again.
+      return;
+    }
+    try {
+      containerHealthTask.initializeAndRunTask();
+      pipelineSyncTask.initializeAndRunTask();
+    } catch (Exception e) {
+      LOG.error("Error running the container health and pipeline sync tasks for dead node {}.", datanodeDetails, e);
     }
   }
 }

@@ -208,14 +208,9 @@ public class NSSummaryTaskWithOBS extends NSSummaryTaskDbEventHandler {
 
       String table = omdbUpdateEvent.getTable();
       // A bucket can be deleted and recreated under the same name with a new
-      // objectID. A recreate is always preceded by a delete, so dropping the
-      // cached OmBucketInfo on the delete event is enough for a later key event
-      // to re-read the recreated bucket. Bucket property updates don't change
-      // objectID or layout, so they need not invalidate the cache.
+      // objectID, so keep the cached OmBucketInfo in line with bucketTable events.
       if (table.equals(BUCKET_TABLE)) {
-        if (action == OMDBUpdateEvent.OMDBUpdateAction.DELETE) {
-          invalidateBucketCache(omdbUpdateEvent.getKey());
-        }
+        updateBucketCache(omdbUpdateEvent);
         continue;
       }
 
@@ -252,7 +247,8 @@ public class NSSummaryTaskWithOBS extends NSSummaryTaskDbEventHandler {
             getReconOMMetadataManager().getBucketKey(volumeName, bucketName);
         OmBucketInfo omBucketInfo = lookupBucketCached(bucketDBKey);
 
-        if (omBucketInfo.getBucketLayout() != BUCKET_LAYOUT) {
+        // The Recon OM DB can be ahead of the event, so the bucket may already be deleted.
+        if (omBucketInfo == null || omBucketInfo.getBucketLayout() != BUCKET_LAYOUT) {
           continue;
         }
 

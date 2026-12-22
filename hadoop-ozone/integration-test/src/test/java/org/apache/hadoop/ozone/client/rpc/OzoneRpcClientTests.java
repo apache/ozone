@@ -105,12 +105,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.RandomUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.hdds.client.DefaultReplicationConfig;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
@@ -199,6 +198,7 @@ import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerStateMachine;
+import org.apache.hadoop.ozone.om.service.KeyDeletingService;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocolPB.FaultInjectedOzoneManagerRequestHandler;
 import org.apache.hadoop.ozone.protocolPB.RequestHandler;
@@ -1985,17 +1985,17 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
       throws IOException, InterruptedException, TimeoutException {
     String rootPath = String.format("%s://%s.%s/", OzoneConsts.OZONE_URI_SCHEME, bucketName, volumeName);
     cluster.getConf().set(FS_DEFAULT_NAME_KEY, rootPath);
-    FileSystem fs = FileSystem.get(cluster.getConf());
+    try (FileSystem fs = FileSystem.get(cluster.getConf())) {
+      org.apache.hadoop.fs.Path dir1Path = new org.apache.hadoop.fs.Path(OZONE_URI_DELIMITER, dir1);
+      org.apache.hadoop.fs.Path dir2Path = new org.apache.hadoop.fs.Path(OZONE_URI_DELIMITER, dir2);
 
-    org.apache.hadoop.fs.Path dir1Path = new org.apache.hadoop.fs.Path(OZONE_URI_DELIMITER, dir1);
-    org.apache.hadoop.fs.Path dir2Path = new org.apache.hadoop.fs.Path(OZONE_URI_DELIMITER, dir2);
-
-    fs.delete(dir1Path, false);
-    GenericTestUtils.waitFor((CheckedSupplier<Boolean, IOException>) () -> 1L == getBucketUsedNamespace(volumeName,
-        bucketName), 1000, 30000);
-    fs.delete(dir2Path, false);
-    GenericTestUtils.waitFor((CheckedSupplier<Boolean, IOException>) () -> 0L == getBucketUsedNamespace(volumeName,
-        bucketName), 1000, 30000);
+      fs.delete(dir1Path, false);
+      GenericTestUtils.waitFor((CheckedSupplier<Boolean, IOException>) () -> 1L == getBucketUsedNamespace(volumeName,
+          bucketName), 1000, 30000);
+      fs.delete(dir2Path, false);
+      GenericTestUtils.waitFor((CheckedSupplier<Boolean, IOException>) () -> 0L == getBucketUsedNamespace(volumeName,
+          bucketName), 1000, 30000);
+    }
   }
 
   private void handleNonLegacyBucketDelete(RpcClient client, String volumeName, String bucketName, String dir1,
@@ -3508,10 +3508,9 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
       // Upload part
       byte[] data = generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 1);
-      Pair<String, String> partNameAndETag = uploadPart(bucket, keyName2,
-          uploadId, 1, data);
+      OmMultipartCommitUploadPartInfo partNameAndETag = uploadPart(bucket, keyName2, uploadId, 1, data);
       Map<Integer, String> eTagsMaps = new TreeMap<>();
-      eTagsMaps.put(1, partNameAndETag.getValue());
+      eTagsMaps.put(1, partNameAndETag.getETag());
 
       // Complete multipart upload request
       completeMultipartUpload(bucket2, keyName2, uploadId, eTagsMaps);
@@ -3676,13 +3675,11 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Upload Parts
     Map<Integer, String> eTagsMaps = new TreeMap<>();
     // Uploading part 1 with less than min size
-    Pair<String, String> partNameAndETag = uploadPart(bucket, keyName,
-        uploadID, 1, "data".getBytes(UTF_8));
-    eTagsMaps.put(1, partNameAndETag.getValue());
+    OmMultipartCommitUploadPartInfo partNameAndETag = uploadPart(bucket, keyName, uploadID, 1, "data".getBytes(UTF_8));
+    eTagsMaps.put(1, partNameAndETag.getETag());
 
-    partNameAndETag = uploadPart(bucket, keyName, uploadID, 2,
-        "data".getBytes(UTF_8));
-    eTagsMaps.put(2, partNameAndETag.getValue());
+    partNameAndETag = uploadPart(bucket, keyName, uploadID, 2, "data".getBytes(UTF_8));
+    eTagsMaps.put(2, partNameAndETag.getETag());
 
 
     // Complete multipart upload
@@ -3920,8 +3917,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
         data.length, 1, uploadID);
     ozoneOutputStream.write(data, 0, data.length);
     ozoneOutputStream.getMetadata().put(ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.close();
 
     OmMultipartCommitUploadPartInfo omMultipartCommitUploadPartInfo =
@@ -3931,8 +3927,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     ozoneOutputStream = bucket.createMultipartKey(keyName,
         data.length, 2, omMultipartInfo.getUploadID());
     ozoneOutputStream.getMetadata().put(ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.write(data, 0, data.length);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
@@ -3967,10 +3962,10 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Initiate and upload part
     String uploadID = initiateMultipartUpload(bucket, keyName, anyReplication());
     byte[] data = generateData(5 * 1024 * 1024, (byte) 97);
-    Pair<String, String> partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
+    OmMultipartCommitUploadPartInfo partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
-    partsMap.put(1, partInfo.getValue());
+    partsMap.put(1, partInfo.getETag());
 
     // Complete with If-None-Match semantics (key doesn't exist, should succeed)
     OmMultipartUploadCompleteInfo result = bucket.completeMultipartUpload(
@@ -4003,10 +3998,10 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Initiate and upload part for same key
     String uploadID = initiateMultipartUpload(bucket, keyName, anyReplication());
     byte[] data = generateData(5 * 1024 * 1024, (byte) 97);
-    Pair<String, String> partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
+    OmMultipartCommitUploadPartInfo partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
-    partsMap.put(1, partInfo.getValue());
+    partsMap.put(1, partInfo.getETag());
 
     // Complete with If-None-Match semantics (key exists, should fail)
     OMException omEx = assertThrows(OMException.class,
@@ -4035,10 +4030,10 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Initiate and upload part for same key
     String uploadID = initiateMultipartUpload(bucket, keyName, anyReplication());
     byte[] data = generateData(5 * 1024 * 1024, (byte) 97);
-    Pair<String, String> partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
+    OmMultipartCommitUploadPartInfo partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
-    partsMap.put(1, partInfo.getValue());
+    partsMap.put(1, partInfo.getETag());
 
     // Complete with If-Match semantics (ETag matches, should succeed)
     OmMultipartUploadCompleteInfo result = bucket.completeMultipartUpload(
@@ -4066,10 +4061,10 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Initiate and upload part for same key
     String uploadID = initiateMultipartUpload(bucket, keyName, anyReplication());
     byte[] data = generateData(5 * 1024 * 1024, (byte) 97);
-    Pair<String, String> partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
+    OmMultipartCommitUploadPartInfo partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
-    partsMap.put(1, partInfo.getValue());
+    partsMap.put(1, partInfo.getETag());
 
     // Complete with If-Match semantics (wrong ETag, should fail)
     OMException omEx = assertThrows(OMException.class,
@@ -4093,10 +4088,10 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Initiate and upload part (key doesn't exist)
     String uploadID = initiateMultipartUpload(bucket, keyName, anyReplication());
     byte[] data = generateData(5 * 1024 * 1024, (byte) 97);
-    Pair<String, String> partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
+    OmMultipartCommitUploadPartInfo partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
-    partsMap.put(1, partInfo.getValue());
+    partsMap.put(1, partInfo.getETag());
 
     // Complete with If-Match on non-existent key (should fail)
     OMException omEx = assertThrows(OMException.class,
@@ -4154,17 +4149,17 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
     Map<Integer, String> partsMap = new TreeMap<>();
     String uploadID = initiateMultipartUpload(bucket, keyName, replication);
-    Pair<String, String> partNameAndETag1 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag1 = uploadPart(bucket, keyName,
         uploadID, 1, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(1, partNameAndETag1.getKey());
+    partsMap.put(1, partNameAndETag1.getPartName());
 
-    Pair<String, String> partNameAndETag2 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag2 = uploadPart(bucket, keyName,
         uploadID, 2, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(2, partNameAndETag2.getKey());
+    partsMap.put(2, partNameAndETag2.getPartName());
 
-    Pair<String, String> partNameAndETag3 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag3 = uploadPart(bucket, keyName,
         uploadID, 3, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(3, partNameAndETag3.getKey());
+    partsMap.put(3, partNameAndETag3.getPartName());
 
     OzoneMultipartUploadPartListParts ozoneMultipartUploadPartListParts =
         bucket.listParts(keyName, uploadID, 0, 3);
@@ -4205,17 +4200,17 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
     Map<Integer, String> partsMap = new TreeMap<>();
     String uploadID = initiateMultipartUpload(bucket, keyName, replication);
-    Pair<String, String> partNameAndETag1 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag1 = uploadPart(bucket, keyName,
         uploadID, 1, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(1, partNameAndETag1.getKey());
+    partsMap.put(1, partNameAndETag1.getPartName());
 
-    Pair<String, String> partNameAndETag2 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag2 = uploadPart(bucket, keyName,
         uploadID, 2, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(2, partNameAndETag2.getKey());
+    partsMap.put(2, partNameAndETag2.getPartName());
 
-    Pair<String, String> partNameAndETag3 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag3 = uploadPart(bucket, keyName,
         uploadID, 3, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(3, partNameAndETag3.getKey());
+    partsMap.put(3, partNameAndETag3.getPartName());
 
     OzoneMultipartUploadPartListParts ozoneMultipartUploadPartListParts =
         bucket.listParts(keyName, uploadID, 0, 2);
@@ -4644,20 +4639,18 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // than 5mb
     int length = 0;
     byte[] data = generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, val);
-    Pair<String, String> partNameAndEtag = uploadPart(bucket, keyName, uploadID,
-        1, data);
-    partsMap.put(1, partNameAndEtag.getValue());
+    OmMultipartCommitUploadPartInfo partNameAndEtag = uploadPart(bucket, keyName, uploadID, 1, data);
+    partsMap.put(1, partNameAndEtag.getETag());
     length += data.length;
 
 
     partNameAndEtag = uploadPart(bucket, keyName, uploadID, 2, data);
-    partsMap.put(2, partNameAndEtag.getValue());
+    partsMap.put(2, partNameAndEtag.getETag());
     length += data.length;
 
     String part3 = UUID.randomUUID().toString();
-    partNameAndEtag = uploadPart(bucket, keyName, uploadID, 3, part3.getBytes(
-        UTF_8));
-    partsMap.put(3, partNameAndEtag.getValue());
+    partNameAndEtag = uploadPart(bucket, keyName, uploadID, 3, part3.getBytes(UTF_8));
+    partsMap.put(3, partNameAndEtag.getETag());
     length += part3.getBytes(UTF_8).length;
 
     // Complete multipart upload request
@@ -4731,7 +4724,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     return uploadID;
   }
 
-  private Pair<String, String> uploadPart(OzoneBucket bucket, String keyName,
+  private OmMultipartCommitUploadPartInfo uploadPart(OzoneBucket bucket, String keyName,
                                           String uploadID, int partNumber,
                                           byte[] data) throws Exception {
     OzoneOutputStream ozoneOutputStream = bucket.createMultipartKey(keyName,
@@ -4739,8 +4732,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     ozoneOutputStream.write(data, 0,
         data.length);
     ozoneOutputStream.getMetadata().put(ETAG,
-        DatatypeConverter.printHexBinary(eTagProvider.digest(data))
-            .toLowerCase());
+        Hex.encodeHexString(eTagProvider.digest(data)));
     ozoneOutputStream.close();
 
     OmMultipartCommitUploadPartInfo omMultipartCommitUploadPartInfo =
@@ -4749,8 +4741,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     assertNotNull(omMultipartCommitUploadPartInfo);
     assertNotNull(omMultipartCommitUploadPartInfo.getETag());
     assertNotNull(omMultipartCommitUploadPartInfo.getPartName());
-    return Pair.of(omMultipartCommitUploadPartInfo.getPartName(),
-        omMultipartCommitUploadPartInfo.getETag());
+    return omMultipartCommitUploadPartInfo;
 
   }
 
@@ -5074,8 +5065,6 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     assertNotNull(omKeyInfo);
     assertEquals(expectedCount, omKeyInfo.getKeyLocationVersions().size());
 
-    // Suspend KeyDeletingService to prevent it from purging entries from deleted table
-    cluster.getOzoneManager().getKeyManager().getDeletingService().suspend();
     // ensure flush double buffer for deleted Table
     cluster.getOzoneManager().awaitDoubleBufferFlush();
 
@@ -5094,27 +5083,33 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
       assertNull(repeatedOmKeyInfo);
     }
-    cluster.getOzoneManager().getKeyManager().getDeletingService().resume();
   }
 
   @Test
   public void testOverWriteKeyWithAndWithOutVersioning() throws Exception {
-    String volumeName = UUID.randomUUID().toString();
-    String bucketName = UUID.randomUUID().toString();
-    String keyName = UUID.randomUUID().toString();
+    // Suspend before the overwrite, otherwise KeyDeletingService may purge the old version from deleted table first
+    KeyDeletingService deletingService = cluster.getOzoneManager().getKeyManager().getDeletingService();
+    deletingService.suspend();
+    try {
+      String volumeName = UUID.randomUUID().toString();
+      String bucketName = UUID.randomUUID().toString();
+      String keyName = UUID.randomUUID().toString();
 
-    createRequiredForVersioningTest(volumeName, bucketName, keyName, false);
+      createRequiredForVersioningTest(volumeName, bucketName, keyName, false);
 
-    checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 1);
+      checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 1);
 
 
-    // Versioning turned on
-    volumeName = UUID.randomUUID().toString();
-    bucketName = UUID.randomUUID().toString();
-    keyName = UUID.randomUUID().toString();
+      // Versioning turned on
+      volumeName = UUID.randomUUID().toString();
+      bucketName = UUID.randomUUID().toString();
+      keyName = UUID.randomUUID().toString();
 
-    createRequiredForVersioningTest(volumeName, bucketName, keyName, true);
-    checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 2);
+      createRequiredForVersioningTest(volumeName, bucketName, keyName, true);
+      checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 2);
+    } finally {
+      deletingService.resume();
+    }
   }
 
   @Test
@@ -5355,8 +5350,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     ozoneStreamOutput.write(ByteBuffer.wrap(sampleData), 0,
         valueLength);
     ozoneStreamOutput.getMetadata().put(OzoneConsts.ETAG,
-        DatatypeConverter.printHexBinary(MessageDigest.getInstance(OzoneConsts.MD5_HASH)
-            .digest(sampleData)).toLowerCase());
+        Hex.encodeHexString(MessageDigest.getInstance(OzoneConsts.MD5_HASH).digest(sampleData)));
     ozoneStreamOutput.close();
 
     OzoneMultipartUploadPartListParts parts =

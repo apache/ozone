@@ -48,12 +48,16 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
+import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ipc_.Server;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditMessage;
@@ -61,14 +65,21 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketInfoWithS3Context;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmLCExpiration;
+import org.apache.hadoop.ozone.om.helpers.OmLCRule;
+import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
+import org.apache.hadoop.ozone.om.service.KeyLifecycleServiceConfig;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
 import org.apache.hadoop.ozone.security.STSTokenIdentifier;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
@@ -533,8 +544,10 @@ public class TestOMMetadataReader {
     assertEquals(ResultCodes.PERMISSION_DENIED, ex.getResult());
   }
 
-  @Test
-  public void testListStatusLightUsesListPrefixForAclWhenKeyNameIsAncestorOfListPrefix() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"user", "user/"})
+  public void testListStatusLightUsesListPrefixForAclWhenKeyNameIsAncestorOfListPrefix(String keyName)
+      throws Exception {
     setupStsS3Request();
 
     final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
@@ -544,7 +557,7 @@ public class TestOMMetadataReader {
     final OmKeyArgs args = new OmKeyArgs.Builder()
         .setVolumeName(VOLUME_NAME)
         .setBucketName(BUCKET_NAME)
-        .setKeyName("user")
+        .setKeyName(keyName)
         .setListPrefix("user/foo")
         .build();
 
@@ -566,8 +579,8 @@ public class TestOMMetadataReader {
     final OmKeyArgs args = new OmKeyArgs.Builder()
         .setVolumeName(VOLUME_NAME)
         .setBucketName(BUCKET_NAME)
-        .setKeyName(KEY_PREFIX)
-        .setListPrefix("other/")
+        .setKeyName("user/")
+        .setListPrefix("user-sibling/foo")
         .build();
 
     final OMException ex = assertThrows(
@@ -662,7 +675,7 @@ public class TestOMMetadataReader {
     when(ozoneManager.getVolumeOwner(any(), any(), any())).thenReturn("volume-owner");
     when(ozoneManager.getBucketOwner(any(), any(), any(), any())).thenReturn("bucket-owner");
     when(ozoneManager.getOmRpcServerAddr()).thenReturn(new InetSocketAddress("127.0.0.1", 9874));
-    when(ozoneManager.resolveBucketLink(any(Pair.class)))
+    when(ozoneManager.resolveBucketLink(any(VolumeBucket.class)))
         .thenReturn(
             new ResolvedBucket(
                 VOLUME_NAME, BUCKET_NAME, VOLUME_NAME, BUCKET_NAME, "bucket-owner", FILE_SYSTEM_OPTIMIZED));
@@ -1060,7 +1073,15 @@ public class TestOMMetadataReader {
 
   private static OmMetadataReader newGetKeyInfoReader(KeyManager keyManager, String bucketName,
       BucketLayout layout) throws IOException {
+    return newGetKeyInfoReader(keyManager, bucketName, layout, true);
+  }
+
+  private static OmMetadataReader newGetKeyInfoReader(KeyManager keyManager, String bucketName,
+      BucketLayout layout, boolean lifecycleServiceEnabled) throws IOException {
     OzoneManager ozoneManager = mock(OzoneManager.class);
+    KeyLifecycleServiceConfig lifecycleServiceConfig = mock(KeyLifecycleServiceConfig.class);
+    when(lifecycleServiceConfig.isEnabled()).thenReturn(lifecycleServiceEnabled);
+    when(ozoneManager.getKeyLifecycleServiceConfig()).thenReturn(lifecycleServiceConfig);
     when(ozoneManager.getAclsEnabled()).thenReturn(false);
     when(ozoneManager.getConfiguration()).thenReturn(new OzoneConfiguration());
     when(ozoneManager.getBucketManager()).thenReturn(mock(BucketManager.class));
@@ -1074,6 +1095,10 @@ public class TestOMMetadataReader {
         OmVolumeArgs.newBuilder().setVolume("vol").setAdminName("admin").setOwnerName("owner").build(), "user"));
     when(keyManager.getKeyInfo(any(OmKeyArgs.class), any(ResolvedBucket.class), any()))
         .thenReturn(mock(OmKeyInfo.class));
+    OMMetadataManager metadataManager = mock(OMMetadataManager.class);
+    when(metadataManager.getLifecycleConfigurationTable()).thenReturn(mock(Table.class));
+    when(keyManager.getMetadataManager()).thenReturn(metadataManager);
+    when(ozoneManager.getMetadataManager()).thenReturn(metadataManager);
     return new OmMetadataReader(keyManager, mock(PrefixManager.class), ozoneManager, mock(org.slf4j.Logger.class),
         mock(AuditLogger.class), mock(OmMetadataReaderMetrics.class), null);
   }
@@ -1126,6 +1151,62 @@ public class TestOMMetadataReader {
     verify(keyManager).getKeyInfo(any(OmKeyArgs.class), any(ResolvedBucket.class), any());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void getKeyInfoReturnsLifecycleExpirationForS3Context(boolean lifecycleServiceEnabled) throws Exception {
+    KeyManager keyManager = mock(KeyManager.class);
+    OmMetadataReader reader =
+        newGetKeyInfoReader(keyManager, "obs-bucket", BucketLayout.OBJECT_STORE, lifecycleServiceEnabled);
+    when(keyManager.getKeyInfo(any(OmKeyArgs.class), any(ResolvedBucket.class), any()))
+        .thenReturn(new OmKeyInfo.Builder()
+            .setVolumeName("vol")
+            .setBucketName("obs-bucket")
+            .setKeyName("file")
+            .setModificationTime(Instant.parse("2026-11-25T10:30:00Z").toEpochMilli())
+            .build());
+    OMMetadataManager metadataManager = keyManager.getMetadataManager();
+    when(metadataManager.getBucketKey("vol", "obs-bucket")).thenReturn("/vol/obs-bucket");
+    Table<String, OmLifecycleConfiguration> table = metadataManager.getLifecycleConfigurationTable();
+    when(table.get("/vol/obs-bucket")).thenReturn(new OmLifecycleConfiguration.Builder()
+        .setVolume("vol")
+        .setBucket("obs-bucket")
+        .setBucketLayout(BucketLayout.OBJECT_STORE)
+        .addRule(new OmLCRule.Builder().setId("rule1").setPrefix("").setEnabled(true)
+            .addAction(new OmLCExpiration.Builder().setDays(1).build()).build())
+        .build());
+
+    Optional<LifecycleExpirationInfo> result =
+        reader.getKeyInfo(getKeyInfoArgs("obs-bucket", false), true).getLifecycleExpiration();
+    // No expiration is returned while the lifecycle service is disabled, since it would not expire the key.
+    assertEquals(lifecycleServiceEnabled, result.isPresent());
+    if (!lifecycleServiceEnabled) {
+      return;
+    }
+    LifecycleExpirationInfo expiration = result.get();
+    assertEquals("rule1", expiration.getRuleId());
+    assertEquals(Instant.parse("2026-11-27T00:00:00Z"), expiration.getExpiryTime());
+
+    // Not returned for non-S3 requests, nor for keys read from a snapshot.
+    assertFalse(reader.getKeyInfo(getKeyInfoArgs("obs-bucket", false), false).getLifecycleExpiration().isPresent());
+    when(keyManager.getMetadataManager()).thenReturn(mock(OMMetadataManager.class));
+    assertFalse(reader.getKeyInfo(getKeyInfoArgs("obs-bucket", false), true).getLifecycleExpiration().isPresent());
+  }
+
+  @Test
+  public void getKeyInfoOmitsLifecycleExpirationWhenLookupFails() throws Exception {
+    KeyManager keyManager = mock(KeyManager.class);
+    OmMetadataReader reader = newGetKeyInfoReader(keyManager, "obs-bucket", BucketLayout.OBJECT_STORE);
+    OMMetadataManager metadataManager = keyManager.getMetadataManager();
+    when(metadataManager.getBucketKey("vol", "obs-bucket")).thenReturn("/vol/obs-bucket");
+    Table<String, OmLifecycleConfiguration> table = metadataManager.getLifecycleConfigurationTable();
+    when(table.get("/vol/obs-bucket")).thenThrow(new RocksDatabaseException("lookup failed"));
+
+    // A failed lifecycle configuration lookup must not fail the read.
+    KeyInfoWithVolumeContext result = reader.getKeyInfo(getKeyInfoArgs("obs-bucket", false), true);
+    assertNotNull(result.getKeyInfo());
+    assertFalse(result.getLifecycleExpiration().isPresent());
+  }
+
   @Test
   public void getBucketInfoResolvesS3VolumeWhenAssumeS3Context() throws Exception {
     BucketManager bucketManager = mock(BucketManager.class);
@@ -1158,6 +1239,67 @@ public class TestOMMetadataReader {
     assertFalse(result.getUserPrincipal().isPresent());
     verify(ozoneManager, never()).getS3VolumeContext(anyBoolean());
     verify(reader).checkAcls(BUCKET, OZONE, READ, VOLUME_NAME, BUCKET_NAME, null);
+  }
+
+  @Test
+  public void testCheckAclsIsTracedWithSpanPerAuthorizerPhase() throws Exception {
+    OzoneManager.setS3Auth(S3Authentication.newBuilder()
+        .setAccessId(ACCESS_KEY_ID)
+        .setS3Action("GetObjectAttributes")
+        .build());
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      TracingUtil.executeInNewSpan("request",
+          () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true));
+
+      // The GetObjectAttributes check and its dependent GetObject check get a span each.
+      verify(accessAuthorizer, times(2)).checkAccess(any(OzoneObj.class), any(RequestContext.class));
+      collector.assertParent("OmMetadataReader.checkAccess", "request");
+      collector.assertParent("OmMetadataReader.checkDependentS3Actions", "request");
+      collector.assertNotError("OmMetadataReader.checkAccess");
+      collector.assertNotError("OmMetadataReader.checkDependentS3Actions");
+    }
+  }
+
+  @Test
+  public void testCheckAclsRecordsAuthorizerFailureOnItsSpan() throws Exception {
+    final IAccessAuthorizer accessAuthorizer = mock(IAccessAuthorizer.class);
+    when(accessAuthorizer.checkAccess(any(OzoneObj.class), any(RequestContext.class)))
+        .thenThrow(new OMException("authorizer down", ResultCodes.INTERNAL_ERROR));
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      assertThrows(OMException.class, () -> TracingUtil.executeInNewSpan("request",
+          () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true)));
+
+      collector.assertError("OmMetadataReader.checkAccess", "authorizer down");
+      collector.assertExceptionRecorded("OmMetadataReader.checkAccess", OMException.class);
+      collector.assertNoSpan("OmMetadataReader.checkDependentS3Actions");
+    }
+  }
+
+  @Test
+  public void testCheckAclsRecordsDependentS3ActionFailureOnItsSpan() throws Exception {
+    OzoneManager.setS3Auth(S3Authentication.newBuilder()
+        .setAccessId(ACCESS_KEY_ID)
+        .setS3Action("GetObjectAttributes")
+        .build());
+    final IAccessAuthorizer accessAuthorizer = mock(IAccessAuthorizer.class);
+    when(accessAuthorizer.checkAccess(any(OzoneObj.class), any(RequestContext.class)))
+        .thenReturn(true)
+        .thenThrow(new OMException("authorizer down", ResultCodes.INTERNAL_ERROR));
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      assertThrows(OMException.class, () -> TracingUtil.executeInNewSpan("request",
+          () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true)));
+
+      collector.assertNotError("OmMetadataReader.checkAccess");
+      collector.assertError("OmMetadataReader.checkDependentS3Actions", "authorizer down");
+      collector.assertExceptionRecorded("OmMetadataReader.checkDependentS3Actions", OMException.class);
+    }
   }
 
   private static OzoneManager newBucketInfoOzoneManager(BucketManager bucketManager, OmMetadataReader reader,

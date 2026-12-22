@@ -35,6 +35,7 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos.DeletedBlocksTransaction
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.DeletedBlocksTransactionSummary;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ContainerBalancerStatusInfoResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.DecommissionScmResponseProto;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.SafeModeRuleStatusProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.StartContainerBalancerResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.Type;
@@ -44,6 +45,7 @@ import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerListResult;
 import org.apache.hadoop.hdds.scm.container.ReplicationManagerReport;
+import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.ozone.ClientVersion;
@@ -566,4 +568,30 @@ public interface StorageContainerLocationInternalInterface extends Closeable {
    * @throws IOException
    */
   List<Long> suppressContainers(List<Long> containerIds, boolean suppress) throws IOException;
+
+  /**
+   * Starts an asynchronous export of container IDs on the SCM leader. At least one of
+   * {@code lifeCycleState} and {@code healthState} must be set. Only one export runs at a time.
+   *
+   * @param startContainerId first container ID to export, or null for 0
+   * @param lifeCycleState only export containers in this lifecycle state, or null for any
+   * @param healthState only export containers in this health state, or null for any
+   * @param maxRows upper bound on exported container IDs, or 0 for no limit
+   * @param batchSize container IDs fetched per listing query, or 0 for the SCM default
+   * @param partSize container IDs written per part file, or 0 for the SCM default
+   * @param requestId id the caller keeps across retries of one submit. If SCM already started a job for it, that
+   *                  job's id is returned and no second export starts. If null or empty, the RPC client picks one.
+   * @return the id of the submitted job
+   * @throws IOException if the request is invalid, another export is running, or this is not the SCM leader
+   */
+  String submitContainerIdExport(ContainerID startContainerId, HddsProtos.LifeCycleState lifeCycleState,
+      SimplifiedContainerHealthStateForReporting healthState, long maxRows, int batchSize, int partSize, 
+      String requestId) throws IOException;
+
+  /**
+   * Returns the status of a container ID export job.
+   *
+   * @throws IOException if the job is unknown (for example evicted, or SCM restarted) or this is not the SCM leader
+   */
+  GetContainerIdExportStatusResponseProto getContainerIdExportStatus(String jobId) throws IOException;
 }

@@ -37,6 +37,7 @@ import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +60,7 @@ import org.apache.hadoop.ipc_.CallerContext;
 import org.apache.hadoop.ipc_.RemoteException;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneAcl;
+import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
 import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
@@ -71,6 +73,8 @@ import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.om.helpers.ListKeysLightResult;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
 import org.apache.hadoop.ozone.om.helpers.ListOpenFilesResult;
@@ -79,6 +83,8 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -118,6 +124,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CancelP
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CancelPrepareResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CheckVolumeAccessRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateBucketRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateDirectoryRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateFileRequest;
@@ -132,6 +139,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DBUpdat
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteBucketRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteBucketTaggingRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteLifecycleConfigurationRequest;
@@ -170,6 +178,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.InfoBuc
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.InfoVolumeRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.InfoVolumeResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleConfiguration;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ListBucketsRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ListBucketsResponse;
@@ -275,6 +284,7 @@ import org.apache.hadoop.ozone.snapshot.SnapshotDiffResponse.JobStatus;
 import org.apache.hadoop.ozone.snapshot.SubmitSnapshotDiffResponse;
 import org.apache.hadoop.ozone.upgrade.UpgradeFinalization;
 import org.apache.hadoop.ozone.upgrade.UpgradeFinalization.StatusAndMessages;
+import org.apache.hadoop.ozone.util.MetricUtil;
 import org.apache.hadoop.ozone.util.ProtobufUtils;
 import org.apache.hadoop.security.token.Token;
 import org.apache.hadoop.util.Time;
@@ -289,6 +299,7 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
 
   private final String clientID;
   private OmTransport transport;
+  private OmClientMetrics omClientMetrics;
   private ThreadLocal<S3Auth> threadLocalS3Auth
       = new ThreadLocal<>();
   private ThreadLocal<ReadConsistencyHint> threadLocalReadConsistencyHint
@@ -313,6 +324,11 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
     this.s3AuthCheck = false;
     this.blockAllocationRetryCount = retryCount;
     this.blockAllocationRetryWaitTimeMs = retryWaitTimeMs;
+  }
+
+  /** The owning RpcClient supplies the metrics after initialization and releases them on close. */
+  public void setOmClientMetrics(OmClientMetrics metrics) {
+    this.omClientMetrics = metrics;
   }
 
   /**
@@ -393,10 +409,13 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         CallerContext.setCurrent(callerContext);
       }
     }
-    OMResponse response =
-        transport.submitRequest(
-            builder.setTraceID(TracingUtil.exportCurrentSpan()).build());
-    return response;
+    OMRequest request = builder.setTraceID(TracingUtil.exportCurrentSpan()).build();
+    OmClientMetrics metrics = omClientMetrics;
+    if (metrics == null) {
+      return transport.submitRequest(request);
+    }
+    return MetricUtil.captureLatencyNs(latency -> metrics.addLatency(request.getCmdType(), latency),
+        () -> transport.submitRequest(request));
   }
 
   /**
@@ -879,9 +898,9 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
   }
 
   @Override
-  public long commitKey(OmKeyArgs args, long clientId)
+  public OmKeyCommitInfo commitKey(OmKeyArgs args, long clientId)
           throws IOException {
-    return updateKeyAndGetModificationTime(args, clientId, false, false);
+    return updateKeyAndGetCommitInfo(args, clientId, false, false);
   }
 
   @Override
@@ -906,10 +925,10 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
   private void updateKey(OmKeyArgs args, long clientId, boolean hsync, boolean recovery)
       throws IOException {
     // Preserve legacy behavior (ignore response payload).
-    updateKeyAndGetModificationTime(args, clientId, hsync, recovery);
+    updateKeyAndGetCommitInfo(args, clientId, hsync, recovery);
   }
 
-  private long updateKeyAndGetModificationTime(OmKeyArgs args, long clientId, boolean hsync, boolean recovery)
+  private OmKeyCommitInfo updateKeyAndGetCommitInfo(OmKeyArgs args, long clientId, boolean hsync, boolean recovery)
       throws IOException {
     CommitKeyRequest.Builder req = CommitKeyRequest.newBuilder();
     List<OmKeyLocationInfo> locationInfoList = args.getLocationInfoList();
@@ -935,11 +954,11 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         .setCommitKeyRequest(req)
         .build();
 
-    final OMResponse resp = handleError(submitRequest(omRequest));
-    if (resp.hasCommitKeyResponse() && resp.getCommitKeyResponse().hasModificationTime()) {
-      return resp.getCommitKeyResponse().getModificationTime();
-    }
-    return Time.now();
+    final CommitKeyResponse resp = handleError(submitRequest(omRequest)).getCommitKeyResponse();
+    final long modificationTime = resp.hasModificationTime() ? resp.getModificationTime() : Time.now();
+    final LifecycleExpirationInfo lifecycleExpiration = resp.hasLifecycleExpiration()
+        ? LifecycleExpirationInfo.getFromProtobuf(resp.getLifecycleExpiration()) : null;
+    return new OmKeyCommitInfo(modificationTime, lifecycleExpiration);
   }
 
   @Override
@@ -1073,31 +1092,49 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
   @Override
   public Map<String, ErrorInfo> deleteKeys(OmDeleteKeys deleteKeys, boolean quiet)
       throws IOException {
-    DeleteKeysRequest.Builder req = DeleteKeysRequest.newBuilder();
-    DeleteKeyArgs deletedKeys = DeleteKeyArgs.newBuilder()
-        .setBucketName(deleteKeys.getBucket())
-        .setVolumeName(deleteKeys.getVolume())
-        .addAllKeys(deleteKeys.getKeyNames()).build();
-    req.setDeleteKeys(deletedKeys);
+    DeleteKeyArgs args = DeleteKeyArgs.newBuilder().setBucketName(deleteKeys.getBucket())
+        .setVolumeName(deleteKeys.getVolume()).addAllKeys(deleteKeys.getKeyNames()).build();
+    Map<String, ErrorInfo> keyToErrors = new HashMap<>();
+    for (DeleteKeyError error : submitDeleteKeys(args, quiet)) {
+      keyToErrors.put(error.getKey(), new ErrorInfo(error.getErrorCode(), error.getErrorMsg()));
+    }
+    return keyToErrors;
+  }
+
+  @Override
+  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException {
+    DeleteKeyArgs.Builder builder = DeleteKeyArgs.newBuilder().setBucketName(bucketName).setVolumeName(volumeName);
+    for (OmKeyEntry entry : entries) {
+      KeyEntry.Builder key = builder.addEntriesBuilder().setKey(entry.getKey());
+      if (entry.getExpectedETag() != null) {
+        key.setExpectedETag(entry.getExpectedETag());
+      }
+    }
+    DeleteKeyArgs args = builder.build();
+    Map<Integer, ErrorInfo> errors = new HashMap<>();
+    for (DeleteKeyError error : submitDeleteKeys(args, quiet)) {
+      int index = error.getIndex();
+      if (!error.hasIndex() || index < 0 || index >= args.getEntriesCount() ||
+          !args.getEntries(index).getKey().equals(error.getKey())) {
+        throw new IOException("Invalid DeleteKeys error index for key " + error.getKey());
+      }
+      errors.put(index, new ErrorInfo(error.getErrorCode(), error.getErrorMsg()));
+    }
+    return errors;
+  }
+
+  private List<DeleteKeyError> submitDeleteKeys(DeleteKeyArgs args, boolean quiet) throws IOException {
     OMRequest omRequest = createOMRequest(Type.DeleteKeys)
-        .setDeleteKeysRequest(req)
+        .setDeleteKeysRequest(DeleteKeysRequest.newBuilder().setDeleteKeys(args))
         .build();
     OMResponse omResponse = submitRequest(omRequest);
 
-    Map<String, ErrorInfo> keyToErrors = new HashMap<>();
     if (quiet && omResponse.getStatus() == PARTIAL_DELETE) {
-      // PARTIAL_DELETE means the batch was processed and only some keys failed; those are reported per key
-      // in the returned map. Any other non-OK status means the whole request failed.
-      List<OzoneManagerProtocolProtos.DeleteKeyError> errors =
-          omResponse.getDeleteKeysResponse().getErrorsList();
-      for (OzoneManagerProtocolProtos.DeleteKeyError deleteKeyError : errors) {
-        keyToErrors.put(deleteKeyError.getKey(),
-            new ErrorInfo(deleteKeyError.getErrorCode(), deleteKeyError.getErrorMsg()));
-      }
-    } else {
-      handleError(omResponse);
+      return omResponse.getDeleteKeysResponse().getErrorsList();
     }
-    return keyToErrors;
+    handleError(omResponse);
+    return Collections.emptyList();
   }
 
   /**
@@ -1868,7 +1905,8 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         .getInitiateMultiPartUploadResponse();
 
     return new OmMultipartInfo(resp.getVolumeName(), resp.getBucketName(), resp
-        .getKeyName(), resp.getMultipartUploadID());
+        .getKeyName(), resp.getMultipartUploadID(),
+        resp.hasLifecycleAbort() ? LifecycleAbortInfo.getFromProtobuf(resp.getLifecycleAbort()) : null);
   }
 
   @Override
@@ -2016,7 +2054,8 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
             ReplicationConfig.fromProto(
                 response.getType(), response.getFactor(),
                 response.getEcReplicationConfig()),
-            response.getNextPartNumberMarker(), response.getIsTruncated());
+            response.getNextPartNumberMarker(), response.getIsTruncated(),
+            response.hasLifecycleAbort() ? LifecycleAbortInfo.getFromProtobuf(response.getLifecycleAbort()) : null);
     omMultipartUploadListParts.addProtoPartList(response.getPartsListList());
 
     return omMultipartUploadListParts;

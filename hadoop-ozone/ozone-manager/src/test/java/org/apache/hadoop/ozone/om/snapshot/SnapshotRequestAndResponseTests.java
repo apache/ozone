@@ -38,7 +38,6 @@ import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -57,11 +56,13 @@ import org.apache.hadoop.ozone.om.OmSnapshotManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
-import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
+import org.apache.hadoop.ozone.om.request.MoveKeyInfos;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
+import org.apache.hadoop.ozone.om.request.RenameKey;
 import org.apache.hadoop.ozone.om.request.snapshot.OMSnapshotCreateRequest;
 import org.apache.hadoop.ozone.om.request.snapshot.TestOMSnapshotCreateRequest;
 import org.apache.hadoop.ozone.om.response.snapshot.OMSnapshotCreateResponse;
@@ -152,7 +153,7 @@ public class SnapshotRequestAndResponseTests {
     omMetadataManager = spy(new OmMetadataManagerImpl(ozoneConfiguration,
         ozoneManager));
     when(ozoneManager.getConfiguration()).thenReturn(ozoneConfiguration);
-    when(ozoneManager.resolveBucketLink(any(Pair.class), any(OMClientRequest.class)))
+    when(ozoneManager.resolveBucketLink(any(VolumeBucket.class), any(OMClientRequest.class)))
         .thenAnswer(i -> new ResolvedBucket(i.getArgument(0),
             i.getArgument(0), "dummyBucketOwner", BucketLayout.FILE_SYSTEM_OPTIMIZED));
     when(ozoneManager.getMetrics()).thenReturn(omMetrics);
@@ -231,12 +232,12 @@ public class SnapshotRequestAndResponseTests {
     return snapshotDirPath;
   }
 
-  protected List<Pair<String, List<OmKeyInfo>>> getDeletedKeys(String volume, String bucket,
+  protected List<MoveKeyInfos> getDeletedKeys(String volume, String bucket,
                                                                int startRange, int endRange,
                                                                int numberOfKeys,
                                                                int minVersion) {
     return IntStream.range(startRange, endRange).boxed()
-        .map(i -> Pair.of(omMetadataManager.getOzoneDeletePathKey(i,
+        .map(i -> new MoveKeyInfos(omMetadataManager.getOzoneDeletePathKey(i,
                 omMetadataManager.getOzoneKey(volume, bucket, "key" + String.format("%010d", i))),
             IntStream.range(0, numberOfKeys).boxed().map(cnt -> createOmKeyInfo(volume, bucket, "key" + i,
                     ReplicationConfig.getDefault(ozoneManager.getConfiguration()),
@@ -246,13 +247,13 @@ public class SnapshotRequestAndResponseTests {
         .collect(Collectors.toList());
   }
 
-  protected List<Pair<String, String>> getRenameKeys(String volume, String bucket,
+  protected List<RenameKey> getRenameKeys(String volume, String bucket,
                                                      int startRange, int endRange,
                                                      String renameKeyPrefix) {
     return IntStream.range(startRange, endRange).boxed()
         .map(i -> {
           try {
-            return Pair.of(omMetadataManager.getRenameKey(volume, bucket, i),
+            return new RenameKey(omMetadataManager.getRenameKey(volume, bucket, i),
                 omMetadataManager.getOzoneKeyFSO(volume, bucket, renameKeyPrefix + i));
           } catch (IOException e) {
             throw new RuntimeException(e);
@@ -260,12 +261,12 @@ public class SnapshotRequestAndResponseTests {
         }).collect(Collectors.toList());
   }
 
-  protected List<Pair<String, List<OmKeyInfo>>> getDeletedDirKeys(String volume, String bucket,
+  protected List<MoveKeyInfos> getDeletedDirKeys(String volume, String bucket,
                                                                   int startRange, int endRange, int numberOfKeys) {
     return IntStream.range(startRange, endRange).boxed()
         .map(i -> {
           try {
-            return Pair.of(omMetadataManager.getOzoneDeletePathKey(i,
+            return new MoveKeyInfos(omMetadataManager.getOzoneDeletePathKey(i,
                     omMetadataManager.getOzoneKeyFSO(volume, bucket, "1/key" + i)),
                 IntStream.range(0, numberOfKeys).boxed().map(cnt -> createOmKeyInfo(volume, bucket, "key" + i,
                         ReplicationConfig.getDefault(ozoneManager.getConfiguration())).build())

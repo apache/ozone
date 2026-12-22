@@ -26,8 +26,10 @@ import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.io.IOException;
 import java.util.Collections;
@@ -39,11 +41,11 @@ import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.MockDatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto;
-import org.apache.hadoop.hdds.scm.container.ContainerHealthState;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerReplica;
 import org.apache.hadoop.hdds.scm.container.ReplicationManagerReport;
+import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting;
 import org.apache.hadoop.hdds.scm.container.replication.ContainerCheckRequest;
 import org.apache.hadoop.hdds.scm.container.replication.ReplicationManager;
 import org.apache.hadoop.hdds.scm.container.replication.ReplicationTestUtil;
@@ -319,6 +321,38 @@ public class TestEmptyContainerHandler {
     assertAndVerify(request, true, 3, 1);
   }
 
+  @Test
+  public void testEmptyQuasiClosedContainerNotDeletedWhenReplicasAreBehind() throws IOException {
+    long containerSequenceId = 100L;
+    ContainerInfo containerInfo = ReplicationTestUtil.createContainerInfo(
+        ratisReplicationConfig, 1, QUASI_CLOSED, containerSequenceId);
+    Set<ContainerReplica> replicas = ReplicationTestUtil.createReplicas(
+        containerInfo.containerID(), ContainerReplicaProto.State.QUASI_CLOSED, 0L, 0L, 0);
+    ContainerCheckRequest request = new ContainerCheckRequest.Builder()
+        .setPendingOps(Collections.emptyList())
+        .setReport(new ReplicationManagerReport(rmConf.getContainerSampleLimit()))
+        .setContainerInfo(containerInfo)
+        .setContainerReplicas(replicas)
+        .build();
+
+    assertTrue(emptyContainerHandler.handle(request));
+    assertEquals(1, request.getReport().getStat(SimplifiedContainerHealthStateForReporting.EMPTY));
+    assertEquals(containerSequenceId, containerInfo.getSequenceId());
+    // Preserve the empty replicas too: their origins may be needed to force close the container later.
+    verifyNoInteractions(replicationManager);
+
+    ContainerReplica replica = replicas.iterator().next();
+    replicas.add(replica.toBuilder().setDatanodeDetails(MockDatanodeDetails.randomDatanodeDetails())
+        .setSequenceId(containerSequenceId).build());
+
+    assertTrue(emptyContainerHandler.handle(request));
+    verify(replicationManager).updateContainerState(containerInfo.containerID(), HddsProtos.LifeCycleEvent.DELETE);
+    verify(replicationManager, times(2)).sendDeleteCommand(any(ContainerInfo.class), anyInt(),
+        any(DatanodeDetails.class), eq(false));
+    verify(replicationManager, never()).sendDeleteCommand(any(ContainerInfo.class), anyInt(),
+        any(DatanodeDetails.class), eq(true));
+  }
+
   /**
    * Asserts that handler returns the specified assertion and delete command
    * to replicas is sent the specified number of times.
@@ -334,7 +368,7 @@ public class TestEmptyContainerHandler {
     assertEquals(assertion, emptyContainerHandler.handle(request));
     verify(replicationManager, times(times)).sendDeleteCommand(any(ContainerInfo.class), anyInt(),
         any(DatanodeDetails.class), eq(false));
-    assertEquals(numEmptyExpected, request.getReport().getStat(ContainerHealthState.EMPTY));
+    assertEquals(numEmptyExpected, request.getReport().getStat(SimplifiedContainerHealthStateForReporting.EMPTY));
 
     if (times > 0) {
       verify(replicationManager, times(1)).updateContainerState(any(ContainerID.class),

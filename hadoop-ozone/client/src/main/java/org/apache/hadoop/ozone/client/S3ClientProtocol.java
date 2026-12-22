@@ -45,6 +45,7 @@ import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.LeaseKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -126,6 +127,17 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName) throws IOException {
+    return delegate.headS3ObjectWithExpiration(bucketName, keyName);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName, int partNumber)
+      throws IOException {
+    return delegate.headS3ObjectWithExpiration(bucketName, keyName, partNumber);
+  }
+
+  @Override
   public S3HeadObjectAttributes headS3ObjectAttributes(String bucketName, String keyName) throws IOException {
     return delegate.headS3ObjectAttributes(bucketName, keyName);
   }
@@ -138,6 +150,18 @@ final class S3ClientProtocol implements ClientProtocol {
   @Override
   public OzoneKeyDetails getS3KeyDetails(String bucketName, String keyName, int partNumber) throws IOException {
     return delegate.getS3KeyDetails(bucketName, keyName, partNumber);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName)
+      throws IOException {
+    return delegate.getS3KeyDetailsWithExpiration(bucketName, keyName);
+  }
+
+  @Override
+  public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName,
+      int partNumber) throws IOException {
+    return delegate.getS3KeyDetailsWithExpiration(bucketName, keyName, partNumber);
   }
 
   @Override
@@ -393,6 +417,12 @@ final class S3ClientProtocol implements ClientProtocol {
   public Map<String, ErrorInfo> deleteKeys(String volumeName, String bucketName, List<String> keyNameList,
       boolean quiet) throws IOException {
     return delegate.deleteKeys(volumeName, bucketName, keyNameList, quiet);
+  }
+
+  @Override
+  public Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException {
+    return delegate.deleteKeyEntries(volumeName, bucketName, entries, quiet);
   }
 
   @Override

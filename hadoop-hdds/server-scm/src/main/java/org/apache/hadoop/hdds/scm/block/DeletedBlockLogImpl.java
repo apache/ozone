@@ -56,6 +56,7 @@ import org.apache.hadoop.hdds.scm.ha.SequenceIdType;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.server.events.EventHandler;
 import org.apache.hadoop.hdds.server.events.EventPublisher;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.upgrade.HDDSLayoutFeature;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.common.DeletedBlock;
@@ -247,9 +248,15 @@ public class DeletedBlockLogImpl
     try {
       ArrayList<DeletedBlocksTransaction> txsToBeAdded = new ArrayList<>();
       long currentBatchSizeBytes = 0;
+      long firstTxID = -1;
+      long lastTxID = -1;
       for (Map.Entry<Long, List<DeletedBlock>> entry :
           containerBlocksMap.entrySet()) {
         long nextTXID = sequenceIdGen.getNextId(SequenceIdType.delTxnId);
+        if (firstTxID == -1) {
+          firstTxID = nextTXID;
+        }
+        lastTxID = nextTXID;
         DeletedBlocksTransaction tx = constructNewTransaction(nextTXID,
             entry.getKey(), entry.getValue());
         txsToBeAdded.add(tx);
@@ -266,6 +273,11 @@ public class DeletedBlockLogImpl
       if (!txsToBeAdded.isEmpty()) {
         transactionStatusManager.addTransactions(txsToBeAdded);
         metrics.incrBlockDeletionTransactionCreated(txsToBeAdded.size());
+      }
+      if (!containerBlocksMap.isEmpty()) {
+        TracingUtil.addAttributesToCurrentSpan("firstTxID", firstTxID);
+        TracingUtil.addAttributesToCurrentSpan("lastTxID", lastTxID);
+        TracingUtil.addAttributesToCurrentSpan("txCount", containerBlocksMap.size());
       }
     } finally {
       lock.unlock();

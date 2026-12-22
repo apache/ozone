@@ -38,7 +38,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
@@ -82,38 +81,40 @@ public class TestOMSnapshotMoveTableKeysResponse extends SnapshotRequestAndRespo
 
   private void createSnapshots(boolean createSecondSnapshot, long bucketId) throws Exception {
     addDataToTable(getOmMetadataManager().getSnapshotRenamedTable(), getRenameKeys(getVolumeName(), getBucketName(), 0,
-        10,  snapshotName1));
+        10,  snapshotName1).stream()
+        .map(renames -> new TableEntry<>(renames.key(), renames.value())).collect(Collectors.toList()));
     addDataToTable(getOmMetadataManager().getDeletedTable(), getDeletedKeys(getVolumeName(), getBucketName(), 0,
         10, 10, 0).stream()
-        .map(pair -> Pair.of(pair.getKey(), new RepeatedOmKeyInfo(pair.getRight(), bucketId)))
+        .map(keys -> new TableEntry<>(keys.key(), new RepeatedOmKeyInfo(keys.keyInfos(), bucketId)))
         .collect(Collectors.toList()));
     addDataToTable(getOmMetadataManager().getDeletedDirTable(),
         getDeletedDirKeys(getVolumeName(), getBucketName(), 0, 10, 1).stream()
-        .map(pair -> Pair.of(pair.getKey(), pair.getRight().get(0))).collect(Collectors.toList()));
+        .map(dirs -> new TableEntry<>(dirs.key(), dirs.keyInfos().get(0))).collect(Collectors.toList()));
     createSnapshotCheckpoint(getVolumeName(), getBucketName(), snapshotName1);
     snapshotInfo1 = SnapshotUtils.getSnapshotInfo(getOzoneManager(), getVolumeName(), getBucketName(), snapshotName1);
     addDataToTable(getOmMetadataManager().getSnapshotRenamedTable(), getRenameKeys(getVolumeName(), getBucketName(), 5,
-        15,  snapshotName2));
+        15,  snapshotName2).stream()
+        .map(renames -> new TableEntry<>(renames.key(), renames.value())).collect(Collectors.toList()));
     addDataToTable(getOmMetadataManager().getDeletedTable(), getDeletedKeys(getVolumeName(), getBucketName(), 5,
         8, 10, 10).stream()
-        .map(pair -> Pair.of(pair.getKey(), new RepeatedOmKeyInfo(pair.getRight(), bucketId)))
+        .map(keys -> new TableEntry<>(keys.key(), new RepeatedOmKeyInfo(keys.keyInfos(), bucketId)))
         .collect(Collectors.toList()));
     addDataToTable(getOmMetadataManager().getDeletedTable(), getDeletedKeys(getVolumeName(), getBucketName(), 8,
         15, 10, 0).stream()
-        .map(pair -> Pair.of(pair.getKey(), new RepeatedOmKeyInfo(pair.getRight(), bucketId)))
+        .map(keys -> new TableEntry<>(keys.key(), new RepeatedOmKeyInfo(keys.keyInfos(), bucketId)))
         .collect(Collectors.toList()));
     addDataToTable(getOmMetadataManager().getDeletedDirTable(),
         getDeletedDirKeys(getVolumeName(), getBucketName(), 5, 15, 1).stream()
-        .map(pair -> Pair.of(pair.getKey(), pair.getRight().get(0))).collect(Collectors.toList()));
+        .map(dirs -> new TableEntry<>(dirs.key(), dirs.keyInfos().get(0))).collect(Collectors.toList()));
     if (createSecondSnapshot) {
       createSnapshotCheckpoint(getVolumeName(), getBucketName(), snapshotName2);
       snapshotInfo2 = SnapshotUtils.getSnapshotInfo(getOzoneManager(), getVolumeName(), getBucketName(), snapshotName2);
     }
   }
 
-  private <V> void addDataToTable(Table<String, V> table, List<Pair<String, V>> vals) throws IOException {
-    for (Pair<String, V> pair : vals) {
-      table.put(pair.getKey(), pair.getValue());
+  private <V> void addDataToTable(Table<String, V> table, List<TableEntry<V>> vals) throws IOException {
+    for (TableEntry<V> entry : vals) {
+      table.put(entry.key(), entry.value());
     }
   }
 
@@ -210,5 +211,11 @@ public class TestOMSnapshotMoveTableKeysResponse extends SnapshotRequestAndRespo
       assertEquals(15, count.get());
     }
 
+  }
+
+  /**
+   * A table key paired with its value, used to add test data to an OM table.
+   */
+  private record TableEntry<V>(String key, V value) {
   }
 }

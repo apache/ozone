@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.s3.util;
 
 import java.util.regex.Pattern;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 
 /**
  * Set of constants used for S3 implementation.
@@ -95,7 +96,7 @@ public final class S3Consts {
    * Prefix for internal metadata keys that store remapped user x-amz-meta values
    * colliding with system headers. Users must not set metadata keys with this prefix.
    */
-  public static final String RESERVED_USER_METADATA_KEY_PREFIX = "ozone-s3-internal-";
+  public static final String RESERVED_USER_METADATA_KEY_PREFIX = OmKeyInfo.RESERVED_USER_METADATA_KEY_PREFIX;
   public static final String CUSTOM_METADATA_COPY_DIRECTIVE_HEADER = "x-amz-metadata-directive";
   public static final String STORAGE_CONFIG_HEADER = "storage-config";
   public static final String READ_CONSISTENCY_HEADER =
@@ -110,6 +111,8 @@ public final class S3Consts {
 
   public static final String DECODED_CONTENT_LENGTH_HEADER =
       "x-amz-decoded-content-length";
+
+  public static final String EXPIRATION_HEADER = "x-amz-expiration";
 
   // Constants related to S3 tags
   public static final String TAG_HEADER = "x-amz-tagging";
@@ -173,6 +176,11 @@ public final class S3Consts {
 
   // Maximum number of parts returned in one GetObjectAttributes response.
   public static final int GET_OBJECT_ATTRIBUTES_MAX_PARTS_LIMIT = 1000;
+
+  // Response headers of CreateMultipartUpload and ListParts for a bucket lifecycle rule with an
+  // AbortIncompleteMultipartUpload action.
+  public static final String ABORT_DATE_HEADER = "x-amz-abort-date";
+  public static final String ABORT_RULE_ID_HEADER = "x-amz-abort-rule-id";
 
   //Never Constructed
   private S3Consts() {

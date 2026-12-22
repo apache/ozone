@@ -19,7 +19,6 @@ package org.apache.hadoop.ozone.s3.endpoint;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.junit.jupiter.api.Test;
 
@@ -30,22 +29,16 @@ public class TestObjectEndpoint {
 
   @Test
   public void parseSourceHeader() throws OS3Exception {
-    Pair<String, String> bucketKey =
-        ObjectEndpoint.parseSourceHeader("bucket1/key1");
-
-    assertEquals("bucket1", bucketKey.getLeft());
-
-    assertEquals("key1", bucketKey.getRight());
+    CopySource copySource = ObjectEndpoint.parseSourceHeader("bucket1/key1");
+    assertEquals("bucket1", copySource.bucket());
+    assertEquals("key1", copySource.key());
   }
 
   @Test
   public void parseSourceHeaderWithPrefix() throws OS3Exception {
-    Pair<String, String> bucketKey =
-        ObjectEndpoint.parseSourceHeader("/bucket1/key1");
-
-    assertEquals("bucket1", bucketKey.getLeft());
-
-    assertEquals("key1", bucketKey.getRight());
+    CopySource copySource = ObjectEndpoint.parseSourceHeader("/bucket1/key1");
+    assertEquals("bucket1", copySource.bucket());
+    assertEquals("key1", copySource.key());
   }
 
 }

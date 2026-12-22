@@ -36,6 +36,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_COPY_DIRECTIVE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_HEADER_PREFIX;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.DECODED_CONTENT_LENGTH_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPIRATION_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD_TRAILER;
@@ -56,6 +57,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.any;
@@ -83,6 +85,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Locale;
@@ -112,6 +115,7 @@ import org.apache.hadoop.ozone.client.OzoneKeyDetails;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
 import org.apache.hadoop.ozone.s3.SignedChunksInputStream;
@@ -262,6 +266,34 @@ class TestObjectPut {
     assertEquals("value2", tags.get("tag2"));
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testPutObjectExpirationHeader(boolean streaming) throws Exception {
+    doReturn(streaming).when(objectEndpoint).isDatastreamEnabled();
+    doReturn(0L).when(objectEndpoint).getDatastreamMinLength();
+    // OM returns no expiration when no enabled lifecycle Expiration rule applies to the key.
+    assertNull(putObject(CONTENT).getHeaderString(EXPIRATION_HEADER));
+
+    ((OzoneBucketStub) bucket).setLifecycleExpiration(
+        new LifecycleExpirationInfo(Instant.parse("2026-11-27T00:00:00Z"), "expire logs"));
+    // As in AWS S3, the rule ID is URL-encoded.
+    assertEquals("expiry-date=\"Fri, 27 Nov 2026 00:00:00 GMT\", rule-id=\"expire%20logs\"",
+        putObject(CONTENT).getHeaderString(EXPIRATION_HEADER));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testPutObjectOmitsExpirationHeaderForYearAfter9999(boolean streaming) throws Exception {
+    doReturn(streaming).when(objectEndpoint).isDatastreamEnabled();
+    doReturn(0L).when(objectEndpoint).getDatastreamMinLength();
+    // A rule like Days=9999999 is valid, but RFC 1123 dates only have four-digit years: the committed PUT succeeds.
+    ((OzoneBucketStub) bucket).setLifecycleExpiration(
+        new LifecycleExpirationInfo(Instant.parse("+10000-01-01T00:00:00Z"), "rule1"));
+    Response response = putObject(CONTENT);
+    assertEquals(HttpStatus.SC_OK, response.getStatus());
+    assertNull(response.getHeaderString(EXPIRATION_HEADER));
+  }
+
   static Stream<Arguments> onlyTagKeyCases() {
     return Stream.of(
         Arguments.of("tag1", ImmutableMap.of("tag1", "")),
@@ -367,9 +399,9 @@ class TestObjectPut {
     configureSignedChunksWithTrailer(CONTENT.length());
     String body = withoutFinalChunk(signedChunkedBody(CONTENT));
 
-    OS3Exception ex = assertErrorResponse(S3ErrorTable.INVALID_REQUEST,
+    OS3Exception ex = assertErrorResponse(S3ErrorTable.INCOMPLETE_BODY,
         () -> putObject(body));
-    assertThat(ex.getErrorMessage()).contains("terminating 0-byte chunk");
+    assertThat(ex.getErrorMessage()).contains("Chunked stream ended before completion");
     assertKeyWasNotCommitted();
   }
 
@@ -423,9 +455,9 @@ class TestObjectPut {
   void testPutObjectRejectsMissingFinalChunk() {
     configureSignedChunks(CONTENT.length());
 
-    OS3Exception ex = assertErrorResponse(S3ErrorTable.INVALID_REQUEST,
+    OS3Exception ex = assertErrorResponse(S3ErrorTable.INCOMPLETE_BODY,
         () -> putObject(withoutFinalChunk(signedChunkedBody(CONTENT))));
-    assertThat(ex.getErrorMessage()).contains("terminating 0-byte chunk");
+    assertThat(ex.getErrorMessage()).contains("Chunked stream ended before completion");
     assertKeyWasNotCommitted();
   }
 
@@ -505,8 +537,8 @@ class TestObjectPut {
     String completeBody = signedChunkedBody(CONTENT);
     String body = completeBody.substring(0, completeBody.length() - 2);
 
-    OS3Exception ex = assertErrorResponse(S3ErrorTable.INVALID_REQUEST, () -> putObject(body));
-    assertThat(ex.getErrorMessage()).contains("Invalid chunk data terminator");
+    OS3Exception ex = assertErrorResponse(S3ErrorTable.INCOMPLETE_BODY, () -> putObject(body));
+    assertThat(ex.getErrorMessage()).contains("Chunked stream ended before completion");
     assertKeyWasNotCommitted();
   }
 
@@ -524,8 +556,6 @@ class TestObjectPut {
     return Stream.of(
         Arguments.of(STREAMING_AWS4_HMAC_SHA256_PAYLOAD, SignedChunksInputStream.class, false, true),
         Arguments.of(STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER, SignedChunksInputStream.class, false, true),
-        Arguments.of(STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD, SignedChunksInputStream.class, false, false),
-        Arguments.of(STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD_TRAILER, SignedChunksInputStream.class, false, false),
         Arguments.of(STREAMING_UNSIGNED_PAYLOAD_TRAILER, UnsignedChunksInputStream.class, false, false),
         Arguments.of("STREAMING-FUTURE-PAYLOAD", SignedChunksInputStream.class, false, false),
         Arguments.of("STREAMING", SignedChunksInputStream.class, false, false),
@@ -553,7 +583,6 @@ class TestObjectPut {
   void testPayloadClassification(String header, Class<? extends InputStream> streamType, boolean sha256,
       boolean hmacSignedStreaming) throws Exception {
     when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(header);
-    // ECDSA trailer mode keeps its existing behavior without a trailer declaration.
     if (STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER.equals(header)
         || STREAMING_UNSIGNED_PAYLOAD_TRAILER.equals(header)) {
       when(headers.getHeaderString(X_AMZ_TRAILER)).thenReturn("x-amz-checksum-crc32c");
@@ -574,6 +603,35 @@ class TestObjectPut {
           assertThat(stream.getMessageDigest(OzoneConsts.FILE_HASH) != null).isEqualTo(sha256);
           assertThat(info.isChunkSignatureVerificationRequired()).isEqualTo(headerAuth && hmacSignedStreaming);
         }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD,
+      STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD_TRAILER})
+  void testPutObjectRejectsEcdsaStreamingPayload(String header) throws Exception {
+    when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(header);
+    when(headers.getHeaderString(DECODED_CONTENT_LENGTH_HEADER)).thenReturn(String.valueOf(CONTENT.length()));
+
+    OS3Exception ex = assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED, () -> putObject(signedChunkedBody(CONTENT)));
+    assertThat(ex.getErrorMessage()).contains("ECDSA streaming payload signatures are not supported");
+    assertKeyWasNotCommitted();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD,
+      STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD_TRAILER})
+  void testEcdsaStreamingRejectedBeforeReadingBody(String header) {
+    when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(header);
+    for (boolean headerAuth : new boolean[]{true, false}) {
+      objectEndpoint.setSignatureInfo(signatureInfo(headerAuth));
+      for (boolean opensKey : new boolean[]{true, false}) {
+        ByteArrayInputStream body = new ByteArrayInputStream(new byte[]{1});
+        OS3Exception ex = assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED,
+            () -> objectEndpoint.getS3ChunkInputStreamInfo(body, 1, null, KEY_NAME, opensKey));
+        assertThat(ex.getErrorMessage()).contains("ECDSA streaming payload signatures are not supported");
+        assertThat(body.available()).isEqualTo(1);
       }
     }
   }
@@ -775,6 +833,30 @@ class TestObjectPut {
         BUCKET_NAME + "/" + urlEncode(KEY_NAME));
 
     assertErrorResponse(INVALID_REQUEST, () -> putObject(CONTENT));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "COPY"})
+  void testCopyDoesNotRetainCompletedMultipartUploadMetadata(String directive) throws Exception {
+    Map<String, String> metadata = new HashMap<>();
+    metadata.put("ozone-s3-internal-multipart-upload-id", "upload-id");
+    metadata.put("ozone-s3-internal-multipart-parts", "parts-hash");
+    metadata.put(EndpointBase.ETAG_CUSTOM, "user-etag");
+    metadata.put("custom-key", "custom-value");
+    try (OutputStream out = bucket.createKey(KEY_NAME, CONTENT.length(),
+        RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE), metadata)) {
+      out.write(CONTENT.getBytes(StandardCharsets.UTF_8));
+    }
+    when(headers.getHeaderString(CUSTOM_METADATA_COPY_DIRECTIVE_HEADER)).thenReturn(directive);
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(BUCKET_NAME + "/" + urlEncode(KEY_NAME));
+
+    assertSucceeds(() -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
+
+    Map<String, String> copied = destBucket.getKey(DEST_KEY).getMetadata();
+    assertThat(copied).doesNotContainKeys("ozone-s3-internal-multipart-upload-id", "ozone-s3-internal-multipart-parts");
+    assertEquals("user-etag", copied.get(EndpointBase.ETAG_CUSTOM));
+    assertEquals("custom-value", copied.get("custom-key"));
+    assertThat(bucket.getKey(KEY_NAME).getMetadata()).containsAllEntriesOf(metadata);
   }
 
   @Test
@@ -1216,6 +1298,18 @@ class TestObjectPut {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD,
+      STREAMING_AWS4_ECDSA_P256_SHA256_PAYLOAD_TRAILER})
+  void testDirectoryCreationRejectsEcdsaStreamingPayload(String header) {
+    when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(header);
+    when(headers.getHeaderString(DECODED_CONTENT_LENGTH_HEADER)).thenReturn("0");
+
+    assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED,
+        () -> put(objectEndpoint, FSO_BUCKET_NAME, "dir/", signedChunkedBody("")));
+    assertThatThrownBy(() -> fsoBucket.getKey("dir/")).isInstanceOf(IOException.class);
+  }
+
+  @ParameterizedTest
   @CsvSource({"false, false", "false, true", "true, false", "true, true"})
   void testDirectoryCreationWithTrailer(boolean signed, boolean hasContentLength) throws Exception {
     String body;
@@ -1304,7 +1398,7 @@ class TestObjectPut {
   void testDirectoryCreationRejectsIncompleteUnsignedTrailer(String body) {
     configureUnsignedTrailer(0, false);
 
-    assertErrorResponse(S3ErrorTable.INVALID_REQUEST,
+    assertErrorResponse(S3ErrorTable.INCOMPLETE_BODY,
         () -> put(objectEndpoint, FSO_BUCKET_NAME, "dir/", body));
     assertThatThrownBy(() -> fsoBucket.getKey("dir/")).isInstanceOf(IOException.class);
   }
@@ -1466,7 +1560,7 @@ class TestObjectPut {
   void testPutObjectRejectsIncompleteUnsignedTrailer(boolean datastream) {
     configureUnsignedTrailer(CONTENT.length(), datastream);
 
-    assertErrorResponse(S3ErrorTable.INVALID_REQUEST,
+    assertErrorResponse(S3ErrorTable.INCOMPLETE_BODY,
         () -> putObject("a\r\n" + CONTENT + "\r\n0\r\nx-amz-checksum-crc32:AAAAAA==\r\n"));
     assertKeyWasNotCommitted();
   }
@@ -1475,7 +1569,16 @@ class TestObjectPut {
   void testPutEmptyObjectRejectsMissingUnsignedTrailer() {
     configureUnsignedTrailer(0, false);
 
-    assertErrorResponse(S3ErrorTable.INVALID_REQUEST, () -> putObject("0\r\n"));
+    assertErrorResponse(S3ErrorTable.INCOMPLETE_BODY, () -> putObject("0\r\n"));
+    assertKeyWasNotCommitted();
+  }
+
+  @Test
+  void testPutObjectRejectsMalformedTrailer() {
+    configureUnsignedTrailer(CONTENT.length(), false);
+
+    assertErrorResponse(S3ErrorTable.MALFORMED_TRAILER_ERROR,
+        () -> putObject("a\r\n" + CONTENT + "\r\n0\r\nx-amz-checksum-crc32 AAAAAA==\r\n\r\n"));
     assertKeyWasNotCommitted();
   }
 

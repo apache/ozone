@@ -1049,11 +1049,6 @@
           },
           {
             "selected": false,
-            "text": "copy_key_metadata",
-            "value": "copy_key_metadata"
-          },
-          {
-            "selected": false,
             "text": "copy_object",
             "value": "copy_object"
           },
@@ -1079,8 +1074,18 @@
           },
           {
             "selected": false,
+            "text": "delete_bucket_tagging",
+            "value": "delete_bucket_tagging"
+          },
+          {
+            "selected": false,
             "text": "delete_key",
             "value": "delete_key"
+          },
+          {
+            "selected": false,
+            "text": "delete_object_tagging",
+            "value": "delete_object_tagging"
           },
           {
             "selected": false,
@@ -1094,8 +1099,23 @@
           },
           {
             "selected": false,
+            "text": "get_bucket_tagging",
+            "value": "get_bucket_tagging"
+          },
+          {
+            "selected": false,
             "text": "get_key",
             "value": "get_key"
+          },
+          {
+            "selected": false,
+            "text": "get_object_attributes",
+            "value": "get_object_attributes"
+          },
+          {
+            "selected": false,
+            "text": "get_object_tagging",
+            "value": "get_object_tagging"
           },
           {
             "selected": false,
@@ -1109,8 +1129,8 @@
           },
           {
             "selected": false,
-            "text": "init_multipart_uploads",
-            "value": "init_multipart_uploads"
+            "text": "init_multipart_upload",
+            "value": "init_multipart_upload"
           },
           {
             "selected": false,
@@ -1134,11 +1154,21 @@
           },
           {
             "selected": false,
+            "text": "put_bucket_tagging",
+            "value": "put_bucket_tagging"
+          },
+          {
+            "selected": false,
             "text": "put_key",
             "value": "put_key"
+          },
+          {
+            "selected": false,
+            "text": "put_object_tagging",
+            "value": "put_object_tagging"
           }
         ],
-        "query": "abort_multipart_upload, complete_multipart_upload, copy_key_metadata, copy_object, create_bucket, create_key, create_multipart_key, delete_bucket, delete_key, get_acl, get_bucket, get_key, head_bucket, head_key, init_multipart_uploads, list_multipart_uploads, list_parts, list_s3_buckets, put_acl, put_key ",
+        "query": "abort_multipart_upload, complete_multipart_upload, copy_object, create_bucket, create_key, create_multipart_key, delete_bucket, delete_bucket_tagging, delete_key, delete_object_tagging, get_acl, get_bucket, get_bucket_tagging, get_key, get_object_attributes, get_object_tagging, head_bucket, head_key, init_multipart_upload, list_multipart_uploads, list_parts, list_s3_buckets, put_acl, put_bucket_tagging, put_key, put_object_tagging",
         "queryValue": "",
         "skipUrlSync": false,
         "type": "custom"

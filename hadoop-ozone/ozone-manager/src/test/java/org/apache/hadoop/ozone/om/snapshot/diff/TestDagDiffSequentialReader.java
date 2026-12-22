@@ -61,6 +61,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.rocksdb.ColumnFamilyDescriptor;
 import org.rocksdb.ColumnFamilyHandle;
 import org.rocksdb.RocksDBException;
@@ -152,6 +154,97 @@ class TestDagDiffSequentialReader {
     }
   }
 
+  /**.
+   * <ol>
+   *   <li>{@code key1}: put in native, pruned lists key; absent in to, present in from → DELETE</li>
+   *   <li>{@code key2}: tombstone in native, pruned lists key; present in to, absent in from → CREATE</li>
+   *   <li>{@code key3}: put in native, pruned lists key; present in both → MODIFY (pruned overwrites native)</li>
+   *   <li>{@code key4}: tombstone in native, pruned lists key; absent in to, present in from → DELETE</li>
+   *   <li>{@code key5}: put in native and pruned; both tables; to differs from native value → pruned wins</li>
+   * </ol>
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testPrunedSSTHydration(boolean isDir) throws Exception {
+    byte[] key1 = userKey("key1");
+    byte[] key2 = userKey("key2");
+    byte[] key3 = userKey("key3");
+    byte[] key4 = userKey("key4");
+    byte[] key5 = userKey("key5");
+
+    byte[] key1From = isDir ? dirBytes("key1", 1L, BUCKET_OBJECT_ID) :
+        keyBytes("key1", 1L, 0L, 100L);
+    byte[] key2To = isDir ? dirBytes("key2", 2L, BUCKET_OBJECT_ID) :
+        keyBytes("key2", 2L, 0L, 200L);
+    byte[] key3From = isDir ? dirBytes("key3", 3L, BUCKET_OBJECT_ID) :
+        keyBytes("key3", 3L, 0L, 300L);
+    byte[] key3To = isDir ? dirBytes("key3", 3L, BUCKET_OBJECT_ID) :
+        keyBytes("key3", 3L, 0L, 330L);
+    byte[] key4From = isDir ? dirBytes("key4", 4L, BUCKET_OBJECT_ID) :
+        keyBytes("key4", 4L, 0L, 400L);
+    byte[] key5From = isDir ? dirBytes("key5", 5L, BUCKET_OBJECT_ID, metadata("ver", "from")) :
+        keyBytes("key5", 5L, 0L, 550L);
+    byte[] key5To = isDir ? dirBytes("key5", 5L, BUCKET_OBJECT_ID, metadata("ver", "from")) :
+        keyBytes("key5", 5L, 0L, 505L);
+
+    byte[] key1NativeValue = isDir ? dirBytes("key1", 101L, BUCKET_OBJECT_ID) :
+        keyBytes("key1", 101L, 0L, 11L);
+    byte[] key3NativeValue = isDir ? dirBytes("key3", 3L, BUCKET_OBJECT_ID) :
+        keyBytes("key3", 3L, 0L, 30L);
+    byte[] key5NativeValue = isDir ? dirBytes("key5", 5L, BUCKET_OBJECT_ID, metadata("ver", "native")) :
+        keyBytes("key5", 5L, 0L, 50L);
+
+    Table<byte[], byte[]> fromTable;
+    Table<byte[], byte[]> toTable;
+
+    if (isDir) {
+      fromTable = rawDirectoryTable(key1, key1From, key3, key3From, key4, key4From, key5, key5From);
+      toTable = rawDirectoryTable(key2, key2To, key3, key3To, key5, key5To);
+    } else {
+      fromTable = rawFileTable(key1, key1From, key3, key3From, key4, key4From, key5, key5From);
+      toTable = rawFileTable(key2, key2To, key3, key3To, key5, key5To);
+    }
+
+    List<MergedKeyValue> nativeDelta = Arrays.asList(
+        toMergedKV(key1, 70L, LatestVersionedKWayMergeIterator.ROCKS_TYPE_VALUE, key1NativeValue),
+        toMergedKV(key2, 71L, 0, null),
+        toMergedKV(key3, 72L, LatestVersionedKWayMergeIterator.ROCKS_TYPE_VALUE, key3NativeValue),
+        toMergedKV(key4, 73L, 0, null),
+        toMergedKV(key5, 74L, LatestVersionedKWayMergeIterator.ROCKS_TYPE_VALUE, key5NativeValue));
+
+    try (SnapDiffJobStore store = newStore(true);
+         ClosableIterator<MergedKeyValue> nativeKeys = mergeIterator(nativeDelta, 50L);
+         ClosableIterator<byte[]> prunedKeys = byteKeyIterator(key1, key2, key3, key4, key5)) {
+      DagDiffSequentialReader reader = new DagDiffSequentialReader(store, 50L);
+      if (isDir) {
+        reader.scanDirectoryTablesFromDelta(nativeKeys, prunedKeys, null, fromTable, toTable);
+      } else {
+        reader.scanFileTablesFromDelta(nativeKeys, prunedKeys, fromTable, toTable);
+      }
+
+      assertNull(store.getNewList(101L));
+      assertNull(store.getNewList(1L));
+      assertListSignature(key1From, store.getOldList(1L), "key1", isDir);
+      assertListSignature(key2To, store.getNewList(2L), "key2", isDir);
+      assertNull(store.getOldList(2L));
+      assertListSignature(key3To, store.getNewList(3L), "key3", isDir);
+      assertListSignature(key3From, store.getOldList(3L), "key3", isDir);
+      assertNull(store.getNewList(4L));
+      assertListSignature(key4From, store.getOldList(4L), "key4", isDir);
+      assertListSignature(key5To, store.getNewList(5L), "key5", isDir);
+      assertListSignature(key5From, store.getOldList(5L), "key5", isDir);
+      if (isDir) {
+        assertFalse(Arrays.equals(
+            SnapshotDiffValueParser.computeDirectoryInfoCompareSignature(key5NativeValue),
+            EntryValue.fromBytes(store.getNewList(5L)).getSignature()));
+      } else {
+        assertFalse(Arrays.equals(
+            SnapshotDiffValueParser.computeKeyInfoCompareSignature(key5NativeValue),
+            EntryValue.fromBytes(store.getNewList(5L)).getSignature()));
+      }
+    }
+  }
+
   @Test
   void testKeyDiffShapes() throws Exception {
     long gate = 50L;
@@ -159,37 +252,57 @@ class TestDagDiffSequentialReader {
     byte[] oldNameKey = userKey("oldname");
     byte[] newNameKey = userKey("newname");
     byte[] deletedKey = userKey("deleted");
+    byte[] recreatedKey = userKey("recreated");
+    byte[] reoccupiedKey = userKey("reoccupied");
+    byte[] reoccupiedFromKey = userKey("reoccupiedFrom");
 
     byte[] modifyFrom = keyBytes("modify", 2L, 0L, 100L);
     byte[] modifyTo = keyBytes("modify", 2L, 0L, 200L);
     byte[] oldRename = keyBytes("oldname", 3L, 0L, 100L);
     byte[] newRename = keyBytes("newname", 3L, 0L, 100L);
     byte[] deletedFrom = keyBytes("deleted", 4L, 0L, 100L);
+    byte[] oldRecreated = keyBytes("recreated", 5L, 0L, 100L);
+    byte[] newRecreated = keyBytes("recreated", 8L, 0L, 200L);
+    byte[] oldReoccupied = keyBytes("reoccupied", 6L, 0L, 100L);
+    byte[] reoccupiedFrom = keyBytes("reoccupiedFrom", 7L, 0L, 100L);
+    byte[] newReoccupied = keyBytes("reoccupied", 7L, 0L, 100L);
 
     List<MergedKeyValue> delta = Arrays.asList(
         toMergedKV(modifyKey, 70L, 1, modifyTo),
         toMergedKV(oldNameKey, 70L, 0, null),
         toMergedKV(newNameKey, 80L, 1, newRename),
         toMergedKV(deletedKey, 70L, 0, null),
-        toMergedKV(userKey("create"), 80L, 1, keyBytes("create", 1L, 0L, 100L)));
+        toMergedKV(userKey("create"), 80L, 1, keyBytes("create", 1L, 0L, 100L)),
+        toMergedKV(recreatedKey, 80L, 1, newRecreated),
+        toMergedKV(reoccupiedFromKey, 80L, 0, reoccupiedFrom),
+        toMergedKV(reoccupiedKey, 80L, 1, newReoccupied));
 
     DirectoryTables directoryTables = directoryTables(InMemoryTestTable.forRawBytes(DIRECTORY_TABLE),
         InMemoryTestTable.forRawBytes(DIRECTORY_TABLE));
 
     try (SnapDiffJobStore store = newStore(false)) {
       runReader(store, false, gate, delta, Collections.emptyList(),
-          rawFileTable(modifyKey, modifyFrom, oldNameKey, oldRename, deletedKey, deletedFrom),
+          rawFileTable(modifyKey, modifyFrom, oldNameKey, oldRename, deletedKey, deletedFrom,
+              recreatedKey, oldRecreated, reoccupiedKey, oldReoccupied, reoccupiedFromKey, reoccupiedFrom),
           directoryTables);
 
       assertNotNull(store.getNewList(1L)); // CREATE
       assertNotNull(store.getNewList(2L)); // MODIFY
       assertNotNull(store.getNewList(3L)); // RENAME target
       assertNull(store.getNewList(4L));    // DELETE tombstone only
+      assertNotNull(store.getNewList(8L)); // RECREATED key new entry
+      assertNull(store.getNewList(5L));
+      assertNotNull(store.getNewList(7L)); // REOCCUPIED path new entry
+      assertNull(store.getNewList(6L));
 
       assertNull(store.getOldList(1L));    // CREATE has no from entry
       assertNotNull(store.getOldList(2L));
       assertNotNull(store.getOldList(3L));
       assertNotNull(store.getOldList(4L));
+      assertNotNull(store.getOldList(5L)); // RECREATED key old entry which is deleted and recreated
+      assertNotNull(store.getOldList(6L)); // REOCCUPIED path old entry that is deleted
+      assertNotNull(store.getOldList(7L)); // source of REOCCUPIED path new entry
+
       assertEquals(0, store.getDiffCandidateCount());
 
       EntryValue newRenameVal = EntryValue.fromBytes(store.getNewList(3L));
@@ -212,6 +325,9 @@ class TestDagDiffSequentialReader {
     byte[] oldNameKey = userKey("oldname");
     byte[] newNameKey = userKey("newname");
     byte[] deletedKey = userKey("deleted");
+    byte[] recreatedKey = userKey("recreated");
+    byte[] reoccupiedKey = userKey("reoccupied");
+    byte[] reoccupiedFromKey = userKey("reoccupiedFrom");
 
     byte[] createTo = dirBytes("create", 1L, BUCKET_OBJECT_ID);
     byte[] modifyFrom = dirBytes("modify", 2L, BUCKET_OBJECT_ID, metadata("ver", "from"));
@@ -219,17 +335,27 @@ class TestDagDiffSequentialReader {
     byte[] oldRename = dirBytes("oldname", 3L, BUCKET_OBJECT_ID);
     byte[] newRename = dirBytes("newname", 3L, BUCKET_OBJECT_ID);
     byte[] deletedFrom = dirBytes("deleted", 4L, BUCKET_OBJECT_ID);
+    byte[] oldRecreated = dirBytes("recreated", 5L, BUCKET_OBJECT_ID);
+    byte[] newRecreated = dirBytes("recreated", 8L, BUCKET_OBJECT_ID);
+    byte[] oldReoccupied = dirBytes("reoccupied", 6L, BUCKET_OBJECT_ID);
+    byte[] reoccupiedFrom = dirBytes("reoccupiedFrom", 7L, BUCKET_OBJECT_ID);
+    byte[] newReoccupied = dirBytes("reoccupied", 7L, BUCKET_OBJECT_ID);
 
     List<MergedKeyValue> dirDelta = Arrays.asList(
         toMergedKV(modifyKey, 70L, 1, modifyTo),
         toMergedKV(oldNameKey, 70L, 0, null),
         toMergedKV(newNameKey, 80L, 1, newRename),
         toMergedKV(deletedKey, 70L, 0, null),
-        toMergedKV(createKey, 80L, 1, createTo));
+        toMergedKV(createKey, 80L, 1, createTo),
+        toMergedKV(recreatedKey, 80L, 1, newRecreated),
+        toMergedKV(reoccupiedFromKey, 80L, 0, reoccupiedFrom),
+        toMergedKV(reoccupiedKey, 80L, 1, newReoccupied));
 
     DirectoryTables dirTables = directoryTables(
-        rawDirectoryTable(modifyKey, modifyFrom, oldNameKey, oldRename, deletedKey, deletedFrom),
-        rawDirectoryTable(createKey, createTo, modifyKey, modifyTo, newNameKey, newRename));
+        rawDirectoryTable(modifyKey, modifyFrom, oldNameKey, oldRename, deletedKey, deletedFrom,
+            recreatedKey, oldRecreated, reoccupiedKey, oldReoccupied, reoccupiedFromKey, reoccupiedFrom),
+        rawDirectoryTable(createKey, createTo, modifyKey, modifyTo, newNameKey, newRename,
+            recreatedKey, newRecreated, reoccupiedKey, newReoccupied));
 
     try (SnapDiffJobStore store = newStore(true)) {
       runReader(store, true, gate, Collections.emptyList(), dirDelta, rawFileTable(), dirTables);
@@ -238,11 +364,18 @@ class TestDagDiffSequentialReader {
       assertNotNull(store.getNewList(2L)); // MODIFY
       assertNotNull(store.getNewList(3L)); // RENAME target
       assertNull(store.getNewList(4L));    // DELETE tombstone only
+      assertNotNull(store.getNewList(8L)); // RECREATED dir new entry
+      assertNull(store.getNewList(5L));
+      assertNotNull(store.getNewList(7L)); // REOCCUPIED dir new entry
+      assertNull(store.getNewList(6L));
 
       assertNull(store.getOldList(1L));    // CREATE has no from entry
       assertNotNull(store.getOldList(2L));
       assertNotNull(store.getOldList(3L));
       assertNotNull(store.getOldList(4L));
+      assertNotNull(store.getOldList(5L)); // RECREATED dir old entry which is deleted and recreated
+      assertNotNull(store.getOldList(6L)); // REOCCUPIED dir old entry that is deleted
+      assertNotNull(store.getOldList(7L)); // source of REOCCUPIED path new entry
       assertEquals(0, store.getDiffCandidateCount());
 
       EntryValue createVal = EntryValue.fromBytes(store.getNewList(1L));
@@ -266,11 +399,15 @@ class TestDagDiffSequentialReader {
       assertFromEdge(store, 2L, BUCKET_OBJECT_ID, "modify");
       assertFromEdge(store, 3L, BUCKET_OBJECT_ID, "oldname");
       assertFromEdge(store, 4L, BUCKET_OBJECT_ID, "deleted");
+      assertFromEdge(store, 5L, BUCKET_OBJECT_ID, "recreated");
+      assertFromEdge(store, 6L, BUCKET_OBJECT_ID, "reoccupied");
 
       assertToEdge(store, 1L, BUCKET_OBJECT_ID, "create");
       assertToEdge(store, 2L, BUCKET_OBJECT_ID, "modify");
       assertToEdge(store, 3L, BUCKET_OBJECT_ID, "newname");
       assertToEdge(store, 4L, null, null);
+      assertToEdge(store, 8L, BUCKET_OBJECT_ID, "recreated");
+      assertToEdge(store, 7L, BUCKET_OBJECT_ID, "reoccupied");
     }
   }
 
@@ -308,12 +445,33 @@ class TestDagDiffSequentialReader {
       DirectoryTables directoryTables) throws Exception {
     DagDiffSequentialReader reader = new DagDiffSequentialReader(store, gate);
     if (!fileDelta.isEmpty()) {
-      reader.scanFileTablesFromDelta(mergeIterator(fileDelta, gate), fromFileTable);
+      reader.scanFileTablesFromDelta(mergeIterator(fileDelta, gate), null, fromFileTable, rawFileTable());
     }
     if (fso && !dirDelta.isEmpty()) {
-      reader.scanDirectoryTablesFromDelta(mergeIterator(dirDelta, gate), null,
+      reader.scanDirectoryTablesFromDelta(mergeIterator(dirDelta, gate), null, null,
           directoryTables.fromTable, directoryTables.toTable);
     }
+  }
+
+  private static ClosableIterator<byte[]> byteKeyIterator(byte[]... keys) {
+    return new ClosableIterator<byte[]>() {
+      private final Iterator<byte[]> delegate = List.of(keys).iterator();
+
+      @Override
+      public boolean hasNext() {
+        return delegate.hasNext();
+      }
+
+      @Override
+      public byte[] next() {
+        return delegate.next();
+      }
+
+      @Override
+      public void close() {
+        // no-op
+      }
+    };
   }
 
   private static LatestVersionedKWayMergeIterator mergeIterator(List<MergedKeyValue> entries, long gate) {
@@ -365,6 +523,16 @@ class TestDagDiffSequentialReader {
 
   private static byte[] userKey(String name) {
     return name.getBytes(StandardCharsets.UTF_8);
+  }
+
+  private static void assertListSignature(byte[] infoBytes, byte[] listBytes,
+      String name, boolean isDir) throws Exception {
+    assertNotNull(listBytes);
+    EntryValue entry = EntryValue.fromBytes(listBytes);
+    assertEquals(name, entry.getName());
+    byte[] expectedSignature = isDir ? SnapshotDiffValueParser.computeDirectoryInfoCompareSignature(infoBytes) :
+        SnapshotDiffValueParser.computeKeyInfoCompareSignature(infoBytes);
+    assertArrayEquals(expectedSignature, entry.getSignature());
   }
 
   private static byte[] keyBytes(String keyName, long objectId, long parentId, long dataSize) throws Exception {
