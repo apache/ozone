@@ -308,14 +308,17 @@ extract() {
   mv "${dest}.tmp" "${dest}"
 }
 
+# Prints the SHA512 of a file in lowercase hex. Returns 1 if the tool fails.
 sha512_hex() {
   local out
   if command -v shasum >/dev/null 2>&1; then
-    out="$(run_cmd shasum -a 512 "$1")"
+    out="$(run_cmd shasum -a 512 "$1")" || return 1
   else
-    out="$(run_cmd sha512sum "$1")"
+    out="$(run_cmd sha512sum "$1")" || return 1
   fi
-  echo "${out%% *}" | tr '[:upper:]' '[:lower:]'
+  out="$(echo "${out%% *}" | tr '[:upper:]' '[:lower:]')"
+  [[ "${out}" =~ ^[0-9a-f]{128}$ ]] || return 1
+  echo "${out}"
 }
 
 # Prints the SHA512 from a "gpg --print-mds" file: the value may span several
@@ -372,6 +375,9 @@ check_signatures() {
   mv "${keys}.part" "${keys}"
   # Some old keys in KEYS may fail to import, that is not an error here.
   run_cmd gpg --homedir "${gnupg}" --batch --quiet --import "${keys}" 2>/dev/null || true
+  if ! gpg --homedir "${gnupg}" --batch --with-colons --list-keys 2>/dev/null | grep -q '^pub:'; then
+    die "no key imported from ${KEYS_URL}"
+  fi
 
   local name file asc status fpr pk_algo info len uid
   for name in $(artifact_names "${VERSION}"); do
@@ -425,7 +431,7 @@ check_checksums() {
       record checksums FAIL "cannot check ${name}: tarball or .sha512 missing"
       continue
     fi
-    actual="$(sha512_hex "${file}")"
+    actual="$(sha512_hex "${file}")" || die "cannot compute the SHA512 of ${file}"
     read -r expected listed rest < "${sum_file}" || true
     expected="$(echo "${expected}" | tr '[:upper:]' '[:lower:]')"
     listed="${listed#\*}"

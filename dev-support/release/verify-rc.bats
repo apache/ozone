@@ -351,6 +351,25 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   assert_line --regexp '^tag +PASS'
 }
 
+@test "a failing hash tool is an execution error, not a checksum FAIL" {
+  make_signed_rc ed25519
+  shasum() { return 2; }
+  sha512sum() { return 2; }
+  run check_checksums
+  assert_failure 2
+  assert_output --partial 'cannot compute the SHA512 of'
+  refute_output --partial 'does not match'
+}
+
+@test "a KEYS file without keys is an execution error, not a bad signature" {
+  make_signed_rc ed25519
+  echo '<html>Not Found</html>' > "$t/KEYS"
+  run check_signatures
+  assert_failure 2
+  assert_output --partial 'no key imported from'
+  refute_output --partial 'bad, unknown, expired or revoked'
+}
+
 @test "classify files that are only in the src tarball" {
   run classify_tarball_only licenses/LICENSE-guava.txt
   assert_output LICENSE
@@ -431,7 +450,8 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
 @test "KEYS and the keyring are fresh when the work dir is reused" {
   t="${BATS_TEST_TMPDIR}"
   mkdir -p "$t/src" "$t/w"
-  echo new > "$t/KEYS"
+  new_key "$t/k" ed25519
+  gpg --homedir "$t/k" --batch --armor --export > "$t/KEYS"
   KEYS_URL="file://$t/KEYS"
   parse_args --only signatures --source "$t/src" --work-dir "$t/w" 9.9.9 0
   init_work_dir
@@ -439,7 +459,7 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   mkdir -p "$t/w/gnupg"
   touch "$t/w/gnupg/old-keyring"
   check_signatures
-  [ "$(cat "$t/w/KEYS")" = new ]
+  cmp "$t/KEYS" "$t/w/KEYS"
   # a key removed from KEYS must not stay trusted
   [ ! -e "$t/w/gnupg/old-keyring" ]
 }
