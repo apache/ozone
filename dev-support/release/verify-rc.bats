@@ -389,6 +389,80 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   refute_line --regexp '^src +PASS .*unexpected binary files'
 }
 
+@test "a file that differs from the tag is FAIL" {
+  make_tag_and_src A.java B.java
+  echo changed > "$t/s/ozone-9.9.9-src/B.java"
+  run check_tag_of_src
+  assert_line --regexp '^tag +FAIL +files differ from ozone-9.9.9-RC0: B.java$'
+  refute_line --regexp '^tag +PASS'
+}
+
+@test "a file only in the src tarball is FAIL" {
+  make_tag_and_src A.java
+  echo extra > "$t/s/ozone-9.9.9-src/C.java"
+  run check_tag_of_src
+  assert_line --regexp '^tag +FAIL +files only in the src tarball: C.java$'
+}
+
+@test "bundled licenses/LICENSE-*.txt are compared with their source in the tag" {
+  lic=hadoop-ozone/dist/src/main/license/src/licenses
+  make_tag_and_src A.java "$lic/LICENSE-same.txt" "$lic/LICENSE-other.txt"
+  mkdir -p "$t/s/ozone-9.9.9-src/licenses"
+  cp "$r/$lic/LICENSE-same.txt" "$t/s/ozone-9.9.9-src/licenses/"
+  echo changed > "$t/s/ozone-9.9.9-src/licenses/LICENSE-other.txt"
+  run check_tag_of_src
+  assert_line --regexp '^tag +FAIL +files differ from ozone-9.9.9-RC0: licenses/LICENSE-other.txt$'
+}
+
+@test "versionsBackup files and SNAPSHOT poms in the src tarball are FAIL" {
+  make_tag_and_src LICENSE.txt NOTICE.txt pom.xml
+  echo '<project/>' > "$t/s/ozone-9.9.9-src/pom.xml.versionsBackup"
+  mkdir -p "$t/s/ozone-9.9.9-src/sub"
+  echo '<version>9.9.9-SNAPSHOT</version>' > "$t/s/ozone-9.9.9-src/sub/pom.xml"
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
+  parse_args --only src --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+  ensure_artifacts
+  check_src
+  run print_summary
+  assert_line --regexp '^src +FAIL +pom.xml.versionsBackup files: pom.xml.versionsBackup$'
+  assert_line --regexp '^src +FAIL +pom.xml with -SNAPSHOT: sub/pom.xml$'
+  refute_line --regexp '^src +PASS'
+}
+
+@test "a binary file that is not in the tag is FAIL" {
+  make_tag_and_src LICENSE.txt NOTICE.txt pom.xml
+  printf '\0\1\2' > "$t/s/ozone-9.9.9-src/blob.bin"
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
+  parse_args --only src --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+  ensure_artifacts
+  check_src
+  run print_summary
+  assert_line --regexp '^src +FAIL +binary files not in ozone-9.9.9-RC0: blob.bin$'
+}
+
+@test "a jar in jar-report.txt that is not in the bin tarball is FAIL" {
+  make_fake_rc hdds-common-9.9.9.jar
+  echo share/ozone/lib/missing.jar >> "$t/s/ozone-9.9.9-src/hadoop-ozone/dist/src/main/license/jar-report.txt"
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
+  ensure_artifacts
+  check_bin
+  run print_summary
+  assert_line --regexp '^bin +FAIL +jar-report.txt does not match the jars in the tarball'
+  grep -q '^-share/ozone/lib/missing.jar' "$t/w/check-bin/jar-report.diff"
+}
+
+@test "SNAPSHOT files in the bin tarball are FAIL" {
+  make_fake_rc hdds-common-9.9.9.jar
+  touch "$t/b/ozone-9.9.9/share/ozone/lib/foo-1.0-SNAPSHOT.jar"
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9.tar.gz" -C "$t/b" ozone-9.9.9
+  ensure_artifacts
+  check_bin
+  run print_summary
+  assert_line --regexp '^bin +FAIL +SNAPSHOT files: ozone-9.9.9/share/ozone/lib/foo-1.0-SNAPSHOT.jar$'
+}
+
 @test "classify files that are only in the src tarball" {
   run classify_tarball_only licenses/LICENSE-guava.txt
   assert_output LICENSE
