@@ -571,6 +571,15 @@ classify_tarball_only() {
   esac
 }
 
+# How to treat a file that is in the tag but not in the src tarball: INFO for
+# files that ozone-src.xml or Maven's default excludes leave out.
+classify_tag_only() {
+  case "$1" in
+    .github/*|.asf.yaml|.gitattributes|.gitignore|*/.gitignore|CLAUDE.md) echo INFO ;;
+    *) echo WARNING ;;
+  esac
+}
+
 check_src() {
   ensure_src || return 0
   local out="${WORK_DIR}/check-src"
@@ -636,7 +645,7 @@ check_tag() {
   fi
   local out="${WORK_DIR}/check-tag"
   local licenses="hadoop-ozone/dist/src/main/license/src/licenses"
-  local failed=0 f
+  local failed=0 warned=0 f
   mkdir -p "${out}"
   (cd "${SRC_DIR}" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort) > "${out}/src-files.txt"
   (cd "${TAG_DIR}" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort) > "${out}/tag-files.txt"
@@ -650,6 +659,8 @@ check_tag() {
   : > "${out}/differ.txt"
   : > "${out}/unexpected.txt"
   : > "${out}/generated.txt"
+  : > "${out}/not-packaged.txt"
+  : > "${out}/missing.txt"
 
   echo "+ cmp each of $(wc -l < "${out}/both.txt" | tr -d ' ') files in both" >&2
   while IFS= read -r f; do
@@ -670,6 +681,14 @@ check_tag() {
     esac
   done < "${out}/only-src.txt"
 
+  while IFS= read -r f; do
+    if [[ "$(classify_tag_only "${f}")" == INFO ]]; then
+      echo "${f}" >> "${out}/not-packaged.txt"
+    else
+      echo "${f}" >> "${out}/missing.txt"
+    fi
+  done < "${out}/only-tag.txt"
+
   if [[ -s "${out}/differ.txt" ]]; then
     record tag FAIL "files differ from ${TAG_NAME}: $(short_list "${out}/differ.txt")"
     failed=1
@@ -681,10 +700,14 @@ check_tag() {
   if [[ -s "${out}/generated.txt" ]]; then
     record tag INFO "generated files only in the src tarball: $(short_list "${out}/generated.txt")"
   fi
-  if [[ -s "${out}/only-tag.txt" ]]; then
-    record tag INFO "$(wc -l < "${out}/only-tag.txt" | tr -d ' ') files only in the tag (not packaged): $(short_list "${out}/only-tag.txt")"
+  if [[ -s "${out}/missing.txt" ]]; then
+    record tag WARNING "files in ${TAG_NAME} but not in the src tarball: $(short_list "${out}/missing.txt")"
+    warned=1
   fi
-  if [[ ${failed} -eq 0 ]]; then
+  if [[ -s "${out}/not-packaged.txt" ]]; then
+    record tag INFO "$(wc -l < "${out}/not-packaged.txt" | tr -d ' ') files only in the tag (never packaged): $(short_list "${out}/not-packaged.txt")"
+  fi
+  if [[ ${failed} -eq 0 ]] && [[ ${warned} -eq 0 ]]; then
     record tag PASS "src tarball matches ${TAG_NAME} (${TAG_NOTE}, ${TAG_COMMIT})"
   fi
 }

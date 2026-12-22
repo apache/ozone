@@ -152,6 +152,41 @@ setup() {
   assert_output FAIL
 }
 
+@test "classify files that are in the tag but not in the src tarball" {
+  run classify_tag_only .github/workflows/ci.yml
+  assert_output INFO
+  run classify_tag_only hadoop-ozone/recon/.gitignore
+  assert_output INFO
+  run classify_tag_only CLAUDE.md
+  assert_output INFO
+  run classify_tag_only AGENTS.md
+  assert_output WARNING
+  run classify_tag_only hadoop-ozone/s3gateway/pom.xml
+  assert_output WARNING
+}
+
+@test "a file missing from the src tarball is WARNING, not PASS" {
+  r="${BATS_TEST_TMPDIR}/repo"
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$r/.github" "$r/sub" "$t/s/ozone-9.9.9-src" "$t/src"
+  for f in A.java B.java .github/ci.yml .gitignore sub/.gitignore; do printf 'x\n' > "$r/$f"; done
+  git -C "$r" init -q
+  git -C "$r" add -A
+  git -C "$r" -c user.name=t -c user.email=t@t commit -q -m init
+  git -C "$r" tag ozone-9.9.9-RC0
+  printf 'x\n' > "$t/s/ozone-9.9.9-src/A.java"
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
+  GIT_URL="$r"
+  parse_args --only tag --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+  ensure_artifacts
+  check_tag
+  run print_summary
+  assert_line --regexp '^tag +WARNING .*not in the src tarball: B.java$'
+  assert_line --regexp '^tag +INFO .*3 files only in the tag'
+  refute_line --regexp '^tag +PASS'
+}
+
 @test "AppleDouble files made on macOS are found in the src tarball" {
   [ "$(uname -s)" = Darwin ] || skip "needs macOS xattr and bsdtar"
   t="${BATS_TEST_TMPDIR}"
