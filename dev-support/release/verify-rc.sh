@@ -23,11 +23,11 @@
 # Run it from a git checkout of Ozone (master recommended), not from the RC's
 # src tarball. See usage() for options.
 #
-# Exit codes: a check records FAIL only when the RC's own files are wrong
-# (missing, bad signature or checksum, unexpected content). Anything that
-# stops the script from judging them, like bad arguments, a network, disk or
-# tool error, or a source without the tarballs, exits 2 instead, so a local
-# problem is never reported as a bad RC.
+# A check reports PASS only if it was done and found nothing wrong; one that
+# cannot be done says so. Problems found before checking (bad arguments, a
+# missing tool, a network error, no tarballs at the source) exit 2. A local
+# error while checking, like a full disk, may show as FAIL, with the error
+# printed above it.
 
 CHECKS="signatures checksums src tag bin"
 KEYS_URL="https://dist.apache.org/repos/dist/release/ozone/KEYS"
@@ -56,7 +56,7 @@ Options:
 Checks: ${CHECKS// /,}
 
 Exit codes: 0 no FAIL, 1 at least one FAIL, 2 the RC could not be checked
-(bad arguments, wrong version or rc, missing tool, network or disk error).
+(bad arguments, wrong version or rc, missing tool, network error).
 USAGE
 }
 
@@ -400,7 +400,7 @@ check_signatures() {
   fi
   mv "${keys}.part" "${keys}"
   # Some old keys in KEYS may fail to import, that is not an error here.
-  run_cmd gpg --homedir "${gnupg}" --batch --quiet --import "${keys}" 2>/dev/null || true
+  run_cmd gpg --homedir "${gnupg}" --batch --quiet --import "${keys}" || true
   if ! gpg --homedir "${gnupg}" --batch --with-colons --list-keys 2>/dev/null | grep -q '^pub:'; then
     die "no key imported from ${KEYS_URL}"
   fi
@@ -588,7 +588,7 @@ ensure_tag() {
   if remote_tag_exists "${rc_tag}"; then
     fetch_remote_tag "${rc_tag}"
     TAG_NOTE="RC tag at ${GIT_URL}"
-  elif TAG_COMMIT="$(git -C "${REPO_ROOT}" rev-parse -q --verify "refs/tags/${rc_tag}^{commit}" 2>/dev/null)"; then
+  elif TAG_COMMIT="$(git -C "${REPO_ROOT}" rev-parse -q --verify "refs/tags/${rc_tag}^{commit}")"; then
     TAG_NAME="${rc_tag}"
     TAG_GIT_DIR="${REPO_ROOT}"
     TAG_NOTE="local tag, not pushed yet"
@@ -622,13 +622,23 @@ list_binary_files() {
     | sed 's|^\./||' | LC_ALL=C sort)
 }
 
-# Compares two files; symlinks by their target, never following them.
+# Compares two files by content and executable bit; symlinks by their
+# target, never following them.
 same_entry() {
   if [[ -L "$1" ]] || [[ -L "$2" ]]; then
     [[ -L "$1" ]] && [[ -L "$2" ]] && [[ "$(readlink "$1")" == "$(readlink "$2")" ]]
-  else
-    cmp -s "$1" "$2"
+    return
   fi
+  local x1="" x2="" rc=0
+  [[ -x "$1" ]] && x1=1
+  [[ -x "$2" ]] && x2=1
+  [[ "${x1}" == "${x2}" ]] || return 1
+  cmp -s "$1" "$2" || rc=$?
+  # cmp -s prints nothing, even on an error
+  if [[ ${rc} -gt 1 ]]; then
+    die "cannot compare $1 and $2 (cmp exit code ${rc})"
+  fi
+  return "${rc}"
 }
 
 # How to treat a file that is in the src tarball but not in the tag.
@@ -704,7 +714,10 @@ check_src() {
 }
 
 check_tag() {
-  ensure_src || return 0
+  if ! ensure_src; then
+    record tag SKIPPED "not compared: src tarball not available"
+    return 0
+  fi
   if ! ensure_tag; then
     record tag WARNING "no tag ozone-${VERSION}-RC${RC} or ozone-${VERSION} at ${GIT_URL} or in ${REPO_ROOT}"
     return 0
@@ -896,7 +909,7 @@ cleanup() {
 main() {
   FINISHED=""
   parse_args "$@"
-  require_tools curl gpg tar git perl cmp
+  require_tools curl gpg tar gzip git perl cmp
   trap cleanup EXIT
   init_work_dir
   echo "Verifying Ozone ${VERSION} RC${RC} from ${SOURCE}" >&2

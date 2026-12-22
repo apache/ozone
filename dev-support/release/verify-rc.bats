@@ -156,8 +156,9 @@ setup() {
   assert_output '0123456789ab'
 }
 
-# Signs two fake tarballs with a new key of type $1 and writes their .sha512
-# and .mds; KEYS has the public key of type $2 (default: the signer's).
+# Signs the two tarballs (fake ones unless already there) with a new key of
+# type $1 and writes their .sha512 and .mds; KEYS has the public key of type
+# $2 (default: the signer's).
 make_signed_rc() {
   t="${BATS_TEST_TMPDIR}"
   mkdir -p "$t/src"
@@ -169,7 +170,7 @@ make_signed_rc() {
     gpg --homedir "$t/signer" --batch --armor --export > "$t/KEYS"
   fi
   for f in ozone-9.9.9-src.tar.gz ozone-9.9.9.tar.gz; do
-    echo "$f" > "$t/src/$f"
+    [ -f "$t/src/$f" ] || echo "$f" > "$t/src/$f"
     gpg --homedir "$t/signer" --batch --quiet --pinentry-mode loopback --passphrase '' \
       --armor --detach-sign -o "$t/src/$f.asc" "$t/src/$f"
     echo "$(sha512_hex "$t/src/$f" 2>/dev/null)  $f" > "$t/src/$f.sha512"
@@ -465,13 +466,16 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   refute_line --regexp '^bin +PASS'
 }
 
-@test "a corrupt tarball is FAIL, a local extraction error exits 2" {
+@test "a corrupt tarball is FAIL and tag says it was not compared, a local extraction error exits 2" {
   make_fake_rc hdds-common-9.9.9.jar
   echo 'not a tarball' > "$t/src/ozone-9.9.9.tar.gz"
+  echo 'not a tarball' > "$t/src/ozone-9.9.9-src.tar.gz"
   ensure_artifacts
   check_bin
+  check_tag
   run print_summary
   assert_line --regexp '^bin +FAIL +cannot extract'
+  assert_line --regexp '^tag +SKIPPED +not compared: src tarball not available$'
   # a good tarball that cannot be written out, e.g. a full disk
   make_fake_rc hdds-common-9.9.9.jar
   ARTIFACTS_FETCHED="" BIN_STATE=""
@@ -622,6 +626,12 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   assert_failure
   run signature_status_ok "${good}"$'\n[GNUPG:] REVKEYSIG ABCD Someone'
   assert_failure
+  # an expired key or signature: gpg says so instead of GOODSIG
+  valid=$'\n[GNUPG:] VALIDSIG F00D 2026-01-01 0 0 4 0 1 10 00 F00D'
+  run signature_status_ok $'[GNUPG:] NEWSIG\n[GNUPG:] EXPKEYSIG ABCD Someone'"${valid}"
+  assert_failure
+  run signature_status_ok $'[GNUPG:] NEWSIG\n[GNUPG:] EXPSIG ABCD Someone'"${valid}"
+  assert_failure
   run signature_status_ok "${good}"$'\n[GNUPG:] NEWSIG\n[GNUPG:] GOODSIG ABCD Other\n[GNUPG:] VALIDSIG BEEF'
   assert_failure
 }
@@ -704,7 +714,7 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   assert_line --regexp '^bin +FAIL .*no hdds-\* or ozone-\* jars'
 }
 
-@test "same_entry compares symlinks by target, never follows them" {
+@test "same_entry compares the executable bit and symlinks by target, never follows them" {
   d="${BATS_TEST_TMPDIR}"
   mkdir -p "$d/a" "$d/b"
   echo same > "$d/a/f"
@@ -721,6 +731,15 @@ make_fake_rc() {  # $1 = Ozone jar to put in the bin tarball, or empty
   echo same > "$d/b/l3"
   run same_entry "$d/a/l3" "$d/b/l3"
   assert_failure
+  # a script that lost its executable bit
+  chmod +x "$d/a/f"
+  run same_entry "$d/a/f" "$d/b/f"
+  assert_failure 1
+  # cmp itself failing (it prints nothing with -s) is an execution error
+  cmp() { return 2; }
+  run same_entry "$d/b/f" "$d/b/f"
+  assert_failure 2
+  assert_output --partial 'cannot compare'
 }
 
 @test "src tarball with an extra top-level entry is FAIL" {
@@ -804,4 +823,37 @@ run_main_with() {  # $1 = body of check_src; runs main to the end
   parse_args --work-dir rel/w 9.9.9 0
   init_work_dir
   [ "${WORK_DIR}" = "$(cd "${BATS_TEST_TMPDIR}/rel/w" && pwd)" ]
+}
+
+@test "main runs all checks: a good RC exits 0, one more byte in a tarball exits 1" {
+  lic=hadoop-ozone/dist/src/main/license
+  make_tag_and_src LICENSE.txt NOTICE.txt pom.xml "$lic/jar-report.txt"
+  echo share/ozone/lib/hdds-common.jar > "$r/$lic/jar-report.txt"
+  cp "$r/$lic/jar-report.txt" "$t/s/ozone-9.9.9-src/$lic/"
+  git -C "$r" -c user.name=t -c user.email=t@t commit -q -am report
+  git -C "$r" tag -f ozone-9.9.9-RC0 >/dev/null
+  b="$t/b/ozone-9.9.9"
+  mkdir -p "$b/share/ozone/lib"
+  touch "$b/LICENSE.txt" "$b/NOTICE.txt" "$b/share/ozone/lib/hdds-common-9.9.9.jar"
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9.tar.gz" -C "$t/b" ozone-9.9.9
+  make_signed_rc ed25519
+  run_all() {
+    run bash -c "source dev-support/release/verify-rc.sh
+      KEYS_URL='file://$t/KEYS'
+      set -euo pipefail
+      main --source '$t/src' --work-dir '$t/w' 9.9.9 0"
+  }
+  export VERIFY_RC_GIT_URL="$r"
+  run_all
+  assert_success
+  for c in files signatures checksums src tag bin; do
+    assert_line --regexp "^$c +PASS"
+  done
+  refute_line --regexp '^[a-z]+ +(FAIL|WARNING|SKIPPED) '
+  printf x >> "$t/src/ozone-9.9.9.tar.gz"
+  run_all
+  assert_failure 1
+  assert_line --regexp '^signatures +FAIL +bad, unknown, expired or revoked signature: ozone-9.9.9.tar.gz$'
+  assert_line --regexp '^checksums +FAIL +ozone-9.9.9.tar.gz: SHA512 does not match'
 }
