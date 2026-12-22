@@ -71,13 +71,13 @@ public class S3MultipartUploadAbortRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(S3MultipartUploadAbortRequest.class);
 
-  public S3MultipartUploadAbortRequest(OMRequest omRequest) {
-    super(omRequest);
+  public S3MultipartUploadAbortRequest(OMRequest omRequest, OMMetadataManager metadataManager) {
+    super(omRequest, metadataManager);
   }
 
   public S3MultipartUploadAbortRequest(OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -128,7 +128,7 @@ public class S3MultipartUploadAbortRequest extends OMKeyRequest {
     String keyName = keyArgs.getKeyName();
 
     ozoneManager.getMetrics().incNumAbortMultipartUploads();
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean acquiredLock = false;
     Exception exception = null;
     OmMultipartKeyInfo multipartKeyInfo = null;
@@ -146,7 +146,7 @@ public class S3MultipartUploadAbortRequest extends OMKeyRequest {
               bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
       multipartKey = omMetadataManager.getMultipartKey(
           volumeName, bucketName, keyName, keyArgs.getMultipartUploadID());
@@ -155,7 +155,7 @@ public class S3MultipartUploadAbortRequest extends OMKeyRequest {
       try {
         multipartOpenKey =
             getMultipartOpenKey(keyArgs.getMultipartUploadID(), volumeName,
-                bucketName, keyName, omMetadataManager);
+                bucketName, keyName);
       } catch (OMException ome) {
         throw new OMException(
             "Abort Multipart Upload Failed: volume: " + requestedVolume
@@ -293,10 +293,9 @@ public class S3MultipartUploadAbortRequest extends OMKeyRequest {
   }
 
   protected String getMultipartOpenKey(String multipartUploadID,
-      String volumeName, String bucketName, String keyName,
-      OMMetadataManager omMetadataManager) throws IOException {
+      String volumeName, String bucketName, String keyName) throws IOException {
     return OMMultipartUploadUtils.getMultipartOpenKey(
-        volumeName, bucketName, keyName, multipartUploadID, omMetadataManager,
+        volumeName, bucketName, keyName, multipartUploadID, getMetadataManager(),
         getBucketLayout());
   }
 

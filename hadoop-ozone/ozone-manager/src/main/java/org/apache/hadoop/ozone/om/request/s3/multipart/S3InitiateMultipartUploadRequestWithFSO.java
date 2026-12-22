@@ -58,8 +58,8 @@ public class S3InitiateMultipartUploadRequestWithFSO
         extends S3InitiateMultipartUploadRequest {
 
   public S3InitiateMultipartUploadRequestWithFSO(OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -83,7 +83,7 @@ public class S3InitiateMultipartUploadRequestWithFSO
     final String requestedBucket = bucketName;
     String keyName = keyArgs.getKeyName();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     ozoneManager.getMetrics().incNumInitiateMultipartUploads();
     boolean acquiredBucketLock = false;
@@ -103,10 +103,10 @@ public class S3InitiateMultipartUploadRequestWithFSO
               bucketName));
       acquiredBucketLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
-      OMFileRequest.OMPathInfoWithFSO pathInfoFSO = OMFileRequest
-          .verifyDirectoryKeysInPath(omMetadataManager, volumeName, bucketName,
+      OMFileRequest.OMPathInfoWithFSO pathInfoFSO =
+          verifyDirectoryKeysInPath(volumeName, bucketName,
               keyName, Paths.get(keyName));
 
       // check if the directory already existed in OM

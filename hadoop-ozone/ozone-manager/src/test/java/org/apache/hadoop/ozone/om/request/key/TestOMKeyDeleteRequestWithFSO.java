@@ -73,12 +73,12 @@ public class TestOMKeyDeleteRequestWithFSO extends TestOMKeyDeleteRequest {
   protected OMKeyDeleteRequest getOmKeyDeleteRequest(
       OMRequest modifiedOmRequest) {
     return new OMKeyDeleteRequestWithFSO(modifiedOmRequest,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
   }
 
   @Override
   protected OMKeyDeleteRequest createDeniedDeleteRequest() {
-    return new OMKeyDeleteRequestWithFSO(createDeleteKeyRequest(), getBucketLayout()) {
+    return new OMKeyDeleteRequestWithFSO(createDeleteKeyRequest(), getBucketLayout(), omMetadataManager) {
       @Override
       protected void checkACLsWithFSO(OzoneManager ozoneManager, String volumeName,
           String bucketName, String keyName, IAccessAuthorizer.ACLType aclType) throws IOException {
@@ -446,7 +446,8 @@ public class TestOMKeyDeleteRequestWithFSO extends TestOMKeyDeleteRequest {
         .setClientId(UUID.randomUUID().toString())
         .build();
 
-    OMDirectoriesPurgeRequestWithFSO omPurgeRequest = new OMDirectoriesPurgeRequestWithFSO(purgeRequest);
+    OMDirectoriesPurgeRequestWithFSO omPurgeRequest = new OMDirectoriesPurgeRequestWithFSO(purgeRequest,
+        omMetadataManager);
     OMClientResponse purgeResponse = omPurgeRequest.validateAndUpdateCache(ozoneManager, txnId);
     assertEquals(OzoneManagerProtocolProtos.Status.OK, purgeResponse.getOMResponse().getStatus());
 

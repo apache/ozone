@@ -534,7 +534,7 @@ public class TestS3MultipartUploadCompleteRequest
     byte[] partIv = new byte[16];
     Arrays.fill(partIv, (byte) 7);
     if (hasPartIv) {
-      String openKey = commitPartRequest.getOpenKey(volumeName, bucketName, keyName, omMetadataManager, clientID);
+      String openKey = commitPartRequest.getOpenKey(volumeName, bucketName, keyName, clientID);
       Table<String, OmKeyInfo> openKeyTable = omMetadataManager.getOpenKeyTable(getBucketLayout());
       openKeyTable.addCacheEntry(new CacheKey<>(openKey),
           CacheValue.get(1L, openKeyTable.get(openKey).toBuilder().setPartIv(partIv).build()));

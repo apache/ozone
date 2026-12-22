@@ -87,8 +87,8 @@ public class OMDirectoryCreateRequest extends OMKeyRequest {
   }
 
   public OMDirectoryCreateRequest(OMRequest omRequest,
-                                  BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+                                  BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -144,7 +144,7 @@ public class OMDirectoryCreateRequest extends OMKeyRequest {
     OzoneManagerProtocolProtos.UserInfo userInfo = getOmRequest().getUserInfo();
 
     Map<String, String> auditMap = buildKeyArgsAuditMap(keyArgs);
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean acquiredLock = false;
     Exception exception = null;
     OMClientResponse omClientResponse = null;
@@ -164,7 +164,7 @@ public class OMDirectoryCreateRequest extends OMKeyRequest {
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
       Path keyPath = Paths.get(keyName);
 

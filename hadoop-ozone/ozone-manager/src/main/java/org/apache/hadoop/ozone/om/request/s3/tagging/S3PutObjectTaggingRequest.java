@@ -57,8 +57,8 @@ public class S3PutObjectTaggingRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(S3PutObjectTaggingRequest.class);
 
-  public S3PutObjectTaggingRequest(OMRequest omRequest, BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public S3PutObjectTaggingRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -114,7 +114,7 @@ public class S3PutObjectTaggingRequest extends OMKeyRequest {
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
         getOmRequest());
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean acquiredLock = false;
     OMClientResponse omClientResponse = null;
     IOException exception = null;
@@ -126,7 +126,7 @@ public class S3PutObjectTaggingRequest extends OMKeyRequest {
       );
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
       String dbOzoneKey =
           omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);

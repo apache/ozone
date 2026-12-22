@@ -116,8 +116,8 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       };
 
   public S3MultipartUploadCompleteRequest(OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -173,7 +173,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
 
     ozoneManager.getMetrics().incNumCompleteMultipartUploads();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     boolean acquiredLock = false;
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
@@ -189,17 +189,17 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
       // The namespace charge for recreating missing FSO parent directories is applied before the
       // parts are validated, so a complete that fails with INVALID_PART must not leak it.
       OmBucketInfo omBucketInfo = getBucketInfoForUpdate(omMetadataManager,
           volumeName, bucketName);
       // Before the cache updates below, and before getDBOzoneKey, which cannot resolve a path through a file.
-      checkDirectoryAlreadyExists(ozoneManager, omBucketInfo, keyName, omMetadataManager);
+      checkDirectoryAlreadyExists(ozoneManager, omBucketInfo, keyName);
 
       List<OmDirectoryInfo> missingParentInfos;
-      OMFileRequest.OMPathInfoWithFSO pathInfoFSO = OMFileRequest
-          .verifyDirectoryKeysInPath(omMetadataManager, volumeName, bucketName,
+      OMFileRequest.OMPathInfoWithFSO pathInfoFSO =
+          verifyDirectoryKeysInPath(volumeName, bucketName,
               keyName, Paths.get(keyName));
       missingParentInfos = getAllMissingParentDirInfo(ozoneManager, keyArgs, omBucketInfo,
               pathInfoFSO, trxnLogIndex);
@@ -211,7 +211,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
 
         // add all missing parents to directory table
         addMissingParentsToCache(omBucketInfo, missingParentInfos,
-            omMetadataManager, volumeId, bucketId, trxnLogIndex);
+            volumeId, bucketId, trxnLogIndex);
 
         String multipartOpenKey = omMetadataManager
             .getMultipartKey(volumeId, bucketId,
@@ -220,7 +220,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
                 keyArgs.getMultipartUploadID());
 
         if (getOmKeyInfoFromOpenKeyTable(multipartOpenKey,
-            keyName, omMetadataManager) == null) {
+            keyName) == null) {
 
           final ReplicationConfig replicationConfig = OzoneConfigUtil
               .resolveReplicationConfigPreference(keyArgs.getType(),
@@ -258,14 +258,13 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
               .build();
 
           // Add missing multi part info to open key table
-          addMultiPartToCache(omMetadataManager, multipartOpenKey,
+          addMultiPartToCache(multipartOpenKey,
               pathInfoFSO, keyInfoFromArgs, keyName, trxnLogIndex);
         }
       }
 
       String dbMultipartOpenKey =
-          getDBMultipartOpenKey(volumeName, bucketName, keyName, uploadID,
-              omMetadataManager);
+          getDBMultipartOpenKey(volumeName, bucketName, keyName, uploadID);
 
       OmMultipartKeyInfo multipartKeyInfo = omMetadataManager
           .getMultipartInfoTable().get(multipartKey);
@@ -274,7 +273,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
           volumeName, bucketName, keyName);
 
       String dbOzoneKey =
-          getDBOzoneKey(omMetadataManager, volumeName, bucketName, keyName);
+          getDBOzoneKey(volumeName, bucketName, keyName);
 
       if (multipartKeyInfo == null) {
         OmKeyInfo completedKey = omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey);
@@ -335,7 +334,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
         // part.
         OmKeyInfo omKeyInfo =
             getOmKeyInfo(trxnLogIndex, keyArgs, volumeName,
-                bucketName, keyName, dbMultipartOpenKey, omMetadataManager,
+                bucketName, keyName, dbMultipartOpenKey,
                 dbOzoneKey, partKeyInfoMap, partsList, partLocationInfos, dataSize);
 
         long usedBytesDiff = 0;
@@ -387,7 +386,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
           omBucketInfo = null;
         }
 
-        updateCache(omMetadataManager, dbBucketKey, omBucketInfo, dbOzoneKey,
+        updateCache(dbBucketKey, omBucketInfo, dbOzoneKey,
             dbMultipartOpenKey, multipartKey, omKeyInfo, trxnLogIndex);
         OMMultipartUploadUtils.addPartCleanupCacheEntries(omMetadataManager, multipartPartKeysToDelete, trxnLogIndex);
 
@@ -455,8 +454,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
   }
 
   protected void checkDirectoryAlreadyExists(OzoneManager ozoneManager,
-      OmBucketInfo omBucketInfo, String keyName,
-      OMMetadataManager omMetadataManager) throws IOException {
+      OmBucketInfo omBucketInfo, String keyName) throws IOException {
     if (LOG.isDebugEnabled()) {
       LOG.debug("BucketName: {}, BucketLayout: {}",
           omBucketInfo.getBucketName(), omBucketInfo.getBucketLayout());
@@ -464,7 +462,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
     if (omBucketInfo.getBucketLayout()
         .shouldNormalizePaths(ozoneManager.getEnableFileSystemPaths())) {
       if (checkDirectoryAlreadyExists(omBucketInfo.getVolumeName(),
-          omBucketInfo.getBucketName(), keyName, omMetadataManager)) {
+          omBucketInfo.getBucketName(), keyName)) {
         throw new OMException("Can not Complete MPU for file: " + keyName +
                 " as there is already directory in the given path",
                 NOT_A_FILE);
@@ -507,7 +505,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
   @SuppressWarnings("checkstyle:ParameterNumber")
   protected OmKeyInfo getOmKeyInfo(long trxnLogIndex,
       KeyArgs keyArgs, String volumeName, String bucketName, String keyName,
-      String multipartOpenKey, OMMetadataManager omMetadataManager,
+      String multipartOpenKey,
       String ozoneKey, OmMultipartKeyInfo.PartKeyInfoMap partKeyInfoMap,
       List<OzoneManagerProtocolProtos.Part> partsList,
       List<OmKeyLocationInfo> partLocationInfos, long dataSize)
@@ -515,8 +513,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
     OzoneManagerProtocolProtos.KeyInfo partKeyInfo =
         partKeyInfoMap.lastEntry().getPartKeyInfo();
 
-    OmKeyInfo omKeyInfo = getOmKeyInfoFromKeyTable(ozoneKey, keyName,
-            omMetadataManager);
+    OmKeyInfo omKeyInfo = getOmKeyInfoFromKeyTable(ozoneKey, keyName);
     OmKeyInfo.Builder builder;
     if (omKeyInfo == null) {
       // This is a newly added key, it does not have any versions.
@@ -525,7 +522,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
 
       // Get the objectID of the key from OpenKeyTable
       OmKeyInfo dbOpenKeyInfo = getOmKeyInfoFromOpenKeyTable(multipartOpenKey,
-              keyName, omMetadataManager);
+              keyName);
 
       // A newly created key, this is the first version.
       builder = dbOpenKeyInfo.toBuilder()
@@ -544,7 +541,7 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
           .setOwnerName(keyArgs.getOwnerName());
     } else {
       OmKeyInfo dbOpenKeyInfo = getOmKeyInfoFromOpenKeyTable(multipartOpenKey,
-          keyName, omMetadataManager);
+          keyName);
 
       // Already a version exists, so we should add it as a new version.
       // But now as versioning is not supported, just following the commit
@@ -579,21 +576,20 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
         .setUpdateID(trxnLogIndex).build();
   }
 
-  protected String getDBOzoneKey(OMMetadataManager omMetadataManager,
+  protected String getDBOzoneKey(
       String volumeName, String bucketName, String keyName) throws IOException {
-    return omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
+    return getMetadataManager().getOzoneKey(volumeName, bucketName, keyName);
   }
 
   protected void addMissingParentsToCache(OmBucketInfo omBucketInfo,
       List<OmDirectoryInfo> missingParentInfos,
-      OMMetadataManager omMetadataManager,
       long volumeId, long bucketId, long transactionLogIndex
   ) throws IOException {
     // FSO is disabled. Do nothing.
   }
 
   protected void addMultiPartToCache(
-      OMMetadataManager omMetadataManager, String multipartOpenKey,
+      String multipartOpenKey,
       OMFileRequest.OMPathInfoWithFSO pathInfoFSO, OmKeyInfo omKeyInfo,
       String keyName, long transactionLogIndex
   ) throws IOException {
@@ -601,22 +597,22 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
   }
 
   protected OmKeyInfo getOmKeyInfoFromKeyTable(String dbOzoneKey,
-      String keyName, OMMetadataManager omMetadataManager) throws IOException {
-    return omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey);
+      String keyName) throws IOException {
+    return getMetadataManager().getKeyTable(getBucketLayout()).get(dbOzoneKey);
   }
 
   protected OmKeyInfo getOmKeyInfoFromOpenKeyTable(String dbMultipartKey,
-      String keyName, OMMetadataManager omMetadataManager) throws IOException {
-    return omMetadataManager.getOpenKeyTable(getBucketLayout())
+      String keyName) throws IOException {
+    return getMetadataManager().getOpenKeyTable(getBucketLayout())
         .get(dbMultipartKey);
   }
 
-  protected void addKeyTableCacheEntry(OMMetadataManager omMetadataManager,
+  protected void addKeyTableCacheEntry(
       String dbOzoneKey, OmKeyInfo omKeyInfo, long transactionLogIndex)
       throws IOException {
 
     // Add key entry to file table.
-    omMetadataManager.getKeyTable(getBucketLayout())
+    getMetadataManager().getKeyTable(getBucketLayout())
         .addCacheEntry(new CacheKey<>(dbOzoneKey),
             CacheValue.get(transactionLogIndex, omKeyInfo));
   }
@@ -739,17 +735,17 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
         volume + " bucket: " + bucket + " key: " + keyName;
   }
 
-  @SuppressWarnings("parameternumber")
-  private void updateCache(OMMetadataManager omMetadataManager,
+  private void updateCache(
       String dbBucketKey, @Nullable OmBucketInfo omBucketInfo,
       String dbOzoneKey, String dbMultipartOpenKey, String dbMultipartKey,
       OmKeyInfo omKeyInfo, long transactionLogIndex) throws IOException {
+    OMMetadataManager omMetadataManager = getMetadataManager();
     // Update cache.
     // 1. Add key entry to key table.
     // 2. Delete multipartKey entry from openKeyTable and multipartInfo table.
     // 3. If the bucket size has changed (omBucketInfo is not null),
     //    update bucket cache
-    addKeyTableCacheEntry(omMetadataManager, dbOzoneKey, omKeyInfo,
+    addKeyTableCacheEntry(dbOzoneKey, omKeyInfo,
         transactionLogIndex);
 
     omMetadataManager.getOpenKeyTable(getBucketLayout())

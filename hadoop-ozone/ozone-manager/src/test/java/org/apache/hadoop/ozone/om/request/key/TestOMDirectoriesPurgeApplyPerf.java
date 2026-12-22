@@ -141,7 +141,7 @@ public class TestOMDirectoriesPurgeApplyPerf extends OMKeyRequestTests {
   }
 
   private long applyOnce(OMRequest preExecuted) {
-    OMDirectoriesPurgeRequestWithFSO request = new OMDirectoriesPurgeRequestWithFSO(preExecuted);
+    OMDirectoriesPurgeRequestWithFSO request = new OMDirectoriesPurgeRequestWithFSO(preExecuted, omMetadataManager);
     // Only validateAndUpdateCache runs on the apply thread; the RocksDB batch flush happens off-thread later, so it is
     // intentionally excluded here.
     ExecutionContext context = ExecutionContext.of(100L, TermIndex.valueOf(1L, 100L));
@@ -155,7 +155,7 @@ public class TestOMDirectoriesPurgeApplyPerf extends OMKeyRequestTests {
   }
 
   private OMRequest preExecutePurgeRequest(OMRequest omRequest) throws java.io.IOException {
-    return new OMKeyPurgeRequest(omRequest).preExecute(ozoneManager);
+    return new OMKeyPurgeRequest(omRequest, omMetadataManager).preExecute(ozoneManager);
   }
 
   /**

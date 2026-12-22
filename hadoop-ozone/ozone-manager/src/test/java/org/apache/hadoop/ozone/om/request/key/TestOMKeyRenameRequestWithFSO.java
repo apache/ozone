@@ -409,7 +409,7 @@ public class TestOMKeyRenameRequestWithFSO extends TestOMKeyRenameRequest {
 
   private OMRequest doPreExecute(OMRequest originalOmRequest) throws Exception {
     OMKeyRenameRequestWithFSO omKeyRenameRequestWithFSO =
-        new OMKeyRenameRequestWithFSO(originalOmRequest, getBucketLayout());
+        new OMKeyRenameRequestWithFSO(originalOmRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest
         = omKeyRenameRequestWithFSO.preExecute(ozoneManager);
@@ -458,14 +458,14 @@ public class TestOMKeyRenameRequestWithFSO extends TestOMKeyRenameRequest {
 
   @Override
   protected OMKeyRenameRequest getOMKeyRenameRequest(OMRequest omRequest) {
-    return new OMKeyRenameRequestWithFSO(omRequest, getBucketLayout());
+    return new OMKeyRenameRequestWithFSO(omRequest, getBucketLayout(), omMetadataManager);
   }
 
   @Override
   protected OMKeyRenameRequest createDeniedRenameRequest() {
     return new OMKeyRenameRequestWithFSO(
         createRenameKeyRequest(volumeName, bucketName, fromKeyName, toKeyName),
-        getBucketLayout()) {
+        getBucketLayout(), omMetadataManager) {
       @Override
       protected void checkACLsWithFSO(OzoneManager ozoneManager, String volumeName,
           String bucketName, String keyName, IAccessAuthorizer.ACLType aclType) throws IOException {

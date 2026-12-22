@@ -225,7 +225,7 @@ public class TestOMDirectoriesPurgeRequestAndResponse extends OMKeyRequestTests 
   
   private OMRequest preExecute(OMRequest originalOmRequest) throws IOException {
     OMKeyPurgeRequest omKeyPurgeRequest =
-        new OMKeyPurgeRequest(originalOmRequest);
+        new OMKeyPurgeRequest(originalOmRequest, omMetadataManager);
 
     OMRequest modifiedOmRequest = omKeyPurgeRequest.preExecute(ozoneManager);
 
@@ -345,10 +345,10 @@ public class TestOMDirectoriesPurgeRequestAndResponse extends OMKeyRequestTests 
               .setBucketId(bucketInfo2.getObjectID()).setVolumeId(volumeId).build());
       OMDirectoriesPurgeRequestWithFSO purgePathRequests1 = new OMDirectoriesPurgeRequestWithFSO(
           preExecute(createPurgeKeysRequest(null, Arrays.asList(purgePathRequest1, purgePathRequest2),
-              bucketInfoList)));
+              bucketInfoList)), omMetadataManager);
       OMDirectoriesPurgeRequestWithFSO purgePathRequests2 = new OMDirectoriesPurgeRequestWithFSO(
           preExecute(createPurgeKeysRequest(null, Arrays.asList(purgePathRequest2, purgePathRequest1),
-              bucketInfoList)));
+              bucketInfoList)), omMetadataManager);
       CompletableFuture future1 = CompletableFuture.runAsync(() ->
           purgePathRequests1.validateAndUpdateCache(ozoneManager, 100L), executor);
       CompletableFuture future2 = CompletableFuture.runAsync(() ->
@@ -439,7 +439,8 @@ public class TestOMDirectoriesPurgeRequestAndResponse extends OMKeyRequestTests 
     OMRequest omRequest = createPurgeKeysRequest(snapshotInfo == null ? null : snapshotInfo.getTableKey(),
         purgeDirectory ? deletedDirKey : null, subDirs, subFiles, bucketInfo);
     OMRequest preExecutedRequest = preExecute(omRequest);
-    OMDirectoriesPurgeRequestWithFSO omKeyPurgeRequest = new OMDirectoriesPurgeRequestWithFSO(preExecutedRequest);
+    OMDirectoriesPurgeRequestWithFSO omKeyPurgeRequest = new OMDirectoriesPurgeRequestWithFSO(preExecutedRequest,
+        omMetadataManager);
     OMDirectoriesPurgeResponseWithFSO omClientResponse = (OMDirectoriesPurgeResponseWithFSO) omKeyPurgeRequest
         .validateAndUpdateCache(ozoneManager, 100L);
 
@@ -500,7 +501,7 @@ public class TestOMDirectoriesPurgeRequestAndResponse extends OMKeyRequestTests 
         null, deletedKeyInfos, omBucketInfo);
     OMRequest preExecutedRequest = preExecute(omRequest);
     OMDirectoriesPurgeRequestWithFSO omKeyPurgeRequest =
-        new OMDirectoriesPurgeRequestWithFSO(preExecutedRequest);
+        new OMDirectoriesPurgeRequestWithFSO(preExecutedRequest, omMetadataManager);
 
     assertEquals(1000L * deletedKeyNames.size(), omBucketInfo.getUsedBytes());
     OMDirectoriesPurgeResponseWithFSO omClientResponse
@@ -545,7 +546,7 @@ public class TestOMDirectoriesPurgeRequestAndResponse extends OMKeyRequestTests 
         null, deletedKeyInfos, omBucketInfo);
     OMRequest preExecutedRequest = preExecute(omRequest);
     OMDirectoriesPurgeRequestWithFSO omKeyPurgeRequest =
-        new OMDirectoriesPurgeRequestWithFSO(preExecutedRequest);
+        new OMDirectoriesPurgeRequestWithFSO(preExecutedRequest, omMetadataManager);
 
     assertEquals(1000L * deletedKeyNames.size(), omBucketInfo.getUsedBytes());
     OMDirectoriesPurgeResponseWithFSO omClientResponse
@@ -587,7 +588,7 @@ public class TestOMDirectoriesPurgeRequestAndResponse extends OMKeyRequestTests 
         null, deletedKeyInfos, omBucketInfo);
     OMRequest preExecutedRequest = preExecute(omRequest);
     OMDirectoriesPurgeRequestWithFSO omKeyPurgeRequest =
-        new OMDirectoriesPurgeRequestWithFSO(preExecutedRequest);
+        new OMDirectoriesPurgeRequestWithFSO(preExecutedRequest, omMetadataManager);
 
     // recreate bucket
     omMetadataManager.getBucketTable().delete(bucketKey);
@@ -693,7 +694,7 @@ public class TestOMDirectoriesPurgeRequestAndResponse extends OMKeyRequestTests 
     OMRequest omRequest = createPurgeKeysRequest(null, null, Collections.emptyList(),
         Collections.singletonList(subFile), bucketInfo);
     OMDirectoriesPurgeRequestWithFSO purgeRequest =
-        new OMDirectoriesPurgeRequestWithFSO(preExecute(omRequest));
+        new OMDirectoriesPurgeRequestWithFSO(preExecute(omRequest), omMetadataManager);
     OMDirectoriesPurgeResponseWithFSO omClientResponse =
         (OMDirectoriesPurgeResponseWithFSO) purgeRequest.validateAndUpdateCache(ozoneManager, 100L);
 

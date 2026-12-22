@@ -83,8 +83,8 @@ public class OMKeyCommitRequest extends OMKeyRequest {
   @VisibleForTesting
   private static final Logger LOG = LoggerFactory.getLogger(OMKeyCommitRequest.class);
 
-  public OMKeyCommitRequest(OMRequest omRequest, BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMKeyCommitRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -161,7 +161,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
     boolean bucketLockAcquired = false;
     Result result;
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     boolean isHSync = commitKeyRequest.hasHsync() && commitKeyRequest.getHsync();
     boolean isRecovery = commitKeyRequest.hasRecovery() && commitKeyRequest.getRecovery();
@@ -190,7 +190,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
               bucketName));
       bucketLockAcquired = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
       omBucketInfo = getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
 
       // Check for directory exists with same name, if it exists throw error.
@@ -200,15 +200,14 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       }
       if (omBucketInfo.getBucketLayout()
           .shouldNormalizePaths(ozoneManager.getEnableFileSystemPaths())) {
-        if (checkDirectoryAlreadyExists(volumeName, bucketName, keyName,
-            omMetadataManager)) {
+        if (checkDirectoryAlreadyExists(volumeName, bucketName, keyName)) {
           throw new OMException("Can not create file: " + keyName +
               " as there is already directory in the given path", NOT_A_FILE);
         }
         // Ensure the parent exist.
         if (!"".equals(OzoneFSUtils.getParent(keyName))
             && !checkDirectoryAlreadyExists(volumeName, bucketName,
-            OzoneFSUtils.getParent(keyName), omMetadataManager)) {
+            OzoneFSUtils.getParent(keyName))) {
           throw new OMException("Cannot create file : " + keyName
               + " as parent directory doesn't exist",
               OMException.ResultCodes.DIRECTORY_NOT_FOUND);
@@ -324,7 +323,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       // Same-client hsync re-commit does not consume namespace.
       if (keyToDelete != null && (isSameHsyncKey)) {
         correctedSpace -= keyToDelete.getReplicatedSize();
-        checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
+        checkBucketQuotaInBytes(omBucketInfo,
             correctedSpace);
       } else if (keyToDelete != null && !omBucketInfo.getIsVersionEnabled()) {
         RepeatedOmKeyInfo oldVerKeyInfo = getOldVersionsToCleanUp(
@@ -361,7 +360,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
           }
         }
         checkBucketQuotaInNamespace(omBucketInfo, 1L);
-        checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
+        checkBucketQuotaInBytes(omBucketInfo,
             correctedSpace);
         // Subtract the size of blocks to be overwritten.
         omBucketInfo.decrUsedNamespace(totalNamespace, true);
@@ -371,7 +370,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         omBucketInfo.incrUsedNamespace(1L);
       } else {
         checkBucketQuotaInNamespace(omBucketInfo, 1L);
-        checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
+        checkBucketQuotaInBytes(omBucketInfo,
             correctedSpace);
         omBucketInfo.incrUsedNamespace(1L);
       }

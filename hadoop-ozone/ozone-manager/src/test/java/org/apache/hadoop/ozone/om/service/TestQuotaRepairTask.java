@@ -848,12 +848,13 @@ public class TestQuotaRepairTask extends OMKeyRequestTests {
     OzoneManagerProtocolProtos.OMRequest preExecuted;
     OMClientResponse response;
     if (layout == BucketLayout.FILE_SYSTEM_OPTIMIZED) {
-      preExecuted = new S3MultipartUploadAbortRequestWithFSO(abortRequest, layout).preExecute(ozoneManager);
-      response = new S3MultipartUploadAbortRequestWithFSO(preExecuted, layout)
+      preExecuted = new S3MultipartUploadAbortRequestWithFSO(abortRequest, layout, omMetadataManager)
+          .preExecute(ozoneManager);
+      response = new S3MultipartUploadAbortRequestWithFSO(preExecuted, layout, omMetadataManager)
           .validateAndUpdateCache(ozoneManager, transactionIndex);
     } else {
-      preExecuted = new S3MultipartUploadAbortRequest(abortRequest, layout).preExecute(ozoneManager);
-      response = new S3MultipartUploadAbortRequest(preExecuted, layout)
+      preExecuted = new S3MultipartUploadAbortRequest(abortRequest, layout, omMetadataManager).preExecute(ozoneManager);
+      response = new S3MultipartUploadAbortRequest(preExecuted, layout, omMetadataManager)
           .validateAndUpdateCache(ozoneManager, transactionIndex);
     }
     assertTrue(response.getOMResponse().getSuccess());

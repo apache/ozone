@@ -75,8 +75,8 @@ public class OMFileCreateRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(OMFileCreateRequest.class);
 
-  public OMFileCreateRequest(OMRequest omRequest, BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMFileCreateRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -187,7 +187,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
     OMMetrics omMetrics = ozoneManager.getMetrics();
     omMetrics.incNumCreateFile();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     boolean acquiredLock = false;
 
@@ -207,7 +207,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
       if (keyName.isEmpty()) {
         // Check if this is the root of the filesystem.
@@ -242,7 +242,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
               omBucketInfo.getDefaultReplicationConfig(),
               ozoneManager);
 
-      omKeyInfo = prepareKeyInfo(omMetadataManager, keyArgs, dbKeyInfo,
+      omKeyInfo = prepareKeyInfo(keyArgs, dbKeyInfo,
           keyArgs.getDataSize(), locations, getFileEncryptionInfo(keyArgs),
           ozoneManager.getPrefixManager(), omBucketInfo, pathInfo, trxnLogIndex,
           ozoneManager.getObjectIdFromTxId(trxnLogIndex),
@@ -267,7 +267,7 @@ public class OMFileCreateRequest extends OMKeyRequest {
       long preAllocatedSpace = newLocationList.size()
           * ozoneManager.getScmBlockSize()
           * omKeyInfo.getReplicationConfig().getRequiredNodes();
-      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
+      checkBucketQuotaInBytes(omBucketInfo,
           preAllocatedSpace);
       numMissingParents = missingParentInfos.size();
       checkBucketQuotaInNamespace(omBucketInfo, numMissingParents + 1L);

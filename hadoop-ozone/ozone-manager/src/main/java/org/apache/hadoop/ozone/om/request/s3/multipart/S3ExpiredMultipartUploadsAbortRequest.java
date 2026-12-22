@@ -71,8 +71,8 @@ public class S3ExpiredMultipartUploadsAbortRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(S3ExpiredMultipartUploadsAbortRequest.class);
 
-  public S3ExpiredMultipartUploadsAbortRequest(OMRequest omRequest) {
-    super(omRequest);
+  public S3ExpiredMultipartUploadsAbortRequest(OMRequest omRequest, OMMetadataManager metadataManager) {
+    super(omRequest, metadataManager);
   }
 
   @Override
@@ -111,7 +111,7 @@ public class S3ExpiredMultipartUploadsAbortRequest extends OMKeyRequest {
     // One accumulated copy per bucket, so a bucket listed more than once keeps a single entry.
     Map<VolumeBucket, OmBucketInfo> bucketInfoMap = new HashMap<>();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     List<String[]> bucketLockKeys = submittedExpiredMPUsPerBucket.stream()
         .map(mpuByBucket -> new VolumeBucket(mpuByBucket.getVolumeName(), mpuByBucket.getBucketName()))
         .distinct()
@@ -231,7 +231,7 @@ public class S3ExpiredMultipartUploadsAbortRequest extends OMKeyRequest {
 
     String volumeName = mpusPerBucket.getVolumeName();
     String bucketName = mpusPerBucket.getBucketName();
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     OmBucketInfo omBucketInfo = bucketInfoMap.computeIfAbsent(
         new VolumeBucket(volumeName, bucketName),

@@ -236,7 +236,7 @@ public class TestS3InitiateMultipartUploadRequestWithFSO
   protected S3InitiateMultipartUploadRequest getS3InitiateMultipartUploadReq(
       OMRequest initiateMPURequest) throws IOException {
     S3InitiateMultipartUploadRequest request = new S3InitiateMultipartUploadRequestWithFSO(initiateMPURequest,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, ozoneManager.getMetadataManager());
     request.setUGI(UserGroupInformation.getLoginUser());
     return request;
   }

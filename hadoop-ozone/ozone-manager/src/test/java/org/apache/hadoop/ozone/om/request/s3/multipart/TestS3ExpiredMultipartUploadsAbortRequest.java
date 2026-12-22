@@ -29,7 +29,6 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -231,7 +230,7 @@ public class TestS3ExpiredMultipartUploadsAbortRequest
         volumeName, bucketName, Arrays.asList(mpuDBKeyWithHigherUpdateId,
             mpuDBKeyWithSameUpdateId)));
     S3ExpiredMultipartUploadsAbortRequest expiredMultipartUploadsAbortRequest =
-        new S3ExpiredMultipartUploadsAbortRequest(omRequest);
+        new S3ExpiredMultipartUploadsAbortRequest(omRequest, omMetadataManager);
 
     OMClientResponse omClientResponse =
         expiredMultipartUploadsAbortRequest.validateAndUpdateCache(ozoneManager, transactionId);
@@ -329,7 +328,7 @@ public class TestS3ExpiredMultipartUploadsAbortRequest
    */
   private OMRequest doPreExecute(OMRequest originalOMRequest) throws Exception {
     S3ExpiredMultipartUploadsAbortRequest expiredMultipartUploadsAbortRequest =
-        new S3ExpiredMultipartUploadsAbortRequest(originalOMRequest);
+        new S3ExpiredMultipartUploadsAbortRequest(originalOMRequest, omMetadataManager);
 
     OMRequest modifiedOmRequest =
         expiredMultipartUploadsAbortRequest.preExecute(ozoneManager);
@@ -362,7 +361,7 @@ public class TestS3ExpiredMultipartUploadsAbortRequest
             createAbortExpiredMPURequest(volumeName, bucketName, mpuKeys));
 
     S3ExpiredMultipartUploadsAbortRequest expiredMultipartUploadsAbortRequest =
-        new S3ExpiredMultipartUploadsAbortRequest(omRequest);
+        new S3ExpiredMultipartUploadsAbortRequest(omRequest, omMetadataManager);
 
     OMClientResponse omClientResponse =
         expiredMultipartUploadsAbortRequest.validateAndUpdateCache(
@@ -396,13 +395,12 @@ public class TestS3ExpiredMultipartUploadsAbortRequest
         .get(argThat(key -> key != null && key.contains(bucket2)));
     OMMetadataManager spiedMetadataManager = spy(omMetadataManager);
     doReturn(multipartInfoTable).when(spiedMetadataManager).getMultipartInfoTable();
-    when(ozoneManager.getMetadataManager()).thenReturn(spiedMetadataManager);
 
     OMRequest omRequest = doPreExecute(createAbortExpiredMPURequest(
         expiredMPUsForBucket(volume, bucket1, bucket1MPUs),
         expiredMPUsForBucket(volume, bucket2, bucket2MPUs)));
     OMClientResponse omClientResponse =
-        new S3ExpiredMultipartUploadsAbortRequest(omRequest)
+        new S3ExpiredMultipartUploadsAbortRequest(omRequest, spiedMetadataManager)
             .validateAndUpdateCache(ozoneManager, 100L);
 
     assertNotEquals(Status.OK, omClientResponse.getOMResponse().getStatus());
@@ -434,7 +432,7 @@ public class TestS3ExpiredMultipartUploadsAbortRequest
         expiredMPUsForBucket(volume, bucket, secondMPUs)));
 
     OMClientResponse omClientResponse =
-        new S3ExpiredMultipartUploadsAbortRequest(omRequest)
+        new S3ExpiredMultipartUploadsAbortRequest(omRequest, omMetadataManager)
             .validateAndUpdateCache(ozoneManager, 100L);
     assertEquals(Status.OK, omClientResponse.getOMResponse().getStatus());
 
@@ -540,7 +538,7 @@ public class TestS3ExpiredMultipartUploadsAbortRequest
 
       S3InitiateMultipartUploadRequest s3InitiateMultipartUploadRequest =
           new S3InitiateMultipartUploadRequestWithFSO(initiateMPURequest,
-              BucketLayout.FILE_SYSTEM_OPTIMIZED);
+              BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
       s3InitiateMultipartUploadRequest.setUGI(UserGroupInformation.getLoginUser());
 
       OMClientResponse omClientResponse = s3InitiateMultipartUploadRequest
@@ -573,7 +571,7 @@ public class TestS3ExpiredMultipartUploadsAbortRequest
 
         S3MultipartUploadCommitPartRequest s3MultipartUploadCommitPartRequest =
             new S3MultipartUploadCommitPartRequestWithFSO(
-                commitMultipartRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED);
+                commitMultipartRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
 
         // Add key to open key table to be used in MPU commit processing
         OmKeyInfo omKeyInfo = OMRequestTestUtils.createOmKeyInfo(volume, bucket, keyName,

@@ -109,7 +109,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     createPreRequisites(sourceType);
 
     OMKeysDeleteRequest omKeysDeleteRequest =
-        new OMKeysDeleteRequest(omRequest, getBucketLayout());
+        new OMKeysDeleteRequest(omRequest, getBucketLayout(), omMetadataManager);
     checkDeleteKeysResponse(omKeysDeleteRequest, sourceType);
   }
 
@@ -174,7 +174,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
                     .addAllKeys(deleteKeyList).addKeys("dummy"))).build();
 
     OMKeysDeleteRequest omKeysDeleteRequest =
-        new OMKeysDeleteRequest(omRequest, getBucketLayout());
+        new OMKeysDeleteRequest(omRequest, getBucketLayout(), omMetadataManager);
     checkDeleteKeysResponseForFailure(omKeysDeleteRequest, Status.PARTIAL_DELETE, sourceType);
   }
 
@@ -451,7 +451,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
                 .addAllKeys(deleteKeyList).addUpdateIDs(1000))).build();
 
     OMKeysDeleteRequest omKeysDeleteRequest =
-        new OMKeysDeleteRequest(omRequest, getBucketLayout());
+        new OMKeysDeleteRequest(omRequest, getBucketLayout(), omMetadataManager);
     checkDeleteKeysResponseForFailure(omKeysDeleteRequest, Status.INVALID_REQUEST);
 
     OMException e = assertThrows(OMException.class, () -> preExecute(getOmKeysDeleteRequest(omRequest)));
@@ -529,7 +529,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
             .build())
         .build();
 
-    OMKeysDeleteRequest request = new OMKeysDeleteRequest(omRequest, getBucketLayout());
+    OMKeysDeleteRequest request = new OMKeysDeleteRequest(omRequest, getBucketLayout(), omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
 
     OMException exception = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
@@ -560,7 +560,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
                 .addAllKeys(deleteKeyList).addAllUpdateIDs(updateIDList))).build();
 
     OMKeysDeleteRequest omKeysDeleteRequest =
-        new OMKeysDeleteRequest(omRequest, getBucketLayout());
+        new OMKeysDeleteRequest(omRequest, getBucketLayout(), omMetadataManager);
     checkDeleteKeysResponse(omKeysDeleteRequest);
   }
 
@@ -648,7 +648,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
 
   private OmKeyInfo getKeyInfo(String key) throws IOException {
     return getOmKeysDeleteRequest(omRequest)
-        .getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, key);
+        .getOmKeyInfo(ozoneManager, volumeName, bucketName, key);
   }
 
   protected void checkDeleteKeysResponseForFailure(
@@ -707,7 +707,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
   }
 
   protected OMKeysDeleteRequest getOmKeysDeleteRequest(OMRequest request) {
-    return new OMKeysDeleteRequest(request, getBucketLayout());
+    return new OMKeysDeleteRequest(request, getBucketLayout(), omMetadataManager);
   }
 
   protected void createPreRequisites(RequestSource sourceType) throws Exception {

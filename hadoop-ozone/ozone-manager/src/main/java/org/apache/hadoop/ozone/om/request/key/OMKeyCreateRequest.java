@@ -80,8 +80,8 @@ public class OMKeyCreateRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(OMKeyCreateRequest.class);
 
-  public OMKeyCreateRequest(OMRequest omRequest, BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+  public OMKeyCreateRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -203,7 +203,7 @@ public class OMKeyCreateRequest extends OMKeyRequest {
     OMMetrics omMetrics = ozoneManager.getMetrics();
     omMetrics.incNumKeyAllocates();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     OzoneLockStrategy ozoneLockStrategy = getOzoneLockStrategy(ozoneManager);
     OmKeyInfo omKeyInfo = null;
     final List< OmKeyLocationInfo > locations = new ArrayList<>();
@@ -224,7 +224,7 @@ public class OMKeyCreateRequest extends OMKeyRequest {
           ozoneLockStrategy.acquireWriteLock(omMetadataManager, volumeName,
               bucketName, keyName));
       acquireLock = getOmLockDetails().isLockAcquired();
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
       //TODO: We can optimize this get here, if getKmsProvider is null, then
       // bucket encryptionInfo will be not set. If this assumption holds
       // true, we can avoid get from bucket table.
@@ -271,7 +271,7 @@ public class OMKeyCreateRequest extends OMKeyRequest {
               bucketInfo.getDefaultReplicationConfig(),
               ozoneManager);
 
-      omKeyInfo = prepareKeyInfo(omMetadataManager, keyArgs, dbKeyInfo,
+      omKeyInfo = prepareKeyInfo(keyArgs, dbKeyInfo,
           keyArgs.getDataSize(), locations, getFileEncryptionInfo(keyArgs),
           ozoneManager.getPrefixManager(), bucketInfo, pathInfo, trxnLogIndex,
           ozoneManager.getObjectIdFromTxId(trxnLogIndex),
@@ -302,7 +302,7 @@ public class OMKeyCreateRequest extends OMKeyRequest {
           * replicationConfig.getRequiredNodes();
       // check bucket and volume quota
       long quotaCheckStartTime = Time.monotonicNowNanos();
-      checkBucketQuotaInBytes(omMetadataManager, bucketInfo,
+      checkBucketQuotaInBytes(bucketInfo,
           preAllocatedSpace);
       checkBucketQuotaInNamespace(bucketInfo, numMissingParents + 1L);
       CreateKeyResponse.Builder builder = CreateKeyResponse.newBuilder();

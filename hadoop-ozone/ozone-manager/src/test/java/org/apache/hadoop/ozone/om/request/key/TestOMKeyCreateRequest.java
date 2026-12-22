@@ -195,7 +195,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     multipartOpenKey.setFileEncryptionInfo(uploadEncInfo);
     OMKeyCreateRequest request = getOMKeyCreateRequest(createKeyRequest(true, 1, mpuKeyName));
     omMetadataManager.getOpenKeyTable(getBucketLayout()).put(
-        request.getDBMultipartOpenKey(volumeName, bucketName, mpuKeyName, uploadID, omMetadataManager),
+        request.getDBMultipartOpenKey(volumeName, bucketName, mpuKeyName, uploadID),
         multipartOpenKey);
 
     List<KeyArgs> partKeyArgs = new ArrayList<>();
@@ -963,7 +963,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     OMRequest initialRequest =
         createKeyRequest(false, 0, keyName, initialMetadata);
     OMKeyCreateRequest initialOmKeyCreateRequest =
-        new OMKeyCreateRequest(initialRequest, getBucketLayout());
+        new OMKeyCreateRequest(initialRequest, getBucketLayout(), omMetadataManager);
     initialOmKeyCreateRequest.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse initialResponse =
         initialOmKeyCreateRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -981,7 +981,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     OMRequest updatedRequest =
         createKeyRequest(false, 0, keyName, updatedMetadata);
     OMKeyCreateRequest updatedOmKeyCreateRequest =
-        new OMKeyCreateRequest(updatedRequest, getBucketLayout());
+        new OMKeyCreateRequest(updatedRequest, getBucketLayout(), omMetadataManager);
     updatedOmKeyCreateRequest.setUGI(UserGroupInformation.getCurrentUser());
 
     OMClientResponse updatedResponse =
@@ -1002,7 +1002,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     OMRequest createRequestWithoutMetadata = createKeyRequest(false, 0, keyName,
         null, emptyMap(), emptyList()); // Passing 'null' for metadata
     OMKeyCreateRequest createOmKeyCreateRequest =
-        new OMKeyCreateRequest(createRequestWithoutMetadata, getBucketLayout());
+        new OMKeyCreateRequest(createRequestWithoutMetadata, getBucketLayout(), omMetadataManager);
 
     // Perform the create operation without any metadata
     OMClientResponse createResponse =
@@ -1025,7 +1025,7 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     OMRequest overwriteRequestWithMetadata =
         createKeyRequest(false, 0, keyName, overwriteMetadata, emptyMap(), emptyList());
     OMKeyCreateRequest overwriteOmKeyCreateRequest =
-        new OMKeyCreateRequest(overwriteRequestWithMetadata, getBucketLayout());
+        new OMKeyCreateRequest(overwriteRequestWithMetadata, getBucketLayout(), omMetadataManager);
     overwriteOmKeyCreateRequest.setUGI(UserGroupInformation.getCurrentUser());
 
     // Perform the overwrite operation and capture the response
@@ -1964,14 +1964,14 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
   }
 
   protected OMKeyCreateRequest getOMKeyCreateRequest(OMRequest omRequest) throws IOException {
-    OMKeyCreateRequest request = new OMKeyCreateRequest(omRequest, getBucketLayout());
+    OMKeyCreateRequest request = new OMKeyCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }
 
   protected OMKeyCreateRequest getOMKeyCreateRequest(
       OMRequest omRequest, BucketLayout layout) throws IOException {
-    OMKeyCreateRequest request = new OMKeyCreateRequest(omRequest, layout);
+    OMKeyCreateRequest request = new OMKeyCreateRequest(omRequest, layout, omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }

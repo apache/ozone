@@ -67,8 +67,8 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
       LoggerFactory.getLogger(OMKeyCommitRequestWithFSO.class);
 
   public OMKeyCommitRequestWithFSO(OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -110,7 +110,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     LOG.debug("isHSync = {}, isRecovery = {}, volumeName = {}, bucketName = {}, keyName = {}",
         isHSync, isRecovery, volumeName, bucketName, keyName);
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     try {
       prepareCommit(ozoneManager, commitKeyRequest, prepared,
@@ -166,7 +166,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
   private void prepareCommit(OzoneManager ozoneManager, CommitKeyRequest commitKeyRequest,
       PreparedCommit prepared, List<OmKeyLocationInfo> locationInfoList,
       Map<String, String> auditMap, long trxnLogIndex) throws IOException {
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     KeyArgs commitKeyArgs = commitKeyRequest.getKeyArgs();
     String volumeName = commitKeyArgs.getVolumeName();
     String bucketName = commitKeyArgs.getBucketName();
@@ -174,7 +174,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     final boolean isHSync = commitKeyRequest.hasHsync() && commitKeyRequest.getHsync();
     final boolean isRecovery = commitKeyRequest.hasRecovery() && commitKeyRequest.getRecovery();
 
-    validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+    validateBucketAndVolume(volumeName, bucketName);
 
     String errMsg = "Cannot create file : " + keyName
             + " as parent directory doesn't exist";
@@ -318,7 +318,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
   private OMClientResponse applyKeyCommit(OzoneManager ozoneManager,
       CommitKeyRequest commitKeyRequest, PreparedCommit prepared, long trxnLogIndex,
       OMResponse.Builder omResponse) throws IOException {
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     KeyArgs commitKeyArgs = commitKeyRequest.getKeyArgs();
     String volumeName = commitKeyArgs.getVolumeName();
     String bucketName = commitKeyArgs.getBucketName();
@@ -414,7 +414,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
   private void applyCommitQuota(OzoneManager ozoneManager, CommitKeyRequest commitKeyRequest,
       PreparedCommit prepared, OmBucketInfo omBucketInfo, CommitApplyState state, long trxnLogIndex)
       throws IOException {
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     KeyArgs commitKeyArgs = commitKeyRequest.getKeyArgs();
     String volumeName = commitKeyArgs.getVolumeName();
     String bucketName = commitKeyArgs.getBucketName();
@@ -424,7 +424,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     // Same-client hsync re-commit does not consume namespace.
     if (keyToDelete != null && prepared.isSameHsyncKey) {
       state.correctedSpace -= keyToDelete.getReplicatedSize();
-      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
+      checkBucketQuotaInBytes(omBucketInfo,
           state.correctedSpace);
     } else if (keyToDelete != null && !omBucketInfo.getIsVersionEnabled()) {
       // If bucket versioning is turned on during the update, between key
@@ -468,7 +468,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
       }
       // Subtract the size of blocks to be overwritten.
       checkBucketQuotaInNamespace(omBucketInfo, 1L);
-      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
+      checkBucketQuotaInBytes(omBucketInfo,
           state.correctedSpace);
       // Subtract the size of blocks to be overwritten.
       omBucketInfo.decrUsedNamespace(totalNamespace, true);
@@ -477,7 +477,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
       omBucketInfo.incrUsedNamespace(1L);
     } else {
       checkBucketQuotaInNamespace(omBucketInfo, 1L);
-      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
+      checkBucketQuotaInBytes(omBucketInfo,
           state.correctedSpace);
       omBucketInfo.incrUsedNamespace(1L);
     }

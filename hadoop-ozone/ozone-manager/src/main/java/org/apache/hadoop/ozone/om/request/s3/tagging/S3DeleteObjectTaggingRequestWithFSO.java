@@ -34,7 +34,6 @@ import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
-import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.s3.tagging.S3DeleteObjectTaggingResponseWithFSO;
@@ -55,8 +54,8 @@ public class S3DeleteObjectTaggingRequestWithFSO extends S3DeleteObjectTaggingRe
       LoggerFactory.getLogger(S3DeleteObjectTaggingRequestWithFSO.class);
 
   public S3DeleteObjectTaggingRequestWithFSO(OMRequest omRequest,
-                                             BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+                                             BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -78,7 +77,7 @@ public class S3DeleteObjectTaggingRequestWithFSO extends S3DeleteObjectTaggingRe
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
         getOmRequest());
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean acquiredLock = false;
     OMClientResponse omClientResponse = null;
     IOException exception = null;
@@ -90,10 +89,10 @@ public class S3DeleteObjectTaggingRequestWithFSO extends S3DeleteObjectTaggingRe
       );
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
-      OzoneFileStatus keyStatus = OMFileRequest.getOMKeyInfoIfExists(
-          omMetadataManager, volumeName, bucketName, keyName, 0,
+      OzoneFileStatus keyStatus = getOMKeyInfoIfExists(
+          volumeName, bucketName, keyName,
           ozoneManager.getDefaultReplicationConfig());
 
       if (keyStatus == null) {

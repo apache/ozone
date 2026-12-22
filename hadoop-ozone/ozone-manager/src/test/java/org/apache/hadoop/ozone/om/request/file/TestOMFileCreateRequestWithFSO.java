@@ -297,7 +297,7 @@ public class TestOMFileCreateRequestWithFSO extends TestOMFileCreateRequest {
   @Override
   protected OMFileCreateRequest getOMFileCreateRequest(OMRequest omRequest) throws IOException {
     OMFileCreateRequest request = new OMFileCreateRequestWithFSO(omRequest,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }

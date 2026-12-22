@@ -44,6 +44,7 @@ import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditLoggerType;
 import org.apache.hadoop.ozone.audit.OMSystemAction;
 import org.apache.hadoop.ozone.om.DeletingServiceMetrics;
+import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetadataManager.VolumeBucketId;
 import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
@@ -80,8 +81,8 @@ public class OMDirectoriesPurgeRequestWithFSO extends OMKeyRequest {
   private static final String AUDIT_PARAM_SUBFILES_MOVED_LIST = "subFilesMovedList";
   private static final String AUDIT_PARAM_SNAPSHOT_ID = "snapshotId";
 
-  public OMDirectoriesPurgeRequestWithFSO(OMRequest omRequest) {
-    super(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED);
+  public OMDirectoriesPurgeRequestWithFSO(OMRequest omRequest, OMMetadataManager metadataManager) {
+    super(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED, metadataManager);
   }
 
   @Override
@@ -93,7 +94,7 @@ public class OMDirectoriesPurgeRequestWithFSO extends OMKeyRequest {
 
     List<OzoneManagerProtocolProtos.PurgePathRequest> purgeRequests =
         purgeDirsRequest.getDeletedPathList();
-    OmMetadataManagerImpl omMetadataManager = (OmMetadataManagerImpl) ozoneManager.getMetadataManager();
+    OmMetadataManagerImpl omMetadataManager = (OmMetadataManagerImpl) getMetadataManager();
     OMMetrics omMetrics = ozoneManager.getMetrics();
     DeletingServiceMetrics deletingServiceMetrics = ozoneManager.getDeletionMetrics();
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(

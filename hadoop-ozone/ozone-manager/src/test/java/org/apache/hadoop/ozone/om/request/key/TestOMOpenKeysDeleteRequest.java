@@ -252,7 +252,7 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
 
     OMRequest omRequest = doPreExecute(createDeleteOpenKeyRequest(allKeys));
     OMOpenKeysDeleteRequest openKeyDeleteRequest =
-        new OMOpenKeysDeleteRequest(omRequest, getBucketLayout());
+        new OMOpenKeysDeleteRequest(omRequest, getBucketLayout(), omMetadataManager);
     OMClientResponse omClientResponse =
         openKeyDeleteRequest.validateAndUpdateCache(ozoneManager, transactionId);
 
@@ -314,7 +314,8 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
     // the third has no committed key at all
 
     final OMRequest omRequest = doPreExecute(createDeleteOpenKeyRequest(hsyncedKeys));
-    final OMClientResponse omClientResponse = new OMOpenKeysDeleteRequest(omRequest, getBucketLayout())
+    final OMClientResponse omClientResponse = new OMOpenKeysDeleteRequest(omRequest, getBucketLayout(),
+        omMetadataManager)
         .validateAndUpdateCache(ozoneManager, 100L);
     assertEquals(Status.OK, omClientResponse.getOMResponse().getStatus());
 
@@ -426,7 +427,8 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
     addToOpenKeyTableDB(openKeys);
 
     OMRequest omRequest = doPreExecute(createDeleteOpenKeyRequest(openKeys));
-    OMOpenKeysDeleteRequest openKeyDeleteRequest = spy(new OMOpenKeysDeleteRequest(omRequest, getBucketLayout()));
+    OMOpenKeysDeleteRequest openKeyDeleteRequest = spy(new OMOpenKeysDeleteRequest(omRequest, getBucketLayout(),
+        omMetadataManager));
 
     OMClientResponse omClientResponse =
         openKeyDeleteRequest.validateAndUpdateCache(ozoneManager, 100L);
@@ -480,7 +482,8 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
 
     OMRequest omRequest = doPreExecute(createDeleteOpenKeyRequest(openKeys));
 
-    OMOpenKeysDeleteRequest openKeyDeleteRequest = new OMOpenKeysDeleteRequest(omRequest, getBucketLayout());
+    OMOpenKeysDeleteRequest openKeyDeleteRequest = new OMOpenKeysDeleteRequest(omRequest, getBucketLayout(),
+        omMetadataManager);
 
     OMClientResponse omClientResponse = openKeyDeleteRequest.validateAndUpdateCache(ozoneManager, 100L);
     assertEquals(Status.OK, omClientResponse.getOMResponse().getStatus());
@@ -619,7 +622,7 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
    */
   private OMRequest doPreExecute(OMRequest originalOmRequest) throws Exception {
     OMOpenKeysDeleteRequest omOpenKeysDeleteRequest =
-        new OMOpenKeysDeleteRequest(originalOmRequest, getBucketLayout());
+        new OMOpenKeysDeleteRequest(originalOmRequest, getBucketLayout(), omMetadataManager);
 
     OMRequest modifiedOmRequest =
         omOpenKeysDeleteRequest.preExecute(ozoneManager);

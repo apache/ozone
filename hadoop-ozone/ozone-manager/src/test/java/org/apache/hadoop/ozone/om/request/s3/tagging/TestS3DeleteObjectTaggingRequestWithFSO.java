@@ -68,6 +68,6 @@ public class TestS3DeleteObjectTaggingRequestWithFSO extends TestS3DeleteObjectT
 
   @Override
   protected S3DeleteObjectTaggingRequest getDeleteObjectTaggingRequest(OMRequest originalRequest) {
-    return new S3DeleteObjectTaggingRequestWithFSO(originalRequest, getBucketLayout());
+    return new S3DeleteObjectTaggingRequestWithFSO(originalRequest, getBucketLayout(), omMetadataManager);
   }
 }

@@ -75,8 +75,8 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
       LoggerFactory.getLogger(S3InitiateMultipartUploadRequest.class);
 
   public S3InitiateMultipartUploadRequest(OMRequest omRequest,
-      BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -141,7 +141,7 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
     final String requestedBucket = bucketName;
     String keyName = keyArgs.getKeyName();
 
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
 
     ozoneManager.getMetrics().incNumInitiateMultipartUploads();
     boolean acquiredBucketLock = false;
@@ -160,7 +160,7 @@ public class S3InitiateMultipartUploadRequest extends OMKeyRequest {
               bucketName));
       acquiredBucketLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      validateBucketAndVolume(volumeName, bucketName);
 
       // We are adding uploadId to key, because if multiple users try to
       // perform multipart upload on the same key, each will try to upload, who

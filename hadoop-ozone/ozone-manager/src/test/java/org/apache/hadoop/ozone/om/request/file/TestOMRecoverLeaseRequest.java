@@ -100,7 +100,7 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
   @Test
   public void preExecutePermissionDeniedWhenAclEnabled() {
     OMRecoverLeaseRequest req = new OMRecoverLeaseRequest(
-        createRecoverLeaseRequest(volumeName, bucketName, keyName, false)) {
+        createRecoverLeaseRequest(volumeName, bucketName, keyName, false), omMetadataManager) {
       @Override
       protected void checkKeyAcls(OzoneManager ozoneManager, String volume,
           String bucket, String key, IAccessAuthorizer.ACLType aclType,
@@ -377,10 +377,10 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
     // call allocate block
     OMRequest request = createAllocateBlockRequest(volumeName, bucketName, keyName);
     OMAllocateBlockRequestWithFSO omAllocateBlockRequest =
-        new OMAllocateBlockRequestWithFSO(request, getBucketLayout());
+        new OMAllocateBlockRequestWithFSO(request, getBucketLayout(), omMetadataManager);
     request = omAllocateBlockRequest.preExecute(ozoneManager);
     assertNotNull(request.getUserInfo());
-    omAllocateBlockRequest = new OMAllocateBlockRequestWithFSO(request, getBucketLayout());
+    omAllocateBlockRequest = new OMAllocateBlockRequestWithFSO(request, getBucketLayout(), omMetadataManager);
     omClientResponse = omAllocateBlockRequest.validateAndUpdateCache(
         ozoneManager, 100L);
     assertEquals(OzoneManagerProtocolProtos.Status.KEY_UNDER_LEASE_RECOVERY,
@@ -686,11 +686,12 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
   private OMClientResponse validateAndUpdateCacheForCommit(KeyArgs keyArgs, boolean newClientID,
       boolean recovery) throws Exception {
     OMRequest omRequest = createKeyCommitRequest(keyArgs, newClientID, recovery);
-    OMKeyCommitRequestWithFSO omKeyCommitRequest = new OMKeyCommitRequestWithFSO(omRequest, getBucketLayout());
+    OMKeyCommitRequestWithFSO omKeyCommitRequest = new OMKeyCommitRequestWithFSO(omRequest, getBucketLayout(),
+        omMetadataManager);
     OMRequest modifiedOmRequest = omKeyCommitRequest.preExecute(ozoneManager);
     assertNotNull(modifiedOmRequest.getUserInfo());
 
-    omKeyCommitRequest = new OMKeyCommitRequestWithFSO(modifiedOmRequest, getBucketLayout());
+    omKeyCommitRequest = new OMKeyCommitRequestWithFSO(modifiedOmRequest, getBucketLayout(), omMetadataManager);
     OMClientResponse omClientResponse =
         omKeyCommitRequest.validateAndUpdateCache(ozoneManager, 100L);
     return omClientResponse;
@@ -739,7 +740,7 @@ public class TestOMRecoverLeaseRequest extends OMKeyRequestTests {
   }
 
   protected OMRecoverLeaseRequest getOmRecoverLeaseRequest(OMRequest omRequest) {
-    return new OMRecoverLeaseRequest(omRequest);
+    return new OMRecoverLeaseRequest(omRequest, omMetadataManager);
   }
 
   private List<OmKeyLocationInfo> getKeyLocation(int count) {

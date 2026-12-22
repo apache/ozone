@@ -61,8 +61,8 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
       LoggerFactory.getLogger(OMDirectoryCreateRequestWithFSO.class);
 
   public OMDirectoryCreateRequestWithFSO(OMRequest omRequest,
-                                         BucketLayout bucketLayout) {
-    super(omRequest, bucketLayout);
+                                         BucketLayout bucketLayout, OMMetadataManager metadataManager) {
+    super(omRequest, bucketLayout, metadataManager);
   }
 
   @Override
@@ -85,7 +85,7 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
     omMetrics.incNumCreateDirectory();
 
     Map<String, String> auditMap = buildKeyArgsAuditMap(keyArgs);
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     boolean acquiredLock = false;
     Exception exception = null;
     OMClientResponse omClientResponse = null;
@@ -119,7 +119,7 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
                 bucketName));
         acquiredLock = getOmLockDetails().isLockAcquired();
 
-        omClientResponse = applyDirectoryCreate(omMetadataManager, keyArgs,
+        omClientResponse = applyDirectoryCreate(keyArgs,
             prepared, trxnLogIndex, omResponse);
         result = OMDirectoryCreateRequest.Result.SUCCESS;
       }
@@ -161,12 +161,12 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
    */
   private PreparedDirCreate prepareDirectoryCreate(OzoneManager ozoneManager,
       KeyArgs keyArgs, long trxnLogIndex) throws IOException {
-    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = getMetadataManager();
     String volumeName = keyArgs.getVolumeName();
     String bucketName = keyArgs.getBucketName();
     String keyName = keyArgs.getKeyName();
 
-    validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+    validateBucketAndVolume(volumeName, bucketName);
 
     Path keyPath = Paths.get(keyName);
 
@@ -174,7 +174,7 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
     // cannot create a directory with the given key.
     // Verify the path against directory table
     OMFileRequest.OMPathInfoWithFSO omPathInfo =
-        OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager, volumeName,
+        verifyDirectoryKeysInPath(volumeName,
             bucketName, keyName, keyPath);
     OMFileRequest.OMDirectoryResult omDirectoryResult =
         omPathInfo.getDirectoryResult();
@@ -221,9 +221,10 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
    * Phase 2 (under the bucket write lock): re-checks the leaf resolved in Phase 1, then applies the
    * directory-table cache entries and the bucket namespace increment and publishes the bucket copy.
    */
-  private OMClientResponse applyDirectoryCreate(OMMetadataManager omMetadataManager,
+  private OMClientResponse applyDirectoryCreate(
       KeyArgs keyArgs, PreparedDirCreate prepared, long trxnLogIndex,
       OMResponse.Builder omResponse) throws IOException {
+    OMMetadataManager omMetadataManager = getMetadataManager();
     String volumeName = keyArgs.getVolumeName();
     String bucketName = keyArgs.getBucketName();
     String keyName = keyArgs.getKeyName();

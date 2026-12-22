@@ -943,7 +943,7 @@ public class TestOMFileCreateRequest extends OMKeyRequestTests {
    */
   @Nonnull
   protected OMFileCreateRequest getOMFileCreateRequest(OMRequest omRequest) throws IOException {
-    OMFileCreateRequest request = new OMFileCreateRequest(omRequest, getBucketLayout());
+    OMFileCreateRequest request = new OMFileCreateRequest(omRequest, getBucketLayout(), omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }

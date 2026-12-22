@@ -268,7 +268,7 @@ public class TestS3MultipartUploadCompleteRequestWithFSO
   protected S3MultipartUploadCompleteRequest getS3MultipartUploadCompleteReq(
           OMRequest omRequest) throws IOException {
     S3MultipartUploadCompleteRequest request = new S3MultipartUploadCompleteRequestWithFSO(omRequest,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }
@@ -277,7 +277,7 @@ public class TestS3MultipartUploadCompleteRequestWithFSO
   protected S3MultipartUploadCommitPartRequest getS3MultipartUploadCommitReq(
       OMRequest omRequest) throws IOException {
     S3MultipartUploadCommitPartRequest request = new S3MultipartUploadCommitPartRequestWithFSO(omRequest,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }
@@ -286,7 +286,7 @@ public class TestS3MultipartUploadCompleteRequestWithFSO
   protected S3InitiateMultipartUploadRequest getS3InitiateMultipartUploadReq(
       OMRequest initiateMPURequest) throws IOException {
     S3InitiateMultipartUploadRequest request = new S3InitiateMultipartUploadRequestWithFSO(initiateMPURequest,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
     request.setUGI(UserGroupInformation.getCurrentUser());
     return request;
   }
