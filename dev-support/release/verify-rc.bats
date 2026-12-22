@@ -311,6 +311,46 @@ new_key() {  # $1 = gpg home, $2 = key type
   [ ! -e "$t/out/x/old.txt" ]
 }
 
+# A local repo with tag ozone-9.9.9-RC0 holding files $@ (content: "x"), and
+# a src tarball with the same files; tests change one side.
+make_tag_and_src() {
+  r="${BATS_TEST_TMPDIR}/repo"
+  t="${BATS_TEST_TMPDIR}"
+  mkdir -p "$r" "$t/s/ozone-9.9.9-src" "$t/src"
+  local f
+  for f in "$@"; do
+    mkdir -p "$(dirname "$r/$f")" "$(dirname "$t/s/ozone-9.9.9-src/$f")"
+    printf 'x\n' > "$r/$f"
+    printf 'x\n' > "$t/s/ozone-9.9.9-src/$f"
+  done
+  git -C "$r" init -q
+  git -C "$r" add -A
+  git -C "$r" -c user.name=t -c user.email=t@t commit -q -m init
+  git -C "$r" tag ozone-9.9.9-RC0
+  GIT_URL="$r"
+}
+
+check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
+  COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
+  parse_args --only tag --source "$t/src" --work-dir "$t/w" 9.9.9 0
+  init_work_dir
+  ensure_artifacts
+  check_tag
+  print_summary
+}
+
+@test "the tag is compared with LF line endings whatever the git config says" {
+  make_tag_and_src A.java .gitattributes
+  printf '* text=auto\n' > "$r/.gitattributes"
+  cp "$r/.gitattributes" "$t/s/ozone-9.9.9-src/.gitattributes"
+  git -C "$r" -c user.name=t -c user.email=t@t commit -q -am attrs
+  git -C "$r" tag -f ozone-9.9.9-RC0 >/dev/null
+  printf '[core]\n\tautocrlf = true\n' > "$t/gitconfig"
+  export GIT_CONFIG_GLOBAL="$t/gitconfig"
+  run check_tag_of_src
+  assert_line --regexp '^tag +PASS'
+}
+
 @test "classify files that are only in the src tarball" {
   run classify_tarball_only licenses/LICENSE-guava.txt
   assert_output LICENSE

@@ -555,7 +555,9 @@ ensure_tag() {
   if [[ ! -d "${TAG_DIR}" ]]; then
     rm -rf "${TAG_DIR}.tmp"
     mkdir -p "${TAG_DIR}.tmp"
-    if ! git -C "${TAG_GIT_DIR}" archive "${TAG_COMMIT}" | tar -x -C "${TAG_DIR}.tmp"; then
+    # The src tarball has LF line endings; a voter's core.autocrlf must not change the tag's.
+    if ! git -C "${TAG_GIT_DIR}" -c core.autocrlf=false -c core.eol=lf archive "${TAG_COMMIT}" \
+        | tar -x -C "${TAG_DIR}.tmp"; then
       die "cannot extract ${TAG_NAME}"
     fi
     mv "${TAG_DIR}.tmp" "${TAG_DIR}"
