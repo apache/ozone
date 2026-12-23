@@ -48,6 +48,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 import org.rocksdb.ColumnFamilyDescriptor;
 import org.rocksdb.ColumnFamilyHandle;
+import org.rocksdb.CompactRangeOptions;
 import org.rocksdb.FlushOptions;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
@@ -190,6 +191,60 @@ class TestLatestVersionedKWayMergeIteratorOverSst {
     assertTrue(userKeys.contains(bucketPrefixA + "file1"));
     assertTrue(userKeys.contains(bucketPrefixA + "file2"));
     assertTrue(userKeys.stream().noneMatch(key -> key.startsWith(bucketPrefixB)));
+  }
+
+  /**
+   * Reproducer for HDDS-17791: a bottommost-level compaction zeroes sequence numbers, so a key written after
+   * the from-snapshot sequence is skipped when the compaction output is read with that sequence as the gate.
+   */
+  @Test
+  void testSequenceGateKeepsKeyAfterBottommostCompaction() throws Exception {
+    Path dbDir = tempDir.resolve("bottommost-compaction-db");
+    Files.createDirectories(dbDir);
+    Set<String> knownSstFiles = new HashSet<>();
+    long fromSnapshotSequence;
+    Path compactedSst;
+
+    try (ManagedDBOptions dbOptions = new ManagedDBOptions();
+         ManagedColumnFamilyOptions cfOptions = new ManagedColumnFamilyOptions();
+         FlushOptions flushOptions = new FlushOptions();
+         CompactRangeOptions compactOptions = new CompactRangeOptions()
+             .setBottommostLevelCompaction(CompactRangeOptions.BottommostLevelCompaction.kForce)) {
+      dbOptions.setCreateIfMissing(true);
+      List<ColumnFamilyDescriptor> columnFamilyDescriptors = Collections.singletonList(
+          new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, cfOptions));
+      List<ColumnFamilyHandle> columnFamilyHandles = new ArrayList<>();
+      try (ManagedRocksDB db = ManagedRocksDB.open(
+          dbOptions, dbDir.toString(), columnFamilyDescriptors, columnFamilyHandles);
+           ColumnFamilyHandle cf = columnFamilyHandles.get(0)) {
+
+        rocksPut(db, cf, "a", "v1");
+        flushAndCopySst(db, dbDir, cf, flushOptions, knownSstFiles, "from");
+        fromSnapshotSequence = db.get().getLatestSequenceNumber();
+
+        rocksPut(db, cf, "b", "v2");
+        flushAndCopySst(db, dbDir, cf, flushOptions, knownSstFiles, "to");
+
+        db.get().compactRange(cf, null, null, compactOptions);
+        Path newSst = findNewSstFile(dbDir, knownSstFiles);
+        compactedSst = tempDir.resolve("compacted-" + newSst.getFileName());
+        Files.copy(newSst, compactedSst);
+      }
+    }
+
+    List<Long> sequences = RawSstFileRecords.readFiles(Collections.singletonList(compactedSst)).get(0).stream()
+        .map(SourceRecord::getSequence)
+        .collect(Collectors.toList());
+    List<String> userKeys = new ArrayList<>();
+    try (LatestVersionedKWayMergeIterator iterator = LatestVersionedKWayMergeIterator.overRawSstFilesFromSequence(
+        Collections.singletonList(compactedSst), fromSnapshotSequence, null, null)) {
+      while (iterator.hasNext()) {
+        userKeys.add(new String(iterator.next().getUserKey(), StandardCharsets.UTF_8));
+      }
+    }
+
+    assertTrue(userKeys.contains("b"), "key b written after sequence " + fromSnapshotSequence
+        + " is missing; compacted SST sequences: " + sequences);
   }
 
   private Path flushAndCopySst(ManagedRocksDB db, Path dbDir, ColumnFamilyHandle cf,

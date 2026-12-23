@@ -42,7 +42,9 @@ import org.apache.hadoop.ozone.util.ClosableIterator;
  * a delete is followed by a newer recreate.
  * <p>
  * When constructed with an exclusive minimum sequence number {@code S}, each SST
- * source skips entries whose sequence is {@code <= S} while advancing.
+ * source skips entries whose sequence is {@code <= S} while advancing. Entries with sequence 0 are
+ * never skipped: RocksDB zeroes sequence numbers when it compacts entries into the bottommost level,
+ * so their age relative to {@code S} is unknown.
  */
 public final class LatestVersionedKWayMergeIterator implements
     ClosableIterator<LatestVersionedKWayMergeIterator.MergedKeyValue> {
@@ -67,7 +69,7 @@ public final class LatestVersionedKWayMergeIterator implements
    * Callers must not mutate either array until the returned iterator is closed.
    *
    * @param exclusiveMinSequenceNumber when non-null, each source skips entries with
-   *        sequence {@code <=} this value while advancing; when null, no entries are skipped
+   *        sequence {@code <=} this value, other than sequence 0, while advancing; when null, no entries are skipped
    * @param fromUserKeyInclusive when non-null and non-empty, each source seeks to this lower bound
    * @param toUserKeyExclusive when non-null and non-empty, each source stops before this upper bound
    */
@@ -335,7 +337,7 @@ public final class LatestVersionedKWayMergeIterator implements
           return;
         }
         MergeHead next = iterator.next();
-        if (exclusiveMinSequenceNumber == null
+        if (exclusiveMinSequenceNumber == null || next.getSequence() == 0
             || next.getSequence() > exclusiveMinSequenceNumber) {
           current = next;
           return;

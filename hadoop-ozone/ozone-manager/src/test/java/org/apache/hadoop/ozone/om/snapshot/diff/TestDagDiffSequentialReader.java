@@ -411,6 +411,62 @@ class TestDagDiffSequentialReader {
     }
   }
 
+  /**
+   * A bottommost compaction zeroes sequence numbers, so a sequence 0 delta entry may be older than the gate and
+   * shadowed by a newer version in an SST shared with the from-snapshot. Its to-side value must come from the
+   * to-snapshot table.
+   */
+  @Test
+  void testSequenceZeroKeyReadsToSnapshotTable() throws Exception {
+    long gate = 50L;
+    byte[] shadowedKey = userKey("shadowed");
+    byte[] createKey = userKey("create");
+    byte[] shadowedStale = keyBytes("shadowed", 1L, 0L, 100L);
+    byte[] shadowedLatest = keyBytes("shadowed", 1L, 0L, 200L);
+    byte[] createTo = keyBytes("create", 2L, 0L, 100L);
+
+    List<MergedKeyValue> delta = Arrays.asList(
+        toMergedKV(createKey, 0L, 1, createTo),
+        toMergedKV(shadowedKey, 0L, 1, shadowedStale));
+
+    try (SnapDiffJobStore store = newStore(false)) {
+      DagDiffSequentialReader reader = new DagDiffSequentialReader(store, gate);
+      reader.scanFileTablesFromDelta(mergeIterator(delta, gate), null,
+          rawFileTable(shadowedKey, shadowedLatest), rawFileTable(shadowedKey, shadowedLatest, createKey, createTo));
+
+      assertListSignature(shadowedLatest, store.getNewList(1L), "shadowed", false);
+      assertListSignature(shadowedLatest, store.getOldList(1L), "shadowed", false);
+      assertListSignature(createTo, store.getNewList(2L), "create", false);
+      assertNull(store.getOldList(2L));
+    }
+  }
+
+  @Test
+  void testSequenceZeroDirectoryReadsToSnapshotTable() throws Exception {
+    long gate = 50L;
+    byte[] shadowedKey = userKey("shadowed");
+    byte[] createKey = userKey("create");
+    byte[] shadowedStale = dirBytes("shadowed", 1L, BUCKET_OBJECT_ID, metadata("ver", "stale"));
+    byte[] shadowedLatest = dirBytes("shadowed", 1L, BUCKET_OBJECT_ID, metadata("ver", "latest"));
+    byte[] createTo = dirBytes("create", 2L, BUCKET_OBJECT_ID);
+
+    List<MergedKeyValue> dirDelta = Arrays.asList(
+        toMergedKV(createKey, 0L, 1, createTo),
+        toMergedKV(shadowedKey, 0L, 1, shadowedStale));
+
+    try (SnapDiffJobStore store = newStore(true)) {
+      DagDiffSequentialReader reader = new DagDiffSequentialReader(store, gate);
+      reader.scanDirectoryTablesFromDelta(mergeIterator(dirDelta, gate), null, null,
+          rawDirectoryTable(shadowedKey, shadowedLatest),
+          rawDirectoryTable(createKey, createTo, shadowedKey, shadowedLatest));
+
+      assertListSignature(shadowedLatest, store.getNewList(1L), "shadowed", true);
+      assertListSignature(shadowedLatest, store.getOldList(1L), "shadowed", true);
+      assertListSignature(createTo, store.getNewList(2L), "create", true);
+      assertNull(store.getOldList(2L));
+    }
+  }
+
   private static void assertFromEdge(SnapDiffJobStore store, long objectId, Long parentId, String name)
       throws IOException {
     assertEdge(store.multiGetFromEdgeValues(Collections.singletonList(objectId)).get(0), parentId, name);
