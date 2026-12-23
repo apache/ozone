@@ -155,7 +155,9 @@ public class OMKeyDeleteRequest extends OMKeyRequest {
         throw new OMException("Key not found", KEY_NOT_FOUND);
       }
 
-      validateIfMatchETag(keyArgs, omKeyInfo);
+      if (!matchesWildcardWithoutETag(keyArgs.getExpectedETag(), omKeyInfo, keyName, false)) {
+        validateIfMatchETag(keyArgs, omKeyInfo);
+      }
       if (deleteKeyRequest.hasUpdateID() && omKeyInfo.getUpdateID() != deleteKeyRequest.getUpdateID()) {
         throw new OMException("UpdateID does not match. Key: " + keyName +
             ", Expected UpdateID: " + omKeyInfo.getUpdateID() +

@@ -26,6 +26,12 @@ import org.apache.hadoop.hdds.protocol.DatanodeDetails;
  * Client-side interface for sending a container to a target datanode.
  */
 public interface ContainerUploader {
+  /**
+   * Starts sending a container to {@code target}. Closing the returned stream completes the upload, unless
+   * {@code callback} has already failed, in which case the upload is cancelled.
+   *
+   * @param callback completed with the result of the upload
+   */
   OutputStream startUpload(long containerId, DatanodeDetails target,
       CompletableFuture<Void> callback, CopyContainerCompression compression)
       throws IOException;

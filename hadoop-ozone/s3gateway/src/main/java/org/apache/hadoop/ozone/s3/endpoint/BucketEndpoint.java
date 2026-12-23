@@ -23,6 +23,7 @@ import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_LIST_KEYS
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_LIST_KEYS_SHALLOW_ENABLED_DEFAULT;
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_LIST_MAX_KEYS_LIMIT;
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_LIST_MAX_KEYS_LIMIT_DEFAULT;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_KEY;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.ENCODING_TYPE;
@@ -467,8 +468,10 @@ public class BucketEndpoint extends BucketOperationHandler {
         continue;
       }
       failedDeletes.add(object.getKey());
-      S3ErrorTable s3Error = missing ? PRECOND_FAILED : S3ErrorTable.translateResultCode(code);
-      String message = s3Error == PRECOND_FAILED ? s3Error.getErrorMessage() : error.getMessage();
+      // A condition cannot match a missing key, so report NoSuchKey rather than PreconditionFailed.
+      S3ErrorTable s3Error = S3ErrorTable.translateResultCode(code);
+      boolean useS3Message = s3Error == PRECOND_FAILED || s3Error == NO_SUCH_KEY;
+      String message = useS3Message ? s3Error.getErrorMessage() : error.getMessage();
       addError(result, object, s3Error.getCode(), message);
     }
 
