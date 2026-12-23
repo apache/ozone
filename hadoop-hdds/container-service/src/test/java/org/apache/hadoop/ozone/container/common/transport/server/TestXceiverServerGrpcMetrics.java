@@ -36,6 +36,7 @@ import org.apache.hadoop.hdds.protocol.MockDatanodeDetails;
 import org.apache.hadoop.metrics2.AbstractMetric;
 import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
+import org.apache.hadoop.metrics2.impl.MsInfo;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -84,6 +85,9 @@ class TestXceiverServerGrpcMetrics {
       source.getMetrics(collector, true);
 
       assertEquals(OzoneConsts.OZONE, collector.getRecords().get(0).context());
+      // Prometheus rejects all metrics of the datanode if a label is repeated
+      assertEquals(1, collector.getRecords().get(0).tags().stream()
+          .filter(tag -> MsInfo.Context.name().equals(tag.name())).count());
       Iterable<AbstractMetric> all = collector.getRecords().get(0).metrics();
       assertEquals(1L, findLong(all, "ActiveReadExecutorThreads"));
       assertEquals(3L, findLong(all, "MaxReadExecutorThreads"));

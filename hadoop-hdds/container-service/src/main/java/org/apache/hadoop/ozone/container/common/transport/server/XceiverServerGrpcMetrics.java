@@ -113,7 +113,7 @@ public final class XceiverServerGrpcMetrics implements MetricsSource {
 
   @Override
   public void getMetrics(MetricsCollector collector, boolean all) {
-    MetricsRecordBuilder builder = collector.addRecord(sourceName).setContext(OzoneConsts.OZONE);
+    MetricsRecordBuilder builder = collector.addRecord(sourceName);
     builder.addGauge(Interns.info("ActiveReadExecutorThreads",
         "Number of active threads in the shared read executor"), readExecutor.getActiveCount())
         .addGauge(Interns.info("MaxReadExecutorThreads",
