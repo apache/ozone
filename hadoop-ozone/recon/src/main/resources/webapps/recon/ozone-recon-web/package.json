@@ -37,7 +37,7 @@
     "build": "vite build",
     "serve": "vite preview",
     "test": "vitest",
-    "e2e": "playwright test",
+    "e2e": "pnpm --dir e2e install && pnpm --dir e2e test",
     "mock:api": "json-server --watch api/db.json --routes api/routes.json --middlewares api/pagination.js --port 9888",
     "dev": "npm-run-all --parallel mock:api start",
     "lint": "eslint src/*",
@@ -57,7 +57,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",
-    "@playwright/test": "^1.60.0",
     "@stylistic/eslint-plugin": "^4.4.1",
     "@testing-library/jest-dom": "^6.4.8",
     "@testing-library/react": "^12.1.5",
