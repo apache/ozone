@@ -5071,34 +5071,32 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
   }
 
   private void checkExceptedResultForVersioningTest(String volumeName,
-      String bucketName, String keyName, int expectedCount) throws Exception {
+      String bucketName, String keyName, boolean versioning) throws Exception {
     OMMetadataManager metadataManager = cluster.getOzoneManager().getMetadataManager();
     String ozoneKey = metadataManager.getOzoneKey(volumeName, bucketName, keyName);
 
     OmKeyInfo omKeyInfo = metadataManager.getKeyTable(VERSIONING_TEST_BUCKET_LAYOUT).get(ozoneKey);
 
     assertNotNull(omKeyInfo);
-    assertEquals(expectedCount, omKeyInfo.getKeyLocationVersions().size());
+    // With versioning the overwritten version is a record of its own, so the current one holds a single version.
+    assertEquals(1, omKeyInfo.getKeyLocationVersions().size());
 
     // Suspend KeyDeletingService to prevent it from purging entries from deleted table
     cluster.getOzoneManager().getKeyManager().getDeletingService().suspend();
     // ensure flush double buffer for deleted Table
     cluster.getOzoneManager().awaitDoubleBufferFlush();
 
-    if (expectedCount == 1) {
+    if (!versioning) {
       List<Table.KeyValue<String, RepeatedOmKeyInfo>> rangeKVs
           = metadataManager.getDeletedTable().getRangeKVs(null, 100, ozoneKey);
 
       assertThat(rangeKVs).isNotEmpty();
-      assertEquals(expectedCount,
-          rangeKVs.get(0).getValue().getOmKeyInfoList().size());
+      assertEquals(1, rangeKVs.get(0).getValue().getOmKeyInfoList().size());
     } else {
-      // If expectedCount is greater than 1 means versioning enabled,
-      // so delete table should be empty.
-      RepeatedOmKeyInfo repeatedOmKeyInfo =
-          metadataManager.getDeletedTable().get(ozoneKey);
-
-      assertNull(repeatedOmKeyInfo);
+      // The overwritten version is kept as a noncurrent version, so nothing goes to the delete table.
+      assertThat(metadataManager.getDeletedTable().getRangeKVs(null, 100, ozoneKey)).isEmpty();
+      assertThat(metadataManager.getVersionedKeyTable().getRangeKVs(null, 100,
+          metadataManager.getVersionedOzoneKeyPrefix(volumeName, bucketName, keyName))).hasSize(1);
     }
     cluster.getOzoneManager().getKeyManager().getDeletingService().resume();
   }
@@ -5111,7 +5109,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
     createRequiredForVersioningTest(volumeName, bucketName, keyName, false);
 
-    checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 1);
+    checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, false);
 
 
     // Versioning turned on
@@ -5120,7 +5118,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     keyName = UUID.randomUUID().toString();
 
     createRequiredForVersioningTest(volumeName, bucketName, keyName, true);
-    checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, 2);
+    checkExceptedResultForVersioningTest(volumeName, bucketName, keyName, true);
   }
 
   @Test

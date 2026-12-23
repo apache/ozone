@@ -282,7 +282,8 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
       // Conditional write validation (If-None-Match / If-Match).
       // BUCKET_LOCK is held, so validation and commit are atomic.
       // Only 412 PreconditionFailed is possible; 409 Conflict cannot occur.
-      OmKeyInfo existingKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey);
+      OmKeyInfo existingKeyInfo = ignoreDeleteMarker(
+          omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey));
       validateAtomicRewrite(existingKeyInfo, keyArgs);
       validateIfMatchETag(keyArgs, existingKeyInfo);
       validateIfNoneMatchETag(keyArgs, existingKeyInfo);
@@ -343,7 +344,12 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
         OmKeyInfo keyToDelete =
             omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey);
         boolean isNamespaceUpdate = false;
-        if (keyToDelete != null && !omBucketInfo.getIsVersionEnabled()) {
+        // The S3 versioning check is redundant while the legacy flag is kept in
+        // sync with an ENABLED status, but the reclaim must depend on the
+        // status rather than on that sync: dropping the previous version's
+        // blocks would strand the version record kept for it.
+        if (keyToDelete != null && !omBucketInfo.getIsVersionEnabled()
+            && !omBucketInfo.isS3VersioningEnabled()) {
           RepeatedOmKeyInfo oldKeyVersionsToDelete = getOldVersionsToCleanUp(
               keyToDelete, omBucketInfo.getObjectID(), trxnLogIndex);
           // Remove any block from oldKeyVersionsToDelete that shares the same

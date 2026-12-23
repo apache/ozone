@@ -58,10 +58,12 @@ import org.apache.hadoop.fs.FileEncryptionInfo;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.ContainerBlockID;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
+import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.BlockTokenSecretProto.AccessModeProto;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
 import org.apache.hadoop.hdds.scm.container.common.helpers.AllocatedBlock;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
@@ -99,6 +101,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneAclUtil;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.VersionIdGenerator;
 import org.apache.hadoop.ozone.om.lock.OzoneLockStrategy;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMClientRequestUtils;
@@ -1051,11 +1054,15 @@ public abstract class OMKeyRequest extends OMClientRequest {
     if (dbKeyInfo != null) {
       // The key already exist, the new blocks will replace old ones
       // as new versions unless the bucket does not have versioning
-      // turned on.
-      dbKeyInfo.addNewVersion(locations, false,
-              omBucketInfo.getIsVersionEnabled());
+      // turned on. With S3-compatible versioning the previous current version
+      // is kept as its own record in the versionedKeyTable at commit time, so
+      // the in-record block version list is not used to accumulate object
+      // versions and always holds a single version.
+      boolean keepInRecordVersions = omBucketInfo.getIsVersionEnabled()
+          && !omBucketInfo.isS3VersioningEnabled();
+      dbKeyInfo.addNewVersion(locations, false, keepInRecordVersions);
       long newSize = size;
-      if (omBucketInfo.getIsVersionEnabled()) {
+      if (keepInRecordVersions) {
         newSize += dbKeyInfo.getDataSize();
       }
       // The modification time is set in preExecute. Use the same
@@ -1499,4 +1506,176 @@ public abstract class OMKeyRequest extends OMClientRequest {
         .clearExcludedETag()
         .build();
   }
+
+  /**
+   * Supersedes the key's current version with a delete marker: a record with
+   * no data blocks that makes plain reads of the key return KEY_NOT_FOUND
+   * while every existing version stays readable by versionId. The superseded
+   * current version becomes a noncurrent version; a record written before
+   * versioning was enabled carries no versionId and becomes the key's null
+   * version. When the key does not exist the marker is still inserted, as S3
+   * does.
+   *
+   * <p>Applies everything to the table cache and to the bucket's quota, and
+   * returns what a response has to put into its WriteBatch. Shared so that a
+   * single delete and a batch delete insert the same marker.
+   *
+   * @param currentVersion the key's current version, or null if it has none
+   * @param proposedVersionId the id the request proposed for the marker
+   * @param modificationTime the time to stamp the marker with
+   */
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  protected DeleteMarkerInsertion insertDeleteMarker(OzoneManager ozoneManager,
+      OMMetadataManager omMetadataManager, OmBucketInfo omBucketInfo,
+      OmKeyInfo currentVersion, String objectKey, String keyName,
+      long proposedVersionId, long modificationTime, long trxnLogIndex,
+      long pendingNamespace)
+      throws IOException {
+
+    String volumeName = omBucketInfo.getVolumeName();
+    String bucketName = omBucketInfo.getBucketName();
+
+    long markerVersionId = ozoneManager.getVersionIdAllocator().allocate(
+        proposedVersionId, currentVersion);
+
+    // Everything that can fail runs before the first cache entry is added, so
+    // a failed request leaves nothing behind for a later request to read.
+    // The marker is a record of its own; it holds no blocks, so it consumes
+    // namespace but no space. The check counts what earlier markers of the
+    // same request have claimed, which the bucket does not show yet.
+    checkBucketQuotaInNamespace(omBucketInfo, pendingNamespace + 1L);
+
+    // The superseded version may still be written by an hsync client. Fence its open key, as an unversioned delete
+    // does, so that open key cleanup reclaims it instead of committing it over the marker.
+    String fencedOpenKeyName = null;
+    OmKeyInfo fencedOpenKey = null;
+    String hsyncClientId = currentVersion == null ? null
+        : currentVersion.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID);
+    if (hsyncClientId != null) {
+      String dbOpenKey = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, Long.parseLong(hsyncClientId));
+      OmKeyInfo openKey = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenKey);
+      if (openKey != null) {
+        fencedOpenKeyName = dbOpenKey;
+        fencedOpenKey = withoutBlocksOf(openKey, currentVersion)
+            .withMetadataMutations(metadata -> metadata.put(OzoneConsts.DELETED_HSYNC_KEY, "true"));
+      } else {
+        LOG.warn("Potentially inconsistent DB state: open key not found with dbOpenKey '{}'", dbOpenKey);
+      }
+    }
+
+    OmKeyInfo.Builder markerBuilder;
+    if (currentVersion != null) {
+      markerBuilder = currentVersion.toBuilder()
+          .setMetadata(new HashMap<>())
+          .setTags(new HashMap<>())
+          .setFileChecksum(null);
+    } else {
+      markerBuilder = new OmKeyInfo.Builder()
+          .setVolumeName(volumeName)
+          .setBucketName(bucketName)
+          .setKeyName(keyName)
+          .setReplicationConfig(RatisReplicationConfig.getInstance(
+              ReplicationFactor.ONE))
+          .setObjectID(ozoneManager.getObjectIdFromTxId(trxnLogIndex))
+          .setOwnerName(omBucketInfo.getOwner())
+          .setFile(true);
+    }
+    OmKeyInfo deleteMarker = markerBuilder
+        .setOmKeyLocationInfos(Collections.singletonList(
+            new OmKeyLocationInfoGroup(0, new ArrayList<>())))
+        .setDataSize(0L)
+        .setCreationTime(modificationTime)
+        .setModificationTime(modificationTime)
+        .setUpdateID(trxnLogIndex)
+        .setVersionId(markerVersionId)
+        .setDeleteMarker(true)
+        .setNullVersion(false)
+        .build();
+
+    String movedVersionedKeyName = null;
+    OmKeyInfo movedVersionedKeyInfo = null;
+    if (currentVersion != null) {
+      movedVersionedKeyInfo = toNoncurrentVersion(currentVersion);
+      movedVersionedKeyName = omMetadataManager.getVersionedOzoneKey(
+          volumeName, bucketName, keyName,
+          movedVersionedKeyInfo.getVersionId());
+      omMetadataManager.getVersionedKeyTable().addCacheEntry(
+          movedVersionedKeyName, movedVersionedKeyInfo, trxnLogIndex);
+    }
+
+    omMetadataManager.getKeyTable(getBucketLayout()).addCacheEntry(
+        objectKey, deleteMarker, trxnLogIndex);
+    if (fencedOpenKey != null) {
+      omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
+          fencedOpenKeyName, fencedOpenKey, trxnLogIndex);
+    }
+
+    // The namespace is left to the caller, so a batch counts its markers once.
+    return new DeleteMarkerInsertion(deleteMarker, objectKey,
+        movedVersionedKeyName, movedVersionedKeyInfo, 1L, fencedOpenKeyName, fencedOpenKey);
+  }
+
+  /**
+   * Returns the key's current record, or null if it is a delete marker: to anything but the version history, a key
+   * whose current version is a delete marker does not exist.
+   */
+  protected static OmKeyInfo ignoreDeleteMarker(OmKeyInfo currentVersion) {
+    return currentVersion != null && currentVersion.isDeleteMarker() ? null : currentVersion;
+  }
+
+  /**
+   * Returns the record to keep in the versionedKeyTable for a superseded current version. A record written before
+   * versioning was enabled carries no versionId and becomes the key's null version. A noncurrent version is no longer
+   * written by an hsync client, so it does not refer to that client's open key.
+   */
+  protected static OmKeyInfo toNoncurrentVersion(OmKeyInfo currentVersion) {
+    OmKeyInfo noncurrent = currentVersion;
+    if (noncurrent.getVersionId() == null) {
+      noncurrent = noncurrent.toBuilder()
+          .setVersionId(VersionIdGenerator.UNSET_VERSION_ID)
+          .setNullVersion(true)
+          .build();
+    }
+    if (noncurrent.getMetadata().containsKey(OzoneConsts.HSYNC_CLIENT_ID)) {
+      noncurrent = noncurrent.withMetadataMutations(metadata -> metadata.remove(OzoneConsts.HSYNC_CLIENT_ID));
+    }
+    return noncurrent;
+  }
+
+  /**
+   * Returns whether a failed DELETE check was only for want of a key to check, on a bucket where the delete still
+   * inserts a marker. The native authorizer reports KEY_NOT_FOUND then, and as the marker is a new record, the
+   * permission to create the key decides instead. Other authorizers decide on DELETE whether or not the key exists.
+   */
+  protected static boolean needsCreateCheckForMarker(OMException deleteCheckFailure,
+      OMMetadataManager omMetadataManager, String volume, String bucket) {
+    if (deleteCheckFailure.getResult() != OMException.ResultCodes.KEY_NOT_FOUND) {
+      return false;
+    }
+    OmBucketInfo bucketInfo = getBucketInfo(omMetadataManager, volume, bucket);
+    return bucketInfo != null && bucketInfo.isS3VersioningEnabled();
+  }
+
+  /**
+   * Returns a copy of an hsync open key without the blocks of the version it committed, for when S3-compatible
+   * versioning keeps that version. Open key cleanup moves every block of a fenced open key to the deletedTable, so
+   * only the blocks the kept version does not reference may stay on it.
+   */
+  protected static OmKeyInfo withoutBlocksOf(OmKeyInfo openKey, OmKeyInfo keptVersion) {
+    Set<ContainerBlockID> keptBlocks = keptVersion.getKeyLocationVersions().stream()
+        .flatMap(group -> group.getLocationLists().stream())
+        .flatMap(List::stream)
+        .map(location -> location.getBlockID().getContainerBlockID())
+        .collect(Collectors.toSet());
+    List<OmKeyLocationInfoGroup> groups = new ArrayList<>();
+    for (OmKeyLocationInfoGroup group : openKey.getKeyLocationVersions()) {
+      groups.add(new OmKeyLocationInfoGroup(group.getVersion(), group.createLocationList().stream()
+          .filter(location -> !keptBlocks.contains(location.getBlockID().getContainerBlockID()))
+          .collect(Collectors.toList()), group.isMultipartKey()));
+    }
+    OmKeyInfo copy = openKey.toBuilder().build();
+    copy.setKeyLocationVersions(groups);
+    return copy;
+  }
+
 }
