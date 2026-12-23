@@ -23,15 +23,16 @@ import static java.nio.file.Files.createFile;
 import static java.nio.file.Files.exists;
 import static java.nio.file.attribute.PosixFilePermission.OWNER_READ;
 import static java.nio.file.attribute.PosixFilePermission.OWNER_WRITE;
+import static java.nio.file.attribute.PosixFilePermissions.asFileAttribute;
 import static java.util.Objects.requireNonNull;
 import static java.util.stream.Collectors.toList;
 
 import com.fasterxml.jackson.databind.MappingIterator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.SequenceWriter;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,6 +45,7 @@ import java.util.Set;
 import java.util.UUID;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
+import org.apache.ratis.util.AtomicFileOutputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -90,16 +92,25 @@ public class LocalSecretKeyStore implements SecretKeyStore {
 
   @Override
   public synchronized void save(Collection<ManagedSecretKey> secretKeys) {
-    createSecretKeyFiles();
-
     List<ManagedSecretKeyDto> dtos = secretKeys.stream()
         .map(ManagedSecretKeyDto::new)
         .collect(toList());
 
-    try (SequenceWriter writer =
-             mapper.writer().writeValues(secretKeysFile.toFile())) {
-      writer.init(true);
-      writer.writeAll(dtos);
+    try {
+      // Jackson closes its target even if writing fails, which would publish a partial file.
+      byte[] content = mapper.writeValueAsBytes(dtos);
+      File file = secretKeysFile.toFile();
+      File tmpFile = AtomicFileOutputStream.getTemporaryFile(file);
+      createSecretKeyFiles(tmpFile.toPath());
+
+      final AtomicFileOutputStream out = new AtomicFileOutputStream(file, tmpFile);
+      try {
+        out.write(content);
+      } catch (Throwable t) {
+        out.abort();
+        throw t;
+      }
+      out.close();
     } catch (IOException e) {
       throw new IllegalStateException("Error saving SecretKeys to file "
           + secretKeysFile, e);
@@ -107,19 +118,19 @@ public class LocalSecretKeyStore implements SecretKeyStore {
     LOG.info("Saved {} to file {}", secretKeys, secretKeysFile);
   }
 
-  private void createSecretKeyFiles() {
+  private void createSecretKeyFiles(Path file) {
     try {
-      if (!exists(secretKeysFile)) {
-        Path parent = secretKeysFile.getParent();
+      if (!exists(file)) {
+        Path parent = file.getParent();
         if (parent != null && !exists(parent)) {
           createDirectories(parent);
         }
-        createFile(secretKeysFile);
+        createFile(file, asFileAttribute(SECRET_KEYS_PERMISSIONS));
       }
-      Files.setPosixFilePermissions(secretKeysFile, SECRET_KEYS_PERMISSIONS);
+      Files.setPosixFilePermissions(file, SECRET_KEYS_PERMISSIONS);
     } catch (IOException e) {
       throw new IllegalStateException("Error setting secret keys file" +
-          " permission: " + secretKeysFile, e);
+          " permission: " + file, e);
     }
   }
 
