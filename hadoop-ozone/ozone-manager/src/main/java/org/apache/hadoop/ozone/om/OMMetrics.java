@@ -124,6 +124,7 @@ public class OMMetrics implements OmMetadataReaderMetrics {
   private @Metric MutableCounterLong numFollowerReadLocalLeaseSuccess;
   private @Metric MutableCounterLong numFollowerReadLocalLeaseFailLog;
   private @Metric MutableCounterLong numFollowerReadLocalLeaseFailTime;
+  private @Metric MutableCounterLong numFollowerReadLocalLeaseDisabled;
 
   // Failure Metrics
   private @Metric MutableCounterLong numVolumeCreateFails;
@@ -1030,6 +1031,14 @@ public class OMMetrics implements OmMetadataReaderMetrics {
 
   public long getNumFollowerReadLocalLeaseFailTime() {
     return numFollowerReadLocalLeaseFailTime.value();
+  }
+
+  public void incNumFollowerReadLocalLeaseDisabled() {
+    numFollowerReadLocalLeaseDisabled.incr();
+  }
+
+  public long getNumFollowerReadLocalLeaseDisabled() {
+    return numFollowerReadLocalLeaseDisabled.value();
   }
 
   @VisibleForTesting
