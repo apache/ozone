@@ -106,20 +106,12 @@ public class OMAdminProtocolServerSideImpl implements OMAdminProtocolPB {
     OzoneManagerRatisServer omRatisServer = ozoneManager.getOmRatisServer();
     OzoneManagerRatisUtils.checkLeaderStatus(ozoneManager);
 
-    OMNodeDetails decommNode = ozoneManager.getPeerNode(request.getNodeId());
-    if (decommNode == null) {
-      return DecommissionOMResponse.newBuilder()
-          .setSuccess(false)
-          .setErrorMsg("OM node not present in the OM peer list.")
-          .build();
-    }
-
     try {
       if (ozoneManager.isAdminAuthorizationEnabled() &&
           !ozoneManager.isAdmin(getRemoteUser())) {
         throw new OMException("Only administrators are authorized to perform decommission.", PERMISSION_DENIED);
       }
-      omRatisServer.removeOMFromRatisRing(decommNode);
+      omRatisServer.removeOMFromRatisRing(request.getNodeId());
     } catch (IOException ex) {
       return DecommissionOMResponse.newBuilder()
           .setSuccess(false)

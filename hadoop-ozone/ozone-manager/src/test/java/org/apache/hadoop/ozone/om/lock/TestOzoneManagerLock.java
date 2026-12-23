@@ -47,6 +47,7 @@ import org.apache.hadoop.metrics2.MetricsRecord;
 import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
 import org.apache.hadoop.ozone.om.lock.IOzoneManagerLock.Resource;
 import org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource;
+import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -246,6 +247,8 @@ class TestOzoneManagerLock {
       lock.acquireReadLock(resource, keys[0]);
     } else if (keys.length == 2) {
       lock.acquireReadLock(resource, keys[0], keys[1]);
+    } else if (keys.length == 3) {
+      lock.acquireReadLock(resource, keys[0], keys[1], keys[2]);
     } else {
       lock.acquireReadLock(resource, keys);
     }
@@ -256,6 +259,8 @@ class TestOzoneManagerLock {
       lock.acquireWriteLock(resource, keys[0]);
     } else if (keys.length == 2) {
       lock.acquireWriteLock(resource, keys[0], keys[1]);
+    } else if (keys.length == 3) {
+      lock.acquireWriteLock(resource, keys[0], keys[1], keys[2]);
     } else {
       lock.acquireWriteLock(resource, keys);
     }
@@ -266,6 +271,8 @@ class TestOzoneManagerLock {
       lock.releaseWriteLock(resource, keys[0]);
     } else if (keys.length == 2) {
       lock.releaseWriteLock(resource, keys[0], keys[1]);
+    } else if (keys.length == 3) {
+      lock.releaseWriteLock(resource, keys[0], keys[1], keys[2]);
     } else {
       lock.releaseWriteLock(resource, keys);
     }
@@ -276,6 +283,8 @@ class TestOzoneManagerLock {
       lock.releaseReadLock(resource, keys[0]);
     } else if (keys.length == 2) {
       lock.releaseReadLock(resource, keys[0], keys[1]);
+    } else if (keys.length == 3) {
+      lock.releaseReadLock(resource, keys[0], keys[1], keys[2]);
     } else {
       lock.releaseReadLock(resource, keys);
     }
@@ -357,7 +366,7 @@ class TestOzoneManagerLock {
       }
 
       AtomicBoolean gotLock = new AtomicBoolean(false);
-      new Thread(() -> {
+      Thread thread = startAndWaitUntilBlocked(() -> {
         if (fullResourceLock) {
           lock.acquireResourceWriteLock(resource);
         } else {
@@ -370,9 +379,7 @@ class TestOzoneManagerLock {
           releaseWriteLock(lock, resource, resourceName);
         }
 
-      }).start();
-      // Let's give some time for the new thread to run
-      Thread.sleep(100);
+      });
       // Since the new thread is trying to get lock on same resource,
       // it will wait.
       assertFalse(gotLock.get());
@@ -383,8 +390,7 @@ class TestOzoneManagerLock {
       }
       // Since we have released the lock, the new thread should have the lock
       // now.
-      // Let's give some time for the new thread to run
-      Thread.sleep(100);
+      thread.join(5000);
       assertTrue(gotLock.get());
     }
   }
@@ -414,7 +420,7 @@ class TestOzoneManagerLock {
       }
 
       AtomicBoolean gotLock = new AtomicBoolean(false);
-      new Thread(() -> {
+      Thread thread = startAndWaitUntilBlocked(() -> {
         if (!mainThreadAcquireResourceLock) {
           lock.acquireResourceWriteLock(resource);
         } else {
@@ -434,9 +440,7 @@ class TestOzoneManagerLock {
             releaseReadLock(lock, resource, resourceName);
           }
         }
-      }).start();
-      // Let's give some time for the new thread to run
-      Thread.sleep(100);
+      });
       // Since the new thread is trying to get lock on same resource,
       // it will wait.
       assertFalse(gotLock.get());
@@ -451,8 +455,7 @@ class TestOzoneManagerLock {
       }
       // Since we have released the lock, the new thread should have the lock
       // now.
-      // Let's give some time for the new thread to run
-      Thread.sleep(100);
+      thread.join(5000);
       assertTrue(gotLock.get());
     }
   }
@@ -467,21 +470,18 @@ class TestOzoneManagerLock {
       lock.acquireWriteLocks(resource, resourceName.subList(1, resourceName.size()));
 
       AtomicBoolean gotLock = new AtomicBoolean(false);
-      new Thread(() -> {
+      Thread thread = startAndWaitUntilBlocked(() -> {
         lock.acquireWriteLocks(resource, resourceName.subList(0, 2));
         gotLock.set(true);
         lock.releaseWriteLocks(resource, resourceName.subList(0, 2));
-      }).start();
-      // Let's give some time for the new thread to run
-      Thread.sleep(100);
+      });
       // Since the new thread is trying to get lock on same resource,
       // it will wait.
       assertFalse(gotLock.get());
       lock.releaseWriteLocks(resource, resourceName.subList(1, resourceName.size()));
       // Since we have released the lock, the new thread should have the lock
       // now.
-      // Let's give some time for the new thread to run
-      Thread.sleep(100);
+      thread.join(5000);
       assertTrue(gotLock.get());
     }
 
@@ -493,22 +493,27 @@ class TestOzoneManagerLock {
     lock.acquireMultiUserLock("user2", "user1");
 
     AtomicBoolean gotLock = new AtomicBoolean(false);
-    new Thread(() -> {
+    Thread thread = startAndWaitUntilBlocked(() -> {
       lock.acquireMultiUserLock("user1", "user2");
       gotLock.set(true);
       lock.releaseMultiUserLock("user1", "user2");
-    }).start();
-    // Let's give some time for the new thread to run
-    Thread.sleep(100);
+    });
     // Since the new thread is trying to get lock on same resource, it will
     // wait.
     assertFalse(gotLock.get());
     lock.releaseMultiUserLock("user2", "user1");
     // Since we have released the lock, the new thread should have the lock
     // now.
-    // Let's give some time for the new thread to run
-    Thread.sleep(100);
+    thread.join(5000);
     assertTrue(gotLock.get());
+  }
+
+  // Starts a thread running the given action and waits until it is blocked on a lock.
+  private static Thread startAndWaitUntilBlocked(Runnable action) throws Exception {
+    Thread thread = new Thread(action);
+    thread.start();
+    GenericTestUtils.waitFor(() -> thread.getState() == Thread.State.WAITING, 10, 5000);
+    return thread;
   }
 
   @ParameterizedTest
@@ -577,7 +582,7 @@ class TestOzoneManagerLock {
       threads[i] = new Thread(() -> {
         acquireReadLock(lock, resource, resourceName);
         try {
-          Thread.sleep(500);
+          Thread.sleep(50);
         } catch (InterruptedException e) {
           e.printStackTrace();
         }
@@ -609,7 +614,7 @@ class TestOzoneManagerLock {
       threads[i] = new Thread(() -> {
         acquireWriteLock(lock, resource, resourceName);
         try {
-          Thread.sleep(100);
+          Thread.sleep(10);
         } catch (InterruptedException e) {
           e.printStackTrace();
         }
@@ -642,7 +647,7 @@ class TestOzoneManagerLock {
       readThreads[i] = new Thread(() -> {
         acquireReadLock(lock, resource, resourceName);
         try {
-          Thread.sleep(500);
+          Thread.sleep(50);
         } catch (InterruptedException e) {
           e.printStackTrace();
         }
@@ -656,7 +661,7 @@ class TestOzoneManagerLock {
       writeThreads[i] = new Thread(() -> {
         acquireWriteLock(lock, resource, resourceName);
         try {
-          Thread.sleep(100);
+          Thread.sleep(10);
         } catch (InterruptedException e) {
           e.printStackTrace();
         }

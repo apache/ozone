@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone;
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.NET_TOPOLOGY_NODE_SWITCH_MAPPING_IMPL_KEY;
 import static org.apache.hadoop.hdds.protocol.MockDatanodeDetails.randomDatanodeDetails;
 import static org.apache.hadoop.hdds.scm.net.NetConstants.ROOT_LEVEL;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -130,8 +131,14 @@ public class TestOMSortDatanodes {
     keyManager = omTestManagers.getKeyManager();
 
     // A key whose only block is in a pipeline of all datanodes, so listStatus sorts all of them for the client.
+    // The pipeline nodes are deserialized from protobuf, as OM gets them from SCM: they are not linked into OM's
+    // cluster map.
     OMRequestTestUtils.addVolumeAndBucketToDB(VOLUME, BUCKET, om.getMetadataManager(), BucketLayout.LEGACY);
-    Pipeline pipeline = MockPipeline.createPipeline(new ArrayList<>(nodeManager.getAllNodes()));
+    List<DatanodeDetails> rpcNodes = new ArrayList<>();
+    for (DatanodeDetails dn : nodeManager.getAllNodes()) {
+      rpcNodes.add(DatanodeDetails.getFromProtoBuf(dn.getProtoBufMessage()));
+    }
+    Pipeline pipeline = MockPipeline.createPipeline(rpcNodes);
     OmKeyLocationInfo location = new OmKeyLocationInfo.Builder()
         .setBlockID(new BlockID(CONTAINER_ID, 1))
         .setPipeline(pipeline)
@@ -226,8 +233,7 @@ public class TestOMSortDatanodes {
   @Test
   public void sortDatanodesForWriteSortsRpcDeserializedPipeline() {
     // Pipeline nodes arrive from SCM over RPC as deserialized DatanodeDetails
-    // with no topology linkage; the write sort must resolve them to OM's cluster
-    // map, otherwise every node is equidistant (MAX) and the order is random.
+    // with no topology linkage; the write sort must still order them by rack.
     List<DatanodeDetails> rpcNodes = new ArrayList<>();
     for (DatanodeDetails dn : nodeManager.getAllNodes()) {
       rpcNodes.add(DatanodeDetails.getFromProtoBuf(dn.getProtoBufMessage()));
@@ -252,15 +258,24 @@ public class TestOMSortDatanodes {
   }
 
   @Test
-  public void sortDatanodesForWriteReturnsNullForStaleTopology() {
+  public void sortDatanodesForWriteSortsNodesMissingFromTopology() {
+    // Datanodes that OM's cluster map does not have yet are sorted by their network location.
     List<DatanodeDetails> nodes = new ArrayList<>();
-    nodes.add(randomDatanodeDetails());
-    nodes.addAll(nodeManager.getAllNodes());
+    for (String rack : EDGE_NODES.values()) {
+      DatanodeDetails missing = randomDatanodeDetails();
+      missing.setNetworkLocation(rack);
+      nodes.add(missing);
+    }
+    for (DatanodeDetails dn : nodeManager.getAllNodes()) {
+      nodes.add(rpcCopy(dn));
+    }
     Node client = keyManager.resolveClientForWrite("edge0", om.getClusterMap());
     assertNotNull(client);
 
-    assertNull(keyManager.sortDatanodesForWrite(nodes, "edge0", client, om.getClusterMap()),
-        "Sort must be skipped when a node is missing from the OM topology");
+    List<DatanodeDetails> sorted =
+        new ArrayList<>(keyManager.sortDatanodesForWrite(nodes, "edge0", client, om.getClusterMap()));
+    assertThat(sorted).containsExactlyInAnyOrderElementsOf(nodes);
+    assertRackOrder(EDGE_NODES.get("edge0"), sorted);
   }
 
   @Test

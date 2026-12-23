@@ -86,7 +86,11 @@ public class GrpcContainerUploader implements ContainerUploader {
         @Override
         public void close() throws IOException {
           try {
-            super.close();
+            if (callback.isCompletedExceptionally()) {
+              abort(callback.handle((v, t) -> t).join());
+            } else {
+              super.close();
+            }
           } finally {
             IOUtils.close(LOG, client);
           }
@@ -133,11 +137,12 @@ public class GrpcContainerUploader implements ContainerUploader {
 
     @Override
     public void onError(Throwable t) {
-      LOG.warn("Failed to upload container {} to {}", containerId, target, t);
-
       throwable = t;
       error.set(true);
-      callback.completeExceptionally(t);
+      // false if the sender has already failed, or if this is the cancellation of the aborted upload
+      if (callback.completeExceptionally(t)) {
+        LOG.warn("Failed to upload container {} to {}", containerId, target, t);
+      }
     }
 
     @Override

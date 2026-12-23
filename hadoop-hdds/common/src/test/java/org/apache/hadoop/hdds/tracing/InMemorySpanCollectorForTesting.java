@@ -23,6 +23,7 @@ import static io.opentelemetry.api.common.AttributeKey.stringKey;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
@@ -35,6 +36,7 @@ import io.opentelemetry.sdk.trace.ReadableSpan;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.SpanProcessor;
 import io.opentelemetry.sdk.trace.data.SpanData;
+import io.opentelemetry.sdk.trace.samplers.Sampler;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -45,22 +47,31 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 /**
  * {@link SpanProcessor} that collects ended spans in memory, so tests can assert on them.
  */
-public final class TestSpanCollector implements SpanProcessor, AutoCloseable {
+public final class InMemorySpanCollectorForTesting implements SpanProcessor, AutoCloseable {
+
   private final List<ReadableSpan> spans = new CopyOnWriteArrayList<>();
 
-  private TestSpanCollector() {
+  private InMemorySpanCollectorForTesting() {
   }
 
   /** Registers a collecting SDK as the global OpenTelemetry and initializes Ozone tracing with it. */
-  public static TestSpanCollector install(String serviceName) {
-    TracingUtil.shutdownTracing();
-    GlobalOpenTelemetry.resetForTest();
-    TestSpanCollector collector = new TestSpanCollector();
-    GlobalOpenTelemetry.set(OpenTelemetrySdk.builder()
-        .setTracerProvider(SdkTracerProvider.builder().addSpanProcessor(collector).build())
-        .build());
+  public static InMemorySpanCollectorForTesting install(String serviceName) {
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.setBoolean("ozone.tracing.enabled", true);
+    conf.setDouble("ozone.tracing.sampler", 1.0);
+    return install(serviceName, conf);
+  }
+
+  /** Same as {@link #install(String)} with an explicit configuration (e.g. internal tracing keys). */
+  public static InMemorySpanCollectorForTesting install(String serviceName, OzoneConfiguration conf) {
+    TracingUtil.shutdownTracing();
+    GlobalOpenTelemetry.resetForTest();
+    InMemorySpanCollectorForTesting collector = new InMemorySpanCollectorForTesting();
+    // Same sampler as TracingUtil#buildSdkTracerProvider (no span sampling): ignores the parent's sampled flag.
+    Sampler sampler = Sampler.traceIdRatioBased(conf.getObject(TracingConfig.class).getTraceSamplerRatio());
+    GlobalOpenTelemetry.set(OpenTelemetrySdk.builder()
+        .setTracerProvider(SdkTracerProvider.builder().addSpanProcessor(collector).setSampler(sampler).build())
+        .build());
     TracingUtil.initTracing(serviceName, conf);
     return collector;
   }
@@ -74,10 +85,24 @@ public final class TestSpanCollector implements SpanProcessor, AutoCloseable {
   }
 
   /** @return the only ended span named {@code spanName}; fails unless there is exactly one. */
+  public void assertNoSpan(String spanName) {
+    assertTrue(named(spanName).isEmpty(), () -> "unexpected span " + spanName);
+  }
+
   public SpanData onlySpan(String spanName) {
     List<ReadableSpan> matches = named(spanName);
     assertEquals(1, matches.size(), () -> "spans named " + spanName + ": " + spans);
     return matches.get(0).toSpanData();
+  }
+
+  /**
+   * @return W3C traceparent carrier for the only ended span named {@code spanName}, in the same form as
+   * {@link TracingUtil#exportCurrentSpan()}.
+   */
+  public String traceParent(String spanName) {
+    SpanData span = onlySpan(spanName);
+    return "traceparent=00-" + span.getTraceId() + "-" + span.getSpanId() + "-"
+        + span.getSpanContext().getTraceFlags().asHex() + ";";
   }
 
   public void assertError(String spanName, String expectedDescription) {

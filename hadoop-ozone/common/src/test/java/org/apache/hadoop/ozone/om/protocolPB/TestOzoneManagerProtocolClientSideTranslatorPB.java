@@ -17,30 +17,49 @@
 
 package org.apache.hadoop.ozone.om.protocolPB;
 
+import static org.apache.ozone.test.MetricsAsserts.getDoubleGauge;
+import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
+import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.io.Text;
+import org.apache.hadoop.metrics2.MetricsInfo;
+import org.apache.hadoop.metrics2.MetricsRecordBuilder;
+import org.apache.hadoop.ozone.conf.OMClientConfig;
+import org.apache.hadoop.ozone.om.OmClientMetrics;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketDeletedBytes;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDeleteKeys;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.AllocateBlockResponse;
@@ -52,6 +71,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetBuck
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetObjectTaggingResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLocation;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.MultipartInfoInitiateResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListResponse;
@@ -59,10 +79,12 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.StartQu
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.StartQuotaRepairResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
+import org.apache.hadoop.util.Time;
 import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -72,6 +94,92 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
   private final OzoneManagerProtocolClientSideTranslatorPB pb = new OzoneManagerProtocolClientSideTranslatorPB(
       omTransport, "test-client-id");
   private static final OmDeleteKeys DELETE_KEYS = new OmDeleteKeys("vol", "bucket", Arrays.asList("key1", "key2"));
+
+  @Test
+  void recordsLatencyForErrorResponse() throws Exception {
+    when(omTransport.submitRequest(any()))
+        .thenReturn(serviceListResponse().toBuilder().setStatus(Status.KEY_NOT_FOUND).build());
+    try (OmClientMetrics.Handle handle = attachMetrics(pb)) {
+      assertThatThrownBy(pb::getServiceList).isInstanceOf(OMException.class);
+      assertThat(getLongCounter("ServiceListLatencyNsNumOps", getMetrics(handle.metrics()))).isEqualTo(1);
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("transportFailures")
+  void recordsLatencyAndPreservesTransportFailure(Exception failure) throws Exception {
+    when(omTransport.submitRequest(any())).thenThrow(failure);
+    try (OmClientMetrics.Handle handle = attachMetrics(pb)) {
+      assertThatThrownBy(pb::getServiceList).isSameAs(failure);
+      assertThat(getLongCounter("ServiceListLatencyNsNumOps", getMetrics(handle.metrics()))).isEqualTo(1);
+    }
+  }
+
+  private static Stream<Exception> transportFailures() {
+    return Stream.of(new IOException("transport failed"), new IllegalStateException("transport closed"));
+  }
+
+  @Test
+  void recordsTransportDurationInNanosecondsAfterCompletion() throws Exception {
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicLong transportNanos = new AtomicLong();
+    when(omTransport.submitRequest(any())).thenAnswer(invocation -> {
+      long start = Time.monotonicNowNanos();
+      entered.countDown();
+      assertThat(release.await(10, TimeUnit.SECONDS)).isTrue();
+      transportNanos.set(Time.monotonicNowNanos() - start);
+      return serviceListResponse();
+    });
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try (OmClientMetrics.Handle handle = attachMetrics(pb)) {
+      Future<?> request = executor.submit(pb::getServiceList);
+      assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+      verify(getMetrics(handle.metrics()), never()).addCounter(any(MetricsInfo.class), anyLong());
+      release.countDown();
+      request.get(10, TimeUnit.SECONDS);
+      MetricsRecordBuilder snapshot = getMetrics(handle.metrics());
+      assertThat(getLongCounter("ServiceListLatencyNsNumOps", snapshot)).isEqualTo(1);
+      assertThat(getDoubleGauge("ServiceListLatencyNsAvgTime", snapshot)).isGreaterThanOrEqualTo(transportNanos.get());
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void safeModeRetriesOutsideTransportAreSeparateSamples() throws Exception {
+    when(omTransport.submitRequest(any(OMRequest.class)))
+        .thenReturn(errorResponse(Type.CreateKey, Status.SCM_IN_SAFE_MODE), successResponse(Type.CreateKey));
+    OzoneManagerProtocolClientSideTranslatorPB client = retryingClient();
+    try (OmClientMetrics.Handle handle = attachMetrics(client)) {
+      client.openKey(keyArgs());
+      assertThat(getLongCounter("CreateKeyLatencyNsNumOps", getMetrics(handle.metrics()))).isEqualTo(2);
+    }
+  }
+
+  @Test
+  void validationBeforeTransportIsNotRecorded() throws Exception {
+    pb.setS3AuthCheck(true);
+    try (OmClientMetrics.Handle handle = attachMetrics(pb)) {
+      assertThatThrownBy(pb::getServiceList).isInstanceOf(IllegalArgumentException.class);
+      verifyNoInteractions(omTransport);
+      verify(getMetrics(handle.metrics()), never()).addCounter(any(MetricsInfo.class), anyLong());
+    }
+  }
+
+  private static OmClientMetrics.Handle attachMetrics(OzoneManagerProtocolClientSideTranslatorPB client) {
+    OMClientConfig clientConfig = new OMClientConfig();
+    clientConfig.setMetricsPercentilesIntervals("");
+    OmClientMetrics.Handle handle = OmClientMetrics.acquireHandle(clientConfig);
+    client.setOmClientMetrics(handle.metrics());
+    return handle;
+  }
+
+  private static OMResponse serviceListResponse() {
+    return OMResponse.newBuilder().setCmdType(Type.ServiceList).setStatus(Status.OK)
+        .setServiceListResponse(ServiceListResponse.getDefaultInstance()).build();
+  }
 
   @ParameterizedTest
   @EnumSource(value = Type.class, names = {"CreateKey", "CreateFile", "AllocateBlock"})
@@ -480,6 +588,20 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
     assertThat(errors.get("key2").getMessage()).isEqualTo("ACL check failed");
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {-1, 0, 2})
+  void testDeleteKeysRejectsErrorForWrongEntry(int index) throws IOException {
+    List<OmKeyEntry> entries = Arrays.asList(new OmKeyEntry("key1", null), new OmKeyEntry("key2", null));
+    DeleteKeyError error = DeleteKeyError.newBuilder().setKey("key2").setIndex(index)
+        .setErrorCode(ResultCodes.ETAG_MISMATCH.name()).build();
+    when(omTransport.submitRequest(any(OMRequest.class))).thenReturn(
+        OMResponse.newBuilder().setCmdType(Type.DeleteKeys).setStatus(Status.PARTIAL_DELETE).setSuccess(false)
+            .setDeleteKeysResponse(DeleteKeysResponse.newBuilder().setStatus(false).addErrors(error)).build());
+
+    assertThatThrownBy(() -> pb.deleteKeyEntries("vol", "bucket", entries, true))
+        .isInstanceOf(IOException.class).hasMessageContaining("Invalid DeleteKeys error index");
+  }
+
   @Test
   void testQuietDeleteKeysReturnsEmptyMapOnSuccess() throws IOException {
     when(omTransport.submitRequest(any(OMRequest.class))).thenReturn(
@@ -521,6 +643,30 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
     assertThat(bytes.getPurgeableDirs()).isEqualTo(4L);
     assertThat(bytes.getPurgeableKeyBytes()).isEqualTo(-1L);
     assertThat(bytes.getPurgeableDirBytes()).isEqualTo(-1L);
+  }
+
+  @Test
+  void testInitiateMultipartUploadLifecycleAbortInfo() throws IOException {
+    LifecycleAbortInfo abortInfo = new LifecycleAbortInfo(Instant.parse("2026-12-03T01:26:16Z"), "abort-7d");
+    MultipartInfoInitiateResponse.Builder response = MultipartInfoInitiateResponse.newBuilder()
+        .setVolumeName("vol")
+        .setBucketName("bucket")
+        .setKeyName("key")
+        .setMultipartUploadID("upload-id");
+    OMResponse.Builder omResponse = OMResponse.newBuilder()
+        .setCmdType(Type.InitiateMultiPartUpload)
+        .setStatus(Status.OK)
+        .setSuccess(true);
+    when(omTransport.submitRequest(any(OMRequest.class))).thenReturn(
+        omResponse.setInitiateMultiPartUploadResponse(response).build(),
+        omResponse.setInitiateMultiPartUploadResponse(response.setLifecycleAbort(abortInfo.getProtobuf())).build());
+
+    // OM does not set the field when no rule applies, and an older OM never sets it.
+    assertThat(pb.initiateMultipartUpload(keyArgs()).getLifecycleAbortInfo()).isNull();
+
+    LifecycleAbortInfo fromResponse = pb.initiateMultipartUpload(keyArgs()).getLifecycleAbortInfo();
+    assertThat(fromResponse.getAbortTime()).isEqualTo(abortInfo.getAbortTime());
+    assertThat(fromResponse.getRuleId()).isEqualTo(abortInfo.getRuleId());
   }
 
   private static final class CapturingTransport implements OmTransport {

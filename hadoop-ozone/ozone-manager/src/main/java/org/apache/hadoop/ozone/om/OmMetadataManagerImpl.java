@@ -123,6 +123,7 @@ import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.helpers.WithMetadata;
+import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.lock.HierarchicalResourceLockManager;
 import org.apache.hadoop.ozone.om.lock.IOzoneManagerLock;
 import org.apache.hadoop.ozone.om.lock.OmReadOnlyLock;
@@ -831,6 +832,24 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
     return true;
   }
 
+  @Override
+  public Map<Long, Set<Long>> getCachedChildren(Set<Long> parentIds) {
+    Map<Long, Set<Long>> children = new HashMap<>();
+    addCachedChildren(getDirectoryTable(), parentIds, children);
+    addCachedChildren(getFileTable(), parentIds, children);
+    return children;
+  }
+
+  private static <T extends WithParentObjectId> void addCachedChildren(Table<String, T> table, Set<Long> parentIds,
+      Map<Long, Set<Long>> children) {
+    table.cacheIterator().forEachRemaining(entry -> {
+      T child = entry.getValue().getCacheValue();
+      if (child != null && parentIds.contains(child.getParentObjectID())) {
+        children.computeIfAbsent(child.getParentObjectID(), id -> new HashSet<>()).add(child.getObjectID());
+      }
+    });
+  }
+
   /**
    * Checks if a key starting with a given keyPrefix exists in the table cache.
    *
@@ -1102,34 +1121,36 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
     }
 
     String bucketNameBytes = getBucketKey(volumeName, bucketName);
-    if (getBucketTable().get(bucketNameBytes) == null) {
+    OmBucketInfo bucketInfo = getBucketTable().get(bucketNameBytes);
+    if (bucketInfo == null) {
       throw new OMException("Bucket " + bucketName + " not found.",
           ResultCodes.BUCKET_NOT_FOUND);
     }
 
-    String seekPrefix;
-    if (StringUtils.isNotEmpty(keyPrefix)) {
-      seekPrefix = getOzoneKey(volumeName, bucketName, keyPrefix);
-    } else {
-      seekPrefix = getBucketKey(volumeName, bucketName) + OM_KEY_PREFIX;
-    }
+    String bucketPrefix = getBucketKeyPrefix(volumeName, bucketName);
+    boolean objectStore = bucketInfo.getBucketLayout() == BucketLayout.OBJECT_STORE;
+    // For OBS buckets, ozone sh key list --prefix / matches only keys that start with '/'.
+    String seekPrefix = StringUtils.isEmpty(keyPrefix) ? bucketPrefix
+        : objectStore ? bucketPrefix + keyPrefix : getOzoneKey(volumeName, bucketName, keyPrefix);
+    String startDbKey = StringUtils.isEmpty(startKey) ? null
+        : objectStore ? bucketPrefix + startKey : getOzoneKey(volumeName, bucketName, startKey);
 
-    String seekKey;
-    boolean skipStartKey = false;
-    // Every key matching keyPrefix sorts after a startKey that sorts before keyPrefix,
-    // so seek to keyPrefix; seeking to startKey would stop at the first non-matching key.
-    // Compare DB keys: keyPrefix "/" maps to the DB prefix of the bucket, which also matches keys sorting before "/".
-    if (StringUtils.isNotEmpty(startKey) && getOzoneKey(volumeName, bucketName, startKey).compareTo(seekPrefix) >= 0) {
-      // Seek to the specified key.
-      seekKey = getOzoneKey(volumeName, bucketName, startKey);
-      skipStartKey = true;
-    } else {
-      // This allows us to seek directly to the first key with the right prefix.
-      seekKey = getOzoneKey(volumeName, bucketName,
-          StringUtils.isNotEmpty(keyPrefix) ? keyPrefix : OM_KEY_PREFIX);
-    }
+    // A marker before the prefix must not move the seek outside the matching range.
+    boolean skipStartKey = startDbKey != null && startDbKey.compareTo(seekPrefix) >= 0;
+    String seekKey = skipStartKey ? startDbKey : seekPrefix;
 
     TreeMap<String, OmKeyInfo> cacheKeyMap = new TreeMap<>();
+    if (objectStore) {
+      // The literal "/" is stored at the bucket prefix. Merge it at its logical sort position.
+      String slashKey = bucketPrefix + OM_KEY_PREFIX;
+      if (slashKey.startsWith(seekPrefix) && slashKey.compareTo(seekKey) >= 0
+          && !(skipStartKey && slashKey.equals(seekKey))) {
+        OmKeyInfo slash = keyTable.get(bucketPrefix);
+        if (slash != null && OM_KEY_PREFIX.equals(slash.getKeyName())) {
+          cacheKeyMap.put(slashKey, slash);
+        }
+      }
+    }
     Iterator<Map.Entry<CacheKey<String>, CacheValue<OmKeyInfo>>> iterator =
         keyTable.cacheIterator();
 
@@ -1150,6 +1171,7 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
       // Making sure that entry in cache is not for delete key request.
 
       if (omKeyInfo != null
+          && !(objectStore && key.equals(bucketPrefix))
           && key.startsWith(seekPrefix)
           && key.compareTo(seekKey) >= 0) {
         cacheKeyMap.put(key, omKeyInfo);
@@ -1169,6 +1191,10 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
       while (currentCount < maxKeys + 1 && keyIter.hasNext()) {
         kv = keyIter.next();
         if (kv != null && kv.getKey().startsWith(seekPrefix)) {
+
+          if (objectStore && kv.getKey().equals(bucketPrefix)) {
+            continue;
+          }
 
           // Entry should not be marked for delete, consider only those
           // entries.
@@ -1492,7 +1518,9 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
               .filter(id -> id.equals(String.valueOf(openKey.getClientId())))
               .isPresent();
 
-          if ((!isHsync && openKeyInfo.getCreationTime() <= expiredCreationTimestamp) ||
+          // Overwrites retain the original creation time, so use the most recent timestamp.
+          final long openKeyTime = Math.max(openKeyInfo.getCreationTime(), openKeyInfo.getModificationTime());
+          if ((!isHsync && openKeyTime <= expiredCreationTimestamp) ||
               (openKeyInfo.getMetadata().containsKey(OzoneConsts.DELETED_HSYNC_KEY)) ||
               (openKeyInfo.getMetadata().containsKey(OzoneConsts.OVERWRITTEN_HSYNC_KEY))) {
             // add non-hsync'ed keys
@@ -1503,6 +1531,14 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
               !openKeyInfo.getMetadata().containsKey(OzoneConsts.LEASE_RECOVERY)) {
             // add hsync'ed keys
             final OmKeyInfo info = kt.get(openKey.getKeyTableDBKey());
+            if (info == null) {
+              // the hsync'ed key is gone from keyTable without its open key being marked, nothing left to commit
+              LOG.warn("Potentially inconsistent DB state: hsync'ed open key {} has no key table entry, deleting it",
+                  dbOpenKeyName);
+              expiredKeys.addOpenKey(openKeyInfo, dbOpenKeyName);
+              num++;
+              continue;
+            }
             // Set keyName from openFileTable which contains keyName with full path like(/a/b/c/d/e/file1),
             // which is required in commit key request.
             // Whereas fileTable contains only leaf in keyName(like file1) and so cannot be used in commit request.

@@ -964,7 +964,7 @@ public class MockNodeManager implements NodeManager {
   }
 
   @Override
-  public int pipelineLimit(DatanodeDetails dn) {
+  public int pipelineLimit(DatanodeDetails dn, HddsProtos.ReplicationType type) {
     // by default 1 single node pipeline and 1 three node pipeline
     return numPipelinePerDatanode;
   }

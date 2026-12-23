@@ -35,9 +35,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
-import javax.xml.bind.DatatypeConverter;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.client.BlockID;
@@ -1108,13 +1107,13 @@ public final class OMRequestTestUtils {
         .addAllKeyLocations(keyLocations)
         .addMetadata(KeyValue.newBuilder()
             .setKey(OzoneConsts.ETAG)
-            .setValue(DatatypeConverter.printHexBinary(
+            .setValue(Hex.encodeHexString(
                 new DigestInputStream(
                     new ByteArrayInputStream(
                         RandomStringUtils.secure().nextAlphanumeric((int) size)
                             .getBytes(StandardCharsets.UTF_8)),
                     eTagProvider)
-                    .getMessageDigest().digest()))
+                    .getMessageDigest().digest(), false))
             .build());
     // Just adding dummy list. As this is for UT only.
 
@@ -1378,16 +1377,16 @@ public final class OMRequestTestUtils {
   }
 
   public static OMRequest moveSnapshotTableKeyRequest(UUID snapshotId,
-                                                      List<Pair<String, List<OmKeyInfo>>> deletedKeys,
-                                                      List<Pair<String, List<OmKeyInfo>>> deletedDirs,
-                                                      List<Pair<String, String>> renameKeys) {
+                                                      List<MoveKeyInfos> deletedKeys,
+                                                      List<MoveKeyInfos> deletedDirs,
+                                                      List<RenameKey> renameKeys) {
     List<OzoneManagerProtocolProtos.SnapshotMoveKeyInfos> deletedMoveKeys = new ArrayList<>();
-    for (Pair<String, List<OmKeyInfo>> deletedKey : deletedKeys) {
+    for (MoveKeyInfos deletedKey : deletedKeys) {
       OzoneManagerProtocolProtos.SnapshotMoveKeyInfos snapshotMoveKeyInfos =
           OzoneManagerProtocolProtos.SnapshotMoveKeyInfos.newBuilder()
-              .setKey(deletedKey.getKey())
+              .setKey(deletedKey.key())
               .addAllKeyInfos(
-                  deletedKey.getValue().stream()
+                  deletedKey.keyInfos().stream()
                       .map(omKeyInfo -> omKeyInfo.getProtobuf(ClientVersion.CURRENT))
                       .collect(Collectors.toList()))
               .build();
@@ -1395,12 +1394,12 @@ public final class OMRequestTestUtils {
     }
 
     List<OzoneManagerProtocolProtos.SnapshotMoveKeyInfos> deletedDirMoveKeys = new ArrayList<>();
-    for (Pair<String, List<OmKeyInfo>> deletedKey : deletedDirs) {
+    for (MoveKeyInfos deletedKey : deletedDirs) {
       OzoneManagerProtocolProtos.SnapshotMoveKeyInfos snapshotMoveKeyInfos =
           OzoneManagerProtocolProtos.SnapshotMoveKeyInfos.newBuilder()
-              .setKey(deletedKey.getKey())
+              .setKey(deletedKey.key())
               .addAllKeyInfos(
-                  deletedKey.getValue().stream()
+                  deletedKey.keyInfos().stream()
                       .map(omKeyInfo -> omKeyInfo.getProtobuf(ClientVersion.CURRENT))
                       .collect(Collectors.toList()))
               .build();
@@ -1408,11 +1407,11 @@ public final class OMRequestTestUtils {
     }
 
     List<KeyValue> renameKeyList = new ArrayList<>();
-    for (Pair<String, String> renameKey : renameKeys) {
+    for (RenameKey renameKey : renameKeys) {
       KeyValue.Builder keyValue = KeyValue.newBuilder();
-      keyValue.setKey(renameKey.getKey());
-      if (!Strings.isBlank(renameKey.getValue())) {
-        keyValue.setValue(renameKey.getValue());
+      keyValue.setKey(renameKey.key());
+      if (!Strings.isBlank(renameKey.value())) {
+        keyValue.setValue(renameKey.value());
       }
       renameKeyList.add(keyValue.build());
     }

@@ -28,13 +28,13 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.PrefixManagerImpl;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmPrefixInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.response.key.OMKeyResponseTests;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
@@ -86,7 +86,7 @@ public class TestOMPrefixAclResponse extends OMKeyResponseTests {
     String bucketName = "buck";
 
     OzoneManager ozoneManager = mock(OzoneManager.class);
-    when(ozoneManager.resolveBucketLink(Pair.of(volumeName, bucketName)))
+    when(ozoneManager.resolveBucketLink(new VolumeBucket(volumeName, bucketName)))
         .thenReturn(new ResolvedBucket(volumeName, bucketName, volumeName,
             bucketName, "", BucketLayout.DEFAULT));
 

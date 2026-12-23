@@ -36,3 +36,8 @@ Assert Later Volume Does Not Exist
     [arguments]    ${volume}
     ${result} =     Execute Later ozone sh    volume info ${volume}
     Assert Later    File ${result} Should    Contain    VOLUME_NOT_FOUND
+
+Assert Later Access Denied For ozone ${subcmd}
+    [arguments]    ${command}
+    ${result} =    Execute Later ozone ${subcmd}    ${command}
+    Assert Later    File ${result} Should    Contain    Access denied

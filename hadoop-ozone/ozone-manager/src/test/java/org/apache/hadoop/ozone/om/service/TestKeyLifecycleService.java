@@ -83,7 +83,6 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hdds.client.BlockID;
@@ -155,8 +154,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.Parameter;
-import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -179,8 +176,6 @@ import org.slf4j.event.Level;
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @Timeout(300)
-@ParameterizedClass
-@MethodSource("stateSaveConfiguration")
 class TestKeyLifecycleService extends OzoneTestBase {
   private static final Logger LOG =
       LoggerFactory.getLogger(TestKeyLifecycleService.class);
@@ -205,20 +200,6 @@ class TestKeyLifecycleService extends OzoneTestBase {
   private final List<FaultInjectorImpl> installedInjectors = new ArrayList<>();
   private final Set<String> createdLifecyclePolicies = new HashSet<>();
 
-  @Parameter(0)
-  private long stateSaveInternal;
-
-  @Parameter(1)
-  private long maxKeysProcessedPerState;
-
-  static Stream<Arguments> stateSaveConfiguration() {
-    return Stream.of(
-        Arguments.of(1, 1),
-        Arguments.of(KeyLifecycleServiceConfig.Defaults.STATE_SAVE_INTERVAL_MS,
-            KeyLifecycleServiceConfig.Defaults.STATE_SAVE_KEYS_PROCESSED)
-    );
-  }
-
   @BeforeAll
   void setup() {
     ExitUtils.disableSystemExit();
@@ -235,9 +216,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
     conf.setInt(KeyLifecycleServiceConfig.Keys.DELETE_BATCH_SIZE, 50);
     conf.setQuietMode(false);
     conf.setBoolean(ENABLE_FILESYSTEM_PATHS, false);
-    conf.setLong(KeyLifecycleServiceConfig.Keys.STATE_SAVE_INTERVAL_MS, stateSaveInternal);
-    conf.setLong(KeyLifecycleServiceConfig.Keys.STATE_SAVE_KEYS_PROCESSED, maxKeysProcessedPerState);
-    OmLCExpiration.setTest(true);
+    conf.setBoolean(OmLCExpiration.TEST_ENABLED_KEY, true);
     KeyLifecycleService.setTest(true);
   }
 
@@ -421,8 +400,11 @@ class TestKeyLifecycleService extends OzoneTestBase {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"FILE_SYSTEM_OPTIMIZED", "OBJECT_STORE"})
-    void testPeriodicStateSave(BucketLayout bucketLayout) throws Exception {
+    @MethodSource("parameters1")
+    void testPeriodicStateSave(BucketLayout bucketLayout, boolean saveEveryKey) throws Exception {
+      if (saveEveryKey) {
+        keyLifecycleService.setMaxKeysProcessedPerState(1);
+      }
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       String keyPrefix = "key";
@@ -468,7 +450,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
         String bucketKey = metadataManager.getBucketKey(volumeName, bucketName);
 
-        if (maxKeysProcessedPerState == 1) {
+        if (saveEveryKey) {
           // With 5 keys and maxKeysProcessedPerState = 1, it should save on every key iteration.
           // It will save at least 5 times (one for each key).
           verify(spyTable, atLeast(5))
@@ -906,12 +888,17 @@ class TestKeyLifecycleService extends OzoneTestBase {
           arguments(BucketLayout.OBJECT_STORE, 2),
           arguments(BucketLayout.OBJECT_STORE, 3),
           arguments(BucketLayout.OBJECT_STORE, 7)
-      );
+      ).flatMap(args -> Stream.of(true, false)
+          .map(saveEveryKey -> arguments(args.get()[0], args.get()[1], saveEveryKey)));
     }
 
     @ParameterizedTest
     @MethodSource("parameters12")
-    void testNestedFSODirectoryScanResume(BucketLayout bucketLayout, int maxSize) throws Exception {
+    void testNestedFSODirectoryScanResume(BucketLayout bucketLayout, int maxSize, boolean saveEveryKey)
+        throws Exception {
+      if (saveEveryKey) {
+        keyLifecycleService.setMaxKeysProcessedPerState(1);
+      }
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       String prefix = "";
@@ -1001,7 +988,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
         }, WAIT_CHECK_INTERVAL, 10000);
 
         OmLifecycleScanState scanState = metadataManager.getLifecycleScanStateTable().get(bucketKey);
-        if (maxKeysProcessedPerState != 1) {
+        if (!saveEveryKey) {
           if (maxSize == 2) {
             if (bucketLayout == FILE_SYSTEM_OPTIMIZED) {
               assertEquals("dir3/dir6/dir9", scanState.getLastScannedDir());
@@ -1046,9 +1033,10 @@ class TestKeyLifecycleService extends OzoneTestBase {
           // dir1 evaluation pushes itself and dir4, then overflows at dir1/dir5 so dir5 is skipped.
           // Only dir1/dir4's keys are expired. dir2 and dir4 are expired as empty or fully expired directories,
           // while dir1 is kept since its skipped sub directory dir5 is not expired.
-          arguments(3L, 2, 2, 3L),
+          arguments(3L, 2, 2, 3L, true),
+          arguments(3L, 2, 2, 3L, false),
           // Root evaluation pushes itself, then overflows at its first sub directory, so nothing is evaluated
-          arguments(1L, 0, 0, 4L)
+          arguments(1L, 0, 0, 4L, false)
       );
     }
 
@@ -1060,7 +1048,11 @@ class TestKeyLifecycleService extends OzoneTestBase {
     @ParameterizedTest
     @MethodSource("cachedDirLimitParameters")
     void testFSOScanSkipsDirectoriesWhenCachedDirectoryMaxCountExceeded(long cachedDirLimit,
-        int expectedDeletedKeys, int expectedDeletedDirs, long expectedSkippedDirectories) throws Exception {
+        int expectedDeletedKeys, int expectedDeletedDirs, long expectedSkippedDirectories, boolean saveEveryKey)
+        throws Exception {
+      if (saveEveryKey) {
+        keyLifecycleService.setMaxKeysProcessedPerState(1);
+      }
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       final int testKeyCount = 8;
@@ -1581,7 +1573,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       String prefix = "key";
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
-      Pair<String, String> tag = Pair.of("app", "spark");
+      OmLCFilter.Tag tag = new OmLCFilter.Tag("app", "spark");
       Map<String, String> tags = ImmutableMap.of("app", "spark");
       // create keys with tags
       List<OmKeyArgs> keyList =
@@ -1612,7 +1604,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       String prefix = "key";
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
-      Pair<String, String> tag = Pair.of("app", "spark");
+      OmLCFilter.Tag tag = new OmLCFilter.Tag("app", "spark");
       Map<String, String> tags = ImmutableMap.of("app", "spark");
       // create keys without tag
       List<OmKeyArgs> keyList =
@@ -1708,6 +1700,70 @@ class TestKeyLifecycleService extends OzoneTestBase {
       deleteLifecyclePolicy(volumeName, bucketName);
     }
 
+    public Stream<Arguments> tagFilterPrefixes() {
+      return Stream.of(arguments(false, null), arguments(true, null), arguments(true, ""));
+    }
+
+    @ParameterizedTest
+    @MethodSource("tagFilterPrefixes")
+    void testExpireNestedKeysWithTagFilter(boolean andFilter, String rulePrefix) throws Exception {
+      String volumeName = getTestName();
+      String bucketName = uniqueObjectName("bucket");
+      keyLifecycleService.suspend();
+      createVolumeAndBucket(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED,
+          UserGroupInformation.getCurrentUser().getShortUserName());
+
+      Map<String, String> tags = ImmutableMap.of("app", "spark", "user", "ozone");
+      List<OmKeyArgs> expiredKeys = new ArrayList<>();
+      for (String path : Arrays.asList("a", "dir1/a", "dir1/dir2/b")) {
+        expiredKeys.add(createAndCommitKey(volumeName, bucketName, path, 1, tags));
+      }
+      OmKeyArgs keptKey = createAndCommitKey(volumeName, bucketName, "dir1/keep", 1,
+          andFilter ? ImmutableMap.of("app", "spark") : null);
+      OmLCFilter filter = andFilter
+          ? getOmLCFilterBuilder(null, null, getOmLCAndOperatorBuilder(rulePrefix, tags).build()).build()
+          : getOmLCFilterBuilder(null, new OmLCFilter.Tag("app", "spark"), null).build();
+      String date = ZonedDateTime.now(ZoneOffset.UTC).toString();
+      createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, null, filter, date, true);
+
+      runSingleLifecycleScanAndDeleteConfiguration(volumeName, bucketName);
+
+      for (OmKeyArgs key : expiredKeys) {
+        assertEquals(OMException.ResultCodes.KEY_NOT_FOUND,
+            assertThrows(OMException.class, () -> writeClient.getKeyInfo(key, false), key.getKeyName()).getResult());
+      }
+      assertNotNull(writeClient.getKeyInfo(keptKey, false));
+      assertFalse(getDirectory(volumeName, bucketName, "dir1/dir2").getKeyInfo().isFile());
+    }
+
+    @Test
+    void testExpireNestedKeysWithMixedRules() throws Exception {
+      String volumeName = getTestName();
+      String bucketName = uniqueObjectName("bucket");
+      keyLifecycleService.suspend();
+      createVolumeAndBucket(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED,
+          UserGroupInformation.getCurrentUser().getShortUserName());
+
+      OmKeyArgs prefixKey = createAndCommitKey(volumeName, bucketName, "logs/a", 1, null);
+      OmKeyArgs taggedKey = createAndCommitKey(volumeName, bucketName, "other/b", 1, ImmutableMap.of("app", "spark"));
+      OmKeyArgs keptKey = createAndCommitKey(volumeName, bucketName, "other/c", 1, null);
+      OmLCExpiration expiration = new OmLCExpiration.Builder().setDate(ZonedDateTime.now(ZoneOffset.UTC)
+          .toString()).build();
+      OmLCRule prefixRule = new OmLCRule.Builder().setEnabled(true).setPrefix("logs/").setAction(expiration).build();
+      OmLCRule tagRule = new OmLCRule.Builder().setEnabled(true)
+          .setFilter(getOmLCFilterBuilder(null, new OmLCFilter.Tag("app", "spark"), null).build())
+          .setAction(expiration).build();
+      createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, Arrays.asList(prefixRule, tagRule));
+
+      runSingleLifecycleScanAndDeleteConfiguration(volumeName, bucketName);
+
+      for (OmKeyArgs key : Arrays.asList(prefixKey, taggedKey)) {
+        assertEquals(OMException.ResultCodes.KEY_NOT_FOUND,
+            assertThrows(OMException.class, () -> writeClient.getKeyInfo(key, false), key.getKeyName()).getResult());
+      }
+      assertNotNull(writeClient.getKeyInfo(keptKey, false));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"FILE_SYSTEM_OPTIMIZED", "OBJECT_STORE"})
     void testEmptyPrefix(BucketLayout bucketLayout) throws IOException, TimeoutException, InterruptedException {
@@ -1740,7 +1796,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
         TimeoutException, InterruptedException {
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
-      String prefix = "key";
+      String prefix = "dir/key";
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
       // create keys
@@ -2461,7 +2517,6 @@ class TestKeyLifecycleService extends OzoneTestBase {
     @ValueSource(strings = {"FILE_SYSTEM_OPTIMIZED", "OBJECT_STORE"})
     void testKeyUpdatedShouldNotGetDeleted(BucketLayout bucketLayout)
         throws IOException, InterruptedException, TimeoutException {
-      assumeTrue(maxKeysProcessedPerState != 1);
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       GenericTestUtils.LogCapturer log =
@@ -2683,13 +2738,18 @@ class TestKeyLifecycleService extends OzoneTestBase {
           arguments("LEGACY", true),
           arguments("LEGACY", false),
           arguments("OBJECT_STORE", true),
-          arguments("OBJECT_STORE", false));
+          arguments("OBJECT_STORE", false)
+      ).flatMap(args -> Stream.of(true, false)
+          .map(saveEveryKey -> arguments(args.get()[0], args.get()[1], saveEveryKey)));
     }
 
     @ParameterizedTest
     @MethodSource("parameters6")
-    void testListMaxSize(BucketLayout bucketLayout, boolean enableTrash) throws IOException,
+    void testListMaxSize(BucketLayout bucketLayout, boolean enableTrash, boolean saveEveryKey) throws IOException,
         TimeoutException, InterruptedException {
+      if (saveEveryKey) {
+        keyLifecycleService.setMaxKeysProcessedPerState(1);
+      }
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       String keyPrefix = "key";
@@ -2736,7 +2796,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
             (getDeletedKeyCount() - initialDeletedKeyCount) == keyCount, WAIT_CHECK_INTERVAL, 5000);
         assertEquals(0, getKeyCount(bucketLayout) - initialKeyCount);
       }
-      if (maxKeysProcessedPerState != 1) {
+      if (!saveEveryKey) {
         GenericTestUtils.waitFor(() ->
                 log.getOutput().contains("LimitedSizeList has reached maximum size " + maxListSize),
             WAIT_CHECK_INTERVAL, 5000);
@@ -3312,7 +3372,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
     @Test
     void testMultipartUploadScanPeriodicStateSave() throws Exception {
-      assumeTrue(maxKeysProcessedPerState == 1);
+      keyLifecycleService.setMaxKeysProcessedPerState(1);
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       String owner = UserGroupInformation.getCurrentUser().getShortUserName();
@@ -3700,38 +3760,31 @@ class TestKeyLifecycleService extends OzoneTestBase {
     @MethodSource("parameters1")
     void testKeyDeletedOrRenamed(BucketLayout bucketLayout, boolean deleted)
         throws IOException, InterruptedException, TimeoutException {
-      assumeTrue(maxKeysProcessedPerState != 1);
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
-      GenericTestUtils.LogCapturer log =
-          GenericTestUtils.LogCapturer.captureLogs(
-              LoggerFactory.getLogger(KeyLifecycleService.class));
-      GenericTestUtils.LogCapturer requestLog =
-          GenericTestUtils.LogCapturer.captureLogs(
-              LoggerFactory.getLogger(OMKeysDeleteRequest.class));
       String keyPrefix = "key";
       String rulePrefix = bucketLayout == FILE_SYSTEM_OPTIMIZED ? "" : keyPrefix;
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
+      long initialDeleteFailures = om.getMetrics().getNumKeyLifecycleDeleteFails();
       // create keys
       List<OmKeyArgs> keyList =
           createKeys(volumeName, bucketName, bucketLayout, KEY_COUNT, 1, keyPrefix, null);
 
-      installInjectors(new FaultInjectorImpl(), new FaultInjectorImpl());
+      FaultInjectorImpl taskStart = new FaultInjectorImpl();
+      FaultInjectorImpl beforeDelete = new FaultInjectorImpl();
+      installInjectors(taskStart, beforeDelete);
 
       // create Lifecycle configuration
       ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
       ZonedDateTime date = now;
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, rulePrefix, null, date.toString(), true);
-      Thread.sleep(SERVICE_INTERVAL);
-      KeyLifecycleService.getInjector(0).resume();
-
-      GenericTestUtils.waitFor(
-          () -> log.getOutput().contains(KEY_COUNT + " expired keys and 0 expired dirs found"),
-          WAIT_CHECK_INTERVAL, 10000);
+      taskStart.awaitPaused(10000);
+      taskStart.release();
+      beforeDelete.awaitPaused(10000);
 
       OmKeyArgs key = keyList.get(ThreadLocalRandom.current().nextInt(1, keyList.size()));
-      // delete/rename another key before send deletion requests
+      // Remove the original key after the scan but before OM receives the delete request.
       if (deleted) {
         writeClient.deleteKey(key);
       } else {
@@ -3739,14 +3792,9 @@ class TestKeyLifecycleService extends OzoneTestBase {
       }
       LOG.info("key {} is deleted or renamed", key.getKeyName());
 
-      Thread.sleep(SERVICE_INTERVAL);
-      KeyLifecycleService.getInjector(1).resume();
-      String expectedString = "Received a request to delete a Key does not exist /" + key.getVolumeName() + "/" +
-          key.getBucketName() + "/" + key.getKeyName();
-      GenericTestUtils.waitFor(() -> requestLog.getOutput().contains(expectedString), WAIT_CHECK_INTERVAL, 10000);
-      // How many candidates a task reports depends on whether the in-flight delete has landed when it
-      // starts, so assert on the outcome instead.
+      beforeDelete.release();
       GenericTestUtils.waitFor(() -> getKeyCount(bucketLayout) - initialKeyCount == 0, WAIT_CHECK_INTERVAL, 10000);
+      assertEquals(1, om.getMetrics().getNumKeyLifecycleDeleteFails() - initialDeleteFailures);
       assertEquals(KEY_COUNT, getDeletedKeyCount() - initialDeletedKeyCount);
       deleteLifecyclePolicy(volumeName, bucketName);
     }
@@ -3822,7 +3870,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
     return keyList;
   }
 
-  private OmLCFilter.Builder getOmLCFilterBuilder(String filterPrefix, Pair<String, String> filterTag,
+  private OmLCFilter.Builder getOmLCFilterBuilder(String filterPrefix, OmLCFilter.Tag filterTag,
       OmLifecycleRuleAndOperator andOperator) {
     OmLCFilter.Builder lcfBuilder = new OmLCFilter.Builder()
         .setPrefix(filterPrefix)
@@ -3991,6 +4039,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
         keyLifecycleService.setKeyDeleteBatchSize(conf.getInt(KeyLifecycleServiceConfig.Keys.DELETE_BATCH_SIZE,
             KeyLifecycleServiceConfig.Defaults.DELETE_BATCH_SIZE));
         keyLifecycleService.setCachedDirMaxCount(KeyLifecycleServiceConfig.Defaults.DELETE_CACHED_DIRECTORY_MAX_COUNT);
+        keyLifecycleService.setMaxKeysProcessedPerState(KeyLifecycleServiceConfig.Defaults.STATE_SAVE_KEYS_PROCESSED);
         keyLifecycleService.resume();
       }
     }

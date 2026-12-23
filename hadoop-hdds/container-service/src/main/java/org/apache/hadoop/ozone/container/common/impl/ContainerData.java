@@ -26,16 +26,18 @@ import static org.apache.hadoop.ozone.OzoneConsts.MAX_SIZE;
 import static org.apache.hadoop.ozone.OzoneConsts.METADATA;
 import static org.apache.hadoop.ozone.OzoneConsts.ORIGIN_NODE_ID;
 import static org.apache.hadoop.ozone.OzoneConsts.ORIGIN_PIPELINE_ID;
+import static org.apache.hadoop.ozone.OzoneConsts.REPLICATION_TYPE;
 import static org.apache.hadoop.ozone.OzoneConsts.STATE;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.collect.Lists;
 import jakarta.annotation.Nullable;
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -43,10 +45,13 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerType;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto;
+import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
 import org.apache.hadoop.ozone.container.common.volume.HddsVolume;
 import org.apache.ratis.util.Preconditions;
@@ -77,6 +82,9 @@ public abstract class ContainerData {
   // Path to Physical file system where chunks are stored.
   private String chunksPath;
 
+  // Chunks directory resolved and validated once from chunksPath, cached for reads. Not serialized.
+  private transient volatile File chunksDirFile;
+
   // State of the Container
   private ContainerDataProto.State state;
 
@@ -103,7 +111,13 @@ public abstract class ContainerData {
 
   private boolean isEmpty;
 
-  private int replicaIndex;
+  /** ReplicationType of the container. */
+  private final ReplicationType replicationType;
+  /**
+   * Non-zero only for EC, e.g. RS-6-3-1024k: data replicas have index 1-6 and parity replicas have index 7-9.
+   * Other types (e.g. RATIS, CHAINED) always have replicaIndex 0.
+   */
+  private final int replicaIndex;
 
   /** Timestamp of last data scan (milliseconds since Unix Epoch).
    * {@code null} if not yet scanned (or timestamp not recorded,
@@ -117,9 +131,10 @@ public abstract class ContainerData {
 
   // Common Fields need to be stored in .container file.
   protected static final List<String> YAML_FIELDS =
-      Collections.unmodifiableList(Lists.newArrayList(
+      Collections.unmodifiableList(Arrays.asList(
       CONTAINER_TYPE,
       CONTAINER_ID,
+      REPLICATION_TYPE,
       LAYOUTVERSION,
       STATE,
       METADATA,
@@ -137,11 +152,13 @@ public abstract class ContainerData {
    * @param size - Container maximum size in bytes
    * @param originPipelineId - Pipeline Id where this container is/was created
    * @param originNodeId - Node Id where this container is/was created
+   * @param replicationType - ReplicationType of the container
+   * @param replicaIndex - Replica index of this container
    */
-  protected ContainerData(ContainerType type, long containerId,
-                          ContainerLayoutVersion layoutVersion, long size,
-                          String originPipelineId,
-                          String originNodeId) {
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  protected ContainerData(ContainerType type, long containerId, ContainerLayoutVersion layoutVersion,
+      long size, String originPipelineId, String originNodeId,
+      ReplicationType replicationType, int replicaIndex) {
     this.containerType = Objects.requireNonNull(type, "type == null");
     this.containerID = containerId;
     this.layOutVersion = layoutVersion.getVersion();
@@ -152,6 +169,16 @@ public abstract class ContainerData {
 
     this.originPipelineId = originPipelineId;
     this.originNodeId = originNodeId;
+
+    this.replicationType = replicationType != null ? replicationType : getDefaultReplicationType(replicaIndex);
+    this.replicaIndex = replicaIndex;
+    if (replicaIndex > 0) {
+      Preconditions.assertSame(ReplicationType.EC, this.replicationType, "replicationType");
+    } else {
+      Preconditions.assertSame(0, this.replicaIndex, "replicaIndex");
+      Preconditions.assertTrue(this.replicationType != ReplicationType.EC, () -> "EC with replicaIndex 0");
+    }
+
     this.isEmpty = false;
     this.checksum = ZERO_CHECKSUM;
     this.dataChecksum = UNSET_DATA_CHECKSUM;
@@ -160,8 +187,8 @@ public abstract class ContainerData {
   protected ContainerData(ContainerData source) {
     this(source.getContainerType(), source.getContainerID(),
         source.getLayoutVersion(), source.getMaxSize(),
-        source.getOriginPipelineId(), source.getOriginNodeId());
-    replicaIndex = source.getReplicaIndex();
+        source.getOriginPipelineId(), source.getOriginNodeId(),
+        source.getReplicationType(), source.getReplicaIndex());
   }
 
   /**
@@ -207,10 +234,6 @@ public abstract class ContainerData {
     return replicaIndex;
   }
 
-  public void setReplicaIndex(int replicaIndex) {
-    this.replicaIndex = replicaIndex;
-  }
-
   /**
    * Set the state of the container.
    * @param state
@@ -219,8 +242,8 @@ public abstract class ContainerData {
     ContainerDataProto.State oldState = this.state;
     this.state = state;
 
-    if ((oldState == ContainerDataProto.State.OPEN) &&
-        (state != oldState)) {
+    // Space is reserved only while the container accepts writes.
+    if (state != oldState && HddsUtils.isOpenToWriteState(oldState)) {
       releaseCommitSpace();
     }
   }
@@ -263,6 +286,24 @@ public abstract class ContainerData {
    */
   public void setChunksPath(String chunkPath) {
     this.chunksPath = chunkPath;
+    this.chunksDirFile = null;
+  }
+
+  /**
+   * Returns the chunks directory, validated by {@link ContainerUtils#getChunkDir(ContainerData)} on the first call
+   * and cached until {@link #setChunksPath(String)}.
+   *
+   * @return the resolved chunks directory
+   * @throws StorageContainerException if the chunks directory cannot be resolved
+   */
+  @JsonIgnore
+  public File getChunksDirForRead() throws StorageContainerException {
+    File dir = chunksDirFile;
+    if (dir == null) {
+      dir = ContainerUtils.getChunkDir(this);
+      chunksDirFile = dir;
+    }
+    return dir;
   }
 
   /**
@@ -380,8 +421,8 @@ public abstract class ContainerData {
     //we don't expect duplicate calls
     Preconditions.assertTrue(!committedSpace);
 
-    // Only Open Containers have Committed Space
-    if (myState != ContainerDataProto.State.OPEN) {
+    // Only OPEN and RECOVERING containers accept writes and reserve space
+    if (!HddsUtils.isOpenToWriteState(myState)) {
       return;
     }
 
@@ -505,6 +546,19 @@ public abstract class ContainerData {
    */
   public String getOriginPipelineId() {
     return originPipelineId;
+  }
+
+  /** @return the {@link ReplicationType} of the origin pipeline of this container. */
+  public ReplicationType getReplicationType() {
+    return replicationType;
+  }
+
+  /**
+   * When the {@link ReplicationType} is unknown (i.e. null),
+   * the type is {@link ReplicationType#EC} if replicaIndex > 0; otherwise, {@link ReplicationType#RATIS}.
+   */
+  public static ReplicationType getDefaultReplicationType(int replicaIndex) {
+    return replicaIndex > 0 ? ReplicationType.EC : ReplicationType.RATIS;
   }
 
   /**

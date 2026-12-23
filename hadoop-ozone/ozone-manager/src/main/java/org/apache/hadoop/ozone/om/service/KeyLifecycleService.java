@@ -71,6 +71,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmLCExpiration;
 import org.apache.hadoop.ozone.om.helpers.OmLCFilter;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -144,6 +145,13 @@ public class KeyLifecycleService extends BackgroundService {
     this.stateSaveIntervalMs = lifecycleConfig.getStateSaveIntervalMs();
     this.maxKeysProcessedPerState = lifecycleConfig.getMaxKeysProcessedPerState();
     LOG.info("stateSaveIntervalMs = {}, maxKeysProcessedPerState = {}", stateSaveIntervalMs, maxKeysProcessedPerState);
+    // Lifecycle configuration is validated in both S3 Gateway and OM, so the test mode must be set on both.
+    boolean testEnabled = conf.getBoolean(OmLCExpiration.TEST_ENABLED_KEY, false);
+    if (testEnabled) {
+      LOG.warn("{} is enabled, lifecycle expiration validation is relaxed. This is for testing only " +
+          "and must not be enabled in production.", OmLCExpiration.TEST_ENABLED_KEY);
+    }
+    OmLCExpiration.setTest(testEnabled);
     this.inFlight = new ConcurrentHashMap();
     this.omMetadataManager = ozoneManager.getMetadataManager();
     int limit = (int) conf.getStorageSize(
@@ -540,7 +548,7 @@ public class KeyLifecycleService extends BackgroundService {
         OmLifecycleScanState.Builder scanStateBuilder) {
       List<OmLCRule> prefixRuleList =
           ruleList.stream().filter(r -> r.isPrefixEnable()).collect(Collectors.toList());
-      // r.isPrefixEnable() == false means empty filter
+      // Rules without a prefix can match keys anywhere in the bucket.
       List<OmLCRule> noPrefixRuleList =
           ruleList.stream().filter(r -> !r.isPrefixEnable()).collect(Collectors.toList());
 
@@ -822,8 +830,8 @@ public class KeyLifecycleService extends BackgroundService {
                 return true;
               }
               for (OmLCRule rule : ruleList) {
-                if (rule.getEffectivePrefix() != null
-                    && subDirPath.startsWith(rule.getEffectivePrefix())) {
+                String rulePrefix = rule.getEffectivePrefix();
+                if (rulePrefix == null || subDirPath.startsWith(rulePrefix)) {
                   return false;
                 }
               }
@@ -1869,6 +1877,11 @@ public class KeyLifecycleService extends BackgroundService {
   @VisibleForTesting
   public void setCachedDirMaxCount(long count) {
     this.cachedDirMaxCount = count;
+  }
+
+  @VisibleForTesting
+  public void setMaxKeysProcessedPerState(long count) {
+    this.maxKeysProcessedPerState = count;
   }
 
   // Returns the test-injected OzoneTrash if set, otherwise the live instance
