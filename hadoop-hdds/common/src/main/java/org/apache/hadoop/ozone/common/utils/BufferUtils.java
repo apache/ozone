@@ -21,6 +21,7 @@ import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.GatheringByteChannel;
+import java.nio.channels.ScatteringByteChannel;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -35,6 +36,22 @@ public final class BufferUtils {
   private static final Logger LOG = LoggerFactory.getLogger(BufferUtils.class);
 
   private static final ByteBuffer[] EMPTY_BYTE_BUFFER_ARRAY = {};
+
+  /**
+   * Max number of buffers passed to a channel in a single read or write.
+   * For each heap buffer in a call, the JDK takes a temporary direct buffer and
+   * then keeps it in a cache of the calling thread. The number of cached buffers
+   * never goes down, so passing all buffers of a chunk at once (256 for 4MB with
+   * 16KB per checksum) makes each IO thread hold that many direct buffers.
+   */
+  static final int MAX_BUFFERS_PER_IO = 64;
+
+  /**
+   * A single read or write takes no more buffers once it has this many bytes.
+   * Much smaller requests are slower on HDDs, as a chunk is then read with more
+   * and smaller disk IOs.
+   */
+  static final int TARGET_BYTES_PER_IO = 1024 * 1024;
 
   /** Utility classes should not be constructed. **/
   private BufferUtils() {
@@ -195,7 +212,7 @@ public final class BufferUtils {
     long written = 0;
     for (int i = 0; i < buffers.length; i++) {
       while (buffers[i].remaining() > 0) {
-        final long n = ch.write(buffers, i, buffers.length - i);
+        final long n = ch.write(buffers, i, getBatchSize(buffers, i));
         if (LOG.isDebugEnabled()) {
           LOG.debug("buffer[{}]: remaining={}, written={}", i, buffers[i].remaining(), n);
         }
@@ -206,5 +223,36 @@ public final class BufferUtils {
       }
     }
     return written;
+  }
+
+  /**
+   * Read from the given channel until all the buffers are full or the end of the channel is reached.
+   *
+   * @return the number of bytes read
+   */
+  public static long readFully(ScatteringByteChannel ch, ByteBuffer[] buffers) throws IOException {
+    long read = 0;
+    for (int i = 0; i < buffers.length; i++) {
+      while (buffers[i].hasRemaining()) {
+        final long n = ch.read(buffers, i, getBatchSize(buffers, i));
+        if (n < 0) {
+          return read;
+        }
+        read += n;
+      }
+    }
+    return read;
+  }
+
+  /** @return the number of buffers, starting from the given index, to pass to a channel in a single call. */
+  private static int getBatchSize(ByteBuffer[] buffers, int start) {
+    final int max = Math.min(MAX_BUFFERS_PER_IO, buffers.length - start);
+    long bytes = 0;
+    int size = 0;
+    while (size < max && bytes < TARGET_BYTES_PER_IO) {
+      bytes += buffers[start + size].remaining();
+      size++;
+    }
+    return size;
   }
 }
