@@ -1595,12 +1595,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
     String movedVersionedKeyName = null;
     OmKeyInfo movedVersionedKeyInfo = null;
     if (currentVersion != null) {
-      movedVersionedKeyInfo = currentVersion.getVersionId() != null
-          ? currentVersion
-          : currentVersion.toBuilder()
-              .setVersionId(VersionIdGenerator.UNSET_VERSION_ID)
-              .setNullVersion(true)
-              .build();
+      movedVersionedKeyInfo = toNoncurrentVersion(currentVersion);
       movedVersionedKeyName = omMetadataManager.getVersionedOzoneKey(
           volumeName, bucketName, keyName,
           movedVersionedKeyInfo.getVersionId());
@@ -1618,6 +1613,47 @@ public abstract class OMKeyRequest extends OMClientRequest {
     // The namespace is left to the caller, so a batch counts its markers once.
     return new DeleteMarkerInsertion(deleteMarker, objectKey,
         movedVersionedKeyName, movedVersionedKeyInfo, 1L, fencedOpenKeyName, fencedOpenKey);
+  }
+
+  /**
+   * Returns the key's current record, or null if it is a delete marker: to anything but the version history, a key
+   * whose current version is a delete marker does not exist.
+   */
+  protected static OmKeyInfo ignoreDeleteMarker(OmKeyInfo currentVersion) {
+    return currentVersion != null && currentVersion.isDeleteMarker() ? null : currentVersion;
+  }
+
+  /**
+   * Returns the record to keep in the versionedKeyTable for a superseded current version. A record written before
+   * versioning was enabled carries no versionId and becomes the key's null version. A noncurrent version is no longer
+   * written by an hsync client, so it does not refer to that client's open key.
+   */
+  protected static OmKeyInfo toNoncurrentVersion(OmKeyInfo currentVersion) {
+    OmKeyInfo noncurrent = currentVersion;
+    if (noncurrent.getVersionId() == null) {
+      noncurrent = noncurrent.toBuilder()
+          .setVersionId(VersionIdGenerator.UNSET_VERSION_ID)
+          .setNullVersion(true)
+          .build();
+    }
+    if (noncurrent.getMetadata().containsKey(OzoneConsts.HSYNC_CLIENT_ID)) {
+      noncurrent = noncurrent.withMetadataMutations(metadata -> metadata.remove(OzoneConsts.HSYNC_CLIENT_ID));
+    }
+    return noncurrent;
+  }
+
+  /**
+   * Returns whether a failed DELETE check was only for want of a key to check, on a bucket where the delete still
+   * inserts a marker. The native authorizer reports KEY_NOT_FOUND then, and as the marker is a new record, the
+   * permission to create the key decides instead. Other authorizers decide on DELETE whether or not the key exists.
+   */
+  protected static boolean needsCreateCheckForMarker(OMException deleteCheckFailure,
+      OMMetadataManager omMetadataManager, String volume, String bucket) {
+    if (deleteCheckFailure.getResult() != OMException.ResultCodes.KEY_NOT_FOUND) {
+      return false;
+    }
+    OmBucketInfo bucketInfo = getBucketInfo(omMetadataManager, volume, bucket);
+    return bucketInfo != null && bucketInfo.isS3VersioningEnabled();
   }
 
   /**

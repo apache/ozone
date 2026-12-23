@@ -52,7 +52,6 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
-import org.apache.hadoop.ozone.om.helpers.VersionIdGenerator;
 import org.apache.hadoop.ozone.om.helpers.WithMetadata;
 import org.apache.hadoop.ozone.om.request.util.OmKeyHSyncUtil;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
@@ -282,18 +281,20 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         dbOpenKeyToDeleteKey = omMetadataManager.getOpenKey(volumeName, bucketName,
             keyName, Long.parseLong(keyToDelete.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID)));
         openKeyToDelete = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenKeyToDeleteKey);
-        if (omBucketInfo.isS3VersioningEnabled()) {
-          // The overwritten version is kept, so cleanup of its open key may only reclaim the blocks it does not
-          // reference.
-          openKeyToDelete = withoutBlocksOf(openKeyToDelete, keyToDelete);
+        if (openKeyToDelete == null) {
+          LOG.warn("Potentially inconsistent DB state: open key not found with dbOpenKey '{}'", dbOpenKeyToDeleteKey);
+        } else {
+          if (omBucketInfo.isS3VersioningEnabled()) {
+            // The overwritten version is kept, so cleanup of its open key may only reclaim the blocks it does not
+            // reference.
+            openKeyToDelete = withoutBlocksOf(openKeyToDelete, keyToDelete);
+          }
+          openKeyToDelete = openKeyToDelete.toBuilder()
+              .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
+              .setUpdateID(trxnLogIndex)
+              .build();
+          openKeyToDelete.setModificationTime(Time.now());
         }
-        openKeyToDelete = openKeyToDelete.toBuilder()
-            .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
-            .setUpdateID(trxnLogIndex)
-            .build();
-        openKeyToDelete.setModificationTime(Time.now());
-        omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
-            dbOpenKeyToDeleteKey, openKeyToDelete, trxnLogIndex);
       }
 
       omKeyInfo.setModificationTime(commitKeyArgs.getModificationTime());
@@ -309,7 +310,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         }
       }
 
-      validateAtomicRewrite(keyToDelete, omKeyInfo, auditMap);
+      validateAtomicRewrite(ignoreDeleteMarker(keyToDelete), omKeyInfo, auditMap);
       final boolean s3Versioning = omBucketInfo.isS3VersioningEnabled();
       // Set the UpdateID to current transactionLogIndex
       OmKeyInfo.Builder committedKeyBuilder = omKeyInfo.toBuilder()
@@ -410,7 +411,12 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       oldKeyVersionsToDeleteMap = addKeyInfoToDeleteMap(ozoneManager, trxnLogIndex, dbOzoneKey,
           omBucketInfo.getObjectID(), pseudoKeyInfo, oldKeyVersionsToDeleteMap);
 
-      // Add to cache of open key table and key table.
+      // Add to cache of open key table and key table. This is after everything that can fail, so that a rejected
+      // commit does not leave the overwritten open key fenced in the cache.
+      if (openKeyToDelete != null) {
+        omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
+            dbOpenKeyToDeleteKey, openKeyToDelete, trxnLogIndex);
+      }
       if (!isHSync) {
         // If !isHSync = true, put a tombstone in OpenKeyTable cache,
         // indicating the key is removed from OpenKeyTable.
@@ -438,11 +444,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       String dbVersionedKey = null;
       OmKeyInfo versionedKeyInfo = null;
       if (s3Versioning && keyToDelete != null && !isSameHsyncKey) {
-        versionedKeyInfo = keyToDelete.getVersionId() != null ? keyToDelete
-            : keyToDelete.toBuilder()
-                .setVersionId(VersionIdGenerator.UNSET_VERSION_ID)
-                .setNullVersion(true)
-                .build();
+        versionedKeyInfo = toNoncurrentVersion(keyToDelete);
         dbVersionedKey = omMetadataManager.getVersionedOzoneKey(
             volumeName, bucketName, keyName, versionedKeyInfo.getVersionId());
         omMetadataManager.getVersionedKeyTable().addCacheEntry(

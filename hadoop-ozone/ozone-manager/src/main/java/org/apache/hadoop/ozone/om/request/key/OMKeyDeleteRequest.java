@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.om.request.key;
 
 import static org.apache.hadoop.ozone.OzoneConsts.DELETED_HSYNC_KEY;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_KEY_NAME;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
 import static org.apache.hadoop.ozone.util.MetricUtil.captureLatencyNs;
@@ -58,6 +59,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRespo
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.ozone.request.validation.RequestProcessingPhase;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
+import org.apache.hadoop.ozone.security.acl.OzoneObj.ResourceType;
 import org.apache.hadoop.util.Time;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -114,7 +116,21 @@ public class OMKeyDeleteRequest extends OMKeyRequest {
       KeyArgs.Builder newKeyArgs) throws IOException {
     return captureLatencyNs(
           ozoneManager.getPerfMetrics().getDeleteKeyResolveBucketAndAclCheckLatencyNs(),
-          () -> resolveBucketAndCheckKeyAcls(newKeyArgs.build(), ozoneManager, ACLType.DELETE));
+          () -> {
+            KeyArgs resolvedArgs = resolveBucketLink(ozoneManager, newKeyArgs.build());
+            String volume = resolvedArgs.getVolumeName();
+            String bucket = resolvedArgs.getBucketName();
+            String key = resolvedArgs.getKeyName();
+            try {
+              checkKeyAcls(ozoneManager, volume, bucket, key, ACLType.DELETE, ResourceType.KEY);
+            } catch (OMException ex) {
+              if (!needsCreateCheckForMarker(ex, ozoneManager.getMetadataManager(), volume, bucket)) {
+                throw ex;
+              }
+              checkKeyAcls(ozoneManager, volume, bucket, key, ACLType.CREATE, ResourceType.KEY);
+            }
+            return resolvedArgs;
+          });
   }
 
   @Override
@@ -169,8 +185,12 @@ public class OMKeyDeleteRequest extends OMKeyRequest {
         // becomes the current version and the version it supersedes moves to
         // the versionedKeyTable. Like S3, the marker is inserted even when the
         // key does not exist, unless the request is conditional on it.
-        validateIfMatchETag(keyArgs, omKeyInfo);
-        validateUpdateID(deleteKeyRequest, omKeyInfo, keyName);
+        if (keyName.isEmpty()) {
+          // The marker would land outside the bucket's key prefix.
+          throw new OMException("Key name is empty", INVALID_KEY_NAME);
+        }
+        validateIfMatchETag(keyArgs, ignoreDeleteMarker(omKeyInfo));
+        validateUpdateID(deleteKeyRequest, ignoreDeleteMarker(omKeyInfo), keyName);
         omClientResponse = insertDeleteMarker(ozoneManager, omMetadataManager,
             omBucketInfo, omKeyInfo, objectKey, keyArgs, trxnLogIndex,
             omResponse, auditMap);

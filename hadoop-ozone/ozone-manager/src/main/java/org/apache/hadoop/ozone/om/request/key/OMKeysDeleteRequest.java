@@ -164,7 +164,6 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
 
     boolean acquiredLock = false;
 
-    int indexFailed = 0;
     int length = deleteKeys.size();
     OzoneManagerProtocolProtos.DeleteKeyArgs.Builder unDeletedKeys =
         OzoneManagerProtocolProtos.DeleteKeyArgs.newBuilder()
@@ -208,14 +207,24 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       List<String> markerOnlyKeys = new ArrayList<>();
       Set<String> resolvedKeys = new HashSet<>();
 
-      for (indexFailed = 0; indexFailed < length; indexFailed++) {
-        String keyName = deleteKeyArgs.getKeys(indexFailed);
+      for (int i = 0; i < length; i++) {
+        String keyName = deleteKeyArgs.getKeys(i);
         String objectKey =
             omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
         OmKeyInfo omKeyInfo = getOmKeyInfo(ozoneManager, omMetadataManager,
             volumeName, bucketName, keyName);
 
-        if (omKeyInfo == null) {
+        if (omBucketInfo.isS3VersioningEnabled() && keyName.isEmpty()) {
+          // The marker would land outside the bucket's key prefix.
+          deleteStatus = false;
+          deleteKeys.remove(keyName);
+          unDeletedKeys.addKeys(keyName);
+          keyToError.put(keyName, new ErrorInfo(OMException.ResultCodes.INVALID_KEY_NAME.name(), "Key name is empty"));
+          continue;
+        }
+
+        // A delete marker has no updateID a request could mean to match, so then it counts as a missing key.
+        if (omKeyInfo == null || (deleteKeyUpdateIDs != null && omKeyInfo.isDeleteMarker())) {
           // S3 records the delete whether or not the key was there, so a key
           // with no record takes a delete marker of its own rather than
           // failing the batch. The single-key delete does the same. A request
@@ -250,7 +259,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           continue;
         } else {
           if (deleteKeyUpdateIDs != null) {
-            Long updateID = deleteKeyUpdateIDs.get(indexFailed);
+            Long updateID = deleteKeyUpdateIDs.get(i);
             if (updateID == null || updateID != omKeyInfo.getUpdateID()) {
               deleteStatus = false;
               LOG.warn("Received a request to delete a Key {} whose updateID not match or null", objectKey);
@@ -358,11 +367,12 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       // reset deleteKeys as request failed.
       deleteKeys = new ArrayList<>();
       deleteKeysInfo.clear();
-      // Add all keys which are failed due to any other exception .
-      for (int i = indexFailed; i < length; i++) {
-        unDeletedKeys.addKeys(deleteKeyArgs.getKeys(i));
-        keyToError.put(deleteKeyArgs.getKeys(i), new ErrorInfo(OMException.ResultCodes.INTERNAL_ERROR.name(),
-            ex.getMessage()));
+      // Nothing was deleted, so add every key that did not already fail on its own.
+      for (String key : deleteKeyArgs.getKeysList()) {
+        if (keyToError.putIfAbsent(key, new ErrorInfo(OMException.ResultCodes.INTERNAL_ERROR.name(),
+            ex.getMessage())) == null) {
+          unDeletedKeys.addKeys(key);
+        }
       }
 
       omResponse.setDeleteKeysResponse(
@@ -441,8 +451,16 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       String volumeOwner, OMPerformanceMetrics perfMetrics) {
     try {
       long startNanos = Time.monotonicNowNanos();
-      checkKeyAcls(ozoneManager, volumeName, bucketName, keyName,
-          IAccessAuthorizer.ACLType.DELETE, OzoneObj.ResourceType.KEY, volumeOwner);
+      try {
+        checkKeyAcls(ozoneManager, volumeName, bucketName, keyName,
+            IAccessAuthorizer.ACLType.DELETE, OzoneObj.ResourceType.KEY, volumeOwner);
+      } catch (OMException ex) {
+        if (!needsCreateCheckForMarker(ex, ozoneManager.getMetadataManager(), volumeName, bucketName)) {
+          throw ex;
+        }
+        checkKeyAcls(ozoneManager, volumeName, bucketName, keyName,
+            IAccessAuthorizer.ACLType.CREATE, OzoneObj.ResourceType.KEY, volumeOwner);
+      }
       perfMetrics.setDeleteKeysAclCheckLatencyNs(Time.monotonicNowNanos() - startNanos);
       return true;
     } catch (Exception ex) {
@@ -503,7 +521,10 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
 
     // Each marker is one record. Check the whole batch before any marker is cached: a marker left in the cache by a
     // batch that failed on a later key would be read by the next request on that key before the cache is cleaned up.
-    checkBucketQuotaInNamespace(omBucketInfo, omKeyInfoList.size() + markerOnlyKeys.size());
+    int markers = omKeyInfoList.size() + markerOnlyKeys.size();
+    if (markers > 0) {
+      checkBucketQuotaInNamespace(omBucketInfo, markers);
+    }
 
     List<DeleteMarkerInsertion> insertions = new ArrayList<>();
     // Applied to the bucket only once every marker is in.
