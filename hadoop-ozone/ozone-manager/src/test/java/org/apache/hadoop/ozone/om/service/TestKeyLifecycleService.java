@@ -1540,6 +1540,8 @@ class TestKeyLifecycleService extends OzoneTestBase {
      */
     @Test
     void testScanStateNotSavedOnBucketRootFirstVisit() throws Exception {
+      // Save the state at every check, including the bucket root's first visit without the fix
+      keyLifecycleService.setMaxKeysProcessedPerState(0);
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       long initialDeletedKeyCount = getDeletedKeyCount();
