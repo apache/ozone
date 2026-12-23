@@ -108,10 +108,13 @@ public class QuotaRepairTask {
   private static final RepairStatus REPAIR_STATUS = new RepairStatus();
   private static final AtomicLong RUN_CNT = new AtomicLong(0);
   private final OzoneManager om;
+  private final int parallelScanThreads;
   private ExecutorService executor;
 
   public QuotaRepairTask(OzoneManager ozoneManager) {
     this.om = ozoneManager;
+    this.parallelScanThreads = ozoneManager.getConfiguration()
+        .getObject(ParallelScanConfig.class).getMaxThreads();
   }
 
   public CompletableFuture<Boolean> repair() throws IOException {
@@ -541,7 +544,7 @@ public class QuotaRepairTask {
 
     long startTime = Time.monotonicNow();
     try {
-      long count = deletedTable.parallelScan(null, parallelScanThreads(), VALUE_ONLY,
+      long count = deletedTable.parallelScan(null, parallelScanThreads, VALUE_ONLY,
           kv -> countDeletedKey(kv.getValue(), bucketById, snapshotCountByBucketNameKey));
       LOG.info("Recalculate snapshot usages from deletedTable ({}) completed, count {} time {}ms",
           sourceLabel, count, (Time.monotonicNow() - startTime));
@@ -577,7 +580,7 @@ public class QuotaRepairTask {
 
     long startTime = Time.monotonicNow();
     try {
-      long count = deletedDirTable.parallelScan(null, parallelScanThreads(), KEY_ONLY, kv -> {
+      long count = deletedDirTable.parallelScan(null, parallelScanThreads, KEY_ONLY, kv -> {
         String prefix = getVolumeBucketPrefix(kv.getKey());
         CountPair usage = snapshotDirNsByIdPrefix.get(prefix);
         if (usage != null) {
@@ -663,17 +666,13 @@ public class QuotaRepairTask {
     }
   }
 
-  private int parallelScanThreads() {
-    return ParallelScanConfig.from(om.getConfiguration()).getMaxThreads();
-  }
-
   private <VALUE> void recalculateUsages(
       Table<String, VALUE> table, Map<String, CountPair> prefixUsageMap,
       String strType, boolean haveValue) throws UncheckedIOException {
     LOG.info("Starting recalculate {}", strType);
     long startTime = Time.monotonicNow();
     try {
-      long count = table.parallelScan(null, parallelScanThreads(),
+      long count = table.parallelScan(null, parallelScanThreads,
           haveValue ? KEY_AND_VALUE : KEY_ONLY,
           kv -> extractCount(kv, prefixUsageMap, haveValue));
       LOG.info("Recalculate {} completed, count {} time {}ms", strType,

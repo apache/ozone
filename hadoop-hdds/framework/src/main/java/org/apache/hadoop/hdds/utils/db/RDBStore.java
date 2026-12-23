@@ -95,7 +95,9 @@ public class RDBStore implements DBStore {
     Objects.requireNonNull(families, "families == null");
     Preconditions.checkArgument(!families.isEmpty());
     this.maxDbUpdatesSizeThreshold = maxDbUpdatesSizeThreshold;
-    this.parallelScanConfig = ParallelScanConfig.from(configuration);
+    this.parallelScanConfig = configuration == null
+        ? ParallelScanConfig.DISABLED
+        : configuration.getObject(ParallelScanConfig.class);
     dbLocation = dbFile;
     this.dbOptions = dbOptions;
     this.statistics = statistics;

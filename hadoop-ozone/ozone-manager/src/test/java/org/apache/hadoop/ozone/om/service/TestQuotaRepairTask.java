@@ -180,11 +180,11 @@ public class TestQuotaRepairTask extends OMKeyRequestTests {
   @Test
   public void testQuotaRepairWithParallelScan() throws Exception {
     final boolean prevEnabled = ozoneManager.getConfiguration().getBoolean(
-        ParallelScanConfig.ENABLED_KEY, ParallelScanConfig.ENABLED_DEFAULT);
+        ParallelScanConfig.Keys.ENABLED, false);
     final int prevMaxThreads = ozoneManager.getConfiguration().getInt(
-        ParallelScanConfig.MAX_THREADS_KEY, ParallelScanConfig.MAX_THREADS_DEFAULT);
-    ozoneManager.getConfiguration().setBoolean(ParallelScanConfig.ENABLED_KEY, true);
-    ozoneManager.getConfiguration().setInt(ParallelScanConfig.MAX_THREADS_KEY, 4);
+        ParallelScanConfig.Keys.MAX_THREADS, 4);
+    ozoneManager.getConfiguration().setBoolean(ParallelScanConfig.Keys.ENABLED, true);
+    ozoneManager.getConfiguration().setInt(ParallelScanConfig.Keys.MAX_THREADS, 4);
     try {
       AtomicReference<OzoneManagerProtocolProtos.OMRequest> ref = mockQuotaRepairRequest();
       OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName,
@@ -233,8 +233,8 @@ public class TestQuotaRepairTask extends OMKeyRequestTests {
       assertEquals(total + 3, fsoBucket.getUsedNamespace());
       assertEquals(total * 1000L, fsoBucket.getUsedBytes());
     } finally {
-      ozoneManager.getConfiguration().setBoolean(ParallelScanConfig.ENABLED_KEY, prevEnabled);
-      ozoneManager.getConfiguration().setInt(ParallelScanConfig.MAX_THREADS_KEY, prevMaxThreads);
+      ozoneManager.getConfiguration().setBoolean(ParallelScanConfig.Keys.ENABLED, prevEnabled);
+      ozoneManager.getConfiguration().setInt(ParallelScanConfig.Keys.MAX_THREADS, prevMaxThreads);
     }
   }
 

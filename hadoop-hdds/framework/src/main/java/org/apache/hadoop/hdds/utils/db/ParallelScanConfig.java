@@ -17,40 +17,52 @@
 
 package org.apache.hadoop.hdds.utils.db;
 
-import org.apache.hadoop.hdds.HddsConfigKeys;
-import org.apache.hadoop.hdds.conf.ConfigurationSource;
+import com.google.common.annotations.VisibleForTesting;
+import org.apache.hadoop.hdds.conf.Config;
+import org.apache.hadoop.hdds.conf.ConfigGroup;
+import org.apache.hadoop.hdds.conf.ConfigTag;
+import org.apache.hadoop.hdds.conf.ConfigType;
+import org.apache.hadoop.hdds.conf.PostConstruct;
 
 /**
  * Configuration for {@link RDBParallelScanner}. Disabled by default.
  */
-public final class ParallelScanConfig {
-  public static final String ENABLED_KEY =
-      HddsConfigKeys.OZONE_METADATA_DB_PARALLEL_SCAN_ENABLED;
-  public static final boolean ENABLED_DEFAULT =
-      HddsConfigKeys.OZONE_METADATA_DB_PARALLEL_SCAN_ENABLED_DEFAULT;
-  public static final String MAX_THREADS_KEY =
-      HddsConfigKeys.OZONE_METADATA_DB_PARALLEL_SCAN_MAX_THREADS;
-  public static final int MAX_THREADS_DEFAULT =
-      HddsConfigKeys.OZONE_METADATA_DB_PARALLEL_SCAN_MAX_THREADS_DEFAULT;
+@ConfigGroup(prefix = "ozone.metadata.db.parallel.scan")
+public class ParallelScanConfig {
 
-  public static final ParallelScanConfig DISABLED =
-      new ParallelScanConfig(false, 1);
+  public static final ParallelScanConfig DISABLED = new ParallelScanConfig();
 
-  private final boolean enabled;
-  private final int maxThreads;
+  @Config(key = Keys.ENABLED,
+      defaultValue = "false",
+      type = ConfigType.BOOLEAN,
+      tags = {ConfigTag.OZONE, ConfigTag.OM, ConfigTag.SCM, ConfigTag.RECON,
+          ConfigTag.STORAGE, ConfigTag.PERFORMANCE},
+      description = "Enable snapshot-consistent multi-threaded RocksDB table scans via "
+          + "Table#parallelScan. When disabled, parallelScan falls back to a "
+          + "single-threaded scan.")
+  private boolean enabled;
 
-  public ParallelScanConfig(boolean enabled, int maxThreads) {
-    this.enabled = enabled;
-    this.maxThreads = Math.max(1, maxThreads);
+  @Config(key = Keys.MAX_THREADS,
+      defaultValue = "4",
+      type = ConfigType.INT,
+      tags = {ConfigTag.OZONE, ConfigTag.OM, ConfigTag.SCM, ConfigTag.RECON,
+          ConfigTag.STORAGE, ConfigTag.PERFORMANCE},
+      description = "Maximum number of worker threads used by a single Table#parallelScan "
+          + "invocation when ozone.metadata.db.parallel.scan.enabled is true.")
+  private int maxThreads = 4;
+
+  public ParallelScanConfig() {
   }
 
-  public static ParallelScanConfig from(ConfigurationSource conf) {
-    if (conf == null) {
-      return DISABLED;
-    }
-    return new ParallelScanConfig(
-        conf.getBoolean(ENABLED_KEY, ENABLED_DEFAULT),
-        conf.getInt(MAX_THREADS_KEY, MAX_THREADS_DEFAULT));
+  @VisibleForTesting
+  public ParallelScanConfig(boolean enabled, int maxThreads) {
+    this.enabled = enabled;
+    this.maxThreads = maxThreads;
+  }
+
+  @PostConstruct
+  void validate() {
+    maxThreads = Math.max(1, maxThreads);
   }
 
   public boolean isEnabled() {
@@ -67,5 +79,16 @@ public final class ParallelScanConfig {
       return 1;
     }
     return Math.max(1, Math.min(Math.min(requested, splits), maxThreads));
+  }
+
+  /**
+   * String keys for tests and grep.
+   */
+  public static final class Keys {
+    public static final String ENABLED = "ozone.metadata.db.parallel.scan.enabled";
+    public static final String MAX_THREADS = "ozone.metadata.db.parallel.scan.max.threads";
+
+    private Keys() {
+    }
   }
 }
