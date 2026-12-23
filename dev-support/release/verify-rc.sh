@@ -419,7 +419,8 @@ check_signatures() {
       continue
     fi
     log="${WORK_DIR}/gpg-${name}.log"
-    status="$(run_cmd gpg --homedir "${gnupg}" --batch --status-fd 1 --verify "${asc}" "${file}" 2>"${log}")" || true
+    # Only keys from KEYS, even if a system gpg.conf turns on auto-key-retrieve.
+    status="$(run_cmd gpg --homedir "${gnupg}" --batch --no-auto-key-retrieve --status-fd 1 --verify "${asc}" "${file}" 2>"${log}")" || true
     # No signature looked at and an error, or no output at all: gpg itself is broken.
     if [[ "${status}" != *"[GNUPG:] NEWSIG"* ]] && [[ -z "${status}" || "${status}" == *"[GNUPG:] ERROR "* ]]; then
       cat "${log}" >&2
