@@ -375,8 +375,8 @@ signature_status_ok() {
   [[ ${count_new} -le 1 ]] && [[ ${count_good} -eq 1 ]] && [[ ${count_valid} -eq 1 ]]
 }
 
-# A detached ASCII-armored signature, not a signed message that carries its
-# own data (gpg would verify that data and ignore the tarball).
+# A detached ASCII-armored signature. gpg rejects a signed message that
+# carries its own data, so this makes the FAIL say why.
 is_detached_signature() {
   local first
   first="$(head -n 1 "$1" | tr -d '\r')"
@@ -401,7 +401,8 @@ check_signatures() {
   mv "${keys}.part" "${keys}"
   # Some old keys in KEYS may fail to import, that is not an error here.
   run_cmd gpg --homedir "${gnupg}" --batch --quiet --import "${keys}" || true
-  if ! gpg --homedir "${gnupg}" --batch --with-colons --list-keys 2>/dev/null | grep -q '^pub:'; then
+  gpg --homedir "${gnupg}" --batch --with-colons --list-keys > "${gnupg}/keys.txt" 2>/dev/null || true
+  if ! grep -q '^pub:' "${gnupg}/keys.txt"; then
     die "no key imported from ${KEYS_URL}"
   fi
 
@@ -623,15 +624,18 @@ list_binary_files() {
 }
 
 # Compares two files by content and executable bit; symlinks by their
-# target, never following them.
+# target, never following them. A file missing on either side differs.
 same_entry() {
   if [[ -L "$1" ]] || [[ -L "$2" ]]; then
     [[ -L "$1" ]] && [[ -L "$2" ]] && [[ "$(readlink "$1")" == "$(readlink "$2")" ]]
     return
   fi
+  [[ -f "$1" ]] && [[ -f "$2" ]] || return 1
   local x1="" x2="" rc=0
-  [[ -x "$1" ]] && x1=1
-  [[ -x "$2" ]] && x2=1
+  if [[ -z "${NO_EXEC_BIT:-}" ]]; then
+    [[ -x "$1" ]] && x1=1
+    [[ -x "$2" ]] && x2=1
+  fi
   [[ "${x1}" == "${x2}" ]] || return 1
   cmp -s "$1" "$2" || rc=$?
   # cmp -s prints nothing, even on an error
@@ -689,7 +693,7 @@ check_src() {
   # Binary files are allowed only if they are in the git tag too.
   local binaries
   list_binary_files "${SRC_DIR}" > "${out}/binary.txt"
-  binaries="$(wc -l < "${out}/binary.txt" | tr -d ' ') binary files checked against the tag"
+  binaries="$(wc -l < "${out}/binary.txt" | tr -d ' ') binary files, all in the tag"
   if [[ -s "${out}/binary.txt" ]]; then
     if ensure_tag; then
       local f
@@ -703,8 +707,7 @@ check_src() {
         record src FAIL "binary files not in ${TAG_NAME}: $(short_list "${out}/binary-not-in-tag.txt")"
       fi
     else
-      record src INFO "binary files (no tag to compare): $(short_list "${out}/binary.txt")"
-      binaries="$(wc -l < "${out}/binary.txt" | tr -d ' ') binary files not compared, no tag"
+      record src WARNING "binary files not compared, no tag: $(short_list "${out}/binary.txt")"
     fi
   fi
 
@@ -739,6 +742,15 @@ check_tag() {
   : > "${out}/generated.txt"
   : > "${out}/not-packaged.txt"
   : > "${out}/missing.txt"
+
+  # On a noexec mount -x is false for every file, so the bit cannot be compared.
+  : > "${out}/exec-probe"
+  chmod +x "${out}/exec-probe"
+  NO_EXEC_BIT=""
+  if [[ ! -x "${out}/exec-probe" ]]; then
+    NO_EXEC_BIT=1
+    record tag WARNING "executable bit not compared: ${WORK_DIR} does not allow running files"
+  fi
 
   echo "+ cmp each of $(wc -l < "${out}/both.txt" | tr -d ' ') files in both" >&2
   while IFS= read -r f; do
@@ -860,7 +872,8 @@ check_bin() {
   if [[ "${count}" -eq 0 ]]; then
     record bin FAIL "no hdds-* or ozone-* jars in share/ozone/lib"
   else
-    grep_or_none -v -e "-${VERSION}\.jar\$" "${out}/ozone-jars.txt" > "${out}/wrong-version.txt"
+    awk -v s="-${VERSION}.jar" 'substr($0, length($0) - length(s) + 1) != s' "${out}/ozone-jars.txt" \
+      > "${out}/wrong-version.txt"
     if [[ -s "${out}/wrong-version.txt" ]]; then
       record bin FAIL "Ozone jars not at version ${VERSION}: $(short_list "${out}/wrong-version.txt")"
     fi
@@ -907,6 +920,7 @@ cleanup() {
 }
 
 main() {
+  set -euo pipefail
   FINISHED=""
   parse_args "$@"
   require_tools curl gpg tar gzip git perl cmp
@@ -929,6 +943,5 @@ main() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-  set -euo pipefail
   main "$@"
 fi

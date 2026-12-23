@@ -258,7 +258,6 @@ new_key() {  # $1 = gpg home, $2 = key type
   echo full > "$t/src/ozone-9.9.9-src.tar.gz"
   run bash -c "source dev-support/release/verify-rc.sh
     cp() { echo half > \"\${@: -1}\"; return 1; }
-    set -euo pipefail
     main --only checksums --source '$t/src' --work-dir '$t/w' 9.9.9 0"
   assert_failure 2
   assert_output --partial 'cannot copy'
@@ -348,7 +347,7 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   refute_output --partial 'bad, unknown, expired or revoked'
 }
 
-@test "no RC tag is WARNING, and src then does not claim to have checked binary files" {
+@test "no RC tag is WARNING, and src then warns that binary files were not compared" {
   t="${BATS_TEST_TMPDIR}"
   mkdir -p "$t/s/ozone-9.9.9-src" "$t/src"
   for f in LICENSE.txt NOTICE.txt pom.xml; do echo x > "$t/s/ozone-9.9.9-src/$f"; done
@@ -363,7 +362,8 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   check_tag
   run print_summary
   assert_line --regexp '^tag +WARNING +no tag ozone-9.9.9-RC0 or ozone-9.9.9'
-  assert_line --regexp '^src +PASS .*1 binary files not compared'
+  assert_line --regexp '^src +WARNING +binary files not compared, no tag: blob.bin$'
+  refute_line --regexp '^src +PASS'
 }
 
 @test "a file that differs from the tag is FAIL" {
@@ -387,8 +387,9 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   mkdir -p "$t/s/ozone-9.9.9-src/licenses"
   cp "$r/$lic/LICENSE-same.txt" "$t/s/ozone-9.9.9-src/licenses/"
   echo changed > "$t/s/ozone-9.9.9-src/licenses/LICENSE-other.txt"
+  echo new > "$t/s/ozone-9.9.9-src/licenses/LICENSE-new.txt"
   run check_tag_of_src
-  assert_line --regexp '^tag +FAIL +files differ from ozone-9.9.9-RC0: licenses/LICENSE-other.txt$'
+  assert_line --regexp '^tag +FAIL +files differ from ozone-9.9.9-RC0: licenses/LICENSE-new.txt licenses/LICENSE-other.txt$'
 }
 
 @test "versionsBackup files and SNAPSHOT poms in the src tarball are FAIL" {
@@ -396,6 +397,7 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   echo '<project/>' > "$t/s/ozone-9.9.9-src/pom.xml.versionsBackup"
   mkdir -p "$t/s/ozone-9.9.9-src/sub"
   echo '<version>9.9.9-SNAPSHOT</version>' > "$t/s/ozone-9.9.9-src/sub/pom.xml"
+  touch "$t/s/ozone-9.9.9-src/._x"
   COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9-src.tar.gz" -C "$t/s" ozone-9.9.9-src
   parse_args --only src --source "$t/src" --work-dir "$t/w" 9.9.9 0
   init_work_dir
@@ -404,6 +406,7 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   run print_summary
   assert_line --regexp '^src +FAIL +pom.xml.versionsBackup files: pom.xml.versionsBackup$'
   assert_line --regexp '^src +FAIL +pom.xml with -SNAPSHOT: sub/pom.xml$'
+  assert_line --regexp '^src +FAIL +AppleDouble ._\* files: ozone-9.9.9-src/._x$'
   refute_line --regexp '^src +PASS'
 }
 
@@ -452,7 +455,7 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
 @test "bin tarball problems are FAIL and there is no PASS" {
   make_fake_rc hdds-common-9.9.9.jar
   b="$t/b/ozone-9.9.9"
-  touch "$b/share/ozone/lib/foo-1.0-SNAPSHOT.jar" "$b/share/ozone/lib/ozone-old-9.9.8.jar" "$b/._x" "$t/b/extra"
+  touch "$b/share/ozone/lib/foo-1.0-SNAPSHOT.jar" "$b/share/ozone/lib/ozone-dot-90919.jar" "$b/share/ozone/lib/ozone-old-9.9.8.jar" "$b/._x" "$t/b/extra"
   rm "$b/NOTICE.txt"
   COPYFILE_DISABLE=1 tar -czf "$t/src/ozone-9.9.9.tar.gz" -C "$t/b" ozone-9.9.9 extra
   ensure_artifacts
@@ -461,7 +464,7 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   assert_line --regexp '^bin +FAIL +unexpected top-level entries besides ozone-9.9.9: extra $'
   assert_line --regexp '^bin +FAIL +SNAPSHOT files: ozone-9.9.9/share/ozone/lib/foo-1.0-SNAPSHOT.jar$'
   assert_line --regexp '^bin +FAIL +AppleDouble ._\* files: ozone-9.9.9/._x$'
-  assert_line --regexp '^bin +FAIL +Ozone jars not at version 9.9.9: ozone-old-9.9.8.jar$'
+  assert_line --regexp '^bin +FAIL +Ozone jars not at version 9.9.9: ozone-dot-90919.jar ozone-old-9.9.8.jar$'
   assert_line --regexp '^bin +FAIL +missing: NOTICE.txt$'
   refute_line --regexp '^bin +PASS'
 }
@@ -792,7 +795,6 @@ run_main_with() {  # $1 = body of check_src; runs main to the end
   mkdir -p "$t/src"
   run bash -c "source dev-support/release/verify-rc.sh
     check_src() { $1; }
-    set -euo pipefail
     main --only src --source '$t/src' --work-dir '$t/w' 9.9.9 0"
 }
 
@@ -841,7 +843,6 @@ run_main_with() {  # $1 = body of check_src; runs main to the end
   run_all() {
     run bash -c "source dev-support/release/verify-rc.sh
       KEYS_URL='file://$t/KEYS'
-      set -euo pipefail
       main --source '$t/src' --work-dir '$t/w' 9.9.9 0"
   }
   export VERIFY_RC_GIT_URL="$r"
