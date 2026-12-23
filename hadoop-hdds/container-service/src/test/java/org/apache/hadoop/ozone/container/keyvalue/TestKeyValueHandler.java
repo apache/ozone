@@ -741,6 +741,91 @@ public class TestKeyValueHandler {
     }
   }
 
+  /** For an under-construction CHAINED block, reads are bounded to the hsync'd length. */
+  @ParameterizedTest
+  @EnumSource(value = ReplicationType.class, names = {"RATIS", "CHAINED"})
+  public void testGetBlockBoundedToHsyncLength(ReplicationType type) throws IOException {
+    HandlerWithVolumeSet handlerCtx = createKeyValueHandler(tempDir);
+    KeyValueHandler keyValueHandler = handlerCtx.getHandler();
+    try {
+      final DispatcherContext context = DispatcherContext.newBuilder(DispatcherContext.Op.APPLY_TRANSACTION)
+          .setReplicationType(type)
+          .build();
+      assertEquals(ContainerProtos.Result.SUCCESS, KeyValueHandler.dispatchRequest(keyValueHandler,
+          createContainerRequest(DATANODE_UUID, DUMMY_CONTAINER_ID), null, context).getResult());
+      final KeyValueContainer container =
+          (KeyValueContainer) handlerCtx.getContainerSet().getContainer(DUMMY_CONTAINER_ID);
+      final BlockID blockID = new BlockID(DUMMY_CONTAINER_ID, 1L);
+      final boolean chained = type == ReplicationType.CHAINED;
+
+      // hsync with 2 chunks
+      putBlock(keyValueHandler, container, blockID, 2, true, false);
+      assertGetBlock(keyValueHandler, container, blockID, 2);
+      // flush with 3 chunks: bounded to the hsync'd length for CHAINED
+      putBlock(keyValueHandler, container, blockID, 3, false, false);
+      assertGetBlock(keyValueHandler, container, blockID, chained ? 2 : 3);
+      // hsync with 3 chunks
+      putBlock(keyValueHandler, container, blockID, 3, true, false);
+      assertGetBlock(keyValueHandler, container, blockID, 3);
+      // flush with 4 chunks: bounded to the hsync'd length for CHAINED
+      putBlock(keyValueHandler, container, blockID, 4, false, false);
+      assertGetBlock(keyValueHandler, container, blockID, chained ? 3 : 4);
+      // close with 4 chunks: no longer under construction
+      assertTrue(ContainerLayoutVersion.FILE_PER_BLOCK.getChunkFile(container.getContainerData(), blockID, "unused")
+          .createNewFile());
+      putBlock(keyValueHandler, container, blockID, 4, false, true);
+      assertGetBlock(keyValueHandler, container, blockID, 4);
+      assertEquals(0, keyValueHandler.getBlockManager().getBlock(container, blockID).getHsyncLength());
+    } finally {
+      keyValueHandler.stop();
+      handlerCtx.getVolumeSet().getVolumesList().forEach(StorageVolume::shutdown);
+    }
+  }
+
+  private static final int HSYNC_TEST_CHUNK_LENGTH = 100;
+
+  private static void putBlock(KeyValueHandler handler, KeyValueContainer container, BlockID blockID,
+      int numChunks, boolean sync, boolean eof) {
+    final ContainerProtos.BlockData.Builder blockData = ContainerProtos.BlockData.newBuilder()
+        .setBlockID(blockID.getDatanodeBlockIDProtobuf());
+    for (int i = 0; i < numChunks; i++) {
+      blockData.addChunks(ContainerProtos.ChunkInfo.newBuilder()
+          .setChunkName(blockID.getLocalID() + "_chunk_" + i)
+          .setOffset((long) i * HSYNC_TEST_CHUNK_LENGTH)
+          .setLen(HSYNC_TEST_CHUNK_LENGTH)
+          .setChecksumData(ContainerProtos.ChecksumData.newBuilder()
+              .setType(ContainerProtos.ChecksumType.NONE)
+              .setBytesPerChecksum(HSYNC_TEST_CHUNK_LENGTH)));
+    }
+    blockData.setSize((long) numChunks * HSYNC_TEST_CHUNK_LENGTH);
+    final ContainerCommandRequestProto request = ContainerCommandRequestProto.newBuilder()
+        .setCmdType(ContainerProtos.Type.PutBlock)
+        .setContainerID(DUMMY_CONTAINER_ID)
+        .setDatanodeUuid(DATANODE_UUID)
+        .setPutBlock(ContainerProtos.PutBlockRequestProto.newBuilder()
+            .setBlockData(blockData)
+            .setSync(sync)
+            .setEof(eof))
+        .build();
+    assertEquals(ContainerProtos.Result.SUCCESS, handler.handlePutBlock(request, container, null).getResult());
+  }
+
+  private static void assertGetBlock(KeyValueHandler handler, KeyValueContainer container, BlockID blockID,
+      int expectedNumChunks) {
+    final ContainerCommandRequestProto request = ContainerCommandRequestProto.newBuilder()
+        .setCmdType(ContainerProtos.Type.GetBlock)
+        .setContainerID(DUMMY_CONTAINER_ID)
+        .setDatanodeUuid(DATANODE_UUID)
+        .setGetBlock(ContainerProtos.GetBlockRequestProto.newBuilder()
+            .setBlockID(blockID.getDatanodeBlockIDProtobuf()))
+        .build();
+    final ContainerCommandResponseProto response = handler.handleGetBlock(request, container, null);
+    assertEquals(ContainerProtos.Result.SUCCESS, response.getResult());
+    final ContainerProtos.BlockData blockData = response.getGetBlock().getBlockData();
+    assertEquals(expectedNumChunks, blockData.getChunksCount());
+    assertEquals((long) expectedNumChunks * HSYNC_TEST_CHUNK_LENGTH, blockData.getSize());
+  }
+
   /** A request not sent through Ratis, e.g. EC, has no DispatcherContext. */
   @ParameterizedTest
   @ValueSource(ints = {0, 3})
