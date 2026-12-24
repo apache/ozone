@@ -37,7 +37,7 @@ if [[ "${CI:-}" != "true" ]] && [[ "$#" -ge 1 ]]; then
 # or run all tests
 else
   find * \
-      \( -path '*/src/test/shell/*.bats' -or -path 'dev-support/ci/*.bats' -or -path 'dev-support/release/*.bats' \) \
+      \( -path '*/src/test/shell/*.bats' -or -path 'dev-support/*.bats' \) \
       -not -path '*/bats-core/*' -not -path '*/bats-support/*' -not -path '*/bats-assert/*' \
       -print0 \
     | xargs -0 -n1 bats --formatter tap

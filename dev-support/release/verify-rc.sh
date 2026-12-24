@@ -321,8 +321,13 @@ extract() {
   rm -rf "${dest}" "${dest}.tmp"
   mkdir -p "${dest}.tmp"
   local opts=()
-  if [[ "$(tar --version 2>&1)" == *bsdtar* ]]; then
+  local version
+  version="$(tar --version 2>&1)" || true
+  if [[ "${version}" == *bsdtar* ]]; then
     opts=(--options '!mac-ext')
+  elif [[ "${version}" == *"GNU tar"* ]]; then
+    # Tarballs made on macOS carry LIBARCHIVE.xattr.* headers, one warning per file.
+    opts=(--warning=no-unknown-keyword)
   fi
   if ! run_cmd tar ${opts[@]+"${opts[@]}"} -xzf "${tarball}" -C "${dest}.tmp"; then
     rm -rf "${dest}.tmp"
@@ -350,10 +355,10 @@ sha512_hex() {
 # lines, continuation lines start with spaces. With a long file name, gpg puts
 # "SHA512 = " at the start of its own line.
 mds_sha512() {
-  awk '
-    /(^| )SHA512 = / { found = 1; sub(/^.*SHA512 = /, ""); print; next }
-    found && /^[^ ]/ { found = 0 }
-    found { print }
+  perl -ne '
+    if (/(^| )SHA512 = /) { $found = 1; s/^.*SHA512 = //; print; next }
+    $found = 0 if $found && /^[^ ]/;
+    print if $found;
   ' "$1" | tr -d ' \t\n' | tr '[:upper:]' '[:lower:]'
 }
 
@@ -432,13 +437,13 @@ check_signatures() {
       record signatures FAIL "bad, unknown, expired or revoked signature: ${name}"
       continue
     fi
-    fpr="$(echo "${status}" | awk '$2 == "VALIDSIG" { print $3 }')"
-    pk_algo="$(echo "${status}" | awk '$2 == "VALIDSIG" { print $9 }')"
-    info="$(gpg --homedir "${gnupg}" --batch --with-colons --list-keys "${fpr}" 2>/dev/null | awk -F: -v fpr="${fpr}" '
-      $1 == "pub" || $1 == "sub" { len = $3 }
-      $1 == "fpr" && $10 == fpr { key_len = len }
-      $1 == "uid" && uid == "" { uid = $10 }
-      END { print key_len ":" uid }')" || true
+    fpr="$(echo "${status}" | perl -lane 'print $F[2] if $F[1] eq "VALIDSIG"')"
+    pk_algo="$(echo "${status}" | perl -lane 'print $F[8] if $F[1] eq "VALIDSIG"')"
+    info="$(gpg --homedir "${gnupg}" --batch --with-colons --list-keys "${fpr}" 2>/dev/null | FPR="${fpr}" perl -F: -lane '
+      $len = $F[2] if $F[0] eq "pub" || $F[0] eq "sub";
+      $key_len = $len if $F[0] eq "fpr" && $F[9] eq $ENV{FPR};
+      $uid = $F[9] if $F[0] eq "uid" && $uid eq "";
+      END { print "$key_len:$uid" }')" || true
     len="${info%%:*}"
     uid="${info#*:}"
     if [[ "${pk_algo}" == 1 ]]; then
@@ -873,7 +878,7 @@ check_bin() {
   if [[ "${count}" -eq 0 ]]; then
     record bin FAIL "no hdds-* or ozone-* jars in share/ozone/lib"
   else
-    awk -v s="-${VERSION}.jar" 'substr($0, length($0) - length(s) + 1) != s' "${out}/ozone-jars.txt" \
+    SUFFIX="-${VERSION}.jar" perl -lne 'print unless /\Q$ENV{SUFFIX}\E\z/' "${out}/ozone-jars.txt" \
       > "${out}/wrong-version.txt"
     if [[ -s "${out}/wrong-version.txt" ]]; then
       record bin FAIL "Ozone jars not at version ${VERSION}: $(short_list "${out}/wrong-version.txt")"
