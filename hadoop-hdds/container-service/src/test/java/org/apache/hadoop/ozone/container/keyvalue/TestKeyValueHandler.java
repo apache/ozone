@@ -184,6 +184,8 @@ public class TestKeyValueHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(TestKeyValueHandler.class);
 
+  private static final int HSYNC_TEST_CHUNK_LENGTH = 100;
+
   @TempDir
   private Path tempDir;
   @TempDir
@@ -781,8 +783,6 @@ public class TestKeyValueHandler {
       handlerCtx.getVolumeSet().getVolumesList().forEach(StorageVolume::shutdown);
     }
   }
-
-  private static final int HSYNC_TEST_CHUNK_LENGTH = 100;
 
   private static void putBlock(KeyValueHandler handler, KeyValueContainer container, BlockID blockID,
       int numChunks, boolean sync, boolean eof) {
