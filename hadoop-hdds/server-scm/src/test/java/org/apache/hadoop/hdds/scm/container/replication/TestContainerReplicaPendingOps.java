@@ -341,10 +341,17 @@ public class TestContainerReplicaPendingOps {
 
     long newDeadline = clock.millis() + 1000;
     pendingOps.scheduleDeleteReplica(ratisContainer, dn1, 0, deleteCmd, newDeadline);
+    pendingOps.scheduleDeleteReplica(ecContainer, dn2, 1, ecDeleteCmd, newDeadline);
+
     List<ContainerReplicaOp> ops = pendingOps.getPendingOps(ratisContainer);
     assertEquals(1, ops.size());
     assertTrue(isOpPresent(ops, dn1, 0, DELETE));
     assertEquals(newDeadline, ops.get(0).getDeadlineEpochMillis());
+
+    List<ContainerReplicaOp> ecOps = pendingOps.getPendingOps(ecContainer);
+    assertEquals(1, ecOps.size());
+    assertTrue(isOpPresent(ecOps, dn2, 1, DELETE));
+    assertEquals(newDeadline, ecOps.get(0).getDeadlineEpochMillis());
 
     pendingOps.removeExpiredEntries();
     assertEquals(1, metrics.getReplicaDeleteTimeoutTotal());
@@ -354,7 +361,7 @@ public class TestContainerReplicaPendingOps {
       clock.set(Instant.ofEpochMilli(newDeadline + scan));
       pendingOps.removeExpiredEntries();
       assertEquals(2, metrics.getReplicaDeleteTimeoutTotal(), "RATIS timeout count after rescheduling, scan " + scan);
-      assertEquals(1, metrics.getEcReplicaDeleteTimeoutTotal(), "EC timeout count after rescheduling, scan " + scan);
+      assertEquals(2, metrics.getEcReplicaDeleteTimeoutTotal(), "EC timeout count after rescheduling, scan " + scan);
     }
   }
 
