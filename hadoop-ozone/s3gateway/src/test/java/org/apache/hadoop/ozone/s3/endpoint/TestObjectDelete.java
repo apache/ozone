@@ -26,6 +26,7 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BUCKET_OWNER_MISMATCH;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_KEY;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_UPLOAD;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEADER;
@@ -215,19 +216,20 @@ public class TestObjectDelete {
     assertNotNull(bucket.getKey("key1"));
   }
 
-  @Test
-  void testDeleteIfMatchWildcardForMissingKey() throws IOException {
+  @ParameterizedTest
+  @ValueSource(strings = {"*", "\"some-etag\""})
+  void testDeleteIfMatchForMissingKey(String ifMatch) throws IOException {
     OzoneClient client = new OzoneClientStub();
     client.getObjectStore().createS3Bucket("b1");
     HttpHeaders headers = mock(HttpHeaders.class);
-    when(headers.getHeaderString(IF_MATCH_HEADER)).thenReturn("*");
+    when(headers.getHeaderString(IF_MATCH_HEADER)).thenReturn(ifMatch);
 
     ObjectEndpoint rest = EndpointBuilder.newObjectEndpointBuilder()
         .setClient(client)
         .setHeaders(headers)
         .build();
 
-    assertErrorResponse(PRECOND_FAILED, () -> delete(rest, "b1", "missing"));
+    assertErrorResponse(NO_SUCH_KEY, () -> delete(rest, "b1", "missing"));
   }
 
   @Test

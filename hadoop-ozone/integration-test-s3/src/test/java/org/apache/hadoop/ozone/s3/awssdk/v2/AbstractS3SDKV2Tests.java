@@ -28,6 +28,7 @@ import static org.apache.http.HttpStatus.SC_OK;
 import static org.apache.http.HttpStatus.SC_PARTIAL_CONTENT;
 import static org.apache.http.HttpStatus.SC_REQUESTED_RANGE_NOT_SATISFIABLE;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1074,17 +1075,18 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         b -> b.bucket(bucketName).key(keyName)));
   }
 
-  @Test
-  public void testDeleteObjectIfMatchWildcardMissingKeyFail() {
+  @ParameterizedTest
+  @ValueSource(strings = {"*", "\"some-etag\""})
+  public void testDeleteObjectIfMatchMissingKeyFail(String ifMatch) {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();
     s3Client.createBucket(b -> b.bucket(bucketName));
 
     S3Exception exception = assertThrows(S3Exception.class,
-        () -> s3Client.deleteObject(b -> b.bucket(bucketName).key(keyName).ifMatch("*")));
+        () -> s3Client.deleteObject(b -> b.bucket(bucketName).key(keyName).ifMatch(ifMatch)));
 
-    assertEquals(412, exception.statusCode());
-    assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertEquals(404, exception.statusCode());
+    assertEquals("NoSuchKey", exception.awsErrorDetails().errorCode());
     assertThrows(NoSuchKeyException.class, () -> s3Client.headObject(
         b -> b.bucket(bucketName).key(keyName)));
   }
@@ -1116,9 +1118,9 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
 
     assertThat(response.deleted()).extracting(DeletedObject::key)
         .containsExactlyInAnyOrder("plain", "match", "wildcard", "missing");
-    assertThat(response.errors()).extracting(S3Error::key)
-        .containsExactlyInAnyOrder("overwritten", "missing-with-condition");
-    assertThat(response.errors()).extracting(S3Error::code).containsOnly("PreconditionFailed");
+    assertThat(response.errors()).extracting(S3Error::key, S3Error::code)
+        .containsExactlyInAnyOrder(tuple("overwritten", "PreconditionFailed"),
+            tuple("missing-with-condition", "NoSuchKey"));
     List<S3Object> remaining = s3Client.listObjectsV2(b -> b.bucket(bucketName)).contents();
     assertThat(remaining).extracting(S3Object::key).containsExactly("overwritten");
     assertEquals(currentETag, remaining.get(0).eTag());
@@ -1502,6 +1504,41 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertThat(remaining.versions()).isEmpty();
     assertThat(remaining.deleteMarkers()).isEmpty();
     assertThat(remaining.isTruncated()).isFalse();
+  }
+
+  @Test
+  public void testDeleteObjectsKeepsNonEmptyFsoDirectory() throws Exception {
+    final String bucketName = getBucketName();
+    final List<String> keyNames = Arrays.asList("c/d2/file1.txt", "c/other.txt");
+    createFsoBucket(bucketName);
+    keyNames.forEach(k -> s3Client.putObject(b -> b.bucket(bucketName).key(k), RequestBody.fromString("bar")));
+
+    final DeleteObjectsResponse deleted = s3Client.deleteObjects(b -> b.bucket(bucketName).delete(d -> d.objects(
+        ObjectIdentifier.builder().key("c/d2/").build(), ObjectIdentifier.builder().key("c/").build())));
+
+    assertThat(deleted.errors()).isEmpty();
+    assertThat(deleted.deleted()).extracting(DeletedObject::key).containsExactlyInAnyOrder("c/d2/", "c/");
+    for (String keyName : keyNames) {
+      assertDoesNotThrow(() -> s3Client.headObject(b -> b.bucket(bucketName).key(keyName)));
+    }
+  }
+
+  @Test
+  public void testDeleteObjectsDeletesFsoDirectoriesWithTheirContents() throws Exception {
+    final String bucketName = getBucketName();
+    createFsoBucket(bucketName);
+    for (String keyName : Arrays.asList("dir/file1.txt", "dir/sub/file2.txt")) {
+      s3Client.putObject(b -> b.bucket(bucketName).key(keyName), RequestBody.fromString("bar"));
+    }
+    final List<String> listed = s3Client.listObjectsV2(b -> b.bucket(bucketName)).contents().stream()
+        .map(S3Object::key).collect(Collectors.toList());
+    assertThat(listed).containsExactly("dir/", "dir/file1.txt", "dir/sub/", "dir/sub/file2.txt");
+
+    final DeleteObjectsResponse deleted = s3Client.deleteObjects(b -> b.bucket(bucketName).delete(d -> d.objects(
+        listed.stream().map(k -> ObjectIdentifier.builder().key(k).build()).collect(Collectors.toList()))));
+
+    assertThat(deleted.errors()).isEmpty();
+    assertThat(s3Client.listObjectsV2(b -> b.bucket(bucketName)).contents()).isEmpty();
   }
 
   @Test

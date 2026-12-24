@@ -25,6 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableSet;
@@ -68,6 +70,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 /**
@@ -439,5 +442,38 @@ public class TestVolumeSetDiskChecks {
       // Return the first 'numBadVolumes' as failed.
       return ImmutableSet.copyOf(Iterables.limit(volumes, numBadVolumes));
     }
+  }
+
+  /**
+   * Verify that volumes which already failed while the volume set was loaded
+   * count towards the failure tolerance at the next volume check, even when
+   * that check finds no new failure.
+   */
+  @ParameterizedTest
+  @CsvSource({"1, 1", "2, 0", "-1, 0"})
+  public void testVolumesFailedOnLoadCountTowardsTolerance(int tolerated, int expectedFatalCalls) throws IOException {
+    final int numVolumes = 3;
+    final int numBadVolumes = 2;
+    conf = getConfWithDataNodeDirs(numVolumes);
+    DatanodeConfiguration dnConf = conf.getObject(DatanodeConfiguration.class);
+    dnConf.setFailedDataVolumesTolerated(tolerated);
+    conf.setFromObject(dnConf);
+    // A volume root that is not a directory cannot be loaded.
+    List<String> dirs = new ArrayList<>(conf.getTrimmedStringCollection(ScmConfigKeys.HDDS_DATANODE_DIR_KEY));
+    for (String d : dirs.subList(0, numBadVolumes)) {
+      FileUtils.touch(new File(d, HddsVolume.HDDS_VOLUME_DIR));
+    }
+
+    DatanodeStateMachine datanodeStateMachineMock = mock(DatanodeStateMachine.class);
+    StateContext stateContext = new StateContext(conf, DatanodeStateMachine.DatanodeStates.getInitState(),
+        datanodeStateMachineMock, "");
+    final MutableVolumeSet volumeSet = new MutableVolumeSet(UUID.randomUUID().toString(), conf, stateContext,
+        StorageVolume.VolumeType.DATA_VOLUME, new DummyChecker(conf, new Timer(), 0));
+    assertThat(volumeSet.getFailedVolumesList()).hasSize(numBadVolumes);
+    assertThat(volumeSet.getVolumesList()).hasSize(numVolumes - numBadVolumes);
+
+    volumeSet.checkAllVolumes();
+    verify(datanodeStateMachineMock, times(expectedFatalCalls)).handleFatalVolumeFailures();
+    volumeSet.shutdown();
   }
 }

@@ -51,7 +51,6 @@ import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.RandomUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.DefaultReplicationConfig;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
@@ -210,11 +209,11 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
         ReplicationType.RATIS, THREE);
 
     int partNumber = 1;
-    Pair<String, String> partNameAndETag = uploadPart(bucket, keyName, uploadID,
+    OmMultipartCommitUploadPartInfo partNameAndETag = uploadPart(bucket, keyName, uploadID,
         partNumber, sampleData.getBytes(UTF_8));
 
     //Overwrite the part by creating part key with same part number.
-    Pair<String, String> partNameAndETagNew = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETagNew = uploadPart(bucket, keyName,
         uploadID, partNumber, "name".getBytes(UTF_8));
 
     // PartName should be same from old part Name.
@@ -225,10 +224,10 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     // So, when a part is override partNames will still be same irrespective
     // of content in ozone s3. This will make S3 Mpu completeMPU pass when
     // comparing part names and large file uploads work using aws cp.
-    assertEquals(partNameAndETag.getKey(), partNameAndETagNew.getKey());
+    assertEquals(partNameAndETag.getPartName(), partNameAndETagNew.getPartName());
 
     // ETags are not equal due to content differences
-    assertNotEquals(partNameAndETag.getValue(), partNameAndETagNew.getValue());
+    assertNotEquals(partNameAndETag.getETag(), partNameAndETagNew.getETag());
 
     // old part bytes written needs discard and have only
     // new part bytes in quota for this bucket
@@ -250,11 +249,10 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     String uploadID = multipartInfo.getUploadID();
     int partNumber = 1;
 
-    Pair<String, String> partNameAndETag = uploadPart(bucket, keyName, uploadID,
-        partNumber, data);
+    OmMultipartCommitUploadPartInfo partNameAndETag = uploadPart(bucket, keyName, uploadID, partNumber, data);
     
     Map<Integer, String> eTagsMap = new HashMap<>();
-    eTagsMap.put(partNumber, partNameAndETag.getValue());
+    eTagsMap.put(partNumber, partNameAndETag.getETag());
     bucket.completeMultipartUpload(keyName, uploadID, eTagsMap);
 
     long replicatedSize = QuotaUtil.getReplicatedSize(data.length,
@@ -270,7 +268,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
         data);
 
     eTagsMap = new HashMap<>();
-    eTagsMap.put(partNumber, partNameAndETag.getValue());
+    eTagsMap.put(partNumber, partNameAndETag.getETag());
     bucket.completeMultipartUpload(keyName, uploadID, eTagsMap);
 
     // used sized should remain same, overwrite previous upload
@@ -325,13 +323,12 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     // Upload Parts
     Map<Integer, String> eTagsMap = new TreeMap<>();
     // Uploading part 1 with less than min size
-    Pair<String, String> partNameAndETag = uploadPart(bucket, keyName, uploadID,
-        1, "data".getBytes(UTF_8));
-    eTagsMap.put(1, partNameAndETag.getValue());
+    OmMultipartCommitUploadPartInfo partNameAndETag = uploadPart(bucket, keyName, uploadID, 1, "data".getBytes(UTF_8));
+    eTagsMap.put(1, partNameAndETag.getETag());
 
     partNameAndETag = uploadPart(bucket, keyName, uploadID, 2,
             "data".getBytes(UTF_8));
-    eTagsMap.put(2, partNameAndETag.getValue());
+    eTagsMap.put(2, partNameAndETag.getETag());
 
     // Complete multipart upload
     OzoneTestUtils.expectOmException(OMException.ResultCodes.ENTITY_TOO_SMALL,
@@ -349,14 +346,12 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     Map<Integer, String> eTagsMap = new TreeMap<>();
 
     // Upload part 1 and add it to the eTagsMap for completing the upload.
-    Pair<String, String> partNameAndETag1 = uploadPart(bucket, keyName,
-        uploadID, 1, data);
-    eTagsMap.put(1, partNameAndETag1.getValue());
+    OmMultipartCommitUploadPartInfo partNameAndETag1 = uploadPart(bucket, keyName, uploadID, 1, data);
+    eTagsMap.put(1, partNameAndETag1.getETag());
 
     // Upload part 2 and add it to the eTagsMap for completing the upload.
-    Pair<String, String> partNameAndETag2 = uploadPart(bucket, keyName,
-        uploadID, 2, data);
-    eTagsMap.put(2, partNameAndETag2.getValue());
+    OmMultipartCommitUploadPartInfo partNameAndETag2 = uploadPart(bucket, keyName, uploadID, 2, data);
+    eTagsMap.put(2, partNameAndETag2.getETag());
 
     // Upload part 3 but do not add it to the eTagsMap.
     uploadPart(bucket, keyName, uploadID, 3, data);
@@ -432,7 +427,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     // directory and charges the bucket namespace quota by 1.
     String uploadID = initiateMultipartUploadWithAsserts(bucket, childKeyName,
         RATIS, ONE);
-    Pair<String, String> partNameAndETag = uploadPart(bucket, childKeyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag = uploadPart(bucket, childKeyName,
         uploadID, 1, "data".getBytes(UTF_8));
 
     // Delete the parent directory, reverting the namespace charge back to 0.
@@ -445,7 +440,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     // the now-missing parent directory in the cache (charging the namespace by
     // 1), then fails validation with INVALID_PART.
     TreeMap<Integer, String> partsMap = new TreeMap<>();
-    partsMap.put(1, partNameAndETag.getValue() + "-invalid");
+    partsMap.put(1, partNameAndETag.getETag() + "-invalid");
     OzoneTestUtils.expectOmException(OMException.ResultCodes.INVALID_PART,
         () -> completeMultipartUpload(bucket, childKeyName, uploadID,
             partsMap));
@@ -592,15 +587,11 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
         ozoneManager.getMetadataManager().getBucketTable().get(buckKey);
     BucketLayout bucketLayout = buckInfo.getBucketLayout();
 
-    String uploadID = initiateMultipartUploadWithAsserts(bucket, keyName, RATIS,
-        ONE);
-    Pair<String, String> partNameAndETag = uploadPart(bucket, keyName, uploadID,
-        1, "data".getBytes(UTF_8));
+    String uploadID = initiateMultipartUploadWithAsserts(bucket, keyName, RATIS, ONE);
+    OmMultipartCommitUploadPartInfo partNameAndETag = uploadPart(bucket, keyName, uploadID, 1, "data".getBytes(UTF_8));
 
-    OMMetadataManager metadataMgr =
-        cluster.getOzoneManager().getMetadataManager();
-    String multipartKey = verifyUploadedPart(uploadID, partNameAndETag.getKey(),
-        metadataMgr);
+    OMMetadataManager metadataMgr = cluster.getOzoneManager().getMetadataManager();
+    String multipartKey = verifyUploadedPart(uploadID, partNameAndETag.getPartName(), metadataMgr);
 
     bucket.abortMultipartUpload(keyName, uploadID);
 
@@ -626,17 +617,17 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     Map<Integer, String> partsMap = new TreeMap<>();
     String uploadID = initiateMultipartUploadWithAsserts(bucket, keyName, RATIS,
         ONE);
-    Pair<String, String> partNameAndETag1 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag1 = uploadPart(bucket, keyName,
         uploadID, 1, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(1, partNameAndETag1.getKey());
+    partsMap.put(1, partNameAndETag1.getPartName());
 
-    Pair<String, String> partNameAndETag2 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag2 = uploadPart(bucket, keyName,
         uploadID, 2, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(2, partNameAndETag2.getKey());
+    partsMap.put(2, partNameAndETag2.getPartName());
 
-    Pair<String, String> partNameAndETag3 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag3 = uploadPart(bucket, keyName,
         uploadID, 3, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(3, partNameAndETag3.getKey());
+    partsMap.put(3, partNameAndETag3.getPartName());
 
     OzoneMultipartUploadPartListParts ozoneMultipartUploadPartListParts =
         bucket.listParts(keyName, uploadID, 0, 3);
@@ -764,17 +755,17 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     Map<Integer, String> partsMap = new TreeMap<>();
     String uploadID = initiateMultipartUploadWithAsserts(bucket, keyName, RATIS,
         ONE);
-    Pair<String, String> partNameAndETag1 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag1 = uploadPart(bucket, keyName,
         uploadID, 1, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(1, partNameAndETag1.getKey());
+    partsMap.put(1, partNameAndETag1.getPartName());
 
-    Pair<String, String> partNameAndETag2 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag2 = uploadPart(bucket, keyName,
         uploadID, 2, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(2, partNameAndETag2.getKey());
+    partsMap.put(2, partNameAndETag2.getPartName());
 
-    Pair<String, String> partNameAndETag3 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag3 = uploadPart(bucket, keyName,
         uploadID, 3, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(3, partNameAndETag3.getKey());
+    partsMap.put(3, partNameAndETag3.getPartName());
 
     OzoneMultipartUploadPartListParts ozoneMultipartUploadPartListParts =
         bucket.listParts(keyName, uploadID, 0, 2);
@@ -1005,17 +996,17 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     Map<Integer, String> partsMap = new TreeMap<>();
     String uploadID = initiateMultipartUpload(s3Bucket, keyName, RATIS,
             ONE);
-    Pair<String, String> partNameAndETag1 = uploadPart(s3Bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag1 = uploadPart(s3Bucket, keyName,
             uploadID, 1, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 97));
-    partsMap.put(1, partNameAndETag1.getKey());
+    partsMap.put(1, partNameAndETag1.getPartName());
 
-    Pair<String, String> partNameAndETag2 = uploadPart(s3Bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag2 = uploadPart(s3Bucket, keyName,
             uploadID, 2, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 97));
-    partsMap.put(2, partNameAndETag2.getKey());
+    partsMap.put(2, partNameAndETag2.getPartName());
 
-    Pair<String, String> partNameAndETag3 = uploadPart(s3Bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag3 = uploadPart(s3Bucket, keyName,
             uploadID, 3, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 97));
-    partsMap.put(3, partNameAndETag3.getKey());
+    partsMap.put(3, partNameAndETag3.getPartName());
 
     s3Bucket.completeMultipartUpload(keyName, uploadID, partsMap);
 
@@ -1036,17 +1027,17 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     Map<Integer, String> partsMap = new TreeMap<>();
     String uploadID = initiateMultipartUpload(s3Bucket, keyName, RATIS,
             ONE);
-    Pair<String, String> partNameAndETag1 = uploadPart(s3Bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag1 = uploadPart(s3Bucket, keyName,
             uploadID, 1, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 97));
-    partsMap.put(1, partNameAndETag1.getKey());
+    partsMap.put(1, partNameAndETag1.getPartName());
 
-    Pair<String, String> partNameAndETag2 = uploadPart(s3Bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag2 = uploadPart(s3Bucket, keyName,
             uploadID, 2, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 97));
-    partsMap.put(2, partNameAndETag2.getKey());
+    partsMap.put(2, partNameAndETag2.getPartName());
 
-    Pair<String, String> partNameAndETag3 = uploadPart(s3Bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag3 = uploadPart(s3Bucket, keyName,
             uploadID, 3, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 97));
-    partsMap.put(3, partNameAndETag3.getKey());
+    partsMap.put(3, partNameAndETag3.getPartName());
 
     s3Bucket.completeMultipartUpload(keyName, uploadID, partsMap);
 
@@ -1073,17 +1064,17 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     Map<Integer, String> partsMap = new TreeMap<>();
     String uploadID = initiateMultipartUpload(s3Bucket, keyName, RATIS,
             ONE);
-    Pair<String, String> partNameAndETag1 = uploadPart(s3Bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag1 = uploadPart(s3Bucket, keyName,
             uploadID, 1, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 97));
-    partsMap.put(1, partNameAndETag1.getKey());
+    partsMap.put(1, partNameAndETag1.getPartName());
 
-    Pair<String, String> partNameAndETag2 = uploadPart(s3Bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag2 = uploadPart(s3Bucket, keyName,
             uploadID, 2, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 97));
-    partsMap.put(2, partNameAndETag2.getKey());
+    partsMap.put(2, partNameAndETag2.getPartName());
 
-    Pair<String, String> partNameAndETag3 = uploadPart(s3Bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag3 = uploadPart(s3Bucket, keyName,
             uploadID, 3, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 97));
-    partsMap.put(3, partNameAndETag3.getKey());
+    partsMap.put(3, partNameAndETag3.getPartName());
 
     s3Bucket.completeMultipartUpload(keyName, uploadID, partsMap);
 
@@ -1104,19 +1095,18 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     Map<Integer, String> partsMap = new TreeMap<>();
     String uploadID = initiateMultipartUpload(s3Bucket, keyName, RATIS,
             ONE);
-    Pair<String, String> partNameAndETag1 = uploadPart(s3Bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag1 = uploadPart(s3Bucket, keyName,
             uploadID, 1, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 97));
-    partsMap.put(1, partNameAndETag1.getKey());
+    partsMap.put(1, partNameAndETag1.getPartName());
 
     // Part 2 is uploaded but deliberately omitted from the completion below.
     uploadPart(s3Bucket, keyName, uploadID, 2,
             generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 98));
 
     byte[] part3Data = "third part".getBytes(UTF_8);
-    Pair<String, String> partNameAndETag3 = uploadPart(s3Bucket, keyName,
-            uploadID, 3, part3Data);
+    OmMultipartCommitUploadPartInfo partNameAndETag3 = uploadPart(s3Bucket, keyName, uploadID, 3, part3Data);
     // Complete with non-contiguous part numbers {1, 3}, omitting part 2.
-    partsMap.put(3, partNameAndETag3.getKey());
+    partsMap.put(3, partNameAndETag3.getPartName());
 
     s3Bucket.completeMultipartUpload(keyName, uploadID, partsMap);
 
@@ -1217,7 +1207,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
     return multipartInfo.getUploadID();
   }
 
-  private Pair<String, String> uploadPart(OzoneBucket oBucket, String kName,
+  private OmMultipartCommitUploadPartInfo uploadPart(OzoneBucket oBucket, String kName,
                                           String uploadID, int partNumber,
                                           byte[] data)
       throws IOException, NoSuchAlgorithmException {
@@ -1237,8 +1227,7 @@ public abstract class TestOzoneClientMultipartUploadWithFSO implements ClusterFo
 
     assertNotNull(omMultipartCommitUploadPartInfo.getPartName());
 
-    return Pair.of(omMultipartCommitUploadPartInfo.getPartName(),
-        omMultipartCommitUploadPartInfo.getETag());
+    return omMultipartCommitUploadPartInfo;
   }
 
   private void completeMultipartUpload(OzoneBucket oBucket, String kName,

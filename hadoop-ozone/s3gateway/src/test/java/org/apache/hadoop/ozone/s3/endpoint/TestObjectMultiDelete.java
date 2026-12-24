@@ -31,6 +31,7 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_DIGEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_KEY;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.NULL_VERSION_ID;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.parseETag;
@@ -244,7 +245,8 @@ public class TestObjectMultiDelete {
 
     assertEquals(0, response.getDeletedObjects().size());
     assertEquals(1, response.getErrors().size());
-    assertEquals(PRECOND_FAILED.getCode(), response.getErrors().get(0).getCode());
+    assertEquals(NO_SUCH_KEY.getCode(), response.getErrors().get(0).getCode());
+    assertEquals(NO_SUCH_KEY.getErrorMessage(), response.getErrors().get(0).getMessage());
   }
 
   @Test
@@ -266,7 +268,7 @@ public class TestObjectMultiDelete {
     assertEquals("key1", response.getDeletedObjects().get(0).getKey());
     assertEquals(1, response.getErrors().size());
     assertEquals("missing-key", response.getErrors().get(0).getKey());
-    assertEquals(PRECOND_FAILED.getCode(), response.getErrors().get(0).getCode());
+    assertEquals(NO_SUCH_KEY.getCode(), response.getErrors().get(0).getCode());
     assertTrue(listKeyNames(bucket).contains("key2"));
     assertTrue(listKeyNames(bucket).contains("key3"));
   }
@@ -315,7 +317,8 @@ public class TestObjectMultiDelete {
     assertThat(response.getErrors()).extracting(MultiDeleteResponse.Error::getKey)
         .containsExactly("key1", "key3", "no-etag", "missing");
     assertThat(response.getErrors()).extracting(MultiDeleteResponse.Error::getCode)
-        .containsOnly(PRECOND_FAILED.getCode());
+        .containsExactly(PRECOND_FAILED.getCode(), PRECOND_FAILED.getCode(), PRECOND_FAILED.getCode(),
+            NO_SUCH_KEY.getCode());
     assertEquals(NULL_VERSION_ID, response.getErrors().get(0).getVersionId());
     assertThat(listKeyNames(bucket)).containsExactlyInAnyOrder("key1", "key3", "no-etag");
   }
@@ -340,7 +343,7 @@ public class TestObjectMultiDelete {
     assertThat(response.getErrors()).extracting(MultiDeleteResponse.Error::getKey,
         MultiDeleteResponse.Error::getVersionId, MultiDeleteResponse.Error::getCode)
         .containsExactly(tuple("key1", NULL_VERSION_ID, PRECOND_FAILED.getCode()),
-            tuple("key1", null, PRECOND_FAILED.getCode()));
+            tuple("key1", null, NO_SUCH_KEY.getCode()));
     assertThat(listKeyNames(bucket)).doesNotContain("key1");
   }
 

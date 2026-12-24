@@ -226,6 +226,9 @@ public class MutableVolumeSet implements VolumeSet {
     if (!failedVolumes.isEmpty()) {
       LOG.error("checkAllVolumes got {} failed volumes - {}", failedVolumes.size(), failedVolumes);
       handleVolumeFailures(failedVolumes);
+    } else if (!hasEnoughVolumes()) {
+      // Volumes may have failed outside a volume check, for example while the volume set is loaded.
+      context.getParent().handleFatalVolumeFailures();
     } else {
       LOG.debug("checkAllVolumes encountered no failures");
     }

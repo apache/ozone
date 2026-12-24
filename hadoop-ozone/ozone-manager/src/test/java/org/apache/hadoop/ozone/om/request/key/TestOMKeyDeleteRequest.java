@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -303,6 +304,7 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
         .get(ozoneKey));
   }
 
+  /** A wildcard asks only whether the key exists, so a key written without an ETag (e.g. through ofs) matches it. */
   @Test
   public void testValidateAndUpdateCacheWithExpectedWildcardETag()
       throws Exception {
@@ -319,10 +321,41 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
     OMClientResponse omClientResponse =
         omKeyDeleteRequest.validateAndUpdateCache(ozoneManager, 100L);
 
-    assertEquals(OzoneManagerProtocolProtos.Status.ETAG_NOT_AVAILABLE,
+    assertEquals(OzoneManagerProtocolProtos.Status.OK,
         omClientResponse.getOMResponse().getStatus());
-    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout())
-        .get(ozoneKey));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey));
+  }
+
+  /**
+   * A key ending with {@code /} is a directory marker. A wildcard does not match it without an ETag; directory markers
+   * are left to HDDS-18188.
+   */
+  @Test
+  public void testValidateAndUpdateCacheWithExpectedWildcardETagOnDirectoryMarker() throws Exception {
+    assumeFalse(getBucketLayout().isFileSystemOptimized(), "FSO resolves the marker to a directory");
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+
+    String marker = "dir/";
+    String ozoneKey = addKeyToTable(marker);
+
+    OMClientResponse omClientResponse = getOmKeyDeleteRequest(doPreExecute(createDeleteKeyRequest(marker, "*")))
+        .validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.ETAG_NOT_AVAILABLE, omClientResponse.getOMResponse().getStatus());
+    assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey));
+  }
+
+  @Test
+  public void testValidateAndUpdateCacheWithExpectedWildcardETagOnKeyWithETag() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+
+    String ozoneKey = addKeyToTableWithETag("actual-etag");
+
+    OMClientResponse omClientResponse = getOmKeyDeleteRequest(doPreExecute(createDeleteKeyRequestWithExpectedETag("*")))
+        .validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, omClientResponse.getOMResponse().getStatus());
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey));
   }
 
   @Test

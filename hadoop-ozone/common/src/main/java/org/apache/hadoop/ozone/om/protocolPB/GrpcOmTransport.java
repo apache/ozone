@@ -20,7 +20,6 @@ package org.apache.hadoop.ozone.om.protocolPB;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_MAXIMUM_RESPONSE_LENGTH_DEFAULT;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.google.protobuf.RpcController;
 import com.google.protobuf.ServiceException;
 import java.io.IOException;
@@ -49,10 +48,10 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRespo
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ratis.thirdparty.io.grpc.Channel;
 import org.apache.ratis.thirdparty.io.grpc.Context;
-import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.apache.ratis.thirdparty.io.grpc.netty.GrpcSslContexts;
+import org.apache.ratis.thirdparty.io.grpc.netty.InternalNettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.netty.handler.ssl.SslContextBuilder;
 import org.slf4j.Logger;
@@ -116,11 +115,14 @@ public class GrpcOmTransport implements OmTransport {
     this.rpcProxy = OzoneManagerProtocolPB.newProxy(followerReadFailoverProxyProvider, maxFailovers);
   }
 
-  private ManagedChannel createChannel(InetSocketAddress address) {
+  Channel createChannel(InetSocketAddress address) {
     NettyChannelBuilder channelBuilder =
         NettyChannelBuilder.forAddress(address.getHostString(), address.getPort())
             .proxyDetector(uri -> null)
             .maxInboundMessageSize(maxSize);
+    // grpc-census is not bundled in ratis-thirdparty, so the lookup in build() always fails and is not cached.
+    InternalNettyChannelBuilder.setStatsEnabled(channelBuilder, false);
+    InternalNettyChannelBuilder.setTracingEnabled(channelBuilder, false);
 
     if (secConfig.isSecurityEnabled() && secConfig.isGrpcTlsEnabled()) {
       try {
@@ -216,27 +218,11 @@ public class GrpcOmTransport implements OmTransport {
     }
   }
 
-  @VisibleForTesting
-  public void startClient(Channel testChannel) {
-    for (String nodeId : omFailoverProxyProvider.getOMProxyMap().getNodeIds()) {
-      startClient(nodeId, testChannel);
-    }
+  public GrpcOMFailoverProxyProvider getOmFailoverProxyProvider() {
+    return omFailoverProxyProvider;
   }
 
-  @VisibleForTesting
-  public void startClient(String nodeId, Channel testChannel) {
-    omFailoverProxyProvider.setChannelForTesting(nodeId, testChannel);
+  public OMFollowerReadFailoverProxyProvider getOmFollowerReadFailoverProxyProvider() {
+    return followerReadFailoverProxyProvider;
   }
-
-  @VisibleForTesting
-  public void changeFollowerReadInitialProxy(String nodeId) {
-    followerReadFailoverProxyProvider.changeInitialProxyForTest(nodeId);
-  }
-
-  @VisibleForTesting
-  public void changeLeaderProxyForTest(String nodeId) {
-    omFailoverProxyProvider.setNextOmProxy(nodeId);
-    omFailoverProxyProvider.performFailover(null);
-  }
-
 }

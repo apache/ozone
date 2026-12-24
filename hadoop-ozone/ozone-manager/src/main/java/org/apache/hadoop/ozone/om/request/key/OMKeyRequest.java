@@ -1475,6 +1475,16 @@ public abstract class OMKeyRequest extends OMClientRequest {
   }
 
   /**
+   * If-Match {@code *} asks only whether a file exists, so an existing file without an ETag (e.g. written through ofs)
+   * matches it. A directory or a key ending with {@code /} does not.
+   */
+  protected static boolean matchesWildcardWithoutETag(String expectedETag, OmKeyInfo dbKeyInfo, String keyName,
+      boolean isDirectory) {
+    return "*".equals(expectedETag) && dbKeyInfo != null && !dbKeyInfo.hasEtag() && !isDirectory
+        && OzoneFSUtils.isFile(keyName);
+  }
+
+  /**
    * Validates that the existing key was last modified in the same second as the expected modification time.
    * Skips the check when the request was prepared by a leader at an apparent version before
    * {@link OzoneManagerVersion#CONDITIONAL_DELETE_BY_MODIFICATION_TIME}, so upgraded followers and log replay match
