@@ -113,7 +113,7 @@ class BucketObjectLockHandler extends BucketOperationHandler {
     }
 
     BucketRetention defaultRetention = configuration.toBucketRetention(bucketName);
-    if (!defaultRetention.isEmpty()) {
+    if (defaultRetention != null) {
       try {
         RetentionUtil.validateBucketRetention(defaultRetention);
       } catch (OMException e) {

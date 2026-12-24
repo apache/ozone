@@ -3714,7 +3714,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       throw ex;
     }
     AUDIT.logReadSuccess(buildAuditMessageForSuccess(OMAction.GET_BUCKET_OBJECT_LOCK_CONFIG, auditMap));
-    return retention == null ? BucketRetention.empty() : retention;
+    return retention;
   }
 
   /**
