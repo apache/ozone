@@ -557,18 +557,23 @@ public class DiskBalancerService extends BackgroundService {
         tempContainerData.setState(State.RECOVERING);
         // update tempContainerData volume to point to destVolume
         tempContainerData.setVolume(destVolume);
+        // If the move stops after step 3, the next start loads the copy from this file, so its paths must be
+        // those of the copy and not of the source replica.
+        String idDir = VersionedDatanodeFeatures.ScmHA.chooseContainerPathID(
+            destVolume, destVolume.getClusterID());
+        String destDir = KeyValueContainerLocationUtil.getBaseContainerLocation(
+            destVolume.getHddsRootDir().toString(), idDir, containerId);
+        ((KeyValueContainerData) tempContainerData).setMetadataPath(
+            KeyValueContainerLocationUtil.getContainerMetaDataPath(destDir).getPath());
+        tempContainerData.setChunksPath(
+            KeyValueContainerLocationUtil.getChunksLocationPath(destDir).getPath());
         // overwrite the .container file with the new state.
         ContainerDataYaml.createContainerFile(tempContainerData, tempContainerFile);
         // reset to original state
         tempContainerData.setState(originalState);
 
         // Step 3: Move container directory to final place on new volume and import
-        String idDir = VersionedDatanodeFeatures.ScmHA.chooseContainerPathID(
-            destVolume, destVolume.getClusterID());
-        diskBalancerDestDir =
-            Paths.get(KeyValueContainerLocationUtil.getBaseContainerLocation(
-                destVolume.getHddsRootDir().toString(), idDir,
-                containerData.getContainerID()));
+        diskBalancerDestDir = Paths.get(destDir);
         if (!Files.exists(diskBalancerDestDir)) {
           Files.createDirectories(diskBalancerDestDir);
         }

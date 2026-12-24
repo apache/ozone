@@ -65,6 +65,7 @@ import org.apache.hadoop.hdds.fs.MockSpaceUsageCheckFactory;
 import org.apache.hadoop.hdds.fs.SpaceUsageCheckFactory;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto.State;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
@@ -77,6 +78,8 @@ import org.apache.hadoop.ozone.container.ContainerTestHelper;
 import org.apache.hadoop.ozone.container.checksum.ContainerChecksumTreeManager;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerMetrics;
+import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
+import org.apache.hadoop.ozone.container.common.impl.ContainerData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerDataYaml;
 import org.apache.hadoop.ozone.container.common.impl.ContainerImplTestUtils;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
@@ -113,6 +116,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -839,6 +843,45 @@ public class TestDiskBalancerTask {
   }
 
   /**
+   * A move that stops after the copy reached its final directory leaves a RECOVERING copy on the destination volume.
+   * The next start must handle that copy in its own directory, in either volume order: the source replica stays
+   * CLOSED on disk, a Ratis copy is removed and an EC copy is marked UNHEALTHY.
+   */
+  @ParameterizedTest
+  @CsvSource({"RATIS, true", "RATIS, false", "EC, true", "EC, false"})
+  public void testRestartAfterStoppedMoveKeepsSourceReplica(ReplicationType replicationType, boolean sourceReadFirst)
+      throws Exception {
+    createContainer(CONTAINER_ID, sourceVolume, State.CLOSED, replicationType);
+    // A failed import leaves the same files as a datanode stop between the directory move and the import.
+    ContainerController controller = spy(ozoneContainer.getController());
+    doThrow(new IOException("import failed")).when(controller).importContainer(any(ContainerData.class));
+    when(ozoneContainer.getController()).thenReturn(controller);
+
+    getTask().call();
+    assertEquals(1, diskBalancerService.getMetrics().getFailureCount());
+    assertEquals(State.RECOVERING, readContainerFileState(destVolume));
+
+    ContainerSet restartedContainerSet =
+        ContainerImplTestUtils.newContainerSet(1000, containerSet.getContainerMetadataStore());
+    List<HddsVolume> readOrder = sourceReadFirst
+        ? Arrays.asList(sourceVolume, destVolume)
+        : Arrays.asList(destVolume, sourceVolume);
+    for (HddsVolume volume : readOrder) {
+      new ContainerReader(volumeSet, volume, restartedContainerSet, conf, true).run();
+    }
+
+    assertEquals(State.CLOSED, readContainerFileState(sourceVolume));
+    if (replicationType == ReplicationType.RATIS) {
+      assertFalse(containerDir(destVolume).exists());
+      Container<?> reloadedContainer = restartedContainerSet.getContainer(CONTAINER_ID);
+      assertEquals(sourceVolume, reloadedContainer.getContainerData().getVolume());
+      assertEquals(State.CLOSED, reloadedContainer.getContainerState());
+    } else {
+      assertEquals(State.UNHEALTHY, readContainerFileState(destVolume));
+    }
+  }
+
+  /**
    * Testing that invalid states are correctly rejected.
    */
   @ParameterizedTest
@@ -986,9 +1029,15 @@ public class TestDiskBalancerTask {
 
   private KeyValueContainer createContainer(long containerId, HddsVolume vol, State state)
       throws IOException {
+    return createContainer(containerId, vol, state, ReplicationType.RATIS);
+  }
+
+  private KeyValueContainer createContainer(long containerId, HddsVolume vol, State state,
+      ReplicationType replicationType) throws IOException {
     KeyValueContainerData containerData = new KeyValueContainerData(
         containerId, ContainerLayoutVersion.FILE_PER_BLOCK, CONTAINER_SIZE,
-        UUID.randomUUID().toString(), datanodeUuid);
+        UUID.randomUUID().toString(), datanodeUuid, replicationType,
+        replicationType == ReplicationType.EC ? 1 : 0);
     containerData.setState(state);
     containerData.getStatistics().setBlockBytesForTesting(CONTAINER_SIZE);
 
@@ -1012,6 +1061,11 @@ public class TestDiskBalancerTask {
   private File containerDir(HddsVolume volume) {
     return new File(KeyValueContainerLocationUtil.getBaseContainerLocation(
         volume.getHddsRootDir().toString(), scmId, CONTAINER_ID));
+  }
+
+  private State readContainerFileState(HddsVolume volume) throws IOException {
+    File containerFile = ContainerUtils.getContainerFile(containerDir(volume));
+    return containerFile.exists() ? ContainerDataYaml.readContainerFile(containerFile).getState() : null;
   }
 
   private ContainerProtos.ContainerCommandRequestProto getBlockRequest(long localId) {
