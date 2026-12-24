@@ -359,7 +359,7 @@ class TestOzoneManagerDoubleBuffer {
         final TermIndex termIndex = TransactionInfo.getTermIndex(index);
         // transaction 5 stands for one that no client call is known for
         if (index != 5) {
-          buffer.setInvocation(termIndex, ClientInvocationId.valueOf(clientId, index));
+          buffer.getRetryCacheTableWriter().setInvocation(termIndex, ClientInvocationId.valueOf(clientId, index));
         }
         // transaction 7 carries a secret in its reply, and transaction 8 comes from one of OM's own services
         final OzoneManagerProtocolProtos.Type type = index == 7 ? OzoneManagerProtocolProtos.Type.GetS3Secret

@@ -143,6 +143,7 @@ public class TestOzoneManagerStateMachine {
     ExitUtils.disableSystemExit();
     om = mock(OzoneManager.class);
     doubleBuffer = mock(OzoneManagerDoubleBuffer.class);
+    when(doubleBuffer.getRetryCacheTableWriter()).thenReturn(new RetryCacheTableWriter(null, 0));
     handler = mock(RequestHandler.class);
     executor = Executors.newSingleThreadExecutor();
     serviceManager = mock(OMServiceManager.class);
@@ -1309,7 +1310,9 @@ public class TestOzoneManagerStateMachine {
   @Test
   public void testPersistedRepliesDisabled(@TempDir Path tmpDir) throws Exception {
     final OzoneConfiguration conf = new OzoneConfiguration();
-    conf.setInt(OMConfigKeys.OZONE_OM_RATIS_SERVER_RETRY_CACHE_PERSISTED_COUNT_KEY, 0);
+    final OzoneManagerRatisServerConfig ratisServerConfig = conf.getObject(OzoneManagerRatisServerConfig.class);
+    ratisServerConfig.setRetryCachePersistedCount(0);
+    conf.setFromObject(ratisServerConfig);
     final ClientInvocationId invocationId = ClientInvocationId.valueOf(ClientId.randomId(), 7);
     final OMResponse reply = OMResponse.newBuilder()
         .setCmdType(Type.RenameKey).setStatus(OzoneManagerProtocolProtos.Status.OK).build();

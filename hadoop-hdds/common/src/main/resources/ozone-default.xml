@@ -2377,18 +2377,6 @@
   </property>
 
   <property>
-    <name>ozone.om.ratis.server.retry.cache.persisted.count</name>
-    <value>10000</value>
-    <tag>OZONE, OM, RATIS, MANAGEMENT</tag>
-    <description>The number of most recent transactions whose reply OM also keeps in its DB.
-      The retry cache of OM's ratis server is lost when the OM stops. With these replies, a retry
-      of a call that was applied before a restart is still answered with the original reply
-      instead of being applied a second time. The OM keeps between one and two times this many
-      replies. Set to 0 to disable.
-    </description>
-  </property>
-
-  <property>
     <name>ozone.om.ratis.minimum.timeout</name>
     <value>5s</value>
     <tag>OZONE, OM, RATIS, MANAGEMENT</tag>

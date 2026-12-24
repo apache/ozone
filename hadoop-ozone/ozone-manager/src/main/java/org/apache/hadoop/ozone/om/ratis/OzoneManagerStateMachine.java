@@ -489,7 +489,8 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
         ozoneManagerDoubleBuffer.acquireUnFlushedTransactions(1);
         // Prepare is not added to the double buffer (see RequestHandler#handleWriteRequest), so its reply is not kept.
         if (!trx.getStateMachineLogEntry().getClientId().isEmpty() && request.getCmdType() != Type.Prepare) {
-          ozoneManagerDoubleBuffer.setInvocation(termIndex, ClientInvocationId.valueOf(trx.getStateMachineLogEntry()));
+          ozoneManagerDoubleBuffer.getRetryCacheTableWriter()
+              .setInvocation(termIndex, ClientInvocationId.valueOf(trx.getStateMachineLogEntry()));
         }
       } catch (Exception ex) {
         exitApplyTransaction(span, ex);
@@ -506,7 +507,7 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
           }
         }, executorService);
       } catch (RuntimeException ex) {
-        ozoneManagerDoubleBuffer.removeInvocation(termIndex);
+        ozoneManagerDoubleBuffer.getRetryCacheTableWriter().removeInvocation(termIndex);
         ozoneManagerDoubleBuffer.releaseUnFlushedTransactions(1);
         exitApplyTransaction(span, ex);
         throw ex;
@@ -637,9 +638,8 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
         .setMaxUnFlushedTransactionCount(maxUnFlushedTransactionCount)
         .setThreadPrefix(threadPrefix)
         .setS3SecretManager(ozoneManager.getS3SecretManager())
-        .setRetryCachePersistedCount(ozoneManager.getConfiguration().getInt(
-            OMConfigKeys.OZONE_OM_RATIS_SERVER_RETRY_CACHE_PERSISTED_COUNT_KEY,
-            OMConfigKeys.OZONE_OM_RATIS_SERVER_RETRY_CACHE_PERSISTED_COUNT_DEFAULT))
+        .setRetryCachePersistedCount(ozoneManager.getConfiguration().getObject(OzoneManagerRatisServerConfig.class)
+            .getRetryCachePersistedCount())
         .build()
         .start();
   }
@@ -816,8 +816,8 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
    */
   private void loadPersistedReplies() throws IOException {
     final Table<Long, PersistedRetryCacheEntry> table = ozoneManager.getMetadataManager().getRetryCacheTable();
-    if (ozoneManager.getConfiguration().getInt(OMConfigKeys.OZONE_OM_RATIS_SERVER_RETRY_CACHE_PERSISTED_COUNT_KEY,
-        OMConfigKeys.OZONE_OM_RATIS_SERVER_RETRY_CACHE_PERSISTED_COUNT_DEFAULT) <= 0) {
+    if (ozoneManager.getConfiguration().getObject(OzoneManagerRatisServerConfig.class)
+        .getRetryCachePersistedCount() <= 0) {
       // Disabled: drop what an earlier run kept, so it is neither served now nor if this is enabled again.
       try {
         if (!table.isEmpty()) {
