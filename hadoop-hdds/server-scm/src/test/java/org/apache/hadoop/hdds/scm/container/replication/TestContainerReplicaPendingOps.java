@@ -343,10 +343,10 @@ public class TestContainerReplicaPendingOps {
     pendingOps.scheduleDeleteReplica(ratisContainer, dn1, 0, deleteCmd, newDeadline);
     pendingOps.scheduleDeleteReplica(ecContainer, dn2, 1, ecDeleteCmd, newDeadline);
 
-    List<ContainerReplicaOp> ops = pendingOps.getPendingOps(ratisContainer);
-    assertEquals(1, ops.size());
-    assertTrue(isOpPresent(ops, dn1, 0, DELETE));
-    assertEquals(newDeadline, ops.get(0).getDeadlineEpochMillis());
+    List<ContainerReplicaOp> ratisOps = pendingOps.getPendingOps(ratisContainer);
+    assertEquals(1, ratisOps.size());
+    assertTrue(isOpPresent(ratisOps, dn1, 0, DELETE));
+    assertEquals(newDeadline, ratisOps.get(0).getDeadlineEpochMillis());
 
     List<ContainerReplicaOp> ecOps = pendingOps.getPendingOps(ecContainer);
     assertEquals(1, ecOps.size());
