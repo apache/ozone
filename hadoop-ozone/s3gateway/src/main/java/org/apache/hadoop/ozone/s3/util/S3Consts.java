@@ -135,6 +135,9 @@ public final class S3Consts {
    */
   public static final int S3_DELETE_OBJECTS_MAX_BODY_SIZE = 8 * 1024 * 1024;
 
+  /** Maximum request body size, in bytes, of the Object Lock XML APIs. */
+  public static final int S3_OBJECT_LOCK_MAX_BODY_SIZE = 64 * 1024;
+
   /** Version ID of an object in a bucket that never had versioning enabled. */
   public static final String NULL_VERSION_ID = "null";
 

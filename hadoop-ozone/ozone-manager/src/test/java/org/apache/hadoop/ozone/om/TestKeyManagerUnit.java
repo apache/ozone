@@ -68,6 +68,7 @@ import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.protocol.ScmBlockLocationProtocol;
 import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInterface;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -691,6 +692,57 @@ class TestKeyManagerUnit extends OzoneTestBase {
         OMRequestTestUtils.createOmKeyInfo(volume, bucket, key,
             RatisReplicationConfig.getInstance(ReplicationFactor.THREE)).setRetention(retention).build());
     return new Builder().setVolumeName(volume).setBucketName(bucket).setKeyName(key).build();
+  }
+
+  @Test
+  public void testGetObjectLegalHold() throws IOException {
+    OmKeyArgs keyArgs = insertKeyWithLegalHold(true, null, true);
+    assertTrue(keyManager.getObjectLegalHold(keyArgs, resolveBucket(keyArgs)));
+
+    keyArgs = insertKeyWithLegalHold(true, null, false);
+    assertFalse(keyManager.getObjectLegalHold(keyArgs, resolveBucket(keyArgs)));
+  }
+
+  @Test
+  public void testGetObjectLegalHoldFailures() throws IOException {
+    OmKeyArgs bucketWithoutObjectLock = insertKeyWithLegalHold(false, null, true);
+    assertGetObjectLegalHoldFails(OMException.ResultCodes.INVALID_REQUEST, bucketWithoutObjectLock);
+    // AWS S3 returns InvalidRequest for a missing key in such a bucket too.
+    OmKeyArgs missingKeyWithoutObjectLock = bucketWithoutObjectLock.toBuilder().setKeyName("missing").build();
+    assertGetObjectLegalHoldFails(OMException.ResultCodes.INVALID_REQUEST, missingKeyWithoutObjectLock);
+
+    OmKeyArgs keyWithoutLegalHold = insertKeyWithLegalHold(true, null, null);
+    assertGetObjectLegalHoldFails(OMException.ResultCodes.KEY_LEGAL_HOLD_NOT_FOUND, keyWithoutLegalHold);
+
+    // A retention is not a legal hold.
+    OmKeyArgs keyWithOnlyRetention = insertKeyWithLegalHold(true,
+        new ObjectRetention(RetentionMode.GOVERNANCE, Time.now(), null), null);
+    assertGetObjectLegalHoldFails(OMException.ResultCodes.KEY_LEGAL_HOLD_NOT_FOUND, keyWithOnlyRetention);
+
+    OmKeyArgs missingKey = keyWithoutLegalHold.toBuilder().setKeyName("missing").build();
+    assertGetObjectLegalHoldFails(OMException.ResultCodes.KEY_NOT_FOUND, missingKey);
+
+    OmKeyArgs missingBucket = keyWithoutLegalHold.toBuilder().setBucketName("missing").build();
+    assertGetObjectLegalHoldFails(OMException.ResultCodes.BUCKET_NOT_FOUND, missingBucket);
+  }
+
+  private void assertGetObjectLegalHoldFails(OMException.ResultCodes expected, OmKeyArgs keyArgs) {
+    OMException e = assertThrows(OMException.class,
+        () -> keyManager.getObjectLegalHold(keyArgs, resolveBucket(keyArgs)));
+    assertEquals(expected, e.getResult());
+  }
+
+  // legalHold is null for a key that never had a legal hold.
+  private OmKeyArgs insertKeyWithLegalHold(boolean objectLockEnabled, ObjectRetention retention, Boolean legalHold)
+      throws IOException {
+    OmKeyArgs keyArgs = insertKeyWithRetention(objectLockEnabled, retention);
+    if (legalHold != null) {
+      Table<String, OmKeyInfo> keyTable = metadataManager.getKeyTable(BucketLayout.DEFAULT);
+      String ozoneKey = metadataManager.getOzoneKey(keyArgs.getVolumeName(), keyArgs.getBucketName(),
+          keyArgs.getKeyName());
+      keyTable.put(ozoneKey, keyTable.get(ozoneKey).toBuilder().setLegalHold(legalHold).build());
+    }
+    return keyArgs;
   }
 
   @Test

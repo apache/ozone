@@ -23,6 +23,7 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARG
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CHECKSUM_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.S3_OBJECT_LOCK_MAX_BODY_SIZE;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -45,8 +46,6 @@ import org.apache.ratis.util.MemoizedSupplier;
  * Handles GET and PUT requests for the bucket Object Lock subresource.
  */
 class BucketObjectLockHandler extends BucketOperationHandler {
-
-  static final int MAX_BODY_BYTES = 64 * 1024;
 
   private static final Supplier<MessageUnmarshaller<ObjectLockConfiguration>> UNMARSHALLER =
       MemoizedSupplier.valueOf(() -> new MessageUnmarshaller<ObjectLockConfiguration>(ObjectLockConfiguration.class) {
@@ -100,8 +99,8 @@ class BucketObjectLockHandler extends BucketOperationHandler {
     HttpHeaders headers = getHeaders();
     ObjectLockConfiguration configuration;
     try {
-      byte[] xml = body.readNBytes(MAX_BODY_BYTES + 1);
-      if (xml.length > MAX_BODY_BYTES) {
+      byte[] xml = body.readNBytes(S3_OBJECT_LOCK_MAX_BODY_SIZE + 1);
+      if (xml.length > S3_OBJECT_LOCK_MAX_BODY_SIZE) {
         throw newError(PAYLOAD_TOO_LARGE, bucketName);
       }
       String contentMD5 = headers == null ? null : headers.getHeaderString(CHECKSUM_HEADER);

@@ -21,7 +21,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode.COMPLIANCE;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit.DAYS;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit.YEARS;
-import static org.apache.hadoop.ozone.s3.endpoint.BucketObjectLockHandler.MAX_BODY_BYTES;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertSucceeds;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BAD_DIGEST;
@@ -33,6 +32,7 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PAYLOAD_TOO_LARGE;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CHECKSUM_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.S3_OBJECT_LOCK_MAX_BODY_SIZE;
 import static org.apache.ozone.test.MetricsAsserts.assertCounter;
 import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
 import static org.apache.ozone.test.MetricsAsserts.getMetrics;
@@ -215,13 +215,13 @@ public class TestBucketObjectLockPut {
 
   @Test
   void acceptsXmlAtBodySizeLimit() throws Exception {
-    assertSucceeds(() -> put(configurationWithSize(MAX_BODY_BYTES)));
+    assertSucceeds(() -> put(configurationWithSize(S3_OBJECT_LOCK_MAX_BODY_SIZE)));
     verify(proxy).setBucketObjectLockConfiguration(volume, BUCKET, null);
   }
 
   @Test
   void rejectsXmlOverBodySizeLimit() throws Exception {
-    assertErrorResponse(PAYLOAD_TOO_LARGE, () -> put(configurationWithSize(MAX_BODY_BYTES + 1)));
+    assertErrorResponse(PAYLOAD_TOO_LARGE, () -> put(configurationWithSize(S3_OBJECT_LOCK_MAX_BODY_SIZE + 1)));
     verify(proxy, never()).setBucketObjectLockConfiguration(any(), any(), any());
   }
 

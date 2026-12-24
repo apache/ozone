@@ -184,6 +184,13 @@ public interface IOmMetadataReader {
   ObjectRetention getObjectRetention(OmKeyArgs args) throws IOException;
 
   /**
+   * Gets the legal hold of the specified key.
+   * @param args Key args
+   * @return true if the legal hold is ON, false if it is OFF.
+   */
+  boolean getObjectLegalHold(OmKeyArgs args) throws IOException;
+
+  /**
    * Gets the tags for the specified bucket.
    * @param args Bucket args
    * @return Tags associated with the bucket.
