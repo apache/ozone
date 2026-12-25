@@ -119,6 +119,26 @@ class RDBTable implements Table<byte[], byte[]> {
     return exists;
   }
 
+  Boolean isPutPendingInBatch(BatchOperation batch, CodecBuffer key) {
+    if (batch instanceof RDBBatchOperation) {
+      return ((RDBBatchOperation) batch).isPutPending(family, key);
+    }
+    return null;
+  }
+
+  Boolean isPutPendingInBatch(BatchOperation batch, byte[] key) {
+    if (batch instanceof RDBBatchOperation) {
+      return ((RDBBatchOperation) batch).isPutPending(family, key);
+    }
+    return null;
+  }
+
+  @Override
+  public boolean isExistWithBatch(BatchOperation batch, byte[] key) throws RocksDatabaseException {
+    Boolean pending = isPutPendingInBatch(batch, key);
+    return pending != null ? pending : isExist(key);
+  }
+
   @Override
   public byte[] get(byte[] key) throws RocksDatabaseException {
     rdbMetrics.incNumDBKeyGets();

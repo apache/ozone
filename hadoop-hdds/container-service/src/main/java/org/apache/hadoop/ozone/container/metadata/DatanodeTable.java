@@ -104,6 +104,11 @@ public class DatanodeTable<KEY, VALUE> implements Table<KEY, VALUE> {
   }
 
   @Override
+  public boolean isExistWithBatch(BatchOperation batch, KEY key) throws RocksDatabaseException, CodecException {
+    return table.isExistWithBatch(batch, key);
+  }
+
+  @Override
   public VALUE get(KEY key) throws RocksDatabaseException, CodecException {
     return table.get(key);
   }
