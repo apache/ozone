@@ -41,7 +41,8 @@
     "mock:api": "json-server --watch api/db.json --routes api/routes.json --middlewares api/pagination.js --port 9888",
     "dev": "npm-run-all --parallel mock:api start",
     "lint": "eslint src/*",
-    "lint:fix": "eslint --fix src/*"
+    "lint:fix": "eslint --fix src/*",
+    "generate-license": "pnpm licenses list --prod --json | node scripts/generate-license.mjs"
   },
   "browserslist": {
     "production": [
