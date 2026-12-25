@@ -2933,6 +2933,10 @@ message OMGrpcErrorProto {
   message ReadFailed {
     optional string message = 1;
   }
+  message LocalLeaseReadFailed {
+    optional string message = 1;
+    optional string suggestedLeaderNodeId = 2;
+  }
 
   // Not set for any other error.
   oneof error {
@@ -2940,6 +2944,7 @@ message OMGrpcErrorProto {
     LeaderNotReady leaderNotReady = 2;
     ReadIndexFailed readIndexFailed = 3;
     ReadFailed readFailed = 4;
+    LocalLeaseReadFailed localLeaseReadFailed = 5;
   }
 }
 

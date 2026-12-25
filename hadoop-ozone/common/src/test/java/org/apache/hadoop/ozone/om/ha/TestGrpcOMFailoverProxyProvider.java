@@ -40,6 +40,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
@@ -68,6 +69,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 public class TestGrpcOMFailoverProxyProvider {
   private static final String OM_SERVICE_ID = "om-service-test1";
   private static final int BASE_PORT = 19880;
+  private static final OMLocalLeaseReadException LOCAL_LEASE_REJECTION =
+      new OMLocalLeaseReadException("follower rejected the LOCAL_LEASE read");
 
   private final OzoneConfiguration conf = new OzoneConfiguration();
   private OMFollowerReadFailoverProxyProvider provider;
@@ -222,6 +225,42 @@ public class TestGrpcOMFailoverProxyProvider {
     assertEquals(1, countNodeRequests());
     assertEquals(nodeIds.get(0), provider.getCurrentFollowerReadNodeId());
     assertTrue(provider.isOmServiceSupportsFollowerRead());
+  }
+
+  @Test
+  void testLocalLeaseRejectionFallsBackToLeader() throws Exception {
+    failures.put(nodeIds.get(0), toServerError(LOCAL_LEASE_REJECTION));
+
+    submit(newRequest(Type.ListVolume).toBuilder().setReadConsistencyHint(ReadConsistency.LOCAL_LEASE.getHint())
+        .build());
+
+    assertTrue(provider.isOmServiceSupportsFollowerRead());
+    assertEquals(1, nodeRequests.get(nodeIds.get(0)).size());
+    assertEquals(1, nodeRequests.get(leaderNodeId).size());
+    assertEquals(nodeIds.get(1), provider.getCurrentFollowerReadNodeId());
+
+    // A read without a hint is still sent to a follower with the follower read consistency.
+    submit(newRequest(Type.ListVolume));
+    assertEquals(1, nodeRequests.get(nodeIds.get(1)).size());
+    assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(),
+        nodeRequests.get(nodeIds.get(1)).get(0).getReadConsistencyHint());
+    assertEquals(1, nodeRequests.get(leaderNodeId).size());
+  }
+
+  @Test
+  void testLocalLeaseRejectionWithLocalLeaseDefault() throws Exception {
+    provider = new OMFollowerReadFailoverProxyProvider(provider.getLeaderProxy(),
+        ReadConsistency.LOCAL_LEASE, ReadConsistency.DEFAULT, true);
+    failures.put(nodeIds.get(0), toServerError(LOCAL_LEASE_REJECTION));
+
+    // A read without a hint is sent with the LOCAL_LEASE default.
+    submit(newRequest(Type.ListVolume));
+
+    assertTrue(provider.isOmServiceSupportsFollowerRead());
+    assertEquals(ReadConsistency.LOCAL_LEASE.getHint(),
+        nodeRequests.get(nodeIds.get(0)).get(0).getReadConsistencyHint());
+    assertEquals(1, nodeRequests.get(leaderNodeId).size());
+    assertEquals(nodeIds.get(1), provider.getCurrentFollowerReadNodeId());
   }
 
   @ParameterizedTest

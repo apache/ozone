@@ -260,6 +260,7 @@ import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.execution.OMExecutionFlow;
 import org.apache.hadoop.ozone.om.ha.OMHAMetrics;
@@ -1649,7 +1650,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     }
 
     rpcServer.addSuppressedLoggingExceptions(OMNotLeaderException.class,
-        OMLeaderNotReadyException.class);
+        OMLeaderNotReadyException.class, OMLocalLeaseReadException.class);
 
     return rpcServer;
   }

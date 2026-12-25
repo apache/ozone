@@ -65,6 +65,7 @@ import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
@@ -294,6 +295,27 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
     assertHandledBy(2);
 
     assertFalse(proxyProvider.isOmServiceSupportsFollowerRead());
+  }
+
+  @Test
+  void testLocalLeaseRejectionKeepsFollowerRead() throws Exception {
+    setupProxyProvider(3);
+    omNodeAnswers[2].isLeader = true;
+    // The followers fail the local lease check
+    omNodeAnswers[0].isLocalLeaseRejected = true;
+    omNodeAnswers[1].isLocalLeaseRejected = true;
+    doWrite();
+
+    doRead(ReadConsistency.LOCAL_LEASE);
+    // The read falls back to the leader, but follower read stays enabled
+    assertHandledBy(2);
+    assertTrue(proxyProvider.isOmServiceSupportsFollowerRead());
+
+    // A read without a hint is still sent to a follower with the follower read consistency
+    doRead();
+    assertHandledBy(1);
+    assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(),
+        omNodeAnswers[1].lastRequest.getReadConsistencyHint());
   }
 
   @Test
@@ -694,6 +716,7 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
     private volatile boolean isFollowerReadSupported = true;
     private volatile boolean isThrowReadIndexException = false;
     private volatile boolean isThrowReadException = false;
+    private volatile boolean isLocalLeaseRejected = false;
     private OMRequest lastRequest;
 
     private OMProtocolAnswer clientAnswer = new OMProtocolAnswer();
@@ -747,6 +770,16 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
                   new RemoteException(
                       OMNotLeaderException.class.getCanonicalName(),
                       "OM follower read is not supported"
+                  )
+              );
+            }
+            if (isLocalLeaseRejected && omRequest.hasReadConsistencyHint()
+                && ReadConsistency.fromProto(omRequest.getReadConsistencyHint().getReadConsistency())
+                    == ReadConsistency.LOCAL_LEASE) {
+              throw new ServiceException(
+                  new RemoteException(
+                      OMLocalLeaseReadException.class.getCanonicalName(),
+                      "Local lease check failed"
                   )
               );
             }

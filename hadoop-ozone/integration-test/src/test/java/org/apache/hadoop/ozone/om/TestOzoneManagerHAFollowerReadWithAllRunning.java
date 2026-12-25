@@ -726,7 +726,8 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
       followerOM.setConfiguration(newConf);
       long previousLocalLeaseSuccess = followerOM.getMetrics().getNumFollowerReadLocalLeaseSuccess();
       long previousLocalLeaseFailTime = followerOM.getMetrics().getNumFollowerReadLocalLeaseFailTime();
-      listVolumesFromOM(clientConf, followerOM.getOMNodeId());
+      // The read falls back to the leader, but the client keeps follower read on
+      assertTrue(listVolumesFromOM(clientConf, followerOM.getOMNodeId()));
       assertEquals(previousLocalLeaseSuccess, followerOM.getMetrics().getNumFollowerReadLocalLeaseSuccess());
       assertThat(followerOM.getMetrics().getNumFollowerReadLocalLeaseFailTime())
           .isGreaterThan(previousLocalLeaseFailTime);
@@ -746,13 +747,18 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
   }
 
   /**
-   * Lists volumes with a new client, since a client disables follower read after a local lease failure.
+   * Lists volumes with a new client that starts from the given OM.
+   *
+   * @return whether the client still has follower read on after the read
    */
-  private void listVolumesFromOM(OzoneConfiguration clientConf, String omNodeId) throws Exception {
+  private boolean listVolumesFromOM(OzoneConfiguration clientConf, String omNodeId) throws Exception {
     try (OzoneClient ozoneClient = OzoneClientFactory.getRpcClient(getOmServiceId(), clientConf)) {
       ObjectStore objectStore = ozoneClient.getObjectStore();
-      OmTestUtil.getFollowerReadFailoverProxyProvider(objectStore).changeInitialProxyForTest(omNodeId);
+      HadoopRpcOMFollowerReadFailoverProxyProvider proxyProvider =
+          OmTestUtil.getFollowerReadFailoverProxyProvider(objectStore);
+      proxyProvider.changeInitialProxyForTest(omNodeId);
       objectStore.listVolumes("");
+      return proxyProvider.isOmServiceSupportsFollowerRead();
     }
   }
 

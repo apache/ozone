@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import java.io.IOException;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError.Kind;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMGrpcErrorProto;
@@ -40,6 +41,8 @@ import org.junit.jupiter.api.Test;
 public class TestOMGrpcError {
   private static final OMNotLeaderException NOT_LEADER =
       new OMNotLeaderException(RaftPeerId.valueOf("om1"), RaftPeerId.valueOf("om2"), "host2/10.0.0.2");
+  private static final OMLocalLeaseReadException LOCAL_LEASE_READ_FAILED =
+      new OMLocalLeaseReadException("local lease read failed", "om2");
 
   @Test
   void testFromException() {
@@ -49,6 +52,8 @@ public class TestOMGrpcError {
     assertError(OMGrpcError.fromException(new ReadIndexException("read index failed")),
         Kind.READ_INDEX_FAILED, "read index failed", null);
     assertError(OMGrpcError.fromException(new ReadException("read failed")), Kind.READ_FAILED, "read failed", null);
+    assertError(OMGrpcError.fromException(LOCAL_LEASE_READ_FAILED),
+        Kind.LOCAL_LEASE_READ_FAILED, "local lease read failed", "om2");
 
     final IllegalStateException other = new IllegalStateException("unexpected");
     assertError(OMGrpcError.fromException(other), Kind.INTERNAL, other.toString(), null);
@@ -58,6 +63,9 @@ public class TestOMGrpcError {
   void testProtobuf() {
     final OMGrpcError notLeader = OMGrpcError.fromException(NOT_LEADER);
     assertError(OMGrpcError.getFromProtobuf(notLeader.getProtobuf()), Kind.NOT_LEADER, NOT_LEADER.getMessage(), "om2");
+    final OMGrpcError localLeaseReadFailed = OMGrpcError.fromException(LOCAL_LEASE_READ_FAILED);
+    assertError(OMGrpcError.getFromProtobuf(localLeaseReadFailed.getProtobuf()), Kind.LOCAL_LEASE_READ_FAILED,
+        "local lease read failed", "om2");
 
     for (IOException omException : new IOException[] {new OMLeaderNotReadyException("om1 is not ready"),
         new ReadIndexException("read index failed"), new ReadException("read failed")}) {
@@ -97,6 +105,10 @@ public class TestOMGrpcError {
     assertToException(new OMLeaderNotReadyException("om1 is not ready"));
     assertToException(new ReadIndexException("read index failed"));
     assertToException(new ReadException("read failed"));
+    final IOException localLeaseReadFailed = OMGrpcError.fromException(LOCAL_LEASE_READ_FAILED).toException();
+    assertThat(localLeaseReadFailed).isInstanceOf(OMLocalLeaseReadException.class)
+        .hasMessage("local lease read failed");
+    assertEquals("om2", ((OMLocalLeaseReadException) localLeaseReadFailed).getSuggestedLeaderNodeId());
 
     final IllegalStateException other = new IllegalStateException("unexpected");
     final IOException internal = OMGrpcError.fromException(other).toException();

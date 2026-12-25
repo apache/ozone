@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.om.ha;
 
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLeaderNotReadyException;
+import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLocalLeaseReadException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getNotLeaderException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadIndexException;
@@ -337,6 +338,14 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
             }
 
             if (e instanceof ServiceException) {
+              if (getLocalLeaseReadException(e) != null) {
+                // The OM fails (or does not enable) the local lease check.
+                // Other reads can still use followers, so only this read goes to the leader.
+                LOG.debug("{} rejected the LOCAL_LEASE read. Retry OM leader directly.", current.proxyInfo);
+                changeFollowerReadNodeId(nodeId);
+                break;
+              }
+
               OMNotLeaderException notLeaderException = getNotLeaderException(e);
               if (notLeaderException != null) {
                 // We should disable follower read here since this means
