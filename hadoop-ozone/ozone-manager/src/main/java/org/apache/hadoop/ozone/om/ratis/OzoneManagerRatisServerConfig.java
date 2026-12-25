@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.om.ratis;
 
+import static org.apache.hadoop.hdds.conf.ConfigTag.MANAGEMENT;
 import static org.apache.hadoop.hdds.conf.ConfigTag.OM;
 import static org.apache.hadoop.hdds.conf.ConfigTag.OZONE;
 import static org.apache.hadoop.hdds.conf.ConfigTag.PERFORMANCE;
@@ -51,6 +52,18 @@ public class OzoneManagerRatisServerConfig {
       description = "The timeout duration of the retry cache."
   )
   private long retryCacheTimeout = Duration.ofSeconds(300).toMillis();
+
+  @Config(key = "ozone.om.ha.raft.server.retrycache.persisted.count",
+      defaultValue = "10000",
+      type = ConfigType.INT,
+      tags = {OZONE, OM, RATIS, MANAGEMENT},
+      description = "The number of most recent transactions whose reply OM also keeps in its DB."
+          + " The retry cache of OM's ratis server is lost when the OM stops. With these replies, a retry"
+          + " of a call that was applied before a restart is still answered with the original reply"
+          + " instead of being applied a second time. The OM keeps between one and two times this many"
+          + " replies. Set to 0 to disable."
+  )
+  private int retryCachePersistedCount;
 
   @Config(key = "ozone.om.ha.raft.server.read.option",
       defaultValue = "DEFAULT",
@@ -98,6 +111,14 @@ public class OzoneManagerRatisServerConfig {
 
   public void setRetryCacheTimeout(Duration duration) {
     this.retryCacheTimeout = duration.toMillis();
+  }
+
+  public int getRetryCachePersistedCount() {
+    return retryCachePersistedCount;
+  }
+
+  public void setRetryCachePersistedCount(int retryCachePersistedCount) {
+    this.retryCachePersistedCount = retryCachePersistedCount;
   }
 
   public String getReadOption() {

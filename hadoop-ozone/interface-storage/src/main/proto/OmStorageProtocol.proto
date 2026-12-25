@@ -65,6 +65,17 @@ message PersistedUserVolumeInfo {
   optional uint64 updateID = 3;
 }
 
+/**
+ * The reply to a client call, kept with the transaction it belongs to, so that a retry of the call
+ * that reaches a restarted OM is answered with it instead of being applied again.
+ */
+message PersistedRetryCacheEntry {
+  required bytes clientId = 1;
+  required uint64 callId = 2;
+  /** Serialized OMResponse. */
+  required bytes response = 3;
+}
+
 message GlobalStatsValueProto {
     required int64 value = 1;
 }
