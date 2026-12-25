@@ -21,7 +21,6 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointBase.getMD5DigestInsta
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointBase.parseSourceHeader;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_UPLOAD;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_HEADER_RANGE;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.DECODED_CONTENT_LENGTH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER_MATCH_PATTERN;
@@ -57,11 +56,8 @@ import org.apache.hadoop.ozone.s3.endpoint.ObjectEndpoint.ObjectRequestContext;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.util.RangeHeader;
-import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
-import org.apache.hadoop.ozone.s3.util.S3Utils;
 import org.apache.hadoop.util.Time;
-import org.apache.ratis.util.function.CheckedRunnable;
 
 /**
  * Handles multipart UploadPart and UploadPartCopy PUT operations.
@@ -87,25 +83,27 @@ final class MultipartUploadPart {
     this.perf = perf;
   }
 
+  @SuppressWarnings("checkstyle:ParameterNumber")
   static Response upload(ObjectEndpoint endpoint, ObjectRequestContext context, OzoneBucket ozoneBucket,
-      String key, String uploadID, long length, InputStream body) throws IOException, OS3Exception {
-    context.setAction(endpoint.getHeaders().getHeaderString(COPY_SOURCE_HEADER) == null
+      String key, String uploadID, String copyHeader, long length, InputStream body)
+      throws IOException, OS3Exception {
+    context.setAction(copyHeader == null
         ? S3GAction.CREATE_MULTIPART_KEY
         : S3GAction.CREATE_MULTIPART_KEY_BY_COPY);
-    return new MultipartUploadPart(endpoint, ozoneBucket, key, uploadID, context.getPerf()).execute(length, body);
+    return new MultipartUploadPart(endpoint, ozoneBucket, key, uploadID, context.getPerf())
+        .execute(copyHeader, length, body);
   }
 
-  private Response execute(long length, InputStream body) throws IOException, OS3Exception {
-    final int partNumber = endpoint.queryParams().getInt(QueryParams.PART_NUMBER, 0);
-    String copyHeader = null;
+  private Response execute(String copyHeader, long length, InputStream body) throws IOException, OS3Exception {
+    int partNumber = 0;
     MultiDigestInputStream multiDigestInputStream = null;
     try {
+      partNumber = endpoint.queryParams().getInt(QueryParams.PART_NUMBER, 0);
       String amzDecodedLength = endpoint.getHeaders().getHeaderString(DECODED_CONTENT_LENGTH_HEADER);
       S3ChunkInputStreamInfo chunkInputStreamInfo = endpoint.getS3ChunkInputStreamInfo(
           body, length, amzDecodedLength, key);
       multiDigestInputStream = chunkInputStreamInfo.getMultiDigestInputStream();
 
-      copyHeader = endpoint.getHeaders().getHeaderString(COPY_SOURCE_HEADER);
       ReplicationConfig replicationConfig = endpoint.getReplicationConfig(ozoneBucket);
       boolean enableEC = ObjectEndpoint.isECEnabled(ozoneBucket, replicationConfig);
 
@@ -149,6 +147,9 @@ final class MultipartUploadPart {
           ozoneBucket, key, expectedLength, partNumber, uploadID, endpoint.getChunkSize(),
           multiDigestInputStream, perf, endpoint.getHeaders(), wantDerivedKey,
           derivedKey -> endpoint.attachChunkValidator(chunkInputStreamInfo, key, derivedKey));
+      endpoint.getMetrics().incPutKeySuccessLength(partResult.size());
+      perf.appendSizeBytes(partResult.size());
+      endpoint.getMetrics().updateCreateMultipartKeySuccessStats(startNanos);
       return Response.ok().header(HttpHeaders.ETAG, wrapInQuotes(partResult.eTag())).build();
     }
 
@@ -161,18 +162,9 @@ final class MultipartUploadPart {
     try (S3ObjectWriteGuard writeGuard = new S3ObjectWriteGuard(ozoneOutputStream, expectedLength, key)) {
       metadataLatencyNs = endpoint.getMetrics().updatePutKeyMetadataStats(startNanos);
       writeGuard.onKeyOpened(derivedKey -> endpoint.attachChunkValidator(chunkInputStreamInfo, key, derivedKey));
-      putLength = writeGuard.copyFrom(multiDigestInputStream, endpoint.getIOBufferSize(expectedLength));
-      final byte[] digest = multiDigestInputStream.getMessageDigest(OzoneConsts.MD5_HASH).digest();
-      final String md5Hash = Hex.encodeHexString(digest);
-      final String clientContentMD5 = endpoint.getHeaders().getHeaderString(S3Consts.CHECKSUM_HEADER);
-      if (clientContentMD5 != null) {
-        final CheckedRunnable<IOException> checkContentMD5Hook = () ->
-            S3Utils.validateContentMD5(clientContentMD5, md5Hash, key);
-        writeGuard.addPreCommit(checkContentMD5Hook);
-      }
-      writeGuard.checkContentSha256(multiDigestInputStream,
-          endpoint.getHeaders().getHeaderString(S3Consts.X_AMZ_CONTENT_SHA256));
-      writeGuard.getMetadata().put(OzoneConsts.ETAG, md5Hash);
+      writeGuard.copyFromWithDigests(multiDigestInputStream, endpoint.getIOBufferSize(expectedLength),
+          endpoint.getHeaders());
+      putLength = writeGuard.getWrittenLength();
       writeGuard.addPreCommit(() -> requirePartETag(writeGuard.getMetadata()));
       writeGuard.markTransferComplete();
     }
