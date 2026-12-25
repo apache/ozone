@@ -28,6 +28,7 @@ import org.apache.hadoop.ipc_.ProtobufRpcEngine;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMultiTenantManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.S3SecretManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
@@ -45,6 +46,23 @@ public final class S3SecretRequestHelper {
       LoggerFactory.getLogger(S3SecretRequestHelper.class);
 
   private S3SecretRequestHelper() {
+  }
+
+  /**
+   * Revokes a secret from a store without batch support when a revoke is flushed, unless a later transaction has
+   * already re-created it: S3GetSecretRequest writes such a store at apply time, before this revoke is flushed.
+   * A later value that is not stored yet (e.g. a tenant reassignment) does not skip the revoke: it is stored when
+   * it is flushed, and the old secret must not survive a restart before then.
+   * The S3 secret lock keeps a re-create from running between the check and the revoke.
+   */
+  public static void revokeUnlessRecreated(S3SecretManager s3SecretManager, String accessId, long transactionLogIndex)
+      throws IOException {
+    s3SecretManager.doUnderLock(accessId, manager -> {
+      if (!manager.isStoredAfter(accessId, transactionLogIndex)) {
+        manager.revokeSecret(accessId);
+      }
+      return null;
+    });
   }
 
   /** Records the attached cutoff without lowering an existing one; old log entries without a cutoff return null. */

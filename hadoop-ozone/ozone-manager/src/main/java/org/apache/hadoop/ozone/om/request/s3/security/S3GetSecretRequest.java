@@ -150,8 +150,10 @@ public class S3GetSecretRequest extends OMClientRequest {
               if (createIfNotExist) {
                 // Add new entry in this case
                 assignS3SecretValue = S3SecretValue.of(accessId, awsSecret.get(), context.getIndex());
-                // Add cache entry first.
-                s3SecretManager.updateCache(accessId, assignS3SecretValue);
+                if (s3SecretManager.isBatchSupported()) {
+                  // Add cache entry first.
+                  s3SecretManager.updateCache(accessId, assignS3SecretValue);
+                } // else - storeSecret below adds the cache entry once the store write succeeds.
               } else {
                 assignS3SecretValue = null;
               }

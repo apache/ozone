@@ -23,6 +23,7 @@ import java.io.IOException;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.S3SecretManager;
+import org.apache.hadoop.ozone.om.request.s3.security.S3SecretRequestHelper;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
@@ -34,15 +35,18 @@ public class S3RevokeSecretResponse extends OMClientResponse {
 
   private final String kerberosID;
   private final Long stsRevocationCutoffMillis;
+  private final long transactionLogIndex;
   private final S3SecretManager s3SecretManager;
 
   public S3RevokeSecretResponse(@Nullable String kerberosID,
                                 @Nullable Long stsRevocationCutoffMillis,
+                                long transactionLogIndex,
                                 @Nonnull S3SecretManager s3SecretManager,
                                 @Nonnull OMResponse omResponse) {
     super(omResponse);
     this.kerberosID = kerberosID;
     this.stsRevocationCutoffMillis = stsRevocationCutoffMillis;
+    this.transactionLogIndex = transactionLogIndex;
     this.s3SecretManager = s3SecretManager;
   }
 
@@ -55,7 +59,7 @@ public class S3RevokeSecretResponse extends OMClientResponse {
       if (s3SecretManager.isBatchSupported()) {
         s3SecretManager.batcher().deleteWithBatch(batchOperation, kerberosID);
       } else {
-        s3SecretManager.revokeSecret(kerberosID);
+        S3SecretRequestHelper.revokeUnlessRecreated(s3SecretManager, kerberosID, transactionLogIndex);
       }
       if (stsRevocationCutoffMillis != null) {
         omMetadataManager.getS3RevokedStsTokenTable().putWithBatch(batchOperation, kerberosID,
