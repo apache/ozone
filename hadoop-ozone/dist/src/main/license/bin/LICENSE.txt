@@ -441,6 +441,7 @@ Apache License 2.0
    org.jooq:jooq-meta
    org.jspecify:jspecify
    org.rocksdb:rocksdbjni
+   org.slf4j:jcl-over-slf4j
    org.springframework:spring-beans
    org.springframework:spring-core
    org.springframework:spring-jdbc
@@ -458,7 +459,7 @@ MIT
    org.bouncycastle:bcpkix-jdk18on
    org.bouncycastle:bcprov-jdk18on
    org.bouncycastle:bcutil-jdk18on
-   org.slf4j:jcl-over-slf4j
+   org.reactivestreams:reactive-streams (1.0.4, MIT-0)
    org.slf4j:jul-to-slf4j
    org.slf4j:slf4j-api
    org.slf4j:slf4j-reload4j
@@ -473,7 +474,7 @@ Public Domain
 CC0
 =====================
 
-   org.reactivestreams:reactive-streams
+   org.reactivestreams:reactive-streams (1.0.3)
 
 
 BSD 3-Clause
