@@ -217,6 +217,7 @@ class TestS3DerivedKey {
         .setStringToSign(STRING_TO_SIGN)
         .setSignature(new HmacUtils("HmacSHA256", signingKey).hmacHex(STRING_TO_SIGN));
     if (sts) {
+      auth.setS3Action("PutObject");
       auth.setSessionToken(new STSTokenSecretManager(secretKeyClient).createSTSTokenString(
           STSTokenSecretManager.CreateSTSTokenParams.newBuilder()
               .setTempAccessKeyId(TEMP_ACCESS_ID)

@@ -213,7 +213,9 @@ final class MultipartUploadPart {
 
     final MessageDigest md5Digest = getMD5DigestInstance();
     final CopiedPart copied;
-    try (OzoneInputStream sourceObject = sourceKeyDetails.getContent();
+    // Open the UploadPartCopy source stream under GetObject so source read retries use that action for
+    // OM metadata refreshes.
+    try (OzoneInputStream sourceObject = endpoint.runWithS3ActionString("GetObject", sourceKeyDetails::getContent);
          DigestInputStream sourceDigestInputStream = new DigestInputStream(sourceObject, md5Digest)) {
       if (rangeHeader != null) {
         final long skipped = sourceDigestInputStream.skip(rangeHeader.getStartOffset());

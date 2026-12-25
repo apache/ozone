@@ -309,7 +309,14 @@ public abstract class EndpointBase {
    */
   protected void applyS3Action(S3GAction action) {
     if (s3Auth != null) {
-      s3Auth.setS3Action(S3GActionIamMapper.toS3ActionString(action));
+      // OM validates each request's s3Action against its CmdType, so update the protocol thread-local
+      // that the client copies into each OM request.
+      final ClientProtocol clientProtocol = getClientProtocol();
+      final S3Auth currentS3Auth = clientProtocol.getThreadLocalS3Auth();
+      if (currentS3Auth != null) {
+        clientProtocol.setThreadLocalS3Auth(
+            currentS3Auth.withS3Action(S3GActionIamMapper.toS3ActionString(action)));
+      }
     }
   }
 
@@ -327,12 +334,20 @@ public abstract class EndpointBase {
     if (s3Auth == null) {
       return checkedSupplier.get();
     }
-    final String originalS3Action = s3Auth.getS3Action();
-    s3Auth.setS3Action(s3Action);
+
+    // OM validates each request's s3Action against its CmdType, so update the protocol thread-local
+    // that the client copies into each OM request.
+    final ClientProtocol clientProtocol = getClientProtocol();
+    final S3Auth originalS3Auth = clientProtocol.getThreadLocalS3Auth();
+    if (originalS3Auth == null) {
+      return checkedSupplier.get();
+    }
+
+    clientProtocol.setThreadLocalS3Auth(originalS3Auth.withS3Action(s3Action));
     try {
       return checkedSupplier.get();
     } finally {
-      s3Auth.setS3Action(originalS3Action);
+      clientProtocol.setThreadLocalS3Auth(originalS3Auth);
     }
   }
 
@@ -362,10 +377,11 @@ public abstract class EndpointBase {
   }
 
   private String getRequestOwner() {
-    if (s3Auth == null || s3Auth.getUserPrincipal() == null) {
+    final S3Auth currentS3Auth = s3Auth == null ? null : getClientProtocol().getThreadLocalS3Auth();
+    if (currentS3Auth == null || currentS3Auth.getUserPrincipal() == null) {
       return null;
     }
-    return UserGroupInformation.createRemoteUser(s3Auth.getUserPrincipal())
+    return UserGroupInformation.createRemoteUser(currentS3Auth.getUserPrincipal())
         .getShortUserName();
   }
 
