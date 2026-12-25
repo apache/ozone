@@ -41,6 +41,18 @@ try (OzoneContainer ozone = new OzoneContainer(DockerImageName.parse("apache/ozo
 
 Choose an explicit version of the all-in-one quickstart image ([HDDS-14452](https://issues.apache.org/jira/browse/HDDS-14452)). The image version is independent of the `ozone-testcontainers` dependency version. The image must run a non-secure Ozone cluster with S3 Gateway on port 9878 and provide the `ozone admin safemode wait` command. See the `OzoneContainer` javadoc for credentials and readiness behavior.
 
+To use OzoneClient or `ofs://` as well, call `withOzoneClientAccess()` before `start()`:
+
+```java
+OzoneConfiguration conf = new OzoneConfiguration();
+conf.set("ozone.om.address", ozone.getOmEndpoint());
+try (OzoneClient client = OzoneClientFactory.getRpcClient(conf)) {
+  // ...
+}
+```
+
+This publishes the datanode ports 9858 and 9859 under the same numbers on the host, because OM returns the address the datanode registered with. The ports must be free, only one such container can run at a time, and Docker must run on the same host as the client.
+
 ## Known limitations
 
 - Use path-style requests (`forcePathStyle(true)` in AWS SDK v2). S3 Gateway in the image is not configured for virtual-hosted-style requests and reads them as path-style, so they fail (CreateBucket returns a bare 405 Method Not Allowed) or act on the wrong bucket.
@@ -54,7 +66,7 @@ Choose an explicit version of the all-in-one quickstart image ([HDDS-14452](http
 mvn -pl :ozone-testcontainers test
 ```
 
-The S3 smoke test needs a running Docker daemon and is skipped without one.
+The smoke tests need a running Docker daemon and are skipped without one.
 
 ## Notes
 
