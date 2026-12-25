@@ -82,7 +82,8 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   // The block is under construction, so its length from OM may be stale; fetch it from the datanode once.
   private boolean needUpdateBlockLength;
   private final int responseDataSize;
-  private final long minPreReadSize;
+  private long minPreReadSize;
+  private long preReadStart;
   private final long maxPreReadSize;
   private final Duration readTimeout;
   private final long readTimeoutNanos;
@@ -518,7 +519,16 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
     }
   }
 
+  synchronized void setPreReadWindow(long start, int size) {
+    preReadStart = start;
+    minPreReadSize = Math.max(minPreReadSize, Math.min(size, maxPreReadSize));
+    preReadSize = 0;
+  }
+
   private long nextPreReadSize() {
+    if (position < preReadStart) {
+      return 0;
+    }
     return preReadSize == 0 ? minPreReadSize : Math.min(2 * preReadSize, maxPreReadSize);
   }
 
