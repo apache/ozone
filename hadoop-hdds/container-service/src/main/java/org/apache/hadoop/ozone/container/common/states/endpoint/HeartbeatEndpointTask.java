@@ -574,6 +574,9 @@ public class HeartbeatEndpointTask
     if (response.hasDeadlineMsSinceEpoch()) {
       cmd.setDeadline(response.getDeadlineMsSinceEpoch());
     }
+    if (response.hasTraceID()) {
+      cmd.setTraceID(response.getTraceID());
+    }
     context.addCommand(cmd);
   }
 
