@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.client.io;
 
+import static java.util.concurrent.Executors.newCachedThreadPool;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -42,6 +43,7 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map.Entry;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -54,8 +56,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import org.apache.commons.lang3.RandomUtils;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
+import org.apache.hadoop.hdds.client.ReplicationConfig;
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ChecksumType;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandResponseProto;
@@ -70,19 +75,26 @@ import org.apache.hadoop.hdds.scm.StreamBufferArgs;
 import org.apache.hadoop.hdds.scm.XceiverClientFactory;
 import org.apache.hadoop.hdds.scm.XceiverClientReply;
 import org.apache.hadoop.hdds.scm.XceiverClientSpi;
+import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
+import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
+import org.apache.hadoop.hdds.scm.storage.MockRatisPipeline;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
+import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.helpers.OpenKeySession;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.ozone.test.GenericTestUtils;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.slf4j.event.Level;
 
 /**
@@ -91,9 +103,262 @@ import org.slf4j.event.Level;
  */
 public class TestKeyOutputStream {
 
+  private static final int CHUNK_SIZE = 100;
+  private static final long FLUSH_SIZE = 400;
+  private static final long BLOCK_SIZE = 800;
+
+  private ExecutorService executor;
+
   @BeforeAll
   static void init() {
     GenericTestUtils.setLogLevel(KeyOutputStreamSemaphore.class, Level.DEBUG);
+  }
+
+  @BeforeEach
+  void startExecutor() {
+    executor = newCachedThreadPool();
+  }
+
+  @AfterEach
+  void stopExecutor() {
+    executor.shutdownNow();
+  }
+
+  private static OzoneClientConfig createConfig() {
+    OzoneClientConfig config = new OzoneClientConfig();
+    config.setStreamBufferSize(CHUNK_SIZE);
+    config.setStreamBufferFlushSize(FLUSH_SIZE);
+    config.setStreamBufferMaxSize(2 * FLUSH_SIZE);
+    config.setStreamBufferFlushDelay(false);
+    config.setChecksumType(ContainerProtos.ChecksumType.NONE);
+    config.setBytesPerChecksum(CHUNK_SIZE);
+    config.setEnablePutblockPiggybacking(false);
+    return config;
+  }
+
+  /**
+   * Creates a shared XceiverClientFactory that routes acquireClient calls to the correct MockRatisPipeline.
+   */
+  private XceiverClientFactory createSharedClientFactory(MockRatisPipeline... pipelines) throws IOException {
+    XceiverClientFactory factory = mock(XceiverClientFactory.class);
+    doAnswer(invocation -> {
+      Pipeline p = invocation.getArgument(0);
+      for (MockRatisPipeline pipeline : pipelines) {
+        if (pipeline.getPipeline().getId().equals(p.getId())) {
+          return pipeline.getXceiverClient();
+        }
+      }
+      throw new IOException("Unknown pipeline: " + p.getId());
+    }).when(factory).acquireClient(any(Pipeline.class), anyBoolean());
+
+    doAnswer(invocation -> {
+      Pipeline p = invocation.getArgument(0);
+      for (MockRatisPipeline pipeline : pipelines) {
+        if (pipeline.getPipeline().getId().equals(p.getId())) {
+          return pipeline.getXceiverClient();
+        }
+      }
+      throw new IOException("Unknown pipeline: " + p.getId());
+    }).when(factory).acquireClient(any(Pipeline.class));
+
+    return factory;
+  }
+
+  /**
+   * Creates a KeyOutputStream with a mocked OM client and an initial preallocated block.
+   */
+  private KeyOutputStream createKeyStream(OzoneManagerProtocol omClient, MockRatisPipeline... pipelines)
+      throws IOException {
+    OzoneClientConfig config = createConfig();
+    ReplicationConfig replicationConfig = RatisReplicationConfig.getInstance(ReplicationFactor.THREE);
+
+    OmKeyInfo keyInfo = new OmKeyInfo.Builder()
+        .setVolumeName("vol")
+        .setBucketName("bucket")
+        .setKeyName("testkey")
+        .setDataSize(BLOCK_SIZE)
+        .setReplicationConfig(replicationConfig)
+        .build();
+
+    OpenKeySession session = new OpenKeySession(1L, keyInfo, 0L);
+    StreamBufferArgs streamBufferArgs = StreamBufferArgs.getDefaultStreamBufferArgs(replicationConfig, config);
+
+    KeyOutputStream keyStream = new KeyOutputStream.Builder()
+        .setHandler(session)
+        .setXceiverClientManager(createSharedClientFactory(pipelines))
+        .setOmClient(omClient)
+        .setConfig(config)
+        .setStreamBufferArgs(streamBufferArgs)
+        .setReplicationConfig(replicationConfig)
+        .setClientMetrics(ContainerClientMetrics.acquire())
+        .setExecutorServiceSupplier(() -> executor)
+        .setOmVersion(OzoneManagerVersion.SOFTWARE_VERSION)
+        .build();
+
+    OmKeyLocationInfo firstBlock = new OmKeyLocationInfo.Builder()
+        .setBlockID(pipelines[0].getBlockID())
+        .setPipeline(pipelines[0].getPipeline())
+        .setLength(BLOCK_SIZE)
+        .build();
+    OmKeyLocationInfoGroup version = new OmKeyLocationInfoGroup(0, Collections.singletonList(firstBlock));
+    keyStream.addPreallocateBlocks(version, 0);
+
+    return keyStream;
+  }
+
+  /**
+   * Creates a mock OM client that allocates blocks from mocked pipelines in order.
+   */
+  private OzoneManagerProtocol createOmClient(MockRatisPipeline... pipelines) throws IOException {
+    OzoneManagerProtocol omClient = mock(OzoneManagerProtocol.class);
+    AtomicInteger allocIndex = new AtomicInteger(0);
+    doAnswer(invocation -> {
+      int idx = allocIndex.getAndIncrement();
+      if (idx >= pipelines.length) {
+        throw new IOException("No more blocks to allocate");
+      }
+      MockRatisPipeline pipeline = pipelines[idx];
+      return new OmKeyLocationInfo.Builder()
+          .setBlockID(pipeline.getBlockID())
+          .setPipeline(pipeline.getPipeline())
+          .setLength(BLOCK_SIZE)
+          .build();
+    }).when(omClient).allocateBlock(any(OmKeyArgs.class), anyLong(), any(ExcludeList.class));
+    return omClient;
+  }
+
+  @Test
+  void writeAndCloseCommitsKey() throws Exception {
+    MockRatisPipeline pipeline = new MockRatisPipeline();
+    OzoneManagerProtocol omClient = createOmClient(pipeline);
+
+    try (KeyOutputStream stream = createKeyStream(omClient, pipeline)) {
+      writeRandom(stream, 300);
+    }
+
+    ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
+    verify(omClient, times(1)).commitKey(args.capture(), anyLong());
+    OmKeyArgs committed = args.getValue();
+    assertEquals(300, committed.getDataSize());
+    List<OmKeyLocationInfo> locations = committed.getLocationInfoList();
+    assertEquals(1, locations.size());
+    assertEquals(300, locations.get(0).getLength());
+    assertEquals(pipeline.getLastPutBlockIndex(), locations.get(0).getBlockCommitSequenceId());
+  }
+
+  @Test
+  void writeCrossBlockBoundary() throws Exception {
+    MockRatisPipeline pipeline1 = new MockRatisPipeline(new BlockID(1, 1));
+    MockRatisPipeline pipeline2 = new MockRatisPipeline(new BlockID(2, 2));
+
+    // OM returns pipeline2 when allocateBlock is called
+    OzoneManagerProtocol omClient = createOmClient(pipeline2);
+
+    // The first block (pipeline1) has BLOCK_SIZE=800 capacity. Both mocks must be known to the shared client factory.
+    try (KeyOutputStream stream = createKeyStream(omClient, pipeline1, pipeline2)) {
+      writeRandom(stream, 850);
+    }
+
+    // allocateBlock should have been called for the second block
+    verify(omClient, times(1)).allocateBlock(any(OmKeyArgs.class), anyLong(), any(ExcludeList.class));
+    ArgumentCaptor<OmKeyArgs> args = ArgumentCaptor.forClass(OmKeyArgs.class);
+    verify(omClient, times(1)).commitKey(args.capture(), anyLong());
+    OmKeyArgs committed = args.getValue();
+    assertEquals(850, committed.getDataSize());
+    List<OmKeyLocationInfo> locations = committed.getLocationInfoList();
+    assertEquals(2, locations.size());
+    assertEquals(800, locations.get(0).getLength());
+    assertEquals(50, locations.get(1).getLength());
+
+    // pipeline1 should have received 800 bytes, pipeline2 should have received 50
+    assertEquals(800, totalReceived(pipeline1));
+    assertEquals(50, totalReceived(pipeline2));
+  }
+
+  @Test
+  void hsyncCallsOmHsyncKey() throws Exception {
+    MockRatisPipeline pipeline = new MockRatisPipeline();
+    OzoneManagerProtocol omClient = createOmClient(pipeline);
+
+    try (KeyOutputStream stream = createKeyStream(omClient, pipeline)) {
+      writeRandom(stream, 200);
+      stream.hsync();
+
+      verify(omClient, times(1)).hsyncKey(any(OmKeyArgs.class), anyLong());
+    }
+  }
+
+  @Test
+  void hsyncWithBlockErrorDoesNotCallOmHsync() throws Exception {
+    MockRatisPipeline pipeline = new MockRatisPipeline();
+    // First putBlock will fail
+    pipeline.failPutBlockAfter(0, () -> new IOException("putBlock failed"));
+    OzoneManagerProtocol omClient = createOmClient(pipeline);
+
+    KeyOutputStream stream = createKeyStream(omClient, pipeline);
+    writeRandom(stream, 200);
+
+    // hsync should throw because the block-level flush failed
+    assertThrows(IOException.class, stream::hsync, "hsync() must throw when block-level flush fails");
+
+    // OM hsyncKey must NOT have been called — data was not committed
+    verify(omClient, never()).hsyncKey(any(OmKeyArgs.class), anyLong());
+
+    stream.close();
+  }
+
+  @Test
+  void containerCloseTriggersRetryOnNewBlock() throws Exception {
+    MockRatisPipeline pipeline1 = new MockRatisPipeline(new BlockID(1, 1));
+    MockRatisPipeline pipeline2 = new MockRatisPipeline(new BlockID(2, 2));
+
+    // First pipeline: putBlock fails with ContainerNotOpen
+    pipeline1.failPutBlockAfter(0,
+        () -> new StorageContainerException("Container closed", ContainerProtos.Result.CLOSED_CONTAINER_IO));
+
+    OzoneManagerProtocol omClient = createOmClient(pipeline2);
+
+    try (KeyOutputStream stream = createKeyStream(omClient, pipeline1, pipeline2)) {
+      writeRandom(stream, 200);
+      // The flush on close will hit the container closed error, trigger exception handling, allocate a new block on
+      // pipeline2, and retry to write there.
+    }
+
+    // allocateBlock should have been called (for the retry block)
+    verify(omClient, times(1)).allocateBlock(any(OmKeyArgs.class), anyLong(), any(ExcludeList.class));
+    verify(omClient, times(1)).commitKey(any(OmKeyArgs.class), anyLong());
+  }
+
+  @Test
+  void repeatedHsyncOnSameBlockCallsOmOnce() throws Exception {
+    MockRatisPipeline pipeline = new MockRatisPipeline();
+    OzoneManagerProtocol omClient = createOmClient(pipeline);
+
+    try (KeyOutputStream stream = createKeyStream(omClient, pipeline)) {
+      writeRandom(stream, 200);
+      stream.hsync();
+
+      writeRandom(stream, 200);
+      stream.hsync();
+
+      // hsyncKey is called only once; the second call is skipped because the block ID hasn't changed
+      // (OM optimization at BlockOutputStreamEntryPool.hsyncKey).
+      verify(omClient, times(1)).hsyncKey(any(OmKeyArgs.class), anyLong());
+
+      // But both hsyncs should have flushed data to the datanode
+      assertEquals(400, totalReceived(pipeline));
+    }
+  }
+
+  @Test
+  void writeAfterCloseThrows() throws Exception {
+    MockRatisPipeline pipeline = new MockRatisPipeline();
+    KeyOutputStream stream = createKeyStream(createOmClient(pipeline), pipeline);
+
+    writeRandom(stream, 100);
+    stream.close();
+
+    assertThrows(IOException.class, () -> writeRandom(stream, 100), "write() after close() should throw");
   }
 
   @Test
@@ -321,7 +586,7 @@ public class TestKeyOutputStream {
     config.setStreamBufferMaxSize(1024);
     config.setChecksumType(ChecksumType.NONE);
     RatisReplicationConfig replication = RatisReplicationConfig.getInstance(ReplicationFactor.THREE);
-    ExecutorService executor = Executors.newSingleThreadExecutor();
+    ExecutorService singleThreadExecutor = Executors.newSingleThreadExecutor();
     KeyOutputStream out = new KeyOutputStream.Builder()
         .setHandler(new OpenKeySession(1, new OmKeyInfo.Builder()
             .setVolumeName("v").setBucketName("b").setKeyName("k").setReplicationConfig(replication).build(), 0))
@@ -332,7 +597,7 @@ public class TestKeyOutputStream {
         .setReplicationConfig(replication)
         .setClientMetrics(ContainerClientMetrics.acquire())
         .setStreamBufferArgs(StreamBufferArgs.getDefaultStreamBufferArgs(replication, config))
-        .setExecutorServiceSupplier(() -> executor)
+        .setExecutorServiceSupplier(() -> singleThreadExecutor)
         .build();
     out.addPreallocateBlocks(new OmKeyLocationInfoGroup(0, Collections.singletonList(new OmKeyLocationInfo.Builder()
         .setBlockID(new BlockID(1, 1)).setLength(4096).setPipeline(pipeline).build())), 0);
@@ -383,9 +648,17 @@ public class TestKeyOutputStream {
         writer.interrupt();
         writer.join(10_000);
       }
-      executor.shutdownNow();
+      singleThreadExecutor.shutdownNow();
       ContainerClientMetrics.release();
     }
   }
 
+  private static int totalReceived(MockRatisPipeline pipeline) {
+    return pipeline.getReceivedChunks().stream().mapToInt(c -> c.length).sum();
+  }
+
+  private static void writeRandom(KeyOutputStream stream, int length) throws IOException {
+    byte[] data = RandomUtils.secure().randomBytes(length);
+    stream.write(data, 0, data.length);
+  }
 }
