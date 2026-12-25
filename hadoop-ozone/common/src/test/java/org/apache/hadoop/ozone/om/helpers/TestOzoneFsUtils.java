@@ -17,6 +17,8 @@
 
 package org.apache.hadoop.ozone.om.helpers;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -106,5 +108,26 @@ public class TestOzoneFsUtils {
 
     // Valid path ending with "/"
     assertEquals("a/b/", OzoneFSUtils.isValidKeyPath("a/b/", true));
+  }
+
+  @Test
+  void testIsValidKeyPathAllowingColon() throws OMException {
+    assertEquals("a:b/c:d", OzoneFSUtils.isValidKeyPath("a:b/c:d", true, true));
+    assertThrows(OMException.class, () -> OzoneFSUtils.isValidKeyPath("a:b/c", true, false));
+    // Other invalid components are still rejected.
+    assertThrows(OMException.class, () -> OzoneFSUtils.isValidKeyPath("a:b/../c", true, true));
+    assertThrows(OMException.class, () -> OzoneFSUtils.isValidKeyPath("a:b//c", true, true));
+  }
+
+  @Test
+  void testColonNotSupported() {
+    OMException e = assertThrows(OMException.class, () -> OzoneFSUtils.isValidKeyPath("a:b/c", true));
+    assertThat(e.getMessage()).contains("':' is not supported", "ozone repair om fix-colon-paths");
+    e = assertThrows(OMException.class, () -> OzoneFSUtils.isValidKeyPath("a:b/../c", true));
+    assertEquals("Invalid KeyPath a:b/../c", e.getMessage());
+
+    e = assertThrows(OMException.class, () -> OzoneFSUtils.validateNoColon("a/b:c"));
+    assertEquals(OMException.ResultCodes.INVALID_KEY_NAME, e.getResult());
+    assertDoesNotThrow(() -> OzoneFSUtils.validateNoColon("a/b"));
   }
 }

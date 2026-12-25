@@ -188,6 +188,19 @@ public class TestOMDirectoryCreateRequestWithFSO {
     assertThat(omMetadataManager.getDirectoryTable().cacheIterator()).isExhausted();
   }
 
+  /**
+   * ':' is rejected in FSO buckets (HDDS-18117).
+   */
+  @Test
+  public void testPreExecuteWithColon() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB("vol1", "bucket1", omMetadataManager, getBucketLayout());
+    OMDirectoryCreateRequestWithFSO request = new OMDirectoryCreateRequestWithFSO(
+        createDirectoryRequest("vol1", "bucket1", "a/b:c"), BucketLayout.FILE_SYSTEM_OPTIMIZED);
+
+    OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+    assertEquals(OMException.ResultCodes.INVALID_KEY_NAME, e.getResult());
+  }
+
   @Test
   public void testValidateAndUpdateCache() throws Exception {
     String volumeName = "vol1";

@@ -44,10 +44,13 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
+import java.util.function.Function;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.BlockLocation;
 import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
+import org.apache.hadoop.fs.InvalidPathException;
 import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -336,6 +339,22 @@ public class TestBasicOzoneFileSystems {
     assertThat(subject.getFileBlockLocations(status, 250, 10)).isEmpty();
     assertThrows(IllegalArgumentException.class, () -> subject.getFileBlockLocations(status, -1, 10));
     assertThrows(IllegalArgumentException.class, () -> subject.getFileBlockLocations(status, 0, -1));
+  }
+
+  /**
+   * The filesystem client rejects paths with ':', and tells how to rename or delete existing ones (HDDS-18118).
+   */
+  @Test
+  public void pathWithColonIsRejectedWithHint() {
+    List<Function<Path, String>> pathToKeyFunctions =
+        Arrays.asList(new BasicOzoneFileSystem()::pathToKey, new BasicRootedOzoneFileSystem()::pathToKey);
+    for (Function<Path, String> pathToKey : pathToKeyFunctions) {
+      InvalidPathException e =
+          assertThrows(InvalidPathException.class, () -> pathToKey.apply(new Path("/vol/bucket/a:b")));
+      assertThat(e.getMessage()).contains("/vol/bucket/a:b", "':' is not supported", "'ozone sh key rename'",
+          "'ozone sh key delete'", "'ozone repair om fix-colon-paths'");
+      assertEquals("vol/bucket/ab", pathToKey.apply(new Path("/vol/bucket/ab")));
+    }
   }
 
   private void assertDefaultBlockSize(long expected, FileSystem subject) {

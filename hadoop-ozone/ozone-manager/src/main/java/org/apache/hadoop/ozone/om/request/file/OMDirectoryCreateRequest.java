@@ -44,6 +44,7 @@ import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.request.key.OMKeyRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
@@ -106,6 +107,7 @@ public class OMDirectoryCreateRequest extends OMKeyRequest {
       if (Arrays.asList(keyName.split(OM_KEY_PREFIX)).contains("..")) {
         throw new OMException("Invalid KeyPath " + keyName, OMException.ResultCodes.INVALID_KEY_NAME);
       }
+      OzoneFSUtils.validateNoColon(keyName);
     }
     OmUtils.verifyKeyNameWithSnapshotReservedWord(keyName);
 
