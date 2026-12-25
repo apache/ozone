@@ -28,7 +28,7 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     
     await page.goto('/#/Assistant');
     await expect(page.locator('text=Recon AI is Disabled')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/health-disabled.png' });
+    await page.screenshot({ path: 'screenshots/health-disabled.png' });
   });
 
   test('health-not-configured', async ({ page }) => {
@@ -41,7 +41,7 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     
     await page.goto('/#/Assistant');
     await expect(page.locator('text=Recon AI is Not Configured')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/health-not-configured.png' });
+    await page.screenshot({ path: 'screenshots/health-not-configured.png' });
   });
 
   test('empty-state', async ({ page }) => {
@@ -54,7 +54,7 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     
     await page.goto('/#/Assistant');
     await expect(page.locator('text=Welcome to Recon AI')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/empty-state.png' });
+    await page.screenshot({ path: 'screenshots/empty-state.png' });
   });
 
   test('chat-loading', async ({ page }) => {
@@ -77,7 +77,7 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     await page.keyboard.press('Enter');
     
     await expect(page.locator('.loading-bubble')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/chat-loading.png' });
+    await page.screenshot({ path: 'screenshots/chat-loading.png' });
   });
 
   test('chat-success', async ({ page }) => {
@@ -104,7 +104,7 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     await page.keyboard.press('Enter');
     
     await expect(page.locator('table')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/chat-success.png' });
+    await page.screenshot({ path: 'screenshots/chat-success.png' });
   });
 
   test('chat-503-busy', async ({ page }) => {
@@ -128,7 +128,7 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     await page.keyboard.press('Enter');
     
     await expect(page.locator('text=The chatbot is currently handling too many requests. Please try again in a moment.')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/chat-503-busy.png' });
+    await page.screenshot({ path: 'screenshots/chat-503-busy.png' });
   });
 
   test('chat-504-timeout', async ({ page }) => {
@@ -152,7 +152,7 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     await page.keyboard.press('Enter');
     
     await expect(page.locator('text=The chatbot request timed out. The LLM or Recon API took too long to respond. Please try again or use a different model.')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/chat-504-timeout.png' });
+    await page.screenshot({ path: 'screenshots/chat-504-timeout.png' });
   });
 
   test('chat-500-internal', async ({ page }) => {
@@ -177,7 +177,7 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     
     await expect(page.locator('text=An error occurred while processing your request')).toBeVisible();
     await expect(page.locator('text=For more details, check the Recon server logs.')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/chat-500-internal.png' });
+    await page.screenshot({ path: 'screenshots/chat-500-internal.png' });
   });
 
   test('chat-503-interrupted', async ({ page }) => {
@@ -201,7 +201,7 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     await page.keyboard.press('Enter');
     
     await expect(page.locator('text=Request was interrupted. Please try again.')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/chat-503-interrupted.png' });
+    await page.screenshot({ path: 'screenshots/chat-503-interrupted.png' });
   });
 
   test('chat-503-disabled', async ({ page }) => {
@@ -225,7 +225,7 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     await page.keyboard.press('Enter');
     
     await expect(page.locator('text=Chatbot service is not enabled')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/chat-503-disabled.png' });
+    await page.screenshot({ path: 'screenshots/chat-503-disabled.png' });
   });
 
   test('models-500', async ({ page }) => {
@@ -244,7 +244,7 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     
     // Check that we can still use the chat with default provider
     await expect(page.locator('text=Default Provider')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/models-500.png' });
+    await page.screenshot({ path: 'screenshots/models-500.png' });
   });
 
   test('models-503', async ({ page }) => {
@@ -263,6 +263,6 @@ test.describe('Recon AI Error Handling Scenarios', () => {
     
     // Check that we can still use the chat with default provider
     await expect(page.locator('text=Default Provider')).toBeVisible();
-    await page.screenshot({ path: 'e2e/screenshots/models-503.png' });
+    await page.screenshot({ path: 'screenshots/models-503.png' });
   });
 });
