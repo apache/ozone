@@ -297,21 +297,19 @@ public class ContainerReader implements Runnable {
       containerData.commitSpace();
       boolean kept = false;
       try {
-        try {
-          containerSet.addContainer(kvContainer);
-          kept = true;
-        } catch (StorageContainerException e) {
-          if (e.getResult() != ContainerProtos.Result.CONTAINER_EXISTS) {
-            throw e;
-          }
-          if (shouldDelete) {
-            KeyValueContainer existing = (KeyValueContainer) containerSet.getContainer(
-                kvContainer.getContainerData().getContainerID());
-            boolean swapped = resolveDuplicate(existing, kvContainer);
-            if (swapped) {
-              existing.getContainerData().releaseCommitSpace();
-              kept = true;
-            }
+        containerSet.addContainer(kvContainer);
+        kept = true;
+      } catch (StorageContainerException e) {
+        if (e.getResult() != ContainerProtos.Result.CONTAINER_EXISTS) {
+          throw e;
+        }
+        if (shouldDelete) {
+          KeyValueContainer existing = (KeyValueContainer) containerSet.getContainer(
+              kvContainer.getContainerData().getContainerID());
+          boolean swapped = resolveDuplicate(existing, kvContainer);
+          if (swapped) {
+            existing.getContainerData().releaseCommitSpace();
+            kept = true;
           }
         }
       } finally {
