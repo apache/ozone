@@ -52,6 +52,7 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos.TransferLeadershipReques
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.UpgradeFinalizationStatus;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ActivatePipelineRequestProto;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.CancelContainerIdExportRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ClosePipelineRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ContainerBalancerStatusInfoRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ContainerBalancerStatusInfoResponseProto;
@@ -1390,6 +1391,16 @@ public final class StorageContainerLocationProtocolClientSideTranslatorPB
         .build();
     return submitRequest(Type.GetContainerIdExportStatus,
         builder -> builder.setGetContainerIdExportStatusRequest(request)).getGetContainerIdExportStatusResponse();
+  }
+
+  @Override
+  public GetContainerIdExportStatusResponseProto cancelContainerIdExport(String jobId) throws IOException {
+    final CancelContainerIdExportRequestProto.Builder request = CancelContainerIdExportRequestProto.newBuilder();
+    if (jobId != null && !jobId.isEmpty()) {
+      request.setJobId(jobId);
+    }
+    return submitRequest(Type.CancelContainerIdExport,
+        builder -> builder.setCancelContainerIdExportRequest(request)).getCancelContainerIdExportResponse();
   }
 
   /**

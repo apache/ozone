@@ -51,6 +51,8 @@ public final class ExportJob {
   /** Set just before the future completes, so the elapsed time stops changing once the job is done. */
   private volatile long endMs = -1;
   private volatile long idsWritten;
+  private volatile boolean cancelRequested;
+  private volatile boolean cancelled;
 
   /**
    * Unique job identifier.
@@ -211,6 +213,24 @@ public final class ExportJob {
 
   void setIdsWritten(long written) {
     this.idsWritten = written;
+  }
+
+  /** Asks the worker to stop listing containers at its next check; what was written so far is archived. */
+  void requestCancel() {
+    cancelRequested = true;
+  }
+
+  boolean isCancelRequested() {
+    return cancelRequested;
+  }
+
+  /** Set by the worker when it stopped listing early because of a cancel request, so the export is partial. */
+  void markCancelled() {
+    cancelled = true;
+  }
+
+  boolean isCancelled() {
+    return cancelled;
   }
 
   void complete(long totalIdsWritten) {

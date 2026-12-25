@@ -24,10 +24,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -1027,6 +1029,140 @@ public class TestContainerExportManager {
   }
 
   @Test
+  public void testCancelRunningExportKeepsTheIdsWrittenSoFarInAnArchive() throws Exception {
+    final SimplifiedContainerHealthStateForReporting health = SimplifiedContainerHealthStateForReporting.MISSING;
+    final CountDownLatch secondFetch = new CountDownLatch(1);
+    final CountDownLatch release = new CountDownLatch(1);
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(health)))
+        .thenReturn(ids(0, 1));
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(2)), anyInt(), isNull(), eq(health)))
+        .thenAnswer(invocation -> {
+          secondFetch.countDown();
+          release.await();
+          return ids(2);
+        });
+    final ExportJob job = submit(ContainerID.valueOf(0), null, health);
+    assertTrue(secondFetch.await(30, TimeUnit.SECONDS));
+
+    assertEquals(ExecutionState.RUNNING, exportManager.cancelContainerExport(job.getId().toString()).getState());
+    release.countDown();
+
+    final GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
+    assertEquals(ExecutionState.CANCELLED, status.getState());
+    assertFalse(status.hasErrorMessage());
+    assertEquals(3, status.getIdsWritten());
+    assertEquals(archiveFile(job).getAbsolutePath(), status.getTarPath());
+    assertEquals(Arrays.asList("0", "1", "2"), idsInArchive(archiveFile(job)));
+    // The cursor stops at the cancel: the next batch is never listed, and the job directory is gone.
+    verify(containerManager, never()).getContainerIDs(eq(ContainerID.valueOf(3)), anyInt(), any(), any());
+    assertFalse(Files.exists(tempDir.toPath().resolve(ExportFileManager.exportJobDirName(job.getId()))));
+    assertEquals(1, exportManager.getMetrics().getNumExportJobsCancelled());
+    assertEquals(0, exportManager.getMetrics().getNumExportJobsSucceeded());
+    assertEquals(0, exportManager.getMetrics().getNumExportJobsFailed());
+
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(0)), anyInt(), isNull(),
+        eq(SimplifiedContainerHealthStateForReporting.EMPTY))).thenReturn(Collections.emptyList());
+    final ExportJob next = submit(ContainerID.valueOf(0), null, SimplifiedContainerHealthStateForReporting.EMPTY);
+    assertEquals(ExecutionState.SUCCEEDED, waitForDone(next.getId()).getState());
+  }
+
+  @Test
+  public void testCancelWhenNoIdsRemainDoesNotMakeTheExportPartial() throws Exception {
+    final SimplifiedContainerHealthStateForReporting health = SimplifiedContainerHealthStateForReporting.MISSING;
+    final CountDownLatch listing = new CountDownLatch(1);
+    final CountDownLatch release = new CountDownLatch(1);
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(health)))
+        .thenAnswer(invocation -> {
+          listing.countDown();
+          release.await();
+          return Collections.emptyList();
+        });
+    final ExportJob job = submit(ContainerID.valueOf(0), null, health);
+    assertTrue(listing.await(30, TimeUnit.SECONDS));
+
+    exportManager.cancelContainerExport(job.getId().toString());
+    release.countDown();
+
+    final GetContainerIdExportStatusResponseProto status = waitForDone(job.getId());
+    assertEquals(ExecutionState.SUCCEEDED, status.getState());
+    assertFalse(status.hasTarPath());
+  }
+
+  @Test
+  public void testCancelWhileArchivingLetsTheArchiveFinish() throws Exception {
+    final AtomicBoolean allIdsWritten = new AtomicBoolean();
+    final CountDownLatch archivingStarted = new CountDownLatch(1);
+    final CountDownLatch releaseArchiving = new CountDownLatch(1);
+    exportManager.shutdown();
+    exportManager = newExportManager(TEST_PART_SIZE, TEST_BATCH_SIZE, TEST_MAX_RETAINED, () -> {
+      if (allIdsWritten.get() && Thread.currentThread().getName().endsWith("-ContainerExportWorker")) {
+        archivingStarted.countDown();
+        try {
+          releaseArchiving.await();
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+      }
+      return true;
+    });
+    final SimplifiedContainerHealthStateForReporting health = SimplifiedContainerHealthStateForReporting.MISSING;
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(health)))
+        .thenReturn(ids(1));
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(2)), anyInt(), isNull(), eq(health)))
+        .thenAnswer(invocation -> {
+          allIdsWritten.set(true);
+          return Collections.emptyList();
+        });
+    final ExportJob job = submit(ContainerID.valueOf(0), null, health);
+    assertTrue(archivingStarted.await(30, TimeUnit.SECONDS));
+
+    exportManager.cancelContainerExport(job.getId().toString());
+    releaseArchiving.countDown();
+
+    // Every ID was already listed, so the export is complete and not partial.
+    assertEquals(ExecutionState.SUCCEEDED, waitForDone(job.getId()).getState());
+    assertTrue(archiveFile(job).exists());
+    assertEquals(0, exportManager.getMetrics().getNumExportJobsCancelled());
+  }
+
+  @Test
+  public void testCancelOfFinishedJobKeepsItsArchive() throws Exception {
+    final ExportJob job = exportOneContainer(SimplifiedContainerHealthStateForReporting.MISSING, 7);
+
+    final GetContainerIdExportStatusResponseProto status = exportManager.cancelContainerExport(job.getId().toString());
+
+    assertEquals(ExecutionState.SUCCEEDED, status.getState());
+    assertTrue(archiveFile(job).exists());
+    assertEquals(0, exportManager.getMetrics().getNumExportJobsCancelled());
+  }
+
+  @Test
+  public void testCancelWithoutJobIdCancelsTheRunningJob() throws Exception {
+    final SimplifiedContainerHealthStateForReporting health = SimplifiedContainerHealthStateForReporting.MISSING;
+    final CountDownLatch listing = new CountDownLatch(1);
+    final CountDownLatch release = new CountDownLatch(1);
+    when(containerManager.getContainerIDs(eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(health)))
+        .thenAnswer(invocation -> {
+          listing.countDown();
+          release.await();
+          return ids(0);
+        });
+    final ExportJob job = submit(ContainerID.valueOf(0), null, health);
+    assertTrue(listing.await(30, TimeUnit.SECONDS));
+
+    assertEquals(job.getId().toString(), exportManager.cancelContainerExport(null).getJobId());
+    release.countDown();
+
+    assertEquals(ExecutionState.CANCELLED, waitForDone(job.getId()).getState());
+    assertNull(exportManager.cancelContainerExport(""));
+  }
+
+  @Test
+  public void testCancelOfUnknownJobReturnsNull() {
+    assertNull(exportManager.cancelContainerExport(ExportJob.Id.newId().toString()));
+  }
+
+  @Test
   public void testShutdownCancelsRunningExport() throws Exception {
     when(containerManager.getContainerIDs(
         eq(ContainerID.valueOf(0)), anyInt(), isNull(), eq(SimplifiedContainerHealthStateForReporting.MISSING)))
@@ -1109,6 +1245,29 @@ public class TestContainerExportManager {
       return status != null && isDone(status);
     }, 100, 30_000);
     return statusOf(jobId);
+  }
+
+  /** The container IDs in all part files of an archive, in part order. */
+  private static List<String> idsInArchive(File archive) throws Exception {
+    final Path extractDir = Files.createTempDirectory("export-archive");
+    try {
+      extractGzTar(archive, extractDir);
+      final List<Path> parts;
+      try (Stream<Path> stream = Files.list(extractDir)) {
+        parts = stream.sorted().toList();
+      }
+      final List<String> ids = new ArrayList<>();
+      for (Path part : parts) {
+        for (String line : Files.readAllLines(part)) {
+          if (!line.isEmpty() && !line.startsWith("#")) {
+            ids.add(line);
+          }
+        }
+      }
+      return ids;
+    } finally {
+      FileUtils.deleteDirectory(extractDir.toFile());
+    }
   }
 
   private static void extractGzTar(File archive, Path extractDir) throws Exception {
