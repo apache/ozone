@@ -229,6 +229,22 @@ public class TestVolumeSet {
   }
 
   @Test
+  void testFailMetadataVolume(@TempDir File tempDir) throws Exception {
+    File badVolumePath = new File(tempDir, "bad");
+    assertTrue(badVolumePath.createNewFile());
+    File volumePath = new File(tempDir, "good");
+    OzoneConfiguration ozoneConfig = new OzoneConfiguration();
+    ozoneConfig.set(OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATANODE_STORAGE_DIR,
+        badVolumePath.getAbsolutePath() + "," + volumePath.getAbsolutePath());
+    MutableVolumeSet volSet = new MutableVolumeSet(UUID.randomUUID().toString(), ozoneConfig,
+        null, StorageVolume.VolumeType.META_VOLUME, null);
+    assertEquals(1, volSet.getVolumesList().size());
+    assertEquals(1, volSet.getFailedVolumesList().size());
+    assertTrue(volSet.getFailedVolumesList().get(0).isFailed());
+    volSet.shutdown();
+  }
+
+  @Test
   public void testStorageReportSnapshotDoesNotBlockOnWriteLock() throws Exception {
     // Regression test: DatanodeStorageMetrics.getMetrics() samples the volume
     // set while the DefaultMetricsSystem monitor is held. It must not block on
