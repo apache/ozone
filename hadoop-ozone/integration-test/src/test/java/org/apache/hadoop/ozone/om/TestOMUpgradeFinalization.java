@@ -250,7 +250,53 @@ class TestOMUpgradeFinalization {
   }
 
   /**
-   * Assert that, from every OM's {@code getServiceList()}, all three OM entries report {@code expected}.
+   * An OM bootstrapped with fresh storage into a pre-finalized ring should run at the ring's apparent version, not at
+   * its software version, and finalization should complete on every OM while the new OM is the leader.
+   */
+  @Test
+  void testBootstrappedOmAdoptsApparentVersionOfPreFinalizedRing() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OMConfigKeys.OZONE_OM_UPGRADE_FINALIZATION_CHECK_INTERVAL, "10ms");
+    conf.setInt(OMStorage.TESTING_INIT_APPARENT_VERSION_KEY, INITIAL_VERSION.serialize());
+
+    MiniOzoneHAClusterImpl.Builder builder = MiniOzoneCluster.newHABuilder(conf);
+    builder.setOMServiceId(UUID.randomUUID().toString())
+        .setNumOfOzoneManagers(3)
+        .setNumOfActiveOMs(3)
+        .withoutDatanodes();
+    try (MiniOzoneHAClusterImpl cluster = builder.build()) {
+      cluster.waitForClusterToBeReady();
+      // The new OM installs a snapshot from the leader, which needs at least one applied transaction.
+      try (OzoneClient client = cluster.newClient()) {
+        client.getObjectStore().createVolume("vol-" + UUID.randomUUID());
+      }
+
+      // The new OM initializes its storage the way a production OM does, without the testing key.
+      cluster.getConf().unset(OMStorage.TESTING_INIT_APPARENT_VERSION_KEY);
+      String newOmId = "omNode-bootstrap-1";
+      cluster.bootstrapOzoneManager(newOmId);
+      OzoneManager newOm = cluster.getOzoneManager(newOmId);
+
+      assertThat(newOm.getVersionManager().getApparentVersion()).isEqualTo(INITIAL_VERSION);
+      assertThat(newOm.getVersionManager().getPersistedApparentVersion()).isEqualTo(INITIAL_VERSION.serialize());
+      assertAllOmServiceInfoVersions(cluster, OzoneManagerVersion.CONDITIONAL_DELETE);
+
+      try (OzoneClient client = cluster.newClient()) {
+        OzoneManagerProtocol omClient = client.getObjectStore().getClientProxy().getOzoneManagerClient();
+        omClient.transferLeadership(newOmId);
+        waitFor(newOm::isLeaderReady, 100, 30000);
+
+        omClient.finalizeUpgrade();
+        for (OzoneManager om : cluster.getOzoneManagersList()) {
+          waitFor(() -> !om.getVersionManager().needsFinalization(), 100, 30000);
+        }
+        assertAllOmServiceInfoVersions(cluster, OzoneManagerVersion.SOFTWARE_VERSION);
+      }
+    }
+  }
+
+  /**
+   * Assert that, from every OM's {@code getServiceList()}, every OM entry reports {@code expected}.
    */
   private static void assertAllOmServiceInfoVersions(MiniOzoneHAClusterImpl cluster, OzoneManagerVersion expected)
       throws IOException {
@@ -261,7 +307,7 @@ class TestOMUpgradeFinalization {
           .filter(info -> info.getNodeType() == HddsProtos.NodeType.OM)
           .map(info -> OzoneManagerVersion.deserialize(info.getProtobuf().getOMVersion()))
           .collect(Collectors.toList());
-      assertEquals(3, omVersions.size());
+      assertEquals(cluster.getOzoneManagersList().size(), omVersions.size());
       for (OzoneManagerVersion version : omVersions) {
         assertEquals(expected, version);
       }

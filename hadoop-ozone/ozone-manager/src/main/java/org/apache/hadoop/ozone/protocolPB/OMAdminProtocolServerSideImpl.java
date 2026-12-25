@@ -167,6 +167,7 @@ public class OMAdminProtocolServerSideImpl implements OMAdminProtocolPB {
       GetPeerUpgradeStatusRequest request) throws ServiceException {
     return GetPeerUpgradeStatusResponse.newBuilder()
         .setOmSoftwareVersion(OzoneManagerVersion.SOFTWARE_VERSION.serialize())
+        .setOmApparentVersion(ozoneManager.getVersionManager().getApparentVersion().serialize())
         .build();
   }
 }

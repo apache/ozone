@@ -268,6 +268,20 @@ public final class OMAdminProtocolClientSideImpl implements OMAdminProtocol {
     }
   }
 
+  @Override
+  public int getPeerApparentVersion() throws IOException {
+    try {
+      GetPeerUpgradeStatusResponse response = rpcProxy.getPeerUpgradeStatus(
+          NULL_RPC_CONTROLLER, GetPeerUpgradeStatusRequest.newBuilder().build());
+      if (!response.hasOmApparentVersion()) {
+        throwException("OM " + omPrintInfo + " did not report its apparent version.");
+      }
+      return response.getOmApparentVersion();
+    } catch (ServiceException e) {
+      throw ProtobufHelper.getRemoteException(e);
+    }
+  }
+
   private void throwException(String errorMsg)
       throws IOException {
     throw new IOException("Request Failed. Error: " + errorMsg);
