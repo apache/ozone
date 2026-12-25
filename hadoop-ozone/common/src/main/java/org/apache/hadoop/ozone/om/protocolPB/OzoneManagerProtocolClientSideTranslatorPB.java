@@ -34,6 +34,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.UnsafeByteOperations;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -1043,6 +1044,39 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         .build();
 
     handleError(submitRequest(omRequest));
+  }
+
+  @Override
+  public void renameObject(OmKeyArgs args, String toKeyName, @Nullable Long expectedToKeyGeneration)
+      throws IOException {
+    KeyArgs.Builder keyArgs = KeyArgs.newBuilder()
+        .setVolumeName(args.getVolumeName())
+        .setBucketName(args.getBucketName())
+        .setKeyName(args.getKeyName());
+    if (args.getOwner() != null) {
+      keyArgs.setOwnerName(args.getOwner());
+    }
+    if (args.getExpectedETag() != null) {
+      keyArgs.setExpectedETag(args.getExpectedETag());
+    }
+    RenameKeyRequest.Builder req = RenameKeyRequest.newBuilder()
+        .setKeyArgs(keyArgs)
+        .setToKeyName(toKeyName)
+        .setObjectRename(true);
+    if (args.getExpectedDataGeneration() != null) {
+      req.setUpdateID(args.getExpectedDataGeneration());
+    }
+    if (expectedToKeyGeneration != null) {
+      req.setExpectedToKeyGeneration(expectedToKeyGeneration);
+    }
+
+    OMRequest.Builder omRequest = createOMRequest(Type.RenameKey)
+        .setRenameKeyRequest(req);
+    if (args.isAssumeS3Context()) {
+      omRequest.setAssumeS3Context(true);
+    }
+
+    handleError(submitRequest(omRequest.build()));
   }
 
   /**

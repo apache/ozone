@@ -44,6 +44,7 @@ public class TestS3GActionIamMapper {
     assertEquals("PutObject", S3GActionIamMapper.toS3ActionString(S3GAction.INIT_MULTIPART_UPLOAD));
     assertEquals("PutObject", S3GActionIamMapper.toS3ActionString(S3GAction.COMPLETE_MULTIPART_UPLOAD));
     assertEquals("PutObject", S3GActionIamMapper.toS3ActionString(S3GAction.CREATE_DIRECTORY));
+    assertEquals("PutObject", S3GActionIamMapper.toS3ActionString(S3GAction.RENAME_OBJECT));
     assertEquals("ListMultipartUploadParts", S3GActionIamMapper.toS3ActionString(S3GAction.LIST_PARTS));
     assertEquals("GetObject", S3GActionIamMapper.toS3ActionString(S3GAction.GET_KEY));
     assertEquals("GetObject", S3GActionIamMapper.toS3ActionString(S3GAction.HEAD_KEY));

@@ -214,6 +214,19 @@ public final class EndpointTestUtils {
     }
   }
 
+  /** Rename {@code sourceKey} to {@code key}. */
+  public static Response rename(
+      ObjectEndpoint subject,
+      String bucket,
+      String sourceKey,
+      String key
+  ) throws IOException, OS3Exception {
+    subject.queryParamsForTest().set(S3Consts.QueryParams.RENAME_OBJECT, "");
+    when(subject.getContext().getMethod()).thenReturn(HttpMethod.PUT);
+    when(subject.getHeaders().getHeaderString(S3Consts.RENAME_SOURCE_HEADER)).thenReturn(sourceKey);
+    return subject.put(bucket, key, null);
+  }
+
   /** Delete key. */
   public static Response delete(
       ObjectEndpoint subject,

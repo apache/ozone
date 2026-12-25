@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.client;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
 import java.util.Collections;
@@ -40,6 +41,7 @@ import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.client.protocol.ListStatusLightOptions;
+import org.apache.hadoop.ozone.client.protocol.RenameObjectOptions;
 import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
 import org.apache.hadoop.ozone.om.helpers.CallerIdentityInfo;
 import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
@@ -458,6 +460,13 @@ public class ClientProtocolStub implements ClientProtocol {
   @Override
   public void renameKey(String volumeName, String bucketName, String fromKeyName, String toKeyName,
       boolean requireFileSystemOptimized) throws IOException {
+  }
+
+  @Override
+  public void renameObject(@Nullable String volumeName, String bucketName, String fromKeyName, String toKeyName,
+      RenameObjectOptions options) throws IOException {
+    ((OzoneBucketStub) getBucket(volumeName, bucketName)).renameObject(fromKeyName, toKeyName,
+        options.getExpectedSourceETag(), options.getExpectedDestinationGeneration());
   }
 
   @Override
