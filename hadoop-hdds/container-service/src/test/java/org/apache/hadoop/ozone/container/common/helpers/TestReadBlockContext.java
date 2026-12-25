@@ -29,13 +29,14 @@ import org.junit.jupiter.api.Test;
 /** Tests for {@link ReadBlockContext}. */
 class TestReadBlockContext {
   @Test
-  void blockDataIsCachedPerBlockAndClearedOnClose() {
+  void blockDataIsCachedPerBlockAndClearedOnClose() throws Exception {
     final ReadBlockContext context = new ReadBlockContext();
 
     // the stored BlockData has the block's committed BCSID, which may be higher than the client's
     final BlockID blockID = new BlockID(1, 2);
-    final BlockData blockData = new BlockData(new BlockID(1, 2));
-    blockData.setBlockCommitSequenceId(7);
+    final BlockData stored = new BlockData(new BlockID(1, 2));
+    stored.setBlockCommitSequenceId(7);
+    final SerializedBlockData blockData = SerializedBlockData.valueOf(stored);
     assertNull(context.getCachedBlockData(blockID));
 
     context.cacheBlockData(blockData);

@@ -25,11 +25,12 @@ import org.apache.hadoop.hdds.utils.io.RandomAccessFileChannel;
 
 /**
  * State kept across the ReadBlock requests of one gRPC stream, which serves one block: the block file, the block's
- * {@link BlockData} and the read buffer. Unlike a per-request DispatcherContext, it lives until {@link #close()}.
+ * {@link SerializedBlockData} and the read buffer. Unlike a per-request DispatcherContext, it lives until
+ * {@link #close()}.
  */
 public class ReadBlockContext implements Closeable {
   private final RandomAccessFileChannel blockFile = new RandomAccessFileChannel();
-  private final AtomicReference<BlockData> cachedBlockData = new AtomicReference<>();
+  private final AtomicReference<SerializedBlockData> cachedBlockData = new AtomicReference<>();
   private ByteBuffer readBuffer;
 
   public RandomAccessFileChannel getBlockFile() {
@@ -37,17 +38,17 @@ public class ReadBlockContext implements Closeable {
   }
 
   /**
-   * @return the {@link BlockData} cached for the given block, or null if none is cached for it or the cached one has
-   * a lower BCSID than requested.
+   * @return the {@link SerializedBlockData} cached for the given block, or null if none is cached for it or the cached
+   * one has a lower BCSID than requested.
    */
-  public BlockData getCachedBlockData(BlockID blockID) {
-    final BlockData cached = cachedBlockData.get();
+  public SerializedBlockData getCachedBlockData(BlockID blockID) {
+    final SerializedBlockData cached = cachedBlockData.get();
     return cached != null && cached.getBlockID().getContainerBlockID().equals(blockID.getContainerBlockID())
         && cached.getBlockCommitSequenceId() >= blockID.getBlockCommitSequenceId() ? cached : null;
   }
 
-  /** Cache the {@link BlockData} of the block this context serves until {@link #close()}. */
-  public void cacheBlockData(BlockData blockData) {
+  /** Cache the {@link SerializedBlockData} of the block this context serves until {@link #close()}. */
+  public void cacheBlockData(SerializedBlockData blockData) {
     cachedBlockData.set(blockData);
   }
 
@@ -65,7 +66,7 @@ public class ReadBlockContext implements Closeable {
     return readBuffer;
   }
 
-  /** Close the block file and drop the cached {@link BlockData} and the read buffer. */
+  /** Close the block file and drop the cached {@link SerializedBlockData} and the read buffer. */
   @Override
   public void close() {
     cachedBlockData.set(null);
