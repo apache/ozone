@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Objects;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.hdds.upgrade.HDDSLayoutFeature;
@@ -223,6 +224,7 @@ public class BlockManagerImpl implements BlockManager {
       // container to determine whether the blockCount is already incremented
       // for this block in the DB or not.
       long localID = data.getLocalID();
+      final BlockData existing;
       // For the PutBlock that is endOfBlock and meanwhile bscId = 0, it means
       // this PutBlock comes from data stream close without going through the
       // Raft, thus there is no log index. In this case, we should not let
@@ -230,11 +232,17 @@ public class BlockManagerImpl implements BlockManager {
       // generated during immediate flushes from the active data stream. Instead,
       // we should load the latest bscid and reuse that id.
       if (endOfBlock && bcsId == 0) {
-        BlockData existing = db.getStore().getBlockDataTable()
-            .get(containerData.getBlockKey(localID));
+        existing = db.getStore().getBlockDataTable().get(containerData.getBlockKey(localID));
         if (existing != null) {
           bcsId = existing.getBlockCommitSequenceId();
           data.setBlockCommitSequenceId(bcsId);
+        }
+      } else if (!endOfBlock && containerData.getReplicationType() == ReplicationType.CHAINED
+          && data.getHsyncLength() == 0) {
+        // Carry the hsync'd length forward so that a non-sync PutBlock does not extend the readable length.
+        existing = db.getStore().getBlockDataTable().get(containerData.getBlockKey(localID));
+        if (existing != null) {
+          data.setHsyncLength(existing.getHsyncLength());
         }
       }
       boolean isBlockInCache = container.isBlockInPendingPutBlockCache(localID);
