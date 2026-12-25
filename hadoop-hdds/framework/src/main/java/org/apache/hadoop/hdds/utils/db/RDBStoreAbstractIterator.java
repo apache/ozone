@@ -21,8 +21,6 @@ import java.util.NoSuchElementException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksIterator;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * An abstract {@link Table.KeyValueIterator} to iterate raw {@link Table.KeyValue}s.
@@ -31,9 +29,6 @@ import org.slf4j.LoggerFactory;
  */
 abstract class RDBStoreAbstractIterator<RAW>
     implements Table.KeyValueIterator<RAW, RAW> {
-
-  private static final Logger LOG =
-      LoggerFactory.getLogger(RDBStoreAbstractIterator.class);
 
   private final ManagedRocksIterator rocksDBIterator;
   private final RDBTable rocksDBTable;
@@ -73,18 +68,11 @@ abstract class RDBStoreAbstractIterator<RAW>
   /** Seek to the given key. */
   abstract void seek0(RAW key);
 
-  /** Delete the given key. */
-  abstract void delete(RAW key) throws RocksDatabaseException;
-
   /** Does the given key start with the prefix? */
   abstract boolean startsWithPrefix(RAW key);
 
   final ManagedRocksIterator getRocksDBIterator() {
     return rocksDBIterator;
-  }
-
-  final RDBTable getRocksDBTable() {
-    return rocksDBTable;
   }
 
   final RAW getPrefix() {
@@ -168,19 +156,6 @@ abstract class RDBStoreAbstractIterator<RAW>
     initialized = true;
     setCurrentEntry();
     return currentEntry;
-  }
-
-  @Override
-  public final void removeFromDB() throws RocksDatabaseException, CodecException {
-    if (rocksDBTable == null) {
-      throw new UnsupportedOperationException("remove");
-    }
-    initializeIfNeeded();
-    if (currentEntry != null) {
-      delete(currentEntry.getKey());
-    } else {
-      LOG.info("Failed to removeFromDB: currentEntry == null");
-    }
   }
 
   @Override

@@ -69,12 +69,6 @@ class RDBStoreCodecBufferIterator extends RDBStoreAbstractIterator<CodecBuffer> 
   }
 
   @Override
-  void delete(CodecBuffer key) throws RocksDatabaseException {
-    assertOpen();
-    getRocksDBTable().delete(key.asReadOnlyByteBuffer());
-  }
-
-  @Override
   boolean startsWithPrefix(CodecBuffer key) {
     assertOpen();
     final CodecBuffer prefix = getPrefix();

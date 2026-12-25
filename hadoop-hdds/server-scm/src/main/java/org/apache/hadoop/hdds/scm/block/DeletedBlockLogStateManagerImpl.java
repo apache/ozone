@@ -135,11 +135,6 @@ public class DeletedBlockLogStateManagerImpl
         findNext();
         return nextTx;
       }
-
-      @Override
-      public void removeFromDB() {
-        throw new UnsupportedOperationException("read-only");
-      }
     };
   }
 

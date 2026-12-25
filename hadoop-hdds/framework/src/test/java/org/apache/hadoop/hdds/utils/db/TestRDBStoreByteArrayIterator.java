@@ -236,28 +236,6 @@ public class TestRDBStoreByteArrayIterator {
   }
 
   @Test
-  public void testRemovingFromDBActuallyDeletesFromTable() throws Exception {
-    byte[] testKey = new byte[]{0x00};
-    when(rocksDBIteratorMock.isValid()).thenReturn(true);
-    when(rocksDBIteratorMock.key()).thenReturn(testKey);
-
-    RDBStoreByteArrayIterator iter = newIterator(null);
-    iter.removeFromDB();
-
-    InOrder verifier = inOrder(rocksDBIteratorMock, rocksTableMock);
-
-    verifier.verify(rocksDBIteratorMock, times(1)).isValid();
-    verifier.verify(rocksTableMock, times(1)).delete(testKey);
-  }
-
-  @Test
-  public void testRemoveFromDBWithoutDBTableSet() {
-    RDBStoreByteArrayIterator iter = newIterator();
-    assertThrows(UnsupportedOperationException.class,
-        iter::removeFromDB);
-  }
-
-  @Test
   public void testCloseCloses() throws Exception {
     RDBStoreByteArrayIterator iter = newIterator();
     iter.close();

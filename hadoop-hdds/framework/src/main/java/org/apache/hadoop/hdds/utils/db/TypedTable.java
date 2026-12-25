@@ -826,10 +826,5 @@ public class TypedTable<KEY, VALUE> implements Table<KEY, VALUE> {
         throw new IllegalStateException("Failed next() in " + TypedTable.this, e);
       }
     }
-
-    @Override
-    public void removeFromDB() throws RocksDatabaseException, CodecException {
-      rawIterator.removeFromDB();
-    }
   }
 }
