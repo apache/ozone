@@ -77,6 +77,7 @@ public class TestReconTaskControllerImpl extends AbstractReconSqlDBTest {
   private ReconTaskController reconTaskController;
   private ReconTaskStatusDao reconTaskStatusDao;
   private MockClock testClock;
+  private ReconDBProvider reconDbProviderMock;
   private OMMetadataManager realOmMetadataManager;
   private ReconOMMetadataManager realReconOMMetadataManager;
 
@@ -94,16 +95,16 @@ public class TestReconTaskControllerImpl extends AbstractReconSqlDBTest {
           String taskName = i.getArgument(0);
           return new ReconTaskStatusUpdater(reconTaskStatusDao, taskName);
         });
-    ReconDBProvider reconDbProvider = mock(ReconDBProvider.class);
-    when(reconDbProvider.getDbStore()).thenReturn(mock(DBStore.class));
-    when(reconDbProvider.getStagedReconDBProvider()).thenReturn(reconDbProvider);
+    reconDbProviderMock = mock(ReconDBProvider.class);
+    when(reconDbProviderMock.getDbStore()).thenReturn(mock(DBStore.class));
+    when(reconDbProviderMock.getStagedReconDBProvider()).thenReturn(reconDbProviderMock);
     ReconContainerMetadataManager reconContainerMgr = mock(ReconContainerMetadataManager.class);
     ReconNamespaceSummaryManager nsSummaryManager = mock(ReconNamespaceSummaryManager.class);
     ReconGlobalStatsManager reconGlobalStatsManager = mock(ReconGlobalStatsManager.class);
     ReconFileMetadataManager reconFileMetadataManager = mock(ReconFileMetadataManager.class);
     testClock = MockClock.newInstance();
     reconTaskController = new ReconTaskControllerImpl(ozoneConfiguration, new HashSet<>(),
-        reconTaskStatusUpdaterManagerMock, reconDbProvider, reconContainerMgr, nsSummaryManager,
+        reconTaskStatusUpdaterManagerMock, reconDbProviderMock, reconContainerMgr, nsSummaryManager,
         reconGlobalStatsManager, reconFileMetadataManager, testClock);
     reconTaskController.start();
   }
@@ -401,6 +402,20 @@ public class TestReconTaskControllerImpl extends AbstractReconSqlDBTest {
     assertThat(taskTimeStamp).isGreaterThanOrEqualTo(startTime).isLessThanOrEqualTo(endTime);
     assertEquals(seqNumber,
         omMetadataManagerMock.getLastSequenceNumberFromDB());
+  }
+
+  @Test
+  public void testReInitializeTasksFailsWhenDbSwapFails() throws Exception {
+    ReconOMMetadataManager omMetadataManagerMock = mock(ReconOMMetadataManager.class);
+    ReconOmTask reconOmTaskMock = getMockTask("MockTask2");
+    when(reconOmTaskMock.getStagedTask(any(), any())).thenReturn(reconOmTaskMock);
+    when(reconOmTaskMock.reprocess(omMetadataManagerMock))
+        .thenReturn(new ReconOmTask.TaskResult.Builder().setTaskName("MockTask2").setTaskSuccess(true).build());
+    doThrow(new IOException("Rename failed")).when(reconDbProviderMock).replaceStagedDb(any());
+    reconTaskController.registerTask(reconOmTaskMock);
+
+    assertThat(reconTaskController.reInitializeTasks(omMetadataManagerMock, null)).isFalse();
+    assertThat(reconTaskStatusDao.findById("MockTask2").getLastTaskRunStatus()).isEqualTo(-1);
   }
 
   @Test
