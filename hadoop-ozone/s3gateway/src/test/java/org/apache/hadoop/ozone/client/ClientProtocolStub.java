@@ -144,13 +144,13 @@ public class ClientProtocolStub implements ClientProtocol {
 
   @Override
   public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName) throws IOException {
-    return new S3KeyReadResult<>(headS3Object(bucketName, keyName), null);
+    return toS3KeyReadResult(headS3Object(bucketName, keyName));
   }
 
   @Override
   public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName, int partNumber)
       throws IOException {
-    return new S3KeyReadResult<>(headS3Object(bucketName, keyName, partNumber), null);
+    return toS3KeyReadResult(headS3Object(bucketName, keyName, partNumber));
   }
 
   @Override
@@ -158,10 +158,19 @@ public class ClientProtocolStub implements ClientProtocol {
       throws IOException {
     OzoneBucket bucket = objectStoreStub.getS3Volume().getBucket(bucketName);
     OzoneKey key = bucket.headObject(keyName);
-    NavigableMap<Integer, Long> partSizes = bucket instanceof OzoneBucketStub
+    return new S3HeadObjectAttributes(key, getPartSizes(bucket, keyName), bucket.getBucketLayout());
+  }
+
+  private static NavigableMap<Integer, Long> getPartSizes(OzoneBucket bucket, String keyName) throws IOException {
+    return bucket instanceof OzoneBucketStub
         ? ((OzoneBucketStub) bucket).getCompletedMultipartPartSizes(keyName)
         : Collections.emptyNavigableMap();
-    return new S3HeadObjectAttributes(key, partSizes, bucket.getBucketLayout());
+  }
+
+  private <K extends OzoneKey> S3KeyReadResult<K> toS3KeyReadResult(K key) throws IOException {
+    OzoneBucket bucket = objectStoreStub.getS3Volume().getBucket(key.getBucketName());
+    NavigableMap<Integer, Long> partSizes = getPartSizes(bucket, key.getName());
+    return new S3KeyReadResult<>(key, null, partSizes.isEmpty() ? null : partSizes.size());
   }
 
   @Override
@@ -180,13 +189,13 @@ public class ClientProtocolStub implements ClientProtocol {
   @Override
   public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName)
       throws IOException {
-    return new S3KeyReadResult<>(getS3KeyDetails(bucketName, keyName), null);
+    return toS3KeyReadResult(getS3KeyDetails(bucketName, keyName));
   }
 
   @Override
   public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName,
       int partNumber) throws IOException {
-    return new S3KeyReadResult<>(getS3KeyDetails(bucketName, keyName, partNumber), null);
+    return toS3KeyReadResult(getS3KeyDetails(bucketName, keyName, partNumber));
   }
 
   @Override

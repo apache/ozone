@@ -42,6 +42,8 @@ public class KeyInfoWithVolumeContext {
 
   private final Optional<LifecycleExpirationInfo> lifecycleExpiration;
 
+  private final Optional<Integer> completedPartsCount;
+
   public KeyInfoWithVolumeContext(OmVolumeArgs volumeArgs,
                                   String userPrincipal,
                                   OmKeyInfo keyInfo) {
@@ -52,19 +54,21 @@ public class KeyInfoWithVolumeContext {
                                   String userPrincipal,
                                   OmKeyInfo keyInfo,
                                   BucketLayout bucketLayout) {
-    this(volumeArgs, userPrincipal, keyInfo, bucketLayout, null);
+    this(volumeArgs, userPrincipal, keyInfo, bucketLayout, null, null);
   }
 
   private KeyInfoWithVolumeContext(OmVolumeArgs volumeArgs,
                                    String userPrincipal,
                                    OmKeyInfo keyInfo,
                                    BucketLayout bucketLayout,
-                                   LifecycleExpirationInfo lifecycleExpiration) {
+                                   LifecycleExpirationInfo lifecycleExpiration,
+                                   Integer completedPartsCount) {
     this.volumeArgs = Optional.ofNullable(volumeArgs);
     this.userPrincipal = Optional.ofNullable(userPrincipal);
     this.keyInfo = keyInfo;
     this.bucketLayout = Optional.ofNullable(bucketLayout);
     this.lifecycleExpiration = Optional.ofNullable(lifecycleExpiration);
+    this.completedPartsCount = Optional.ofNullable(completedPartsCount);
   }
 
   public static KeyInfoWithVolumeContext fromProtobuf(
@@ -78,6 +82,7 @@ public class KeyInfoWithVolumeContext {
             ? BucketLayout.fromProto(proto.getBucketLayout()) : null)
         .setLifecycleExpiration(proto.hasLifecycleExpiration()
             ? LifecycleExpirationInfo.getFromProtobuf(proto.getLifecycleExpiration()) : null)
+        .setCompletedPartsCount(proto.hasCompletedPartsCount() ? proto.getCompletedPartsCount() : null)
         .build();
   }
 
@@ -88,6 +93,7 @@ public class KeyInfoWithVolumeContext {
     builder.setKeyInfo(keyInfo.getProtobuf(clientVersion));
     bucketLayout.ifPresent(layout -> builder.setBucketLayout(layout.toProto()));
     lifecycleExpiration.ifPresent(expiration -> builder.setLifecycleExpiration(expiration.getProtobuf()));
+    completedPartsCount.ifPresent(builder::setCompletedPartsCount);
     return builder.build();
   }
 
@@ -111,6 +117,10 @@ public class KeyInfoWithVolumeContext {
     return lifecycleExpiration;
   }
 
+  public Optional<Integer> getCompletedPartsCount() {
+    return completedPartsCount;
+  }
+
   public static Builder newBuilder() {
     return new Builder();
   }
@@ -124,6 +134,7 @@ public class KeyInfoWithVolumeContext {
     private OmKeyInfo keyInfo;
     private BucketLayout bucketLayout;
     private LifecycleExpirationInfo lifecycleExpiration;
+    private Integer completedPartsCount;
 
     public Builder setVolumeArgs(OmVolumeArgs volumeArgs) {
       this.volumeArgs = volumeArgs;
@@ -150,8 +161,14 @@ public class KeyInfoWithVolumeContext {
       return this;
     }
 
+    public Builder setCompletedPartsCount(Integer completedPartsCount) {
+      this.completedPartsCount = completedPartsCount;
+      return this;
+    }
+
     public KeyInfoWithVolumeContext build() {
-      return new KeyInfoWithVolumeContext(volumeArgs, userPrincipal, keyInfo, bucketLayout, lifecycleExpiration);
+      return new KeyInfoWithVolumeContext(volumeArgs, userPrincipal, keyInfo, bucketLayout, lifecycleExpiration,
+          completedPartsCount);
     }
   }
 }
