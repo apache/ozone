@@ -42,6 +42,7 @@ import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.hdds.security.x509.certificate.authority.CAType;
 import org.apache.hadoop.hdds.security.x509.certificate.client.SCMCertificateClient;
 import org.apache.hadoop.hdds.security.x509.certificate.utils.CertificateCodec;
+import org.apache.hadoop.hdds.security.x509.certificate.utils.CertificateSignRequest;
 import org.apache.hadoop.hdds.utils.db.DBColumnFamilyDefinition;
 import org.apache.hadoop.hdds.utils.db.DBDefinition;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksDB;
@@ -113,7 +114,8 @@ public class RecoverSCMCertificate extends RepairTool {
         boolean isRootCA = false;
 
         String caPrincipal = rootCertificate.getSubjectDN().getName();
-        if (caPrincipal.contains(hostName)) {
+        if (caPrincipal.contains(hostName) || caPrincipal.contains(
+            CertificateSignRequest.shortenCommonName(OzoneConsts.SCM_ROOT_CA_PREFIX + hostName))) {
           isRootCA = true;
         }
         storeCerts(subCertificate, rootCertificate, isRootCA, securityConfig);
@@ -149,12 +151,13 @@ public class RecoverSCMCertificate extends RepairTool {
     return cert.get();
   }
 
-  private static X509Certificate getSubCertificate(
+  static X509Certificate getSubCertificate(
       Map<BigInteger, X509Certificate> allCerts, String hostName) throws Exception {
     Optional<X509Certificate> cert = allCerts.values().stream().filter(
         c -> c.getSubjectDN().getName()
-            .contains(OzoneConsts.SCM_SUB_CA_PREFIX) && c.getSubjectDN()
-            .getName().contains(hostName)).findFirst();
+            .contains(OzoneConsts.SCM_SUB_CA_PREFIX) && (c.getSubjectDN().getName().contains(hostName)
+            || c.getSubjectDN().getName().contains(
+                CertificateSignRequest.shortenCommonName(OzoneConsts.SCM_SUB_CA_PREFIX + hostName)))).findFirst();
     if (!cert.isPresent()) {
       throw new Exception("Sub CA Cert not found in the DB for this host, Certs in the DB : " + allCerts.keySet());
     }

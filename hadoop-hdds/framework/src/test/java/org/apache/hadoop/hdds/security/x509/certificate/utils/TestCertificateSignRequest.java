@@ -18,9 +18,12 @@
 package org.apache.hadoop.hdds.security.x509.certificate.utils;
 
 import static org.apache.hadoop.hdds.HddsConfigKeys.OZONE_METADATA_DIRS;
+import static org.apache.hadoop.hdds.security.x509.certificate.utils.CertificateSignRequest.MAX_COMMON_NAME_LENGTH;
 import static org.apache.hadoop.hdds.security.x509.certificate.utils.CertificateSignRequest.getDistinguishedNameFormat;
 import static org.apache.hadoop.hdds.security.x509.certificate.utils.CertificateSignRequest.getPkcs9Extensions;
+import static org.apache.hadoop.hdds.security.x509.certificate.utils.CertificateSignRequest.shortenCommonName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -40,6 +43,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.hdds.security.x509.keys.HDDSKeyGenerator;
@@ -48,6 +52,7 @@ import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1Sequence;
 import org.bouncycastle.asn1.DERTaggedObject;
 import org.bouncycastle.asn1.DLSequence;
+import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.asn1.x509.GeneralName;
@@ -123,6 +128,39 @@ public class TestCertificateSignRequest {
         new JcaContentVerifierProviderBuilder().setProvider(securityConfig
             .getProvider()).build(csr.getSubjectPublicKeyInfo());
     assertTrue(csr.isSignatureValid(verifierProvider));
+  }
+
+  @Test
+  public void testShortenCommonName() {
+    String fits = StringUtils.repeat('a', MAX_COMMON_NAME_LENGTH);
+    assertEquals(fits, shortenCommonName(fits));
+    assertEquals(MAX_COMMON_NAME_LENGTH, shortenCommonName(fits + "a").length());
+
+    String longName = "dn@ozone-datanode-0.ozone-datanode-headless.ozone-namespace.svc.cluster.local";
+    String shortened = shortenCommonName(longName);
+    assertEquals(MAX_COMMON_NAME_LENGTH, shortened.length());
+    assertTrue(shortened.startsWith("dn@ozone-datanode-0.ozone-datanode-headless."), shortened);
+    assertEquals(shortened, shortenCommonName(longName));
+    assertEquals(shortened, shortenCommonName(shortened));
+    assertNotEquals(shortened, shortenCommonName(longName.replace("datanode-0", "datanode-1")));
+    assertNotEquals(shortened, shortenCommonName(longName + "x"));
+  }
+
+  @Test
+  public void testGenerateCSRWithLongSubject() throws Exception {
+    String subject = "dn@ozone-datanode-0.ozone-datanode-headless.ozone-namespace.svc.cluster.local";
+    KeyPair keyPair = new HDDSKeyGenerator(securityConfig).generateKey();
+
+    PKCS10CertificationRequest csr = new CertificateSignRequest.Builder()
+        .setSubject(subject)
+        .setScmID(UUID.randomUUID().toString())
+        .setClusterID(UUID.randomUUID().toString())
+        .setKey(keyPair)
+        .setConfiguration(securityConfig)
+        .build()
+        .generateCSR();
+
+    assertEquals(shortenCommonName(subject), csr.getSubject().getRDNs(BCStyle.CN)[0].getFirst().getValue().toString());
   }
 
   @Test
