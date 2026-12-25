@@ -488,7 +488,7 @@ public class TestBlockInputStream {
     try (BlockInputStream subject = new BlockInputStream(blockInfo, MockPipeline.createSingleNodePipeline(), null,
         mock(XceiverClientFactory.class), refreshFunction, clientConfig) {
       @Override
-      protected ContainerProtos.BlockData getBlockData() {
+      protected ContainerProtos.BlockData getBlockData(long offset, long readLength) {
         return ContainerProtos.BlockData.newBuilder().setBlockID(getBlockID().getDatanodeBlockIDProtobuf())
             .addAllChunks(chunks).setSize(blockSize).build();
       }
@@ -543,7 +543,7 @@ public class TestBlockInputStream {
       }
 
       @Override
-      protected ContainerProtos.BlockData getBlockDataUsingClient() throws IOException {
+      protected ContainerProtos.BlockData getBlockDataUsingClient(long offset, long readLength) throws IOException {
         BlockID blockID = getBlockID();
         ContainerProtos.DatanodeBlockID datanodeBlockID = blockID.getDatanodeBlockIDProtobuf();
         return ContainerProtos.BlockData.newBuilder().addAllChunks(chunks).setBlockID(datanodeBlockID).build();
@@ -657,6 +657,58 @@ public class TestBlockInputStream {
         Arguments.of(new IOException(new ExecutionException(
             new StatusException(Status.UNAVAILABLE))))
     );
+  }
+
+  @Test
+  void testPositionedReadReusesFullResponseFromOlderDatanode() throws Exception {
+    // DummyBlockInputStream always returns all chunks, including for a range request.
+    byte[] buffer = new byte[10];
+    blockStream.readFully(CHUNK_SIZE + 1, buffer);
+    matchWithInputData(buffer, CHUNK_SIZE + 1, buffer.length);
+    List<ChunkInputStream> streams = blockStream.getChunkStreams();
+    blockStream.readFully(0, buffer);
+    matchWithInputData(buffer, 0, buffer.length);
+    assertThat(blockStream.getChunkStreams()).isSameAs(streams);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testPositionedReadReusesChunksUntilRangeMiss(boolean sequential) throws Exception {
+    BlockID id = blockStream.getBlockID();
+    AtomicInteger calls = new AtomicInteger();
+    try (BlockInputStream in = new DummyBlockInputStream(id, blockSize, MockPipeline.createSingleNodePipeline(),
+        null, null, refreshFunction, chunks, chunkDataMap, clientConfig) {
+      @Override
+      protected ContainerProtos.BlockData getBlockData(long offset, long readLength) throws IOException {
+        if (calls.incrementAndGet() == 1) {
+          assertEquals(10, offset);
+          assertEquals(20, readLength);
+          return ContainerProtos.BlockData.newBuilder().setBlockID(id.getDatanodeBlockIDProtobuf()).setSize(blockSize)
+              .addChunks(chunks.get(0)).build();
+        }
+        assertEquals(0, readLength);
+        return super.getBlockData(offset, readLength);
+      }
+    }) {
+      in.seek(CHUNK_SIZE + 5);
+      byte[] buffer = new byte[20];
+      in.readFully(10, buffer);
+      in.readFully(CHUNK_SIZE - buffer.length, buffer);
+      matchWithInputData(buffer, CHUNK_SIZE - buffer.length, buffer.length);
+      assertEquals(1, calls.get());
+      assertEquals(CHUNK_SIZE + 5, in.getPos());
+      if (sequential) {
+        assertEquals(buffer.length, in.read(buffer));
+        matchWithInputData(buffer, CHUNK_SIZE + 5, buffer.length);
+      } else {
+        in.readFully(CHUNK_SIZE - 1, buffer);
+        matchWithInputData(buffer, CHUNK_SIZE - 1, buffer.length);
+        assertEquals(CHUNK_SIZE + 5, in.getPos());
+      }
+      in.readFully(blockSize - buffer.length, buffer);
+      matchWithInputData(buffer, blockSize - buffer.length, buffer.length);
+      assertEquals(2, calls.get());
+    }
   }
 
   @Test

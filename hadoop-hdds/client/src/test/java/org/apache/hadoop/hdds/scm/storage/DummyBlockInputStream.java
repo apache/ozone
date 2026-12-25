@@ -59,7 +59,7 @@ class DummyBlockInputStream extends BlockInputStream {
   }
 
   @Override
-  protected ContainerProtos.BlockData getBlockData() throws IOException {
+  protected ContainerProtos.BlockData getBlockData(long offset, long readLength) throws IOException {
     BlockID blockID = getBlockID();
     ContainerProtos.DatanodeBlockID datanodeBlockID = blockID.getDatanodeBlockIDProtobuf();
     return ContainerProtos.BlockData.newBuilder().addAllChunks(chunks).setBlockID(datanodeBlockID).build();
