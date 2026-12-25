@@ -563,12 +563,12 @@ Answer: Committed keys under /v1/b1 include data.parquet (512 KiB) with EC repli
 | Name | Type | Required | Default | Accepted values | Meaning |
 |---|---|---|---|---|---|
 | `limit` | integer | no | 1000 | 1–1000 | Maximum records to return |
-**Returns.** Array sorted by `totalPendingDeletionBytes` (replicated bytes): `volumeName`, `bucketName`, `pendingDeletionKeys`, `pendingDeletionKeyBytes`, `pendingDeletionDirs`, `pendingDeletionDirBytes`, `totalPendingDeletionBytes`.
-**Errors and edge cases.** Scans all delete-pending keys and directories on every call, so call it at most once per question; it can be slow on large clusters. Byte fields are replicated sizes.
+**Returns.** Array sorted by `pendingDeletionBytes` (replicated bytes): `volumeName`, `bucketName`, `pendingDeletionBytes`, `pendingDeletionNamespace` (number of deleted keys and directories not yet purged).
+**Errors and edge cases.** Values come from the bucket table (`snapshotUsedBytes`, `snapshotUsedNamespace`). Buckets with nothing pending deletion and linked buckets are not listed. Byte fields are replicated sizes.
 **Example.**
 Call: `api_v1_keys_deletePending_buckets {"limit": 2}`
-Result (abbreviated): `[{"volumeName":"v1","bucketName":"b1","pendingDeletionKeys":10,"pendingDeletionKeyBytes":1048576,"pendingDeletionDirs":1,"pendingDeletionDirBytes":4096,"totalPendingDeletionBytes":1052672}]`
-Answer: Bucket v1/b1 ranks highest in the sample with ~1 MiB of delete-pending key data plus one pending directory.
+Result (abbreviated): `[{"volumeName":"v1","bucketName":"b1","pendingDeletionBytes":1052672,"pendingDeletionNamespace":11}]`
+Answer: Bucket v1/b1 ranks highest in the sample with ~1 MiB of delete-pending data across 11 deleted keys and directories.
 ### `api_v1_volumes`
 **Summary.** Ozone volume list (up to limit).
 **Purpose.** List Ozone volumes.

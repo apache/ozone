@@ -20,37 +20,26 @@ package org.apache.hadoop.ozone.recon.api.types;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * Pending deletion data of a single bucket, as seen in the active OM DB copy held by Recon.
- * Keys come from the deletedTable and directories from the deletedDirTable.
- * All byte values are replicated sizes.
+ * Pending deletion data of a single bucket, taken from the bucketTable of the OM DB copy held by Recon.
+ * The values are the snapshotUsedBytes and snapshotUsedNamespace of the bucket, which OM tracks for keys and
+ * directories that are deleted but not yet purged. Bytes are replicated sizes.
  */
 public class BucketPendingDeletion {
   @JsonProperty("volumeName")
   private final String volumeName;
   @JsonProperty("bucketName")
   private final String bucketName;
-  @JsonProperty("pendingDeletionKeys")
-  private long pendingDeletionKeys;
-  @JsonProperty("pendingDeletionKeyBytes")
-  private long pendingDeletionKeyBytes;
-  @JsonProperty("pendingDeletionDirs")
-  private long pendingDeletionDirs;
-  @JsonProperty("pendingDeletionDirBytes")
-  private long pendingDeletionDirBytes;
+  @JsonProperty("pendingDeletionBytes")
+  private final long pendingDeletionBytes;
+  @JsonProperty("pendingDeletionNamespace")
+  private final long pendingDeletionNamespace;
 
-  public BucketPendingDeletion(String volumeName, String bucketName) {
+  public BucketPendingDeletion(String volumeName, String bucketName, long pendingDeletionBytes,
+      long pendingDeletionNamespace) {
     this.volumeName = volumeName;
     this.bucketName = bucketName;
-  }
-
-  public void addKeys(long count, long replicatedBytes) {
-    pendingDeletionKeys += count;
-    pendingDeletionKeyBytes += replicatedBytes;
-  }
-
-  public void addDir(long replicatedBytes) {
-    pendingDeletionDirs++;
-    pendingDeletionDirBytes += replicatedBytes;
+    this.pendingDeletionBytes = pendingDeletionBytes;
+    this.pendingDeletionNamespace = pendingDeletionNamespace;
   }
 
   public String getVolumeName() {
@@ -61,24 +50,11 @@ public class BucketPendingDeletion {
     return bucketName;
   }
 
-  public long getPendingDeletionKeys() {
-    return pendingDeletionKeys;
+  public long getPendingDeletionBytes() {
+    return pendingDeletionBytes;
   }
 
-  public long getPendingDeletionKeyBytes() {
-    return pendingDeletionKeyBytes;
-  }
-
-  public long getPendingDeletionDirs() {
-    return pendingDeletionDirs;
-  }
-
-  public long getPendingDeletionDirBytes() {
-    return pendingDeletionDirBytes;
-  }
-
-  @JsonProperty("totalPendingDeletionBytes")
-  public long getTotalPendingDeletionBytes() {
-    return pendingDeletionKeyBytes + pendingDeletionDirBytes;
+  public long getPendingDeletionNamespace() {
+    return pendingDeletionNamespace;
   }
 }
