@@ -111,34 +111,40 @@ public class DefaultContainerChoosingPolicy implements ContainerChoosingPolicy {
         return null;
       }
 
-      // Determine source volume: highest utilization volume
-      final VolumeFixedUsage srcUsage = highestUsage;
-      final HddsVolume src = srcUsage.getVolume();
+      for (int sourceIndex = volumeUsages.size() - 1; sourceIndex > 0; sourceIndex--) {
+        final VolumeFixedUsage srcUsage = volumeUsages.get(sourceIndex);
+        // The highest volume may still need to fill an underutilized destination.
+        // Only try overutilized fallback sources, so balanced volumes are not drained.
+        if (sourceIndex < volumeUsages.size() - 1 && srcUsage.getUtilization() < upperThreshold) {
+          break;
+        }
+        final HddsVolume src = srcUsage.getVolume();
 
-      // Find destination volume and container: try each dest with lower utilization than source
-      for (int i = 0; i < volumeUsages.size() - 1; i++) {
-        final VolumeFixedUsage dstUsage = volumeUsages.get(i);
-        final HddsVolume dst = dstUsage.getVolume();
+        // Find destination volume and container: try each dest with lower utilization than source
+        for (int i = 0; i < sourceIndex; i++) {
+          final VolumeFixedUsage dstUsage = volumeUsages.get(i);
+          final HddsVolume dst = dstUsage.getVolume();
 
-        // Check if destination has lower utilization than source and some usable space
-        if (dstUsage.getUtilization() < srcUsage.getUtilization() &&
-            dstUsage.computeUsableSpace() > 0) {
-          ContainerData containerData = chooseContainer(ozoneContainer,
-              src, dst, dstUsage, inProgressContainerIDs, upperThreshold, movableContainerStates);
-          if (containerData != null) {
-            long containerSize = containerData.getBytesUsed();
-            dst.incCommittedBytes(containerSize);
-            LOG.debug("Chosen volume pair for disk balancing: source={} (utilization={}), "
-                    + "destination={} (utilization={})",
-                src.getStorageDir().getPath(), srcUsage.getUtilization(),
-                dst.getStorageDir().getPath(), dstUsage.getUtilization());
-            return new ContainerCandidate(containerData, src, dst);
+          // Check if destination has lower utilization than source and some usable space
+          if (dstUsage.getUtilization() < srcUsage.getUtilization() &&
+              dstUsage.computeUsableSpace() > 0) {
+            ContainerData containerData = chooseContainer(ozoneContainer,
+                src, dst, dstUsage, inProgressContainerIDs, upperThreshold, movableContainerStates);
+            if (containerData != null) {
+              long containerSize = containerData.getBytesUsed();
+              dst.incCommittedBytes(containerSize);
+              LOG.debug("Chosen volume pair for disk balancing: source={} (utilization={}), "
+                      + "destination={} (utilization={})",
+                  src.getStorageDir().getPath(), srcUsage.getUtilization(),
+                  dst.getStorageDir().getPath(), dstUsage.getUtilization());
+              return new ContainerCandidate(containerData, src, dst);
+            }
+            LOG.debug("No container to move for destination {}, trying next volume.",
+                dst.getStorageDir().getPath());
+          } else {
+            LOG.debug("Destination volume {} does not have enough space, trying next volume.",
+                dst.getStorageDir().getPath());
           }
-          LOG.debug("No container to move for destination {}, trying next volume.",
-              dst.getStorageDir().getPath());
-        } else {
-          LOG.debug("Destination volume {} does not have enough space, trying next volume.",
-              dst.getStorageDir().getPath());
         }
       }
       LOG.debug("Failed to find appropriate destination volume and container.");

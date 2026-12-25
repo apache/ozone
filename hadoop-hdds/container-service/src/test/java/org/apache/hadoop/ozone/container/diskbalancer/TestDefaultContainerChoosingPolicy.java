@@ -452,6 +452,44 @@ public class TestDefaultContainerChoosingPolicy {
     assertNull(result);
   }
 
+  @Test
+  public void testFallsBackToAnotherOverutilizedSource() throws IOException {
+    HddsVolume mostUsed = createVolume("most-used", 0.90, VOLUME_CAPACITY);
+    HddsVolume nextSource = createVolume("next-source", 0.80, VOLUME_CAPACITY);
+    HddsVolume destination = createVolume("destination", 0.10, VOLUME_CAPACITY);
+    volumeSet = createVolumeSetForUsages(Arrays.asList(mostUsed, nextSource, destination));
+    containerSet = newContainerSet();
+    createContainer(1L, DEFAULT_CONTAINER_SIZE, mostUsed, containerSet, State.OPEN);
+    createContainer(2L, DEFAULT_CONTAINER_SIZE, nextSource, containerSet, State.CLOSED);
+    mockContainerSet(containerSet);
+
+    ContainerCandidate result = policy.chooseVolumesAndContainer(ozoneContainer, volumeSet, deltaMap,
+        inProgressContainerIDs, THRESHOLD, DEFAULT_MOVABLE_STATES);
+
+    assertNotNull(result);
+    assertEquals(nextSource, result.getSourceVolume());
+    assertEquals(destination, result.getDestVolume());
+    assertEquals(2L, result.getContainerData().getContainerID());
+  }
+
+  @Test
+  public void testDoesNotUseBalancedVolumeAsFallbackSource() throws IOException {
+    HddsVolume mostUsed = createVolume("most-used", 0.90, VOLUME_CAPACITY);
+    HddsVolume balanced = createVolume("balanced", 0.60, VOLUME_CAPACITY);
+    HddsVolume destination = createVolume("destination", 0.10, VOLUME_CAPACITY);
+    volumeSet = createVolumeSetForUsages(Arrays.asList(mostUsed, balanced, destination));
+    containerSet = newContainerSet();
+    createContainer(1L, DEFAULT_CONTAINER_SIZE, mostUsed, containerSet, State.OPEN);
+    createContainer(2L, DEFAULT_CONTAINER_SIZE, balanced, containerSet, State.CLOSED);
+    mockContainerSet(containerSet);
+
+    ContainerCandidate result = policy.chooseVolumesAndContainer(ozoneContainer, volumeSet, deltaMap,
+        inProgressContainerIDs, THRESHOLD, DEFAULT_MOVABLE_STATES);
+
+    assertNull(result);
+    assertEquals(0L, destination.getCommittedBytes());
+  }
+
   /**
    * Generic test method that can be reused for different scenarios.
    *
