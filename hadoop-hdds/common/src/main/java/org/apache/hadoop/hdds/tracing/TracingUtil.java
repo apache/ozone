@@ -483,10 +483,27 @@ public final class TracingUtil {
     initPendingSdk();
     W3CTraceContextPropagator propagator = W3CTraceContextPropagator.getInstance();
     Context extract = propagator.extract(Context.current(), encodedParent, TextExtractor.INSTANCE);
+    SpanContext remote = Span.fromContext(extract).getSpanContext();
+    if (remote.isValid() && !remote.isSampled()) {
+      return Span.wrap(remote);
+    }
     return tracer.spanBuilder(name)
         .setParent(extract)
         .setSpanKind(spanKind)
         .startSpan();
+  }
+
+  /**
+   * True when a span started now could be recorded: the current span is sampled, or there is no current span and
+   * tracing may start a new trace. Lets callers skip the span and the context switch for a span that would record
+   * nothing. Mirrors {@link #buildSpan}.
+   */
+  static boolean shouldCreateNewSpan() {
+    SpanContext parent = Span.current().getSpanContext();
+    if (parent.isValid()) {
+      return parent.isSampled();
+    }
+    return canStartSpanWithoutParent() && hasUsableTracer();
   }
 
   /**
@@ -605,6 +622,8 @@ public final class TracingUtil {
   /**
    * Execute {@code runnable} inside an activated new span.
    * If a parent span exists in the current context, this becomes a child span.
+   * When the span would record nothing ({@link #shouldCreateNewSpan()} is false), {@code runnable} runs directly, with
+   * no span and no context switch.
    */
   public static <E extends Exception> void executeInNewSpan(String spanName,
       CheckedRunnable<E> runnable) throws E {
@@ -613,6 +632,10 @@ public final class TracingUtil {
 
   public static <E extends Exception> void executeInNewSpan(String spanName,
       SpanKind spanKind, CheckedRunnable<E> runnable) throws E {
+    if (!shouldCreateNewSpan()) {
+      runnable.run();
+      return;
+    }
     Span span = buildSpan(spanName, spanKind);
     executeInSpan(span, runnable);
   }
@@ -627,6 +650,9 @@ public final class TracingUtil {
 
   public static <R, E extends Exception> R executeInNewSpan(String spanName,
       SpanKind spanKind, CheckedSupplier<R, E> supplier) throws E {
+    if (!shouldCreateNewSpan()) {
+      return supplier.get();
+    }
     Span span = buildSpan(spanName, spanKind);
     return executeInSpan(span, supplier);
   }
@@ -838,12 +864,17 @@ public final class TracingUtil {
    * Creates a new span, using the current context as a parent if valid;
    * Otherwise starts a root span only when {@code ozone.tracing.enabled=true};
    * if not, returns an invalid span so application-aware mode never starts a new trace.
+   * Under a parent that is not sampled, returns a non-recording span with the parent's context instead of asking the
+   * sampler.
    */
   private static Span buildSpan(String spanName, SpanKind spanKind) {
     Context currentContext = Context.current();
     Span parentSpan = Span.fromContext(currentContext);
 
     if (parentSpan.getSpanContext().isValid()) {
+      if (!parentSpan.getSpanContext().isSampled()) {
+        return Span.wrap(parentSpan.getSpanContext());
+      }
       initPendingSdk();
       return tracer.spanBuilder(spanName)
           .setParent(currentContext)
@@ -862,10 +893,15 @@ public final class TracingUtil {
   /**
    * Creates a span for timer-driven internal work: a child of the current span if valid; otherwise a root span
    * only when {@code ozone.tracing.internal.enabled=true}, else {@link Span#getInvalid()}.
+   * Under a parent that is not sampled, returns a non-recording span with the parent's context.
    */
   private static Span buildInternalSpan(String spanName) {
-    if (!Span.current().getSpanContext().isValid() && !canStartInternalRootSpan()) {
+    SpanContext parent = Span.current().getSpanContext();
+    if (!parent.isValid() && !canStartInternalRootSpan()) {
       return Span.getInvalid();
+    }
+    if (parent.isValid() && !parent.isSampled()) {
+      return Span.wrap(parent);
     }
     return tracer.spanBuilder(spanName).setSpanKind(SpanKind.INTERNAL).startSpan();
   }
@@ -902,6 +938,10 @@ public final class TracingUtil {
         return () -> { };
       }
       return createActivatedSpan(spanName);
+    }
+    if (!Span.fromContext(remote).getSpanContext().isSampled()) {
+      Scope scope = remote.makeCurrent();
+      return scope::close;
     }
 
     initPendingSdk();
