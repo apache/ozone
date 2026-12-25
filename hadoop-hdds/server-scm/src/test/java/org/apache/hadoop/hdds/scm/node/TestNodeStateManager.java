@@ -24,13 +24,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -56,9 +55,9 @@ import org.apache.hadoop.hdds.upgrade.HDDSLayoutFeature;
 import org.apache.hadoop.hdds.utils.HddsServerUtil;
 import org.apache.hadoop.ozone.container.upgrade.UpgradeUtils;
 import org.apache.hadoop.util.Time;
+import org.apache.ozone.test.MockClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.MockedStatic;
 
 /**
  * Class to test the NodeStateManager, which is an internal class used by
@@ -179,21 +178,26 @@ public class TestNodeStateManager {
   @Test
   public void testPauseDuringHealthCheckRunDoesNotMarkNodesStale()
       throws NodeAlreadyExistsException, NodeNotFoundException {
-    DatanodeDetails dn = generateDatanode();
-    nsm.addNode(dn, defaultVersionProto());
+    Clock clock = mock(Clock.class);
     long now = Time.monotonicNow();
-    nsm.getNode(dn).updateLastHeartbeatTime(now);
-    eventPublisher.clearEvents();
+    when(clock.millis()).thenReturn(now);
+    NodeStateManager stateManager = new NodeStateManager(conf, eventPublisher, clusterMap, scmContext, clock);
+    try {
+      DatanodeDetails dn = generateDatanode();
+      stateManager.addNode(dn, defaultVersionProto());
+      stateManager.getNode(dn).updateLastHeartbeatTime(now);
+      eventPublisher.clearEvents();
 
-    // The clock moves past the stale interval after the first reading in the run, as if SCM paused there.
-    // The later reading for the processing time log then reports the pause as a slow run, which is expected.
-    long afterPause = now + HddsServerUtil.getStaleNodeInterval(conf) + 1000;
-    try (MockedStatic<Time> time = mockStatic(Time.class, CALLS_REAL_METHODS)) {
-      time.when(Time::monotonicNow).thenReturn(now, afterPause);
-      nsm.run();
+      // The clock moves past the stale interval after the first reading in the run, as if SCM paused there.
+      // The later reading for the processing time log then reports the pause as a slow run, which is expected.
+      long afterPause = now + HddsServerUtil.getStaleNodeInterval(conf) + 1000;
+      when(clock.millis()).thenReturn(now, afterPause);
+      stateManager.run();
+      assertEquals(NodeState.HEALTHY, stateManager.getNodeStatus(dn).getHealth());
+      assertNull(eventPublisher.getLastEvent());
+    } finally {
+      stateManager.close();
     }
-    assertEquals(NodeState.HEALTHY, nsm.getNodeStatus(dn).getHealth());
-    assertNull(eventPublisher.getLastEvent());
   }
 
   @Test
@@ -435,6 +439,23 @@ public class TestNodeStateManager {
     assertEquals(newHostName, updatedDn.getHostName());
     assertEquals(HddsProtos.NodeOperationalState.IN_SERVICE, updatedDn.getPersistedOpState());
     assertEquals(NodeStatus.inServiceHealthy(), updatedDn.getNodeStatus());
+  }
+
+  @Test
+  public void testHealthCheckReadsInjectedClock() throws Exception {
+    MockClock clock = MockClock.newInstance();
+    NodeStateManager stateManager = new NodeStateManager(conf, eventPublisher, clusterMap, scmContext, clock);
+    try {
+      DatanodeDetails dn = generateDatanode();
+      stateManager.addNode(dn, defaultVersionProto());
+
+      clock.fastForward(HddsServerUtil.getStaleNodeInterval(conf) + 1);
+      stateManager.checkNodesHealth();
+
+      assertEquals(NodeState.STALE, stateManager.getNodeStatus(dn).getHealth());
+    } finally {
+      stateManager.close();
+    }
   }
 
   private DatanodeDetails generateDatanode() {
