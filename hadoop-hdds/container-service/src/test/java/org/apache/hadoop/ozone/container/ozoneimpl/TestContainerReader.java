@@ -32,10 +32,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.anyList;
 import static org.mockito.Mockito.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
@@ -44,8 +47,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -66,6 +74,7 @@ import org.apache.hadoop.ozone.container.checksum.ContainerMerkleTreeWriter;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
+import org.apache.hadoop.ozone.container.common.impl.ContainerData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.impl.ContainerSet;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
@@ -574,6 +583,12 @@ public class TestContainerReader {
     cache.shutdownCache();
 
     List<StorageVolume> volumes = volumeSets.getVolumesList();
+    // Clear the reservations made by the volume choosing policy at creation
+    // time, so the committed bytes below reflect only the ContainerReaders.
+    for (StorageVolume v : volumes) {
+      HddsVolume hv = (HddsVolume) v;
+      hv.incCommittedBytes(-hv.getCommittedBytes());
+    }
     ContainerReader[] containerReaders = new ContainerReader[volumeNum];
     Thread[] threads = new Thread[volumeNum];
     for (int i = 0; i < volumeNum; i++) {
@@ -648,9 +663,118 @@ public class TestContainerReader {
     assertEquals(3, mockMetadataStore.getContainerCreateInfoTable().get(
         ContainerID.valueOf(ec7.getContainerData().getContainerID())).getReplicaIndex());
 
+    // Each volume's committed bytes must match the unused space of the OPEN
+    // containers kept on it, so no reservation is leaked for a deleted copy.
+    Map<HddsVolume, Long> expectedCommitted = new HashMap<>();
+    for (Container<?> c : containerSet.getContainerMap().values()) {
+      ContainerData cData = c.getContainerData();
+      if (cData.getState() == ContainerProtos.ContainerDataProto.State.OPEN) {
+        long unused = cData.getMaxSize() - cData.getBytesUsed();
+        if (unused > 0) {
+          expectedCommitted.merge((HddsVolume) cData.getVolume(), unused, Long::sum);
+        }
+      }
+    }
+    for (StorageVolume v : volumes) {
+      HddsVolume hv = (HddsVolume) v;
+      assertEquals(expectedCommitted.getOrDefault(hv, 0L), hv.getCommittedBytes(),
+          "Committed bytes mismatch for volume " + hv.getStorageDir());
+    }
+
     // There should be no open containers cached by the ContainerReader as it
     // opens and closed them avoiding the cache.
     assertEquals(0, cache.size());
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testDuplicateSwappedWhileFirstCopyIsLoading(
+      ContainerTestVersionInfo versionInfo) throws Exception {
+    setLayoutAndSchemaVersion(versionInfo);
+    setup(versionInfo);
+
+    // Two real volumes holding the same container: a stale OPEN copy with a
+    // lower BCSID and a fresh OPEN copy with a higher BCSID.
+    StringBuffer datanodeDirs = new StringBuffer();
+    for (int i = 0; i < 2; i++) {
+      File volumeDir = Files.createDirectory(tempDir.resolve("dupVolumeDir" + i)).toFile();
+      datanodeDirs.append(volumeDir).append(',');
+    }
+    BlockUtils.shutdownCache(conf);
+    conf.set(ScmConfigKeys.HDDS_DATANODE_DIR_KEY, datanodeDirs.toString());
+    conf.set(OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATANODE_STORAGE_DIR, datanodeDirs.toString());
+    MutableVolumeSet volumeSets = new MutableVolumeSet(datanodeId.toString(), clusterId, conf, null,
+        StorageVolume.VolumeType.DATA_VOLUME, null);
+    for (StorageVolume v : volumeSets.getVolumesList()) {
+      StorageVolumeUtil.checkVolume(v, clusterId, clusterId, conf, null, null);
+    }
+    createDbInstancesForTestIfNeeded(volumeSets, clusterId, clusterId, conf);
+    ContainerCache cache = ContainerCache.getInstance(conf);
+    cache.shutdownCache();
+
+    RoundRobinVolumeChoosingPolicy policy = new RoundRobinVolumeChoosingPolicy();
+    final int dupId = 7;
+    final long staleBcsid = 5L;
+    final long freshBcsid = 10L;
+    KeyValueContainer staleCopy = createContainerWithId(dupId, volumeSets, policy, staleBcsid, 0);
+    KeyValueContainer freshCopy = createContainerWithId(dupId, volumeSets, policy, freshBcsid, 0);
+    HddsVolume staleVolume = (HddsVolume) staleCopy.getContainerData().getVolume();
+    HddsVolume freshVolume = (HddsVolume) freshCopy.getContainerData().getVolume();
+    assertNotSame(staleVolume, freshVolume);
+    cache.shutdownCache();
+
+    // Clear the reservations made by the volume choosing policy at creation
+    // time, so the committed bytes below reflect only the ContainerReaders.
+    for (StorageVolume v : volumeSets.getVolumesList()) {
+      HddsVolume hv = (HddsVolume) v;
+      hv.incCommittedBytes(-hv.getCommittedBytes());
+    }
+
+    // Spy the shared ContainerSet so the stale copy's reader is parked inside
+    // addContainer, right after the copy becomes visible, until the fresh
+    // copy's reader has finished resolving the duplicate.
+    ContainerSet spyContainerSet = spy(newContainerSet(1000, mockMetadataStore));
+    CountDownLatch staleVisible = new CountDownLatch(1);
+    CountDownLatch freshResolved = new CountDownLatch(1);
+    AtomicBoolean parked = new AtomicBoolean(false);
+    doAnswer(invocation -> {
+      Object result = invocation.callRealMethod();
+      KeyValueContainer added = invocation.getArgument(0);
+      if (added.getBlockCommitSequenceId() == staleBcsid && parked.compareAndSet(false, true)) {
+        staleVisible.countDown();
+        assertTrue(freshResolved.await(30, TimeUnit.SECONDS));
+      }
+      return result;
+    }).when(spyContainerSet).addContainer(any());
+
+    ContainerReader staleReader = new ContainerReader(volumeSets, staleVolume, spyContainerSet, conf, true);
+    ContainerReader freshReader = new ContainerReader(volumeSets, freshVolume, spyContainerSet, conf, true);
+
+    Thread staleThread = new Thread(staleReader);
+    staleThread.start();
+    // Wait until the stale copy is in the set and its reader is parked.
+    assertTrue(staleVisible.await(30, TimeUnit.SECONDS));
+    // The fresh copy's reader resolves the duplicate while the stale reader waits.
+    freshReader.run();
+    freshResolved.countDown();
+    staleThread.join();
+
+    // The fresh copy wins and is the one kept in the set.
+    Container<?> kept = spyContainerSet.getContainer(dupId);
+    assertNotNull(kept);
+    assertEquals(freshVolume, kept.getContainerData().getVolume());
+    assertEquals(freshBcsid, ((KeyValueContainer) kept).getBlockCommitSequenceId());
+
+    // The stale copy was removed from disk.
+    assertFalse(Files.exists(Paths.get(staleCopy.getContainerData().getContainerPath())));
+
+    // The stale copy's volume holds no leaked reservation, and the fresh
+    // copy's volume reserves exactly the kept container's unused space.
+    assertEquals(0, staleVolume.getCommittedBytes());
+    long expectedFreshCommitted = kept.getContainerData().getMaxSize() - kept.getContainerData().getBytesUsed();
+    assertThat(expectedFreshCommitted).isGreaterThan(0);
+    assertEquals(expectedFreshCommitted, freshVolume.getCommittedBytes());
+
+    cache.shutdownCache();
   }
 
   private KeyValueContainer createContainerWithId(int id, VolumeSet volSet,
