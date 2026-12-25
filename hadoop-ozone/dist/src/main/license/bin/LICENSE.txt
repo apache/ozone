@@ -211,6 +211,7 @@ EDL 1.0
 =====================
 
    com.sun.activation:jakarta.activation
+   com.sun.istack:istack-commons-runtime
    com.sun.xml.bind:jaxb-core
    com.sun.xml.bind:jaxb-impl
    jakarta.activation:jakarta.activation-api
@@ -251,7 +252,6 @@ EPL 2.0
 CDDL 1.1 + GPLv2 with classpath exception
 =====================
 
-   com.sun.istack:istack-commons-runtime
    com.sun.jersey:jersey-client
    com.sun.jersey:jersey-core
    javax.annotation:javax.annotation-api
@@ -483,6 +483,7 @@ BSD 3-Clause
    com.google.protobuf:protobuf-java
    com.google.re2j:re2j
    com.jcraft:jsch
+   dnsjava:dnsjava
    libzstd (bundled in com.github.luben:zstd-jni)
    org.jline:jline
    org.ow2.asm:asm
@@ -496,7 +497,6 @@ BSD 2-Clause
 =====================
 
    com.github.luben:zstd-jni
-   dnsjava:dnsjava
    org.codehaus.woodstox:stax2-api
 
 
