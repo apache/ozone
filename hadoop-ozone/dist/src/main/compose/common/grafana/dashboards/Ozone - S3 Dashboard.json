@@ -1009,6 +1009,136 @@
       ],
       "title": "Aggregate Data transfer per second",
       "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 42
+      },
+      "id": 28,
+      "panels": [],
+      "title": "S3 key metadata phase latency ",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          },
+          "unit": "ns",
+          "unitScale": true
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 43
+      },
+      "id": 29,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace({__name__=~\"s3_gateway_metrics_(put|get|copy)_key_metadata_latency_ns_avg_time\"}, \"phase\", \"$1\", \"__name__\", \"s3_gateway_metrics_(.+)_latency_ns_avg_time\")",
+          "instant": false,
+          "legendFormat": "{{phase}} avg {{hostname}}",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace(label_replace({__name__=~\"s3_gateway_metrics_(put|get|copy)_key_metadata_latency_ns60s${percentile}_percentile_time\"}, \"phase\", \"$1\", \"__name__\", \"s3_gateway_metrics_(.+)_latency_ns60s.*_percentile_time\"), \"percentile\", \"$1\", \"__name__\", \".*_latency_ns60s(.+)_percentile_time\")",
+          "instant": false,
+          "legendFormat": "{{phase}} {{percentile}} {{hostname}}",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace({__name__=~\"s3_gateway_metrics_(put|get|copy)_key_metadata_latency_ns.*_max_time\"}, \"phase\", \"$1\", \"__name__\", \"s3_gateway_metrics_(.+)_latency_ns.*_max_time\")",
+          "instant": false,
+          "legendFormat": "{{phase}} max {{hostname}}",
+          "range": true,
+          "refId": "C"
+        }
+      ],
+      "title": "Key metadata phase latency (put / get / copy)",
+      "type": "timeseries"
     }
   ],
   "refresh": "",
@@ -1164,11 +1294,16 @@
           },
           {
             "selected": false,
+            "text": "put_object_acl",
+            "value": "put_object_acl"
+          },
+          {
+            "selected": false,
             "text": "put_object_tagging",
             "value": "put_object_tagging"
           }
         ],
-        "query": "abort_multipart_upload, complete_multipart_upload, copy_object, create_bucket, create_key, create_multipart_key, delete_bucket, delete_bucket_tagging, delete_key, delete_object_tagging, get_acl, get_bucket, get_bucket_tagging, get_key, get_object_attributes, get_object_tagging, head_bucket, head_key, init_multipart_upload, list_multipart_uploads, list_parts, list_s3_buckets, put_acl, put_bucket_tagging, put_key, put_object_tagging",
+        "query": "abort_multipart_upload, complete_multipart_upload, copy_object, create_bucket, create_key, create_multipart_key, delete_bucket, delete_bucket_tagging, delete_key, delete_object_tagging, get_acl, get_bucket, get_bucket_tagging, get_key, get_object_attributes, get_object_tagging, head_bucket, head_key, init_multipart_upload, list_multipart_uploads, list_parts, list_s3_buckets, put_acl, put_bucket_tagging, put_key, put_object_acl, put_object_tagging",
         "queryValue": "",
         "skipUrlSync": false,
         "type": "custom"
