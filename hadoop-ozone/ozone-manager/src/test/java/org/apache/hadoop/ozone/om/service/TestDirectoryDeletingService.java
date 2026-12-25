@@ -257,7 +257,7 @@ public class TestDirectoryDeletingService {
       assertThat(threadPoolExecutor.isShutdown()).as(
           "deletion thread pool should be active when processing deleted dirs").isFalse();
       long completedTaskCountBefore = threadPoolExecutor.getCompletedTaskCount();
-      dirDeletingTask.processDeletedDirsForStore(null, ozoneManager.getKeyManager(), null, 1, 1);
+      dirDeletingTask.processDeletedDirsForStore(null, 1, 1);
       GenericTestUtils.waitFor(
           () -> threadPoolExecutor.getCompletedTaskCount() >= completedTaskCountBefore + threadCount, 100, 5000);
     } finally {
@@ -567,6 +567,52 @@ public class TestDirectoryDeletingService {
         bucketIdA, bucketIdB);
   }
 
+  @Test
+  void testAosContinuesScanningAtTheNextBucketBatch() throws Exception {
+    OzoneConfiguration conf = createConfAndInitValues(1);
+    conf.setTimeDuration(OZONE_DIR_DELETING_SERVICE_INTERVAL, 1, TimeUnit.HOURS);
+    OmTestManagers managers = new OmTestManagers(conf);
+    om = managers.getOzoneManager();
+    KeyManager keyManager = managers.getKeyManager();
+    OMMetadataManager metadataManager = managers.getMetadataManager();
+    keyManager.getDirDeletingService().shutdown();
+
+    OMRequestTestUtils.addVolumeToOM(metadataManager,
+        OmVolumeArgs.newBuilder().setOwnerName("o").setAdminName("a").setVolume(volumeName).build());
+    String nextBucket = bucketName + "-next";
+    List<String> buckets = List.of(bucketName, nextBucket);
+    for (int i = 0; i < buckets.size(); i++) {
+      String name = buckets.get(i);
+      OMRequestTestUtils.addBucketToOM(metadataManager,
+          OmBucketInfo.newBuilder().setVolumeName(volumeName).setBucketName(name)
+              .setObjectID(i + 10L).setBucketLayout(BucketLayout.FILE_SYSTEM_OPTIMIZED).build());
+      addDeletedDirectories(metadataManager, name, 2);
+    }
+
+    List<OzoneManagerProtocolProtos.PurgeDirectoriesRequest> submitted = new ArrayList<>();
+    DirectoryDeletingService service = new DirectoryDeletingService(1, TimeUnit.HOURS, 1, om, conf, 1, true) {
+      @Override
+      protected OMResponse submitRequest(OMRequest request) {
+        assertThat(request.getCmdType()).isEqualTo(OzoneManagerProtocolProtos.Type.PurgeDirectories);
+        submitted.add(request.getPurgeDirectoriesRequest());
+        return OMResponse.newBuilder().setCmdType(request.getCmdType())
+            .setStatus(OzoneManagerProtocolProtos.Status.OK).setSuccess(true).build();
+      }
+    };
+    try {
+      service.new DirDeletingTask(null).processDeletedDirsForStore(null, 1, 10);
+      assertThat(submitted).hasSize(2).allSatisfy(request -> {
+        assertThat(request.getBucketNameInfosCount()).isEqualTo(1);
+        assertThat(request.getDeletedPathCount()).isEqualTo(2);
+      });
+      assertThat(submitted).extracting(request -> request.getBucketNameInfos(0).getBucketName())
+          .containsExactlyInAnyOrderElementsOf(buckets);
+      assertThat(service.getDeletedDirsCount()).isEqualTo(4);
+    } finally {
+      service.shutdown();
+    }
+  }
+
   /**
    * Regression test for HDDS-16164. Snapshot workers must wait for the task-owned handle to close before submitting.
    * AOS workers own their handles and can finish scanning while a sibling waits for double-buffer capacity.
@@ -762,11 +808,7 @@ public class TestDirectoryDeletingService {
     ExecutorService taskExecutor = Executors.newSingleThreadExecutor();
     try {
       Future<?> processFuture = taskExecutor.submit(() -> {
-        try (UncheckedAutoCloseableSupplier<OmSnapshot> snapshot = om.getOmSnapshotManager().getActiveSnapshot(
-            volumeName, bucketName, snapshotName)) {
-          service.new DirDeletingTask(snapshotInfo.getSnapshotId()).processDeletedDirsForStore(snapshotInfo,
-              snapshot.get().getKeyManager(), snapshot, 1, 1);
-        }
+        service.new DirDeletingTask(snapshotInfo.getSnapshotId()).processDeletedDirsForStore(snapshotInfo, 1, 1);
         return null;
       });
       processFuture.get(10, TimeUnit.SECONDS);
@@ -789,7 +831,7 @@ public class TestDirectoryDeletingService {
     }
     om.awaitDoubleBufferFlush();
 
-    addDeletedDirectories(metadataManager, threadCount);
+    addDeletedDirectories(metadataManager, bucketName, threadCount);
     if (!activeStore) {
       writeClient.createSnapshot(volumeName, bucketName, deepCleanSnapshotName);
     }
@@ -832,9 +874,9 @@ public class TestDirectoryDeletingService {
     }).when(snapshotManager).getActiveSnapshot(Mockito.anyString(), Mockito.anyString(), Mockito.anyString());
   }
 
-  private void addDeletedDirectories(OMMetadataManager metadataManager, int count) throws Exception {
+  private void addDeletedDirectories(OMMetadataManager metadataManager, String bucket, int count) throws Exception {
     OmBucketInfo bucketInfo = metadataManager.getBucketTable()
-        .get(metadataManager.getBucketKey(volumeName, bucketName));
+        .get(metadataManager.getBucketKey(volumeName, bucket));
     for (int i = 0; i < count; i++) {
       OmDirectoryInfo deletedDir = OmDirectoryInfo.newBuilder()
           .setName("deleted-dir-" + i)
@@ -845,8 +887,8 @@ public class TestDirectoryDeletingService {
           .setUpdateID(0)
           .build();
       String deletedDirKey = OMRequestTestUtils.addDirKeyToDirTable(
-          false, deletedDir, volumeName, bucketName, 1L, metadataManager);
-      OMRequestTestUtils.deleteDir(deletedDirKey, volumeName, bucketName, metadataManager);
+          false, deletedDir, volumeName, bucket, 1L, metadataManager);
+      OMRequestTestUtils.deleteDir(deletedDirKey, volumeName, bucket, metadataManager);
     }
   }
 
