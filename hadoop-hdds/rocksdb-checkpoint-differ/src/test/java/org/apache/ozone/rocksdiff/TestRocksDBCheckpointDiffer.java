@@ -60,6 +60,8 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -1828,6 +1830,68 @@ public class TestRocksDBCheckpointDiffer {
     assertEquals(1L, sstFilePruningMetrics.getFilesPrunedLast());
     assertEquals(1L, sstFilePruningMetrics.getCompactionsProcessed());
     assertEquals(1L, sstFilePruningMetrics.getFilesRemovedTotal());
+  }
+
+  /**
+   * Snapshot diff and defrag enter the differ monitor while holding snapshot or bootstrap locks, so the SST value
+   * pruner must not wait for the bootstrap lock while it holds that monitor.
+   */
+  @Test
+  public void testPruneSstFileValuesWaitsForBootstrapLockOutsideDifferMonitor() throws Exception {
+    String inputFile = "000078";
+    Path sstFile = sstBackUpDir.toPath().resolve(inputFile + SST_FILE_EXTENSION);
+    createSSTFileWithKeys(sstFile.toFile(), Collections.singletonList(new KeyType("key1", 1)));
+    byte[] unprunedSstFile = Files.readAllBytes(sstFile);
+    rocksDBCheckpointDiffer.addToCompactionLogTable(new CompactionLogEntry(178, System.currentTimeMillis(),
+        Collections.singletonList(new CompactionFileInfo(inputFile, "/vol/bucket/a", "/vol/bucket/z", "keyTable")),
+        Collections.singletonList(new CompactionFileInfo("000081", "/vol/bucket/a", "/vol/bucket/z", "keyTable")),
+        null));
+    rocksDBCheckpointDiffer.loadAllCompactionLogs();
+
+    // A checkpoint request holds the bootstrap write lock while the pruner runs on this thread.
+    long prunerId = Thread.currentThread().getId();
+    ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+    CountDownLatch bootstrapLocked = new CountDownLatch(1);
+    Future<Boolean> differFreeWhilePrunerWaits = executorService.submit(() -> {
+      try (UncheckedAutoCloseable lock = rocksDBCheckpointDiffer.getBootstrapStateLock().acquireWriteLock()) {
+        bootstrapLocked.countDown();
+        String bootstrapThread = Thread.currentThread().getName();
+        GenericTestUtils.waitFor(() -> bootstrapThread.equals(threads.getThreadInfo(prunerId).getLockOwnerName()),
+            10, 10000);
+        assertThat(Files.readAllBytes(sstFile)).isEqualTo(unprunedSstFile);
+        // A snapshot diff entering the differ, as RDBDifferComputer does.
+        Future<?> snapshotDiff = executorService.submit(() -> {
+          synchronized (rocksDBCheckpointDiffer) {
+            return null;
+          }
+        });
+        try {
+          snapshotDiff.get(5, TimeUnit.SECONDS);
+          return true;
+        } catch (TimeoutException e) {
+          return false;
+        }
+      }
+    });
+    assertTrue(bootstrapLocked.await(10, TimeUnit.SECONDS));
+
+    try (CodecBuffer key = CodecBuffer.allocateDirect(16).put(ByteBuffer.wrap("key1".getBytes(UTF_8)));
+         MockedConstruction<ManagedRawSSTFileReader> ignored = Mockito.mockConstruction(
+             ManagedRawSSTFileReader.class, (reader, context) -> {
+               ManagedRawSSTFileIterator itr = mock(ManagedRawSSTFileIterator.class);
+               when(itr.hasNext()).thenReturn(true, false);
+               when(itr.next()).thenReturn(new RocksDBCheckpointDiffer.CodecBufferAndType(key, 1));
+               when(reader.newIterator(any(), any(), any(), any())).thenReturn(itr);
+             })) {
+      rocksDBCheckpointDiffer.pruneSstFileValues();
+    }
+
+    assertThat(differFreeWhilePrunerWaits.get(10, TimeUnit.SECONDS))
+        .as("differ monitor must be free while the pruner waits for the bootstrap lock")
+        .isTrue();
+    assertThat(Files.readAllBytes(sstFile)).isNotEqualTo(unprunedSstFile);
+    assertEquals(0L, rocksDBCheckpointDiffer.getPruningMetrics().getPruneQueueSize());
+    assertEquals(1L, rocksDBCheckpointDiffer.getPruningMetrics().getFilesPrunedTotal());
   }
 
   private void createSSTFileWithKeys(File file, List<KeyType> keys) throws RocksDatabaseException {

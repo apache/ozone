@@ -1344,62 +1344,65 @@ public class RocksDBCheckpointDiffer implements AutoCloseable,
       byte[] compactionLogEntryKey;
       while ((compactionLogEntryKey = pruneQueue.peek()) != null && ++batchCounter <= pruneSSTFileBatchSize) {
         CompactionLogEntry compactionLogEntry;
-        // Get the compaction log entry.
-        synchronized (this) {
-          // close() waits for this task only up to a timeout, then the DB is freed.
-          if (closed) {
-            break;
-          }
-          try {
-            compactionLogEntry = CompactionLogEntry.getCodec().fromPersistedFormat(
-                activeRocksDB.get().get(compactionLogTableCFHandle, compactionLogEntryKey));
-          } catch (RocksDBException ex) {
-            throw new RocksDatabaseException("Failed to get compaction log entry.", ex);
-          }
-
-          boolean shouldUpdateTable = false;
-          List<CompactionFileInfo> fileInfoList = compactionLogEntry.getInputFileInfoList();
-          List<CompactionFileInfo> updatedFileInfoList = new ArrayList<>();
-          for (CompactionFileInfo fileInfo : fileInfoList) {
-            // Skip pruning file if it is already pruned or is removed.
-            if (fileInfo.isPruned()) {
-              updatedFileInfoList.add(fileInfo);
-              continue;
+        // Take the bootstrap lock before the differ monitor. Snapshot diff and defrag enter the monitor while
+        // holding snapshot or bootstrap locks, so waiting for the bootstrap lock inside it can deadlock.
+        try (UncheckedAutoCloseable lock = getBootstrapStateLock().acquireReadLock()) {
+          // Get the compaction log entry.
+          synchronized (this) {
+            // close() waits for this task only up to a timeout, then the DB is freed.
+            if (closed) {
+              break;
             }
-            Path sstFilePath = sstBackupDirPath.resolve(fileInfo.getFileName() + ROCKSDB_SST_SUFFIX);
-            if (Files.notExists(sstFilePath)) {
-              LOG.debug("Skipping pruning SST file {} as it does not exist in backup directory.", sstFilePath);
-              updatedFileInfoList.add(fileInfo);
-              filesSkippedInBatch++;
-              continue;
+            try {
+              compactionLogEntry = CompactionLogEntry.getCodec().fromPersistedFormat(
+                  activeRocksDB.get().get(compactionLogTableCFHandle, compactionLogEntryKey));
+            } catch (RocksDBException ex) {
+              throw new RocksDatabaseException("Failed to get compaction log entry.", ex);
             }
 
-            // Prune file.sst => pruned.sst.tmp
-            Files.deleteIfExists(prunedSSTFilePath);
-            removeValueFromSSTFile(managedOptions, sstFilePath.toFile().getAbsolutePath(), prunedSSTFilePath.toFile());
+            boolean shouldUpdateTable = false;
+            List<CompactionFileInfo> fileInfoList = compactionLogEntry.getInputFileInfoList();
+            List<CompactionFileInfo> updatedFileInfoList = new ArrayList<>();
+            for (CompactionFileInfo fileInfo : fileInfoList) {
+              // Skip pruning file if it is already pruned or is removed.
+              if (fileInfo.isPruned()) {
+                updatedFileInfoList.add(fileInfo);
+                continue;
+              }
+              Path sstFilePath = sstBackupDirPath.resolve(fileInfo.getFileName() + ROCKSDB_SST_SUFFIX);
+              if (Files.notExists(sstFilePath)) {
+                LOG.debug("Skipping pruning SST file {} as it does not exist in backup directory.", sstFilePath);
+                updatedFileInfoList.add(fileInfo);
+                filesSkippedInBatch++;
+                continue;
+              }
 
-            // Move pruned.sst.tmp => file.sst and replace existing file atomically.
-            try (UncheckedAutoCloseable lock = getBootstrapStateLock().acquireReadLock()) {
+              // Prune file.sst => pruned.sst.tmp
+              Files.deleteIfExists(prunedSSTFilePath);
+              removeValueFromSSTFile(managedOptions, sstFilePath.toFile().getAbsolutePath(),
+                  prunedSSTFilePath.toFile());
+
+              // Move pruned.sst.tmp => file.sst and replace existing file atomically.
               Files.move(prunedSSTFilePath, sstFilePath,
                   StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+              shouldUpdateTable = true;
+              fileInfo.setPruned();
+              updatedFileInfoList.add(fileInfo);
+              LOG.debug("Completed pruning OMKeyInfo from {}", sstFilePath);
+              filesPrunedInBatch++;
             }
-            shouldUpdateTable = true;
-            fileInfo.setPruned();
-            updatedFileInfoList.add(fileInfo);
-            LOG.debug("Completed pruning OMKeyInfo from {}", sstFilePath);
-            filesPrunedInBatch++;
-          }
 
-          // Update compaction log entry in table.
-          if (shouldUpdateTable) {
-            CompactionLogEntry.Builder builder = compactionLogEntry.toBuilder();
-            builder.updateInputFileInfoList(updatedFileInfoList);
-            try {
-              activeRocksDB.get().put(compactionLogTableCFHandle, compactionLogEntryKey,
-                  builder.build().getProtobuf().toByteArray());
-            } catch (RocksDBException ex) {
-              throw new RocksDatabaseException("Failed to update the compaction log table for entry: "
-                  + compactionLogEntry, ex);
+            // Update compaction log entry in table.
+            if (shouldUpdateTable) {
+              CompactionLogEntry.Builder builder = compactionLogEntry.toBuilder();
+              builder.updateInputFileInfoList(updatedFileInfoList);
+              try {
+                activeRocksDB.get().put(compactionLogTableCFHandle, compactionLogEntryKey,
+                    builder.build().getProtobuf().toByteArray());
+              } catch (RocksDBException ex) {
+                throw new RocksDatabaseException("Failed to update the compaction log table for entry: "
+                    + compactionLogEntry, ex);
+              }
             }
           }
         }
