@@ -19,10 +19,10 @@ package org.apache.hadoop.ozone.s3.endpoint;
 
 import static org.apache.hadoop.ozone.s3.util.S3Consts.S3_XML_NAMESPACE;
 
-import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.ImmutableSet;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.Map;
+import java.util.Set;
 import org.xml.sax.Attributes;
 import org.xml.sax.SAXException;
 
@@ -32,19 +32,16 @@ import org.xml.sax.SAXException;
 public class PutBucketLifecycleConfigurationUnmarshaller
     extends MessageUnmarshaller<S3LifecycleConfiguration> {
   // Newly supported lifecycle actions and fields must be added to this map.
-  private static final ImmutableMap<String, ImmutableSet<String>> ALLOWED_CHILDREN =
-      ImmutableMap.<String, ImmutableSet<String>>builder()
-          .put("", ImmutableSet.of("LifecycleConfiguration"))
-          .put("LifecycleConfiguration", ImmutableSet.of("Rule"))
-          .put("Rule", ImmutableSet.of("ID", "Status", "Prefix", "Expiration", "AbortIncompleteMultipartUpload",
-              "Filter", "Transition"))
-          .put("Expiration", ImmutableSet.of("Days", "Date"))
-          .put("AbortIncompleteMultipartUpload", ImmutableSet.of("DaysAfterInitiation"))
-          .put("Filter", ImmutableSet.of("Prefix", "Tag", "And"))
-          .put("And", ImmutableSet.of("Prefix", "Tag"))
-          .put("Tag", ImmutableSet.of("Key", "Value"))
-          .put("Transition", ImmutableSet.of("Days", "Date", "StorageClass"))
-          .build();
+  private static final Map<String, Set<String>> ALLOWED_CHILDREN = Map.of(
+      "", Set.of("LifecycleConfiguration"),
+      "LifecycleConfiguration", Set.of("Rule"),
+      "Rule", Set.of("ID", "Status", "Prefix", "Expiration", "AbortIncompleteMultipartUpload", "Filter", "Transition"),
+      "Expiration", Set.of("Days", "Date"),
+      "AbortIncompleteMultipartUpload", Set.of("DaysAfterInitiation"),
+      "Filter", Set.of("Prefix", "Tag", "And"),
+      "And", Set.of("Prefix", "Tag"),
+      "Tag", Set.of("Key", "Value"),
+      "Transition", Set.of("Days", "Date", "StorageClass"));
 
   public PutBucketLifecycleConfigurationUnmarshaller() {
     super(S3LifecycleConfiguration.class);
@@ -67,7 +64,7 @@ public class PutBucketLifecycleConfigurationUnmarshaller
       // Match JAXB's name selection when the SAX parser is not namespace-aware.
       String name = localName == null || localName.isEmpty() ? qName : localName;
       String parent = parents.isEmpty() ? "" : parents.peek();
-      if (!ALLOWED_CHILDREN.getOrDefault(parent, ImmutableSet.of()).contains(name)) {
+      if (!ALLOWED_CHILDREN.getOrDefault(parent, Set.of()).contains(name)) {
         throw new SAXException("Unsupported or invalid lifecycle element: " + name);
       }
       parents.push(name);

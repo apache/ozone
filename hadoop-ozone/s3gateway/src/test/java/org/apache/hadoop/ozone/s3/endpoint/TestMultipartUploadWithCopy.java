@@ -38,7 +38,6 @@ import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -100,7 +99,7 @@ public class TestMultipartUploadWithCopy {
         .createKey(EXISTING_KEY, keyContent.length,
             ReplicationConfig.fromTypeAndFactor(ReplicationType.RATIS,
             ReplicationFactor.THREE),
-            ImmutableMap.of(OzoneConsts.ETAG,
+            Map.of(OzoneConsts.ETAG,
                 DigestUtils.md5Hex(EXISTING_KEY_CONTENT))
         )) {
       stream.write(keyContent);
@@ -354,7 +353,7 @@ public class TestMultipartUploadWithCopy {
     String key = "etag-future-" + condition + "-" + matching;
     setHeaders();
     String uploadID = initiateMultipartUpload(endpoint, OzoneConsts.S3_BUCKET, key);
-    setHeaders(ImmutableMap.of(
+    setHeaders(Map.of(
         COPY_SOURCE_HEADER, OzoneConsts.S3_BUCKET + "/" + EXISTING_KEY,
         COPY_SOURCE_IF_PREFIX + condition,
         "\"" + (matching ? DigestUtils.md5Hex(EXISTING_KEY_CONTENT) : "wrong-etag") + "\"",
@@ -379,14 +378,14 @@ public class TestMultipartUploadWithCopy {
     for (String content : new String[]{EXISTING_KEY_CONTENT, "updated content"}) {
       try (OutputStream stream = bucket.createKey(sourceKey, content.length(),
           ReplicationConfig.fromTypeAndFactor(ReplicationType.RATIS, ReplicationFactor.THREE),
-          ImmutableMap.of(OzoneConsts.ETAG, DigestUtils.md5Hex(content)))) {
+          Map.of(OzoneConsts.ETAG, DigestUtils.md5Hex(content)))) {
         stream.write(content.getBytes(UTF_8));
       }
     }
     String oldETag = DigestUtils.md5Hex(EXISTING_KEY_CONTENT);
     uploadPart(endpoint, OzoneConsts.S3_BUCKET, key, 1, uploadID, EXISTING_KEY_CONTENT);
     String partETag = bucket.listParts(key, uploadID, 0, 100).getPartInfoList().get(0).getETag();
-    setHeaders(ImmutableMap.of(COPY_SOURCE_HEADER, OzoneConsts.S3_BUCKET + "/" + sourceKey,
+    setHeaders(Map.of(COPY_SOURCE_HEADER, OzoneConsts.S3_BUCKET + "/" + sourceKey,
         COPY_SOURCE_IF_MATCH, "\"" + oldETag + "\""));
     OS3Exception ex = assertThrows(OS3Exception.class,
         () -> put(endpoint, OzoneConsts.S3_BUCKET, key, 1, uploadID, ""));
