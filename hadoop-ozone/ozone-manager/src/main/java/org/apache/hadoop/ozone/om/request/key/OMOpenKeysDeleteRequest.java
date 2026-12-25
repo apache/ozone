@@ -40,6 +40,7 @@ import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMOpenKeysDeleteResponse;
@@ -207,7 +208,9 @@ public class OMOpenKeysDeleteRequest extends OMKeyRequest {
           omKeyInfo = omKeyInfo.toBuilder()
               .setUpdateID(trxnLogIndex)
               .build();
-          deletedOpenKeys.put(fullKeyName, new OpenKeyToDelete(bucketId, omKeyInfo));
+          deletedOpenKeys.put(fullKeyName,
+              new OpenKeyToDelete(bucketId,
+                  withLiveBlocksRetained(omMetadataManager, fullKeyName, omKeyInfo, bucketId)));
 
           // Update openKeyTable cache.
           omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
@@ -243,5 +246,26 @@ public class OMOpenKeysDeleteRequest extends OMKeyRequest {
         .get(openKey.getKeyTableDBKey());
     return committedKeyInfo != null
         && hsyncClientId.equals(committedKeyInfo.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID));
+  }
+
+  private OmKeyInfo withLiveBlocksRetained(OMMetadataManager omMetadataManager, String openKeyName,
+      OmKeyInfo openKeyInfo, long bucketId) throws IOException {
+    final OpenKeyDBKey openKey;
+    try {
+      openKey = new OpenKeyDBKey(openKeyName);
+    } catch (IllegalArgumentException e) {
+      return openKeyInfo;
+    }
+    if (openKey.isUpload()) {
+      return openKeyInfo;
+    }
+    OmKeyInfo liveKeyInfo = omMetadataManager.getKeyTable(getBucketLayout())
+        .get(openKey.getKeyTableDBKey());
+    if (liveKeyInfo == null) {
+      return openKeyInfo;
+    }
+    OmKeyInfo reclaimable = openKeyInfo.copyObject();
+    filterOutBlocksStillInUse(liveKeyInfo, new RepeatedOmKeyInfo(reclaimable, bucketId));
+    return reclaimable;
   }
 }
