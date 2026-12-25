@@ -17,6 +17,8 @@
 
 package org.apache.hadoop.ozone.container.common.transport.server;
 
+import static org.apache.ozone.test.MetricsAsserts.assertCounter;
+import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -24,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -33,6 +36,7 @@ import org.apache.hadoop.hdds.protocol.MockDatanodeDetails;
 import org.apache.hadoop.metrics2.AbstractMetric;
 import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.impl.MetricsCollectorImpl;
+import org.apache.hadoop.metrics2.impl.MsInfo;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -81,6 +85,9 @@ class TestXceiverServerGrpcMetrics {
       source.getMetrics(collector, true);
 
       assertEquals(OzoneConsts.OZONE, collector.getRecords().get(0).context());
+      // Prometheus rejects all metrics of the datanode if a label is repeated
+      assertEquals(1, collector.getRecords().get(0).tags().stream()
+          .filter(tag -> MsInfo.Context.name().equals(tag.name())).count());
       Iterable<AbstractMetric> all = collector.getRecords().get(0).metrics();
       assertEquals(1L, findLong(all, "ActiveReadExecutorThreads"));
       assertEquals(3L, findLong(all, "MaxReadExecutorThreads"));
@@ -95,6 +102,23 @@ class TestXceiverServerGrpcMetrics {
       if (registered) {
         metrics.unregister();
       }
+    }
+  }
+
+  @Test
+  void recordsReadExecutorQueueTime() throws Exception {
+    ThreadPoolExecutor readExecutor = new ThreadPoolExecutor(1, 1, 60, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    XceiverServerGrpcMetrics metrics = new XceiverServerGrpcMetrics(readExecutor, "test-datanode");
+    try {
+      Executor executor = XceiverServerGrpc.timedExecutor(readExecutor, metrics);
+      CountDownLatch done = new CountDownLatch(2);
+      executor.execute(done::countDown);
+      executor.execute(done::countDown);
+      assertTrue(done.await(10, TimeUnit.SECONDS));
+
+      assertCounter("ReadExecutorQueueTimeNsNumOps", 2L, getMetrics(metrics));
+    } finally {
+      readExecutor.shutdownNow();
     }
   }
 
