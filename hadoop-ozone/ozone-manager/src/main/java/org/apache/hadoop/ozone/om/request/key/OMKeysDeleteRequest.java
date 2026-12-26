@@ -309,7 +309,28 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       acquiredLock = getOmLockDetails().isLockAcquired();
       // Validate bucket and volume exists or not.
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      final long volumeId = omMetadataManager.getVolumeId(volumeName);
+      final long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
       Set<String> resolvedKeys = new HashSet<>();
+      // Resolve a conditional FSO batch up front, so that its directory checks scan the table caches only once.
+      OzoneFileStatus[] statuses = null;
+      Map<Long, Set<Long>> cachedChildren = Map.of();
+      if (conditional && getBucketLayout().isFileSystemOptimized()) {
+        statuses = new OzoneFileStatus[length];
+        Set<Long> dirIds = new HashSet<>();
+        for (int i = 0; i < length; i++) {
+          if (!errors.containsKey(i)) {
+            statuses[i] = getOzoneKeyStatus(ozoneManager, omMetadataManager, volumeName, bucketName,
+                deleteKeyArgs.getEntries(i).getKey());
+            if (statuses[i] != null && statuses[i].isDirectory()) {
+              dirIds.add(statuses[i].getKeyInfo().getObjectID());
+            }
+          }
+        }
+        if (!dirIds.isEmpty()) {
+          cachedChildren = omMetadataManager.getCachedChildren(dirIds);
+        }
+      }
 
       for (indexFailed = 0; indexFailed < length; indexFailed++) {
         KeyEntry entry = useEntries ? deleteKeyArgs.getEntries(indexFailed) : null;
@@ -347,8 +368,8 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         }
 
         try {
-          OzoneFileStatus fileStatus = getOzoneKeyStatus(
-              ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
+          OzoneFileStatus fileStatus = statuses != null ? statuses[indexFailed]
+              : getOzoneKeyStatus(ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
           boolean isDirectory = fileStatus != null && fileStatus.isDirectory();
           if (hasExpectedETag
               && !matchesWildcardWithoutETag(entry.getExpectedETag(), omKeyInfo, keyName, isDirectory)) {
@@ -356,10 +377,16 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           }
           // Preserve non-recursive DeleteObject behavior even for entries without an ETag in a mixed batch.
           if (conditional && fileStatus != null && fileStatus.isDirectory() &&
-              OMFileRequest.hasChildren(omKeyInfo, omMetadataManager, resolvedKeys)) {
+              OMFileRequest.hasChildren(omKeyInfo, omMetadataManager, volumeId, bucketId, cachedChildren,
+                  resolvedKeys)) {
             throw new OMException("Directory is not empty", ResultCodes.DIRECTORY_NOT_EMPTY);
           }
           resolvedKeys.add(resolvedKey);
+          // Later directory checks see this delete through the snapshot, which eviction cannot change.
+          Set<Long> siblings = cachedChildren.get(omKeyInfo.getParentObjectID());
+          if (siblings != null) {
+            siblings.remove(omKeyInfo.getObjectID());
+          }
           addKeyToAppropriateList(omKeyInfoList, omKeyInfo, dirList,
               fileStatus);
           deleteKeysInfo.add(omKeyInfo);
@@ -401,8 +428,6 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           state = null;
         }
       }
-
-      final long volumeId = omMetadataManager.getVolumeId(volumeName);
 
       // A partial delete still persists the accepted keys and the bucket row, so publish here
       // rather than only when every key was deleted.
