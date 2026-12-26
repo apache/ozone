@@ -17,9 +17,16 @@
 
 package org.apache.ozone.testcontainers;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.ServerSocket;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
 import org.apache.hadoop.hdds.annotation.InterfaceStability;
+import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.utility.DockerImageName;
 
 /**
@@ -37,11 +44,18 @@ import org.testcontainers.utility.DockerImageName;
  * <p>Readiness: the container waits for the S3 Gateway port, then retries {@code ozone admin safemode wait}
  * until SCM leaves safe mode. The startup timeout defaults to four minutes and can be changed with
  * {@link #withStartupTimeout(Duration)}.
+ *
+ * <p>Only the S3 Gateway is reachable by default. Call {@link #withOzoneClientAccess()} to also use OzoneClient
+ * or {@code ofs://}.
  */
 @InterfaceStability.Evolving
 public class OzoneContainer extends GenericContainer<OzoneContainer> {
 
   public static final int S3G_PORT = 9878;
+  public static final int OM_PORT = 9862;
+
+  private static final String OM_ADDRESS_KEY = "ozone.om.address";
+  private static final String CLIENT_ACCESS_CONF_DIR = "/etc/ozone-testcontainers";
 
   private static final String ACCESS_KEY = "testuser";
   private static final String SECRET_KEY = "testsecret";
@@ -51,6 +65,66 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
     super(image);
     withExposedPorts(S3G_PORT);
     waitingFor(new OzoneWaitStrategy().withStartupTimeout(Duration.ofMinutes(4)));
+  }
+
+  /**
+   * Lets OzoneClient and {@code ofs://} on the Docker host reach OM and the datanode; configure them with
+   * {@link #getConfiguration()}. Clients connect to the address the datanode registered, 127.0.0.1 and its own ports,
+   * so the datanode listens on two free host ports picked by this method, and Docker must run on the same host as the
+   * client.
+   */
+  public OzoneContainer withOzoneClientAccess() {
+    int[] datanodePorts = findFreePorts();
+    addExposedPort(OM_PORT);
+    for (int port : datanodePorts) {
+      addFixedExposedPort(port, port);
+    }
+    // The image binds OM to localhost, which is unreachable through a mapped port.
+    String ozoneSite = "<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">"
+        + "<xi:include href=\"/etc/hadoop/core-site.xml\"/>"
+        + "<xi:include href=\"/etc/hadoop/ozone-site.xml\"/>"
+        + property(OM_ADDRESS_KEY + ".omservice.om1", "0.0.0.0")
+        + property(OzoneConfigKeys.HDDS_CONTAINER_IPC_PORT, datanodePorts[0])
+        + property(OzoneConfigKeys.HDDS_CONTAINER_RATIS_IPC_PORT, datanodePorts[1])
+        + "</configuration>";
+    withCopyToContainer(Transferable.of(ozoneSite), CLIENT_ACCESS_CONF_DIR + "/ozone-site.xml");
+    // Set only for the services: the image's entrypoint writes to OZONE_CONF_DIR.
+    return withCommand("env", "OZONE_CONF_DIR=" + CLIENT_ACCESS_CONF_DIR, "start-all-services.sh");
+  }
+
+  private static String property(String name, Object value) {
+    return "<property><name>" + name + "</name><value>" + value + "</value></property>";
+  }
+
+  private static int[] findFreePorts() {
+    try (ServerSocket first = new ServerSocket(0); ServerSocket second = new ServerSocket(0)) {
+      return new int[] {first.getLocalPort(), second.getLocalPort()};
+    } catch (IOException e) {
+      throw new UncheckedIOException("Failed to find free ports for the datanode", e);
+    }
+  }
+
+  /**
+   * Requires {@link #withOzoneClientAccess()} and a started container.
+   *
+   * @return client properties to set on an {@code OzoneConfiguration} or Hadoop {@code Configuration}: the OM address,
+   *     and a single replica because the container runs one datanode
+   */
+  public Map<String, String> getConfiguration() {
+    Map<String, String> configuration = new HashMap<>();
+    configuration.put(OM_ADDRESS_KEY, getOmEndpoint());
+    configuration.put(OzoneConfigKeys.OZONE_REPLICATION_TYPE, "RATIS");
+    configuration.put(OzoneConfigKeys.OZONE_REPLICATION, "1");
+    return configuration;
+  }
+
+  /**
+   * Requires {@link #withOzoneClientAccess()} and a started container.
+   *
+   * @return OM RPC address reachable from the host, e.g. localhost:32774, to use in {@code ofs://localhost:32774/}
+   */
+  public String getOmEndpoint() {
+    return getHost() + ":" + getMappedPort(OM_PORT);
   }
 
   /** @return S3 Gateway endpoint reachable from the host, e.g. http://localhost:32773 */
