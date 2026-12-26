@@ -61,6 +61,8 @@ import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer.RaftServerStatus;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyHint;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyProto;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.log4j.Logger;
@@ -362,6 +364,15 @@ public class TestOzoneManagerHAFollowerReadWithStoppedNodes extends OzoneManager
       ServiceException notReady = assertThrows(ServiceException.class,
           () -> submitServiceList(newLeader));
       assertThat(notReady).hasCauseInstanceOf(OMLeaderNotReadyException.class);
+      // With the default log limit, it must not compare its applied index with its own commit index
+      ReadConsistencyHint localLease = ReadConsistencyHint.newBuilder()
+          .setReadConsistency(ReadConsistencyProto.LOCAL_LEASE)
+          .setLocalLeaseContext(ReadConsistencyHint.LocalLeaseContext.newBuilder()
+              .setLogLimit(logLimits.get(0)))
+          .build();
+      ServiceException localLeaseNotReady = assertThrows(ServiceException.class,
+          () -> submitServiceList(newLeader, localLease));
+      assertThat(localLeaseNotReady).hasCauseInstanceOf(OMLeaderNotReadyException.class);
       // Not served locally, so it goes to the linearizable read, which needs a leader
       ServiceException noLeader = assertThrows(ServiceException.class,
           () -> submitServiceList(voter));
@@ -382,17 +393,23 @@ public class TestOzoneManagerHAFollowerReadWithStoppedNodes extends OzoneManager
   }
 
   private static OMResponse submitServiceList(OzoneManager om) throws ServiceException {
-    OMRequest request = OMRequest.newBuilder()
+    return submitServiceList(om, null);
+  }
+
+  private static OMResponse submitServiceList(OzoneManager om, ReadConsistencyHint hint) throws ServiceException {
+    OMRequest.Builder request = OMRequest.newBuilder()
         .setCmdType(Type.ServiceList)
         .setServiceListRequest(ServiceListRequest.newBuilder())
         .setClientId(ClientId.randomId().toString())
-        .setVersion(ClientVersion.CURRENT.serialize())
-        .build();
+        .setVersion(ClientVersion.CURRENT.serialize());
+    if (hint != null) {
+      request.setReadConsistencyHint(hint);
+    }
     // A read through Raft takes the client and call IDs from the RPC call
     Server.getCurCall().set(new Server.Call(1, 1, null, null, RPC.RpcKind.RPC_PROTOCOL_BUFFER,
         ClientId.randomId().toByteString().toByteArray()));
     try {
-      return om.getOmServerProtocol().submitRequest(null, request);
+      return om.getOmServerProtocol().submitRequest(null, request.build());
     } finally {
       Server.getCurCall().remove();
     }
