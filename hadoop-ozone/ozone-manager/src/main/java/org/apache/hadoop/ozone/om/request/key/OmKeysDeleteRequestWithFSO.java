@@ -21,6 +21,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.DELETED_HSYNC_KEY;
 
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -154,7 +155,8 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
     for (int i = 0; i < dirList.size(); i++) {
       final OmKeyInfo dirInfo = dirList.get(i);
       if (isUnconditionalS3Request &&
-          OMFileRequest.hasChildren(dirInfo, omMetadataManager, volumeId, bucketId, cachedChildren)) {
+          OMFileRequest.hasChildren(dirInfo, omMetadataManager, volumeId, bucketId, cachedChildren,
+              Collections.emptySet())) {
         nonEmptyDirs.add(dirInfo);
         continue;
       }

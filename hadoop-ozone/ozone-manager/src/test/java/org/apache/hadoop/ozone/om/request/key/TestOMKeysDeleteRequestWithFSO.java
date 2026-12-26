@@ -28,8 +28,8 @@ import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -201,7 +201,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     OzoneManagerProtocolProtos.OMResponse response = delete.validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
 
     assertEquals(expectedStatus, response.getStatus());
-    verify(omMetadataManager, never()).getCachedChildren(anySet());
+    verify(omMetadataManager, times(1)).getCachedChildren(anySet());
     if (expectedStatus == Status.OK) {
       assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(fileKey));
       assertNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "parent/"));
@@ -231,6 +231,68 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     for (String key : Arrays.asList("dir0/", "dir0/file0", "dir1/", "dir1/file1")) {
       assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, key), key);
     }
+  }
+
+  @Test
+  void testConditionalDeleteScansCachesOnce() throws Exception {
+    addChild(addParents("a/b/c"), false, 50L);
+    Table<String, OmDirectoryInfo> directories = spy(omMetadataManager.getDirectoryTable());
+    when(omMetadataManager.getDirectoryTable()).thenReturn(directories);
+
+    // Checks run in request order, so a/ is checked while a/b/ still exists.
+    OMResponse response = deleteEntries(KeyEntry.newBuilder().setKey("a/"),
+        KeyEntry.newBuilder().setKey("a/b/c/child").setExpectedETag("current"),
+        KeyEntry.newBuilder().setKey("a/b/c/"), KeyEntry.newBuilder().setKey("a/b/"));
+
+    verify(directories, times(1)).cacheIterator();
+    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    assertThat(response.getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getIndex, DeleteKeyError::getErrorCode)
+        .containsExactly(tuple(0, "DIRECTORY_NOT_EMPTY"));
+    assertNotNull(getFileStatus("a/"));
+    for (String key : Arrays.asList("a/b/", "a/b/c/", "a/b/c/child")) {
+      assertNull(getFileStatus(key), key);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testDirectoryBeforeItsOnlyChildIsNotEmpty(boolean unflushed) throws Exception {
+    String childKey = addChild(addParents("dir"), unflushed, 50L);
+    if (unflushed) {
+      // A child that is not flushed yet exists only in the table cache.
+      omMetadataManager.getFileTable().delete(childKey);
+    }
+
+    OMResponse response = deleteEntries(KeyEntry.newBuilder().setKey("dir/"),
+        KeyEntry.newBuilder().setKey("dir/child").setExpectedETag("current"));
+
+    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    assertThat(response.getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getIndex, DeleteKeyError::getErrorCode)
+        .containsExactly(tuple(0, "DIRECTORY_NOT_EMPTY"));
+    assertNotNull(getFileStatus("dir/"));
+    assertNull(getFileStatus("dir/child"));
+  }
+
+  @Test
+  void testConditionalDeleteOfChildEvictedFromCache() throws Exception {
+    String childKey = addChild(addParents("dir"), true, 1L);
+    Table<String, OmKeyInfo> files = omMetadataManager.getFileTable();
+    // Simulate double buffer eviction after the scan but before the request deletes dir/child.
+    doAnswer(invocation -> {
+      Object children = invocation.callRealMethod();
+      files.cleanupCache(Collections.singletonList(1L));
+      GenericTestUtils.waitFor(() -> files.getCacheValue(new CacheKey<>(childKey)) == null, 10, 10_000);
+      return children;
+    }).when(omMetadataManager).getCachedChildren(anySet());
+
+    OMResponse response = deleteEntries(KeyEntry.newBuilder().setKey("dir/child").setExpectedETag("current"),
+        KeyEntry.newBuilder().setKey("dir/"));
+
+    assertEquals(Status.OK, response.getStatus());
+    assertNull(getFileStatus("dir/child"));
+    assertNull(getFileStatus("dir/"));
   }
 
   @Test
@@ -355,6 +417,23 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     OmKeyInfo file = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, fileName, replicationConfig)
         .setObjectID(parentId + 1).setParentObjectID(parentId).build();
     OMRequestTestUtils.addFileToKeyTable(false, false, fileName, file, -1, 50, omMetadataManager);
+  }
+
+  private String addChild(long parentId, boolean addToCache, long trxnLogIndex) throws Exception {
+    OmKeyInfo child = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, "child", replicationConfig)
+        .setParentObjectID(parentId).setObjectID(parentId + 1).addMetadata(OzoneConsts.ETAG, "current").build();
+    return OMRequestTestUtils.addFileToKeyTable(false, addToCache, "child", child, -1, trxnLogIndex, omMetadataManager);
+  }
+
+  private OMResponse deleteEntries(KeyEntry.Builder... entries) {
+    DeleteKeyArgs.Builder keys = DeleteKeyArgs.newBuilder().setVolumeName(volumeName).setBucketName(bucketName);
+    for (KeyEntry.Builder entry : entries) {
+      keys.addEntries(entry);
+    }
+    OMRequest request = OMRequest.newBuilder().setClientId(UUID.randomUUID().toString()).setCmdType(DeleteKeys)
+        .setS3Authentication(S3Authentication.getDefaultInstance())
+        .setDeleteKeysRequest(DeleteKeysRequest.newBuilder().setDeleteKeys(keys)).build();
+    return getOmKeysDeleteRequest(request).validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
   }
 
   private OMResponse deleteKeys(boolean s3, String... keys) throws Exception {
