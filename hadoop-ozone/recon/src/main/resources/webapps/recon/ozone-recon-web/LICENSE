@@ -29,7 +29,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 -----
 
-The following software may be included in this product: @ant-design/icons-svg, @fontsource/roboto, agent-base, array-tree-filter, babel-plugin-syntax-jsx, https-proxy-agent, inline-style-parser, isarray, micromark, micromark-core-commonmark, micromark-factory-destination, micromark-factory-label, micromark-factory-space, micromark-factory-title, micromark-factory-whitespace, micromark-util-character, micromark-util-chunked, micromark-util-classify-character, micromark-util-combine-extensions, micromark-util-decode-numeric-character-reference, micromark-util-decode-string, micromark-util-encode, micromark-util-html-tag-name, micromark-util-normalize-identifier, micromark-util-resolve-all, micromark-util-sanitize-uri, micromark-util-subtokenize, micromark-util-symbol, micromark-util-types, mini-store, react-select, toggle-selection. A copy of the source code may be downloaded from git+https://github.com/ant-design/ant-design-icons.git (@ant-design/icons-svg), https://github.com/fontsource/fontsource.git (@fontsource/roboto), git://github.com/TooTallNate/node-agent-base.git (agent-base), git+ssh://git@github.com/afc163/array-tree-filter.git (array-tree-filter), https://github.com/babel/babel/tree/master/packages/babel-plugin-syntax-jsx (babel-plugin-syntax-jsx), git://github.com/TooTallNate/node-https-proxy-agent.git (https-proxy-agent), https://github.com/remarkablemark/inline-style-parser (inline-style-parser), git://github.com/juliangruber/isarray.git (isarray), https://github.com/micromark/micromark/tree/main/packages/micromark (micromark), https://github.com/micromark/micromark/tree/main/packages/micromark-core-commonmark (micromark-core-commonmark), https://github.com/micromark/micromark/tree/main/packages/micromark-factory-destination (micromark-factory-destination), https://github.com/micromark/micromark/tree/main/packages/micromark-factory-label (micromark-factory-label), https://github.com/micromark/micromark/tree/main/packages/micromark-factory-space (micromark-factory-space), https://github.com/micromark/micromark/tree/main/packages/micromark-factory-title (micromark-factory-title), https://github.com/micromark/micromark/tree/main/packages/micromark-factory-whitespace (micromark-factory-whitespace), https://github.com/micromark/micromark/tree/main/packages/micromark-util-character (micromark-util-character), https://github.com/micromark/micromark/tree/main/packages/micromark-util-chunked (micromark-util-chunked), https://github.com/micromark/micromark/tree/main/packages/micromark-util-classify-character (micromark-util-classify-character), https://github.com/micromark/micromark/tree/main/packages/micromark-util-combine-extensions (micromark-util-combine-extensions), https://github.com/micromark/micromark/tree/main/packages/micromark-util-decode-numeric-character-reference (micromark-util-decode-numeric-character-reference), https://github.com/micromark/micromark/tree/main/packages/micromark-util-decode-string (micromark-util-decode-string), https://github.com/micromark/micromark/tree/main/packages/micromark-util-encode (micromark-util-encode), https://github.com/micromark/micromark/tree/main/packages/micromark-util-html-tag-name (micromark-util-html-tag-name), https://github.com/micromark/micromark/tree/main/packages/micromark-util-normalize-identifier (micromark-util-normalize-identifier), https://github.com/micromark/micromark/tree/main/packages/micromark-util-resolve-all (micromark-util-resolve-all), https://github.com/micromark/micromark/tree/main/packages/micromark-util-sanitize-uri (micromark-util-sanitize-uri), https://github.com/micromark/micromark/tree/main/packages/micromark-util-subtokenize (micromark-util-subtokenize), https://github.com/micromark/micromark/tree/main/packages/micromark-util-symbol (micromark-util-symbol), https://github.com/micromark/micromark/tree/main/packages/micromark-util-types (micromark-util-types), https://github.com/yesmeck/mini-store.git (mini-store), https://github.com/JedWatson/react-select/tree/master/packages/react-select (react-select), git+https://github.com/sudodoki/toggle-selection (toggle-selection). This software contains the following license and notice below:
+The following software may be included in this product: @ant-design/icons-svg, array-tree-filter, babel-plugin-syntax-jsx, toggle-selection. A copy of the source code may be downloaded from git+https://github.com/ant-design/ant-design-icons.git (@ant-design/icons-svg), git+ssh://git@github.com/afc163/array-tree-filter.git (array-tree-filter), https://github.com/babel/babel/tree/master/packages/babel-plugin-syntax-jsx (babel-plugin-syntax-jsx), git+https://github.com/sudodoki/toggle-selection (toggle-selection). This software contains the following license and notice below:
 
 MIT (the package does not include a license file)
 
@@ -147,6 +147,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+-----
+
+The following software may be included in this product: @fontsource/roboto. A copy of the source code may be downloaded from https://github.com/fontsource/fontsource.git. This software contains the following license and notice below:
+
+MIT (the package does not include a license file)
+
+The Roboto font files are Copyright 2011 Google Inc. and licensed under the Apache License, Version 2.0.
 
 -----
 
@@ -273,6 +281,35 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+-----
+
+The following software may be included in this product: agent-base, https-proxy-agent. A copy of the source code may be downloaded from git://github.com/TooTallNate/node-agent-base.git (agent-base), git://github.com/TooTallNate/node-https-proxy-agent.git (https-proxy-agent). This software contains the following license and notice below:
+
+MIT (from the package README)
+
+(The MIT License)
+
+Copyright (c) 2013 Nathan Rajlich &lt;nathan@tootallnate.net&gt;
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 -----
 
@@ -1583,6 +1620,14 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 -----
 
+The following software may be included in this product: inline-style-parser. A copy of the source code may be downloaded from https://github.com/remarkablemark/inline-style-parser. This software contains the following license and notice below:
+
+MIT (from the package README)
+
+MIT. See [license](https://github.com/reworkcss/css/blob/v2.2.4/LICENSE) from original project.
+
+-----
+
 The following software may be included in this product: is-buffer. A copy of the source code may be downloaded from git://github.com/feross/is-buffer.git. This software contains the following license and notice below:
 
 The MIT License (MIT)
@@ -1631,6 +1676,34 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+-----
+
+The following software may be included in this product: isarray. A copy of the source code may be downloaded from git://github.com/juliangruber/isarray.git. This software contains the following license and notice below:
+
+MIT (from the package README)
+
+(MIT)
+
+Copyright (c) 2013 Julian Gruber &lt;julian@juliangruber.com&gt;
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 -----
 
@@ -1981,6 +2054,14 @@ SOFTWARE.
 
 -----
 
+The following software may be included in this product: micromark, micromark-core-commonmark, micromark-factory-destination, micromark-factory-label, micromark-factory-space, micromark-factory-title, micromark-factory-whitespace, micromark-util-character, micromark-util-chunked, micromark-util-classify-character, micromark-util-combine-extensions, micromark-util-decode-numeric-character-reference, micromark-util-decode-string, micromark-util-encode, micromark-util-html-tag-name, micromark-util-normalize-identifier, micromark-util-resolve-all, micromark-util-sanitize-uri, micromark-util-subtokenize, micromark-util-symbol, micromark-util-types. A copy of the source code may be downloaded from https://github.com/micromark/micromark/tree/main/packages/micromark (micromark), https://github.com/micromark/micromark/tree/main/packages/micromark-core-commonmark (micromark-core-commonmark), https://github.com/micromark/micromark/tree/main/packages/micromark-factory-destination (micromark-factory-destination), https://github.com/micromark/micromark/tree/main/packages/micromark-factory-label (micromark-factory-label), https://github.com/micromark/micromark/tree/main/packages/micromark-factory-space (micromark-factory-space), https://github.com/micromark/micromark/tree/main/packages/micromark-factory-title (micromark-factory-title), https://github.com/micromark/micromark/tree/main/packages/micromark-factory-whitespace (micromark-factory-whitespace), https://github.com/micromark/micromark/tree/main/packages/micromark-util-character (micromark-util-character), https://github.com/micromark/micromark/tree/main/packages/micromark-util-chunked (micromark-util-chunked), https://github.com/micromark/micromark/tree/main/packages/micromark-util-classify-character (micromark-util-classify-character), https://github.com/micromark/micromark/tree/main/packages/micromark-util-combine-extensions (micromark-util-combine-extensions), https://github.com/micromark/micromark/tree/main/packages/micromark-util-decode-numeric-character-reference (micromark-util-decode-numeric-character-reference), https://github.com/micromark/micromark/tree/main/packages/micromark-util-decode-string (micromark-util-decode-string), https://github.com/micromark/micromark/tree/main/packages/micromark-util-encode (micromark-util-encode), https://github.com/micromark/micromark/tree/main/packages/micromark-util-html-tag-name (micromark-util-html-tag-name), https://github.com/micromark/micromark/tree/main/packages/micromark-util-normalize-identifier (micromark-util-normalize-identifier), https://github.com/micromark/micromark/tree/main/packages/micromark-util-resolve-all (micromark-util-resolve-all), https://github.com/micromark/micromark/tree/main/packages/micromark-util-sanitize-uri (micromark-util-sanitize-uri), https://github.com/micromark/micromark/tree/main/packages/micromark-util-subtokenize (micromark-util-subtokenize), https://github.com/micromark/micromark/tree/main/packages/micromark-util-symbol (micromark-util-symbol), https://github.com/micromark/micromark/tree/main/packages/micromark-util-types (micromark-util-types). This software contains the following license and notice below:
+
+MIT (from the package README)
+
+[MIT][license] © [Titus Wormer][author]
+
+-----
+
 The following software may be included in this product: mime-db. A copy of the source code may be downloaded from https://github.com/jshttp/mime-db. This software contains the following license and notice below:
 
 (The MIT License)
@@ -2034,6 +2115,14 @@ IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
 CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+-----
+
+The following software may be included in this product: mini-store. A copy of the source code may be downloaded from https://github.com/yesmeck/mini-store.git. This software contains the following license and notice below:
+
+MIT (from the package README)
+
+MIT
 
 -----
 
@@ -2514,6 +2603,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+-----
+
+The following software may be included in this product: react-select. A copy of the source code may be downloaded from https://github.com/JedWatson/react-select/tree/master/packages/react-select. This software contains the following license and notice below:
+
+MIT (from the package README)
+
+MIT Licensed. Copyright (c) Jed Watson 2019.
 
 -----
 
