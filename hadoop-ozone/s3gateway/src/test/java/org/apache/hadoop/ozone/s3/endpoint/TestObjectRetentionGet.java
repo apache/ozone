@@ -24,6 +24,7 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.createObject
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.getRetention;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_BUCKET;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_KEY;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_OBJECT_LOCK_CONFIGURATION;
@@ -55,6 +56,7 @@ import org.apache.hadoop.ozone.om.helpers.ObjectRetention;
 import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit;
+import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -177,6 +179,31 @@ public class TestObjectRetentionGet {
   @Test
   public void testGetRetentionNoBucketFound() {
     assertErrorResponse(NO_SUCH_BUCKET, () -> getRetention(rest, "nonexistent", "any"));
+  }
+
+  @Test
+  public void testGetRetentionWithNonNullVersionIdIsNotImplemented() throws Exception {
+    ClientProtocol protocol = mock(ClientProtocol.class);
+    ObjectEndpoint endpoint = createObjectEndpoint(protocol, mock(OzoneVolume.class), BUCKET_NAME);
+    endpoint.queryParamsForTest().set(S3Consts.QueryParams.VERSION_ID, "nonexistent");
+
+    assertErrorResponse(NOT_IMPLEMENTED, () -> getRetention(endpoint, BUCKET_NAME, KEY_NAME));
+
+    verify(protocol, never()).getObjectRetention(any(), anyString(), anyString());
+  }
+
+  @Test
+  public void testGetRetentionWithNullVersionId() throws Exception {
+    ClientProtocol protocol = mock(ClientProtocol.class);
+    when(protocol.getObjectRetention(null, BUCKET_NAME, KEY_NAME))
+        .thenReturn(new ObjectRetention(RetentionMode.GOVERNANCE, RETAIN_UNTIL, null));
+    ObjectEndpoint endpoint = createObjectEndpoint(protocol, mock(OzoneVolume.class), BUCKET_NAME);
+    endpoint.queryParamsForTest().set(S3Consts.QueryParams.VERSION_ID, S3Consts.NULL_VERSION_ID);
+
+    Response response = getRetention(endpoint, BUCKET_NAME, KEY_NAME);
+
+    assertEquals(HTTP_OK, response.getStatus());
+    verify(protocol).getObjectRetention(null, BUCKET_NAME, KEY_NAME);
   }
 
   private S3ObjectRetention getS3ObjectRetention() throws Exception {

@@ -661,6 +661,9 @@ class TestKeyManagerUnit extends OzoneTestBase {
 
     OmKeyArgs bucketWithoutObjectLock = insertKeyWithRetention(false, retention);
     assertGetObjectRetentionFails(OMException.ResultCodes.INVALID_REQUEST, bucketWithoutObjectLock);
+    // AWS S3 returns InvalidRequest for a missing key in such a bucket too.
+    OmKeyArgs missingKeyWithoutObjectLock = bucketWithoutObjectLock.toBuilder().setKeyName("missing").build();
+    assertGetObjectRetentionFails(OMException.ResultCodes.INVALID_REQUEST, missingKeyWithoutObjectLock);
 
     OmKeyArgs keyWithoutRetention = insertKeyWithRetention(true, null);
     assertGetObjectRetentionFails(OMException.ResultCodes.KEY_RETENTION_NOT_FOUND, keyWithoutRetention);
