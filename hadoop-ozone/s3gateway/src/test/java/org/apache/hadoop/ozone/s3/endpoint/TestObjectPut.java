@@ -1626,11 +1626,21 @@ class TestObjectPut {
     when(headers.getHeaderString(DECODED_CONTENT_LENGTH_HEADER)).thenReturn("9");
     String validBody = signed ? signedChunkedBodyWithTrailer("123456789", header, checksum)
         : "9\r\n123456789\r\n0\r\n" + header + ":" + checksum + "\r\n\r\n";
-    assertSucceeds(() -> putObject(validBody));
+    Response response = putObject(validBody);
+    assertEquals(checksum, response.getHeaderString(header));
+    assertEquals("FULL_OBJECT", response.getHeaderString("x-amz-checksum-type"));
     assertKeyContent(bucket, KEY_NAME, "123456789");
+    assertStoredChecksum(header, checksum);
     when(headers.getHeaderString(DECODED_CONTENT_LENGTH_HEADER)).thenReturn(String.valueOf(CONTENT.length()));
     assertErrorResponse(S3ErrorTable.BAD_DIGEST, () -> putObject(body));
     assertKeyContent(bucket, KEY_NAME, "123456789");
+  }
+
+  private void assertStoredChecksum(String header, String checksum) throws Exception {
+    when(headers.getHeaderString("x-amz-checksum-mode")).thenReturn("ENABLED");
+    Response head = objectEndpoint.head(BUCKET_NAME, KEY_NAME);
+    assertEquals(checksum, head.getHeaderString(header));
+    assertEquals("FULL_OBJECT", head.getHeaderString("x-amz-checksum-type"));
   }
 
   @ParameterizedTest

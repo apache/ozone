@@ -302,6 +302,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           md5Hash = Hex.encodeHexString(
                   multiDigestInputStream.getMessageDigest(OzoneConsts.MD5_HASH).digest());
           output.getMetadata().put(OzoneConsts.ETAG, md5Hash);
+          ObjectChecksum.store(multiDigestInputStream, output.getMetadata());
 
           String clientContentMD5 = getHeaders().getHeaderString(S3Consts.CHECKSUM_HEADER);
           if (clientContentMD5 != null) {
@@ -323,6 +324,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       ResponseBuilder responseBuilder = Response.ok()
           .header(HttpHeaders.ETAG, wrapInQuotes(md5Hash))
           .status(HttpStatus.SC_OK);
+      ObjectChecksum.addHeaders(responseBuilder, ObjectChecksum.fromBody(multiDigestInputStream));
       addExpirationIfAny(responseBuilder, lifecycleExpiration);
       return ServerSideEncryption.withHeaders(responseBuilder.build(), sseHeaders);
     } catch (IOException | RuntimeException ex) {
@@ -472,6 +474,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       responseBuilder.header(ACCEPT_RANGE_HEADER, RANGE_HEADER_SUPPORTED_UNIT);
       addEntityTagHeader(responseBuilder, keyDetails);
+      addChecksumHeaders(responseBuilder, keyDetails);
       addStoredObjectHeaders(responseBuilder, keyDetails);
 
       addLastModifiedDate(responseBuilder, keyDetails);
@@ -488,6 +491,15 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     } catch (IOException | RuntimeException ex) {
       getMetrics().updateGetKeyFailureStats(startNanos);
       throw ex;
+    }
+  }
+
+  /** The stored checksum covers the whole object, so it is not returned for a range or a part. */
+  private void addChecksumHeaders(ResponseBuilder responseBuilder, OzoneKey key) {
+    if ("ENABLED".equals(getHeaders().getHeaderString(S3Consts.CHECKSUM_MODE_HEADER))
+        && getHeaders().getHeaderString(RANGE_HEADER) == null
+        && !queryParams().containsKey(QueryParams.PART_NUMBER)) {
+      ObjectChecksum.addHeaders(responseBuilder, ObjectChecksum.fromMetadata(key.getMetadata()));
     }
   }
 
@@ -755,6 +767,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     response.header(STORAGE_CLASS_HEADER, s3StorageType.toString())
         .header(ACCEPT_RANGE_HEADER, RANGE_HEADER_SUPPORTED_UNIT);
     addEntityTagHeader(response, key);
+    addChecksumHeaders(response, key);
     addStoredObjectHeaders(response, key);
 
     addLastModifiedDate(response, key);

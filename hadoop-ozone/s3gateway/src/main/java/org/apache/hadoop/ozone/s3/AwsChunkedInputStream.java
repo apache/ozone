@@ -219,6 +219,10 @@ public abstract class AwsChunkedInputStream extends InputStream {
     }
   }
 
+  public TrailerHeader getTrailerHeader() {
+    return trailerHeader;
+  }
+
   /** @return the decoded checksum after successful trailer completion, or null before completion. */
   public byte[] getTrailerChecksum() {
     return trailerChecksum == null ? null : trailerChecksum.clone();
