@@ -429,7 +429,8 @@ class TestDagDiffSequentialReader {
         toMergedKV(createKey, 0L, 1, createTo),
         toMergedKV(shadowedKey, 0L, 1, shadowedStale));
 
-    try (SnapDiffJobStore store = newStore(false)) {
+    // Batch size 1 flushes the lookups inside the scan loop.
+    try (SnapDiffJobStore store = newStore(false, 1)) {
       DagDiffSequentialReader reader = new DagDiffSequentialReader(store, gate);
       reader.scanFileTablesFromDelta(mergeIterator(delta, gate), null,
           rawFileTable(shadowedKey, shadowedLatest), rawFileTable(shadowedKey, shadowedLatest, createKey, createTo));
@@ -490,8 +491,12 @@ class TestDagDiffSequentialReader {
   }
 
   private static SnapDiffJobStore newStore(boolean fso) throws IOException {
+    return newStore(fso, null);
+  }
+
+  private static SnapDiffJobStore newStore(boolean fso, Integer writeBatchSize) throws IOException {
     return SnapDiffJobStore.open(db, codecRegistry, columnFamilyOptions,
-        "job" + JOB_ID.incrementAndGet(), fso, snapDiffReportCfh, null, null);
+        "job" + JOB_ID.incrementAndGet(), fso, snapDiffReportCfh, writeBatchSize, null);
   }
 
   private static void runReader(SnapDiffJobStore store, boolean fso, long gate,

@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.om.snapshot;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.hadoop.hdds.utils.NativeConstants.ROCKS_TOOLS_NATIVE_PROPERTY;
+import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.KEY_TABLE;
 import static org.apache.hadoop.ozone.om.helpers.BucketLayout.FILE_SYSTEM_OPTIMIZED;
 import static org.apache.hadoop.ozone.om.helpers.BucketLayout.OBJECT_STORE;
 import static org.apache.ozone.test.OzoneTestBase.uniqueObjectName;
@@ -27,12 +28,21 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.io.IOException;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.hdds.StringUtils;
+import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
+import org.apache.hadoop.hdds.utils.db.RDBStore;
+import org.apache.hadoop.hdds.utils.db.RocksDatabase;
+import org.apache.hadoop.hdds.utils.db.managed.ManagedCompactRangeOptions;
+import org.apache.hadoop.hdds.utils.db.managed.ManagedConfigOptions;
+import org.apache.hadoop.hdds.utils.db.managed.ManagedDBOptions;
+import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksDB;
 import org.apache.hadoop.hdfs.protocol.SnapshotDiffReport;
 import org.apache.hadoop.hdfs.protocol.SnapshotDiffReport.DiffReportEntry;
 import org.apache.hadoop.ozone.DataTestUtil;
@@ -40,6 +50,7 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
+import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.service.SnapshotDeletingService;
 import org.apache.hadoop.ozone.snapshot.SnapshotDiffReportOzone;
@@ -47,6 +58,9 @@ import org.apache.hadoop.ozone.snapshot.SnapshotDiffResponse;
 import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.rocksdb.ColumnFamilyDescriptor;
+import org.rocksdb.ColumnFamilyHandle;
+import org.rocksdb.MutableColumnFamilyOptions;
 
 /**
  * Optimized snapshot diff integration tests (single cluster, native SST diff enabled).
@@ -159,6 +173,63 @@ public class TestOptimizedSnapshotDiff extends OmSnapshotTests {
     }
   }
 
+  /**
+   * An offline compaction is not tracked in the compaction DAG. When it rewrites only some of the SST files that a
+   * tracked compaction produced from the from-snapshot, the DAG diff still reaches every from-snapshot SST file, but
+   * the tombstones written after the from-snapshot are gone from the delta SST files.
+   */
+  @Test
+  public void testOptimizedDiffAfterOfflineCompaction() throws Exception {
+    String volume = uniqueObjectName("vol-offline-");
+    String bucket = uniqueObjectName("buc-offline-");
+    String snap1 = "snap1";
+    String snap2 = "snap2";
+    OzoneManager om = getCluster().getOzoneManager();
+    try (OzoneClient obsClient = getCluster().newClient()) {
+      OzoneBucket obsBucket = DataTestUtil.createVolumeAndBucket(obsClient, volume, bucket, OBJECT_STORE);
+      DataTestUtil.createKey(obsBucket, "a", new byte[] {1});
+      DataTestUtil.createKey(obsBucket, "b", new byte[] {1});
+      // Enough keys for the tracked compaction below to write more than one SST file.
+      for (int i = 0; i < 200; i++) {
+        DataTestUtil.createKey(obsBucket, String.format("key-%03d", i), new byte[] {1});
+      }
+      om.getMetadataManager().getStore().compactDB();
+      createSnapshot(volume, bucket, snap1);
+
+      DataTestUtil.createKey(obsBucket, "key-100-new", new byte[] {1});
+      RocksDatabase db = ((RDBStore) om.getMetadataManager().getStore()).getDb();
+      ColumnFamilyHandle keyTable = db.getColumnFamily(KEY_TABLE).getHandle();
+      db.getManagedRocksDb().get().setOptions(keyTable,
+          MutableColumnFamilyOptions.builder().setTargetFileSizeBase(1024).build());
+      om.getMetadataManager().getStore().compactDB();
+      assertThat(db.getLiveFilesMetaData().stream()
+          .filter(file -> KEY_TABLE.equals(StringUtils.bytes2String(file.columnFamilyName()))))
+          .hasSizeGreaterThan(1);
+
+      obsBucket.deleteKey("a");
+      obsBucket.renameKey("b", "b-renamed");
+      DataTestUtil.createKey(obsBucket, "c", new byte[] {1});
+      om.awaitDoubleBufferFlush();
+    }
+
+    String dbPath = om.getMetadataManager().getStore().getDbLocation().getPath();
+    if (om.stop()) {
+      om.join();
+    }
+    compactKeyTableOffline(dbPath);
+    om.restart();
+    // Same as the suite setup: keep the deletion services stopped.
+    om.getKeyManager().stop();
+
+    createSnapshot(volume, bucket, snap2);
+    SnapshotDiffResponse response = waitForDoneReportAfterSubmit(volume, bucket, snap1, snap2, false, false);
+    assertThat(response.getSnapshotDiffReport().getDiffList()).containsExactlyInAnyOrder(
+        SnapshotDiffReportOzone.getDiffReportEntry(SnapshotDiffReport.DiffType.DELETE, "a"),
+        SnapshotDiffReportOzone.getDiffReportEntry(SnapshotDiffReport.DiffType.RENAME, "b", "b-renamed"),
+        SnapshotDiffReportOzone.getDiffReportEntry(SnapshotDiffReport.DiffType.CREATE, "c"),
+        SnapshotDiffReportOzone.getDiffReportEntry(SnapshotDiffReport.DiffType.CREATE, "key-100-new"));
+  }
+
   @Test
   public void testForcedFullDiffAfterSnapshotPurge() throws Exception {
     String snap0 = "snap-purge-0";
@@ -233,6 +304,25 @@ public class TestOptimizedSnapshotDiff extends OmSnapshotTests {
   private SnapshotInfo getSnapshotInfo(String snapshotName) throws IOException {
     return getCluster().getOzoneManager().getMetadataManager().getSnapshotInfoTable()
         .get(SnapshotInfo.getTableKey(getVolumeName(), getBucketName(), snapshotName));
+  }
+
+  /** Compacts the key table the same way as {@code ozone repair ldb compact}. */
+  private static void compactKeyTableOffline(String dbPath) throws Exception {
+    List<ColumnFamilyDescriptor> descriptors = new ArrayList<>();
+    List<ColumnFamilyHandle> handles = new ArrayList<>();
+    try (ManagedConfigOptions configOptions = new ManagedConfigOptions();
+         ManagedDBOptions dbOptions = new ManagedDBOptions();
+         ManagedRocksDB db = ManagedRocksDB.openWithLatestOptions(
+             configOptions, dbOptions, dbPath, descriptors, handles);
+         ManagedCompactRangeOptions compactOptions = new ManagedCompactRangeOptions()) {
+      compactOptions.setBottommostLevelCompaction(ManagedCompactRangeOptions.BottommostLevelCompaction.kSkip);
+      for (ColumnFamilyHandle handle : handles) {
+        if (KEY_TABLE.equals(StringUtils.bytes2String(handle.getName()))) {
+          db.get().compactRange(handle, null, null, compactOptions);
+        }
+      }
+      IOUtils.closeQuietly(handles);
+    }
   }
 
   private static void createObsKey(OzoneBucket bucket, String key) throws Exception {
