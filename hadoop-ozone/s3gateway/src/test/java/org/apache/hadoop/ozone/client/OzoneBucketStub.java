@@ -352,7 +352,7 @@ public final class OzoneBucketStub extends OzoneBucket {
                 mtime,
                 mtime,
                 new ArrayList<>(), rConfig, objectMetadata, fileEncryptionInfo(),
-                () -> readKey(key), false,
+                () -> readKey(key), true,
                 UserGroupInformation.getCurrentUser().getShortUserName(),
                 tags
             ));

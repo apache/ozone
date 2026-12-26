@@ -630,6 +630,8 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     GetObjectResponse get = s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)
         .checksumMode(ChecksumMode.ENABLED)).response();
     assertEquals(checksum, get.checksumCRC32C());
+    assertNull(s3Client.headObject(b -> b.bucket(bucketName).key(keyName).partNumber(1)
+        .checksumMode(ChecksumMode.ENABLED)).checksumType());
     Checksum attribute = s3Client.getObjectAttributes(b -> b.bucket(bucketName).key(keyName)
         .objectAttributes(ObjectAttributes.CHECKSUM)).checksum();
     assertEquals(checksum, attribute.checksumCRC32C());

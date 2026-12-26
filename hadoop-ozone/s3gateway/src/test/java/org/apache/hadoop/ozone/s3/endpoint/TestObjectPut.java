@@ -1639,6 +1639,7 @@ class TestObjectPut {
   private void assertStoredChecksum(String header, String checksum) throws Exception {
     when(headers.getHeaderString("x-amz-checksum-mode")).thenReturn("ENABLED");
     Response head = objectEndpoint.head(BUCKET_NAME, KEY_NAME);
+    assertEquals(HttpStatus.SC_OK, head.getStatus());
     assertEquals(checksum, head.getHeaderString(header));
     assertEquals("FULL_OBJECT", head.getHeaderString("x-amz-checksum-type"));
   }
@@ -1674,6 +1675,8 @@ class TestObjectPut {
   }
 
   private void configureUnsignedTrailer(long decodedLength, boolean datastream) {
+    // Rebuild the handler chain with the spy, so that the datastream setting below takes effect.
+    objectEndpoint.init();
     when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(STREAMING_UNSIGNED_PAYLOAD_TRAILER);
     when(headers.getHeaderString(DECODED_CONTENT_LENGTH_HEADER)).thenReturn(String.valueOf(decodedLength));
     when(headers.getHeaderString(X_AMZ_TRAILER)).thenReturn("x-amz-checksum-crc32");
