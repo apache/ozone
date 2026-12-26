@@ -45,13 +45,14 @@ To use OzoneClient or `ofs://` as well, call `withOzoneClientAccess()` before `s
 
 ```java
 OzoneConfiguration conf = new OzoneConfiguration();
-conf.set("ozone.om.address", ozone.getOmEndpoint());
-try (OzoneClient client = OzoneClientFactory.getRpcClient(conf)) {
+ozone.getConfiguration().forEach(conf::set);
+try (OzoneClient client = OzoneClientFactory.getRpcClient(conf);
+     FileSystem fs = FileSystem.newInstance(URI.create("ofs://" + ozone.getOmEndpoint() + "/"), conf)) {
   // ...
 }
 ```
 
-This publishes the datanode ports 9858 and 9859 under the same numbers on the host, because OM returns the address the datanode registered with. The ports must be free, only one such container can run at a time, and Docker must run on the same host as the client.
+`getConfiguration()` sets the OM address and a single replica, because the container runs one datanode and clients otherwise ask for three. The datanode uses free host ports, so several containers can run at once, but Docker must run on the same host as the client.
 
 ## Known limitations
 

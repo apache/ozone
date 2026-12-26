@@ -25,6 +25,8 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import org.apache.commons.io.IOUtils;
+import org.apache.hadoop.fs.FileSystem;
+import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
@@ -69,12 +71,12 @@ class TestOzoneContainer {
   }
 
   @Test
-  void writeReadThroughOzoneClient() throws Exception {
+  void writeReadThroughOzoneClientAndOfs() throws Exception {
     try (OzoneContainer ozone = new OzoneContainer(IMAGE).withOzoneClientAccess()) {
       ozone.start();
 
       OzoneConfiguration conf = new OzoneConfiguration();
-      conf.set("ozone.om.address", ozone.getOmEndpoint());
+      ozone.getConfiguration().forEach(conf::set);
       byte[] content = BODY.getBytes(StandardCharsets.UTF_8);
       try (S3Client s3 = newS3Client(ozone);
            OzoneClient client = OzoneClientFactory.getRpcClient(conf)) {
@@ -88,6 +90,18 @@ class TestOzoneContainer {
           assertEquals(BODY, IOUtils.toString(in, StandardCharsets.UTF_8));
         }
         assertEquals(BODY, s3.getObjectAsBytes(b -> b.bucket(BUCKET).key(KEY)).asUtf8String());
+      }
+
+      try (FileSystem fs = FileSystem.newInstance(URI.create("ofs://" + ozone.getOmEndpoint() + "/"), conf)) {
+        Path file = new Path("/test-volume/" + BUCKET, KEY);
+        fs.mkdirs(file.getParent());
+        try (OutputStream out = fs.create(file)) {
+          out.write(content);
+        }
+
+        try (InputStream in = fs.open(file)) {
+          assertEquals(BODY, IOUtils.toString(in, StandardCharsets.UTF_8));
+        }
       }
     }
   }
