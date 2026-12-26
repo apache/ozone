@@ -211,8 +211,13 @@ EDL 1.0
 =====================
 
    com.sun.activation:jakarta.activation
+   com.sun.istack:istack-commons-runtime
+   com.sun.xml.bind:jaxb-core
+   com.sun.xml.bind:jaxb-impl
    jakarta.activation:jakarta.activation-api
    jakarta.xml.bind:jakarta.xml.bind-api
+   org.glassfish.jaxb:jaxb-runtime
+   org.glassfish.jaxb:txw2
    org.locationtech.jts:jts-core
 
 
@@ -226,7 +231,6 @@ EPL 2.0
    org.aspectj:aspectjrt
    org.glassfish.hk2.external:aopalliance-repackaged
    org.glassfish.hk2.external:jakarta.inject
-   org.glassfish.hk2.external:javax.inject
    org.glassfish.hk2:guice-bridge
    org.glassfish.hk2:hk2-api
    org.glassfish.hk2:hk2-locator
@@ -248,9 +252,6 @@ EPL 2.0
 CDDL 1.1 + GPLv2 with classpath exception
 =====================
 
-   com.sun.xml.bind:jaxb-core
-   com.sun.xml.bind:jaxb-impl
-   com.sun.istack:istack-commons-runtime
    com.sun.jersey:jersey-client
    com.sun.jersey:jersey-core
    javax.annotation:javax.annotation-api
@@ -258,8 +259,6 @@ CDDL 1.1 + GPLv2 with classpath exception
    javax.interceptor:javax.interceptor-api
    javax.servlet.jsp:jsp-api
    javax.ws.rs:jsr311-api
-   org.glassfish.jaxb:jaxb-runtime
-   org.glassfish.jaxb:txw2
 
 
 Apache License 2.0
@@ -305,8 +304,8 @@ Apache License 2.0
    commons-beanutils:commons-beanutils
    commons-cli:commons-cli
    commons-codec:commons-codec
+   commons-collections:commons-collections
    commons-digester:commons-digester
-   commons-httpclient:commons-httpclient
    commons-io:commons-io
    commons-net:commons-net
    commons-validator:commons-validator
@@ -319,8 +318,6 @@ Apache License 2.0
    info.picocli:picocli-shell-jline3
    io.airlift:aircompressor
    io.dropwizard.metrics:metrics-core
-   io.opencensus:opencensus-api
-   io.opencensus:opencensus-contrib-grpc-metrics
    io.opentelemetry:opentelemetry-api
    io.opentelemetry:opentelemetry-common
    io.opentelemetry:opentelemetry-context
@@ -359,8 +356,9 @@ Apache License 2.0
    org.apache.hadoop:hadoop-hdfs
    org.apache.hadoop:hadoop-hdfs-client
    org.apache.hadoop:hadoop-mapreduce-client-core
-   org.apache.hadoop:hadoop-shaded-guava
-   org.apache.hadoop:hadoop-shaded-protobuf_3_25
+   org.apache.hadoop.thirdparty:hadoop-shaded-guava
+   org.apache.hadoop.thirdparty:hadoop-shaded-protobuf_3_25
+   org.apache.httpcomponents:httpclient
    org.apache.httpcomponents:httpcore
    org.apache.iceberg:iceberg-api
    org.apache.iceberg:iceberg-bundled-guava
@@ -368,21 +366,13 @@ Apache License 2.0
    org.apache.iceberg:iceberg-core
    org.apache.iceberg:iceberg-orc
    org.apache.iceberg:iceberg-parquet
-   org.apache.kerby:kerb-admin
-   org.apache.kerby:kerb-client
-   org.apache.kerby:kerb-common
    org.apache.kerby:kerb-core
    org.apache.kerby:kerb-crypto
-   org.apache.kerby:kerb-identity
-   org.apache.kerby:kerb-server
-   org.apache.kerby:kerb-simplekdc
    org.apache.kerby:kerb-util
    org.apache.kerby:kerby-asn1
    org.apache.kerby:kerby-config
    org.apache.kerby:kerby-pkix
    org.apache.kerby:kerby-util
-   org.apache.kerby:kerby-xdr
-   org.apache.kerby:token-provider
    org.apache.logging.log4j:log4j-api
    org.apache.logging.log4j:log4j-core
    org.apache.orc:orc-core
@@ -400,14 +390,15 @@ Apache License 2.0
    org.apache.ranger:ranger-common-utils
    org.apache.ranger:ranger-intg
    org.apache.ranger:ranger-plugin-classloader
-   org.apache.ranger:ranger-plugin-common
-   org.apache.ranger:ranger-plugin-cred
+   org.apache.ranger:ranger-plugins-common
+   org.apache.ranger:ranger-plugins-cred
    org.apache.ranger:ugsync-util
    org.apache.ratis:ratis-client
    org.apache.ratis:ratis-common
    org.apache.ratis:ratis-grpc
    org.apache.ratis:ratis-metrics-api
    org.apache.ratis:ratis-metrics-dropwizard3
+   org.apache.ratis:ratis-netty
    org.apache.ratis:ratis-proto
    org.apache.ratis:ratis-server
    org.apache.ratis:ratis-server-api
@@ -416,6 +407,7 @@ Apache License 2.0
    org.apache.ratis:ratis-tools
    org.apache.zookeeper:zookeeper
    org.apache.zookeeper:zookeeper-jute
+   org.codehaus.jettison:jettison
    org.eclipse.jetty:jetty-annotations
    org.eclipse.jetty:jetty-http
    org.eclipse.jetty:jetty-io
@@ -449,6 +441,7 @@ Apache License 2.0
    org.jooq:jooq-meta
    org.jspecify:jspecify
    org.rocksdb:rocksdbjni
+   org.slf4j:jcl-over-slf4j
    org.springframework:spring-beans
    org.springframework:spring-core
    org.springframework:spring-jdbc
@@ -466,7 +459,7 @@ MIT
    org.bouncycastle:bcpkix-jdk18on
    org.bouncycastle:bcprov-jdk18on
    org.bouncycastle:bcutil-jdk18on
-   org.slf4j:jcl-over-slf4j
+   org.reactivestreams:reactive-streams (1.0.4, MIT-0)
    org.slf4j:jul-to-slf4j
    org.slf4j:slf4j-api
    org.slf4j:slf4j-reload4j
@@ -481,7 +474,7 @@ Public Domain
 CC0
 =====================
 
-   org.reactivestreams:reactive-streams
+   org.reactivestreams:reactive-streams (1.0.3)
 
 
 BSD 3-Clause
@@ -491,9 +484,9 @@ BSD 3-Clause
    com.google.protobuf:protobuf-java
    com.google.re2j:re2j
    com.jcraft:jsch
-   com.thoughtworks.paranamer:paranamer
+   dnsjava:dnsjava
    libzstd (bundled in com.github.luben:zstd-jni)
-   org.jline:jline3
+   org.jline:jline
    org.ow2.asm:asm
    org.ow2.asm:asm-analysis
    org.ow2.asm:asm-commons
@@ -505,7 +498,6 @@ BSD 2-Clause
 =====================
 
    com.github.luben:zstd-jni
-   dnsjava:dnsjava
    org.codehaus.woodstox:stax2-api
 
 
