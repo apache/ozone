@@ -40,8 +40,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
+import java.util.Map;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import org.apache.hadoop.ozone.client.ObjectStore;
@@ -139,8 +139,7 @@ public class TestObjectTaggingDelete {
     rest.queryParamsForTest().set(QueryParams.VERSION_ID, "nonexistent");
 
     assertErrorResponse(NOT_IMPLEMENTED, () -> deleteTagging(rest, BUCKET_NAME, KEY_WITH_TAG));
-    assertEquals(
-        ImmutableMap.of("tag1", "value1", "tag2", "value2"),
+    assertEquals(Map.of("tag1", "value1", "tag2", "value2"),
         client.getObjectStore().getS3Bucket(BUCKET_NAME).getKey(KEY_WITH_TAG).getTags());
   }
 

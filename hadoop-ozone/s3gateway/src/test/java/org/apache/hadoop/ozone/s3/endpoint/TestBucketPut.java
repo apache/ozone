@@ -34,7 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableMap;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -230,7 +229,7 @@ public class TestBucketPut {
     assertEquals(HTTP_OK, response.getStatus());
     OzoneBucket bucket = clientStub.getObjectStore().getS3Bucket(bucketName);
     assertEquals(BucketLayout.OBJECT_STORE, bucket.getBucketLayout());
-    assertEquals(ImmutableMap.of("team", "data-eng", "cost-center", "1234"), bucket.getBucketTagging());
+    assertEquals(Map.of("team", "data-eng", "cost-center", "1234"), bucket.getBucketTagging());
   }
 
   @Test
@@ -240,7 +239,7 @@ public class TestBucketPut {
     assertEquals(HTTP_OK, response.getStatus());
     OzoneBucket bucket = clientStub.getObjectStore().getS3Bucket(bucketName);
     assertEquals(BucketLayout.FILE_SYSTEM_OPTIMIZED, bucket.getBucketLayout());
-    assertEquals(ImmutableMap.of("team", "data-eng"), bucket.getBucketTagging());
+    assertEquals(Map.of("team", "data-eng"), bucket.getBucketTagging());
   }
 
   @Test

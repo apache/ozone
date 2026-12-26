@@ -17,7 +17,6 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
-import com.google.common.collect.ImmutableSet;
 import java.io.InputStream;
 import java.util.Set;
 import javax.ws.rs.core.Response;
@@ -39,7 +38,7 @@ import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
  */
 class ObjectOperationNotImplementedHandler extends ObjectOperationHandler {
 
-  private static final Set<String> SUBRESOURCES = ImmutableSet.of(
+  private static final Set<String> SUBRESOURCES = Set.of(
       QueryParams.ANNOTATION, QueryParams.ENCRYPTION, QueryParams.LEGAL_HOLD, QueryParams.RENAME_OBJECT,
       QueryParams.RETENTION, QueryParams.UPLOADS);
 
