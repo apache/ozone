@@ -35,9 +35,6 @@ importers:
       filesize:
         specifier: ^6.4.0
         version: 6.4.0
-      less:
-        specifier: ^3.13.1
-        version: 3.13.1
       moment:
         specifier: ^2.31.0
         version: 2.31.0
@@ -65,9 +62,6 @@ importers:
       remark-gfm:
         specifier: ^3.0.1
         version: 3.0.1
-      typescript:
-        specifier: 4.9.5
-        version: 4.9.5
     devDependencies:
       '@eslint/js':
         specifier: ^9.39.4
@@ -129,6 +123,9 @@ importers:
       json-server:
         specifier: ^0.17.4
         version: 0.17.4
+      less:
+        specifier: ^3.13.1
+        version: 3.13.1
       msw:
         specifier: ^2.15.0
         version: 2.15.0(@types/node@25.3.5)(typescript@4.9.5)
@@ -138,6 +135,9 @@ importers:
       prettier:
         specifier: ^2.8.4
         version: 2.8.8
+      typescript:
+        specifier: 4.9.5
+        version: 4.9.5
       typescript-eslint:
         specifier: ^8.63.0
         version: 8.63.0(eslint@9.39.4)(typescript@4.9.5)
