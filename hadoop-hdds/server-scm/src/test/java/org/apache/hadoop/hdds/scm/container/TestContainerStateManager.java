@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -76,6 +77,7 @@ import org.apache.hadoop.hdds.utils.db.DBStoreBuilder;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.protocol.commands.CommandForDatanode;
 import org.apache.hadoop.ozone.protocol.commands.DeleteContainerCommand;
+import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -558,6 +560,54 @@ public class TestContainerStateManager {
     assertThat(containerStateManager.getContainerReplicas(closed.containerID()))
         .extracting(ContainerReplica::getDatanodeDetails)
         .containsExactly(d2);
+  }
+
+  @Test
+  public void testReplicaRemovedDuringReplicaCopyIsNotRestored() throws Exception {
+    Table<ContainerID, ContainerInfo> containerTable = SCMDBDefinition.CONTAINERS.getTable(dbStore);
+    ContainerInfo closed = closedContainer(1);
+    containerTable.put(closed.containerID(), closed);
+    containerStateManager.reinitialize(containerTable);
+    ContainerReplica replica = ContainerReplica.newBuilder()
+        .setContainerID(closed.containerID())
+        .setContainerState(ContainerReplicaProto.State.CLOSED)
+        .setDatanodeDetails(MockDatanodeDetails.randomDatanodeDetails())
+        .build();
+    ContainerReplica storedReplica = spy(replica);
+    containerStateManager.updateContainerReplica(storedReplica);
+
+    // Hold the next reinitialize while it copies the replica to the new map.
+    CountDownLatch copying = new CountDownLatch(1);
+    CountDownLatch resume = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      copying.countDown();
+      assertThat(resume.await(10, TimeUnit.SECONDS)).isTrue();
+      return invocation.callRealMethod();
+    }).when(storedReplica).getContainerID();
+    CompletableFuture<Void> reinitialize = CompletableFuture.runAsync(() -> {
+      try {
+        containerStateManager.reinitialize(containerTable);
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+    });
+    Thread reportHandler = new Thread(() -> containerStateManager.removeContainerReplica(replica));
+    try {
+      assertThat(copying.await(10, TimeUnit.SECONDS)).isTrue();
+      // A datanode reports that its replica is gone. The report has to wait for the stripe lock.
+      // Without the lock it finishes here, and the copy then restores the removed replica.
+      reportHandler.start();
+      GenericTestUtils.waitFor(() -> reportHandler.getState() == Thread.State.WAITING
+          || reportHandler.getState() == Thread.State.TERMINATED, 10, 5000);
+      resume.countDown();
+      reinitialize.get(10, TimeUnit.SECONDS);
+      reportHandler.join(10000);
+      assertEquals(Thread.State.TERMINATED, reportHandler.getState());
+    } finally {
+      resume.countDown();
+    }
+
+    assertThat(containerStateManager.getContainerReplicas(closed.containerID())).isEmpty();
   }
 
   @Test
