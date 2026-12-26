@@ -316,12 +316,13 @@ public class ContainerReplicaPendingOps {
       } else {
         replicationMetrics.incrReplicaCreateTimeoutTotal();
       }
-    } else if (op.getOpType() == DELETE && isMetricsNotNull()) {
+    } else if (op.getOpType() == DELETE && isMetricsNotNull() && !op.isTimeoutCounted()) {
       if (isEC(op.getReplicaIndex())) {
         replicationMetrics.incrEcReplicaDeleteTimeoutTotal();
       } else {
         replicationMetrics.incrReplicaDeleteTimeoutTotal();
       }
+      op.markTimeoutCounted();
     }
   }
 
