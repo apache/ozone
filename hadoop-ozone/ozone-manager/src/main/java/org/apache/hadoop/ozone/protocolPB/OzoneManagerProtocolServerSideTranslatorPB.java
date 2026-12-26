@@ -53,7 +53,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadCon
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyProto;
 import org.apache.hadoop.ozone.security.S3SecurityUtil;
 import org.apache.ratis.proto.RaftProtos.CommitInfoProto;
-import org.apache.ratis.proto.RaftProtos.FollowerInfoProto;
+import org.apache.ratis.proto.RaftProtos.RoleInfoProto;
 import org.apache.ratis.proto.RaftProtos.ServerRpcProto;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.server.DivisionInfo;
@@ -274,16 +274,16 @@ public class OzoneManagerProtocolServerSideTranslatorPB implements OzoneManagerP
   }
 
   private OMResponse submitReadRequestToOmWithoutHint(OMRequest request) throws ServiceException {
+    // Get current OM's role
+    RaftServerStatus raftServerStatus = omRatisServer.getLeaderStatus();
     // Read from leader or followers using linearizable read
-    if (ozoneManager.getConfig().isFollowerReadLocalLeaseEnabled() &&
+    if (ozoneManager.getConfig().isFollowerReadLocalLeaseEnabled() && (raftServerStatus == LEADER_AND_READY ||
         allowFollowerReadLocalLease(omRatisServer.getServerDivision(),
             ozoneManager.getConfig().getFollowerReadLocalLeaseLogLimit(),
-            ozoneManager.getConfig().getFollowerReadLocalLeaseTimeMs())) {
+            ozoneManager.getConfig().getFollowerReadLocalLeaseTimeMs()))) {
       ozoneManager.getMetrics().incNumFollowerReadLocalLeaseSuccess();
       return handler.handleReadRequest(request);
     }
-    // Get current OM's role
-    RaftServerStatus raftServerStatus = omRatisServer.getLeaderStatus();
     // === 1. Follower linearizable read ===
     if (raftServerStatus == NOT_LEADER && omRatisServer.isLinearizableRead()) {
       ozoneManager.getMetrics().incNumLinearizableRead();
@@ -402,13 +402,13 @@ public class OzoneManagerProtocolServerSideTranslatorPB implements OzoneManagerP
 
   boolean allowFollowerReadLocalLease(Division ratisDivision, long leaseLogLimit, long leaseTimeMsLimit) {
     final DivisionInfo divisionInfo = ratisDivision.getInfo();
-    final FollowerInfoProto followerInfo = divisionInfo.getRoleInfoProto().getFollowerInfo();
-    if (followerInfo == null) {
+    final RoleInfoProto roleInfo = divisionInfo.getRoleInfoProto();
+    if (!roleInfo.hasFollowerInfo()) {
       LOG.debug("FollowerRead Local Lease not allowed: Not a follower. ");
       return false; // not follower
     }
-    final ServerRpcProto leaderInfo = followerInfo.getLeaderInfo();
-    if (leaderInfo == null) {
+    final ServerRpcProto leaderInfo = roleInfo.getFollowerInfo().getLeaderInfo();
+    if (!leaderInfo.hasId()) {
       LOG.debug("FollowerRead Local Lease not allowed: No Leader ");
       return false; // no leader
     }
