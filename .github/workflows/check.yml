@@ -284,6 +284,20 @@ jobs:
           DEVELOCITY_ACCESS_KEY: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
           OZONE_WITH_COVERAGE: ${{ inputs.with-coverage }}
 
+      - name: Index packaged JAR identities
+        if: ${{ inputs.script == 'build' && !failure() && !cancelled() }}
+        run: |
+          mapfile -t distributions < <(find hadoop-ozone/dist/target -mindepth 1 -maxdepth 1 -type d -name 'ozone-[0-9]*' | sort)
+          if [[ "${#distributions[@]}" -ne 1 ]]; then
+            echo "Expected exactly one Ozone distribution, found ${#distributions[@]}." >&2
+            exit 1
+          fi
+          python3 hadoop-ozone/dev-support/checks/bin-license.py index \
+            --distribution "${distributions[0]}" \
+            --repository "${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}" \
+            --reactor-root "$GITHUB_WORKSPACE" \
+            --output "${distributions[0]}.jar-index.json"
+
       - name: Execute post-failure steps
         if: ${{ failure() && inputs.post-failure }}
         run: |
@@ -344,6 +358,7 @@ jobs:
           path: |
             hadoop-ozone/dist/target/ozone-*.tar.gz
             !hadoop-ozone/dist/target/ozone-*-src.tar.gz
+            hadoop-ozone/dist/target/ozone-*.jar-index.json
           retention-days: 5
 
       - name: Store source tarball for compilation
