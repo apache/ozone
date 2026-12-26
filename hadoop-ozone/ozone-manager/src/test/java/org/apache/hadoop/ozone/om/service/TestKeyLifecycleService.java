@@ -80,6 +80,7 @@ import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.RandomStringUtils;
@@ -1531,6 +1532,114 @@ class TestKeyLifecycleService extends OzoneTestBase {
       assertEquals(2, getKeyCount(layout) - initialKeyCount);
       GenericTestUtils.waitFor(() ->
           expectedDeleted == metrics.getNumKeyIterated().value() - keyIterated, WAIT_CHECK_INTERVAL, 5000);
+    }
+
+    /**
+     * The bucket root is visited before its sub directories, so a scan state saved there has an empty lastScannedDir
+     * and no lastScannedKey, and resuming from it would skip every top-level directory.
+     */
+    @Test
+    void testScanStateNotSavedOnBucketRootFirstVisit() throws Exception {
+      // Save the state at every check, including the bucket root's first visit without the fix
+      keyLifecycleService.setMaxKeysProcessedPerState(0);
+      final String volumeName = getTestName();
+      final String bucketName = uniqueObjectName("bucket");
+      long initialDeletedKeyCount = getDeletedKeyCount();
+      long initialKeyCount = getKeyCount(FILE_SYSTEM_OPTIMIZED);
+
+      keyLifecycleService.suspend();
+
+      createVolumeAndBucket(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED,
+          UserGroupInformation.getCurrentUser().getShortUserName());
+      createAndCommitKey(volumeName, bucketName, "dir1/key1", 1, null);
+      GenericTestUtils.waitFor(() -> getKeyCount(FILE_SYSTEM_OPTIMIZED) - initialKeyCount == 1,
+          WAIT_CHECK_INTERVAL, 1000);
+      awaitKeyCacheDrained(FILE_SYSTEM_OPTIMIZED, volumeName, bucketName);
+      awaitDirCacheDrained(volumeName, bucketName);
+
+      createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, "", null,
+          ZonedDateTime.now(ZoneOffset.UTC).toString(), true);
+
+      Field tableField = OmMetadataManagerImpl.class.getDeclaredField("lifecycleScanStateTable");
+      tableField.setAccessible(true);
+      Table<String, OmLifecycleScanState> originalTable =
+          (Table<String, OmLifecycleScanState>) tableField.get(metadataManager);
+      Table<String, OmLifecycleScanState> spyTable = spy(originalTable);
+      tableField.set(metadataManager, spyTable);
+      try {
+        runSingleLifecycleScanAndDeleteConfiguration(volumeName, bucketName);
+      } finally {
+        tableField.set(metadataManager, originalTable);
+      }
+
+      GenericTestUtils.waitFor(() -> getDeletedKeyCount() - initialDeletedKeyCount == 1, WAIT_CHECK_INTERVAL, 10000);
+      String bucketKey = metadataManager.getBucketKey(volumeName, bucketName);
+      verify(spyTable, atLeast(1)).addCacheEntry(argThat(k -> k.getCacheKey().equals(bucketKey)), any());
+      verify(spyTable, never()).addCacheEntry(argThat(k -> k.getCacheKey().equals(bucketKey)),
+          argThat(v -> v.getCacheValue() != null && "".equals(v.getCacheValue().getLastScannedDir())
+              && v.getCacheValue().getLastScannedKey() == null));
+    }
+
+    /**
+     * A scan aborted right after the bucket root's first visit saves its state on the way out, which must not have an
+     * empty lastScannedDir, since resuming from it would skip every top-level directory.
+     */
+    @Test
+    void testScanAbortedOnBucketRootFirstVisit() throws Exception {
+      final String volumeName = getTestName();
+      final String bucketName = uniqueObjectName("bucket");
+      long initialKeyCount = getKeyCount(FILE_SYSTEM_OPTIMIZED);
+
+      keyLifecycleService.suspend();
+
+      createVolumeAndBucket(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED,
+          UserGroupInformation.getCurrentUser().getShortUserName());
+      createAndCommitKey(volumeName, bucketName, "dir1/key1", 1, null);
+      GenericTestUtils.waitFor(() -> getKeyCount(FILE_SYSTEM_OPTIMIZED) - initialKeyCount == 1,
+          WAIT_CHECK_INTERVAL, 1000);
+      awaitKeyCacheDrained(FILE_SYSTEM_OPTIMIZED, volumeName, bucketName);
+      awaitDirCacheDrained(volumeName, bucketName);
+
+      createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, "", null,
+          ZonedDateTime.now(ZoneOffset.UTC).toString(), true);
+
+      long volumeId = metadataManager.getVolumeTable().get(metadataManager.getVolumeKey(volumeName)).getObjectID();
+      long bucketId =
+          metadataManager.getBucketTable().get(metadataManager.getBucketKey(volumeName, bucketName)).getObjectID();
+      String rootPrefix = OM_KEY_PREFIX + volumeId + OM_KEY_PREFIX + bucketId + OM_KEY_PREFIX + bucketId;
+
+      // Suspend the service while the bucket root's sub directories are listed, so the scan stops before dir1
+      Field tableField = OmMetadataManagerImpl.class.getDeclaredField("dirTable");
+      tableField.setAccessible(true);
+      Table<String, OmDirectoryInfo> originalTable = (Table<String, OmDirectoryInfo>) tableField.get(metadataManager);
+      Table<String, OmDirectoryInfo> spyTable = spy(originalTable);
+      AtomicBoolean rootListed = new AtomicBoolean();
+      Mockito.doAnswer(invocation -> {
+        keyLifecycleService.suspend();
+        rootListed.set(true);
+        return invocation.callRealMethod();
+      }).when(spyTable).iterator(rootPrefix);
+      tableField.set(metadataManager, spyTable);
+
+      String bucketKey = metadataManager.getBucketKey(volumeName, bucketName);
+      try {
+        FaultInjectorImpl taskStart = new FaultInjectorImpl();
+        installInjectors(taskStart, new FaultInjectorImpl(), new FaultInjectorImpl());
+        keyLifecycleService.resume();
+        taskStart.awaitPaused(10000);
+        taskStart.release();
+        GenericTestUtils.waitFor(
+            () -> rootListed.get() && keyLifecycleService.status().getRunningBucketsList().isEmpty(),
+            WAIT_CHECK_INTERVAL, 10000);
+      } finally {
+        tableField.set(metadataManager, originalTable);
+        deleteLifecyclePolicy(volumeName, bucketName);
+      }
+
+      OmLifecycleScanState scanState = metadataManager.getLifecycleScanStateTable().get(bucketKey);
+      assertNotNull(scanState);
+      assertNull(scanState.getScanEndTime());
+      assertNotEquals("", scanState.getLastScannedDir());
     }
 
     @ParameterizedTest
