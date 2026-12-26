@@ -930,6 +930,8 @@ public class TestRpcClient {
           .containsOnlyKeys(1, 2).containsEntry(1, 30L).containsEntry(2, 40L);
       assertEquals(30L, client.headS3Object("bucket", "key", 1).getDataSize());
       assertEquals(40L, client.headS3Object("bucket", "key", 2).getDataSize());
+      assertThat(client.headS3ObjectWithExpiration("bucket", "key", 1).getCompletedPartsCount()).contains(2);
+      assertThat(client.headS3ObjectWithExpiration("bucket", "key", 2).getCompletedPartsCount()).contains(2);
       OMException ex = assertThrows(OMException.class, () -> client.headS3Object("bucket", "key", 5));
       assertEquals(ResultCodes.INVALID_PART, ex.getResult());
     } finally {

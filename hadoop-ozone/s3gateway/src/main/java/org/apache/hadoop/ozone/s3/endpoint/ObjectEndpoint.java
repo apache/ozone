@@ -394,7 +394,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       validateFileKey(keyPath, keyDetails);
 
       Response conditionalResponse = S3ConditionalRequest.evaluatePreconditions(
-          getHeaders(), keyPath, keyDetails, S3ConditionalRequest.PreconditionContext.READ);
+          getHeaders(), keyPath, keyDetails, S3ConditionalRequest.PreconditionContext.READ,
+          readResult.getCompletedPartsCount());
       if (conditionalResponse != null) {
         long metadataLatencyNs = getMetrics().updateGetKeyMetadataStats(
             startNanos);
@@ -471,7 +472,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       }
 
       responseBuilder.header(ACCEPT_RANGE_HEADER, RANGE_HEADER_SUPPORTED_UNIT);
-      addEntityTagHeader(responseBuilder, keyDetails);
+      addEntityTagHeader(responseBuilder, keyDetails, readResult.getCompletedPartsCount());
       addStoredObjectHeaders(responseBuilder, keyDetails);
 
       addLastModifiedDate(responseBuilder, keyDetails);
@@ -654,7 +655,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     }
   }
 
-  static void addEntityTagHeader(ResponseBuilder responseBuilder, OzoneKey key) {
+  static void addEntityTagHeader(ResponseBuilder responseBuilder, OzoneKey key, Optional<Integer> completedPartsCount) {
     String eTag = key.getMetadata().get(OzoneConsts.ETAG);
     if (eTag != null) {
       // Should not return ETag header if the ETag is not set
@@ -663,7 +664,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       responseBuilder.header(HttpHeaders.ETAG, wrapInQuotes(eTag));
       String partsCount = extractPartsCount(eTag);
       if (partsCount != null) {
-        responseBuilder.header(MP_PARTS_COUNT, partsCount);
+        // Older multipart ETags can include uploaded parts omitted at completion.
+        responseBuilder.header(MP_PARTS_COUNT, completedPartsCount.map(String::valueOf).orElse(partsCount));
       }
     }
   }
@@ -702,7 +704,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       validateFileKey(keyPath, key);
       Response conditionalResponse = S3ConditionalRequest.evaluatePreconditions(
-          getHeaders(), keyPath, key, S3ConditionalRequest.PreconditionContext.READ);
+          getHeaders(), keyPath, key, S3ConditionalRequest.PreconditionContext.READ,
+          readResult.getCompletedPartsCount());
       if (conditionalResponse != null) {
         getMetrics().updateHeadKeySuccessStats(startNanos);
         auditReadSuccess(context.getAction());
@@ -754,7 +757,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     }
     response.header(STORAGE_CLASS_HEADER, s3StorageType.toString())
         .header(ACCEPT_RANGE_HEADER, RANGE_HEADER_SUPPORTED_UNIT);
-    addEntityTagHeader(response, key);
+    addEntityTagHeader(response, key, readResult.getCompletedPartsCount());
     addStoredObjectHeaders(response, key);
 
     addLastModifiedDate(response, key);

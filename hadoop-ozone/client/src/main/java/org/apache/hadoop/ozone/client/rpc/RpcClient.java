@@ -60,6 +60,7 @@ import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.crypto.Cipher;
 import javax.crypto.CipherInputStream;
@@ -2076,22 +2077,19 @@ public class RpcClient implements ClientProtocol {
   @Override
   public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName)
       throws IOException {
-    KeyInfoWithVolumeContext context = getS3KeyInfoWithVolumeContext(bucketName, keyName, false);
-    return toS3KeyReadResult(getOzoneKeyDetails(context.getKeyInfo()), context);
+    return getS3KeyReadResult(bucketName, keyName, null, false, this::getOzoneKeyDetails);
   }
 
   @Override
   public S3KeyReadResult<OzoneKeyDetails> getS3KeyDetailsWithExpiration(String bucketName, String keyName,
       int partNumber) throws IOException {
-    KeyInfoWithVolumeContext context = getS3PartKeyInfoWithVolumeContext(bucketName, keyName, partNumber, false);
-    return toS3KeyReadResult(getOzoneKeyDetails(context.getKeyInfo()), context);
+    return getS3KeyReadResult(bucketName, keyName, partNumber, false, this::getOzoneKeyDetails);
   }
 
   @Override
   public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName, int partNumber)
       throws IOException {
-    KeyInfoWithVolumeContext context = getS3PartKeyInfoWithVolumeContext(bucketName, keyName, partNumber, true);
-    return toS3KeyReadResult(OzoneKey.fromKeyInfo(context.getKeyInfo()), context);
+    return getS3KeyReadResult(bucketName, keyName, partNumber, true, OzoneKey::fromKeyInfo);
   }
 
   @Override
@@ -2108,19 +2106,20 @@ public class RpcClient implements ClientProtocol {
     return new S3HeadObjectAttributes(OzoneKey.fromKeyInfo(keyInfo), partSizes, bucketLayout);
   }
 
-  private static <K extends OzoneKey> S3KeyReadResult<K> toS3KeyReadResult(K key, KeyInfoWithVolumeContext context) {
-    return new S3KeyReadResult<>(key, context.getLifecycleExpiration().orElse(null));
-  }
-
-  private KeyInfoWithVolumeContext getS3PartKeyInfoWithVolumeContext(String bucketName, String keyName,
-      int partNumber, boolean isHeadOp) throws IOException {
-    KeyInfoWithVolumeContext context;
-    if (OzoneManagerVersion.S3_PART_AWARE_GET.isSupportedBy(getOmVersion())) {
-      context = getS3PartKeyInfo(bucketName, keyName, partNumber, isHeadOp);
-    } else {
-      context = getS3KeyInfoWithVolumeContext(bucketName, keyName, isHeadOp);
-      OmKeyInfo keyInfo = context.getKeyInfo();
-      OmKeyLocationInfoGroup locations = keyInfo.getLatestVersionLocations();
+  private <K extends OzoneKey> S3KeyReadResult<K> getS3KeyReadResult(String bucketName, String keyName,
+      Integer partNumber, boolean isHeadOp, Function<OmKeyInfo, K> toKey) throws IOException {
+    boolean filteredByOm = partNumber != null && OzoneManagerVersion.S3_PART_AWARE_GET.isSupportedBy(getOmVersion());
+    KeyInfoWithVolumeContext context = filteredByOm
+        ? getS3PartKeyInfo(bucketName, keyName, partNumber, isHeadOp)
+        : getS3KeyInfoWithVolumeContext(bucketName, keyName, isHeadOp);
+    OmKeyInfo keyInfo = context.getKeyInfo();
+    OmKeyLocationInfoGroup locations = keyInfo.getLatestVersionLocations();
+    Integer completedPartsCount = context.getCompletedPartsCount().orElse(null);
+    // Only unfiltered locations describe the entire object. Count before filtering for older OMs.
+    if (completedPartsCount == null && !filteredByOm && locations != null && locations.isMultipartKey()) {
+      completedPartsCount = locations.getPartSizes().size();
+    }
+    if (partNumber != null && !filteredByOm) {
       List<OmKeyLocationInfo> partLocations = locations.getBlocksForPart(partNumber);
       if (locations.isMultipartKey() && partLocations.isEmpty()) {
         throw new OMException("Cannot read part " + partNumber + " of key " + keyName + " because it does not exist",
@@ -2131,7 +2130,8 @@ public class RpcClient implements ClientProtocol {
           .mapToLong(OmKeyLocationInfo::getLength)
           .sum());
     }
-    return context;
+    return new S3KeyReadResult<>(toKey.apply(keyInfo), context.getLifecycleExpiration().orElse(null),
+        completedPartsCount);
   }
 
   @Nonnull
@@ -3169,8 +3169,7 @@ public class RpcClient implements ClientProtocol {
 
   @Override
   public S3KeyReadResult<OzoneKey> headS3ObjectWithExpiration(String bucketName, String keyName) throws IOException {
-    KeyInfoWithVolumeContext context = getS3KeyInfoWithVolumeContext(bucketName, keyName, true);
-    return toS3KeyReadResult(OzoneKey.fromKeyInfo(context.getKeyInfo()), context);
+    return getS3KeyReadResult(bucketName, keyName, null, true, OzoneKey::fromKeyInfo);
   }
 
   @Override
