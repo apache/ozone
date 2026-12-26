@@ -254,6 +254,18 @@ jobs:
       sha: ${{ needs.build-info.outputs.sha }}
       timeout-minutes: 5
 
+  bin-license:
+    needs:
+      - build-info
+      - build
+    uses: $/.github/workflows/check.yml
+    with:
+      needs-ozone-binary-tarball: true
+      runner: ubuntu-slim
+      script: bin-license
+      sha: ${{ needs.build-info.outputs.sha }}
+      timeout-minutes: 5
+
   license:
     needs:
       - build-info
