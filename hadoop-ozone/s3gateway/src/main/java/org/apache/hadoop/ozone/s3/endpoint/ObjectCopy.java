@@ -206,6 +206,11 @@ final class ObjectCopy {
       customMetadata.remove(OmKeyInfo.COMPLETED_UPLOAD_PARTS);
     } else if (metadataCopyDirective.equals(CopyDirective.REPLACE.name())) {
       customMetadata = endpoint.getObjectMetadataFromRequest();
+      // The checksum belongs to the copied content, not to the replaced metadata.
+      String checksum = sourceKeyDetails.getMetadata().get(ObjectChecksum.METADATA_KEY);
+      if (checksum != null) {
+        customMetadata.put(ObjectChecksum.METADATA_KEY, checksum);
+      }
     } else {
       OS3Exception ex = newError(INVALID_ARGUMENT, metadataCopyDirective);
       ex.setErrorMessage("An error occurred (InvalidArgument) " +
