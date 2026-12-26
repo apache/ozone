@@ -45,10 +45,12 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -875,11 +877,55 @@ public class RocksDBCheckpointDiffer implements AutoCloseable,
         return Optional.empty();
       }
     }
+    if (useCompactionDag
+        && hasUntrackedCompaction(src, dest, fwdDAGDifferentFiles.keySet(), prefixInfo, tablesToLookup)) {
+      return Optional.empty();
+    }
 
     if (prefixInfo != null && prefixInfo.size() != 0) {
       RocksDiffUtils.filterRelevantSstFiles(fwdDAGDifferentFiles, tablesToLookup, prefixInfo);
     }
     return Optional.of(new ArrayList<>(fwdDAGDifferentFiles.values()));
+  }
+
+  /**
+   * Checks whether an SST file derived from the dest snapshot or from the diff files was rewritten by a compaction that
+   * is not in the DAG, e.g. an offline {@code ozone repair ldb compact}. Such a compaction may have dropped tombstones
+   * written after the dest snapshot, so the deletes would be missing from the diff files.
+   *
+   * @return true if a file that the DAG expects to be live, and that is relevant to the given prefixes, is not in the
+   *         src snapshot.
+   */
+  private boolean hasUntrackedCompaction(DifferSnapshotVersion src, DifferSnapshotVersion dest,
+      Set<String> differentFiles, TablePrefixInfo prefixInfo, Set<String> tablesToLookup) {
+    Set<String> srcSnapFiles = src.getSstFiles();
+    Set<CompactionNode> visited = new HashSet<>();
+    Deque<CompactionNode> pending = new ArrayDeque<>();
+    Stream.concat(dest.getSstFiles().stream(), differentFiles.stream())
+        .map(compactionDag::getCompactionNode)
+        .filter(node -> node != null && visited.add(node))
+        .forEach(pending::add);
+    while (!pending.isEmpty()) {
+      CompactionNode current = pending.remove();
+      if (srcSnapFiles.contains(current.getFileName())) {
+        continue;
+      }
+      Set<CompactionNode> outputs = compactionDag.getBackwardCompactionDAG().successors(current);
+      if (outputs.isEmpty()) {
+        if (prefixInfo != null && RocksDiffUtils.shouldSkipNode(current, prefixInfo, tablesToLookup)) {
+          continue;
+        }
+        LOG.info("SST file '{}' is neither in snapshot '{}' nor compacted in the DAG.", current.getFileName(),
+            src.getDbPath());
+        return true;
+      }
+      for (CompactionNode output : outputs) {
+        if (visited.add(output)) {
+          pending.add(output);
+        }
+      }
+    }
+    return false;
   }
 
   /**
