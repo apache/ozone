@@ -33,6 +33,10 @@ Snapshot diff should be done
     ${output} =         Execute          ozone sh snapshot diff --get-report --json /${PREFIX}-volume/${PREFIX}-bucket ${FROM_SNAPSHOT} ${SNAPSHOT} | jq -r '.jobStatus'
                         Should contain   ${output}    DONE
 
+Snapshot diff report should be returned
+    ${output} =         Execute          ozone sh snapshot diff /${PREFIX}-volume/${PREFIX}-bucket ${FROM_SNAPSHOT} ${SNAPSHOT}
+                        Should contain   ${output}    Difference between snapshot: ${FROM_SNAPSHOT} and snapshot: ${SNAPSHOT}
+
 *** Test Cases ***
 Create snapshot
     [Tags]    create-snapshot
@@ -49,4 +53,10 @@ Read key from earlier snapshots
 Diff with previous snapshot
     ${output} =         Execute          ozone sh snapshot diff /${PREFIX}-volume/${PREFIX}-bucket ${FROM_SNAPSHOT} ${SNAPSHOT}
                         Should not contain  ${output}       Failed
-    Wait Until Keyword Succeeds    2min    5sec    Snapshot diff should be done
+    ${help} =           Execute          ozone sh snapshot diff --help
+    IF    '--get-report' in $help
+        Wait Until Keyword Succeeds    2min    5sec    Snapshot diff should be done
+    ELSE
+        # Clients before 2.2.0 have no --get-report, the diff command itself returns the report when done
+        Wait Until Keyword Succeeds    2min    5sec    Snapshot diff report should be returned
+    END
