@@ -46,10 +46,8 @@ import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_READ_BLACKLIST_GROUP
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_READ_BLACKLIST_USERS;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_SCM_BLOCK_SIZE;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_SCM_BLOCK_SIZE_DEFAULT;
-import static org.apache.hadoop.ozone.OzoneConsts.DB_TRANSIENT_MARKER;
 import static org.apache.hadoop.ozone.OzoneConsts.DEFAULT_OM_UPDATE_ID;
 import static org.apache.hadoop.ozone.OzoneConsts.FINALIZATION_IN_PROGRESS_KEY;
-import static org.apache.hadoop.ozone.OzoneConsts.OM_DB_NAME;
 import static org.apache.hadoop.ozone.OzoneConsts.OM_KEY_PREFIX;
 import static org.apache.hadoop.ozone.OzoneConsts.OM_METRICS_FILE;
 import static org.apache.hadoop.ozone.OzoneConsts.OM_METRICS_TEMP_FILE;
@@ -135,7 +133,6 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.security.PrivilegedExceptionAction;
 import java.time.Duration;
@@ -165,7 +162,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import javax.management.ObjectName;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.conf.Configuration;
@@ -174,7 +170,6 @@ import org.apache.hadoop.crypto.key.KeyProvider;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension;
 import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.FileSystem;
-import org.apache.hadoop.fs.FileUtil;
 import org.apache.hadoop.fs.SafeModeAction;
 import org.apache.hadoop.hdds.ExitManager;
 import org.apache.hadoop.hdds.HddsConfigKeys;
@@ -219,7 +214,6 @@ import org.apache.hadoop.hdds.server.OzoneBlacklist;
 import org.apache.hadoop.hdds.server.ServiceRuntimeInfoImpl;
 import org.apache.hadoop.hdds.server.http.RatisDropwizardExports;
 import org.apache.hadoop.hdds.tracing.TracingConfig;
-import org.apache.hadoop.hdds.utils.FaultInjector;
 import org.apache.hadoop.hdds.utils.HAUtils;
 import org.apache.hadoop.hdds.utils.HddsServerUtil;
 import org.apache.hadoop.hdds.utils.IOUtils;
@@ -404,10 +398,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   private static final AuditLogger SYSTEMAUDIT = new AuditLogger(
       AuditLoggerType.OMSYSTEMLOGGER);
 
-  private static final String AUDIT_PARAM_LEADER_ID = "leaderId";
-  private static final String AUDIT_PARAM_TERM = "term";
-  private static final String AUDIT_PARAM_LAST_APPLIED_INDEX = "lastAppliedIndex";
-
   private static final String OM_DAEMON = "om";
   private static final String NO_LEADER_ERROR_MESSAGE =
           "There is no leader among the Ozone Manager servers. If this message " +
@@ -521,8 +511,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   private final boolean isS3STSEnabled;
   private final int s3StsMinDurationSeconds;
   private ExitManager exitManager;
-  /** Test-only hook to fail a checkpoint-install DB backup part way through. */
-  private FaultInjector checkpointBackupInjector;
 
   private boolean isBootstrapping = false;
   private boolean isForcedBootstrapping = false;
@@ -4743,7 +4731,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
       // Apply up to it before installCheckpoint pauses the state machine, so that no committed entry is rejected.
       long committedIndex = omRatisServer.getServerDivision().getRaftLog().getLastCommittedIndex();
       omRatisServer.getOmStateMachine().awaitApplied(committedIndex);
-      termIndex = installCheckpoint(leaderId, checkpointLocation);
+      termIndex = new OmRatisCheckpointInstaller(this).installCheckpoint(leaderId, checkpointLocation);
     } catch (Exception ex) {
       LOG.error("Failed to install snapshot from Leader OM.", ex);
       throw new IOException("Failed to install snapshot from Leader " + leaderId, ex);
@@ -4779,182 +4767,31 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
     }
   }
 
-  /**
-   * Install checkpoint obtained from leader using the dbCheckpoint endpoint.
-   * The unpacked directory after installing hardlinks would comprise of
-   * both active OM DB dir and the db.snapshots directory.
-   * If the checkpoint snapshot index is greater than
-   * OM's last applied transaction index, then re-initialize the OM
-   * state via this checkpoint. Before re-initializing OM state, the OM Ratis
-   * server should be stopped so that no new transactions can be applied
-   */
-  TermIndex installCheckpoint(String leaderId, Path checkpointLocation)
-      throws Exception {
-    Path omDbPath = Paths.get(checkpointLocation.toString(), OM_DB_NAME);
-    TransactionInfo checkpointTrxnInfo = OzoneManagerRatisUtils
-        .getTrxnInfoFromCheckpoint(configuration, omDbPath);
-    LOG.info("Installing checkpoint with OMTransactionInfo {}",
-        checkpointTrxnInfo);
-    return installCheckpoint(leaderId, checkpointLocation, checkpointTrxnInfo);
+  void stopBackgroundServices() throws IOException {
+    keyManager.stop();
+    stopSecretManager();
+    stopTrashEmptier();
   }
 
-  TermIndex installCheckpoint(String leaderId, Path checkpointLocation,
-      TransactionInfo checkpointTrxnInfo) throws Exception {
-    long startTime = Time.monotonicNow();
-    File oldDBLocation = metadataManager.getStore().getDbLocation();
-    Path omDbPath = Paths.get(checkpointLocation.toString(), OM_DB_NAME);
-    IOException installFailure = null;
-    try {
-      // Stop Background services
-      keyManager.stop();
-      stopSecretManager();
-      stopTrashEmptier();
-      omSnapshotManager.invalidateCache();
-      // Pause the State Machine. It flushes the transactions already applied and rejects new ones until unpause.
-      omRatisServer.getOmStateMachine().pause();
-    } catch (Exception e) {
-      // Stop the checkpoint install process and restart the services.
-      keyManager.start(configuration);
-      startSecretManagerIfNecessary();
-      startTrashEmptier(configuration);
-      throw new IOException("Failed to install checkpoint " + checkpointTrxnInfo + ": Cannot stop/pause services.", e);
-    }
-    File dbBackup = null;
-    TermIndex termIndex = omRatisServer.getLastAppliedTermIndex();
-    long term = termIndex.getTerm();
-    long lastAppliedIndex = termIndex.getIndex();
-    // Check if current applied log index is smaller than the downloaded
-    // checkpoint transaction index. If yes, proceed by stopping the ratis
-    // server so that the OM state can be re-initialized. If no then do not
-    // proceed with installSnapshot.
-    boolean canProceed = OzoneManagerRatisUtils.verifyTransactionInfo(
-        checkpointTrxnInfo, lastAppliedIndex, leaderId, omDbPath);
-
-    boolean oldOmMetadataManagerStopped = false;
-    boolean newMetadataManagerStarted = false;
-    boolean omRpcServerStopped = false;
-    long time = Time.monotonicNow();
-    if (canProceed) {
-      // Stop RPC server before stop metadataManager
-      omRpcServer.stop();
-      isOmRpcServerRunning = false;
-      omRpcServerStopped = true;
-      LOG.info("RPC server is stopped. Spend {} ms.", Time.monotonicNow() - time);
-      try {
-        // Stop old metadataManager before replacing DB Dir
-        time = Time.monotonicNow();
-        metadataManager.stop();
-        oldOmMetadataManagerStopped = true;
-        LOG.info("metadataManager is stopped. Spend {} ms.", Time.monotonicNow() - time);
-      } catch (Exception e) {
-        String errorMsg = "Failed to stop metadataManager. Cannot proceed " +
-            "with installing the new checkpoint.";
-        LOG.error(errorMsg);
-        exitManager.exitSystem(1, errorMsg, e, LOG);
-      }
-      try {
-        time = Time.monotonicNow();
-        dbBackup = replaceOMDBWithCheckpoint(lastAppliedIndex, oldDBLocation, checkpointLocation);
-        term = checkpointTrxnInfo.getTerm();
-        lastAppliedIndex = checkpointTrxnInfo.getTransactionIndex();
-        LOG.info("Replaced DB with checkpoint from OM: {}, term: {}, " +
-            "index: {}, time: {} ms", leaderId, term, lastAppliedIndex,
-            Time.monotonicNow() - time);
-      } catch (Exception e) {
-        LOG.error("Failed to install Snapshot from {} as OM failed to replace" +
-            " DB with downloaded checkpoint. Reloading old OM state.",
-            leaderId, e);
-        installFailure = new IOException("Failed to install checkpoint " + checkpointTrxnInfo
-            + ": Cannot replace DB.", e);
-      }
-    } else {
-      LOG.warn("Cannot proceed with InstallSnapshot as OM is at TermIndex {} " +
-          "and checkpoint has lower TermIndex {}. Reloading old state of OM.",
-          termIndex, checkpointTrxnInfo.getTermIndex());
-    }
-
-    if (oldOmMetadataManagerStopped) {
-      // Close snapDiff's rocksDB instance only if metadataManager gets closed.
-      omSnapshotManager.close();
-    }
-
-    // Keeping the old DB returns null below, so Ratis does not reload the state machine.
-    boolean oldDbKept = lastAppliedIndex != checkpointTrxnInfo.getTransactionIndex();
-    // Reload the OM DB store with the new checkpoint.
-    // Restart (unpause) the state machine and update its last applied index
-    // to the installed checkpoint's snapshot index.
-    try {
-      if (oldOmMetadataManagerStopped) {
-        time = Time.monotonicNow();
-        reloadOMState();
-        // Ratis may read this field through getLatestSnapshot() when decideVote()
-        // obtains the last entry. Publish the position used to unpause. After a failed
-        // DB replacement, these values still identify the restored pre-install state.
-        setTransactionInfo(TransactionInfo.valueOf(term, lastAppliedIndex));
-        omRatisServer.getOmStateMachine().unpause(lastAppliedIndex, term, oldDbKept);
-        newMetadataManagerStarted = true;
-        LOG.info("Reloaded OM state with Term: {} and Index: {}. Spend {} ms",
-            term, lastAppliedIndex, Time.monotonicNow() - time);
-      } else {
-        // OM DB is not stopped. Start the services.
-        keyManager.start(configuration);
-        startSecretManagerIfNecessary();
-        startTrashEmptier(configuration);
-        omRatisServer.getOmStateMachine().unpause(lastAppliedIndex, term, oldDbKept);
-        LOG.info("OM DB is not stopped. Started services with Term: {} and " +
-            "Index: {}", term, lastAppliedIndex);
-      }
-    } catch (Exception ex) {
-      String errorMsg = "Failed to reload OM state and instantiate services.";
-      exitManager.exitSystem(1, errorMsg, ex, LOG);
-    }
-
-    if (omRpcServerStopped && newMetadataManagerStarted) {
-      // Start the RPC server. RPC server start requires metadataManager
-      try {
-        time = Time.monotonicNow();
-        omRpcServer = getRpcServer(configuration);
-        omRpcServer.start();
-        isOmRpcServerRunning = true;
-        LOG.info("RPC server is re-started. Spend {} ms.", Time.monotonicNow() - time);
-      } catch (Exception e) {
-        String errorMsg = "Failed to start RPC Server.";
-        exitManager.exitSystem(1, errorMsg, e, LOG);
-      }
-    }
-    buildDBCheckpointInstallAuditLog(leaderId, term, lastAppliedIndex);
-
-    // Delete the backup DB
-    try {
-      if (dbBackup != null) {
-        FileUtils.deleteFully(dbBackup);
-      }
-    } catch (Exception e) {
-      LOG.error("Failed to delete the backup of the original DB {}",
-          dbBackup, e);
-    }
-    if (installFailure != null) {
-      throw installFailure;
-    }
-    if (lastAppliedIndex != checkpointTrxnInfo.getTransactionIndex()) {
-      // An older checkpoint was skipped. Return null to Ratis to indicate that no snapshot was installed.
-      return null;
-    }
-    // TODO: We should only return the snpashotIndex to the leader.
-    //  Should be fixed after RATIS-586
-    TermIndex newTermIndex = TermIndex.valueOf(term, lastAppliedIndex);
-    LOG.info("Install Checkpoint is finished with Term: {} and Index: {}. " +
-        "Spend {} ms.", newTermIndex.getTerm(), newTermIndex.getIndex(),
-        (Time.monotonicNow() - startTime));
-    return newTermIndex;
+  void startBackgroundServices() throws IOException {
+    keyManager.start(configuration);
+    startSecretManagerIfNecessary();
+    startTrashEmptier(configuration);
   }
 
-  private void buildDBCheckpointInstallAuditLog(String leaderId, long term, long lastAppliedIndex) {
-    Map<String, String> auditMap = new LinkedHashMap<>();
-    auditMap.put(AUDIT_PARAM_LEADER_ID, leaderId);
-    auditMap.put(AUDIT_PARAM_TERM, String.valueOf(term));
-    auditMap.put(AUDIT_PARAM_LAST_APPLIED_INDEX, String.valueOf(lastAppliedIndex));
-    SYSTEMAUDIT.logWriteSuccess(buildAuditMessageForSuccess(OMSystemAction.DB_CHECKPOINT_INSTALL, auditMap));
+  void stopRpcServer() {
+    omRpcServer.stop();
+    isOmRpcServerRunning = false;
+  }
+
+  void restartRpcServer() throws IOException {
+    omRpcServer = getRpcServer(configuration);
+    omRpcServer.start();
+    isOmRpcServerRunning = true;
+  }
+
+  void exitOnCheckpointFailure(String message, Exception cause) throws IOException {
+    exitManager.exitSystem(1, message, cause, LOG);
   }
 
   private void stopTrashEmptier() {
@@ -4965,194 +4802,16 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   }
 
   /**
-   * Replaces the OM DB with checkpoint data from leader.
-   * Only backs up and replaces directories/files that are present in checkpointLocation.
-   *
-   * @param lastAppliedIndex last applied transaction index
-   * @param oldDB current DB directory
-   * @param checkpointLocation checkpoint data directory from leader
-   * @return backup directory containing original state (only changed items)
-   * @throws IOException if operations fail
-   */
-  File replaceOMDBWithCheckpoint(long lastAppliedIndex, File oldDB, Path checkpointLocation)
-      throws IOException {
-
-    // Create single parent backup directory
-    String dbBackupName = OzoneConsts.OM_DB_BACKUP_PREFIX + lastAppliedIndex
-        + "_" + System.currentTimeMillis();
-    File dbDir = oldDB.getParentFile();
-    File dbBackupDir = new File(dbDir, dbBackupName);
-
-    if (!dbBackupDir.mkdirs()) {
-      throw new IOException("Failed to create backup directory: " + dbBackupDir);
-    }
-
-    // Only backup items that are present in checkpointLocation
-    // Track what we backed up for selective restore
-    Set<String> backedUpItems = new HashSet<>();
-
-    if (Files.exists(checkpointLocation) && Files.isDirectory(checkpointLocation)) {
-      try (Stream<Path> checkpointContents = Files.list(checkpointLocation)) {
-        for (Path checkpointItem : checkpointContents.collect(Collectors.toList())) {
-          Path fileName = checkpointItem.getFileName();
-          if (fileName == null) {
-            LOG.warn("Skipping path with no file name: {}", checkpointItem);
-            continue;
-          }
-          String itemName = fileName.toString();
-          // Skip backup directories, raft logs, and marker files
-          if (itemName.startsWith(OzoneConsts.OM_DB_BACKUP_PREFIX)
-              || itemName.equals(DB_TRANSIENT_MARKER) ||
-              itemName.equals(OZONE_RATIS_SNAPSHOT_DIR) ||
-              itemName.equals(new File(getRatisLogDirectory()).getName())) {
-            continue;
-          }
-
-          // Only backup if this item exists in dbDir
-          Path existingItem = dbDir.toPath().resolve(itemName);
-          if (Files.exists(existingItem)) {
-            Path backupTarget = dbBackupDir.toPath().resolve(itemName);
-            if (checkpointBackupInjector != null) {
-              checkpointBackupInjector.pause();
-            }
-            Files.move(existingItem, backupTarget);
-            backedUpItems.add(itemName);
-          }
-        }
-      } catch (IOException e) {
-        // Failing part way through leaves dbDir missing every item already moved into
-        // dbBackupDir. Put them back before propagating: the caller reloads the DB on
-        // this path, and RocksDB would otherwise re-create the missing om.db empty.
-        LOG.error("Failed to back up existing DB contents from {} to {}. " +
-                "Restoring from backup.",
-            dbDir, dbBackupDir, e);
-        restoreFromBackup(dbDir, dbBackupDir, backedUpItems);
-        throw e;
-      }
-    }
-
-    // Move checkpoint files (only items present in checkpointLocation)
-    moveCheckpointFiles(oldDB, checkpointLocation, dbDir, dbBackupDir, backedUpItems);
-
-    return dbBackupDir;
-  }
-
-  /**
-   * Moves contents from checkpointLocation to dbDir, replacing existing files/dirs.
-   * Only moves items that are present in checkpointLocation.
-   * Uses a single parent backup for rollback on failure.
-   *
-   * @param oldDB the old DB directory (will be replaced)
-   * @param checkpointLocation source directory containing checkpoint data
-   * @param dbDir target directory (parent of oldDB)
-   * @param dbBackupDir backup directory containing the original state
-   * @param backedUpItems set of item names that were backed up (for selective restore)
-   * @throws IOException if file operations fail
-   */
-  private void moveCheckpointFiles(File oldDB, Path checkpointLocation, File dbDir,
-      File dbBackupDir, Set<String> backedUpItems) throws IOException {
-    Path markerFile = new File(dbDir, DB_TRANSIENT_MARKER).toPath();
-    try {
-      // Create transient marker file
-      Files.createFile(markerFile);
-      // Move everything from checkpointLocation to dbDir, replacing existing
-      if (!Files.exists(checkpointLocation) || !Files.isDirectory(checkpointLocation)) {
-        throw new IOException("Checkpoint data directory does not exist: " + checkpointLocation);
-      }
-      try (Stream<Path> checkpointContents = Files.list(checkpointLocation)) {
-        for (Path sourcePath : checkpointContents.collect(Collectors.toList())) {
-          Path fileName = sourcePath.getFileName();
-          if (fileName == null) {
-            LOG.warn("Skipping path with no file name: {}", sourcePath);
-            continue;
-          }
-          String itemName = fileName.toString();
-          // Skip backup directories, raft logs, and marker files
-          if (itemName.startsWith(OzoneConsts.OM_DB_BACKUP_PREFIX) ||
-              itemName.equals(DB_TRANSIENT_MARKER) ||
-              itemName.equals(OZONE_RATIS_SNAPSHOT_DIR) ||
-              itemName.equals(new File(getRatisLogDirectory()).getName())) {
-            continue;
-          }
-          Path targetPath = dbDir.toPath().resolve(itemName);
-          if (Files.exists(targetPath)) {
-            throw new IOException("Cannnot move checkpoint data into target." +
-                "Checkpoint data already exists: " + targetPath);
-          }
-          // Move source to target
-          Files.move(sourcePath, targetPath);
-        }
-      }
-      // Success - delete marker file
-      Files.deleteIfExists(markerFile);
-    } catch (IOException e) {
-      LOG.error("Failed to move checkpoint data from {} to {}. " +
-              "Restoring from backup.",
-          checkpointLocation, dbDir, e);
-      restoreFromBackup(dbDir, dbBackupDir, backedUpItems);
-      throw e;
-    }
-  }
-
-  /**
-   * Rolls dbDir back to the state captured in dbBackupDir, restoring only the items
-   * recorded in backedUpItems and clearing the transient marker. Exits the OM if the
-   * restore itself fails, since dbDir is then neither the old state nor the checkpoint.
-   *
-   * @param dbDir target directory to restore into
-   * @param dbBackupDir backup directory holding the original state
-   * @param backedUpItems names of the items that were backed up
-   * @throws IOException if the exit manager declines to terminate the process
-   */
-  private void restoreFromBackup(File dbDir, File dbBackupDir, Set<String> backedUpItems)
-      throws IOException {
-    Path markerFile = new File(dbDir, DB_TRANSIENT_MARKER).toPath();
-    // Rollback: restore only the items that were backed up
-    try {
-      // Delete only the items that were replaced
-      for (String itemName : backedUpItems) {
-        Path targetPath = dbDir.toPath().resolve(itemName);
-        if (Files.exists(targetPath)) {
-          if (Files.isDirectory(targetPath)) {
-            FileUtil.fullyDelete(targetPath.toFile());
-          } else {
-            Files.delete(targetPath);
-          }
-        }
-      }
-      // Restore from backup - only restore items that were backed up
-      if (dbBackupDir.exists() && dbBackupDir.isDirectory()) {
-        File[] backupContents = dbBackupDir.listFiles();
-        if (backupContents != null) {
-          for (File backupItem : backupContents) {
-            String itemName = backupItem.getName();
-            if (backedUpItems.contains(itemName)) {
-              Path targetPath = dbDir.toPath().resolve(itemName);
-              Files.move(backupItem.toPath(), targetPath);
-            }
-          }
-        }
-      }
-      Files.deleteIfExists(markerFile);
-    } catch (IOException ex) {
-      String errorMsg = "Failed to restore from backup. OM is in an inconsistent state.";
-      exitManager.exitSystem(1, errorMsg, ex, LOG);
-    }
-  }
-
-  /**
    * Re-instantiate MetadataManager with new DB checkpoint.
    * All the classes which use/ store MetadataManager should also be updated
    * with the new MetadataManager instance.
    */
-  private void reloadOMState() throws IOException {
+  void reloadOMState() throws IOException {
     instantiateServices(true);
 
     // Restart required services
     metadataManager.start(configuration);
-    keyManager.start(configuration);
-    startSecretManagerIfNecessary();
-    startTrashEmptier(configuration);
+    startBackgroundServices();
 
     // Set metrics and start metrics background thread
     metrics.setNumVolumes(metadataManager.countRowsInTable(metadataManager
@@ -5617,11 +5276,6 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
         new VolumeBucket(info.getSourceVolume(), info.getSourceBucket()),
         visited, userGroupInformation, remoteAddress, hostName,
         allowDanglingBuckets, aclEnabled);
-  }
-
-  @VisibleForTesting
-  void setCheckpointBackupInjector(FaultInjector injector) {
-    checkpointBackupInjector = injector;
   }
 
   @VisibleForTesting
