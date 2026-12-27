@@ -482,7 +482,7 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
 
   @VisibleForTesting
   Message processResponse(OMResponse omResponse) {
-    if (!omResponse.getSuccess()) {
+    if (isCriticalError(omResponse)) {
       // INTERNAL_ERROR or METADATA_ERROR are considered as critical errors.
       // In such cases, OM must be terminated instead of completing the future exceptionally,
       // Otherwise, OM may continue applying transactions which leads to an inconsistent state.
@@ -495,6 +495,12 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
 
     // For successful response and non-critical errors, convert the response.
     return OMRatisHelper.convertResponseToMessage(omResponse);
+  }
+
+  /** Whether OM terminates on this response in {@link #processResponse}. */
+  static boolean isCriticalError(OMResponse omResponse) {
+    return !omResponse.getSuccess()
+        && (omResponse.getStatus() == INTERNAL_ERROR || omResponse.getStatus() == METADATA_ERROR);
   }
 
   private static void terminate(OMResponse omResponse, OMException.ResultCodes resultCode) {

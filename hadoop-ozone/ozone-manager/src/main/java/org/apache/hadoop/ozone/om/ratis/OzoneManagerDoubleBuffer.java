@@ -526,8 +526,12 @@ public final class OzoneManagerDoubleBuffer {
 
   /**
    * Add OmResponseBufferEntry to buffer.
+   * A response on which OM terminates is skipped, so its index is not persisted and restart applies it again.
    */
   public synchronized void add(OMClientResponse response, TermIndex termIndex) {
+    if (OzoneManagerStateMachine.isCriticalError(response.getOMResponse())) {
+      return;
+    }
     currentBuffer.add(new Entry(termIndex, response));
     notify();
   }

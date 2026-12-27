@@ -43,15 +43,19 @@ import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.response.DummyOMClientResponse;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeyCreateResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * Tests that the transaction index persisted under TRANSACTION_INFO_KEY only ever moves forward.
@@ -231,5 +235,44 @@ class TestOzoneManagerDoubleBufferTransactionInfo {
       running.set(false);
       threads.shutdownNow();
     }
+  }
+
+  /** OM terminates on these statuses, and restart only applies the entry again if the stored index is below it. */
+  @ParameterizedTest
+  @EnumSource(value = Status.class, names = {"INTERNAL_ERROR", "METADATA_ERROR"})
+  public void testCriticalErrorDoesNotAdvanceTransactionInfo(Status status) throws IOException {
+    doubleBuffer.add(keyCreateResponse, TransactionInfo.getTermIndex(1));
+    doubleBuffer.add(errorResponse(status), TransactionInfo.getTermIndex(2));
+    doubleBuffer.flushCurrentBuffer();
+
+    assertEquals(TransactionInfo.getTermIndex(1), storedTermIndex());
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = Status.class, names = {"INTERNAL_ERROR", "METADATA_ERROR"})
+  public void testCriticalErrorFlushedAloneDoesNotAdvanceTransactionInfo(Status status) throws IOException {
+    commit(1);
+
+    doubleBuffer.add(errorResponse(status), TransactionInfo.getTermIndex(2));
+    doubleBuffer.flushCurrentBuffer();
+
+    assertEquals(TransactionInfo.getTermIndex(1), storedTermIndex());
+  }
+
+  @Test
+  public void testNonCriticalErrorAdvancesTransactionInfo() throws IOException {
+    doubleBuffer.add(keyCreateResponse, TransactionInfo.getTermIndex(1));
+    doubleBuffer.add(errorResponse(Status.KEY_NOT_FOUND), TransactionInfo.getTermIndex(2));
+    doubleBuffer.flushCurrentBuffer();
+
+    assertEquals(TransactionInfo.getTermIndex(2), storedTermIndex());
+  }
+
+  private static OMClientResponse errorResponse(Status status) {
+    return new DummyOMClientResponse(OMResponse.newBuilder()
+        .setCmdType(OzoneManagerProtocolProtos.Type.CreateKey)
+        .setStatus(status)
+        .setSuccess(false)
+        .build());
   }
 }
