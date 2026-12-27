@@ -21,6 +21,8 @@
 // 1. Collect the license and NOTICE text of each production package.
 // 2. Group packages with identical text, so each text is written once.
 // 3. Write one LICENSE section per group.
+//
+// `--prod` lists more packages than the Vite bundle contains. This is deliberate: extra entries err on the safe side.
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -40,18 +42,47 @@ const README_LICENSE_SECTION = new RegExp(`^${LICENSE_HEADING}\\n([\\s\\S]*?)${S
 
 // Notices that the package files do not contain, keyed by package name
 const EXTRA_NOTICES = {
+  // The bundled fonts are Roboto 2.137 per their name table (Roboto 3 and later are under OFL-1.1)
   '@fontsource/roboto':
     'The Roboto font files are Copyright 2011 Google Inc. and licensed under the Apache License, Version 2.0.',
 };
+
+// Added when an MIT package includes no permission notice
+const MIT_PERMISSION_NOTICE = `Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`;
 
 function read(path) {
   return readFileSync(path, 'utf8').replace(/\r\n?/g, '\n').trim();
 }
 
+function matchingFiles(dir, pattern) {
+  return readdirSync(dir).filter((f) => pattern.test(f)).sort();
+}
+
 // Reads the first file in dir whose name matches pattern
 function readFirst(dir, pattern) {
-  const file = readdirSync(dir).filter((f) => pattern.test(f)).sort()[0];
+  const file = matchingFiles(dir, pattern)[0];
   return file && read(join(dir, file));
+}
+
+// Reads all files in dir whose names match pattern, e.g. both LICENSE-APACHE and LICENSE-MIT
+function readAll(dir, pattern) {
+  return matchingFiles(dir, pattern).map((f) => read(join(dir, f))).join('\n\n');
 }
 
 function repositoryUrl(repository) {
@@ -62,15 +93,22 @@ function repositoryUrl(repository) {
   return url;
 }
 
-// Text under the "License" heading of the README
+// Text under the "License" heading of the README, with HTML entities such as &lt;email&gt; decoded
 function readmeLicenseSection(dir) {
   const match = readFirst(dir, README_FILE)?.match(README_LICENSE_SECTION);
-  return match?.[1].trim() || undefined;
+  const section = match?.[1].trim();
+  return section ? section.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') : undefined;
+}
+
+// Author name without email or URL, e.g. "Jane <jane@example.com> (https://example.com)" -> "Jane"
+function authorName(author) {
+  const name = typeof author === 'string' ? author : author?.name;
+  return name?.replace(/\s*[<(].*$/, '');
 }
 
 // License and NOTICE text of the package in dir, falling back to the README when it has no license file
-function attributionText(dir, name, declaredLicense) {
-  let text = readFirst(dir, LICENSE_FILE);
+function attributionText(dir, manifest, declaredLicense) {
+  let text = readAll(dir, LICENSE_FILE);
   if (text) {
     // licenses/ holds texts of embedded third-party code that the main license refers to (e.g. d3 in echarts)
     const embeddedDir = join(dir, 'licenses');
@@ -84,13 +122,21 @@ function attributionText(dir, name, declaredLicense) {
     text = section
       ? `${declaredLicense} (from the package README)\n\n${section}`
       : `${declaredLicense} (the package does not include a license file)`;
+    if (declaredLicense === 'MIT' && !text.includes('Permission is hereby granted')) {
+      // Keep the copyright line of the README, or else name the package author
+      const author = authorName(manifest.author);
+      if (author && !/copyright|©/i.test(text)) {
+        text += `\n\nCopyright (c) ${author}`;
+      }
+      text += `\n\n${MIT_PERMISSION_NOTICE}`;
+    }
   }
   const notice = readFirst(dir, NOTICE_FILE);
   if (notice) {
     text += `\n\nNOTICE\n\n${notice}`;
   }
-  if (EXTRA_NOTICES[name]) {
-    text += `\n\n${EXTRA_NOTICES[name]}`;
+  if (EXTRA_NOTICES[manifest.name]) {
+    text += `\n\n${EXTRA_NOTICES[manifest.name]}`;
   }
   return text;
 }
@@ -104,7 +150,7 @@ for (const [declaredLicense, list] of Object.entries(JSON.parse(readFileSync(0, 
       packages.push({
         name: manifest.name,
         url: repositoryUrl(manifest.repository),
-        text: attributionText(dir, manifest.name, declaredLicense),
+        text: attributionText(dir, manifest, declaredLicense),
       });
     }
   }
