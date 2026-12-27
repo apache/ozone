@@ -17,7 +17,6 @@
 
 package org.apache.hadoop.hdds.scm.container.replication;
 
-import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashSet;
@@ -242,7 +241,7 @@ public class RatisUnderReplicationHandler
               excludedAndUsedNodes.getExcludedNodes(), currentContainerSize, container);
       int count = 0;
       try {
-        count = sendReplicationCommands(container, ImmutableList.of(replica.getDatanodeDetails()), target);
+        count = sendReplicationCommands(container, List.of(replica.getDatanodeDetails()), target);
       } catch (CommandTargetOverloadedException e) {
         LOG.info("Exception while replicating {} to target {} for container {}.", replica, target, container, e);
         if (firstException == null) {

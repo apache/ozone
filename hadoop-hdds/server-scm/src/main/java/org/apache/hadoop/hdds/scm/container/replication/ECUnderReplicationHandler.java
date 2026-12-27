@@ -19,7 +19,6 @@ package org.apache.hadoop.hdds.scm.container.replication;
 
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState.IN_SERVICE;
 
-import com.google.common.collect.ImmutableSet;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.UnsafeByteOperations;
 import java.io.IOException;
@@ -31,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.StorageUnit;
@@ -312,10 +312,9 @@ public class ECUnderReplicationHandler implements UnhealthyReplicationHandler {
           replicationManager.getExcludedNodes();
       final boolean hasOverloaded = !excludedDueToLoad.isEmpty();
       final List<DatanodeDetails> excludedOrOverloadedNodes = hasOverloaded
-          ? new ArrayList<>(ImmutableSet.<DatanodeDetails>builder()
-          .addAll(excludedNodes)
-          .addAll(excludedDueToLoad)
-          .build())
+          ? Stream.concat(excludedNodes.stream(), excludedDueToLoad.stream())
+          .distinct()
+          .collect(Collectors.toList())
           : excludedNodes;
 
       // placement with overloaded nodes excluded

@@ -30,8 +30,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.google.common.collect.ImmutableList;
-import com.google.common.collect.ImmutableSet;
 import jakarta.annotation.Nonnull;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -106,8 +104,7 @@ public class TestECContainerReplicaCount {
             new NodeOperationalStateAndIndex(IN_SERVICE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
             new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5));
 
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(), ImmutableList.of(1));
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(), List.of(1));
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica, pending, 1);
     assertFalse(rcnt.isSufficientlyReplicated(false));
@@ -125,8 +122,7 @@ public class TestECContainerReplicaCount {
             IN_SERVICE, ContainerReplicaProto.State.UNHEALTHY);
     replicas.add(unhealthyIndex5);
 
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(5), ImmutableList.of());
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(5), List.of());
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replicas, pending, 1);
 
@@ -144,8 +140,7 @@ public class TestECContainerReplicaCount {
             new NodeOperationalStateAndIndex(IN_SERVICE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
             new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5),
             new NodeOperationalStateAndIndex(IN_SERVICE, 1), new NodeOperationalStateAndIndex(IN_SERVICE, 2));
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(), ImmutableList.of(1, 2));
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(), List.of(1, 2));
 
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica, pending, 1);
@@ -161,8 +156,7 @@ public class TestECContainerReplicaCount {
             new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5),
             new NodeOperationalStateAndIndex(IN_SERVICE, 1), new NodeOperationalStateAndIndex(IN_SERVICE, 2));
 
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(), ImmutableList.of(1, 2, 2));
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(), List.of(1, 2, 2));
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica, pending, 1);
     assertFalse(rcnt.isSufficientlyReplicated(false));
@@ -184,8 +178,7 @@ public class TestECContainerReplicaCount {
     rcnt = new ECContainerReplicaCount(container, replica,
         Collections.emptyList(), 1);
     assertFalse(rcnt.isSufficientlyReplicated(false));
-    List<ContainerReplicaOp> pendingOps =
-        getContainerReplicaOps(ImmutableList.of(), ImmutableList.of(1));
+    List<ContainerReplicaOp> pendingOps = getContainerReplicaOps(List.of(), List.of(1));
     rcnt = new ECContainerReplicaCount(container, replica, pendingOps, 0);
     assertFalse(rcnt.isSufficientlyReplicated(false));
   }
@@ -198,8 +191,7 @@ public class TestECContainerReplicaCount {
             new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5),
             new NodeOperationalStateAndIndex(IN_SERVICE, 1), new NodeOperationalStateAndIndex(IN_SERVICE, 2));
 
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(), ImmutableList.of(1));
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(), List.of(1));
 
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica, pending, 1);
@@ -226,8 +218,7 @@ public class TestECContainerReplicaCount {
             new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5),
             new NodeOperationalStateAndIndex(IN_SERVICE, 1), new NodeOperationalStateAndIndex(IN_SERVICE, 2));
 
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(), ImmutableList.of(1));
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(), List.of(1));
     pending.add(new ContainerReplicaOp(
         ContainerReplicaOp.PendingOpType.DELETE,
         MockDatanodeDetails.randomDatanodeDetails(), 2, null, Long.MAX_VALUE, 0));
@@ -255,8 +246,7 @@ public class TestECContainerReplicaCount {
             IN_SERVICE, ContainerReplicaProto.State.UNHEALTHY);
     replica.add(unhealthyIndex4);
 
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(), ImmutableList.of(1));
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(), List.of(1));
 
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica, pending, 1);
@@ -284,8 +274,7 @@ public class TestECContainerReplicaCount {
     }
 
     // include pending adds but still have insufficient replication
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(1, 2, 3), ImmutableList.of(1));
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(1, 2, 3), List.of(1));
     rcnt = new ECContainerReplicaCount(container, replica, pending, 1);
     assertFalse(rcnt.isSufficientlyReplicated(true));
     assertFalse(rcnt.isOverReplicated(true));
@@ -329,8 +318,7 @@ public class TestECContainerReplicaCount {
             new NodeOperationalStateAndIndex(IN_SERVICE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
             new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_MAINTENANCE, 5),
             new NodeOperationalStateAndIndex(IN_MAINTENANCE, 1));
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(), ImmutableList.of(1));
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(), List.of(1));
 
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica,
@@ -429,9 +417,7 @@ public class TestECContainerReplicaCount {
             new NodeOperationalStateAndIndex(ENTERING_MAINTENANCE, 2),
             new NodeOperationalStateAndIndex(IN_MAINTENANCE, 3), new NodeOperationalStateAndIndex(IN_MAINTENANCE, 4),
             new NodeOperationalStateAndIndex(IN_MAINTENANCE, 5));
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(1, 2, 3, 4),
-            ImmutableList.of(1));
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(1, 2, 3, 4), List.of(1));
 
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica, pending, 1);
@@ -453,8 +439,7 @@ public class TestECContainerReplicaCount {
             new NodeOperationalStateAndIndex(IN_SERVICE, 2),
             new NodeOperationalStateAndIndex(IN_SERVICE, 3));
 
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(4, 5), ImmutableList.of());
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(4, 5), List.of());
 
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica, pending, 1);
@@ -478,8 +463,7 @@ public class TestECContainerReplicaCount {
             new NodeOperationalStateAndIndex(IN_SERVICE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
             new NodeOperationalStateAndIndex(IN_MAINTENANCE, 4));
 
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(), ImmutableList.of(1));
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(), List.of(1));
 
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica, pending, 1);
@@ -498,8 +482,7 @@ public class TestECContainerReplicaCount {
             new NodeOperationalStateAndIndex(IN_MAINTENANCE, 2), new NodeOperationalStateAndIndex(IN_MAINTENANCE, 3),
             new NodeOperationalStateAndIndex(IN_MAINTENANCE, 4), new NodeOperationalStateAndIndex(IN_MAINTENANCE, 5));
 
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(1), ImmutableList.of());
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(1), List.of());
 
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica, pending, 1);
@@ -521,8 +504,7 @@ public class TestECContainerReplicaCount {
             new NodeOperationalStateAndIndex(IN_SERVICE, 3), new NodeOperationalStateAndIndex(IN_SERVICE, 4));
 
     // 5 is missing, but there is a pending add.
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(5), ImmutableList.of());
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(5), List.of());
 
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica, pending, 1);
@@ -652,14 +634,12 @@ public class TestECContainerReplicaCount {
         .createReplicas(new NodeOperationalStateAndIndex(DECOMMISSIONING, 1),
             new NodeOperationalStateAndIndex(IN_SERVICE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
             new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5));
-    List<ContainerReplicaOp> pending =
-        getContainerReplicaOps(ImmutableList.of(1), ImmutableList.of());
+    List<ContainerReplicaOp> pending = getContainerReplicaOps(List.of(1), List.of());
 
     ECContainerReplicaCount rcnt =
         new ECContainerReplicaCount(container, replica, pending, 1);
-    assertEquals(ImmutableSet.of(1),
-        rcnt.decommissioningOnlyIndexes(false));
-    assertEquals(ImmutableSet.of(), rcnt.decommissioningOnlyIndexes(true));
+    assertEquals(Set.of(1), rcnt.decommissioningOnlyIndexes(false));
+    assertEquals(Set.of(), rcnt.decommissioningOnlyIndexes(true));
   }
 
   @Test
