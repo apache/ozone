@@ -31,8 +31,6 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.SSE_CUSTOMER_KEY_MD5_HEAD
 import static org.apache.hadoop.ozone.s3.util.S3Consts.SSE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.SSE_KMS_KEY_ID_HEADER;
 
-import com.google.common.collect.ImmutableList;
-import com.google.common.collect.ImmutableMap;
 import java.util.List;
 import java.util.Map;
 import javax.ws.rs.core.HttpHeaders;
@@ -63,7 +61,7 @@ final class ServerSideEncryption {
    */
   static final String ALGORITHM_METADATA_KEY = RESERVED_USER_METADATA_KEY_PREFIX + "sse:algorithm";
 
-  private static final List<String> CUSTOMER_KEY_HEADERS = ImmutableList.of(
+  private static final List<String> CUSTOMER_KEY_HEADERS = List.of(
       SSE_CUSTOMER_ALGORITHM_HEADER, SSE_CUSTOMER_KEY_HEADER, SSE_CUSTOMER_KEY_MD5_HEADER,
       COPY_SOURCE_SSE_CUSTOMER_ALGORITHM_HEADER, COPY_SOURCE_SSE_CUSTOMER_KEY_HEADER,
       COPY_SOURCE_SSE_CUSTOMER_KEY_MD5_HEADER);
@@ -95,7 +93,7 @@ final class ServerSideEncryption {
         throw error(INVALID_ARGUMENT, resource,
             "Server-side encryption with an AWS KMS key requires the header " + SSE_HEADER + ": " + AWS_KMS);
       }
-      return ImmutableMap.of();
+      return Map.of();
     }
     if (!AES256.equals(algorithm) && !AWS_KMS.equals(algorithm) && !AWS_KMS_DSSE.equals(algorithm)) {
       throw error(INVALID_ARGUMENT, resource, "The encryption method specified is not supported");
@@ -114,8 +112,8 @@ final class ServerSideEncryption {
           "Only server-side encryption with the bucket's encryption key " + bucketKey + " is supported");
     }
     return AWS_KMS.equals(algorithm)
-        ? ImmutableMap.of(SSE_HEADER, algorithm, SSE_KMS_KEY_ID_HEADER, bucketKey)
-        : ImmutableMap.of(SSE_HEADER, algorithm);
+        ? Map.of(SSE_HEADER, algorithm, SSE_KMS_KEY_ID_HEADER, bucketKey)
+        : Map.of(SSE_HEADER, algorithm);
   }
 
   /**
@@ -139,11 +137,11 @@ final class ServerSideEncryption {
   static Map<String, String> readHeaders(OzoneKey key) {
     final String kmsKey = key.getEncryptionKeyName();
     if (kmsKey == null) {
-      return ImmutableMap.of();
+      return Map.of();
     }
     return AES256.equals(key.getMetadata().get(ALGORITHM_METADATA_KEY))
-        ? ImmutableMap.of(SSE_HEADER, AES256)
-        : ImmutableMap.of(SSE_HEADER, AWS_KMS, SSE_KMS_KEY_ID_HEADER, kmsKey);
+        ? Map.of(SSE_HEADER, AES256)
+        : Map.of(SSE_HEADER, AWS_KMS, SSE_KMS_KEY_ID_HEADER, kmsKey);
   }
 
   /** Adds the SSE headers returned by {@link #checkWrite} to {@code response}. */

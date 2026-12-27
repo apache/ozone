@@ -44,7 +44,6 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.stripQuotes;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
-import com.google.common.collect.ImmutableMap;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -135,13 +134,12 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   private final Map<String, String> overrideQueryParameter;
 
   public ObjectEndpoint() {
-    overrideQueryParameter = ImmutableMap.<String, String>builder()
-        .put(HttpHeaders.CONTENT_LANGUAGE, "response-content-language")
-        .put(HttpHeaders.EXPIRES, "response-expires")
-        .put(HttpHeaders.CACHE_CONTROL, "response-cache-control")
-        .put(HttpHeaders.CONTENT_DISPOSITION, "response-content-disposition")
-        .put(HttpHeaders.CONTENT_ENCODING, "response-content-encoding")
-        .build();
+    overrideQueryParameter = Map.of(
+        HttpHeaders.CONTENT_LANGUAGE, "response-content-language",
+        HttpHeaders.EXPIRES, "response-expires",
+        HttpHeaders.CACHE_CONTROL, "response-cache-control",
+        HttpHeaders.CONTENT_DISPOSITION, "response-content-disposition",
+        HttpHeaders.CONTENT_ENCODING, "response-content-encoding");
   }
 
   @Override
