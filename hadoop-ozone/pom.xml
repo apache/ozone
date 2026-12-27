@@ -65,6 +65,7 @@
 
   <properties>
     <docker.image>apache/ozone:${project.version}</docker.image>
+    <docker.ozone-testkr5b.image>ghcr.io/apache/ozone-testkrb5:20260507-1</docker.ozone-testkr5b.image>
   </properties>
 
   <build>

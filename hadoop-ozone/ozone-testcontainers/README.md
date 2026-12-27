@@ -39,7 +39,7 @@ try (OzoneContainer ozone = new OzoneContainer(DockerImageName.parse("apache/ozo
 }
 ```
 
-Choose an explicit version of the all-in-one quickstart image ([HDDS-14452](https://issues.apache.org/jira/browse/HDDS-14452)). The image version is independent of the `ozone-testcontainers` dependency version. The image must run a non-secure Ozone cluster with S3 Gateway on port 9878 and provide the `ozone admin safemode wait` command. See the `OzoneContainer` javadoc for credentials and readiness behavior.
+Choose an explicit version of the all-in-one quickstart image ([HDDS-14452](https://issues.apache.org/jira/browse/HDDS-14452)). The image version is independent of the `ozone-testcontainers` dependency version. The image must run S3 Gateway on port 9878 and provide the `ozone admin safemode wait` command. See the `OzoneContainer` javadoc for credentials and readiness behavior.
 
 ## Known limitations
 
@@ -48,13 +48,19 @@ Choose an explicit version of the all-in-one quickstart image ([HDDS-14452](http
 - The container runs all Ozone services, so give it 4-6 GB of memory ([HDDS-14452](https://issues.apache.org/jira/browse/HDDS-14452)).
 - The first write after `start()` can be slow, about 10-15 seconds with `2.2.1-all-in-one`, while the first Ratis pipeline elects its leader ([HDDS-17334](https://issues.apache.org/jira/browse/HDDS-17334)). Later writes are fast.
 
+## Testing S3 with Kerberos
+
+Ozone starts in non-secure mode by default. Call `ozone.withSecurityEnabled()` before `ozone.start()` to run a KDC alongside Ozone and enable native ACLs. The same S3 client setup works in both modes. In secure mode, `getAccessKey()` and `getSecretKey()` return the credentials issued by `ozone s3 getsecret` for the test user. They are available only while the container is running. S3 Gateway checks request signatures over HTTP.
+
+The containers share a private Docker network unless you supply one with `withNetwork()`. Closing Ozone stops the KDC and leaves a caller-supplied network open. Secure mode needs the image's `kinit` and `start-all-services.sh` commands. It does not support a custom startup command, `withNetworkMode()` or container reuse.
+
 ## Run
 
 ```
 mvn -pl :ozone-testcontainers test
 ```
 
-The S3 smoke test needs a running Docker daemon and is skipped without one.
+The smoke tests need a running Docker daemon and are skipped without one.
 
 ## Notes
 
