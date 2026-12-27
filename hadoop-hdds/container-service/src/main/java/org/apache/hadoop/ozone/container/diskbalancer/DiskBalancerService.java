@@ -557,8 +557,8 @@ public class DiskBalancerService extends BackgroundService {
         tempContainerData.setState(State.RECOVERING);
         // update tempContainerData volume to point to destVolume
         tempContainerData.setVolume(destVolume);
-        // If the move stops after step 3, the next start loads the copy from this file, so its paths must be
-        // those of the copy and not of the source replica.
+        // If the move stops after the directory move but before the import completes, the next start loads the copy
+        // from this file, so its paths must be those of the copy and not of the source replica.
         String idDir = VersionedDatanodeFeatures.ScmHA.chooseContainerPathID(
             destVolume, destVolume.getClusterID());
         String destDir = KeyValueContainerLocationUtil.getBaseContainerLocation(
