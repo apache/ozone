@@ -1037,6 +1037,7 @@ public class OMMetrics implements OmMetadataReaderMetrics {
     numFollowerReadLocalLeaseDisabled.incr();
   }
 
+  @VisibleForTesting
   public long getNumFollowerReadLocalLeaseDisabled() {
     return numFollowerReadLocalLeaseDisabled.value();
   }
