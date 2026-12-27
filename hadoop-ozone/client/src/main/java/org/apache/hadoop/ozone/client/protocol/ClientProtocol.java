@@ -478,6 +478,18 @@ public interface ClientProtocol {
       long size, long existingKeyGeneration, ReplicationConfig replicationConfig,
        Map<String, String> metadata) throws IOException;
 
+  /** Same as {@link #rewriteKey(String, String, String, long, long, ReplicationConfig, Map)}, but also sets tags. */
+  @SuppressWarnings("checkstyle:parameternumber")
+  OzoneOutputStream rewriteKey(String volumeName, String bucketName, String keyName, long size,
+      long existingKeyGeneration, ReplicationConfig replicationConfig, Map<String, String> metadata,
+      Map<String, String> tags) throws IOException;
+
+  /** Same as {@link #rewriteKey(String, String, String, long, long, ReplicationConfig, Map, Map)}, using datastream. */
+  @SuppressWarnings("checkstyle:parameternumber")
+  OzoneDataStreamOutput rewriteStreamKey(String volumeName, String bucketName, String keyName, long size,
+      long existingKeyGeneration, ReplicationConfig replicationConfig, Map<String, String> metadata,
+      Map<String, String> tags) throws IOException;
+
   /**
    * Creates a key only if it does not exist (S3 If-None-Match: * semantics).
    *

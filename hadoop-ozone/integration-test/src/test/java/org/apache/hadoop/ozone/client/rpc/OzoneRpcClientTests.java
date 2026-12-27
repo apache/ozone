@@ -1460,6 +1460,41 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
   }
 
   @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void rewriteWithTagsFailsAfterTagChange(boolean datastream) throws IOException {
+    checkFeatureEnable(OzoneManagerVersion.ATOMIC_REWRITE_KEY);
+    OzoneBucket bucket = createBucket(BucketLayout.OBJECT_STORE);
+    OzoneKeyDetails original = createTestKey(bucket);
+    String keyName = original.getName();
+    Map<String, String> rewriteTags = singletonMap("tag", "rewrite");
+    byte[] rewriteContent = "rewrite".getBytes(UTF_8);
+
+    try (OutputStream out = openForRewrite(bucket, original, rewriteContent.length, rewriteTags, datastream)) {
+      out.write(rewriteContent);
+    }
+    OzoneKeyDetails rewritten = assertKeyContent(bucket, keyName, rewriteContent);
+    assertEquals(rewriteTags, rewritten.getTags());
+
+    Map<String, String> changedTags = singletonMap("tag", "changed");
+    byte[] lostContent = "lost".getBytes(UTF_8);
+    try (OutputStream out = openForRewrite(bucket, rewritten, lostContent.length, rewriteTags, datastream)) {
+      out.write(lostContent);
+      bucket.putObjectTagging(keyName, changedTags);
+      OMException e = assertThrows(OMException.class, out::close);
+      assertEquals(ATOMIC_WRITE_CONFLICT, e.getResult());
+    }
+    assertEquals(changedTags, assertKeyContent(bucket, keyName, rewriteContent).getTags());
+  }
+
+  private static OutputStream openForRewrite(OzoneBucket bucket, OzoneKeyDetails key, long size,
+      Map<String, String> tags, boolean datastream) throws IOException {
+    ReplicationConfig replication = RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.ONE);
+    return datastream
+        ? bucket.rewriteStreamKey(key.getName(), size, key.getGeneration(), replication, key.getMetadata(), tags)
+        : bucket.rewriteKey(key.getName(), size, key.getGeneration(), replication, key.getMetadata(), tags);
+  }
+
+  @ParameterizedTest
   @EnumSource
   void rewriteRejectsNonPositiveGeneration(BucketLayout layout)
       throws IOException {

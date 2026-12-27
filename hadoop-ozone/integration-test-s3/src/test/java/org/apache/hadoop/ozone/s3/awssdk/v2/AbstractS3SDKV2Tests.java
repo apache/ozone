@@ -224,6 +224,7 @@ import software.amazon.awssdk.services.s3.model.PutObjectTaggingRequest;
 import software.amazon.awssdk.services.s3.model.S3Error;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.S3Object;
+import software.amazon.awssdk.services.s3.model.StorageClass;
 import software.amazon.awssdk.services.s3.model.Tag;
 import software.amazon.awssdk.services.s3.model.Tagging;
 import software.amazon.awssdk.services.s3.model.Type;
@@ -2658,6 +2659,42 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     ResponseBytes<GetObjectResponse> objectBytes = s3Client.getObjectAsBytes(
         b -> b.bucket(bucketName).key(key));
     assertEquals(content, objectBytes.asUtf8String());
+  }
+
+  @Test
+  public void testCopyObjectToSelfChangesStorageClass() {
+    final String bucketName = getBucketName();
+    final String key = getKeyName();
+    final String content = "bar";
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    PutObjectResponse put = s3Client.putObject(b -> b.bucket(bucketName).key(key).storageClass(StorageClass.STANDARD)
+        .metadata(Collections.singletonMap("meta1", "v1")).tagging("tag1=value1"), RequestBody.fromString(content));
+
+    CopyObjectResponse copy = s3Client.copyObject(b -> b.sourceBucket(bucketName).sourceKey(key)
+        .destinationBucket(bucketName).destinationKey(key).storageClass(StorageClass.REDUCED_REDUNDANCY));
+
+    HeadObjectResponse head = s3Client.headObject(b -> b.bucket(bucketName).key(key));
+    assertEquals(StorageClass.REDUCED_REDUNDANCY, head.storageClass());
+    assertEquals(put.eTag(), copy.copyObjectResult().eTag());
+    assertEquals(put.eTag(), head.eTag());
+    assertThat(head.metadata()).containsEntry("meta1", "v1");
+    assertThat(s3Client.getObjectTagging(b -> b.bucket(bucketName).key(key)).tagSet())
+        .containsExactly(Tag.builder().key("tag1").value("value1").build());
+    assertEquals(content, s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(key)).asUtf8String());
+  }
+
+  @Test
+  public void testCopyDirectoryToSelfInFsoBucket() throws Exception {
+    final String bucketName = getBucketName();
+    final String key = getKeyName() + "/";
+    createFsoBucket(bucketName);
+    s3Client.putObject(b -> b.bucket(bucketName).key(key), RequestBody.empty());
+
+    S3Exception e = assertThrows(S3Exception.class, () -> s3Client.copyObject(b -> b.sourceBucket(bucketName)
+        .sourceKey(key).destinationBucket(bucketName).destinationKey(key).storageClass(StorageClass.STANDARD)));
+
+    assertEquals(400, e.statusCode());
+    assertEquals("InvalidRequest", e.awsErrorDetails().errorCode());
   }
 
   @Test

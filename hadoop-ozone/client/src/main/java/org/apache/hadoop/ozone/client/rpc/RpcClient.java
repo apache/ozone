@@ -1500,17 +1500,41 @@ public class RpcClient implements ClientProtocol {
   public OzoneOutputStream rewriteKey(String volumeName, String bucketName, String keyName,
       long size, long existingKeyGeneration, ReplicationConfig replicationConfig,
       Map<String, String> metadata) throws IOException {
+    return rewriteKey(volumeName, bucketName, keyName, size, existingKeyGeneration, replicationConfig, metadata,
+        Collections.emptyMap());
+  }
+
+  @Override
+  @SuppressWarnings("checkstyle:parameternumber")
+  public OzoneOutputStream rewriteKey(String volumeName, String bucketName, String keyName, long size,
+      long existingKeyGeneration, ReplicationConfig replicationConfig, Map<String, String> metadata,
+      Map<String, String> tags) throws IOException {
+    checkRewriteKey(existingKeyGeneration);
+    OmKeyArgs.Builder builder = createWriteKeyArgsBuilder(volumeName, bucketName, keyName, size, replicationConfig,
+        metadata, tags);
+    builder.setExpectedDataGeneration(existingKeyGeneration);
+    return openOutputStream(builder.build(), size);
+  }
+
+  @Override
+  @SuppressWarnings("checkstyle:parameternumber")
+  public OzoneDataStreamOutput rewriteStreamKey(String volumeName, String bucketName, String keyName, long size,
+      long existingKeyGeneration, ReplicationConfig replicationConfig, Map<String, String> metadata,
+      Map<String, String> tags) throws IOException {
+    checkRewriteKey(existingKeyGeneration);
+    OmKeyArgs.Builder builder = createStreamKeyArgsBuilder(volumeName, bucketName, keyName, size, replicationConfig,
+        metadata, tags);
+    builder.setExpectedDataGeneration(existingKeyGeneration);
+    return openDataStreamOutput(builder.build());
+  }
+
+  private void checkRewriteKey(long existingKeyGeneration) throws IOException {
     if (!OzoneManagerVersion.ATOMIC_REWRITE_KEY.isSupportedBy(getOmVersion())) {
       throw new IOException("OzoneManager does not support atomic key rewrite.");
     }
     Preconditions.checkArgument(existingKeyGeneration > 0,
         "existingKeyGeneration must be positive, but was %s",
         existingKeyGeneration);
-    OmKeyArgs.Builder builder = createWriteKeyArgsBuilder(volumeName,
-        bucketName, keyName, size, replicationConfig, metadata,
-        Collections.emptyMap());
-    builder.setExpectedDataGeneration(existingKeyGeneration);
-    return openOutputStream(builder.build(), size);
   }
 
   @Override

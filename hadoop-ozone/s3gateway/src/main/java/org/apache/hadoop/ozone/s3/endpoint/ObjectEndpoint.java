@@ -1003,6 +1003,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           volumeName, bucketName, keyPath, length,
           writeConditions.getExpectedETag(),
           replicationConfig, customMetadata, tags, derivedKeyPiggyBacking);
+    } else if (writeConditions.hasExpectedGeneration()) {
+      return getClientProtocol().rewriteKey(volumeName, bucketName, keyPath, length,
+          writeConditions.getExpectedGeneration(), replicationConfig, customMetadata, tags);
     } else {
       return getClientProtocol().createKey(
           volumeName, bucketName, keyPath, length, replicationConfig,

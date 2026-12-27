@@ -98,6 +98,7 @@ public final class OzoneBucketStub extends OzoneBucket {
   private Map<String, OzoneLifecycleConfiguration> lifecyclesMap = new HashMap<>();
   private byte[] derivedKey;
   private LifecycleExpirationInfo lifecycleExpiration;
+  private long lastGeneration;
 
   public static Builder newBuilder() {
     return new Builder();
@@ -166,6 +167,11 @@ public final class OzoneBucketStub extends OzoneBucket {
       ReplicationConfig rConfig, Map<String, String> metadata,
       Map<String, String> tags)
       throws IOException {
+    return createKey(key, size, rConfig, metadata, tags, () -> { });
+  }
+
+  private OzoneOutputStream createKey(String key, long size, ReplicationConfig rConfig, Map<String, String> metadata,
+      Map<String, String> tags, CheckedRunnable<IOException> preCommit) throws IOException {
     assertDoesNotExist(key + "/");
 
     final ReplicationConfig repConfig;
@@ -180,6 +186,7 @@ public final class OzoneBucketStub extends OzoneBucket {
           @Override
           public void close() throws IOException {
             super.close();
+            preCommit.run();
             byte[] bytes = toByteArray();
             keyContents.put(key, bytes);
             final long mtime = getModificationTime();
@@ -193,7 +200,7 @@ public final class OzoneBucketStub extends OzoneBucket {
                 new ArrayList<>(), finalReplicationCon, getMetadata(), fileEncryptionInfo(),
                 () -> readKey(key), true,
                 UserGroupInformation.getCurrentUser().getShortUserName(),
-                tags
+                tags, ++lastGeneration
             ));
           }
 
@@ -216,35 +223,31 @@ public final class OzoneBucketStub extends OzoneBucket {
   @Override
   public OzoneOutputStream rewriteKey(String keyName, long size, long existingKeyGeneration,
       ReplicationConfig rConfig, Map<String, String> metadata) throws IOException {
-    final ReplicationConfig repConfig;
-    if (rConfig == null) {
-      repConfig = getReplicationConfig();
-    } else {
-      repConfig = rConfig;
-    }
-    ReplicationConfig finalReplicationCon = repConfig;
-    KeyMetadataAwareOutputStream byteArrayOutputStream =
-        new KeyMetadataAwareOutputStream(metadata) {
-          @Override
-          public void close() throws IOException {
-            super.close();
-            byte[] bytes = toByteArray();
-            keyContents.put(keyName, bytes);
-            final long mtime = getModificationTime();
-            keyDetails.put(keyName, new OzoneKeyDetails(
-                getVolumeName(),
-                getName(),
-                keyName,
-                size,
-                mtime,
-                mtime,
-                new ArrayList<>(), finalReplicationCon, metadata, fileEncryptionInfo(),
-                () -> readKey(keyName), true, null, null
-            ));
-          }
-        };
+    return rewriteKey(keyName, size, existingKeyGeneration, rConfig, metadata, new HashMap<>());
+  }
 
-    return new OzoneOutputStream(byteArrayOutputStream, null);
+  @Override
+  public OzoneOutputStream rewriteKey(String keyName, long size, long existingKeyGeneration,
+      ReplicationConfig rConfig, Map<String, String> metadata, Map<String, String> tags) throws IOException {
+    // Like OM, report a changed key as KEY_NOT_FOUND at open and as ATOMIC_WRITE_CONFLICT at commit.
+    validateGeneration(keyName, existingKeyGeneration, ResultCodes.KEY_NOT_FOUND);
+    return createKey(keyName, size, rConfig, metadata, tags,
+        () -> validateGeneration(keyName, existingKeyGeneration, ResultCodes.ATOMIC_WRITE_CONFLICT));
+  }
+
+  @Override
+  public OzoneDataStreamOutput rewriteStreamKey(String keyName, long size, long existingKeyGeneration,
+      ReplicationConfig rConfig, Map<String, String> metadata, Map<String, String> tags) throws IOException {
+    validateGeneration(keyName, existingKeyGeneration, ResultCodes.KEY_NOT_FOUND);
+    return createStreamKey(keyName, size, rConfig, metadata, tags,
+        () -> validateGeneration(keyName, existingKeyGeneration, ResultCodes.ATOMIC_WRITE_CONFLICT));
+  }
+
+  private void validateGeneration(String keyName, long expected, ResultCodes failure) throws OMException {
+    OzoneKeyDetails existing = keyDetails.get(keyName);
+    if (existing == null || existing.getGeneration() != expected) {
+      throw new OMException("Generation mismatch", failure);
+    }
   }
 
   @Override
@@ -324,6 +327,12 @@ public final class OzoneBucketStub extends OzoneBucket {
                                                Map<String, String> keyMetadata,
                                                Map<String, String> tags)
       throws IOException {
+    return createStreamKey(key, size, rConfig, keyMetadata, tags, () -> { });
+  }
+
+  private OzoneDataStreamOutput createStreamKey(String key, long size, ReplicationConfig rConfig,
+      Map<String, String> keyMetadata, Map<String, String> tags, CheckedRunnable<IOException> preCommit)
+      throws IOException {
     assertDoesNotExist(key + "/");
 
     ByteBufferStreamOutput byteBufferStreamOutput =
@@ -334,6 +343,7 @@ public final class OzoneBucketStub extends OzoneBucket {
           @Override
           public void close() throws IOException {
             super.close();
+            preCommit.run();
 
             buffer.flip();
             byte[] bytes1 = new byte[buffer.remaining()];
@@ -352,9 +362,9 @@ public final class OzoneBucketStub extends OzoneBucket {
                 mtime,
                 mtime,
                 new ArrayList<>(), rConfig, objectMetadata, fileEncryptionInfo(),
-                () -> readKey(key), false,
+                () -> readKey(key), true,
                 UserGroupInformation.getCurrentUser().getShortUserName(),
-                tags
+                tags, ++lastGeneration
             ));
           }
 
@@ -563,7 +573,11 @@ public final class OzoneBucketStub extends OzoneBucket {
     OzoneKeyDetails details = getKey(key);
     Map<String, String> metadata = new HashMap<>(details.getMetadata());
     metadata.put(metadataKey, metadataValue);
-    keyDetails.put(key, new OzoneKeyDetails(
+    replaceKey(details, metadata, details.getTags());
+  }
+
+  private void replaceKey(OzoneKeyDetails details, Map<String, String> metadata, Map<String, String> tags) {
+    keyDetails.put(details.getName(), new OzoneKeyDetails(
         details.getVolumeName(),
         details.getBucketName(),
         details.getName(),
@@ -574,11 +588,11 @@ public final class OzoneBucketStub extends OzoneBucket {
         details.getReplicationConfig(),
         metadata,
         details.getFileEncryptionInfo(),
-        () -> readKey(key),
+        () -> readKey(details.getName()),
         details.isFile(),
         details.getOwner(),
-        details.getTags(),
-        details.getGeneration()));
+        tags,
+        ++lastGeneration));
   }
 
   private OzoneKey toHeadOzoneKey(OzoneKeyDetails details, long dataSize) {
@@ -834,7 +848,7 @@ public final class OzoneBucketStub extends OzoneBucket {
           metadata, fileEncryptionInfo(),
           () -> readKey(key), true,
           UserGroupInformation.getCurrentUser().getShortUserName(),
-          keyToMultipartUpload.get(key).getTags()
+          keyToMultipartUpload.get(key).getTags(), ++lastGeneration
       ));
     }
 
@@ -976,8 +990,7 @@ public final class OzoneBucketStub extends OzoneBucket {
   public void putObjectTagging(String keyName, Map<String, String> tags) throws IOException {
     if (keyDetails.containsKey(keyName)) {
       OzoneKeyDetails ozoneKeyDetails = keyDetails.get(keyName);
-      ozoneKeyDetails.getTags().clear();
-      ozoneKeyDetails.getTags().putAll(tags);
+      replaceKey(ozoneKeyDetails, ozoneKeyDetails.getMetadata(), tags);
     } else {
       throw new OMException(ResultCodes.KEY_NOT_FOUND);
     }
@@ -987,7 +1000,7 @@ public final class OzoneBucketStub extends OzoneBucket {
   public void deleteObjectTagging(String keyName) throws IOException {
     if (keyDetails.containsKey(keyName)) {
       OzoneKeyDetails ozoneKeyDetails = keyDetails.get(keyName);
-      ozoneKeyDetails.getTags().clear();
+      replaceKey(ozoneKeyDetails, ozoneKeyDetails.getMetadata(), new HashMap<>());
     } else {
       throw new OMException(ResultCodes.KEY_NOT_FOUND);
     }
@@ -1070,7 +1083,7 @@ public final class OzoneBucketStub extends OzoneBucket {
         new ArrayList<>(), replicationConfig, new HashMap<>(), null,
         () -> readKey(keyName), false,
         UserGroupInformation.getCurrentUser().getShortUserName(),
-        Collections.emptyMap()));
+        Collections.emptyMap(), ++lastGeneration));
   }
 
   private void assertDoesNotExist(String keyName) throws OMException {
