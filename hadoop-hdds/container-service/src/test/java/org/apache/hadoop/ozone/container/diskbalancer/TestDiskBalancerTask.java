@@ -859,7 +859,13 @@ public class TestDiskBalancerTask {
 
     getTask().call();
     assertEquals(1, diskBalancerService.getMetrics().getFailureCount());
-    assertEquals(State.RECOVERING, readContainerFileState(destVolume));
+    File copyDir = containerDir(destVolume);
+    ContainerData copy = ContainerDataYaml.readContainerFile(ContainerUtils.getContainerFile(copyDir));
+    assertEquals(State.RECOVERING, copy.getState());
+    assertEquals(KeyValueContainerLocationUtil.getContainerMetaDataPath(copyDir.getPath()).getPath(),
+        copy.getMetadataPath());
+    assertEquals(KeyValueContainerLocationUtil.getChunksLocationPath(copyDir.getPath()).getPath(),
+        copy.getChunksPath());
 
     ContainerSet restartedContainerSet =
         ContainerImplTestUtils.newContainerSet(1000, containerSet.getContainerMetadataStore());
