@@ -69,7 +69,7 @@ public class TestObjectNotImplemented {
     assertSucceeds(() -> put(objectEndpoint, BUCKET_NAME, KEY_NAME, CONTENT));
   }
 
-  /** Object subresources that are not implemented for PUT and DELETE. */
+  /** Object subresources that are not implemented for DELETE. */
   private static Stream<String> subresources() {
     return Stream.of(QueryParams.ACL, QueryParams.ANNOTATION, QueryParams.ATTRIBUTES, QueryParams.ENCRYPTION,
         QueryParams.LEGAL_HOLD, QueryParams.RENAME_OBJECT, QueryParams.RETENTION, QueryParams.TORRENT,
@@ -89,8 +89,13 @@ public class TestObjectNotImplemented {
     assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED, () -> get(objectEndpoint, BUCKET_NAME, KEY_NAME));
   }
 
+  /** Same as {@link #subresources()}, except RenameObject, which is implemented. */
+  private static Stream<String> putSubresources() {
+    return subresources().filter(subresource -> !QueryParams.RENAME_OBJECT.equals(subresource));
+  }
+
   @ParameterizedTest
-  @MethodSource("subresources")
+  @MethodSource("putSubresources")
   public void putIsNotImplementedAndDoesNotOverwriteObject(String subresource) throws IOException {
     objectEndpoint.queryParamsForTest().set(subresource, "");
 

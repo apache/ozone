@@ -18,11 +18,13 @@
 package org.apache.hadoop.ozone.s3.exception;
 
 import static java.net.HttpURLConnection.HTTP_BAD_REQUEST;
+import static java.net.HttpURLConnection.HTTP_NOT_IMPLEMENTED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.when;
 
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.s3.RequestIdentifier;
 import org.apache.hadoop.ozone.web.utils.OzoneUtils;
 import org.junit.jupiter.api.Test;
@@ -102,5 +104,13 @@ public class TestOS3Exceptions {
     final String expected = String.format(formatString, ex.getCode(), ex.getErrorMessage(), ex.getResource(),
         ex.getRequestId(), ex.getHostId(), ex.getToken0());
     assertEquals(expected, val);
+  }
+
+  @Test
+  public void testPriorFinalizationMapsToNotImplemented() {
+    OMException ex = new OMException("not finalized",
+        OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION);
+    assertEquals(S3ErrorTable.NOT_IMPLEMENTED, S3ErrorTable.translateResultCode(ex));
+    assertEquals(HTTP_NOT_IMPLEMENTED, S3ErrorTable.newError("key", ex).getHttpCode());
   }
 }

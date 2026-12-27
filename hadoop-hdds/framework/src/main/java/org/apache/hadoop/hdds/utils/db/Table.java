@@ -76,6 +76,17 @@ public interface Table<KEY, VALUE> {
   boolean isExist(KEY key) throws RocksDatabaseException, CodecException;
 
   /**
+   * Check if a given key exists when taking pending puts and deletes in {@code batch} into account.
+   *
+   * @param batch pending batch operation
+   * @param key metadata key
+   * @return true if the key exists after considering {@code batch}.
+   */
+  default boolean isExistWithBatch(BatchOperation batch, KEY key) throws RocksDatabaseException, CodecException {
+    return isExist(key);
+  }
+
+  /**
    * Returns the value mapped to the given key in byte array or returns null
    * if the key is not found.
    *

@@ -93,12 +93,11 @@ public class OMKeyRenameResponse extends OmKeyResponse {
     }
     String renameDbKey = omMetadataManager.getRenameKey(
         renameKeyInfo.getVolumeName(), renameKeyInfo.getBucketName(), renameKeyInfo.getObjectID());
-    if (omMetadataManager.getSnapshotRenamedTable().get(renameDbKey) != null) {
+    if (omMetadataManager.getSnapshotRenamedTable().isExistWithBatch(batchOperation, renameDbKey)) {
       return;
     }
-    // The read above does not see a put made earlier in the same batch. If an earlier rename of this object is in
-    // the batch, the committed DB does not hold the object at fromDbKey, and this rename must not replace the name
-    // that rename recorded.
+    // Only record a rename for an object already committed at fromDbKey before this batch; a newly created object
+    // renamed within the same batch does not exist in the prior snapshot under fromDbKey.
     WithObjectID committed = fromTable.getSkipCache(fromDbKey);
     if (committed != null && committed.getObjectID() == renameKeyInfo.getObjectID()) {
       omMetadataManager.getSnapshotRenamedTable().putWithBatch(batchOperation, renameDbKey, fromDbKey);

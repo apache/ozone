@@ -105,6 +105,8 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   private @Metric MutableCounterLong putObjectTaggingFailure;
   private @Metric MutableCounterLong deleteObjectTaggingSuccess;
   private @Metric MutableCounterLong deleteObjectTaggingFailure;
+  private @Metric MutableCounterLong renameObjectSuccess;
+  private @Metric MutableCounterLong renameObjectFailure;
   private @Metric MutableCounterLong getBucketTaggingSuccess;
   private @Metric MutableCounterLong getBucketTaggingFailure;
   private @Metric MutableCounterLong putBucketTaggingSuccess;
@@ -277,6 +279,12 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
 
   @Metric(about = "Latency for failing to put object tagging of a key in nanoseconds")
   private PerformanceMetrics putObjectTaggingFailureLatencyNs;
+
+  @Metric(about = "Latency for successfully renaming an object in nanoseconds")
+  private PerformanceMetrics renameObjectSuccessLatencyNs;
+
+  @Metric(about = "Latency for failing to rename an object in nanoseconds")
+  private PerformanceMetrics renameObjectFailureLatencyNs;
 
   @Metric(about = "Latency for successful delete object tagging of a key in nanoseconds")
   private PerformanceMetrics deleteObjectTaggingSuccessLatencyNs;
@@ -466,6 +474,10 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     deleteObjectTaggingSuccessLatencyNs.snapshot(recordBuilder, true);
     deleteObjectTaggingFailure.snapshot(recordBuilder, true);
     deleteObjectTaggingFailureLatencyNs.snapshot(recordBuilder, true);
+    renameObjectSuccess.snapshot(recordBuilder, true);
+    renameObjectSuccessLatencyNs.snapshot(recordBuilder, true);
+    renameObjectFailure.snapshot(recordBuilder, true);
+    renameObjectFailureLatencyNs.snapshot(recordBuilder, true);
     getBucketTaggingSuccess.snapshot(recordBuilder, true);
     getBucketTaggingSuccessLatencyNs.snapshot(recordBuilder, true);
     getBucketTaggingFailure.snapshot(recordBuilder, true);
@@ -727,6 +739,16 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     this.putObjectTaggingFailureLatencyNs.add(Time.monotonicNowNanos() - startNanos);
   }
 
+  public void updateRenameObjectSuccessStats(long startNanos) {
+    this.renameObjectSuccess.incr();
+    this.renameObjectSuccessLatencyNs.add(Time.monotonicNowNanos() - startNanos);
+  }
+
+  public void updateRenameObjectFailureStats(long startNanos) {
+    this.renameObjectFailure.incr();
+    this.renameObjectFailureLatencyNs.add(Time.monotonicNowNanos() - startNanos);
+  }
+
   public void updateDeleteObjectTaggingSuccessStats(long startNanos) {
     this.deleteObjectTaggingSuccess.incr();
     this.deleteObjectTaggingSuccessLatencyNs.add(Time.monotonicNowNanos() - startNanos);
@@ -954,6 +976,14 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
 
   public long getPutObjectTaggingFailure() {
     return putObjectTaggingFailure.value();
+  }
+
+  public long getRenameObjectSuccess() {
+    return renameObjectSuccess.value();
+  }
+
+  public long getRenameObjectFailure() {
+    return renameObjectFailure.value();
   }
 
   public long getDeleteObjectTaggingSuccess() {
