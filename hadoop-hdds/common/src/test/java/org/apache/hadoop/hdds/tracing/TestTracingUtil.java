@@ -23,6 +23,7 @@ import static org.apache.hadoop.hdds.tracing.TracingUtil.createProxy;
 import static org.apache.hadoop.hdds.tracing.TracingUtil.exportCurrentSpan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
@@ -44,12 +46,17 @@ import io.opentelemetry.context.Scope;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.trace.ReadableSpan;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.data.LinkData;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
+import io.opentelemetry.sdk.trace.samplers.Sampler;
+import io.opentelemetry.sdk.trace.samplers.SamplingDecision;
+import io.opentelemetry.sdk.trace.samplers.SamplingResult;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -614,7 +621,7 @@ public class TestTracingUtil {
   private static void assertCurrentIsUnsampledParent() {
     assertFalse(Span.current().isRecording());
     assertEquals(PARENT_SPAN_ID, Span.current().getSpanContext().getSpanId());
-    assertEquals(carrier("00"), exportCurrentSpan());
+    assertEquals(TracingUtil.UNSAMPLED_SPAN_AS_STRING, exportCurrentSpan());
   }
 
   @Test
@@ -685,6 +692,78 @@ public class TestTracingUtil {
       }
       assertFalse(Span.current().getSpanContext().isValid());
       assertTrue(collector.getSpans().isEmpty(), () -> "spans: " + collector.getSpans());
+    }
+  }
+
+  @Test
+  public void testExportUnsampledSpanAsConstant() {
+    try (Scope ignored = unsampledContext().makeCurrent()) {
+      assertEquals(TracingUtil.UNSAMPLED_SPAN_AS_STRING, exportCurrentSpan());
+    }
+    try (Scope ignored = spanContext(PARENT_SPAN_ID).makeCurrent()) {
+      assertEquals(carrier("01"), exportCurrentSpan());
+    }
+  }
+
+  @Test
+  public void testImportUnsampledConstantReturnsSharedSpan() {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("unsampled-constant")) {
+      Span span = TracingUtil.importAndCreateSpan("server", TracingUtil.UNSAMPLED_SPAN_AS_STRING, SpanKind.SERVER);
+      assertSame(span, TracingUtil.importAndCreateSpan("other", TracingUtil.UNSAMPLED_SPAN_AS_STRING));
+      assertTrue(span.getSpanContext().isValid());
+      assertFalse(span.getSpanContext().isSampled());
+      assertFalse(span.isRecording());
+      try (Scope ignored = span.makeCurrent()) {
+        TracingUtil.executeInNewSpan("skipped", () -> assertSame(span, Span.current()));
+        assertSame(span, TracingUtil.createInternalSpan("child"));
+        assertEquals(TracingUtil.UNSAMPLED_SPAN_AS_STRING, exportCurrentSpan());
+      } finally {
+        span.end();
+      }
+      assertTrue(collector.getSpans().isEmpty(), () -> "spans: " + collector.getSpans());
+    }
+  }
+
+  @Test
+  public void testUnsampledConstantIsNeverSampledByTraceIdRatio() {
+    Context parent = W3CTraceContextPropagator.getInstance()
+        .extract(Context.root(), TracingUtil.UNSAMPLED_SPAN_AS_STRING, TracingUtil.TextExtractor.INSTANCE);
+    SpanContext parentContext = Span.fromContext(parent).getSpanContext();
+    assertTrue(parentContext.isValid());
+    assertFalse(parentContext.isSampled());
+    SamplingResult result = Sampler.traceIdRatioBased(1.0).shouldSample(parent, parentContext.getTraceId(),
+        "child", SpanKind.INTERNAL, Attributes.empty(), Collections.emptyList());
+    assertEquals(SamplingDecision.DROP, result.getDecision());
+  }
+
+  @Test
+  public void testCreateSpanUnderUnsampledParentKeepsRecordingParentOpen() {
+    Sampler recordOnly = new Sampler() {
+      @Override
+      public SamplingResult shouldSample(Context parentContext, String traceId, String name, SpanKind spanKind,
+          Attributes attributes, List<LinkData> parentLinks) {
+        return SamplingResult.recordOnly();
+      }
+
+      @Override
+      public String getDescription() {
+        return "recordOnly";
+      }
+    };
+    try (SdkTracerProvider provider = SdkTracerProvider.builder().setSampler(recordOnly)
+        .addSpanProcessor(SimpleSpanProcessor.create(SpanExporter.composite())).build()) {
+      Span parent = provider.get("app").spanBuilder("app").startSpan();
+      assertTrue(parent.isRecording());
+      assertFalse(parent.getSpanContext().isSampled());
+      try (Scope ignored = parent.makeCurrent()) {
+        Span child = TracingUtil.createInternalSpan("child");
+        assertNotSame(parent, child);
+        assertFalse(child.isRecording());
+        assertEquals(parent.getSpanContext().getSpanId(), child.getSpanContext().getSpanId());
+        child.end();
+      }
+      assertTrue(parent.isRecording(), "ending the child must not end the parent");
+      parent.end();
     }
   }
 }
