@@ -22,10 +22,13 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NO_S
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import com.google.protobuf.ByteString;
 import java.io.IOException;
@@ -50,6 +53,7 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.BucketVersioningStatus;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
@@ -66,6 +70,7 @@ import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests S3 Multipart Upload Complete request.
@@ -144,6 +149,57 @@ public class TestS3MultipartUploadCompleteRequest
         .build();
     OMClientResponse success = getS3MultipartUploadCompleteReq(nonMatching).validateAndUpdateCache(ozoneManager, 7L);
     assertEquals(OzoneManagerProtocolProtos.Status.OK, success.getOMResponse().getStatus());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testCompleteOverADeleteMarkerIsNotAMarker(boolean ifAbsent) throws Exception {
+    // S3-compatible versioning is not available on FSO buckets.
+    assumeFalse(getBucketLayout().isFileSystemOptimized());
+    String volumeName = UUID.randomUUID().toString();
+    String bucketName = UUID.randomUUID().toString();
+    String keyName = getKeyName();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
+    omMetadataManager.getBucketTable().addCacheEntry(new CacheKey<>(bucketKey), CacheValue.get(1L,
+        omMetadataManager.getBucketTable().get(bucketKey).toBuilder()
+            .setVersioningStatus(BucketVersioningStatus.ENABLED).build()));
+    OmKeyInfo marker = OMRequestTestUtils.createOmKeyInfo(
+            volumeName, bucketName, keyName, RatisReplicationConfig.getInstance(ONE))
+        .setOwnerName("marker-owner")
+        .setCreationTime(1L)
+        .setVersionId(100L)
+        .setDeleteMarker(true)
+        .build();
+    omMetadataManager.getKeyTable(getBucketLayout()).put(getOzoneDBKey(volumeName, bucketName, keyName), marker);
+
+    OMRequest initiate = doPreExecuteInitiateMPU(volumeName, bucketName, keyName);
+    String uploadID = getS3InitiateMultipartUploadReq(initiate).validateAndUpdateCache(ozoneManager, 4L)
+        .getOMResponse().getInitiateMultiPartUploadResponse().getMultipartUploadID();
+    long clientID = Time.now();
+    OMRequest commit = doPreExecuteCommitMPU(volumeName, bucketName, keyName, clientID, uploadID, 1);
+    addKeyToTable(volumeName, bucketName, keyName, clientID);
+    getS3MultipartUploadCommitReq(commit).validateAndUpdateCache(ozoneManager, 5L);
+    String partETag = commit.getCommitMultiPartUploadRequest().getKeyArgs().getMetadataList().stream()
+        .filter(kv -> kv.getKey().equals(OzoneConsts.ETAG)).findFirst().get().getValue();
+    OMRequest complete = doPreExecuteCompleteMPU(volumeName, bucketName, keyName, uploadID,
+        Collections.singletonList(Part.newBuilder().setETag(partETag).setPartName(partETag).setPartNumber(1).build()));
+    if (ifAbsent) {
+      complete = complete.toBuilder().setCompleteMultiPartUploadRequest(
+          complete.getCompleteMultiPartUploadRequest().toBuilder().setKeyArgs(
+              complete.getCompleteMultiPartUploadRequest().getKeyArgs().toBuilder()
+                  .setExpectedDataGeneration(OzoneConsts.EXPECTED_GEN_CREATE_IF_ABSENT)))
+          .build();
+    }
+    OMClientResponse response = getS3MultipartUploadCompleteReq(complete).validateAndUpdateCache(ozoneManager, 6L);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+
+    OmKeyInfo completed = omMetadataManager.getKeyTable(getBucketLayout())
+        .get(getOzoneDBKey(volumeName, bucketName, keyName));
+    assertFalse(completed.isDeleteMarker());
+    assertNotEquals("marker-owner", completed.getOwnerName());
+    assertNotEquals(1L, completed.getCreationTime());
+    assertEquals(100L, completed.getVersionId());
   }
 
   @Test

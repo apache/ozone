@@ -1523,6 +1523,13 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
               !openKeyInfo.getMetadata().containsKey(OzoneConsts.LEASE_RECOVERY)) {
             // add hsync'ed keys
             final OmKeyInfo info = kt.get(openKey.getKeyTableDBKey());
+            if (!isHsyncedBy(info, openKey.getClientId())) {
+              // The hsync'ed key was renamed, so this record, if any, is not what the client wrote. Committing would
+              // overwrite it, and deleting the open key would reclaim blocks the renamed key still references.
+              LOG.warn("Skip expired hsync open key {}: its key is no longer at {}", dbOpenKeyName,
+                  openKey.getKeyTableDBKey());
+              continue;
+            }
             // Set keyName from openFileTable which contains keyName with full path like(/a/b/c/d/e/file1),
             // which is required in commit key request.
             // Whereas fileTable contains only leaf in keyName(like file1) and so cannot be used in commit request.
@@ -1550,6 +1557,11 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
     }
 
     return expiredKeys;
+  }
+
+  private static boolean isHsyncedBy(OmKeyInfo keyInfo, long clientId) {
+    return keyInfo != null
+        && String.valueOf(clientId).equals(keyInfo.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID));
   }
 
   @Override

@@ -1624,6 +1624,19 @@ public abstract class OMKeyRequest extends OMClientRequest {
   }
 
   /**
+   * Rejects a rename on a bucket with S3-compatible versioning enabled. A rename moves only the current version, so
+   * the noncurrent versions would stay under the old name and could be replaced by those of a key renamed to it.
+   */
+  protected static void checkRenameSupported(OMMetadataManager omMetadataManager, String volume, String bucket)
+      throws OMException {
+    OmBucketInfo bucketInfo = getBucketInfo(omMetadataManager, volume, bucket);
+    if (bucketInfo != null && bucketInfo.isS3VersioningEnabled()) {
+      throw new OMException("Rename is not supported on bucket " + bucket + " with versioning enabled",
+          OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
+  }
+
+  /**
    * Returns the record to keep in the versionedKeyTable for a superseded current version. A record written before
    * versioning was enabled carries no versionId and becomes the key's null version. A noncurrent version is no longer
    * written by an hsync client, so it does not refer to that client's open key.

@@ -507,8 +507,9 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
     OzoneManagerProtocolProtos.KeyInfo partKeyInfo =
         partKeyInfoMap.lastEntry().getPartKeyInfo();
 
-    OmKeyInfo omKeyInfo = getOmKeyInfoFromKeyTable(ozoneKey, keyName,
+    OmKeyInfo currentVersion = getOmKeyInfoFromKeyTable(ozoneKey, keyName,
             omMetadataManager);
+    OmKeyInfo omKeyInfo = ignoreDeleteMarker(currentVersion);
     OmKeyInfo.Builder builder;
     if (omKeyInfo == null) {
       // This is a newly added key, it does not have any versions.
@@ -534,6 +535,10 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
           .addMetadata(OzoneConsts.ETAG,
               multipartUploadedKeyHash(partKeyInfoMap, partsList))
           .setOwnerName(keyArgs.getOwnerName());
+      if (currentVersion != null) {
+        // Over a delete marker only the versionId carries over, as it does when completing over an object.
+        builder.setVersionId(currentVersion.getVersionId());
+      }
     } else {
       OmKeyInfo dbOpenKeyInfo = getOmKeyInfoFromOpenKeyTable(multipartOpenKey,
           keyName, omMetadataManager);

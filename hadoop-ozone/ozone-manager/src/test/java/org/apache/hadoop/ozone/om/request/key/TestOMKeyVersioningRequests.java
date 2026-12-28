@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -63,6 +64,10 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteK
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeyRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeysArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeysMap;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeysRequest;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.ozone.security.acl.OzoneObjInfo;
@@ -1235,5 +1240,70 @@ public class TestOMKeyVersioningRequests extends OMKeyRequestTests {
 
     OMException notFound = assertThrows(OMException.class, () -> keyManager.checkAccess(key, context));
     assertEquals(OMException.ResultCodes.KEY_NOT_FOUND, notFound.getResult());
+  }
+
+  private int expiredHsyncKeys() throws Exception {
+    return omMetadataManager.getExpiredOpenKeys(Duration.ofDays(1), 10, getBucketLayout(), Duration.ZERO)
+        .getHsyncKeys().size();
+  }
+
+  /**
+   * An hsync open key stays under the old name when its key is renamed, which can happen before versioning is enabled.
+   * Cleanup must not commit it over whatever the old name holds now.
+   */
+  @Test
+  public void testCleanupSkipsTheOpenKeyOfARenamedHsyncKey() throws Exception {
+    setupVersionedBucket();
+    String dbOpenKey = seedHsyncedCurrentVersion(clientID);
+    assertEquals(1, expiredHsyncKeys());
+
+    String ozoneKey = omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
+    OmKeyInfo renamed = currentVersion();
+    omMetadataManager.getKeyTable(getBucketLayout()).delete(ozoneKey);
+    omMetadataManager.getKeyTable(getBucketLayout()).put(
+        omMetadataManager.getOzoneKey(volumeName, bucketName, keyName + "-renamed"), renamed);
+    assertEquals(0, expiredHsyncKeys());
+
+    deleteAt(200L, PROPOSED);
+    assertTrue(currentVersion().isDeleteMarker());
+    assertEquals(0, expiredHsyncKeys());
+    // Its blocks are still referenced by the renamed key, so the open key is not reclaimed either.
+    OmKeyInfo openKey = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenKey);
+    assertFalse(openKey.getMetadata().containsKey(OzoneConsts.DELETED_HSYNC_KEY));
+  }
+
+  @Test
+  public void testRenameIsRejectedOnAVersionedBucket() throws Exception {
+    setupVersionedBucket();
+    seedCurrentVersion(100L);
+    String toKeyName = keyName + "-renamed";
+
+    OMRequest rename = OMRequest.newBuilder()
+        .setCmdType(OzoneManagerProtocolProtos.Type.RenameKey)
+        .setClientId(UUID.randomUUID().toString())
+        .setRenameKeyRequest(RenameKeyRequest.newBuilder()
+            .setKeyArgs(KeyArgs.newBuilder()
+                .setVolumeName(volumeName).setBucketName(bucketName).setKeyName(keyName))
+            .setToKeyName(toKeyName))
+        .build();
+    assertEquals(OzoneManagerProtocolProtos.Status.NOT_SUPPORTED_OPERATION,
+        new OMKeyRenameRequest(rename, getBucketLayout()).validateAndUpdateCache(ozoneManager, 200L)
+            .getOMResponse().getStatus());
+
+    OMRequest batchRename = OMRequest.newBuilder()
+        .setCmdType(OzoneManagerProtocolProtos.Type.RenameKeys)
+        .setClientId(UUID.randomUUID().toString())
+        .setRenameKeysRequest(RenameKeysRequest.newBuilder()
+            .setRenameKeysArgs(RenameKeysArgs.newBuilder()
+                .setVolumeName(volumeName).setBucketName(bucketName)
+                .addRenameKeysMap(RenameKeysMap.newBuilder().setFromKeyName(keyName).setToKeyName(toKeyName))))
+        .build();
+    assertEquals(OzoneManagerProtocolProtos.Status.NOT_SUPPORTED_OPERATION,
+        new OMKeysRenameRequest(batchRename, getBucketLayout()).validateAndUpdateCache(ozoneManager, 300L)
+            .getOMResponse().getStatus());
+
+    assertNotNull(currentVersion());
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(
+        omMetadataManager.getOzoneKey(volumeName, bucketName, toKeyName)));
   }
 }
