@@ -55,7 +55,7 @@ import org.slf4j.LoggerFactory;
  * Handles the GetObjectAttributes S3 API ({@code GET /{bucket}/{key}?attributes}).
  *
  * <p>Returns selected metadata about an object without transferring the object body.
- * Supported attributes: {@code ETag}, {@code ObjectSize}, {@code StorageClass}, {@code ObjectParts}.
+ * Supported attributes: {@code ETag}, {@code Checksum}, {@code ObjectSize}, {@code StorageClass}, {@code ObjectParts}.
  *
  * <p>For general-purpose buckets, individual {@code Part} elements under {@code ObjectParts}
  * are omitted unless an additional checksum is stored on the object, matching AWS S3 behavior.

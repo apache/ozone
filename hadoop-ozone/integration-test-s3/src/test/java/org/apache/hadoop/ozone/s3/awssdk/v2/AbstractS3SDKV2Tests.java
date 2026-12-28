@@ -633,7 +633,7 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertNull(s3Client.headObject(b -> b.bucket(bucketName).key(keyName).partNumber(1)
         .checksumMode(ChecksumMode.ENABLED)).checksumType());
     Checksum attribute = s3Client.getObjectAttributes(b -> b.bucket(bucketName).key(keyName)
-        .objectAttributes(ObjectAttributes.CHECKSUM)).checksum();
+        .objectAttributes(ObjectAttributes.CHECKSUM, ObjectAttributes.OBJECT_PARTS)).checksum();
     assertEquals(checksum, attribute.checksumCRC32C());
     assertEquals(ChecksumType.FULL_OBJECT, attribute.checksumType());
 

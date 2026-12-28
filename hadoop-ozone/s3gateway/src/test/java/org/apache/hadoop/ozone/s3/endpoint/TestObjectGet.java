@@ -170,7 +170,8 @@ public class TestObjectGet {
       "UNKNOWN:AAAAAA==, ENABLED, null, null"
   })
   void testGetStoredChecksum(String stored, String mode, String range, String expected) throws Exception {
-    ((OzoneBucketStub) bucket).putKeyMetadataForTest(KEY_NAME, ObjectChecksum.METADATA_KEY, stored);
+    // The name is stored with the object, so it must not change after a release.
+    ((OzoneBucketStub) bucket).putKeyMetadataForTest(KEY_NAME, "ozone-s3-internal-checksum-full-object", stored);
     when(headers.getHeaderString("x-amz-checksum-mode")).thenReturn(mode);
     when(headers.getHeaderString(RANGE_HEADER)).thenReturn(range);
 

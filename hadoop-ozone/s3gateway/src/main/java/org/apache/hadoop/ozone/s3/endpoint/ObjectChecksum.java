@@ -41,10 +41,10 @@ import org.apache.hadoop.ozone.s3.TrailerHeader;
 public final class ObjectChecksum {
 
   /**
-   * The key metadata that stores the checksum as {@code <algorithm>:<Base64 value>}. A user metadata key can never be
-   * equal to it, because a header name cannot contain {@code ':'}.
+   * The key metadata that stores the checksum as {@code <algorithm>:<Base64 value>}. It must also be a valid header
+   * name, because the gateways of older releases return it as {@code x-amz-meta-*}.
    */
-  static final String METADATA_KEY = RESERVED_USER_METADATA_KEY_PREFIX + "checksum:full-object";
+  static final String METADATA_KEY = RESERVED_USER_METADATA_KEY_PREFIX + "checksum-full-object";
 
   private static final String FULL_OBJECT = "FULL_OBJECT";
 
