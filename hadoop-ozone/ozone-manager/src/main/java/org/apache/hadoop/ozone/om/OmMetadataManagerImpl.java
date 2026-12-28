@@ -848,7 +848,9 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
       // Check in the table
       return !isKeyPresentInTable(keyPrefix, dirTable);
     }
-    return true;
+    // A noncurrent version left without a current key still keeps the bucket from being deleted.
+    return !isKeyPresentInTableCache(keyPrefix, versionedKeyTable)
+        && !isKeyPresentInTable(keyPrefix, versionedKeyTable);
   }
 
   /**

@@ -41,6 +41,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteB
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests OMBucketDeleteRequest class which handles DeleteBucket request.
@@ -159,6 +161,29 @@ public class TestOMBucketDeleteRequest extends BucketRequestTests {
         omClientResponse.getOMResponse().getStatus());
     assertNull(omMetadataManager.getBucketTable().get(
         omMetadataManager.getBucketKey(volumeName, bucketName)));
+  }
+
+  /** A noncurrent version can be left without a current key, and still keeps the bucket from being deleted. */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testBucketWithOnlyNoncurrentVersionsIsNotEmpty(boolean cached) throws Exception {
+    String volumeName = UUID.randomUUID().toString();
+    String bucketName = UUID.randomUUID().toString();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager);
+    OmKeyInfo version = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, "key",
+        RatisReplicationConfig.getInstance(ONE)).build();
+    String versionedKey = omMetadataManager.getVersionedOzoneKey(volumeName, bucketName, "key", 100L);
+    if (cached) {
+      omMetadataManager.getVersionedKeyTable().addCacheEntry(versionedKey, version, 1L);
+    } else {
+      omMetadataManager.getVersionedKeyTable().put(versionedKey, version);
+    }
+
+    OMClientResponse response = new OMBucketDeleteRequest(createDeleteBucketRequest(volumeName, bucketName))
+        .validateAndUpdateCache(ozoneManager, 2L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.BUCKET_NOT_EMPTY, response.getOMResponse().getStatus());
+    assertNotNull(omMetadataManager.getBucketTable().get(omMetadataManager.getBucketKey(volumeName, bucketName)));
   }
 
   private OMRequest createDeleteBucketRequest(String volumeName,

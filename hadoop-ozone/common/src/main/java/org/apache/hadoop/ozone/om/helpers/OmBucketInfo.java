@@ -211,6 +211,16 @@ public final class OmBucketInfo extends WithObjectID implements Auditable, CopyO
   }
 
   /**
+   * Whether S3-compatible versioning is or was in effect, so that the bucket can hold noncurrent versions. Suspending
+   * versioning keeps the versions that exist.
+   * @return whether the versionedKeyTable can have records of this bucket
+   */
+  public boolean hasEverBeenVersioned() {
+    return getVersioningStatus() != BucketVersioningStatus.UNVERSIONED
+        && bucketLayout == BucketLayout.OBJECT_STORE;
+  }
+
+  /**
    * Returns the type of storage to be used.
    * @return StorageType
    */

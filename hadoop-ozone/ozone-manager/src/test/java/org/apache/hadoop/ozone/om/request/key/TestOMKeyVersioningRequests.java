@@ -75,6 +75,8 @@ import org.apache.hadoop.ozone.security.acl.RequestContext;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * Tests the S3-compatible versioning behaviour of key writes on a
@@ -1272,9 +1274,13 @@ public class TestOMKeyVersioningRequests extends OMKeyRequestTests {
     assertFalse(openKey.getMetadata().containsKey(OzoneConsts.DELETED_HSYNC_KEY));
   }
 
-  @Test
-  public void testRenameIsRejectedOnAVersionedBucket() throws Exception {
+  @ParameterizedTest
+  @EnumSource(value = BucketVersioningStatus.class, names = {"ENABLED", "SUSPENDED"})
+  public void testRenameIsRejectedOnAVersionedBucket(BucketVersioningStatus status) throws Exception {
     setupVersionedBucket();
+    String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
+    omMetadataManager.getBucketTable().addCacheEntry(new CacheKey<>(bucketKey), CacheValue.get(2L,
+        omMetadataManager.getBucketTable().get(bucketKey).toBuilder().setVersioningStatus(status).build()));
     seedCurrentVersion(100L);
     String toKeyName = keyName + "-renamed";
 

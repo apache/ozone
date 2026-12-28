@@ -1624,14 +1624,15 @@ public abstract class OMKeyRequest extends OMClientRequest {
   }
 
   /**
-   * Rejects a rename on a bucket with S3-compatible versioning enabled. A rename moves only the current version, so
-   * the noncurrent versions would stay under the old name and could be replaced by those of a key renamed to it.
+   * Rejects a rename on a bucket that has or had S3-compatible versioning enabled. A rename moves only the current
+   * version, so the noncurrent versions would stay under the old name and could be replaced by those of a key renamed
+   * to it.
    */
   protected static void checkRenameSupported(OMMetadataManager omMetadataManager, String volume, String bucket)
       throws OMException {
     OmBucketInfo bucketInfo = getBucketInfo(omMetadataManager, volume, bucket);
-    if (bucketInfo != null && bucketInfo.isS3VersioningEnabled()) {
-      throw new OMException("Rename is not supported on bucket " + bucket + " with versioning enabled",
+    if (bucketInfo != null && bucketInfo.hasEverBeenVersioned()) {
+      throw new OMException("Rename is not supported on bucket " + bucket + " as versioning has been enabled on it",
           OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
     }
   }
