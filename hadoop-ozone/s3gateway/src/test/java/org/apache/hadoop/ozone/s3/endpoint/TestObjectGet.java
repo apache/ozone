@@ -164,12 +164,15 @@ public class TestObjectGet {
   @ParameterizedTest
   @CsvSource(nullValues = "null", value = {
       // stored, x-amz-checksum-mode, Range, expected
-      "CRC32C:AAAAAA==, ENABLED, null, AAAAAA==",
-      "CRC32C:AAAAAA==, null, null, null",
-      "CRC32C:AAAAAA==, ENABLED, bytes=0-9, null",
-      "UNKNOWN:AAAAAA==, ENABLED, null, null"
+      "CRC32C:AAAAAA==:etag, ENABLED, null, AAAAAA==",
+      "CRC32C:AAAAAA==:etag, null, null, null",
+      "CRC32C:AAAAAA==:etag, ENABLED, bytes=0-9, null",
+      "UNKNOWN:AAAAAA==:etag, ENABLED, null, null",
+      // An older gateway stored the metadata of other content, sent back by a client.
+      "CRC32C:AAAAAA==:other, ENABLED, null, null"
   })
   void testGetStoredChecksum(String stored, String mode, String range, String expected) throws Exception {
+    ((OzoneBucketStub) bucket).putKeyMetadataForTest(KEY_NAME, OzoneConsts.ETAG, "etag");
     // The name is stored with the object, so it must not change after a release.
     ((OzoneBucketStub) bucket).putKeyMetadataForTest(KEY_NAME, "ozone-s3-internal-checksum-full-object", stored);
     when(headers.getHeaderString("x-amz-checksum-mode")).thenReturn(mode);

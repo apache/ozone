@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static org.apache.hadoop.ozone.OzoneConsts.ETAG;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CHECKSUM_TYPE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RESERVED_USER_METADATA_KEY_PREFIX;
 
@@ -41,8 +42,9 @@ import org.apache.hadoop.ozone.s3.TrailerHeader;
 public final class ObjectChecksum {
 
   /**
-   * The key metadata that stores the checksum as {@code <algorithm>:<Base64 value>}. It must also be a valid header
-   * name, because the gateways of older releases return it as {@code x-amz-meta-*}.
+   * The key metadata that stores the checksum as {@code <algorithm>:<Base64 value>:<ETag>}. It must also be a valid
+   * header name, because the gateways of older releases return it as {@code x-amz-meta-*}. A client can send it back to
+   * them with other content, so the checksum is only valid for the content with this ETag.
    */
   static final String METADATA_KEY = RESERVED_USER_METADATA_KEY_PREFIX + "checksum-full-object";
 
@@ -60,6 +62,14 @@ public final class ObjectChecksum {
     this.value = value;
   }
 
+  /**
+   * Whether {@code name} is the key of the stored checksum. Clients can send it as user metadata after reading it from
+   * a gateway of an older release, and some of them change its case.
+   */
+  static boolean isMetadataKey(String name) {
+    return METADATA_KEY.equalsIgnoreCase(name);
+  }
+
   /** @return the checksum verified while {@code body} was read, or null if it has no checksum trailer. */
   static ObjectChecksum fromBody(MultiDigestInputStream body) {
     InputStream chunks = body.getWrappedStream();
@@ -69,19 +79,21 @@ public final class ObjectChecksum {
         ((AwsChunkedInputStream) chunks).getTrailerHeader(), Base64.getEncoder().encodeToString(checksum));
   }
 
-  /** @return the stored checksum, or null if there is none or its algorithm is not known to this version. */
+  /** @return the checksum stored for this content, or null if there is none or its algorithm is not known. */
   static ObjectChecksum fromMetadata(Map<String, String> metadata) {
-    String stored = metadata.get(METADATA_KEY);
-    TrailerHeader algorithm = EnumUtils.getEnum(TrailerHeader.class, StringUtils.substringBefore(stored, ":"));
-    return algorithm == null || algorithm == TrailerHeader.NONE ? null
-        : new ObjectChecksum(algorithm, StringUtils.substringAfter(stored, ":"));
+    String[] stored = StringUtils.split(metadata.get(METADATA_KEY), ':');
+    if (stored == null || stored.length != 3 || !stored[2].equals(metadata.get(ETAG))) {
+      return null;
+    }
+    TrailerHeader algorithm = EnumUtils.getEnum(TrailerHeader.class, stored[0]);
+    return algorithm == null || algorithm == TrailerHeader.NONE ? null : new ObjectChecksum(algorithm, stored[1]);
   }
 
-  /** Stores the checksum verified while {@code body} was read, if any. Call after the body is fully read. */
+  /** Stores the checksum verified while {@code body} was read, if any. Call after the ETag is stored. */
   static void store(MultiDigestInputStream body, Map<String, String> metadata) {
     ObjectChecksum checksum = fromBody(body);
     if (checksum != null) {
-      metadata.put(METADATA_KEY, checksum.algorithm + ":" + checksum.value);
+      metadata.put(METADATA_KEY, checksum.algorithm + ":" + checksum.value + ":" + metadata.get(ETAG));
     }
   }
 

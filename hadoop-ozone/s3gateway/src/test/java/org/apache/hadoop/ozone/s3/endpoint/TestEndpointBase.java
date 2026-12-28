@@ -82,6 +82,8 @@ public class TestEndpointBase {
     when(key.getMetadata()).thenReturn(Map.of(
         RESERVED_USER_METADATA_KEY_PREFIX + "multipart-upload-id", "upload-id",
         RESERVED_USER_METADATA_KEY_PREFIX + "multipart-parts", "parts-hash",
+        // as stored by an older gateway for a client that changes the case of header names
+        "Ozone-S3-Internal-Checksum-Full-Object", "CRC32C:AAAAAA==:etag",
         EndpointBase.ETAG_CUSTOM, "user-etag",
         "custom-key", "custom-value"));
     EndpointBase endpoint = new EndpointBase() { };
@@ -245,6 +247,16 @@ public class TestEndpointBase {
         .getCustomMetadataFromHeaders(s3requestHeaders));
     assertThat(e.getCode()).contains(INVALID_ARGUMENT.getCode());
     assertThat(e.getErrorMessage()).contains(RESERVED_USER_METADATA_KEY_PREFIX);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"ozone-s3-internal-checksum-full-object", "Ozone-S3-Internal-Checksum-Full-Object"})
+  void testChecksumReturnedByOlderGatewayIsIgnored(String metadataKey) throws Exception {
+    MultivaluedMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+    requestHeaders.add(CUSTOM_METADATA_HEADER_PREFIX + metadataKey, "CRC32C:AAAAAA==:etag");
+    requestHeaders.add(CUSTOM_METADATA_HEADER_PREFIX + "owner", "me");
+
+    assertEquals(Map.of("owner", "me"), new EndpointBase() { }.getCustomMetadataFromHeaders(requestHeaders));
   }
 
   @Test
