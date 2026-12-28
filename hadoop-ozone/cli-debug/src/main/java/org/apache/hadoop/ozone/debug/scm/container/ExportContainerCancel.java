@@ -30,9 +30,9 @@ import picocli.CommandLine;
 @CommandLine.Command(
     name = "cancel",
     description = {"Cancel a container ID export job on the SCM leader. Without --job-id, cancels the running one "
-          + "(only one export runs at a time). The SCM stops listing containers at its next check and keeps the "
-          + "container IDs written so far in a TAR on the SCM leader, like a finished export. "
-          + "A job that already finished is left as it is."})
+          + "(only one export runs at a time). The SCM stops listing containers at the end of the chunk it is "
+          + "scanning and keeps the container IDs written so far in a TAR on the SCM leader, like a finished export. "
+          + "A job that already finished scanning is left as it is."})
 public class ExportContainerCancel extends AbstractSubcommand implements Callable<Void> {
 
   @CommandLine.Mixin
@@ -47,12 +47,23 @@ public class ExportContainerCancel extends AbstractSubcommand implements Callabl
   @Override
   public Void call() throws Exception {
     try (ScmClient client = scmOption.createScmClient()) {
-      final GetContainerIdExportStatusResponseProto status = client.cancelContainerIdExport(jobId);
-      final String id = status.getJobId();
+      String id = jobId;
+      if (id == null || id.isEmpty()) {
+        // The cancel request always names its job, so that a retried request can only ever reach this job.
+        id = client.getContainerIdExportStatus("").getJobId();
+        out().printf("Cancelling the running container ID export job %s.%n", id);
+      }
+      final GetContainerIdExportStatusResponseProto status = client.cancelContainerIdExport(id);
       switch (status.getState()) {
       case RUNNING:
-        out().printf("Cancel requested for container ID export job %s. The job stops shortly and keeps the IDs "
-            + "written so far. Check with: ozone debug scm container export status --job-id %s%n", id, id);
+        if (status.getArchiving()) {
+          out().printf("Container ID export job %s has finished scanning and is writing its TAR, so the cancel has "
+              + "no effect: the job will finish successfully.%n", id);
+        } else {
+          out().printf("Cancel requested for container ID export job %s. The job stops at the end of the chunk it "
+              + "is scanning and keeps the IDs written so far, unless it finishes scanning first and then "
+              + "completes successfully. Check with: ozone debug scm container export status --job-id %s%n", id, id);
+        }
         break;
       case CANCELLED:
         out().printf("Container ID export job %s is cancelled.%n", id);

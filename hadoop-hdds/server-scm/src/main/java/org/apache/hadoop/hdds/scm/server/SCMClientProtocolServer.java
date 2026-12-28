@@ -1814,14 +1814,18 @@ public class SCMClientProtocolServer implements
   public GetContainerIdExportStatusResponseProto getContainerIdExportStatus(String jobId) throws IOException {
     getScm().checkAdminAccess(getRemoteUser(), true);
     final Map<String, String> auditMap = Maps.newHashMap();
-    auditMap.put("jobId", jobId);
-    final GetContainerIdExportStatusResponseProto jobStatus =
-        scm.getContainerExportManager().getContainerExportStatus(jobId);
+    final boolean runningJob = jobId == null || jobId.isEmpty();
+    auditMap.put("jobId", String.valueOf(jobId));
+    final GetContainerIdExportStatusResponseProto jobStatus = runningJob
+        ? scm.getContainerExportManager().getRunningContainerExportStatus()
+        : scm.getContainerExportManager().getContainerExportStatus(jobId);
     if (jobStatus == null) {
-      final IOException ex = exportJobNotFound(jobId);
+      final IOException ex = runningJob ? noExportRunning() : exportJobNotFound(jobId);
       AUDIT.logReadFailure(buildAuditMessageForFailure(SCMAction.GET_CONTAINER_ID_EXPORT_STATUS, auditMap, ex));
       throw ex;
     }
+    // For the running job, the audit record names the job that was found.
+    auditMap.put("jobId", jobStatus.getJobId());
     AUDIT.logReadSuccess(buildAuditMessageForSuccess(SCMAction.GET_CONTAINER_ID_EXPORT_STATUS, auditMap));
     return withScmIdentity(jobStatus);
   }
@@ -1830,19 +1834,26 @@ public class SCMClientProtocolServer implements
   public GetContainerIdExportStatusResponseProto cancelContainerIdExport(String jobId) throws IOException {
     getScm().checkAdminAccess(getRemoteUser(), false);
     final Map<String, String> auditMap = Maps.newHashMap();
-    auditMap.put("jobId", jobId);
+    auditMap.put("jobId", String.valueOf(jobId));
+    if (jobId == null || jobId.isEmpty()) {
+      final IOException ex = new NonRetriableException("A job ID is required to cancel a container ID export.");
+      AUDIT.logWriteFailure(buildAuditMessageForFailure(SCMAction.CANCEL_CONTAINER_ID_EXPORT, auditMap, ex));
+      throw ex;
+    }
     final GetContainerIdExportStatusResponseProto jobStatus =
         scm.getContainerExportManager().cancelContainerExport(jobId);
     if (jobStatus == null) {
-      final IOException ex = jobId == null || jobId.isEmpty()
-          ? new NonRetriableException("No container ID export is running on this SCM. Only the SCM leader runs "
-              + "exports; if the export was submitted before a leader change, it is gone.")
-          : exportJobNotFound(jobId);
+      final IOException ex = exportJobNotFound(jobId);
       AUDIT.logWriteFailure(buildAuditMessageForFailure(SCMAction.CANCEL_CONTAINER_ID_EXPORT, auditMap, ex));
       throw ex;
     }
     AUDIT.logWriteSuccess(buildAuditMessageForSuccess(SCMAction.CANCEL_CONTAINER_ID_EXPORT, auditMap));
     return withScmIdentity(jobStatus);
+  }
+
+  private static IOException noExportRunning() {
+    return new NonRetriableException("No container ID export is running on this SCM. Only the SCM leader runs "
+        + "exports; if the export was submitted before a leader change, it is gone.");
   }
 
   /**

@@ -56,6 +56,9 @@ public class ExportContainerStatus extends AbstractSubcommand implements Callabl
   static void printStatus(PrintStream out, GetContainerIdExportStatusResponseProto status) {
     out.printf("jobId=%s%n", status.getJobId());
     out.printf("state=%s%n", status.getState());
+    if (status.getArchiving()) {
+      out.println("archiving=true");
+    }
     if (status.hasLifecycleState()) {
       out.printf("lifecycleState=%s%n", status.getLifecycleState());
     }

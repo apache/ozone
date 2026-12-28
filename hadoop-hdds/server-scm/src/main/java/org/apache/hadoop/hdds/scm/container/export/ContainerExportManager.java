@@ -20,11 +20,13 @@ package org.apache.hadoop.hdds.scm.container.export;
 import static org.apache.hadoop.hdds.scm.container.export.ExportLimits.DEFAULT_BATCH_SIZE;
 import static org.apache.hadoop.hdds.scm.container.export.ExportLimits.DEFAULT_PART_SIZE;
 import static org.apache.hadoop.hdds.scm.container.export.ExportLimits.MAX_PARTS;
+import static org.apache.hadoop.hdds.scm.container.export.ExportLimits.MAX_SCANNED_PER_LOCK;
 
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.List;
@@ -42,10 +44,12 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.LifeCycleState;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
+import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerManager;
 import org.apache.hadoop.hdds.scm.container.SimplifiedContainerHealthStateForReporting;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.ha.NonRetriableException;
+import org.apache.hadoop.util.Time;
 import org.apache.ratis.util.Preconditions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -86,6 +90,7 @@ public class ContainerExportManager {
   private final ExportSizing defaultSizing;
   private final int maxRetained;
   private final int maxParts;
+  private int scanChunkSize = MAX_SCANNED_PER_LOCK;
   // Both deque are only touched by the single worker thread, and by start() before any job is submitted.
   private final Deque<ExportJob.Id> finishedJobIds = new ArrayDeque<>();
   private final Deque<String> completedArchiveNames = new ArrayDeque<>();
@@ -238,7 +243,7 @@ public class ContainerExportManager {
     }
     if (!status.isDone()) {
       return builder.setState(GetContainerIdExportStatusResponseProto.ExecutionState.RUNNING)
-          .setIdsWritten(job.getIdsWritten()).build();
+          .setIdsWritten(job.getIdsWritten()).setArchiving(job.isArchiving()).build();
     }
     final Throwable failure = status.getException();
     if (failure != null) {
@@ -256,25 +261,33 @@ public class ContainerExportManager {
   }
   
   /**
-   * Asks a job to stop; with no {@code jobId}, the job that is running now. The worker stops listing containers at
-   * its next check and archives the container IDs written so far, and the job then reports CANCELLED with the
-   * archive's path, if any ID was written. A job that already finished, or is already archiving, is left as it is.
+   * Asks a job to stop. The worker stops the scan at the end of the chunk it is looking at, and archives the container
+   * IDs written so far, and the job then reports CANCELLED with the archive's path, if any ID was written. A job whose
+   * scan is already complete, or that is already archiving, is left as it is.
    *
-   * @param jobId the job to cancel, or {@code null} or empty for the running job
-   * @return the job's status at the time of the call, which is still RUNNING while the worker is stopping, or
-   *         {@code null} if the job is unknown, or no job is running when no {@code jobId} is given
+   * @return the job's status at the time of the call, which is still RUNNING while the worker is stopping and
+   * reports {@code archiving} if the cancel has no effect, or {@code null} if the job is unknown
    */
   public GetContainerIdExportStatusResponseProto cancelContainerExport(String jobId) {
-    final boolean runningOnly = jobId == null || jobId.isEmpty();
-    final ExportJob job = runningOnly ? runningJob.get() : jobMap.get(ExportJob.Id.of(jobId));
+    final ExportJob job = jobMap.get(ExportJob.Id.of(jobId));
     if (job == null) {
       return null;
     }
-    if (!job.getStatus().isDone()) {
+    if (!job.getStatus().isDone() && !job.isArchiving()) {
       job.requestCancel();
       LOG.info("Cancel requested for {}", job);
     }
-    return getContainerExportStatus(job.getId().toString());
+    return getContainerExportStatus(jobId);
+  }
+
+  /** @return the status of the job that is running now, or {@code null} if none is. */
+  public GetContainerIdExportStatusResponseProto getRunningContainerExportStatus() {
+    final ExportJob job = runningJob.get();
+    return job == null ? null : getContainerExportStatus(job.getId().toString());
+  }
+
+  void setScanChunkSize(int scanChunkSize) {
+    this.scanChunkSize = scanChunkSize;
   }
 
   ContainerExportMetrics getMetrics() {
@@ -327,12 +340,20 @@ public class ContainerExportManager {
         failure = new InterruptedException("Export cancelled");
         LOG.info("Export {} was cancelled", job);
       } else {
+        job.markArchiving();
+        if (job.isCancelled()) {
+          LOG.info("{} was cancelled: the scan stopped {} ms after the cancel request", job,
+              job.getCancelToScanStopMs());
+        }
         if (idsWritten > 0) {
+          final long archiveStartMs = Time.monotonicNow();
           fileManager.writeArchive(job, isLeaderReady);
-          LOG.info("{} {}: {} ids, archive={}", job, job.isCancelled() ? "cancelled" : "completed", idsWritten,
-              job.getFileName());
+          LOG.info("{} {}: {} ids, archive={}, archiving took {} ms", job,
+              job.isCancelled() ? "cancelled" : "completed", idsWritten, job.getFileName(),
+              Time.monotonicNow() - archiveStartMs);
         } else {
-          LOG.info("{} completed with {} matching containers", job, idsWritten);
+          LOG.info("{} {} with {} matching containers", job, job.isCancelled() ? "cancelled" : "completed",
+              idsWritten);
         }
         fileManager.deleteJobDirectory(job.getId());
         failure = null;
@@ -405,10 +426,6 @@ public class ContainerExportManager {
       if (Thread.interrupted()) {
         return null;
       }
-      if (job.isCancelRequested()) {
-        job.markCancelled();
-        break;
-      }
       if (!isLeaderReady.getAsBoolean()) {
         throw new IOException("SCM lost leadership during " + job);
       }
@@ -419,7 +436,7 @@ public class ContainerExportManager {
         if (batch.isEmpty()) {
           break;
         }
-        cursor = nextCursor(batch);
+        cursor = job.isCancelled() ? null : nextCursor(batch);
       }
 
       if (partNumber > maxParts) {
@@ -437,18 +454,13 @@ public class ContainerExportManager {
         while (idsInCurrentPart < job.getPartSize()
             && (batchIndex < batch.size() || cursor != null)) {
           if (batchIndex >= batch.size()) {
-            if (job.isCancelRequested()) {
-              job.markCancelled();
-              cursor = null;
-              break;
-            }
             batch = fetchContainerIds(job, cursor, idsWritten);
             batchIndex = 0;
             if (batch.isEmpty()) {
               cursor = null;
               break;
             }
-            cursor = nextCursor(batch);
+            cursor = job.isCancelled() ? null : nextCursor(batch);
           }
 
           final ContainerID containerId = batch.get(batchIndex++);
@@ -498,6 +510,27 @@ public class ContainerExportManager {
       }
       count = (int) Math.min(count, remaining);
     }
-    return containerManager.getContainerIDs(cursor, count, job.getLifeCycleState(), job.getHealthState());
+    final List<ContainerID> ids = new ArrayList<>(Math.min(count, 1024));
+    ContainerID next = cursor;
+    while (next != null && ids.size() < count) {
+      // Asked only while more IDs are needed, so a job that has all the rows it was asked for is not cancelled.
+      if (job.stopScanOnCancel()) {
+        break;
+      }
+      final List<ContainerInfo> chunk = job.getLifeCycleState() == null
+          ? containerManager.getContainers(next, scanChunkSize)
+          : containerManager.getContainers(next, scanChunkSize, job.getLifeCycleState());
+      for (ContainerInfo info : chunk) {
+        if (job.getHealthState() == null || info.getSimplifiedHealthStateForReporting() == job.getHealthState()) {
+          ids.add(info.containerID());
+          if (ids.size() == count) {
+            return ids;
+          }
+        }
+      }
+      next = chunk.size() < scanChunkSize ? null
+          : ContainerID.valueOf(chunk.get(chunk.size() - 1).containerID().getId() + 1);
+    }
+    return ids;
   }
 }

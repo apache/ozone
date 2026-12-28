@@ -43,8 +43,8 @@ public final class ExportJob {
   private final ContainerID startContainerId;
   private final ExportSizing sizing;
   private final String requestId;
-  /** The .tar.gz output path, fixed at job creation; used by the worker to write the archive. */
-  private final String fileName;
+  /** The .tar.gz file name, set at job creation and changed once if the job is cancelled, which makes it partial. */
+  private volatile String fileName;
 
   private final CompletableFuture<Long> idsWrittenFuture = new CompletableFuture<>();
   private final long startMs = Time.monotonicNow();
@@ -53,6 +53,9 @@ public final class ExportJob {
   private volatile long idsWritten;
   private volatile boolean cancelRequested;
   private volatile boolean cancelled;
+  private volatile boolean archiving;
+  private volatile long cancelRequestedMs = -1;
+  private volatile long scanStoppedMs = -1;
 
   /**
    * Unique job identifier.
@@ -217,16 +220,44 @@ public final class ExportJob {
 
   /** Asks the worker to stop listing containers at its next check; what was written so far is archived. */
   void requestCancel() {
+    if (cancelRequestedMs < 0) {
+      cancelRequestedMs = Time.monotonicNow();
+    }
     cancelRequested = true;
+  }
+
+  /** @return the time between the cancel request and the scan stopping, or -1 if the scan was not stopped. */
+  long getCancelToScanStopMs() {
+    return cancelled ? scanStoppedMs - cancelRequestedMs : -1;
   }
 
   boolean isCancelRequested() {
     return cancelRequested;
   }
 
-  /** Set by the worker when it stopped listing early because of a cancel request, so the export is partial. */
-  void markCancelled() {
-    cancelled = true;
+  /**
+   * Asked before each chunk of the container scan, while more containers remain to be looked at. If a cancel was
+   * requested, the scan stops there and the export is partial: the archive may still hold every matching ID if none
+   * of the containers left matched.
+   */
+  boolean stopScanOnCancel() {
+    if (cancelRequested) {
+      if (scanStoppedMs < 0) {
+        scanStoppedMs = Time.monotonicNow();
+      }
+      fileName = ExportFileManager.archiveFileName(scope, jobStartTime, id, true);
+      cancelled = true;
+    }
+    return cancelRequested;
+  }
+
+  /** Set by the worker once the scan is complete, after which a cancel request no longer has an effect. */
+  void markArchiving() {
+    archiving = true;
+  }
+
+  boolean isArchiving() {
+    return archiving;
   }
 
   boolean isCancelled() {

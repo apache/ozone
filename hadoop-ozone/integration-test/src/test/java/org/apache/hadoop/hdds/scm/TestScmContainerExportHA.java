@@ -25,7 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.Collections;
@@ -38,6 +40,7 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos.LifeCycleState;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto.ExecutionState;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
+import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerManager;
 import org.apache.hadoop.hdds.scm.container.export.ContainerExportManager;
 import org.apache.hadoop.hdds.scm.ha.SCMNodeInfo;
@@ -131,8 +134,10 @@ public class TestScmContainerExportHA extends HACluster {
         }
         listing.countDown();
         release.await();
-        return Collections.singletonList(ContainerID.valueOf(1));
-      }).when(heldContainerManager).getContainerIDs(any(), anyInt(), any(), any());
+        final ContainerInfo info = mock(ContainerInfo.class);
+        when(info.containerID()).thenReturn(ContainerID.valueOf(1));
+        return Collections.singletonList(info);
+      }).when(heldContainerManager).getContainers(any(ContainerID.class), anyInt(), any(LifeCycleState.class));
       FieldUtils.writeField(exportManager, "containerManager", heldContainerManager, true);
       try {
         final String jobId = client.submitContainerIdExport(null, LifeCycleState.CLOSED, null, 0, 0, 0, null);

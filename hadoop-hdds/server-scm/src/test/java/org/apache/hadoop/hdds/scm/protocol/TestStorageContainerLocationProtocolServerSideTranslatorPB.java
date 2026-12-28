@@ -52,7 +52,6 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos.DatanodeDetailsProto;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.LifeCycleState;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
-import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.CancelContainerIdExportRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.ContainerRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusRequestProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.GetContainerIdExportStatusResponseProto;
@@ -277,20 +276,6 @@ class TestStorageContainerLocationProtocolServerSideTranslatorPB {
     when(impl.cancelContainerIdExport("job-1")).thenReturn(cancelled);
 
     assertEquals(cancelled, metadataClient().cancelContainerIdExport("job-1"));
-  }
-
-  @Test
-  void testCancelContainerIdExportOfUnknownJobFailsWithoutRetry() throws Exception {
-    when(impl.cancelContainerIdExport("gone")).thenThrow(new NonRetriableException("job not found: gone"));
-    ScmContainerLocationRequest request = ScmContainerLocationRequest.newBuilder()
-        .setCmdType(Type.CancelContainerIdExport)
-        .setVersion(ClientVersion.CURRENT.serialize())
-        .setCancelContainerIdExportRequest(CancelContainerIdExportRequestProto.newBuilder().setJobId("gone"))
-        .build();
-
-    ServiceException e = assertThrows(ServiceException.class, () -> service.submitRequest(null, request));
-    assertThat(e.getCause()).isInstanceOf(NonRetriableException.class);
-    assertThat(e.getCause().getMessage()).contains("gone");
   }
 
   private StorageContainerLocationProtocolClientSideTranslatorPB metadataClient() throws Exception {

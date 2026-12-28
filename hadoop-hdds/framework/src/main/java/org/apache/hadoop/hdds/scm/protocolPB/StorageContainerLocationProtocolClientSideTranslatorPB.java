@@ -1395,10 +1395,9 @@ public final class StorageContainerLocationProtocolClientSideTranslatorPB
 
   @Override
   public GetContainerIdExportStatusResponseProto cancelContainerIdExport(String jobId) throws IOException {
-    final CancelContainerIdExportRequestProto.Builder request = CancelContainerIdExportRequestProto.newBuilder();
-    if (jobId != null && !jobId.isEmpty()) {
-      request.setJobId(jobId);
-    }
+    final CancelContainerIdExportRequestProto request = CancelContainerIdExportRequestProto.newBuilder()
+        .setJobId(jobId)
+        .build();
     return submitRequest(Type.CancelContainerIdExport,
         builder -> builder.setCancelContainerIdExportRequest(request)).getCancelContainerIdExportResponse();
   }

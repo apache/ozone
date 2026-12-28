@@ -31,6 +31,7 @@ import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.LifeCycleState.OP
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.LifeCycleState.QUASI_CLOSED;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CONTAINER_LOCK_STRIPE_SIZE;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CONTAINER_LOCK_STRIPE_SIZE_DEFAULT;
+import static org.apache.hadoop.hdds.scm.container.export.ExportLimits.MAX_SCANNED_PER_LOCK;
 
 import com.google.common.util.concurrent.Striped;
 import java.io.IOException;
@@ -90,11 +91,6 @@ public final class ContainerStateManagerImpl
    */
   private static final Logger LOG = LoggerFactory.getLogger(
       ContainerStateManagerImpl.class);
-
-  /** 
-   * The most containers {@link #getContainerIDs} looks at during one hold of the read lock. 
-   */
-  private static final int MAX_SCANNED_PER_LOCK = 100_000;
 
   /**
    * Configured container size.
