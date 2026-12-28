@@ -56,7 +56,8 @@ Options:
 Checks: ${CHECKS// /,}
 
 Exit codes: 0 no FAIL, 1 at least one FAIL, 2 the RC could not be checked
-(bad arguments, wrong version or rc, missing tool, network error).
+(bad arguments, no tarballs at the source, missing tool, network error).
+No tag for the RC is a FAIL; use --skip tag before the tag is pushed.
 USAGE
 }
 
@@ -661,11 +662,13 @@ classify_tarball_only() {
 }
 
 # How to treat a file that is in the tag but not in the src tarball: INFO for
-# files that ozone-src.xml or Maven's default excludes leave out.
+# files that ozone-src.xml or Maven's default excludes leave out, WARNING for
+# .mvn files that releases before 2.3.0 did not package, FAIL for the rest.
 classify_tag_only() {
   case "$1" in
     .github/*|.asf.yaml|.gitattributes|.gitignore|*/.gitignore|CLAUDE.md) echo INFO ;;
-    *) echo WARNING ;;
+    .mvn/develocity.xml|.mvn/extensions.xml) echo WARNING ;;
+    *) echo FAIL ;;
   esac
 }
 
@@ -728,7 +731,7 @@ check_tag() {
     return 0
   fi
   if ! ensure_tag; then
-    record tag WARNING "no tag ozone-${VERSION}-RC${RC} or ozone-${VERSION} at ${GIT_URL} or in ${REPO_ROOT}"
+    record tag FAIL "no tag ozone-${VERSION}-RC${RC} or ozone-${VERSION} at ${GIT_URL} or in ${REPO_ROOT}"
     return 0
   fi
   local out="${WORK_DIR}/check-tag"
@@ -748,6 +751,7 @@ check_tag() {
   : > "${out}/generated.txt"
   : > "${out}/not-packaged.txt"
   : > "${out}/missing.txt"
+  : > "${out}/old-missing.txt"
 
   # On a noexec mount -x is false for every file, so the bit cannot be compared.
   : > "${out}/exec-probe"
@@ -778,11 +782,11 @@ check_tag() {
   done < "${out}/only-src.txt"
 
   while IFS= read -r f; do
-    if [[ "$(classify_tag_only "${f}")" == INFO ]]; then
-      echo "${f}" >> "${out}/not-packaged.txt"
-    else
-      echo "${f}" >> "${out}/missing.txt"
-    fi
+    case "$(classify_tag_only "${f}")" in
+      INFO) echo "${f}" >> "${out}/not-packaged.txt" ;;
+      WARNING) echo "${f}" >> "${out}/old-missing.txt" ;;
+      *) echo "${f}" >> "${out}/missing.txt" ;;
+    esac
   done < "${out}/only-tag.txt"
 
   if [[ -s "${out}/differ.txt" ]]; then
@@ -795,7 +799,10 @@ check_tag() {
     record tag INFO "generated files only in the src tarball: $(short_list "${out}/generated.txt")"
   fi
   if [[ -s "${out}/missing.txt" ]]; then
-    record tag WARNING "files in ${TAG_NAME} but not in the src tarball: $(short_list "${out}/missing.txt")"
+    record tag FAIL "files in ${TAG_NAME} but not in the src tarball: $(short_list "${out}/missing.txt")"
+  fi
+  if [[ -s "${out}/old-missing.txt" ]]; then
+    record tag WARNING "files in ${TAG_NAME} but not in the src tarball, not packaged before 2.3.0: $(short_list "${out}/old-missing.txt")"
   fi
   if [[ -s "${out}/not-packaged.txt" ]]; then
     record tag INFO "$(wc -l < "${out}/not-packaged.txt" | tr -d ' ') files only in the tag (never packaged): $(short_list "${out}/not-packaged.txt")"

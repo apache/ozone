@@ -347,7 +347,7 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   refute_output --partial 'bad, unknown, expired or revoked'
 }
 
-@test "no RC tag is WARNING, and src then warns that binary files were not compared" {
+@test "no RC tag is FAIL, and src then warns that binary files were not compared" {
   t="${BATS_TEST_TMPDIR}"
   mkdir -p "$t/s/ozone-9.9.9-src" "$t/src"
   for f in LICENSE.txt NOTICE.txt pom.xml; do echo x > "$t/s/ozone-9.9.9-src/$f"; done
@@ -361,7 +361,7 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   check_src
   check_tag
   run print_summary
-  assert_line --regexp '^tag +WARNING +no tag ozone-9.9.9-RC0 or ozone-9.9.9'
+  assert_line --regexp '^tag +FAIL +no tag ozone-9.9.9-RC0 or ozone-9.9.9'
   assert_line --regexp '^src +WARNING +binary files not compared, no tag: blob.bin$'
   refute_line --regexp '^src +PASS'
 }
@@ -575,12 +575,14 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   run classify_tag_only CLAUDE.md
   assert_output INFO
   run classify_tag_only AGENTS.md
-  assert_output WARNING
+  assert_output FAIL
   run classify_tag_only hadoop-ozone/s3gateway/pom.xml
+  assert_output FAIL
+  run classify_tag_only .mvn/extensions.xml
   assert_output WARNING
 }
 
-@test "a file missing from the src tarball is WARNING, not PASS" {
+@test "a file missing from the src tarball is FAIL" {
   r="${BATS_TEST_TMPDIR}/repo"
   t="${BATS_TEST_TMPDIR}"
   mkdir -p "$r/.github" "$r/sub" "$t/s/ozone-9.9.9-src" "$t/src"
@@ -597,7 +599,7 @@ check_tag_of_src() {  # packs the src tree, runs check_tag, prints the summary
   ensure_artifacts
   check_tag
   run print_summary
-  assert_line --regexp '^tag +WARNING .*not in the src tarball: B.java$'
+  assert_line --regexp '^tag +FAIL .*not in the src tarball: B.java$'
   assert_line --regexp '^tag +INFO .*3 files only in the tag'
   refute_line --regexp '^tag +PASS'
 }
