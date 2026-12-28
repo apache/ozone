@@ -256,6 +256,17 @@ class TestKeyInputStream extends InputStreamTests {
     int dataLength = (9 * BLOCK_SIZE + ecChunkSize);
 
     byte[] inputData = bucket.writeRandomBytes(keyName, repConfig, dataLength);
+    try (KeyInputStream in = bucket.getKeyInputStream(keyName)) {
+      // A positioned read spanning several stripes should fetch metadata once per data index.
+      XceiverClientMetrics metrics = XceiverClientManager.getXceiverClientMetrics();
+      long before = metrics.getContainerOpCountMetrics(ContainerProtos.Type.GetBlock);
+      int offset = repConfig.getData() * ecChunkSize + 123;
+      byte[] buffer = new byte[8 * ecChunkSize];
+      in.readFully(offset, buffer);
+      bucket.validateData(inputData, offset, buffer);
+      assertEquals(repConfig.getData(), metrics.getContainerOpCountMetrics(ContainerProtos.Type.GetBlock) - before);
+      assertEquals(0, in.getPos());
+    }
     try (KeyInputStream keyInputStream = bucket.getKeyInputStream(keyName)) {
 
       validate(bucket, keyInputStream, inputData, 0, ecChunkSize + 1234);

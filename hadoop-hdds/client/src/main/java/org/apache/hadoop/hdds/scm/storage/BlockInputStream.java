@@ -476,6 +476,25 @@ public class BlockInputStream extends BlockExtendedInputStream {
     return totalReadLen;
   }
 
+  /** Load metadata once for a positioned read, including one split into several cells of an EC internal block. */
+  public synchronized void preparePositionedRead(long offset, long size) throws IOException {
+    checkOpen();
+    if (initialized) {
+      return;
+    }
+    if (blockInfo.isUnderConstruction()) {
+      initialize();
+    } else if (offset < length) {
+      long readLength = Math.min(size, length - offset);
+      if (chunkStreams == null) {
+        initialize(offset, readLength);
+      } else if (offset < chunkOffsets[0] || offset + readLength > chunkEnd) {
+        // Fetch the full list on the first miss so repeated random reads need at most two GetBlock calls.
+        initialize();
+      }
+    }
+  }
+
   /**
    * Stateless positioned read across this block's chunks. Fills up to
    * {@code dst.remaining()} bytes starting from {@code blockRelativePosition}
@@ -498,23 +517,8 @@ public class BlockInputStream extends BlockExtendedInputStream {
     final List<ChunkInputStream> streams;
     final long blockLength;
     synchronized (this) {
-      checkOpen();
-      if (!initialized && blockInfo.isUnderConstruction()) {
-        initialize();
-      }
-      if (blockRelativePosition >= length) {
-        return EOF;
-      }
-      if (!initialized) {
-        long readLength = Math.min(dst.remaining(), length - blockRelativePosition);
-        if (chunkStreams == null) {
-          initialize(blockRelativePosition, readLength);
-        } else if (blockRelativePosition < chunkOffsets[0] || blockRelativePosition + readLength > chunkEnd) {
-          // Fetch the full list on the first miss so repeated random reads need at most two GetBlock calls.
-          initialize();
-        }
-      }
-      if (chunkOffsets == null) {
+      preparePositionedRead(blockRelativePosition, dst.remaining());
+      if (chunkOffsets == null || blockRelativePosition >= length) {
         return EOF;
       }
 

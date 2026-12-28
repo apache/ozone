@@ -52,6 +52,7 @@ import org.apache.hadoop.hdds.scm.XceiverClientFactory;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.storage.BlockExtendedInputStream;
+import org.apache.hadoop.hdds.scm.storage.BlockInputStream;
 import org.apache.hadoop.hdds.scm.storage.BlockLocationInfo;
 import org.apache.hadoop.hdds.scm.storage.ByteReaderStrategy;
 import org.slf4j.Logger;
@@ -666,6 +667,10 @@ public class ECBlockInputStream extends BlockExtendedInputStream {
     return cause == null ? null : new BadDataLocationException(failures, cause);
   }
 
+  private long streamPosition(CellRead cell) {
+    return (cell.position / stripeSize) * ecChunkSize + cell.position % ecChunkSize;
+  }
+
   /**
    * Reads the given cells of one data index, in order, each into its own slice of the buffer. Called without the
    * stream monitor, so it only uses the given stream and state that does not change while the caller waits.
@@ -676,8 +681,14 @@ public class ECBlockInputStream extends BlockExtendedInputStream {
     int index = indexCells.get(0).index;
     int cellsRead = 0;
     try {
+      if (positioned && indexCells.size() > 1 && stream instanceof BlockInputStream) {
+        // Cells of the same data index are contiguous in its internal block. Fetch their metadata in one GetBlock.
+        long start = streamPosition(indexCells.get(0));
+        CellRead last = indexCells.get(indexCells.size() - 1);
+        ((BlockInputStream) stream).preparePositionedRead(start, streamPosition(last) + last.length - start);
+      }
       for (CellRead cell : indexCells) {
-        long streamPosition = (cell.position / stripeSize) * ecChunkSize + cell.position % ecChunkSize;
+        long streamPosition = streamPosition(cell);
         // The cells of one index are contiguous in its stream, so its position only needs to be checked once
         // the stream has been seeked.
         if (!positioned && checkPosition && streamPosition != stream.getPos()) {
