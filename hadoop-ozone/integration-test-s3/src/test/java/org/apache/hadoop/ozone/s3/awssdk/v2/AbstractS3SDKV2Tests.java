@@ -1210,6 +1210,29 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertEquals(content, response.asUtf8String());
   }
 
+  @Test
+  public void testGetObjectRangeWithIfRange() {
+    final String bucketName = getBucketName();
+    final String keyName = getKeyName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    PutObjectResponse putResponse = s3Client.putObject(b -> b.bucket(bucketName).key(keyName),
+        RequestBody.fromString("0123456789"));
+    GetObjectRequest resumeRequest = GetObjectRequest.builder()
+        .bucket(bucketName)
+        .key(keyName)
+        .range("bytes=5-")
+        .overrideConfiguration(c -> c.putHeader(S3Consts.IF_RANGE_HEADER, putResponse.eTag()))
+        .build();
+
+    assertEquals("56789", s3Client.getObjectAsBytes(resumeRequest).asUtf8String());
+
+    s3Client.putObject(b -> b.bucket(bucketName).key(keyName), RequestBody.fromString("abcdefghij"));
+    ResponseBytes<GetObjectResponse> response = s3Client.getObjectAsBytes(resumeRequest);
+
+    assertEquals("abcdefghij", response.asUtf8String());
+    assertNull(response.response().contentRange());
+  }
+
   /**
    * Adapted from ceph s3-tests test_object_read_unreadable.
    */
@@ -3610,6 +3633,25 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
           }
         });
         assertEquals(CONTENT, bos.toString("UTF-8"));
+      }
+    }
+
+    @Test
+    public void testPresignedUrlGetRangeWithUnsignedIfRange() throws Exception {
+      final String keyName = getKeyName();
+      s3Client.putObject(b -> b.bucket(BUCKET_NAME).key(keyName), RequestBody.fromString(CONTENT));
+      final PresignedGetObjectRequest presignedRequest = presigner.presignGetObject(b -> b.signatureDuration(duration)
+          .getObjectRequest(o -> o.bucket(BUCKET_NAME).key(keyName).range("bytes=0-0")));
+      final Map<String, List<String>> headers = new HashMap<>(presignedRequest.signedHeaders());
+      headers.put(S3Consts.IF_RANGE_HEADER, Collections.singletonList("\"mismatched-etag\""));
+
+      final HttpURLConnection connection =
+          S3SDKTestUtils.openHttpURLConnection(presignedRequest.url(), "GET", headers, null);
+      try {
+        assertEquals(HttpURLConnection.HTTP_FORBIDDEN, connection.getResponseCode());
+        assertThat(IoUtils.toUtf8String(connection.getErrorStream())).contains("<Code>AccessDenied</Code>");
+      } finally {
+        connection.disconnect();
       }
     }
 

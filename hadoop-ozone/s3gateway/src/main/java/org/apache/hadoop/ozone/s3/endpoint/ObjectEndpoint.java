@@ -410,7 +410,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       LOG.debug("range Header provided value: {}", rangeHeaderVal);
 
-      if (rangeHeaderVal != null) {
+      if (rangeHeaderVal != null && S3ConditionalRequest.evaluateIfRange(getHeaders(), signatureInfo, keyDetails)) {
         rangeHeader = RangeHeaderParserUtil.parseRangeHeader(rangeHeaderVal, length);
         LOG.debug("range Header provided: {}", rangeHeader);
         if (rangeHeader.isInValidRange()) {
@@ -420,7 +420,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       ResponseBuilder responseBuilder;
 
-      if (rangeHeaderVal == null || rangeHeader.isReadFull()) {
+      if (rangeHeader == null || rangeHeader.isReadFull()) {
         StreamingOutput output = dest -> {
           try (OzoneInputStream key = keyDetails.getContent()) {
             long readLength = IOUtils.copy(key, dest, getIOBufferSize(keyDetails.getDataSize()));
@@ -509,12 +509,14 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   static void addLastModifiedDate(
       ResponseBuilder responseBuilder, OzoneKey key) {
 
+    responseBuilder.header(HttpHeaders.LAST_MODIFIED, formatLastModified(key));
+  }
+
+  static String formatLastModified(OzoneKey key) {
     ZonedDateTime lastModificationTime = key.getModificationTime()
         .atZone(ZoneId.of(OzoneConsts.OZONE_TIME_ZONE));
 
-    responseBuilder
-        .header(HttpHeaders.LAST_MODIFIED,
-            RFC1123Util.FORMAT.format(lastModificationTime));
+    return RFC1123Util.FORMAT.format(lastModificationTime);
   }
 
   /**
@@ -707,7 +709,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         return conditionalResponse;
       }
 
-      if (rangeHeaderVal != null) {
+      if (rangeHeaderVal != null && S3ConditionalRequest.evaluateIfRange(getHeaders(), signatureInfo, key)) {
         rangeHeader = RangeHeaderParserUtil.parseRangeHeader(rangeHeaderVal, key.getDataSize());
         if (rangeHeader.isInValidRange()) {
           throw newError(S3ErrorTable.INVALID_RANGE, rangeHeaderVal);

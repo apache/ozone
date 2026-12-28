@@ -36,6 +36,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPIRATION_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MATCH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MODIFIED_SINCE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_NONE_MATCH_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_UNMODIFIED_SINCE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_COUNT_HEADER;
@@ -410,6 +411,25 @@ public class TestObjectGet {
         response.getHeaderString("Content-Range"));
 
     assertNull(response.getHeaderString(TAG_COUNT_HEADER));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"abcdefghij", "abc"})
+  public void getReplacedKeyWithIfRange(String replacement) throws IOException, OS3Exception {
+    String eTag = get(rest, BUCKET_NAME, KEY_NAME).getHeaderString(HttpHeaders.ETAG);
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=5-");
+    when(headers.getHeaderString(IF_RANGE_HEADER)).thenReturn(eTag);
+    assertEquals("bytes 5-9/10", get(rest, BUCKET_NAME, KEY_NAME).getHeaderString("Content-Range"));
+
+    assertSucceeds(() -> put(rest, BUCKET_NAME, KEY_NAME, replacement));
+    Response response = get(rest, BUCKET_NAME, KEY_NAME);
+
+    assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    assertNull(response.getHeaderString("Content-Range"));
+    assertEquals(String.valueOf(replacement.length()), response.getHeaderString("Content-Length"));
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    ((StreamingOutput) response.getEntity()).write(output);
+    assertEquals(replacement, output.toString(UTF_8));
   }
 
   @Test
