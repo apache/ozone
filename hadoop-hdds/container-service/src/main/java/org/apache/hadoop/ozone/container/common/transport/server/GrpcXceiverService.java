@@ -130,6 +130,7 @@ public class GrpcXceiverService extends
     if (metrics != null) {
       // gRPC cancels the call context when the call ends: with no cause on success,
       // with a TimeoutException when the deadline expires, and with another cause otherwise.
+      // At its deadline the client cancels the call too, so either cause can come first.
       Context.current().addListener(call -> {
         final Throwable cause = call.cancellationCause();
         if (cause instanceof TimeoutException) {
