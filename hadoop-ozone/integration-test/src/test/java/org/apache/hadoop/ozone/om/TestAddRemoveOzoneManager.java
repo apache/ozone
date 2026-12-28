@@ -167,8 +167,7 @@ public class TestAddRemoveOzoneManager {
       if (!om.getOMNodeId().equals(nodeId)) {
         // Needed to download a checkpoint from the new OM once it becomes leader.
         Map<?, ?> snapshotPeers = (Map<?, ?>) FieldUtils.readField(om.getOmSnapshotProvider(), "peerNodesMap", true);
-        assertTrue(snapshotPeers.containsKey(nodeId),
-            "New OM node " + nodeId + " not present in " + om.getOMNodeId() + "'s snapshot provider");
+        assertThat(snapshotPeers).as(om.getOMNodeId() + "'s snapshot provider peers").containsKey(nodeId);
       }
     }
 
