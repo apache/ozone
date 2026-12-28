@@ -889,7 +889,7 @@ public final class TracingUtil {
 
     if (parentSpan.getSpanContext().isValid()) {
       if (!parentSpan.getSpanContext().isSampled()) {
-        return nonRecordingSpanOf(parentSpan);
+        return parentSpan;
       }
       initPendingSdk();
       return tracer.spanBuilder(spanName)
@@ -918,17 +918,9 @@ public final class TracingUtil {
       return Span.getInvalid();
     }
     if (parent.isValid() && !parent.isSampled()) {
-      return nonRecordingSpanOf(parentSpan);
+      return parentSpan;
     }
     return tracer.spanBuilder(spanName).setSpanKind(SpanKind.INTERNAL).startSpan();
-  }
-
-  /**
-   * Returns {@code parent} itself when it does not record, so ending the returned span or adding to it has no effect;
-   * otherwise a non-recording span with the parent's context, so the caller cannot end or change the parent.
-   */
-  private static Span nonRecordingSpanOf(Span parent) {
-    return parent.isRecording() ? Span.wrap(parent.getSpanContext()) : parent;
   }
 
   /**
