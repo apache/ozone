@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.SplittableRandom;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -39,12 +40,12 @@ import picocli.CommandLine.Command;
 import picocli.CommandLine.Option;
 
 /**
- * Random positioned reads of one existing key, with threads sharing each input stream.
+ * Random positioned reads of one existing key, optionally opening the key for each read.
  */
 @Command(name = "ocpr",
     aliases = "ozone-client-positioned-reader",
     description = "Read random ranges of an existing key with positioned reads. "
-        + "Threads share the input streams opened on the key.",
+        + "By default, threads share the input streams opened on the key.",
     versionProvider = HddsVersionProvider.class,
     mixinStandardHelpOptions = true,
     showDefaultValues = true)
@@ -85,6 +86,17 @@ public class OzoneClientPositionedReader extends BaseFreonGenerator implements C
       defaultValue = "65536")
   private int readSize;
 
+  @Option(names = "--reopen-per-read",
+      description = "Open and close the key for each read, including the time to fetch key and block metadata.")
+  private boolean reopenPerRead;
+
+  @Option(names = "--unaligned",
+      description = "Allow reads to start at any byte offset, including ranges that cross checksum boundaries.")
+  private boolean unaligned;
+
+  @Option(names = "--seed", description = "Seed for repeatable random read offsets.")
+  private Long seed;
+
   @Option(names = "--sequential-readers",
       description = "Number of extra threads for each stream that read the stream sequentially during the test.",
       defaultValue = "0")
@@ -99,6 +111,7 @@ public class OzoneClientPositionedReader extends BaseFreonGenerator implements C
   private final List<OzoneInputStream> streams = new ArrayList<>();
   private final ThreadLocal<ByteBuffer> buffers = ThreadLocal.withInitial(() -> ByteBuffer.allocate(readSize));
 
+  private OzoneBucket bucket;
   private long keyLength;
   private Timer timer;
 
@@ -116,6 +129,9 @@ public class OzoneClientPositionedReader extends BaseFreonGenerator implements C
       throw new IllegalArgumentException("Expected 1 <= --clients <= --streams <= --threads, but got clients="
           + clientCount + ", streams=" + streamCount + ", threads=" + getThreadNo());
     }
+    if (reopenPerRead && (streamCount != 1 || sequentialReaderCount != 0)) {
+      throw new IllegalArgumentException("--reopen-per-read requires --streams 1 and --sequential-readers 0");
+    }
     if (readSize <= 0 || sequentialReadSize <= 0 || sequentialReaderCount < 0) {
       throw new IllegalArgumentException(
           "--read-size and --sequential-read-size must be positive, and --sequential-readers must not be negative");
@@ -127,16 +143,19 @@ public class OzoneClientPositionedReader extends BaseFreonGenerator implements C
       for (int i = 0; i < clientCount; i++) {
         clients.add(createOzoneClient(omServiceID, conf));
       }
-      keyLength = getBucket(0).getKey(keyName).getDataSize();
+      bucket = getBucket(0);
+      keyLength = bucket.getKey(keyName).getDataSize();
       if (keyLength < readSize) {
         throw new IllegalArgumentException("Key " + keyName + " has " + keyLength
             + " bytes, which is less than --read-size " + readSize);
       }
-      for (int j = 0; j < streamCount; j++) {
-        streams.add(getBucket(j % clientCount).readKey(keyName));
+      if (!reopenPerRead) {
+        for (int j = 0; j < streamCount; j++) {
+          streams.add(getBucket(j % clientCount).readKey(keyName));
+        }
       }
 
-      timer = getMetrics().timer("positioned-read");
+      timer = getMetrics().timer(reopenPerRead ? "open-read-close" : "positioned-read");
       startSequentialReaders();
       try {
         runTests(this::readPositioned);
@@ -158,12 +177,22 @@ public class OzoneClientPositionedReader extends BaseFreonGenerator implements C
     if (sequentialReaderFailure != null) {
       throw new IOException("A sequential reader failed", sequentialReaderFailure);
     }
-    OzoneInputStream stream = streams.get((int) (getThreadSequenceId() % streamCount));
     ByteBuffer buffer = buffers.get();
     buffer.clear();
-    long position = ThreadLocalRandom.current().nextLong(keyLength / readSize) * readSize;
+    int alignment = unaligned ? 1 : readSize;
+    long positions = (keyLength - readSize) / alignment + 1;
+    // Use the task counter so the same seed selects the same ranges regardless of thread scheduling.
+    long index = seed == null ? ThreadLocalRandom.current().nextLong(positions)
+        : new SplittableRandom(seed + counter).nextLong(positions);
+    long position = index * alignment;
     timer.time(() -> {
-      stream.readFully(position, buffer);
+      if (reopenPerRead) {
+        try (OzoneInputStream stream = bucket.readKey(keyName)) {
+          stream.readFully(position, buffer);
+        }
+      } else {
+        streams.get((int) (getThreadSequenceId() % streamCount)).readFully(position, buffer);
+      }
       return null;
     });
   }

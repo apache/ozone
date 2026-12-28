@@ -21,10 +21,14 @@ import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Type;
+import org.apache.hadoop.hdds.scm.XceiverClientManager;
+import org.apache.hadoop.hdds.scm.XceiverClientMetrics;
 import org.apache.hadoop.ozone.DataTestUtil;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.ozone.test.ClusterForTests;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import picocli.CommandLine;
@@ -34,16 +38,34 @@ import picocli.CommandLine;
  */
 public abstract class TestOzoneClientPositionedReader implements ClusterForTests.TestCase {
 
+  private OzoneBucket createKey(String keyName) throws Exception {
+    try (OzoneClient client = cluster().newClient()) {
+      OzoneBucket bucket = DataTestUtil.createVolumeAndBucket(client);
+      DataTestUtil.createStringKey(bucket, keyName, 256 * 1024);
+      return bucket;
+    }
+  }
+
+  @Test
+  void testReopenPerRead() throws Exception {
+    String keyName = "key1";
+    OzoneBucket bucket = createKey(keyName);
+    XceiverClientMetrics metrics = XceiverClientManager.getXceiverClientMetrics();
+    long before = metrics.getContainerOpCountMetrics(Type.GetBlock);
+    String om = cluster().getConf().get(OZONE_OM_ADDRESS_KEY);
+    int exitCode = new Freon().getCmd().execute("-D", OZONE_OM_ADDRESS_KEY + "=" + om,
+        "ocpr", "-v", bucket.getVolumeName(), "-b", bucket.getName(), "-k", keyName, "-t", "1", "-n", "2",
+        "--read-size", "4096", "--reopen-per-read", "--unaligned", "--seed", "42");
+    assertEquals(0, exitCode);
+    assertEquals(2, metrics.getContainerOpCountMetrics(Type.GetBlock) - before);
+  }
+
   @ParameterizedTest
   @ValueSource(ints = {1, 2})
   void testPositionedReadsBesideSequentialReader(int streams) throws Exception {
     String keyName = "key1";
     int reads = 100;
-    OzoneBucket bucket;
-    try (OzoneClient client = cluster().newClient()) {
-      bucket = DataTestUtil.createVolumeAndBucket(client);
-      DataTestUtil.createStringKey(bucket, keyName, 256 * 1024);
-    }
+    OzoneBucket bucket = createKey(keyName);
 
     String om = cluster().getConf().get(OZONE_OM_ADDRESS_KEY);
     CommandLine cmd = new Freon().getCmd();
