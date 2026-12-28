@@ -266,8 +266,8 @@ public class BlockInputStream extends BlockExtendedInputStream {
     return xceiverClientFactory.getShortCircuitStreamCache();
   }
 
-  private synchronized void invalidateCachedReplica() {
-    if (cachedReplica != null && xceiverClientFactory != null) {
+  private synchronized void invalidateCachedReplica(ChunkInputStream failed) {
+    if (cachedReplica != null && xceiverClientFactory != null && chunkStreams.contains(failed)) {
       xceiverClientFactory.getShortCircuitStreamCache().invalidate(cachedReplica);
     }
   }
@@ -433,7 +433,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
       } catch (SCMSecurityException ex) {
         throw ex;
       } catch (StorageContainerException e) {
-        invalidateCachedReplica();
+        invalidateCachedReplica(current);
         if (shouldRetryRead(e, retryPolicy, ++retries)) {
           handleReadError(e);
           continue;
@@ -441,7 +441,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
           throw e;
         }
       } catch (IOException ex) {
-        invalidateCachedReplica();
+        invalidateCachedReplica(current);
         checkInterrupted(ex);
         if (shouldRetryRead(ex, retryPolicy, ++retries)) {
           if (isNonInterruptedChannelClose(ex) && cachedReplica != null) {
@@ -532,7 +532,7 @@ public class BlockInputStream extends BlockExtendedInputStream {
       final long chunkOffset = pos - offsets[index];
       final long readLength = Math.min(Math.min(dst.remaining(), chunk.getLength() - chunkOffset), blockLength - pos);
       if (readLength > 0) {
-        final int numBytesRead = readChunkAt(index, chunk, chunkOffset, (int) readLength, dst);
+        final int numBytesRead = readChunkAt(offsets[index], chunk, chunkOffset, (int) readLength, dst);
         totalReadLen += numBytesRead;
         pos += numBytesRead;
       }
@@ -542,9 +542,9 @@ public class BlockInputStream extends BlockExtendedInputStream {
   }
 
   /** Read a chunk range with a request-local retry counter and buffer position. */
-  private int readChunkAt(int index, ChunkInputStream chunkStream, long chunkOffset, int readLength, ByteBuffer dst)
+  private int readChunkAt(long chunkStart, ChunkInputStream initial, long chunkOffset, int readLength, ByteBuffer dst)
       throws IOException {
-    ChunkInputStream chunk = chunkStream;
+    ChunkInputStream chunk = initial;
     int preadRetries = 0;
     while (true) {
       checkOpen();
@@ -556,20 +556,20 @@ public class BlockInputStream extends BlockExtendedInputStream {
       } catch (SCMSecurityException ex) {
         throw ex;
       } catch (StorageContainerException ex) {
-        invalidateCachedReplica();
+        invalidateCachedReplica(chunk);
         if (!shouldRetryRead(ex, retryPolicy, ++preadRetries)) {
           throw ex;
         }
         refreshBlockInfo(ex);
         continue;
       } catch (IOException ex) {
-        invalidateCachedReplica();
+        invalidateCachedReplica(chunk);
         checkInterrupted(ex);
         if (!shouldRetryRead(ex, retryPolicy, ++preadRetries)) {
           throw ex;
         }
-        if (isNonInterruptedChannelClose(ex) && cachedReplica != null) {
-          chunk = resetShortCircuitStream(index, chunk);
+        if (isNonInterruptedChannelClose(ex)) {
+          chunk = resetShortCircuitStream(chunkStart, chunk);
         } else if (isConnectivityIssue(ex)) {
           refreshBlockInfo(ex);
         }
@@ -790,16 +790,19 @@ public class BlockInputStream extends BlockExtendedInputStream {
   }
 
   /**
-   * Rebuild the local chunk streams if {@code failed} is still the current stream at {@code index}, so that
-   * concurrent positioned readers failing on the same closed channel reset only once.
-   * @return the current chunk stream at {@code index}
+   * Reset a closed channel only once. Another reader may have replaced a partial chunk list with the full one,
+   * so locate the chunk by its offset in the block, even if its index has changed.
    */
-  private synchronized ChunkInputStream resetShortCircuitStream(int index, ChunkInputStream failed)
+  private synchronized ChunkInputStream resetShortCircuitStream(long chunkStart, ChunkInputStream failed)
       throws IOException {
-    if (blockFileInputStream != null && chunkStreams != null && chunkStreams.get(index) == failed) {
+    checkOpen();
+    if (cachedReplica != null && chunkStreams.contains(failed)) {
       resetAllShortCircuitStream();
     }
-    checkOpen();
+    int index = Arrays.binarySearch(chunkOffsets, chunkStart);
+    if (chunkStreams == null || index < 0) {
+      throw new IOException("Missing chunk at offset " + chunkStart + " in block " + blockID);
+    }
     return chunkStreams.get(index);
   }
 
