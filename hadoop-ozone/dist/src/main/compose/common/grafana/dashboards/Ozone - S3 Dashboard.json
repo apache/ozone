@@ -310,7 +310,7 @@
             "type": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace({__name__=~\"s3_gateway_metrics_${S3API}_success_latency_ns60s${percentile}_percentile_time\"}, \"api\", \"$1 $2\", \"__name__\", \"s3_gateway_metrics_(.*)_success_latency_ns60s(.*)_percentile_time\")",
+          "expr": "label_replace({__name__=~\"s3_gateway_metrics_${S3API}_success_latency_ns(${window:regex})s${percentile}_percentile_time\"}, \"api\", \"$1 $2\", \"__name__\", \"s3_gateway_metrics_(.*)_success_latency_ns(${window:regex})s(.*)_percentile_time\")",
           "instant": false,
           "legendFormat": "{{api}} {{hostname}}",
           "range": true,
@@ -405,7 +405,7 @@
             "type": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace({__name__=~\"s3_gateway_metrics_${S3API}_failure_latency_ns60s${percentile}_percentile_time\"}, \"api\", \"$1 $2\", \"__name__\", \"s3_gateway_metrics_(.*)_failure_latency_ns60s(.*)_percentile_time\")",
+          "expr": "label_replace({__name__=~\"s3_gateway_metrics_${S3API}_failure_latency_ns(${window:regex})s${percentile}_percentile_time\"}, \"api\", \"$1 $2\", \"__name__\", \"s3_gateway_metrics_(.*)_failure_latency_ns(${window:regex})s(.*)_percentile_time\")",
           "instant": false,
           "legendFormat": "{{api}} {{hostname}}",
           "range": true,
@@ -1119,7 +1119,7 @@
             "type": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace(label_replace({__name__=~\"s3_gateway_metrics_(put|get|copy)_key_metadata_latency_ns60s${percentile}_percentile_time\"}, \"phase\", \"$1\", \"__name__\", \"s3_gateway_metrics_(.+)_latency_ns60s.*_percentile_time\"), \"percentile\", \"$1\", \"__name__\", \".*_latency_ns60s(.+)_percentile_time\")",
+          "expr": "label_replace(label_replace({__name__=~\"s3_gateway_metrics_(put|get|copy)_key_metadata_latency_ns(${window:regex})s${percentile}_percentile_time\"}, \"phase\", \"$1\", \"__name__\", \"s3_gateway_metrics_(.+)_latency_ns(${window:regex})s.*_percentile_time\"), \"percentile\", \"$1\", \"__name__\", \".*_latency_ns(${window:regex})s(.+)_percentile_time\")",
           "instant": false,
           "legendFormat": "{{phase}} {{percentile}} {{hostname}}",
           "range": true,
@@ -1356,6 +1356,42 @@
           }
         ],
         "query": "99th, 95th, 90th, 75th, 50th",
+        "queryValue": "",
+        "skipUrlSync": false,
+        "type": "custom"
+      },
+      {
+        "allValue": "60|300",
+        "current": {
+          "selected": true,
+          "text": "60",
+          "value": [
+            "60"
+          ]
+        },
+        "hide": 0,
+        "includeAll": true,
+        "label": "window",
+        "multi": true,
+        "name": "window",
+        "options": [
+          {
+            "selected": false,
+            "text": "All",
+            "value": "$__all"
+          },
+          {
+            "selected": true,
+            "text": "60",
+            "value": "60"
+          },
+          {
+            "selected": false,
+            "text": "300",
+            "value": "300"
+          }
+        ],
+        "query": "60,300",
         "queryValue": "",
         "skipUrlSync": false,
         "type": "custom"
