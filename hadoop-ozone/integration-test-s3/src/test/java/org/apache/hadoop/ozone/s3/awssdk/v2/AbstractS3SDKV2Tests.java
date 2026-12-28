@@ -28,6 +28,7 @@ import static org.apache.http.HttpStatus.SC_OK;
 import static org.apache.http.HttpStatus.SC_PARTIAL_CONTENT;
 import static org.apache.http.HttpStatus.SC_REQUESTED_RANGE_NOT_SATISFIABLE;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1054,17 +1055,18 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         b -> b.bucket(bucketName).key(keyName)));
   }
 
-  @Test
-  public void testDeleteObjectIfMatchWildcardMissingKeyFail() {
+  @ParameterizedTest
+  @ValueSource(strings = {"*", "\"some-etag\""})
+  public void testDeleteObjectIfMatchMissingKeyFail(String ifMatch) {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();
     s3Client.createBucket(b -> b.bucket(bucketName));
 
     S3Exception exception = assertThrows(S3Exception.class,
-        () -> s3Client.deleteObject(b -> b.bucket(bucketName).key(keyName).ifMatch("*")));
+        () -> s3Client.deleteObject(b -> b.bucket(bucketName).key(keyName).ifMatch(ifMatch)));
 
-    assertEquals(412, exception.statusCode());
-    assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertEquals(404, exception.statusCode());
+    assertEquals("NoSuchKey", exception.awsErrorDetails().errorCode());
     assertThrows(NoSuchKeyException.class, () -> s3Client.headObject(
         b -> b.bucket(bucketName).key(keyName)));
   }
@@ -1096,9 +1098,9 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
 
     assertThat(response.deleted()).extracting(DeletedObject::key)
         .containsExactlyInAnyOrder("plain", "match", "wildcard", "missing");
-    assertThat(response.errors()).extracting(S3Error::key)
-        .containsExactlyInAnyOrder("overwritten", "missing-with-condition");
-    assertThat(response.errors()).extracting(S3Error::code).containsOnly("PreconditionFailed");
+    assertThat(response.errors()).extracting(S3Error::key, S3Error::code)
+        .containsExactlyInAnyOrder(tuple("overwritten", "PreconditionFailed"),
+            tuple("missing-with-condition", "NoSuchKey"));
     List<S3Object> remaining = s3Client.listObjectsV2(b -> b.bucket(bucketName)).contents();
     assertThat(remaining).extracting(S3Object::key).containsExactly("overwritten");
     assertEquals(currentETag, remaining.get(0).eTag());

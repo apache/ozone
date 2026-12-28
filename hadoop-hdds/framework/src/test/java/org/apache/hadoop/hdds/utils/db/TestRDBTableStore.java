@@ -581,63 +581,10 @@ public class TestRDBTableStore {
   }
 
   @Test
-  public void testIteratorRemoveFromDB() throws Exception {
-
-    // Remove without next removes first entry.
+  public void testIteratorRemoveIsUnsupported() throws Exception {
     Table<byte[], byte[]> testTable = rdbStore.getTable("Fifth");
-    writeToTable(testTable, 3);
-    try (Table.KeyValueIterator<?, ?> iterator =
-             testTable.iterator()) {
-      iterator.removeFromDB();
-    }
-    assertNull(testTable.get(bytesOf[1]));
-    assertNotNull(testTable.get(bytesOf[2]));
-    assertNotNull(testTable.get(bytesOf[3]));
-
-    // Remove after seekToLast removes lastEntry
-    Table<byte[], byte[]> testTable2 = rdbStore.getTable("Sixth");
-    writeToTable(testTable2, 3);
-    try (Table.KeyValueIterator<?, ?> iterator =
-             testTable2.iterator()) {
-      iterator.seekToLast();
-      iterator.removeFromDB();
-    }
-    assertNotNull(testTable2.get(bytesOf[1]));
-    assertNotNull(testTable2.get(bytesOf[2]));
-    assertNull(testTable2.get(bytesOf[3]));
-
-    // Remove after seek deletes that entry.
-    Table<byte[], byte[]> testTable3 = rdbStore.getTable("Sixth");
-    writeToTable(testTable3, 3);
-    try (Table.KeyValueIterator<byte[], byte[]> iterator =
-             testTable3.iterator()) {
-      iterator.seek(bytesOf[3]);
-      iterator.removeFromDB();
-    }
-    assertNotNull(testTable3.get(bytesOf[1]));
-    assertNotNull(testTable3.get(bytesOf[2]));
-    assertNull(testTable3.get(bytesOf[3]));
-
-    // Remove after next() deletes entry that was returned by next.
-    Table<byte[], byte[]> testTable4 = rdbStore.getTable("Sixth");
-    writeToTable(testTable4, 3);
-    try (Table.KeyValueIterator<byte[], byte[]> iterator =
-             testTable4.iterator()) {
-      iterator.seek(bytesOf[2]);
-      iterator.next();
-      iterator.removeFromDB();
-    }
-    assertNotNull(testTable4.get(bytesOf[1]));
-    assertNull(testTable4.get(bytesOf[2]));
-    assertNotNull(testTable4.get(bytesOf[3]));
-  }
-
-  private void writeToTable(Table<byte[], byte[]> testTable, int num) throws IOException {
-    for (int i = 1; i <= num; i++) {
-      byte[] key = bytesOf[i];
-      byte[] value =
-          RandomStringUtils.secure().next(10).getBytes(StandardCharsets.UTF_8);
-      testTable.put(key, value);
+    try (Table.KeyValueIterator<?, ?> iterator = testTable.iterator()) {
+      assertThrows(UnsupportedOperationException.class, iterator::remove);
     }
   }
 

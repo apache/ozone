@@ -38,7 +38,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
-import java.util.concurrent.ThreadLocalRandom;
 import org.apache.hadoop.hdds.StringUtils;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksIterator;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksObjectUtils;
@@ -280,31 +279,9 @@ public class TestRDBStoreCodecBufferIterator {
   }
 
   @Test
-  public void testRemovingFromDBActuallyDeletesFromTable() throws Exception {
-    final byte[] testKey = new byte[10];
-    ThreadLocalRandom.current().nextBytes(testKey);
-    when(rocksIteratorMock.isValid()).thenReturn(true);
-    when(rocksIteratorMock.key(any(ByteBuffer.class)))
-        .then(newAnswer("key1", testKey));
-
-    try (RDBStoreCodecBufferIterator i = newIterator(null)) {
-      i.removeFromDB();
-    }
-
-    InOrder verifier = inOrder(rocksIteratorMock, rdbTableMock);
-
-    verifier.verify(rocksIteratorMock, times(1)).isValid();
-    verifier.verify(rdbTableMock, times(1))
-        .delete(ByteBuffer.wrap(testKey));
-
-    CodecTestUtil.gc();
-  }
-
-  @Test
-  public void testRemoveFromDBWithoutDBTableSet() throws Exception {
+  public void testRemoveIsUnsupported() throws Exception {
     try (RDBStoreCodecBufferIterator i = newIterator()) {
-      assertThrows(UnsupportedOperationException.class,
-          i::removeFromDB);
+      assertThrows(UnsupportedOperationException.class, i::remove);
     }
 
     CodecTestUtil.gc();

@@ -299,6 +299,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     String unconditional = addKeyWithETag("unconditional", null);
     String noETag = addKeyWithETag("no-etag", null);
     String wildcard = addKeyWithETag("wildcard", "three");
+    String wildcardNoETag = addKeyWithETag("wildcard-no-etag", null);
     OMRequest.Builder request = omRequest.toBuilder();
     request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
         .addEntries(KeyEntry.newBuilder().setKey("match").setExpectedETag("one"))
@@ -307,6 +308,7 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
         .addEntries(KeyEntry.newBuilder().setKey("unconditional"))
         .addEntries(KeyEntry.newBuilder().setKey("no-etag").setExpectedETag("expected"))
         .addEntries(KeyEntry.newBuilder().setKey("wildcard").setExpectedETag("*"))
+        .addEntries(KeyEntry.newBuilder().setKey("wildcard-no-etag").setExpectedETag("*"))
         .addEntries(KeyEntry.newBuilder().setKey("missing").setExpectedETag("*"));
 
     OMClientResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
@@ -319,10 +321,11 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(match));
     assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(unconditional));
     assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(wildcard));
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(wildcardNoETag));
     assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(mismatch));
     assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(emptyCondition));
     assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(noETag));
-    assertEquals(3, omMetrics.getNumKeyDeletes());
+    assertEquals(4, omMetrics.getNumKeyDeletes());
     assertEquals(4, omMetrics.getNumKeyDeletesFails());
   }
 

@@ -160,7 +160,8 @@ class TestS3ClientMetrics extends ClusterForTests<MiniOzoneCluster> {
     assertThat(response.deleted()).extracting(DeletedObject::key)
         .containsExactly("match-first", "both-match", "stale-first");
     assertThat(response.errors()).extracting(S3Error::key).containsExactly("stale-first", "both-match", "match-first");
-    assertThat(response.errors()).extracting(S3Error::code).containsOnly("PreconditionFailed");
+    assertThat(response.errors()).extracting(S3Error::code)
+        .containsExactly("PreconditionFailed", "NoSuchKey", "NoSuchKey");
     assertThat(s3.listObjectsV2(b -> b.bucket(BUCKET)).contents()).extracting(o -> o.key())
         .doesNotContain("stale-first", "match-first", "both-match");
   }

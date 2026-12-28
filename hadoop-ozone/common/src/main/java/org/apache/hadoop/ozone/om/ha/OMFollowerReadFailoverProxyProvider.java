@@ -67,9 +67,6 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
   /** The combined proxy which redirects to other proxies as necessary. */
   private final ProxyInfo<OzoneManagerProtocolPB> combinedProxy;
 
-  /** The last proxy that has been used. Only used for testing. */
-  private volatile OMProxyInfo<OzoneManagerProtocolPB> lastProxy = null;
-
   /** Whether follower reads are supported by the OM service. */
   private volatile boolean omServiceSupportsFollowerRead;
 
@@ -182,10 +179,6 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
 
   public List<OMProxyInfo<OzoneManagerProtocolPB>> getOMProxies() {
     return leaderProxy.getOMProxies();
-  }
-
-  public ProxyInfo<OzoneManagerProtocolPB> getLastProxy() {
-    return lastProxy;
   }
 
   /**
@@ -311,7 +304,6 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
 
     @Override
     public OMResponse submitRequest(RpcController controller, OMRequest request) throws ServiceException {
-      lastProxy = null;
       final boolean followerRead = shouldUseFollowerRead(request);
       // Direct calls through getProxy() bypass ReadConsistencyProxy and may still need a default hint.
       final OMRequest omRequest = addReadConsistencyHint(request, followerRead);
@@ -328,7 +320,6 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
               omRequest.getCmdType(), current.proxyInfo);
           try {
             final OMResponse response = current.getProxy().submitRequest(controller, omRequest);
-            lastProxy = current;
             LOG.debug("Invocation of submitRequest with cmdType {} using {} was successful",
                 omRequest.getCmdType(), current.proxyInfo);
             return response;
@@ -418,9 +409,7 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
       LOG.debug("Using leader-based failoverProxy to service submitRequest");
       final OMProxyInfo<OzoneManagerProtocolPB> currentLeaderProxy = leaderProxy.getProxy();
       try {
-        OMResponse response = currentLeaderProxy.getProxy().submitRequest(controller, omRequest);
-        lastProxy = currentLeaderProxy;
-        return response;
+        return currentLeaderProxy.getProxy().submitRequest(controller, omRequest);
       } catch (Throwable e) {
         LOG.debug("Exception thrown from leader-based failoverProxy", e);
         // This exception will be handled by the OMFailoverProxyProviderBase#getRetryPolicy
