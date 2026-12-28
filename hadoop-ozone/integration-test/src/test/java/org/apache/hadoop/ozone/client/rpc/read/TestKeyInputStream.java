@@ -201,12 +201,13 @@ class TestKeyInputStream extends InputStreamTests {
     try (KeyInputStream in = bucket.getKeyInputStream(key)) {
       in.seek(17);
       BlockInputStream first = (BlockInputStream) in.getPartStreams().get(0);
-      int boundary = 3 * CHUNK_SIZE;
+      // Load only the last two chunks, then read before the start of that range.
+      int boundary = BLOCK_SIZE - CHUNK_SIZE;
       in.readFully(boundary - 1, buffer);
       bucket.validateData(data, boundary - 1, buffer);
       assertEquals(2, first.getChunkStreams().size());
       assertEquals(BLOCK_SIZE, first.getStreamBlockData().getSize());
-      for (int offset : new int[] {boundary, BLOCK_SIZE - 1, 0, data.length - buffer.length}) {
+      for (int offset : new int[] {boundary, 0, BLOCK_SIZE - 1, data.length - buffer.length}) {
         in.readFully(offset, buffer);
         bucket.validateData(data, offset, buffer);
         assertEquals(17, in.getPos());

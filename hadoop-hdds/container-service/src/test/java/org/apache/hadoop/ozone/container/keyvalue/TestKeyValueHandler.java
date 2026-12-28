@@ -1690,6 +1690,18 @@ public class TestKeyValueHandler {
   }
 
   @Test
+  void testGetBlockRangeWithChunkRelativeOffsets() throws Exception {
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.blockData.addChunk(new ChunkInfo("first", 0, 100).getProtoBufMessage());
+      fixture.blockData.addChunk(new ChunkInfo("second", 0, 80).getProtoBufMessage());
+      fixture.blockManager.putBlock(fixture.container, fixture.blockData);
+      BlockID blockID = fixture.blockID;
+      ContainerCommandRequestProto request = newGetBlockRequest(blockID.getContainerID(), blockID, false);
+      assertEquals(fixture.blockData.getChunks(), fixture.getBlockRange(request, 100, 1).getChunksList());
+    }
+  }
+
+  @Test
   public void testGetBlockMetrics() throws Exception {
     Path testDir = Files.createTempDirectory("testGetBlockMetrics");
     try {
