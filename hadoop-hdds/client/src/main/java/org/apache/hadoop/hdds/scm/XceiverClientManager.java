@@ -82,7 +82,7 @@ public class XceiverClientManager extends XceiverClientCreator {
   // The cache expires idle clients only while it is used, so this cleans it up periodically to close them anyway.
   private final ScheduledExecutorService cleanupExecutor;
   private final CacheMetrics cacheMetrics;
-  private static XceiverClientMetrics metrics;
+  private static volatile XceiverClientMetrics metrics;
   private final ConcurrentHashMap<String, DatanodeDetails> localDNCache;
   /** Unreferenced clients evicted by {@link #close()}, to be closed by it; guarded by {@link #clientCache}. */
   private List<XceiverClientSpi> clientsToClose;
@@ -411,12 +411,29 @@ public class XceiverClientManager extends XceiverClientCreator {
 
   /**
    * Get xceiver client metrics shared by all managers for the lifetime of the JVM.
+   * {@link XceiverClientCreator} creates them before its first client. A client built without a creator falls back
+   * to creating them from a new {@link org.apache.hadoop.hdds.conf.OzoneConfiguration}.
    */
-  public static synchronized XceiverClientMetrics getXceiverClientMetrics() {
-    if (metrics == null) {
-      metrics = XceiverClientMetrics.create();
-    }
+  public static XceiverClientMetrics getXceiverClientMetrics() {
+    return initXceiverClientMetrics(null);
+  }
 
+  /**
+   * Create the shared metrics if no client created them yet. Only {@link XceiverClientCreator} passes a configuration,
+   * so the first creator that builds a client decides the percentile intervals.
+   *
+   * @param conf where to read the percentile intervals from, or null to load a new
+   *             {@link org.apache.hadoop.hdds.conf.OzoneConfiguration}
+   */
+  static XceiverClientMetrics initXceiverClientMetrics(ConfigurationSource conf) {
+    final XceiverClientMetrics existing = metrics;
+    return existing != null ? existing : createXceiverClientMetrics(conf);
+  }
+
+  private static synchronized XceiverClientMetrics createXceiverClientMetrics(ConfigurationSource conf) {
+    if (metrics == null) {
+      metrics = XceiverClientMetrics.create(conf);
+    }
     return metrics;
   }
 

@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -38,6 +40,8 @@ import org.apache.hadoop.ozone.container.ozoneimpl.ContainerController;
 import org.apache.ratis.thirdparty.io.grpc.stub.CallStreamObserver;
 import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 /**
@@ -95,6 +99,36 @@ class TestGrpcContainerUploader {
 
     // THEN
     assertTrue(callback.isCompletedExceptionally());
+    verify(client).close();
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void cancelsFailedUpload(boolean failedByTarget) throws Exception {
+    // GIVEN
+    GrpcReplicationClient client = mock(GrpcReplicationClient.class);
+    CallStreamObserver<SendContainerRequest> requestStream = spy(new NoopObserver());
+    ArgumentCaptor<StreamObserver<SendContainerResponse>> captor =
+        ArgumentCaptor.forClass(StreamObserver.class);
+    when(client.upload(captor.capture())).thenReturn(requestStream);
+
+    CompletableFuture<Void> callback = new CompletableFuture<>();
+    GrpcContainerUploader subject = createSubject(client);
+
+    // WHEN
+    OutputStream out = startUpload(subject, callback);
+    out.write(RandomUtils.secure().randomBytes(4));
+    IOException cause = new IOException("testing");
+    if (failedByTarget) {
+      captor.getValue().onError(cause);
+    } else {
+      callback.completeExceptionally(cause);
+    }
+    out.close();
+
+    // THEN
+    verify(requestStream).onError(cause);
+    verify(requestStream, never()).onCompleted();
     verify(client).close();
   }
 

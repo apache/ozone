@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.om.request.key;
 
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.THREE;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -26,14 +27,21 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.when;
 
+import com.google.common.collect.ImmutableMap;
+import java.nio.file.InvalidPathException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
+import org.apache.hadoop.ozone.audit.OMAction;
+import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
@@ -43,9 +51,12 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeysArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeysMap;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RenameKeysRequest;
+import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
+import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests RenameKey request.
@@ -226,6 +237,75 @@ public class TestOMKeysRenameRequest extends OMKeyRequestTests {
     Table<String, OmKeyInfo> keyTable = omMetadataManager.getKeyTable(getBucketLayout());
     assertThat(keyTable.get(omMetadataManager.getOzoneKey(volumeName, bucketName, "a"))).isNull();
     assertThat(keyTable.get(omMetadataManager.getOzoneKey(volumeName, bucketName, "b"))).isNotNull();
+  }
+
+  @Test
+  public void testAclsCheckedOnlyInPreExecute() throws Exception {
+    OMRequest omRequest = createRenameKeyRequest(false);
+    List<RenameKeysMap> pairs = omRequest.getRenameKeysRequest().getRenameKeysArgs().getRenameKeysMapList();
+    RenameKeysMap deniedSource = pairs.get(0);
+    RenameKeysMap deniedDestination = pairs.get(1);
+    RenameKeysMap emptyName = RenameKeysMap.newBuilder().setFromKeyName("").setToKeyName("to").build();
+    List<RenameKeysMap> requested = new ArrayList<>(pairs);
+    requested.add(emptyName);
+    RenameKeysMap invalidSource = pairs.get(2);
+    List<RenameKeysMap> failed = Arrays.asList(deniedSource, deniedDestination, invalidSource);
+    OMException denied = new OMException("denied", PERMISSION_DENIED);
+    OmMetadataReader omMetadataReader = failAclChecks(ImmutableMap.of(
+        deniedSource.getFromKeyName(), denied, deniedDestination.getToKeyName(), denied,
+        invalidSource.getFromKeyName(), new InvalidPathException(invalidSource.getFromKeyName(), "invalid in test")));
+
+    OMRequest preExecuted = preExecute(new OMKeysRenameRequest(createRenameKeyRequest(requested), getBucketLayout()));
+    for (RenameKeysMap pair : pairs) {
+      if (!failed.contains(pair)) {
+        verifyAclCheck(omMetadataReader, OzoneObj.ResourceType.KEY, ACLType.DELETE, pair.getFromKeyName());
+        verifyAclCheck(omMetadataReader, OzoneObj.ResourceType.KEY, ACLType.CREATE, pair.getToKeyName());
+      }
+    }
+    clearInvocations(omMetadataReader);
+    OMClientResponse response = new OMKeysRenameRequest(preExecuted, getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 100L);
+
+    verifyNoAclChecks(omMetadataReader);
+    assertThat(response.getOMResponse().getStatus()).isEqualTo(OzoneManagerProtocolProtos.Status.PARTIAL_RENAME);
+    assertThat(response.getOMResponse().getRenameKeysResponse().getUnRenamedKeysList())
+        .containsExactlyInAnyOrder(deniedSource, deniedDestination, invalidSource, emptyName);
+    for (RenameKeysMap pair : pairs) {
+      assertThat(keyExists(pair.getFromKeyName())).as(pair.getFromKeyName()).isEqualTo(failed.contains(pair));
+      assertThat(keyExists(pair.getToKeyName())).as(pair.getToKeyName()).isEqualTo(!failed.contains(pair));
+    }
+  }
+
+  @Test
+  public void testUnreadableLinkIsAudited() throws Exception {
+    assertUnreadableLinkIsAudited(new OMKeysRenameRequest(createRenameKeyRequest(false), getBucketLayout()),
+        OMAction.RENAME_KEYS);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testRenamesInBucketCheckedInPreExecute(boolean aclsEnabled) throws Exception {
+    OMRequest omRequest = createRenameKeyRequest(false);
+    failAclChecks(Collections.emptyMap());
+    when(ozoneManager.getAclsEnabled()).thenReturn(aclsEnabled);
+    RenameKeysArgs args = omRequest.getRenameKeysRequest().getRenameKeysArgs();
+    OMRequest linkRequest = omRequest.toBuilder().setRenameKeysRequest(RenameKeysRequest.newBuilder()
+        .setRenameKeysArgs(args.toBuilder().setVolumeName("link-volume").setBucketName("link-bucket"))).build();
+
+    OMRequest preExecuted = preExecuteThenReplaceLink(new OMKeysRenameRequest(linkRequest, getBucketLayout()),
+        "link-volume", "link-bucket");
+    OMClientResponse response = new OMKeysRenameRequest(preExecuted, getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 100L);
+
+    assertThat(response.getOMResponse().getStatus()).isEqualTo(OzoneManagerProtocolProtos.Status.OK);
+    for (RenameKeysMap pair : args.getRenameKeysMapList()) {
+      assertThat(keyExists(pair.getToKeyName())).as(pair.getToKeyName()).isTrue();
+    }
+  }
+
+  private boolean keyExists(String name) throws Exception {
+    return omMetadataManager.getKeyTable(getBucketLayout())
+        .get(omMetadataManager.getOzoneKey(volumeName, bucketName, name)) != null;
   }
 
   private static Long objectId(OmKeyInfo keyInfo) {

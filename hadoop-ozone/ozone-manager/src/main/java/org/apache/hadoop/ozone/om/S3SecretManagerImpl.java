@@ -21,7 +21,10 @@ import static org.apache.hadoop.hdds.security.exception.OzoneSecurityException.R
 
 import com.google.common.base.Preconditions;
 import java.io.IOException;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.security.exception.OzoneSecurityException;
 import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
@@ -37,6 +40,8 @@ public class S3SecretManagerImpl implements S3SecretManager {
 
   private final S3SecretStore s3SecretStore;
   private final S3SecretCache s3SecretCache;
+  // The latest transaction whose secret was written to the store, per access ID, until that transaction is flushed.
+  private final Map<String, Long> storedIndexes = new ConcurrentHashMap<>();
 
   /**
    * Constructs S3SecretManager.
@@ -87,8 +92,22 @@ public class S3SecretManagerImpl implements S3SecretManager {
   @Override
   public void storeSecret(String kerberosId, S3SecretValue secretValue)
       throws IOException {
+    // A response flushed after a later transaction has written the store (a re-create stores at apply) must not
+    // replace that value. A later value that is not stored yet is stored when it is flushed, so this write is still
+    // needed until then, but it must not replace that later value in the cache.
+    // Callers hold the S3 secret lock, so the check and the write are atomic.
+    final long index = secretValue.getTransactionLogIndex();
+    if (isStoredAfter(kerberosId, index)) {
+      LOG.debug("Skip storing secret for accessKey:{} at {}: superseded by stored transaction {}",
+          kerberosId, index, storedIndexes.get(kerberosId));
+      return;
+    }
     s3SecretStore.storeSecret(kerberosId, secretValue);
-    updateCache(kerberosId, secretValue);
+    storedIndexes.merge(kerberosId, index, Math::max);
+    final S3SecretValue cached = s3SecretCache == null ? null : s3SecretCache.get(kerberosId);
+    if (cached == null || cached.getTransactionLogIndex() <= index) {
+      updateCache(kerberosId, secretValue);
+    }
     if (LOG.isTraceEnabled()) {
       LOG.trace("Secret for accessKey:{} stored", kerberosId);
     }
@@ -100,7 +119,18 @@ public class S3SecretManagerImpl implements S3SecretManager {
   }
 
   @Override
+  public boolean isStoredAfter(String kerberosId, long transactionLogIndex) {
+    final Long stored = storedIndexes.get(kerberosId);
+    return stored != null && stored > transactionLogIndex;
+  }
+
+  @Override
   public void clearS3Cache(List<Long> flushedTransactionIds) {
+    if (!flushedTransactionIds.isEmpty()) {
+      // Transactions are flushed in order, so a stored value up to the latest flushed one can no longer be overwritten.
+      final long flushed = Collections.max(flushedTransactionIds);
+      storedIndexes.values().removeIf(index -> index <= flushed);
+    }
     clearCache(flushedTransactionIds);
   }
 

@@ -26,7 +26,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.SortedMap;
 import java.util.stream.Collectors;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -45,6 +44,7 @@ import org.apache.hadoop.ozone.om.helpers.OmMultipartPartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartPartKey;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUpload;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.key.OMKeyRequest;
 import org.apache.hadoop.ozone.om.request.util.OMMultipartUploadUtils;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
@@ -109,13 +109,13 @@ public class S3ExpiredMultipartUploadsAbortRequest extends OMKeyRequest {
     Map<OmBucketInfo, List<OmMultipartAbortInfo>>
         abortedMultipartUploads = new HashMap<>();
     // One accumulated copy per bucket, so a bucket listed more than once keeps a single entry.
-    Map<Pair<String, String>, OmBucketInfo> bucketInfoMap = new HashMap<>();
+    Map<VolumeBucket, OmBucketInfo> bucketInfoMap = new HashMap<>();
 
     OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     List<String[]> bucketLockKeys = submittedExpiredMPUsPerBucket.stream()
-        .map(mpuByBucket -> Pair.of(mpuByBucket.getVolumeName(), mpuByBucket.getBucketName()))
+        .map(mpuByBucket -> new VolumeBucket(mpuByBucket.getVolumeName(), mpuByBucket.getBucketName()))
         .distinct()
-        .map(volBucketPair -> new String[]{volBucketPair.getLeft(), volBucketPair.getRight()})
+        .map(volumeBucket -> new String[]{volumeBucket.getVolumeName(), volumeBucket.getBucketName()})
         .collect(Collectors.toList());
     boolean acquiredLocks = false;
 
@@ -132,9 +132,9 @@ public class S3ExpiredMultipartUploadsAbortRequest extends OMKeyRequest {
             abortedMultipartUploads, bucketInfoMap);
       }
 
-      for (Map.Entry<Pair<String, String>, OmBucketInfo> entry : bucketInfoMap.entrySet()) {
+      for (Map.Entry<VolumeBucket, OmBucketInfo> entry : bucketInfoMap.entrySet()) {
         omMetadataManager.getBucketTable().addCacheEntry(
-            omMetadataManager.getBucketKey(entry.getKey().getLeft(), entry.getKey().getRight()),
+            omMetadataManager.getBucketKey(entry.getKey().getVolumeName(), entry.getKey().getBucketName()),
             entry.getValue(), trxnLogIndex);
       }
 
@@ -226,7 +226,7 @@ public class S3ExpiredMultipartUploadsAbortRequest extends OMKeyRequest {
   private void updateTableCache(OzoneManager ozoneManager,
         long trxnLogIndex, ExpiredMultipartUploadsBucket mpusPerBucket,
         Map<OmBucketInfo, List<OmMultipartAbortInfo>> abortedMultipartUploads,
-        Map<Pair<String, String>, OmBucketInfo> bucketInfoMap)
+        Map<VolumeBucket, OmBucketInfo> bucketInfoMap)
       throws IOException {
 
     String volumeName = mpusPerBucket.getVolumeName();
@@ -234,9 +234,9 @@ public class S3ExpiredMultipartUploadsAbortRequest extends OMKeyRequest {
     OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
 
     OmBucketInfo omBucketInfo = bucketInfoMap.computeIfAbsent(
-        Pair.of(volumeName, bucketName),
-        volBucketPair -> getBucketInfoForUpdate(omMetadataManager,
-            volBucketPair.getLeft(), volBucketPair.getRight()));
+        new VolumeBucket(volumeName, bucketName),
+        volumeBucket -> getBucketInfoForUpdate(omMetadataManager,
+            volumeBucket.getVolumeName(), volumeBucket.getBucketName()));
 
     if (omBucketInfo == null) {
       LOG.warn("Volume: {}, Bucket: {} does not exist, skipping deletion.",

@@ -28,6 +28,7 @@ import java.util.Properties;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
+import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.scm.OzoneClientConfig.MetricsMode;
@@ -74,8 +75,15 @@ public class XceiverClientMetrics implements MetricsSource {
   private MetricsRegistry registry;
 
   public XceiverClientMetrics() {
-    OzoneConfiguration conf = new OzoneConfiguration();
-    int[] intervals = conf.getInts(OzoneConfigKeys.OZONE_XCEIVER_CLIENT_METRICS_PERCENTILES_INTERVALS_SECONDS_KEY);
+    this(null);
+  }
+
+  /**
+   * @param conf where to read the percentile intervals from, or null to load a new {@link OzoneConfiguration}
+   */
+  public XceiverClientMetrics(ConfigurationSource conf) {
+    final ConfigurationSource source = conf != null ? conf : new OzoneConfiguration();
+    int[] intervals = source.getInts(OzoneConfigKeys.OZONE_XCEIVER_CLIENT_METRICS_PERCENTILES_INTERVALS_SECONDS_KEY);
 
     this.registry = new MetricsRegistry(SOURCE_NAME);
 
@@ -100,6 +108,13 @@ public class XceiverClientMetrics implements MetricsSource {
   }
 
   public static XceiverClientMetrics create() {
+    return create(null);
+  }
+
+  /**
+   * @param conf where to read the percentile intervals from, or null to load a new {@link OzoneConfiguration}
+   */
+  public static XceiverClientMetrics create(ConfigurationSource conf) {
     if (startsMetricsSystem(metricsMode, metricsConfigLocator(null, new File(System.getProperty("user.home")),
         XceiverClientMetrics::classpathResource))) {
       DefaultMetricsSystem.initialize(SOURCE_NAME);
@@ -107,7 +122,7 @@ public class XceiverClientMetrics implements MetricsSource {
     // Registering is cheap without a started metrics system: the source goes live if the system starts later.
     MetricsSystem ms = DefaultMetricsSystem.instance();
     return ms.register(SOURCE_NAME, "Storage Container Client Metrics",
-        new XceiverClientMetrics());
+        new XceiverClientMetrics(conf));
   }
 
   static boolean startsMetricsSystem(MetricsMode mode, Function<String, URL> locator) {

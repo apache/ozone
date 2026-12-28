@@ -20,9 +20,14 @@ package org.apache.hadoop.ozone.container.replication;
 import static org.apache.commons.io.output.NullOutputStream.NULL_OUTPUT_STREAM;
 import static org.apache.hadoop.ozone.container.common.ContainerTestUtils.getReplicateContainerCommand;
 import static org.apache.hadoop.ozone.container.replication.CopyContainerCompression.NO_COMPRESSION;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -31,6 +36,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -120,6 +127,71 @@ class TestPushReplicator {
     // THEN
     assertEquals(Status.FAILED, task.getStatus());
     output.assertClosedExactlyOnce();
+  }
+
+  @Test
+  void failedCopyClosesUploadAsFailed() throws IOException {
+    ReplicationTask task = replicateWithFailingCopy(new IOException("testing"));
+
+    assertEquals(Status.FAILED, task.getStatus());
+  }
+
+  @Test
+  void errorInCopyClosesUploadAsFailed() {
+    Error error = new OutOfMemoryError("testing");
+
+    assertSame(error, assertThrows(Error.class, () -> replicateWithFailingCopy(error)));
+  }
+
+  @Test
+  void failedCloseDoesNotHideErrorInCopy() throws IOException {
+    long containerID = randomContainerID();
+    DatanodeDetails target = MockDatanodeDetails.randomDatanodeDetails();
+    OutputStream output = mock(OutputStream.class);
+    IOException closeFailure = new IOException("testing");
+    doThrow(closeFailure).when(output).close();
+    ContainerReplicationSource source = mock(ContainerReplicationSource.class);
+    Error error = new OutOfMemoryError("testing");
+    doThrow(error).when(source).copyData(eq(containerID), any(), any());
+    ContainerReplicator subject = new PushReplicator(conf, source, (id, dn, fut, compression) -> output);
+    ReplicationTask task = new ReplicationTask(getReplicateContainerCommand(containerID, target), subject);
+
+    assertSame(error, assertThrows(Error.class, () -> subject.replicate(task)));
+    assertArrayEquals(new Throwable[] {closeFailure}, error.getSuppressed());
+  }
+
+  private ReplicationTask replicateWithFailingCopy(Throwable failure) throws IOException {
+    long containerID = randomContainerID();
+    DatanodeDetails target = MockDatanodeDetails.randomDatanodeDetails();
+    AtomicReference<CompletableFuture<Void>> callback = new AtomicReference<>();
+    AtomicBoolean failedWhenClosed = new AtomicBoolean();
+    SpyOutputStream output = new SpyOutputStream(NULL_OUTPUT_STREAM) {
+      @Override
+      public void close() throws IOException {
+        failedWhenClosed.set(callback.get().isCompletedExceptionally());
+        super.close();
+      }
+    };
+    ContainerUploader uploader = (id, dn, fut, compression) -> {
+      callback.set(fut);
+      return output;
+    };
+    ContainerReplicationSource source = mock(ContainerReplicationSource.class);
+    doAnswer(invocation -> {
+      // the packer closes its destination even when it fails
+      invocation.<OutputStream>getArgument(1).close();
+      throw failure;
+    }).when(source).copyData(eq(containerID), any(), any());
+    ContainerReplicator subject = new PushReplicator(conf, source, uploader);
+    ReplicationTask task = new ReplicationTask(getReplicateContainerCommand(containerID, target), subject);
+
+    try {
+      subject.replicate(task);
+    } finally {
+      assertTrue(failedWhenClosed.get());
+      output.assertClosedExactlyOnce();
+    }
+    return task;
   }
 
   private static long randomContainerID() {

@@ -235,6 +235,9 @@ public interface OMMetadataManager extends DBStoreHAManager, AutoCloseable {
    */
   boolean isBucketEmpty(String volume, String bucket) throws IOException;
 
+  /** Returns a mutable snapshot of live child IDs in the FSO caches, grouped by requested parent ID. */
+  Map<Long, Set<Long>> getCachedChildren(Set<Long> parentIds);
+
   /**
    * Returns a list of buckets represented by {@link OmBucketInfo} in the given
    * volume.

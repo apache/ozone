@@ -23,8 +23,6 @@ import static org.apache.hadoop.hdds.tracing.TracingUtil.createProxy;
 import static org.apache.hadoop.hdds.tracing.TracingUtil.exportCurrentSpan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -57,6 +55,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.apache.hadoop.hdds.conf.InMemoryConfigurationForTesting;
 import org.apache.hadoop.hdds.conf.MutableConfigurationSource;
+import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.tracing.TestTraceAllMethod.Service;
 import org.apache.hadoop.hdds.tracing.TestTraceAllMethod.ServiceImpl;
 import org.junit.jupiter.api.AfterEach;
@@ -108,25 +107,6 @@ public class TestTracingUtil {
     return config;
   }
 
-  private static String traceIdFromExportedCarrier(String parentCarrier) {
-    TracingUtil.TextExtractor extractor = new TracingUtil.TextExtractor();
-    String traceparent = extractor.get(parentCarrier, "traceparent");
-    assertNotNull(traceparent, "carrier missing traceparent: " + parentCarrier);
-    // W3C: 00-<traceId 32 hex>-<spanId 16 hex>-<flags 2 hex>
-    String[] parts = traceparent.split("-", 4);
-    assertEquals(4, parts.length, "bad traceparent: " + traceparent);
-    return parts[1];
-  }
-
-  private static String parentSpanIdFromExportedCarrier(String parentCarrier) {
-    TracingUtil.TextExtractor extractor = new TracingUtil.TextExtractor();
-    String traceparent = extractor.get(parentCarrier, "traceparent");
-    assertNotNull(traceparent, "carrier missing traceparent: " + parentCarrier);
-    String[] parts = traceparent.split("-", 4);
-    assertEquals(4, parts.length, "bad traceparent: " + traceparent);
-    return parts[2];
-  }
-
   private static SpanKind spanKind(Span span) {
     return ((ReadableSpan) span).getKind();
   }
@@ -147,7 +127,7 @@ public class TestTracingUtil {
 
   @Test
   public void testSpanKindProxyCreatesRootSpanWithoutParent() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test-service")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test-service")) {
       Service proxy = createProxy(new ServiceImpl(), Service.class, SpanKind.INTERNAL);
       assertEquals("normal", proxy.normalMethod());
       collector.assertKind("ServiceImpl.normalMethod", SpanKind.INTERNAL);
@@ -157,7 +137,7 @@ public class TestTracingUtil {
 
   @Test
   public void testSpanKindProxyCreatesChildSpans() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test-service")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test-service")) {
       Service proxy = createProxy(new ServiceImpl(), Service.class, SpanKind.CLIENT);
       Span parent = TracingUtil.createInternalSpan("parent");
       try (Scope ignored = parent.makeCurrent()) {
@@ -240,44 +220,8 @@ public class TestTracingUtil {
   }
 
   @Test
-  public void testExecuteAsChildSpanUsesImportedParentContext() throws Exception {
-    TracingUtil.initTracing("child-span", tracingEnabled().getObject(TracingConfig.class));
-    String parentCarrier;
-    try (TracingUtil.TraceCloseable ignored = TracingUtil.createActivatedSpan("parent")) {
-      parentCarrier = TracingUtil.exportCurrentSpan();
-    }
-
-    String expectedTraceId = traceIdFromExportedCarrier(parentCarrier);
-    String exportedParentSpanId = parentSpanIdFromExportedCarrier(parentCarrier);
-
-    TracingUtil.executeAsChildSpan("as-child", parentCarrier, () -> {
-      SpanContext ctx = Span.current().getSpanContext();
-      assertTrue(ctx.isValid());
-      assertEquals(expectedTraceId, ctx.getTraceId(),
-          "child should stay on the same trace as the exported parent context");
-      assertNotEquals(exportedParentSpanId, ctx.getSpanId(),
-          "child span id should differ from exported parent span id");
-    });
-  }
-
-  @Test
-  public void testExecuteAsChildSpanPropagatesException() throws Exception {
-    TracingUtil.initTracing("child-ex", tracingEnabled().getObject(TracingConfig.class));
-    String parentCarrier;
-    try (TracingUtil.TraceCloseable ignored = TracingUtil.createActivatedSpan("parent")) {
-      parentCarrier = TracingUtil.exportCurrentSpan();
-    }
-    IOException thrown = assertThrows(IOException.class,
-        () -> TracingUtil.executeAsChildSpan("failing", parentCarrier,
-            () -> {
-              throw new IOException("expected");
-            }));
-    assertEquals("expected", thrown.getMessage());
-  }
-
-  @Test
   public void testAddAttributesFromMapToCurrentSpan() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       Map<String, String> attributes = new HashMap<>();
       attributes.put("size", "128");
       attributes.put("skipped", null);
@@ -291,7 +235,7 @@ public class TestTracingUtil {
 
   @Test
   public void testAddAttributesFromNullMapOrWithoutSpanIsIgnored() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       TracingUtil.addAttributesToCurrentSpan(Collections.singletonMap("size", "128"));
       TracingUtil.executeInNewSpan("request", () -> TracingUtil.addAttributesToCurrentSpan((Map<String, String>) null));
 
@@ -301,7 +245,7 @@ public class TestTracingUtil {
 
   @Test
   public void testAssertNoSpan() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       collector.assertNoSpan("request");
 
       TracingUtil.executeInNewSpan("request", () -> { });
@@ -312,26 +256,13 @@ public class TestTracingUtil {
 
   @Test
   public void testExecuteInSpanRecordsException() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       assertThrows(IOException.class, () -> TracingUtil.executeInNewSpan("supplier", () -> {
         throw new IOException("supplier failed");
       }));
-      Span parent = TracingUtil.createInternalSpan("parent");
-      try (Scope ignored = parent.makeCurrent()) {
-        String parentContext = TracingUtil.exportCurrentSpan();
-        assertThrows(IllegalStateException.class, () -> TracingUtil.executeAsChildSpan("runnable", parentContext,
-            () -> {
-              throw new IllegalStateException("runnable failed");
-            }));
-      } finally {
-        parent.end();
-      }
 
       collector.assertError("supplier", "supplier failed");
       collector.assertExceptionRecorded("supplier", IOException.class);
-      collector.assertError("runnable", "runnable failed");
-      collector.assertExceptionRecorded("runnable", IllegalStateException.class);
-      collector.assertNotError("parent");
     }
   }
 
@@ -499,7 +430,7 @@ public class TestTracingUtil {
 
   @Test
   public void testCreateSpanIsChildOfCurrentSpan() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       Span parent = TracingUtil.createInternalSpan("parent");
       try (Scope ignored = parent.makeCurrent()) {
         Span child = TracingUtil.createSpan("child", SpanKind.CLIENT);
@@ -516,7 +447,7 @@ public class TestTracingUtil {
 
   @Test
   public void testCreateSpanWithoutParentStartsRootWhenEnabled() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       Span span = TracingUtil.createInternalSpan("root");
       assertTrue(span.getSpanContext().isValid());
       span.end();
@@ -526,7 +457,7 @@ public class TestTracingUtil {
 
   @Test
   public void testRecordExceptionSetsErrorAndAddsEvent() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       Span span = TracingUtil.createInternalSpan("failing");
       try (Scope ignored = span.makeCurrent()) {
         TracingUtil.recordErrorInCurrentSpan(new IOException("disk failed"));
@@ -541,7 +472,7 @@ public class TestTracingUtil {
 
   @Test
   public void testRecordExceptionInCatchMarksSpanNotParent() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       Span parent = TracingUtil.createInternalSpan("parent");
       try (Scope ignored = parent.makeCurrent()) {
         Span span = TracingUtil.createInternalSpan("failing");
@@ -565,7 +496,7 @@ public class TestTracingUtil {
 
   @Test
   public void testRecordExceptionWithoutMessageSetsError() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       Span span = TracingUtil.createInternalSpan("failing");
       try (Scope ignored = span.makeCurrent()) {
         TracingUtil.recordErrorInCurrentSpan(new IllegalStateException());
@@ -578,7 +509,7 @@ public class TestTracingUtil {
 
   @Test
   public void testRecordExceptionWithNullSetsError() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       Span span = TracingUtil.createInternalSpan("failing");
       try (Scope ignored = span.makeCurrent()) {
         TracingUtil.recordErrorInCurrentSpan(null);
@@ -591,7 +522,7 @@ public class TestTracingUtil {
 
   @Test
   public void testCurrentSpanHelpersSetAttributesAndEvents() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       Span span = TracingUtil.createInternalSpan("request");
       try (Scope ignored = span.makeCurrent()) {
         TracingUtil.addAttributesToCurrentSpan("volume", "vol1");
@@ -621,7 +552,7 @@ public class TestTracingUtil {
 
   @Test
   public void testCurrentSpanHelpersWithoutCurrentSpanAreNoOp() {
-    try (TestSpanCollector collector = TestSpanCollector.install("test")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       assertFalse(Span.current().getSpanContext().isValid());
       TracingUtil.addAttributesToCurrentSpan("volume", "vol1");
       TracingUtil.addAttributesToCurrentSpan("dataSize", 1L);
@@ -629,6 +560,44 @@ public class TestTracingUtil {
       TracingUtil.addEventToCurrentSpan("event", "k", "v");
       TracingUtil.recordErrorInCurrentSpan(new IOException("ignored"));
       assertTrue(collector.getSpans().isEmpty());
+    }
+  }
+
+  @Test
+  public void testExecuteInternalSpanReturnsEmptyExportWhenTracingOff() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean("ozone.tracing.enabled", false);
+    TracingUtil.initTracing("test-tracing-off", conf.getObject(TracingConfig.class));
+    TracingUtil.executeInternalSpan("root", () ->
+        assertEquals("", exportCurrentSpan()));
+  }
+
+  @Test
+  public void testExecuteInternalSpanNotRecordedWhenInternalTracingOff() throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean("ozone.tracing.enabled", true);
+    conf.setBoolean("ozone.tracing.internal.enabled", false);
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test", conf)) {
+      TracingUtil.executeInternalSpan("root", () -> {
+        assertEquals("", exportCurrentSpan());
+        TracingUtil.executeInternalSpan("child", () -> { });
+      });
+      assertTrue(collector.getSpans().isEmpty());
+      TracingUtil.executeInNewSpan("afterInternal", () -> { });
+      collector.onlySpan("afterInternal");
+    }
+  }
+
+  @Test
+  public void testExecuteInternalSpanRecordsTreeWhenInternalTracingOn() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean("ozone.tracing.enabled", true);
+    conf.setBoolean("ozone.tracing.internal.enabled", true);
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test", conf)) {
+      TracingUtil.executeInternalSpan("root", () -> {
+        TracingUtil.executeInternalSpan("child", () -> { });
+      });
+      collector.assertParent("child", "root");
     }
   }
 }

@@ -54,6 +54,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ipc_.Server;
@@ -1237,6 +1239,67 @@ public class TestOMMetadataReader {
     assertFalse(result.getUserPrincipal().isPresent());
     verify(ozoneManager, never()).getS3VolumeContext(anyBoolean());
     verify(reader).checkAcls(BUCKET, OZONE, READ, VOLUME_NAME, BUCKET_NAME, null);
+  }
+
+  @Test
+  public void testCheckAclsIsTracedWithSpanPerAuthorizerPhase() throws Exception {
+    OzoneManager.setS3Auth(S3Authentication.newBuilder()
+        .setAccessId(ACCESS_KEY_ID)
+        .setS3Action("GetObjectAttributes")
+        .build());
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      TracingUtil.executeInNewSpan("request",
+          () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true));
+
+      // The GetObjectAttributes check and its dependent GetObject check get a span each.
+      verify(accessAuthorizer, times(2)).checkAccess(any(OzoneObj.class), any(RequestContext.class));
+      collector.assertParent("OmMetadataReader.checkAccess", "request");
+      collector.assertParent("OmMetadataReader.checkDependentS3Actions", "request");
+      collector.assertNotError("OmMetadataReader.checkAccess");
+      collector.assertNotError("OmMetadataReader.checkDependentS3Actions");
+    }
+  }
+
+  @Test
+  public void testCheckAclsRecordsAuthorizerFailureOnItsSpan() throws Exception {
+    final IAccessAuthorizer accessAuthorizer = mock(IAccessAuthorizer.class);
+    when(accessAuthorizer.checkAccess(any(OzoneObj.class), any(RequestContext.class)))
+        .thenThrow(new OMException("authorizer down", ResultCodes.INTERNAL_ERROR));
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      assertThrows(OMException.class, () -> TracingUtil.executeInNewSpan("request",
+          () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true)));
+
+      collector.assertError("OmMetadataReader.checkAccess", "authorizer down");
+      collector.assertExceptionRecorded("OmMetadataReader.checkAccess", OMException.class);
+      collector.assertNoSpan("OmMetadataReader.checkDependentS3Actions");
+    }
+  }
+
+  @Test
+  public void testCheckAclsRecordsDependentS3ActionFailureOnItsSpan() throws Exception {
+    OzoneManager.setS3Auth(S3Authentication.newBuilder()
+        .setAccessId(ACCESS_KEY_ID)
+        .setS3Action("GetObjectAttributes")
+        .build());
+    final IAccessAuthorizer accessAuthorizer = mock(IAccessAuthorizer.class);
+    when(accessAuthorizer.checkAccess(any(OzoneObj.class), any(RequestContext.class)))
+        .thenReturn(true)
+        .thenThrow(new OMException("authorizer down", ResultCodes.INTERNAL_ERROR));
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      assertThrows(OMException.class, () -> TracingUtil.executeInNewSpan("request",
+          () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true)));
+
+      collector.assertNotError("OmMetadataReader.checkAccess");
+      collector.assertError("OmMetadataReader.checkDependentS3Actions", "authorizer down");
+      collector.assertExceptionRecorded("OmMetadataReader.checkDependentS3Actions", OMException.class);
+    }
   }
 
   private static OzoneManager newBucketInfoOzoneManager(BucketManager bucketManager, OmMetadataReader reader,

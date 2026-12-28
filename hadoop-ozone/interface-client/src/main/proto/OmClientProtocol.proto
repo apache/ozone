@@ -1474,6 +1474,8 @@ message RenameKeysArgs {
     required string volumeName = 1;
     required string bucketName = 2;
     repeated RenameKeysMap renameKeysMap = 3;
+    // Set by the leader OM: pairs taken out of renameKeysMap because the ACL check failed
+    repeated RenameKeysMap aclDeniedRenameKeys = 4;
 }
 
 message RenameKeysMap {
@@ -1509,6 +1511,8 @@ message DeleteKeysRequest {
     optional DeleteKeyArgs deleteKeys = 1;
     optional RequestSource sourceType = 2 [default = USER];
     optional LifecycleScanState scanState = 3;
+    // Set by the leader OM. Denied legacy keys are removed. Denied entries are skipped by index.
+    repeated DeleteKeyError aclCheckErrors = 4;
 }
 
 enum RequestSource {
@@ -1520,14 +1524,21 @@ enum RequestSource {
 message DeleteKeyArgs {
     required string volumeName = 1;
     required string bucketName = 2;
-    repeated string keys = 3;
+    repeated string keys = 3 [deprecated = true];
     repeated uint64 updateIDs = 4; // each key's update ID when key is identified for deletion
+    repeated KeyEntry entries = 5;
+}
+
+message KeyEntry {
+    required string key = 1;
+    optional string expectedETag = 2;
 }
 
 message DeleteKeyError {
     optional string key = 1;
     optional string errorCode = 2;
     optional string errorMsg = 3;
+    optional uint32 index = 4;
 }
 
 message DeleteKeysResponse {
@@ -1918,11 +1929,19 @@ message MultipartInfoInitiateRequest {
 
 }
 
+// When a multipart upload becomes eligible for abort under the bucket lifecycle configuration, as returned in the
+// S3 x-amz-abort-date and x-amz-abort-rule-id headers.
+message LifecycleAbortInfo {
+    optional uint64 abortTime = 1;
+    optional string ruleId = 2;
+}
+
 message MultipartInfoInitiateResponse {
     required string volumeName = 1;
     required string bucketName = 2;
     required string keyName = 3;
     required string multipartUploadID = 4;
+    optional LifecycleAbortInfo lifecycleAbort = 5;
 }
 
 message MultipartKeyInfo {
@@ -1978,11 +1997,6 @@ message MultipartCommitUploadPartResponse {
 message MultipartUploadCompleteRequest {
     required KeyArgs keyArgs = 1;
     repeated Part partsList = 2;
-    // Set by OM in preExecute to whether MULTIPART_PART_RENUMBERING is
-    // finalized: true renumbers the parts 1..N, false keeps the upload part
-    // numbers. Carried in the request so every OM applying it numbers the
-    // parts the same way. Any client-supplied value is ignored.
-    optional bool renumberParts = 3;
 }
 
 message MultipartUploadCompleteResponse {
@@ -2039,6 +2053,7 @@ message MultipartUploadListPartsResponse {
     optional bool isTruncated = 5;
     repeated PartInfo partsList = 6;
     optional hadoop.hdds.ECReplicationConfig ecReplicationConfig = 7;
+    optional LifecycleAbortInfo lifecycleAbort = 8;
 }
 
 message ListMultipartUploadsRequest {

@@ -36,7 +36,6 @@ import static org.mockito.Mockito.when;
 
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
@@ -45,6 +44,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
@@ -85,9 +85,9 @@ public class TestOMLifecycleConfigurationSetRequest extends
     String resolvedBucketName = bucketName + "-resolved";
     String resolvedVolumeName = volumeName + "-resolved";
     // Mock the bucket link resolution
-    when(ozoneManager.resolveBucketLink(any(Pair.class), any(OMClientRequest.class)))
+    when(ozoneManager.resolveBucketLink(any(VolumeBucket.class), any(OMClientRequest.class)))
         .thenAnswer(i -> new ResolvedBucket(i.getArgument(0), 
-            Pair.of(resolvedVolumeName, resolvedBucketName),
+            new VolumeBucket(resolvedVolumeName, resolvedBucketName),
             "owner", BucketLayout.OBJECT_STORE));
     OMRequestTestUtils.addBucketToDB(resolvedVolumeName, resolvedBucketName, omMetadataManager);
     OMRequest originalRequest = setLifecycleConfigurationRequest(volumeName, bucketName, "ownername");

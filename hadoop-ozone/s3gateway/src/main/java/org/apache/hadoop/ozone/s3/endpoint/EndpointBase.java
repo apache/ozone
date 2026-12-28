@@ -56,7 +56,6 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.validateMultiChunksUpload;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.collect.ImmutableMap;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -75,6 +74,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import javax.annotation.PostConstruct;
 import javax.inject.Inject;
 import javax.ws.rs.container.ContainerRequestContext;
@@ -85,7 +85,6 @@ import javax.ws.rs.core.Response;
 import net.jcip.annotations.Immutable;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
@@ -157,21 +156,19 @@ public abstract class EndpointBase {
   // collides with the system ETag / Content-Type stored under the same key, so
   // it is remapped on write and rebuilt on read; the system value is returned
   // via its own ETag / Content-Type response header.
-  private static final Map<String, String> RESERVED_METADATA_KEYS =
-      ImmutableMap.<String, String>builder()
-          .put(ETAG, ETAG_CUSTOM)
-          .put(HttpHeaders.CONTENT_TYPE, CONTENT_TYPE_CUSTOM)
-          .put(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_CUSTOM)
-          .put(HttpHeaders.EXPIRES, EXPIRES_CUSTOM)
-          .put(HttpHeaders.CONTENT_ENCODING, CONTENT_ENCODING_CUSTOM)
-          .put(HttpHeaders.CONTENT_LANGUAGE, CONTENT_LANGUAGE_CUSTOM)
-          .put(HttpHeaders.CONTENT_DISPOSITION, CONTENT_DISPOSITION_CUSTOM)
-          .build();
+  private static final Map<String, String> RESERVED_METADATA_KEYS = Map.of(
+      ETAG, ETAG_CUSTOM,
+      HttpHeaders.CONTENT_TYPE, CONTENT_TYPE_CUSTOM,
+      HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_CUSTOM,
+      HttpHeaders.EXPIRES, EXPIRES_CUSTOM,
+      HttpHeaders.CONTENT_ENCODING, CONTENT_ENCODING_CUSTOM,
+      HttpHeaders.CONTENT_LANGUAGE, CONTENT_LANGUAGE_CUSTOM,
+      HttpHeaders.CONTENT_DISPOSITION, CONTENT_DISPOSITION_CUSTOM);
 
   // Custom key -> lower-cased header, to rebuild remapped user metadata on read.
   private static final Map<String, String> REBUILT_RESERVED_KEYS =
       RESERVED_METADATA_KEYS.entrySet().stream()
-          .collect(ImmutableMap.toImmutableMap(
+          .collect(Collectors.toUnmodifiableMap(
               Map.Entry::getValue, e -> e.getKey().toLowerCase()));
 
   private static final ThreadLocal<MessageDigest> MD5_PROVIDER;
@@ -833,8 +830,7 @@ public abstract class EndpointBase {
   /**
    * Parse the key and bucket name from copy header.
    */
-  public static Pair<String, String> parseSourceHeader(String copyHeader)
-      throws OS3Exception {
+  public static CopySource parseSourceHeader(String copyHeader) throws OS3Exception {
     String header = copyHeader;
     if (header.startsWith("/")) {
       header = copyHeader.substring(1);
@@ -850,7 +846,7 @@ public abstract class EndpointBase {
     try {
       String bucket = header.substring(0, pos);
       String key = urlDecode(header.substring(pos + 1));
-      return Pair.of(bucket, key);
+      return new CopySource(bucket, key);
     } catch (UnsupportedEncodingException e) {
       OS3Exception ex = newError(INVALID_ARGUMENT, header, e);
       ex.setErrorMessage("Copy Source header could not be url-decoded");

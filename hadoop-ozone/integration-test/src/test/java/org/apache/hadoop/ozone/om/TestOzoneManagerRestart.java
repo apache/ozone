@@ -26,15 +26,20 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.BUCK
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.KEY_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PARTIAL_RENAME;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.VOLUME_ALREADY_EXISTS;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.VOLUME_NOT_FOUND;
 import static org.apache.ozone.test.OzoneTestBase.uniqueObjectName;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.apache.hadoop.hdds.client.ReplicationFactor;
 import org.apache.hadoop.hdds.client.ReplicationType;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.scm.client.HddsClientUtils;
 import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.ozone.MiniOzoneCluster;
 import org.apache.hadoop.ozone.client.ObjectStore;
@@ -45,6 +50,7 @@ import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.security.UserGroupInformation;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -199,5 +205,39 @@ public class TestOzoneManagerRestart {
     } catch (OMException ex) {
       assertEquals(KEY_NOT_FOUND, ex.getResult());
     }
+  }
+
+  @Test
+  public void testDeletedS3VolumeNotRecreatedByNewOMInstance() throws Exception {
+    ObjectStore objectStore = client.getObjectStore();
+    String s3Volume = HddsClientUtils.getDefaultS3VolumeName(cluster.getConf());
+    String user = UserGroupInformation.getCurrentUser().getShortUserName();
+    String volumeName = uniqueObjectName("volume");
+    // A new DB gets the S3 volume at startup.
+    assertEquals(s3Volume, objectStore.getVolume(s3Volume).getName());
+    objectStore.createVolume(volumeName);
+    objectStore.deleteVolume(s3Volume);
+
+    // Start a new OzoneManager instance on the same DB, as a process restart does.
+    OzoneManager om = cluster.getOzoneManager();
+    om.stop();
+    om.join();
+    try {
+      OzoneManager newInstance = OzoneManager.createOm(om.getConfiguration());
+      newInstance.start();
+      newInstance.stop();
+      newInstance.join();
+    } finally {
+      om.restart();
+    }
+
+    OMException ome = assertThrows(OMException.class, () -> objectStore.getVolume(s3Volume));
+    assertEquals(VOLUME_NOT_FOUND, ome.getResult());
+    List<String> userVolumes = new ArrayList<>();
+    objectStore.listVolumesByUser(user, "", null).forEachRemaining(v -> userVolumes.add(v.getName()));
+    assertThat(userVolumes).contains(volumeName).doesNotContain(s3Volume);
+    // The S3 volume can be created again through Ratis.
+    objectStore.createVolume(s3Volume);
+    assertEquals(s3Volume, objectStore.getVolume(s3Volume).getName());
   }
 }

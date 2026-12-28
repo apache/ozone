@@ -58,6 +58,7 @@ import org.apache.hadoop.hdds.upgrade.ScmUpgradeAction;
 import org.apache.hadoop.hdds.upgrade.ScmUpgradeActionProvider;
 import org.apache.hadoop.ozone.upgrade.AbstractRatisBasedVersionManagerTest;
 import org.apache.hadoop.ozone.upgrade.ComponentUpgradeActionProvider;
+import org.apache.hadoop.ozone.upgrade.UpgradeAction;
 import org.apache.hadoop.ozone.upgrade.UpgradeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -101,6 +102,16 @@ class TestScmVersionManager extends AbstractRatisBasedVersionManagerTest {
   @Override
   protected ScmVersionManager createManager(int serializedApparentVersion) throws IOException {
     return createManager(serializedApparentVersion, HashMap::new);
+  }
+
+  @Override
+  protected ScmVersionManager createManagerWithUpgradeAction(int serializedApparentVersion,
+      UpgradeAction<ComponentVersion> action) throws IOException {
+    return createManager(serializedApparentVersion, () -> {
+      Map<ComponentVersion, ScmUpgradeAction> m = new HashMap<>();
+      ALL_VERSIONS.forEach(v -> m.put(v, scm -> action.execute(v)));
+      return m;
+    });
   }
 
   private ScmVersionManager createManager(int serializedApparentVersion,

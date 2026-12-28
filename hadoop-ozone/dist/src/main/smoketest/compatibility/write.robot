@@ -84,6 +84,17 @@ Snapshot Can Be Created
     Execute Later and Expect No Output For ozone sh    key put ${FSO_BUCKET}/${SNAPSHOT_KEY2} ${TESTFILE}
     Execute Later ozone sh    snapshot create ${FSO_BUCKET} ${SNAPSHOT3}
 
+Snapshot Can Be Deleted
+    Pass Execution If    '${CLIENT_VERSION}' < '${SNAPSHOT_VERSION}'    Client does not support snapshots
+    Pass Execution If    '${CLUSTER_VERSION}' < '${SNAPSHOT_VERSION}'   Cluster does not support snapshots
+
+    ${snapshot_to_delete} =    Set Variable    snapshot-delete-${CLIENT_VERSION}
+    Execute Later ozone sh    snapshot create ${FSO_BUCKET} ${snapshot_to_delete}
+    Execute Later and Expect No Output For ozone sh    snapshot delete ${FSO_BUCKET} ${snapshot_to_delete}
+    ${output} =    Execute Later ozone sh    snapshot ls ${FSO_BUCKET}
+    ${filter} =    Set Variable    jq '[.[] | select(.name == "${snapshot_to_delete}") | .snapshotStatus] | if length > 0 then .[] else "SNAPSHOT_DELETED" end'
+    Assert Later    File ${output} Filtered By ${filter} Should    Contain    SNAPSHOT_DELETED
+
 Snapshot Diff Can Be Requested
     Pass Execution If    '${CLIENT_VERSION}' < '${SNAPSHOT_VERSION}'    Client does not support snapshots
     Pass Execution If    '${CLUSTER_VERSION}' < '${SNAPSHOT_VERSION}'   Cluster does not support snapshots
