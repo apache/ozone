@@ -61,6 +61,8 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
   private static final String SECRET_KEY = "testsecret";
   private static final String REGION = "us-east-1";
 
+  private boolean clientAccess;
+
   public OzoneContainer(DockerImageName image) {
     super(image);
     withExposedPorts(S3G_PORT);
@@ -70,10 +72,11 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
   /**
    * Lets OzoneClient and {@code ofs://} on the Docker host reach OM and the datanode; configure them with
    * {@link #getConfiguration()}. Clients connect to the address the datanode registered, 127.0.0.1 and its own ports,
-   * so the datanode listens on three free host ports picked by this method, and Docker must run on the same host as the
-   * client.
+   * so the datanode listens on three free host ports picked by this method, and the client must run on the Docker host
+   * itself, not in another container.
    */
   public OzoneContainer withOzoneClientAccess() {
+    clientAccess = true;
     int[] datanodePorts = findFreePorts();
     addExposedPort(OM_PORT);
     for (int port : datanodePorts) {
@@ -92,6 +95,12 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
     withCopyToContainer(Transferable.of(ozoneSite), CLIENT_ACCESS_CONF_DIR + "/ozone-site.xml");
     // Goes ahead of the image's files. OZONE_CONF_DIR must stay, because it also holds the log4j configuration.
     return withEnv("OZONE_CLASSPATH", CLIENT_ACCESS_CONF_DIR).withEnv("OZONE_USER_CLASSPATH_FIRST", "yes");
+  }
+
+  /** Every instance with client access has other datanode ports, so it can never find a container to reuse. */
+  @Override
+  protected boolean canBeReused() {
+    return !clientAccess && super.canBeReused();
   }
 
   private static String property(String name, Object value) {
@@ -116,6 +125,8 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
   public Map<String, String> getConfiguration() {
     Map<String, String> configuration = new HashMap<>();
     configuration.put(OM_ADDRESS_KEY, getOmEndpoint());
+    // OzoneClient prefers a service ID from the application's own ozone-site.xml over the OM address.
+    configuration.put("ozone.om.service.ids", "");
     configuration.put(OzoneConfigKeys.OZONE_REPLICATION_TYPE, "RATIS");
     configuration.put(OzoneConfigKeys.OZONE_REPLICATION, "1");
     return configuration;

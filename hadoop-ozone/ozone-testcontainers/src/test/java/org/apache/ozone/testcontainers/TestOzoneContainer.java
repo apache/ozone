@@ -18,6 +18,7 @@
 package org.apache.ozone.testcontainers;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -74,12 +75,21 @@ class TestOzoneContainer {
   }
 
   @Test
+  void clientAccessDoesNotSupportReuse() {
+    try (OzoneContainer ozone = new OzoneContainer(IMAGE).withOzoneClientAccess().withReuse(true)) {
+      assertThatThrownBy(ozone::start).hasRootCauseMessage("This container does not support reuse");
+    }
+  }
+
+  @Test
   void writeReadThroughOzoneClientAndOfs() throws Exception {
     try (OzoneContainer ozone = new OzoneContainer(IMAGE).withOzoneClientAccess()) {
       ozone.start();
       assertThat(ozone.execInContainer("cat", "/var/log/hadoop/om.log").getStdout()).contains("STARTUP_MSG");
 
       OzoneConfiguration conf = new OzoneConfiguration();
+      // An ozone-site.xml on the application's classpath may define another cluster.
+      conf.set("ozone.om.service.ids", "other");
       ozone.getConfiguration().forEach(conf::set);
       byte[] content = BODY.getBytes(StandardCharsets.UTF_8);
       try (S3Client s3 = newS3Client(ozone);
