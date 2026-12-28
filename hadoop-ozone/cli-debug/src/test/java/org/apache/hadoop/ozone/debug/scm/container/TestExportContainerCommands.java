@@ -267,12 +267,13 @@ class TestExportContainerCommands {
   }
 
   @Test
-  void testStatusRequiresAJobId() throws Exception {
-    final Result result = run(client -> { }, "status", "--scm", SCM);
+  void testStatusWithoutJobIdShowsTheRunningJob() throws Exception {
+    final Result result = run(client -> when(client.getContainerIdExportStatus("")).thenReturn(
+        status("job-7", ExecutionState.RUNNING).build()), "status", "--scm", SCM);
 
-    assertNotEquals(0, result.exitCode);
-    assertContains(err(), "--job-id");
-    assertTrue(result.clients.isEmpty());
+    assertEquals(0, result.exitCode, err());
+    assertContains(out(), "jobId=job-7");
+    assertContains(out(), "state=RUNNING");
   }
 
   @Test

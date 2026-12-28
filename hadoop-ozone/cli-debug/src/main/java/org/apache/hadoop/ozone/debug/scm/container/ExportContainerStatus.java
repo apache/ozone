@@ -41,14 +41,13 @@ public class ExportContainerStatus extends AbstractSubcommand implements Callabl
 
   @CommandLine.Option(
       names = {"--job-id"},
-      required = true,
-      description = "Export job ID returned by the export command")
+      description = "Export job ID returned by the export command (default: the running job)")
   private String jobId;
 
   @Override
   public Void call() throws Exception {
     try (ScmClient client = scmOption.createScmClient()) {
-      printStatus(out(), client.getContainerIdExportStatus(jobId));
+      printStatus(out(), client.getContainerIdExportStatus(jobId == null ? "" : jobId));
     }
     return null;
   }
