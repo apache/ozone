@@ -727,6 +727,7 @@ public class TestBlockInputStream {
     List<ChunkInputStream> streams = blockStream.getChunkStreams();
     blockStream.readFully(0, buffer);
     matchWithInputData(buffer, 0, buffer.length);
+    assertEquals(Byte.toUnsignedInt(blockData[0]), blockStream.read());
     assertThat(blockStream.getChunkStreams()).isSameAs(streams);
   }
 
