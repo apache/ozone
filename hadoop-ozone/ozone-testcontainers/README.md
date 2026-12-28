@@ -52,7 +52,7 @@ try (OzoneClient client = OzoneClientFactory.getRpcClient(conf);
 }
 ```
 
-`getConfiguration()` sets the OM address and a single replica, because the container runs one datanode and clients otherwise ask for three. The datanode uses free host ports, so several containers can run at once, but Docker must run on the same host as the client.
+`getConfiguration()` sets the OM address and a single replica, because the container runs one datanode and `ofs://` writes otherwise ask for three. The datanode uses free host ports, so several containers can run at once, but Docker must run on the same host as the client.
 
 ## Known limitations
 
@@ -60,6 +60,7 @@ try (OzoneClient client = OzoneClientFactory.getRpcClient(conf);
 - `OZONE-SITE.XML_*` environment variables make the container exit on startup, because the image's entrypoint cannot overwrite the bundled `/etc/hadoop/ozone-site.xml`.
 - The container runs all Ozone services, so give it 4-6 GB of memory ([HDDS-14452](https://issues.apache.org/jira/browse/HDDS-14452)).
 - The first write after `start()` can be slow, about 10-15 seconds with `2.2.1-all-in-one`, while the first Ratis pipeline elects its leader ([HDDS-17334](https://issues.apache.org/jira/browse/HDDS-17334)). Later writes are fast.
+- With images older than 2.3, `withOzoneClientAccess()` makes OM stop listening on `localhost`, so `ozone fs` and HttpFS inside the container cannot reach it. `ozone sh` still works.
 
 ## Run
 

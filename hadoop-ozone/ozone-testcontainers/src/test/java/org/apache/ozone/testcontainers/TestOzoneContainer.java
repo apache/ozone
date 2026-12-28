@@ -17,12 +17,14 @@
 
 package org.apache.ozone.testcontainers;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import org.apache.commons.io.IOUtils;
 import org.apache.hadoop.fs.FileSystem;
@@ -31,6 +33,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientFactory;
+import org.apache.hadoop.ozone.client.io.OzoneDataStreamOutput;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.DockerClientFactory;
@@ -74,6 +77,7 @@ class TestOzoneContainer {
   void writeReadThroughOzoneClientAndOfs() throws Exception {
     try (OzoneContainer ozone = new OzoneContainer(IMAGE).withOzoneClientAccess()) {
       ozone.start();
+      assertThat(ozone.execInContainer("cat", "/var/log/hadoop/om.log").getStdout()).contains("STARTUP_MSG");
 
       OzoneConfiguration conf = new OzoneConfiguration();
       ozone.getConfiguration().forEach(conf::set);
@@ -90,6 +94,13 @@ class TestOzoneContainer {
           assertEquals(BODY, IOUtils.toString(in, StandardCharsets.UTF_8));
         }
         assertEquals(BODY, s3.getObjectAsBytes(b -> b.bucket(BUCKET).key(KEY)).asUtf8String());
+
+        try (OzoneDataStreamOutput out = bucket.createStreamKey("streamed.txt", content.length)) {
+          out.write(ByteBuffer.wrap(content));
+        }
+        try (InputStream in = bucket.readKey("streamed.txt")) {
+          assertEquals(BODY, IOUtils.toString(in, StandardCharsets.UTF_8));
+        }
       }
 
       try (FileSystem fs = FileSystem.newInstance(URI.create("ofs://" + ozone.getOmEndpoint() + "/"), conf)) {

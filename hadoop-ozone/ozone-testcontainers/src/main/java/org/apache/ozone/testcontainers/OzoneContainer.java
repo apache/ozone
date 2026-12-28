@@ -70,7 +70,7 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
   /**
    * Lets OzoneClient and {@code ofs://} on the Docker host reach OM and the datanode; configure them with
    * {@link #getConfiguration()}. Clients connect to the address the datanode registered, 127.0.0.1 and its own ports,
-   * so the datanode listens on two free host ports picked by this method, and Docker must run on the same host as the
+   * so the datanode listens on three free host ports picked by this method, and Docker must run on the same host as the
    * client.
    */
   public OzoneContainer withOzoneClientAccess() {
@@ -79,17 +79,19 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
     for (int port : datanodePorts) {
       addFixedExposedPort(port, port);
     }
-    // The image binds OM to localhost, which is unreachable through a mapped port.
+    // The image binds OM to localhost, which is unreachable through a mapped port. OM 2.3 and later rejects a wildcard
+    // address, but its bind host keeps localhost working inside the container.
     String ozoneSite = "<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">"
-        + "<xi:include href=\"/etc/hadoop/core-site.xml\"/>"
         + "<xi:include href=\"/etc/hadoop/ozone-site.xml\"/>"
-        + property(OM_ADDRESS_KEY + ".omservice.om1", "0.0.0.0")
+        + property(OM_ADDRESS_KEY + ".omservice.om1", "${env.HOSTNAME}")
+        + property("ozone.om.bind.host.omservice.om1", "0.0.0.0")
         + property(OzoneConfigKeys.HDDS_CONTAINER_IPC_PORT, datanodePorts[0])
         + property(OzoneConfigKeys.HDDS_CONTAINER_RATIS_IPC_PORT, datanodePorts[1])
+        + property(OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATASTREAM_PORT, datanodePorts[2])
         + "</configuration>";
     withCopyToContainer(Transferable.of(ozoneSite), CLIENT_ACCESS_CONF_DIR + "/ozone-site.xml");
-    // Set only for the services: the image's entrypoint writes to OZONE_CONF_DIR.
-    return withCommand("env", "OZONE_CONF_DIR=" + CLIENT_ACCESS_CONF_DIR, "start-all-services.sh");
+    // Goes ahead of the image's files. OZONE_CONF_DIR must stay, because it also holds the log4j configuration.
+    return withEnv("OZONE_CLASSPATH", CLIENT_ACCESS_CONF_DIR).withEnv("OZONE_USER_CLASSPATH_FIRST", "yes");
   }
 
   private static String property(String name, Object value) {
@@ -97,8 +99,9 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
   }
 
   private static int[] findFreePorts() {
-    try (ServerSocket first = new ServerSocket(0); ServerSocket second = new ServerSocket(0)) {
-      return new int[] {first.getLocalPort(), second.getLocalPort()};
+    try (ServerSocket first = new ServerSocket(0); ServerSocket second = new ServerSocket(0);
+         ServerSocket third = new ServerSocket(0)) {
+      return new int[] {first.getLocalPort(), second.getLocalPort(), third.getLocalPort()};
     } catch (IOException e) {
       throw new UncheckedIOException("Failed to find free ports for the datanode", e);
     }
