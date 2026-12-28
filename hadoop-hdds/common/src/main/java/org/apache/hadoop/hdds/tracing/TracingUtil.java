@@ -64,7 +64,6 @@ public final class TracingUtil {
   private static final Logger LOG = LoggerFactory.getLogger(TracingUtil.class);
   private static final String NULL_SPAN_AS_STRING = "";
 
-  /** Last 16 hex digits are {@link Long#MAX_VALUE}, so {@link Sampler#traceIdRatioBased} never samples it. */
   private static final String UNSAMPLED_TRACE_ID = "00000000000000017fffffffffffffff";
   private static final String UNSAMPLED_SPAN_ID = "0000000000000001";
   static final String UNSAMPLED_SPAN_AS_STRING = "traceparent=00-" + UNSAMPLED_TRACE_ID + "-" + UNSAMPLED_SPAN_ID
@@ -491,7 +490,6 @@ public final class TracingUtil {
       if (!isTracingEnabled()) {
         return Span.getInvalid();
       }
-      initPendingSdk();
       return tracer.spanBuilder(name)
           .setNoParent()
           .setSpanKind(spanKind)
