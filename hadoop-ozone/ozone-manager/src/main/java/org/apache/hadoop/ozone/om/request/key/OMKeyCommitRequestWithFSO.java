@@ -113,7 +113,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     OMMetadataManager omMetadataManager = getMetadataManager();
 
     try {
-      prepareCommit(ozoneManager, commitKeyRequest, prepared,
+      prepareCommit(commitKeyRequest, prepared,
           getOmKeyLocationInfos(ozoneManager, commitKeyArgs), auditMap, trxnLogIndex);
 
       // Phase 2 (bucket write lock): re-check the commit target, then apply the quota
@@ -163,7 +163,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
    * re-validating under the lock, including the committed key another client may overwrite and the
    * walked ancestors.
    */
-  private void prepareCommit(OzoneManager ozoneManager, CommitKeyRequest commitKeyRequest,
+  private void prepareCommit(CommitKeyRequest commitKeyRequest,
       PreparedCommit prepared, List<OmKeyLocationInfo> locationInfoList,
       Map<String, String> auditMap, long trxnLogIndex) throws IOException {
     OMMetadataManager omMetadataManager = getMetadataManager();
