@@ -434,13 +434,14 @@ public class ContainerBalancer extends StatefulService<ContainerBalancerConfigur
     lock.lock();
     try {
       validateEligibility();
-      saveConfiguration(config, false, 0);
       if (isBalancerRunning()) {
         LOG.info("Trying to stop ContainerBalancer service.");
         task.recordStopReason(ContainerBalancerStopReason.USER_REQUESTED);
         task.stop();
         balancingThread = currentBalancingThread;
       }
+      // Stop the task before saving so a progress save cannot overwrite shouldRun=false.
+      saveConfiguration(config, false, 0);
     } finally {
       lock.unlock();
     }
