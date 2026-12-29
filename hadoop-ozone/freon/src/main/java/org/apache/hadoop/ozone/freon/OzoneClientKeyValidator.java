@@ -49,6 +49,9 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
   private static final Logger LOG =
       LoggerFactory.getLogger(OzoneClientKeyValidator.class);
 
+  /** Largest buffer that --skip-digest with --buffer 0 reads into: the first key's size, up to this. */
+  private static final int SKIP_DIGEST_BUFFER = 1 << 20;
+
   @Option(names = {"-v", "--volume"},
       description = "Name of the volume which contains the test data. Will be"
           + " created if missing.",
@@ -75,7 +78,8 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
   @Option(names = "--buffer",
       description = "Read each key in calls of this many bytes into one reused buffer per thread, so memory per"
           + " thread doesn't grow with the key size. The digest, unless --skip-digest, is then computed while"
-          + " reading, and --stream is ignored. 0 reads each key into one array of its size, or with --stream.",
+          + " reading, and --stream is ignored. 0 reads each key into one array of its size, or with --stream;"
+          + " with --skip-digest, 0 reads in calls of the first key's size, up to 1 MiB.",
       defaultValue = "0")
   private int readBufferSize;
 
@@ -110,6 +114,9 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
 
       if (skipDigest) {
         referenceKeySize = getKeySize(generateObjectName(0));
+        if (readBufferSize == 0) {
+          readBufferSize = (int) Math.max(1, Math.min(referenceKeySize, SKIP_DIGEST_BUFFER));
+        }
         timer = getMetrics().timer("key-read");
         runTests(this::readKeyLength);
       } else {
@@ -174,12 +181,11 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
   }
 
   /**
-   * Read the stream to its end, discarding the data: in calls of --buffer bytes, or with --buffer 0 into a new
-   * array of the first key's size, as the digest check reads it.
+   * Read the stream to its end, discarding the data, in calls of --buffer bytes into the thread's reused buffer;
+   * with --buffer 0, of the first key's size up to {@link #SKIP_DIGEST_BUFFER}.
    */
   private long drain(InputStream in) throws IOException {
-    byte[] buffer = readBufferSize > 0 ? readBuffer.get()
-        : new byte[(int) Math.max(1, Math.min(referenceKeySize, Integer.MAX_VALUE - 8))];
+    byte[] buffer = readBuffer.get();
     long total = 0;
     for (int n; (n = in.read(buffer, 0, buffer.length)) != -1;) {
       total += n;
