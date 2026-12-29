@@ -136,7 +136,7 @@ final class S3ConditionalRequest {
 
   /**
    * Evaluates If-Range for a GET or HEAD request, see RFC 9110, section 13.1.5. The Range header applies only if
-   * If-Range is absent, or exactly the current ETag of the key.
+   * If-Range is absent, or exactly the current ETag of the key, or exactly its Last-Modified if the key has no ETag.
    *
    * @return true if the Range header applies, false if it must be ignored
    * @throws OS3Exception with 403 Access Denied if the request has a signed Range, but an unsigned If-Range
@@ -156,10 +156,11 @@ final class S3ConditionalRequest {
           .withMessage("There were headers present in the request which were not signed: " + S3Consts.IF_RANGE_HEADER);
     }
 
-    // S3 also accepts a weak ETag or a date, but those do not guarantee the same bytes. Last-Modified is in seconds, so
-    // two versions of a key can have the same one.
+    // S3 also accepts a weak ETag or a date, but those do not guarantee the same bytes: two versions of a key can have
+    // the same Last-Modified. It counts only for keys without an ETag, e.g. written through ofs. Chrome can add it to
+    // range requests for them, and PDF.js can fail if it gets the whole file instead.
     String eTag = key.getMetadata().get(OzoneConsts.ETAG);
-    return StringUtils.isNotEmpty(eTag) && ifRange.equals(wrapInQuotes(eTag));
+    return ifRange.equals(StringUtils.isEmpty(eTag) ? ObjectEndpoint.formatLastModified(key) : wrapInQuotes(eTag));
   }
 
   static WriteConditions parseWriteConditions(HttpHeaders headers,

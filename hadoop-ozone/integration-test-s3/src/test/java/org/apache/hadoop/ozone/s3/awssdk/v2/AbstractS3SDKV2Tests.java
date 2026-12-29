@@ -485,6 +485,12 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     final ResponseBytes<GetObjectResponse> object = s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName));
     assertNull(object.response().eTag());
     assertEquals(value, object.asUtf8String());
+
+    final String lastModified = object.response().sdkHttpResponse().firstMatchingHeader("Last-Modified").orElse(null);
+    final ResponseBytes<GetObjectResponse> range = s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)
+        .range("bytes=7-")
+        .overrideConfiguration(c -> c.putHeader(S3Consts.IF_RANGE_HEADER, lastModified)));
+    assertEquals("value", range.asUtf8String());
   }
 
   @Test

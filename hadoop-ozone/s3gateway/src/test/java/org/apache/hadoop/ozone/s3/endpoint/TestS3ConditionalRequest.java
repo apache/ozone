@@ -71,12 +71,16 @@ class TestS3ConditionalRequest {
   @ParameterizedTest
   @CsvSource({
       "etag, '\"etag\"', true",
+      "etag, etag, false",
       "etag, 'W/\"etag\"', false",
       "etag, '\"other\", \"etag\"', false",
       "etag, *, false",
       "etag, '', false",
+      "etag, 'Wed, 01 Jan 2020 00:00:00 GMT', false",
       "'', '', false",
-      ", 'Wed, 01 Jan 2020 00:00:00 GMT', false"
+      ", 'Tue, 31 Dec 2019 23:59:59 GMT', false",
+      ", 'Wed, 01 Jan 2020 00:00:00 GMT', true",
+      ", 'Wed, 01 Jan 2020 00:00:01 GMT', false"
   })
   void testIfRange(String eTag, String ifRange, boolean rangeApplies) {
     assertEquals(rangeApplies, evaluateIfRange(eTag, ifRange, "host"));

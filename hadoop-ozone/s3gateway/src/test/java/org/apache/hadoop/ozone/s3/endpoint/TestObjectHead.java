@@ -219,7 +219,7 @@ public class TestObjectHead {
   }
 
   @Test
-  public void testHeadIgnoresRangeWhenIfRangeDoesNotMatch() throws Exception {
+  public void testHeadWithIfRange() throws Exception {
     assertSucceeds(() -> put(keyEndpoint, bucketName, RANGE_KEY, RANGE_CONTENT));
     when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=0-4");
     when(headers.getHeaderString(IF_RANGE_HEADER)).thenReturn("\"mismatched-etag\"");
@@ -229,6 +229,9 @@ public class TestObjectHead {
     assertEquals(HttpStatus.SC_OK, response.getStatus());
     assertEquals(String.valueOf(RANGE_CONTENT.length()), response.getHeaderString(HttpHeaders.CONTENT_LENGTH));
     assertNull(response.getHeaderString(CONTENT_RANGE_HEADER));
+
+    when(headers.getHeaderString(IF_RANGE_HEADER)).thenReturn(response.getHeaderString(HttpHeaders.ETAG));
+    assertEquals(HttpStatus.SC_PARTIAL_CONTENT, keyEndpoint.head(bucketName, RANGE_KEY).getStatus());
   }
 
   @Test
