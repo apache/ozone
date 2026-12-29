@@ -1165,7 +1165,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           LoggerFactory.getLogger(KeyLifecycleService.class));
       FaultInjectorImpl taskStart = new FaultInjectorImpl();
       FaultInjectorImpl beforeDelete = new FaultInjectorImpl();
-      installInjectors(taskStart, beforeDelete, new FaultInjectorImpl());
+      installInjectors(taskStart, beforeDelete);
       keyLifecycleService.resume();
       taskStart.awaitPaused(10000);
       taskStart.release();
@@ -1186,7 +1186,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       }
       // Hold the next scan at its start, otherwise it deletes the changed directory before the assertions below
       FaultInjectorImpl nextTaskStart = new FaultInjectorImpl();
-      installInjectors(nextTaskStart, beforeDelete, new FaultInjectorImpl());
+      installInjectors(nextTaskStart, beforeDelete);
       beforeDelete.release();
       nextTaskStart.awaitPaused(10000);
 
@@ -3845,10 +3845,10 @@ class TestKeyLifecycleService extends OzoneTestBase {
       installInjectors(injector);
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, "", null, date.toString(), true);
 
-      Thread.sleep(1000);
+      injector.awaitPaused(10000);
       writeClient.deleteBucket(volumeName, bucketName);
       assertThrows(OMException.class, () -> writeClient.getBucketInfo(volumeName, bucketName));
-      injector.resume();
+      injector.release();
 
       String expectedString = "Bucket " + "/" + volumeName + "/" + bucketName + " cannot be found, " +
           "might be deleted during this task's execution";
@@ -4201,14 +4201,12 @@ class TestKeyLifecycleService extends OzoneTestBase {
       throws IOException, TimeoutException, InterruptedException {
     FaultInjectorImpl taskStart = new FaultInjectorImpl();
     FaultInjectorImpl firstDelete = new FaultInjectorImpl();
-    // The third injector is only read for an injected exception, but the scan expects it to exist
-    FaultInjectorImpl exceptionInjector = new FaultInjectorImpl();
-    installInjectors(taskStart, firstDelete, exceptionInjector);
+    installInjectors(taskStart, firstDelete);
     keyLifecycleService.resume();
     // The in-flight list is filled at schedule time, so wait for the task to reach the injector
     taskStart.awaitPaused(10000);
     FaultInjectorImpl nextTaskStart = new FaultInjectorImpl();
-    installInjectors(nextTaskStart, firstDelete, exceptionInjector);
+    installInjectors(nextTaskStart, firstDelete);
     taskStart.release();
     firstDelete.release();
     // BackgroundService waits for the previous batch, so the next task reaching its start means the scan is done
