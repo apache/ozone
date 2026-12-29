@@ -1835,7 +1835,7 @@ public class TestOzoneManagerStateMachine {
     });
 
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
-      String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
+      String traceID = TracingUtil.buildAndRunInSpan("request", () -> TracingUtil.exportCurrentSpan());
       OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
 
       sm.applyTransaction(mockTrx(request, 1, 5)).get();
@@ -1871,7 +1871,7 @@ public class TestOzoneManagerStateMachine {
         om, doubleBuffer, handler, rejectedExecutor, null);
 
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
-      String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
+      String traceID = TracingUtil.buildAndRunInSpan("request", () -> TracingUtil.exportCurrentSpan());
       OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
 
       assertThrows(ExecutionException.class, () -> testSm.applyTransaction(mockTrx(request, 1, 5)).get());
@@ -1888,7 +1888,7 @@ public class TestOzoneManagerStateMachine {
     doThrow(new IllegalStateException("buffer full")).when(doubleBuffer).acquireUnFlushedTransactions(1);
 
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
-      String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
+      String traceID = TracingUtil.buildAndRunInSpan("request", () -> TracingUtil.exportCurrentSpan());
       OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
 
       assertThrows(ExecutionException.class, () -> sm.applyTransaction(mockTrx(request, 1, 5)).get());

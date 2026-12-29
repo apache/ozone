@@ -97,8 +97,8 @@ public class TracingConfig extends ReconfigurableConfig {
       type = ConfigType.BOOLEAN,
       reconfigurable = true,
       tags = { ConfigTag.OZONE, ConfigTag.HDDS },
-      description = "When true (and ozone.tracing.enabled=true), timer-driven internal work may "
-          + "start new root spans via executeInternalSpan."
+      description = "When true (and ozone.tracing.enabled=true), timer-driven background work may "
+          + "start new root spans"
   )
   private boolean internalTracingEnabled;
 

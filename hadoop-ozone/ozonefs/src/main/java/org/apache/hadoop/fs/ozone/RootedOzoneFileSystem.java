@@ -140,7 +140,7 @@ public class RootedOzoneFileSystem extends BasicRootedOzoneFileSystem
 
   @Override
   public boolean recoverLease(final Path f) throws IOException {
-    return TracingUtil.executeInNewSpan("ofs recoverLease",
+    return TracingUtil.buildAndRunInSpan("ofs recoverLease",
         () -> recoverLeaseTraced(f));
   }
 
@@ -178,7 +178,7 @@ public class RootedOzoneFileSystem extends BasicRootedOzoneFileSystem
 
   @Override
   public boolean isFileClosed(Path f) throws IOException {
-    return TracingUtil.executeInNewSpan("ofs isFileClosed",
+    return TracingUtil.buildAndRunInSpan("ofs isFileClosed",
         () -> isFileClosedTraced(f));
   }
 

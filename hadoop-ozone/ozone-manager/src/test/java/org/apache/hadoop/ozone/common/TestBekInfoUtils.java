@@ -44,7 +44,7 @@ public class TestBekInfoUtils {
     when(kmsProvider.getMetadata("key1")).thenReturn(metadata);
 
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
-      TracingUtil.executeInNewSpan("request", () -> BekInfoUtils.getBekInfo(kmsProvider, BEK));
+      TracingUtil.buildAndRunInSpan("request", () -> BekInfoUtils.getBekInfo(kmsProvider, BEK));
 
       collector.assertParent("BekInfoUtils.getBekInfo", "request");
       collector.assertNotError("BekInfoUtils.getBekInfo");

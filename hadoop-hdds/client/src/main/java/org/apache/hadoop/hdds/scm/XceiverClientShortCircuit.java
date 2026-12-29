@@ -239,7 +239,7 @@ public class XceiverClientShortCircuit extends XceiverClientSpi {
       ContainerCommandRequestProto request, List<Validator> validators)
       throws IOException {
     String spanName = "XceiverClientShortCircuit." + request.getCmdType().name();
-    return TracingUtil.executeInNewSpan(spanName,
+    return TracingUtil.buildAndRunInSpan(spanName,
         () -> {
           ContainerCommandRequestProto finalPayload =
               ContainerCommandRequestProto.newBuilder(request)

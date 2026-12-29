@@ -710,7 +710,7 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
             return EmptyTaskResult.newResult();
           }
           final SnapshotInfo storeSnapInfo = snapInfo;
-          TracingUtil.executeInternalSpan("KeyDeletingService", () -> {
+          TracingUtil.buildAndRunBackgroundSpan("KeyDeletingService", () -> {
             try (UncheckedAutoCloseableSupplier<OmSnapshot> omSnapshot = storeSnapInfo == null ? null :
                 omSnapshotManager.getActiveSnapshot(storeSnapInfo.getVolumeName(), storeSnapInfo.getBucketName(),
                     storeSnapInfo.getName())) {

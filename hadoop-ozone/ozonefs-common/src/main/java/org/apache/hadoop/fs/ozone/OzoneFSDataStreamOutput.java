@@ -85,7 +85,7 @@ public class OzoneFSDataStreamOutput extends ByteBufferOutputStream {
 
   @Override
   public void hsync() throws IOException {
-    TracingUtil.executeInNewSpan("OzoneFSDataStreamOutput.hsync",
+    TracingUtil.buildAndRunInSpan("OzoneFSDataStreamOutput.hsync",
         byteBufferStreamOutput::hsync);
   }
 

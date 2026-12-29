@@ -214,7 +214,7 @@ public class TestTracingUtil {
   public void testExecuteInNewSpanUsesParentWhenContextHasActiveSpan() {
     TracingUtil.initTracing("nested-span", tracingEnabled().getObject(TracingConfig.class));
     try (TracingUtil.TraceCloseable ignored = TracingUtil.createActivatedSpan("outer")) {
-      TracingUtil.executeInNewSpan("inner", () ->
+      TracingUtil.buildAndRunInSpan("inner", () ->
           assertTrue(Span.current().getSpanContext().isValid()));
     }
   }
@@ -226,7 +226,7 @@ public class TestTracingUtil {
       attributes.put("size", "128");
       attributes.put("skipped", null);
 
-      TracingUtil.executeInNewSpan("request", () -> TracingUtil.addAttributesToCurrentSpan(attributes));
+      TracingUtil.buildAndRunInSpan("request", () -> TracingUtil.addAttributesToCurrentSpan(attributes));
 
       collector.assertAttribute("request", "size", "128");
       collector.assertNoAttribute("request", "skipped");
@@ -237,7 +237,7 @@ public class TestTracingUtil {
   public void testAddAttributesFromNullMapOrWithoutSpanIsIgnored() {
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       TracingUtil.addAttributesToCurrentSpan(Collections.singletonMap("size", "128"));
-      TracingUtil.executeInNewSpan("request", () -> TracingUtil.addAttributesToCurrentSpan((Map<String, String>) null));
+      TracingUtil.buildAndRunInSpan("request", () -> TracingUtil.addAttributesToCurrentSpan((Map<String, String>) null));
 
       collector.assertNoAttribute("request", "size");
     }
@@ -248,7 +248,7 @@ public class TestTracingUtil {
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       collector.assertNoSpan("request");
 
-      TracingUtil.executeInNewSpan("request", () -> { });
+      TracingUtil.buildAndRunInSpan("request", () -> { });
 
       assertThrows(AssertionError.class, () -> collector.assertNoSpan("request"));
     }
@@ -257,7 +257,7 @@ public class TestTracingUtil {
   @Test
   public void testExecuteInSpanRecordsException() {
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
-      assertThrows(IOException.class, () -> TracingUtil.executeInNewSpan("supplier", () -> {
+      assertThrows(IOException.class, () -> TracingUtil.buildAndRunInSpan("supplier", () -> {
         throw new IOException("supplier failed");
       }));
 
@@ -568,7 +568,7 @@ public class TestTracingUtil {
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.setBoolean("ozone.tracing.enabled", false);
     TracingUtil.initTracing("test-tracing-off", conf.getObject(TracingConfig.class));
-    TracingUtil.executeInternalSpan("root", () ->
+    TracingUtil.buildAndRunBackgroundSpan("root", () ->
         assertEquals("", exportCurrentSpan()));
   }
 
@@ -578,12 +578,12 @@ public class TestTracingUtil {
     conf.setBoolean("ozone.tracing.enabled", true);
     conf.setBoolean("ozone.tracing.internal.enabled", false);
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test", conf)) {
-      TracingUtil.executeInternalSpan("root", () -> {
+      TracingUtil.buildAndRunBackgroundSpan("root", () -> {
         assertEquals("", exportCurrentSpan());
-        TracingUtil.executeInternalSpan("child", () -> { });
+        TracingUtil.buildAndRunBackgroundSpan("child", () -> { });
       });
       assertTrue(collector.getSpans().isEmpty());
-      TracingUtil.executeInNewSpan("afterInternal", () -> { });
+      TracingUtil.buildAndRunInSpan("afterInternal", () -> { });
       collector.onlySpan("afterInternal");
     }
   }
@@ -594,8 +594,8 @@ public class TestTracingUtil {
     conf.setBoolean("ozone.tracing.enabled", true);
     conf.setBoolean("ozone.tracing.internal.enabled", true);
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test", conf)) {
-      TracingUtil.executeInternalSpan("root", () -> {
-        TracingUtil.executeInternalSpan("child", () -> { });
+      TracingUtil.buildAndRunBackgroundSpan("root", () -> {
+        TracingUtil.buildAndRunBackgroundSpan("child", () -> { });
       });
       collector.assertParent("child", "root");
     }

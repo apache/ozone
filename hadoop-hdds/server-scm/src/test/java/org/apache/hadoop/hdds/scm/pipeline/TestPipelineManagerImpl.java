@@ -252,7 +252,7 @@ public class TestPipelineManagerImpl {
   public void testCreatePipelineIsTracedUnderTheCurrentSpan() throws Exception {
     try (PipelineManagerImpl pipelineManager = createPipelineManager(true);
          InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
-      TracingUtil.executeInNewSpan("request", () -> pipelineManager.createPipeline(
+      TracingUtil.buildAndRunInSpan("request", () -> pipelineManager.createPipeline(
           RatisReplicationConfig.getInstance(ReplicationFactor.THREE)));
 
       collector.assertParent("PipelineManagerImpl.createPipeline", "request");
@@ -264,7 +264,7 @@ public class TestPipelineManagerImpl {
   public void testFailedCreatePipelineIsRecordedOnSpan() throws Exception {
     try (PipelineManagerImpl pipelineManager = createPipelineManager(false);
          InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
-      assertFailsNotLeader(() -> TracingUtil.executeInNewSpan("request", () -> pipelineManager.createPipeline(
+      assertFailsNotLeader(() -> TracingUtil.buildAndRunInSpan("request", () -> pipelineManager.createPipeline(
           RatisReplicationConfig.getInstance(ReplicationFactor.THREE))));
 
       collector.assertExceptionRecorded("PipelineManagerImpl.createPipeline", SCMException.class);
