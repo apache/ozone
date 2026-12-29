@@ -244,6 +244,7 @@ jobs:
     needs:
       - build-info
       - build
+      - license
     uses: $/.github/workflows/check.yml
     secrets:
       DEVELOCITY_ACCESS_KEY: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
@@ -251,18 +252,6 @@ jobs:
       needs-ozone-binary-tarball: true
       runner: ubuntu-slim
       script: dependency
-      sha: ${{ needs.build-info.outputs.sha }}
-      timeout-minutes: 5
-
-  bin-license:
-    needs:
-      - build-info
-      - build
-    uses: $/.github/workflows/check.yml
-    with:
-      needs-ozone-binary-tarball: true
-      runner: ubuntu-slim
-      script: bin-license
       sha: ${{ needs.build-info.outputs.sha }}
       timeout-minutes: 5
 
@@ -277,6 +266,7 @@ jobs:
       java-version: ${{ needs.build-info.outputs.java-version }}
       needs-ozone-repo: true
       script: license
+      post-success: cp target/generated-sources/license/THIRD-PARTY.txt target/license/
       sha: ${{ needs.build-info.outputs.sha }}
       timeout-minutes: 15
 

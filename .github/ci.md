@@ -54,9 +54,10 @@ Performs unit tests (if necessary) in two parts:
 - native: [Runs](../hadoop-ozone/dev-support/checks/native.sh) 'mvn test' for all tests that require RocksDB native library to be built (few tests but longer build process)
 
 #### dependency job
-[Confirms](../hadoop-ozone/dev-support/checks/dependency.sh) that the list of jars included in the current build matches the expected ones defined [here](../hadoop-ozone/dist/src/main/license/jar-report.txt)
-
-If they don't match, it describes how to make the updates to include the changes, (if they are intentional).  Otherwise, the changes should be removed.
+[Checks](../hadoop-ozone/dev-support/checks/dependency.sh) the JARs in `share/ozone/lib` against the binary [LICENSE.txt](../hadoop-ozone/dist/src/main/license/bin/LICENSE.txt).
+The `license` job supplies `THIRD-PARTY.txt` to map JAR filenames to Maven coordinates and versions.
+After a local build, run `hadoop-ozone/dev-support/checks/license.sh` and then `hadoop-ozone/dev-support/checks/dependency.sh`.
+Update the binary license for intentional dependency changes and rebuild the distribution.
 
 #### acceptance job
 [Runs](../hadoop-ozone/dev-support/checks/acceptance.sh) smoketests using robot framework and a real docker compose cluster.

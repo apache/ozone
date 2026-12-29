@@ -23,43 +23,11 @@ REPORT_DIR=${OUTPUT_DIR:-"$DIR/../../../target/dependency"}
 mkdir -p "$REPORT_DIR"
 REPORT_FILE="$REPORT_DIR/summary.txt"
 
-src_dir=hadoop-ozone/dist/src/main/license
-
-${src_dir}/update-jar-report.sh
-
-cp ${src_dir}/jar-report.txt "$REPORT_DIR"/
-cp ${src_dir}/current.txt "$REPORT_DIR"/
-
-#implementation of sort cli is not exactly the same everywhere. It's better to sort with the same command locally
-(diff -uw \
-  <(sort -u ${src_dir}/jar-report.txt) \
-  <(sort -u ${src_dir}/current.txt) \
-  || true) \
-  > "$REPORT_FILE"
-
-if [ -s "$REPORT_FILE" ]; then
-  cat <<-EOF
-Jar files under share/ozone/lib in the build have changed.
-
-Please update:
-
- * ${src_dir}/bin/LICENSE.txt
-   (add new dependencies with the appropriate license, delete any removed dependencies)
-
- * ${src_dir}/jar-report.txt
-   (based on the diff shown below)
-
-If you notice unexpected differences (can happen when the check is run in a
-fork), please first update your branch from upstream master to get any other
-recent dependency changes.
-
-If you are running this locally after build with -DskipShade, please ignore any
-ozone-filesystem jars reported to be missing.
-
-Changes detected:
-
-EOF
-
-  cat "$REPORT_FILE"
-  exit 1
+third_party=target/generated-sources/license/THIRD-PARTY.txt
+if [[ "${CI:-}" == "true" ]]; then
+  third_party=target/license/THIRD-PARTY.txt
+elif [[ ! -f "$third_party" ]]; then
+  OUTPUT_DIR="" "$DIR/license.sh"
 fi
+
+python3 dev-support/ci/dependency.py "$third_party" 2>&1 | tee "$REPORT_FILE"
