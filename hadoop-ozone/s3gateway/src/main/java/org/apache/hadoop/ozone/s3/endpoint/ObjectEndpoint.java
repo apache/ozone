@@ -509,14 +509,12 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   static void addLastModifiedDate(
       ResponseBuilder responseBuilder, OzoneKey key) {
 
-    responseBuilder.header(HttpHeaders.LAST_MODIFIED, formatLastModified(key));
-  }
-
-  static String formatLastModified(OzoneKey key) {
     ZonedDateTime lastModificationTime = key.getModificationTime()
         .atZone(ZoneId.of(OzoneConsts.OZONE_TIME_ZONE));
 
-    return RFC1123Util.FORMAT.format(lastModificationTime);
+    responseBuilder
+        .header(HttpHeaders.LAST_MODIFIED,
+            RFC1123Util.FORMAT.format(lastModificationTime));
   }
 
   /**

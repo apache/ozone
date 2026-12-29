@@ -136,10 +136,10 @@ final class S3ConditionalRequest {
 
   /**
    * Evaluates If-Range for a GET or HEAD request, see RFC 9110, section 13.1.5. The Range header applies only if
-   * If-Range is absent, or exactly the current ETag or Last-Modified of the key.
+   * If-Range is absent, or exactly the current ETag of the key.
    *
    * @return true if the Range header applies, false if it must be ignored
-   * @throws OS3Exception with 403 Access Denied if Range is signed, but If-Range is not
+   * @throws OS3Exception with 403 Access Denied if the request has a signed Range, but an unsigned If-Range
    */
   static boolean evaluateIfRange(HttpHeaders headers, SignatureInfo signatureInfo, OzoneKey key) throws OS3Exception {
     String ifRange = headers.getHeaderString(S3Consts.IF_RANGE_HEADER);
@@ -156,9 +156,10 @@ final class S3ConditionalRequest {
           .withMessage("There were headers present in the request which were not signed: " + S3Consts.IF_RANGE_HEADER);
     }
 
-    // S3 also accepts a weak ETag or a later date, but those do not guarantee the same bytes.
-    return ifRange.equals(wrapInQuotes(key.getMetadata().get(OzoneConsts.ETAG)))
-        || ifRange.equals(ObjectEndpoint.formatLastModified(key));
+    // S3 also accepts a weak ETag or a date, but those do not guarantee the same bytes. Last-Modified is in seconds, so
+    // two versions of a key can have the same one.
+    String eTag = key.getMetadata().get(OzoneConsts.ETAG);
+    return StringUtils.isNotEmpty(eTag) && ifRange.equals(wrapInQuotes(eTag));
   }
 
   static WriteConditions parseWriteConditions(HttpHeaders headers,

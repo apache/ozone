@@ -72,11 +72,11 @@ class TestS3ConditionalRequest {
   @CsvSource({
       "etag, '\"etag\"', true",
       "etag, 'W/\"etag\"', false",
+      "etag, '\"other\", \"etag\"', false",
       "etag, *, false",
-      "etag, 'Tue, 31 Dec 2019 23:59:59 GMT', false",
-      "etag, 'Wed, 01 Jan 2020 00:00:00 GMT', true",
-      "etag, 'Wed, 01 Jan 2020 00:00:01 GMT', false",
-      ", 'Wed, 01 Jan 2020 00:00:00 GMT', true"
+      "etag, '', false",
+      "'', '', false",
+      ", 'Wed, 01 Jan 2020 00:00:00 GMT', false"
   })
   void testIfRange(String eTag, String ifRange, boolean rangeApplies) {
     assertEquals(rangeApplies, evaluateIfRange(eTag, ifRange, "host"));
@@ -95,7 +95,8 @@ class TestS3ConditionalRequest {
         .setSignedHeaders(signedHeaders)
         .build();
     OzoneKey key = mock(OzoneKey.class);
-    when(key.getMetadata()).thenReturn(Collections.singletonMap(OzoneConsts.ETAG, eTag));
+    when(key.getMetadata()).thenReturn(
+        eTag == null ? Collections.emptyMap() : Collections.singletonMap(OzoneConsts.ETAG, eTag));
     when(key.getModificationTime()).thenReturn(Instant.parse("2020-01-01T00:00:00.500Z"));
 
     return S3ConditionalRequest.evaluateIfRange(headers, signatureInfo, key);
