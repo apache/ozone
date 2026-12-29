@@ -324,6 +324,26 @@ public class TestMultipartUploadWithCopy {
 
   @ParameterizedTest
   @CsvSource({"match, false", "none-match, true"})
+  public void testMultipartWeakETagHeaders(String condition, boolean rejected) throws Exception {
+    String key = "weak-etag-" + condition;
+    setHeaders();
+    String uploadID = initiateMultipartUpload(endpoint, OzoneConsts.S3_BUCKET, key);
+    Map<String, String> headers = new HashMap<>();
+    headers.put(COPY_SOURCE_HEADER, OzoneConsts.S3_BUCKET + "/" + EXISTING_KEY);
+    headers.put(COPY_SOURCE_IF_PREFIX + condition, "W/\"" + DigestUtils.md5Hex(EXISTING_KEY_CONTENT) + "\"");
+    setHeaders(headers);
+    if (rejected) {
+      OS3Exception ex = assertThrows(OS3Exception.class,
+          () -> put(endpoint, OzoneConsts.S3_BUCKET, key, 1, uploadID, ""));
+      assertEquals(ERROR_CODE, ex.getCode());
+      assertEquals(412, ex.getHttpCode());
+    } else {
+      assertSucceeds(() -> put(endpoint, OzoneConsts.S3_BUCKET, key, 1, uploadID, ""));
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"match, false", "none-match, true"})
   public void testMultipartETagAndTimestampHeaders(String condition, boolean rejected) throws Exception {
     String key = "etag-timestamp-" + condition;
     setHeaders();
