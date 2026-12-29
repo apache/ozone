@@ -177,6 +177,7 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
     if (!matchesWildcardWithoutETag(keyArgs.getExpectedETag(), omKeyInfo, keyName, keyStatus.isDirectory())) {
       validateIfMatchETag(keyArgs, omKeyInfo);
     }
+    validateIfMatchSize(keyArgs, omKeyInfo);
     DeleteKeyRequest deleteKeyRequest = getOmRequest().getDeleteKeyRequest();
     if (deleteKeyRequest.hasUpdateID() && omKeyInfo.getUpdateID() != deleteKeyRequest.getUpdateID()) {
       throw new OMException("UpdateID does not match. Key: " + keyName +
