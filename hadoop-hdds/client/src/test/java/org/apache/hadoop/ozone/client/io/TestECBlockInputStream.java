@@ -987,6 +987,21 @@ public class TestECBlockInputStream {
     assertEquals(1, streamFactory.getBlockStreams().size());
   }
 
+  @Test
+  public void testEOFErrorMessageHasCorrectReplicaIndex() throws IOException {
+    BlockLocationInfo keyInfo = ECStreamTestUtil.createKeyInfo(repConfig, 5, 8 * ONEMB);
+    try (ECBlockInputStream ecb = createStream(keyInfo, streamFactory, conf.getObject(OzoneClientConfig.class))) {
+      // Read the first stripe so that the streams of all data indexes are created
+      ByteBuffer buf = ByteBuffer.allocate(3 * ONEMB);
+      assertEquals(3 * ONEMB, ecb.read(buf));
+      // the stream of replica index 3 ends before its expected length
+      streamFactory.getBlockStreams().get(2).setSimulateEOF(true);
+      buf.clear();
+      BadDataLocationException e = assertThrows(BadDataLocationException.class, () -> ecb.read(buf));
+      assertThat(e.getCause()).hasMessageContaining("but got EOF").hasMessageEndingWith(" index 3");
+    }
+  }
+
   /** Creates the stream under test, reading the cells in parallel if the class runs with parallelRead. */
   private ECBlockInputStream createStream(BlockLocationInfo keyInfo, BlockInputStreamFactory factory,
       OzoneClientConfig clientConfig) {
@@ -1072,6 +1087,7 @@ public class TestECBlockInputStream {
     private boolean throwException = false;
     private boolean simulateZeroByteRead = false;
     private static final byte EOF = -1;
+    private boolean simulateEOF = false;
 
     @SuppressWarnings("checkstyle:parameternumber")
     TestBlockInputStream(BlockID blockId, long blockLen, byte dataVal) {
@@ -1090,6 +1106,10 @@ public class TestECBlockInputStream {
 
     public void setSimulateZeroByteRead(boolean simulateZeroByteRead) {
       this.simulateZeroByteRead = simulateZeroByteRead;
+    }
+
+    public void setSimulateEOF(boolean simulateEOF) {
+      this.simulateEOF = simulateEOF;
     }
 
     @Override
@@ -1122,7 +1142,7 @@ public class TestECBlockInputStream {
 
     @Override
     public int read(ByteBuffer buf) throws IOException {
-      if (getRemaining() == 0) {
+      if (getRemaining() == 0 || simulateEOF) {
         return EOF;
       }
 

@@ -789,7 +789,7 @@ public class ECBlockInputStream extends BlockExtendedInputStream {
       // might be corrupt.
       throw new IOException("Expected to read " + expectedRead + " but got EOF"
           + " from blockGroup " + stream.getBlockID() + " index "
-          + currentStreamIndex() + 1);
+          + (currentStreamIndex() + 1));
     }
 
     if (actualRead != expectedRead) {
