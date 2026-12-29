@@ -471,7 +471,7 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
         throw ex;
       }
 
-      return runFuture.thenApply(this::processResponse);
+      return runFuture.thenApply(response -> processResponse(response, termIndex));
     } catch (Exception e) {
       if (e instanceof InterruptedException) {
         Thread.currentThread().interrupt();
@@ -481,16 +481,12 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   }
 
   @VisibleForTesting
-  Message processResponse(OMResponse omResponse) {
+  Message processResponse(OMResponse omResponse, TermIndex termIndex) {
     if (isCriticalError(omResponse)) {
       // INTERNAL_ERROR or METADATA_ERROR are considered as critical errors.
       // In such cases, OM must be terminated instead of completing the future exceptionally,
       // Otherwise, OM may continue applying transactions which leads to an inconsistent state.
-      if (omResponse.getStatus() == INTERNAL_ERROR) {
-        terminate(omResponse, OMException.ResultCodes.INTERNAL_ERROR);
-      } else if (omResponse.getStatus() == METADATA_ERROR) {
-        terminate(omResponse, OMException.ResultCodes.METADATA_ERROR);
-      }
+      terminate(omResponse, termIndex);
     }
 
     // For successful response and non-critical errors, convert the response.
@@ -503,11 +499,11 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
         && (omResponse.getStatus() == INTERNAL_ERROR || omResponse.getStatus() == METADATA_ERROR);
   }
 
-  private static void terminate(OMResponse omResponse, OMException.ResultCodes resultCode) {
+  private static void terminate(OMResponse omResponse, TermIndex termIndex) {
     OMException exception = new OMException(omResponse.getMessage(),
-        resultCode);
+        OMException.ResultCodes.valueOf(omResponse.getStatus().name()));
     String errorMessage = "OM Ratis Server has received unrecoverable " +
-        "error, to avoid further DB corruption, terminating OM. Error " +
+        "error at " + termIndex + ", to avoid further DB corruption, terminating OM. Error " +
         "Response received is:" + omResponse;
     ExitUtils.terminate(1, errorMessage, exception, LOG);
   }

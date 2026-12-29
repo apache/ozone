@@ -118,6 +118,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 /**
@@ -640,7 +642,7 @@ public class TestOzoneManagerStateMachine {
         .setSuccess(true)
         .build();
 
-    Message result = sm.processResponse(response);
+    Message result = sm.processResponse(response, TermIndex.valueOf(1, 1));
     assertNotNull(result);
   }
 
@@ -653,35 +655,28 @@ public class TestOzoneManagerStateMachine {
         .setMessage("key not found")
         .build();
 
-    Message result = sm.processResponse(response);
+    Message result = sm.processResponse(response, TermIndex.valueOf(1, 1));
     assertNotNull(result);
   }
 
-  @Test
-  public void testProcessResponseInternalErrorTerminates() {
+  @ParameterizedTest
+  @EnumSource(value = Status.class, names = {"INTERNAL_ERROR", "METADATA_ERROR"})
+  public void testProcessResponseCriticalErrorTerminates(Status status) {
     OMResponse response = OMResponse.newBuilder()
         .setCmdType(Type.CreateKey)
-        .setStatus(Status.INTERNAL_ERROR)
+        .setStatus(status)
         .setSuccess(false)
-        .setMessage("internal error")
+        .setMessage("critical error")
         .build();
+    TermIndex termIndex = TermIndex.valueOf(3, 7);
 
     // terminate throws ExitException when system exit is disabled
-    assertThrows(ExitUtils.ExitException.class,
-        () -> sm.processResponse(response));
-  }
-
-  @Test
-  public void testProcessResponseMetadataErrorTerminates() {
-    OMResponse response = OMResponse.newBuilder()
-        .setCmdType(Type.CreateKey)
-        .setStatus(Status.METADATA_ERROR)
-        .setSuccess(false)
-        .setMessage("metadata error")
-        .build();
-
-    assertThrows(ExitUtils.ExitException.class,
-        () -> sm.processResponse(response));
+    assertThatThrownBy(() -> sm.processResponse(response, termIndex))
+        .isInstanceOf(ExitUtils.ExitException.class)
+        .hasMessageContaining(termIndex.toString())
+        .cause()
+        .isInstanceOfSatisfying(OMException.class,
+            e -> assertEquals(OMException.ResultCodes.valueOf(status.name()), e.getResult()));
   }
 
   @Test
