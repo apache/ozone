@@ -132,7 +132,7 @@ class TestDagDiffSequentialReader {
     try {
 
       SnapDiffJobStore store = SnapDiffJobStore.open(db, codecRegistry, callerFamilyOptions,
-          "job" + JOB_ID.incrementAndGet(), false, snapDiffReportCfh, null, null);
+          "job" + JOB_ID.incrementAndGet(), false, snapDiffReportCfh, null, null, () -> true);
       ManagedColumnFamilyOptions copiedFamilyOptions = store.getCopiedCfFamilyOptions();
 
       assertSame(callerTableConfig, copiedFamilyOptions.tableFormatConfig());
@@ -435,7 +435,7 @@ class TestDagDiffSequentialReader {
 
   private static SnapDiffJobStore newStore(boolean fso) throws IOException {
     return SnapDiffJobStore.open(db, codecRegistry, columnFamilyOptions,
-        "job" + JOB_ID.incrementAndGet(), fso, snapDiffReportCfh, null, null);
+        "job" + JOB_ID.incrementAndGet(), fso, snapDiffReportCfh, null, null, () -> true);
   }
 
   private static void runReader(SnapDiffJobStore store, boolean fso, long gate,

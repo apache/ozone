@@ -429,7 +429,7 @@ class TestMergeJoinSnapDiffWriter {
 
   private static SnapDiffJobStore newStore(boolean fso, int maxInMemoryEntries) throws IOException {
     return SnapDiffJobStore.open(db, codecRegistry, columnFamilyOptions,
-        jobName(), fso, snapDiffReportCfh, null, maxInMemoryEntries);
+        jobName(), fso, snapDiffReportCfh, null, maxInMemoryEntries, () -> true);
   }
 
   private static String jobName() {
