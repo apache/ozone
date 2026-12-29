@@ -237,7 +237,8 @@ public class TestTracingUtil {
   public void testAddAttributesFromNullMapOrWithoutSpanIsIgnored() {
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
       TracingUtil.addAttributesToCurrentSpan(Collections.singletonMap("size", "128"));
-      TracingUtil.buildAndRunInSpan("request", () -> TracingUtil.addAttributesToCurrentSpan((Map<String, String>) null));
+      TracingUtil.buildAndRunInSpan("request",
+          () -> TracingUtil.addAttributesToCurrentSpan((Map<String, String>) null));
 
       collector.assertNoAttribute("request", "size");
     }
