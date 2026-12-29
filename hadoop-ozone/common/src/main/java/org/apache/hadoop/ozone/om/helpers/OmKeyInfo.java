@@ -58,6 +58,10 @@ import org.slf4j.LoggerFactory;
  */
 public final class OmKeyInfo extends WithParentObjectId
     implements CopyObject<OmKeyInfo>, WithTags {
+  /**
+   * Prefix of the metadata that Ozone stores for itself. S3 Gateways before 2.3 return it to clients as user metadata,
+   * so every name with this prefix must be a valid HTTP header name.
+   */
   public static final String RESERVED_USER_METADATA_KEY_PREFIX = "ozone-s3-internal-";
   public static final String COMPLETED_UPLOAD_ID = RESERVED_USER_METADATA_KEY_PREFIX + "multipart-upload-id";
   public static final String COMPLETED_UPLOAD_PARTS = RESERVED_USER_METADATA_KEY_PREFIX + "multipart-parts";

@@ -55,11 +55,8 @@ final class ServerSideEncryption {
   static final String AWS_KMS = "aws:kms";
   static final String AWS_KMS_DSSE = "aws:kms:dsse";
 
-  /**
-   * The key metadata that stores the algorithm an object was written with. A user metadata key can never be equal to
-   * it, in any version, because a header name cannot contain {@code ':'}.
-   */
-  static final String ALGORITHM_METADATA_KEY = RESERVED_USER_METADATA_KEY_PREFIX + "sse:algorithm";
+  /** The key metadata that stores the algorithm an object was written with. */
+  static final String ALGORITHM_METADATA_KEY = RESERVED_USER_METADATA_KEY_PREFIX + "sse-algorithm";
 
   private static final List<String> CUSTOMER_KEY_HEADERS = List.of(
       SSE_CUSTOMER_ALGORITHM_HEADER, SSE_CUSTOMER_KEY_HEADER, SSE_CUSTOMER_KEY_MD5_HEADER,

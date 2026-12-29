@@ -332,6 +332,15 @@ public class TestServerSideEncryption {
     }
   }
 
+  /** Gateways before 2.3 return it as x-amz-meta-*, so the key must be a valid header name. */
+  @Test
+  public void algorithmIsStoredUnderValidHeaderName() throws IOException {
+    setHeader(SSE_HEADER, AES256);
+    put(objectEndpoint, ENCRYPTED, KEY_NAME, CONTENT).close();
+
+    assertEquals(AES256, encryptedBucket.getKey(KEY_NAME).getMetadata().get("ozone-s3-internal-sse-algorithm"));
+  }
+
   @Test
   public void readOfPlainObjectReportsNoEncryption() throws IOException {
     put(objectEndpoint, PLAIN, KEY_NAME, CONTENT).close();

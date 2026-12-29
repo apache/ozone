@@ -70,6 +70,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -106,6 +107,7 @@ import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
@@ -170,6 +172,11 @@ public abstract class EndpointBase {
       RESERVED_METADATA_KEYS.entrySet().stream()
           .collect(Collectors.toUnmodifiableMap(
               Map.Entry::getValue, e -> e.getKey().toLowerCase()));
+
+  // Written only by Ozone. Gateways before 2.3 return these keys as user metadata, so clients that copy the metadata of
+  // an object can send them back.
+  private static final Set<String> INTERNAL_METADATA_KEYS = Set.of(
+      OmKeyInfo.COMPLETED_UPLOAD_ID, OmKeyInfo.COMPLETED_UPLOAD_PARTS, ServerSideEncryption.ALGORITHM_METADATA_KEY);
 
   private static final ThreadLocal<MessageDigest> MD5_PROVIDER;
   private static final ThreadLocal<MessageDigest> SHA_256_PROVIDER;
@@ -447,11 +454,10 @@ public abstract class EndpointBase {
         continue;
       }
       String mapKey = key.substring(CUSTOM_METADATA_HEADER_PREFIX.length());
-      if (excludeMetadataFields.contains(mapKey)) {
+      if (excludeMetadataFields.contains(mapKey) || INTERNAL_METADATA_KEYS.contains(mapKey.toLowerCase(Locale.ROOT))) {
         continue;
       }
-      if (mapKey.regionMatches(true, 0, RESERVED_USER_METADATA_KEY_PREFIX, 0,
-          RESERVED_USER_METADATA_KEY_PREFIX.length())) {
+      if (hasReservedPrefix(mapKey)) {
         OS3Exception ex = newError(INVALID_ARGUMENT, key);
         ex.setErrorMessage("User metadata keys must not start with the reserved prefix "
             + RESERVED_USER_METADATA_KEY_PREFIX);
@@ -492,12 +498,21 @@ public abstract class EndpointBase {
     }
   }
 
+  private static boolean hasReservedPrefix(String metadataKey) {
+    return metadataKey.regionMatches(true, 0, RESERVED_USER_METADATA_KEY_PREFIX, 0,
+        RESERVED_USER_METADATA_KEY_PREFIX.length());
+  }
+
   protected void addCustomMetadataHeaders(
       Response.ResponseBuilder responseBuilder, OzoneKey key) {
 
     Map<String, String> metadata = key.getMetadata();
     for (Map.Entry<String, String> entry : metadata.entrySet()) {
       String metadataKey = entry.getKey();
+      if (hasReservedPrefix(metadataKey)) {
+        // A client that copied the object through a gateway before 2.3 can have changed the case.
+        metadataKey = metadataKey.toLowerCase(Locale.ROOT);
+      }
       // System metadata is not user metadata; only remapped user values are rebuilt below.
       if (RESERVED_METADATA_KEYS.containsKey(metadataKey)
           || ServerSideEncryption.ALGORITHM_METADATA_KEY.equals(metadataKey)
