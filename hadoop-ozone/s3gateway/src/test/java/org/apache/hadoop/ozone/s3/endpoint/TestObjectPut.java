@@ -21,6 +21,7 @@ import static org.apache.hadoop.ozone.client.OzoneClientTestUtils.assertKeyConte
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.FailingInputStream;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertSucceeds;
+import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.initiateMultipartUpload;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.putDir;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
@@ -791,6 +792,33 @@ class TestObjectPut {
         BUCKET_NAME + "/" + urlEncode(NONEXISTENT_BUCKET));
     assertErrorResponse(NO_SUCH_BUCKET,
         () -> put(objectEndpoint, "nonexistent", KEY_NAME, CONTENT));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {KEY_NAME, "dir/file?versionId=abc"})
+  void testCopyWithNullSourceVersionId(String sourceKey) throws IOException {
+    assertSucceeds(() -> putObject(BUCKET_NAME, sourceKey));
+    String uploadId = initiateMultipartUpload(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY);
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(
+        BUCKET_NAME + "/" + urlEncode(sourceKey) + "?versionId=null");
+
+    assertSucceeds(() -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, ""));
+    assertKeyContent(destBucket, DEST_KEY, CONTENT);
+    assertSucceeds(() -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, 1, uploadId, ""));
+    assertEquals(CONTENT.length(), destBucket.listParts(DEST_KEY, uploadId, 0, 1).getPartInfoList().get(0).getSize());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"versionId=abc, NOT_IMPLEMENTED", "versionId=null;abc, NOT_IMPLEMENTED", "versionId=, INVALID_ARGUMENT"})
+  void testCopyWithInvalidSourceVersionId(String query, S3ErrorTable error) throws IOException {
+    assertSucceeds(() -> putObject(CONTENT));
+    String uploadId = initiateMultipartUpload(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY);
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(BUCKET_NAME + "/" + urlEncode(KEY_NAME) + "?" + query);
+
+    assertErrorResponse(error, () -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, ""));
+    assertThat(destBucket.listKeys(DEST_KEY)).isExhausted();
+    assertErrorResponse(error, () -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, 1, uploadId, ""));
+    assertThat(destBucket.listParts(DEST_KEY, uploadId, 0, 1).getPartInfoList()).isEmpty();
   }
 
   @Test
