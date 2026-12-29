@@ -101,7 +101,7 @@ public class LocalSecretKeyStore implements SecretKeyStore {
       byte[] content = mapper.writeValueAsBytes(dtos);
       File file = secretKeysFile.toFile();
       File tmpFile = AtomicFileOutputStream.getTemporaryFile(file);
-      createSecretKeyFiles(tmpFile.toPath());
+      prepareTempFile(tmpFile.toPath());
 
       final AtomicFileOutputStream out = new AtomicFileOutputStream(file, tmpFile);
       try {
@@ -118,7 +118,7 @@ public class LocalSecretKeyStore implements SecretKeyStore {
     LOG.info("Saved {} to file {}", secretKeys, secretKeysFile);
   }
 
-  private void createSecretKeyFiles(Path file) {
+  private void prepareTempFile(Path file) {
     try {
       if (!exists(file)) {
         Path parent = file.getParent();
