@@ -1214,6 +1214,24 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testGetObjectIfUnmodifiedSinceFail() {
+    final String bucketName = getBucketName();
+    final String keyName = getKeyName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key(keyName), RequestBody.fromString("bar"));
+    HeadObjectResponse headObjectResponse = s3Client.headObject(b -> b.bucket(bucketName).key(keyName));
+
+    S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.getObjectAsBytes(b -> b
+        .bucket(bucketName).key(keyName).ifUnmodifiedSince(headObjectResponse.lastModified().minusSeconds(60))
+        .overrideConfiguration(this::captureErrorXml)));
+
+    assertEquals(412, exception.statusCode());
+    assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>If-Unmodified-Since</Condition>");
+  }
+
+  @Test
   public void testGetObjectIfNoneMatchReturnsNotModified() {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();
@@ -2882,6 +2900,60 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testCopyObjectWithSourceIfModifiedSinceFail() {
+    final String sourceBucketName = getBucketName("source");
+    final String destBucketName = getBucketName("dest");
+    final String sourceKey = getKeyName("source");
+    final String destKey = getKeyName("dest");
+    s3Client.createBucket(b -> b.bucket(sourceBucketName));
+    s3Client.createBucket(b -> b.bucket(destBucketName));
+    s3Client.putObject(b -> b.bucket(sourceBucketName).key(sourceKey), RequestBody.fromString("bar"));
+    HeadObjectResponse headObjectResponse = s3Client.headObject(b -> b.bucket(sourceBucketName).key(sourceKey));
+
+    CopyObjectRequest copyReq = CopyObjectRequest.builder()
+        .sourceBucket(sourceBucketName)
+        .sourceKey(sourceKey)
+        .destinationBucket(destBucketName)
+        .destinationKey(destKey)
+        .copySourceIfModifiedSince(headObjectResponse.lastModified())
+        .overrideConfiguration(this::captureErrorXml)
+        .build();
+
+    S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.copyObject(copyReq));
+    assertEquals(412, exception.statusCode());
+    assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>x-amz-copy-source-If-Modified-Since</Condition>");
+  }
+
+  @Test
+  public void testCopyObjectWithSourceIfUnmodifiedSinceFail() {
+    final String sourceBucketName = getBucketName("source");
+    final String destBucketName = getBucketName("dest");
+    final String sourceKey = getKeyName("source");
+    final String destKey = getKeyName("dest");
+    s3Client.createBucket(b -> b.bucket(sourceBucketName));
+    s3Client.createBucket(b -> b.bucket(destBucketName));
+    s3Client.putObject(b -> b.bucket(sourceBucketName).key(sourceKey), RequestBody.fromString("bar"));
+    HeadObjectResponse headObjectResponse = s3Client.headObject(b -> b.bucket(sourceBucketName).key(sourceKey));
+
+    CopyObjectRequest copyReq = CopyObjectRequest.builder()
+        .sourceBucket(sourceBucketName)
+        .sourceKey(sourceKey)
+        .destinationBucket(destBucketName)
+        .destinationKey(destKey)
+        .copySourceIfUnmodifiedSince(headObjectResponse.lastModified().minusSeconds(60))
+        .overrideConfiguration(this::captureErrorXml)
+        .build();
+
+    S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.copyObject(copyReq));
+    assertEquals(412, exception.statusCode());
+    assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>x-amz-copy-source-If-Unmodified-Since</Condition>");
+  }
+
+  @Test
   public void testCopyObjectWithDestinationIfNoneMatch() {
     final String sourceBucketName = getBucketName("source");
     final String destBucketName = getBucketName("dest");
@@ -3054,9 +3126,14 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         request.copySourceIfNoneMatch(conditionalETag);
       }
       if (rejected) {
+        request.overrideConfiguration(this::captureErrorXml);
         S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.uploadPartCopy(request.build()));
         assertEquals(412, exception.statusCode());
         assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+        String failedCondition = "match".equals(condition)
+            ? "x-amz-copy-source-If-Match" : "x-amz-copy-source-If-None-Match";
+        assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+            .contains("<Condition>" + failedCondition + "</Condition>");
         assertTrue(s3Client.listParts(b -> b.bucket(bucketName).key(destKey).uploadId(uploadId)).parts().isEmpty());
       } else {
         UploadPartCopyResponse response = s3Client.uploadPartCopy(request.build());
