@@ -61,6 +61,7 @@ import org.apache.hadoop.ozone.container.common.utils.DatanodeStoreCache;
 import org.apache.hadoop.ozone.container.common.utils.StorageVolumeUtil;
 import org.apache.log4j.Appender;
 import org.apache.log4j.AppenderSkeleton;
+import org.apache.log4j.Level;
 import org.apache.log4j.Logger;
 import org.apache.log4j.spi.LoggingEvent;
 import org.junit.jupiter.api.BeforeEach;
@@ -583,11 +584,14 @@ public class TestHddsVolume {
         return false;
       }
     };
+    Level priorLevel = logger.getLevel();
+    logger.setLevel(Level.INFO);
     logger.addAppender(appender);
     try {
       volume.createWorkingDir(CLUSTER_ID, null);
     } finally {
       logger.removeAppender(appender);
+      logger.setLevel(priorLevel);
     }
 
     assertEquals(VolumeCheckResult.HEALTHY, result.get());
