@@ -139,17 +139,18 @@ public class DiskBalancerService extends BackgroundService {
 
   public DiskBalancerService(OzoneContainer ozoneContainer,
       long serviceCheckInterval, long serviceCheckTimeout, TimeUnit timeUnit,
-      int workerSize, ConfigurationSource conf) throws IOException {
+      int workerSize, ConfigurationSource conf, String threadNamePrefix) throws IOException {
     this(ozoneContainer, serviceCheckInterval, serviceCheckTimeout, timeUnit,
-        workerSize, conf, new SlidingWindow.MonotonicClock());
+        workerSize, conf, threadNamePrefix, new SlidingWindow.MonotonicClock());
   }
 
+  @SuppressWarnings("checkstyle:parameternumber")
   DiskBalancerService(OzoneContainer ozoneContainer,
       long serviceCheckInterval, long serviceCheckTimeout, TimeUnit timeUnit,
-      int workerSize, ConfigurationSource conf, Clock clock)
+      int workerSize, ConfigurationSource conf, String threadNamePrefix, Clock clock)
       throws IOException {
     super("DiskBalancerService", serviceCheckInterval, timeUnit, workerSize,
-        serviceCheckTimeout);
+        serviceCheckTimeout, threadNamePrefix);
     this.ozoneContainer = ozoneContainer;
     this.conf = conf;
     this.clock = Objects.requireNonNull(clock, "clock");

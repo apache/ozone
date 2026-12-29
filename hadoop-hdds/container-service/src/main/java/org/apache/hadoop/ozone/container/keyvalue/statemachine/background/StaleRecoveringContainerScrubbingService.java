@@ -46,9 +46,9 @@ public class StaleRecoveringContainerScrubbingService
 
   public StaleRecoveringContainerScrubbingService(
       long interval, TimeUnit unit, int threadPoolSize,
-      long serviceTimeout, ContainerSet containerSet) {
+      long serviceTimeout, String threadNamePrefix, ContainerSet containerSet) {
     super("StaleRecoveringContainerScrubbingService",
-        interval, unit, threadPoolSize, serviceTimeout);
+        interval, unit, threadPoolSize, serviceTimeout, threadNamePrefix);
     this.containerSet = containerSet;
 
   }
