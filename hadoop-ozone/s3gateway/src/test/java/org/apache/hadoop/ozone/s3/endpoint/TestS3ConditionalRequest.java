@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -27,14 +28,17 @@ import java.time.Instant;
 import java.util.Collections;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
+import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.s3.endpoint.S3ConditionalRequest.PreconditionContext;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
+import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.ozone.web.utils.OzoneUtils;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Tests shared conditional request date handling.
@@ -88,5 +92,83 @@ class TestS3ConditionalRequest {
     when(headers.getHeaderString(modifiedHeader)).thenReturn(null);
     when(headers.getHeaderString(unmodifiedHeader)).thenReturn(OzoneUtils.formatTime(since.toEpochMilli()));
     assertNull(S3ConditionalRequest.evaluatePreconditions(headers, "key", key, context));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "READ, If-Match, wrong, If-Match",
+      "COPY_SOURCE, x-amz-copy-source-if-match, wrong, x-amz-copy-source-If-Match",
+      "COPY_SOURCE, x-amz-copy-source-if-none-match, etag, x-amz-copy-source-If-None-Match"
+  })
+  void testFailedETagConditionXml(PreconditionContext context, String header, String value, String condition) {
+    HttpHeaders headers = mock(HttpHeaders.class);
+    OzoneKey key = mock(OzoneKey.class);
+    when(key.getMetadata()).thenReturn(Collections.singletonMap(OzoneConsts.ETAG, "etag"));
+    when(headers.getHeaderString(header)).thenReturn(value);
+
+    OS3Exception error = assertThrows(OS3Exception.class,
+        () -> S3ConditionalRequest.evaluatePreconditions(headers, "key", key, context));
+    assertEquals(412, error.getHttpCode());
+    assertEquals("PreconditionFailed", error.getCode());
+    assertThat(error.toXml()).contains("<Condition>" + condition + "</Condition>");
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "READ, If-Unmodified-Since, -1, If-Unmodified-Since",
+      "COPY_SOURCE, x-amz-copy-source-if-modified-since, 1, x-amz-copy-source-If-Modified-Since",
+      "COPY_SOURCE, x-amz-copy-source-if-unmodified-since, -1, x-amz-copy-source-If-Unmodified-Since"
+  })
+  void testFailedDateConditionXml(PreconditionContext context, String header, long offset, String condition) {
+    HttpHeaders headers = mock(HttpHeaders.class);
+    OzoneKey key = mock(OzoneKey.class);
+    Instant modified = Instant.parse("2020-01-02T00:00:00Z");
+    when(key.getMetadata()).thenReturn(Collections.emptyMap());
+    when(key.getModificationTime()).thenReturn(modified);
+    when(headers.getHeaderString(header))
+        .thenReturn(OzoneUtils.formatTime(modified.plusSeconds(offset).toEpochMilli()));
+
+    OS3Exception error = assertThrows(OS3Exception.class,
+        () -> S3ConditionalRequest.evaluatePreconditions(headers, "key", key, context));
+    assertEquals(412, error.getHttpCode());
+    assertEquals("PreconditionFailed", error.getCode());
+    assertThat(error.toXml()).contains("<Condition>" + condition + "</Condition>");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", " "})
+  void testEmptyWriteIfMatchNamesArgument(String value) {
+    HttpHeaders headers = mock(HttpHeaders.class);
+    when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn(value);
+    OS3Exception error = assertThrows(OS3Exception.class,
+        () -> S3ConditionalRequest.parseWriteConditions(headers, "key"));
+    assertEquals(400, error.getHttpCode());
+    assertEquals("InvalidRequest", error.getCode());
+    assertThat(error.toXml()).contains("<ArgumentName>If-Match</ArgumentName>");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", " "})
+  void testEmptyDeleteIfMatchNamesArgument(String value) {
+    HttpHeaders headers = mock(HttpHeaders.class);
+    when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn(value);
+    OS3Exception error = assertThrows(OS3Exception.class,
+        () -> S3ConditionalRequest.parseDeleteCondition(headers, "key"));
+    assertEquals(400, error.getHttpCode());
+    assertEquals("InvalidRequest", error.getCode());
+    assertThat(error.toXml()).contains("<ArgumentName>If-Match</ArgumentName>");
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = S3ErrorTable.class, names = {"NO_OVERWRITE", "NO_SUCH_KEY", "INVALID_REQUEST"})
+  void testUnrelatedWriteErrorsDoNotNameCondition(S3ErrorTable code) {
+    HttpHeaders headers = mock(HttpHeaders.class);
+    when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn("*");
+    OS3Exception error = S3ErrorTable.newError(code, "key");
+
+    assertThat(S3ConditionalRequest.withWriteCondition(error, headers)).isSameAs(error);
+    assertEquals(code.getHttpCode(), error.getHttpCode());
+    assertEquals(code.getCode(), error.getCode());
+    assertThat(error.toXml()).doesNotContain("<Condition");
   }
 }

@@ -72,6 +72,7 @@ final class MultipartUploadPart {
   private final OzoneBucket ozoneBucket;
   private final String bucketName;
   private final String key;
+  private String keyForError;
   private final String uploadID;
   private final PerformanceStringBuilder perf;
   private final long startNanos;
@@ -83,6 +84,7 @@ final class MultipartUploadPart {
     this.ozoneBucket = ozoneBucket;
     this.bucketName = ozoneBucket.getName();
     this.key = key;
+    this.keyForError = key;
     this.uploadID = uploadID;
     this.perf = perf;
   }
@@ -124,7 +126,7 @@ final class MultipartUploadPart {
         if (omEx.getResult() == ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR) {
           throw newError(NO_SUCH_UPLOAD, uploadID, omEx);
         } else {
-          throw newError(bucketName, key, omEx);
+          throw withKeyForError(newError(bucketName, key, omEx));
         }
       }
       throw ex;
@@ -198,6 +200,7 @@ final class MultipartUploadPart {
           bucketName, ozoneBucket.getOwner());
     }
 
+    keyForError = sourceKey;
     final OzoneKeyDetails sourceKeyDetails = endpoint.runWithS3ActionString(
         "GetObject", () -> endpoint.getClientProtocol().getKeyDetails(
             ozoneBucket.getVolumeName(), sourceBucket, sourceKey));
@@ -238,6 +241,7 @@ final class MultipartUploadPart {
 
   private CopiedPart writeCopiedPart(int partNumber, long length,
       OzoneKeyDetails sourceKeyDetails, DigestInputStream sourceDigestInputStream) throws IOException {
+    keyForError = key;
     final OzoneOutputStream ozoneOutputStream = endpoint.getClientProtocol().createMultipartKey(
         ozoneBucket.getVolumeName(), bucketName, key, length, partNumber, uploadID);
     final long metadataLatencyNs;
@@ -295,7 +299,14 @@ final class MultipartUploadPart {
       os3Exception.setErrorMessage(ex.getMessage());
       return os3Exception;
     }
-    return newError(bucketName, key, ex);
+    return withKeyForError(newError(bucketName, key, ex));
+  }
+
+  private OS3Exception withKeyForError(OS3Exception error) {
+    if (S3ErrorTable.NO_SUCH_KEY.getCode().equals(error.getCode())) {
+      error.withKey(keyForError);
+    }
+    return error;
   }
 
   /**

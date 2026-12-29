@@ -264,7 +264,7 @@ final class ObjectCopy {
         || ex.getResult() == ResultCodes.KEY_ALREADY_EXISTS
         || ex.getResult() == ResultCodes.ETAG_MISMATCH
         || ex.getResult() == ResultCodes.ETAG_NOT_AVAILABLE) {
-      return newError(PRECOND_FAILED, destKey, ex);
+      return S3ConditionalRequest.withWriteCondition(newError(PRECOND_FAILED, destKey, ex), endpoint.getHeaders());
     }
     return newError(destBucket + "/" + destKey, ex);
   }

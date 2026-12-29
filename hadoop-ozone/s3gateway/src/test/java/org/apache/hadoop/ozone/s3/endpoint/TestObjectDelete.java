@@ -30,6 +30,7 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPECTED_BUCKET_OWNER_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MATCH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
@@ -201,9 +202,10 @@ public class TestObjectDelete {
     assertStatus(HttpStatus.SC_OK, () -> put(rest, "b1", "key1", "content"));
 
     when(headers.getHeaderString(IF_MATCH_HEADER)).thenReturn("\"wrong-etag\"");
-    assertErrorResponse(PRECOND_FAILED, () -> delete(rest, "b1", "key1"));
+    OS3Exception ex = assertErrorResponse(PRECOND_FAILED, () -> delete(rest, "b1", "key1"));
 
     assertNotNull(bucket.getKey("key1"));
+    assertThat(ex.toXml()).contains("<Condition>If-Match</Condition>");
   }
 
   @ParameterizedTest
@@ -219,7 +221,8 @@ public class TestObjectDelete {
         .setHeaders(headers)
         .build();
 
-    assertErrorResponse(NO_SUCH_KEY, () -> delete(rest, "b1", "missing"));
+    OS3Exception ex = assertErrorResponse(NO_SUCH_KEY, () -> delete(rest, "b1", "missing"));
+    assertThat(ex.toXml()).contains("<Key>" + "missing" + "</Key>");
   }
 
   @Test

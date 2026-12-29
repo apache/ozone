@@ -48,6 +48,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
+import java.io.UncheckedIOException;
 import java.net.HttpURLConnection;
 import java.net.Socket;
 import java.net.URL;
@@ -69,6 +70,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -128,10 +130,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.awscore.AwsRequestOverrideConfiguration;
 import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.async.AsyncRequestBody;
 import software.amazon.awssdk.core.interceptor.Context;
+import software.amazon.awssdk.core.interceptor.ExecutionAttribute;
 import software.amazon.awssdk.core.interceptor.ExecutionAttributes;
 import software.amazon.awssdk.core.interceptor.ExecutionInterceptor;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -279,6 +284,8 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
    */
   public static final String EC_PARALLEL_READ_S3G_HTTP_ADDRESS_KEY = "ozone.test.s3g.ec.parallel.read.http.address";
 
+  private static final ExecutionAttribute<SdkBytes> ERROR_RESPONSE_BODY =
+      new ExecutionAttribute<>("Conditional error XML");
   private static final int MAX_UPLOADS_LIMIT = 1000;
   private static final String READ_CONSISTENCY_HEADER =
       "x-ozone-read-consistency";
@@ -295,6 +302,37 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     S3ClientFactory s3Factory = new S3ClientFactory(cluster.getConf());
     s3Client = s3Factory.createS3ClientV2();
     s3AsyncClient = s3Factory.createS3AsyncClientV2();
+  }
+
+  private void captureErrorXml(AwsRequestOverrideConfiguration.Builder overrides) {
+    overrides.addPlugin(c -> c.overrideConfiguration(o -> o.addExecutionInterceptor(new ExecutionInterceptor() {
+      @Override
+      public Optional<InputStream> modifyHttpResponseContent(Context.ModifyHttpResponse context,
+          ExecutionAttributes attributes) {
+        if (context.httpResponse().statusCode() < 400 || !context.responseBody().isPresent()) {
+          return context.responseBody();
+        }
+        // S3's error unmarshaller does not consistently retain the raw response in AwsErrorDetails.
+        try (InputStream body = context.responseBody().get()) {
+          byte[] xml = IOUtils.toByteArray(body);
+          attributes.putAttribute(ERROR_RESPONSE_BODY, SdkBytes.fromByteArray(xml));
+          return Optional.of(new ByteArrayInputStream(xml));
+        } catch (IOException e) {
+          throw new UncheckedIOException(e);
+        }
+      }
+
+      @Override
+      public Throwable modifyException(Context.FailedExecution context, ExecutionAttributes attributes) {
+        SdkBytes xml = attributes.getAttribute(ERROR_RESPONSE_BODY);
+        if (xml != null && context.exception() instanceof S3Exception) {
+          S3Exception error = (S3Exception) context.exception();
+          return error.toBuilder().awsErrorDetails(error.awsErrorDetails().toBuilder().rawResponse(xml).build())
+              .build();
+        }
+        return context.exception();
+      }
+    })));
   }
 
   @AfterAll
@@ -910,11 +948,14 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.putObject(b -> b
             .bucket(bucketName)
             .key(keyName)
-            .ifNoneMatch("*"),
+            .ifNoneMatch("*")
+            .overrideConfiguration(this::captureErrorXml),
         RequestBody.fromString(content)));
 
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>If-None-Match</Condition>");
   }
 
   @Test
@@ -973,7 +1014,8 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.putObject(b -> b
             .bucket(bucketName)
             .key(keyName)
-            .ifMatch("wrong-etag"),
+            .ifMatch("wrong-etag")
+            .overrideConfiguration(this::captureErrorXml),
         RequestBody.fromString("bar2")));
 
     assertEquals(412, exception.statusCode());
@@ -982,6 +1024,8 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     HeadObjectResponse headObjectResponse = s3Client.headObject(
         b -> b.bucket(bucketName).key(keyName));
     assertEquals(initialResponse.eTag(), headObjectResponse.eTag());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>If-Match</Condition>");
   }
 
   @ParameterizedTest
@@ -994,13 +1038,16 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.putObject(b -> b
             .bucket(bucketName)
             .key(keyName)
-            .ifMatch(ifMatch),
+            .ifMatch(ifMatch)
+            .overrideConfiguration(this::captureErrorXml),
         RequestBody.fromString("bar2")));
 
     assertEquals(404, exception.statusCode());
     assertEquals("NoSuchKey", exception.awsErrorDetails().errorCode());
     assertThrows(NoSuchKeyException.class, () -> s3Client.headObject(
         b -> b.bucket(bucketName).key(keyName)));
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Key>" + keyName + "</Key>");
   }
 
   @Test
@@ -1030,7 +1077,8 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         b -> b.bucket(bucketName).key(keyName), RequestBody.fromString(content));
 
     S3Exception exception = assertThrows(S3Exception.class,
-        () -> s3Client.deleteObject(b -> b.bucket(bucketName).key(keyName).ifMatch("wrong-etag")));
+        () -> s3Client.deleteObject(b -> b.bucket(bucketName).key(keyName).ifMatch("wrong-etag")
+        .overrideConfiguration(this::captureErrorXml)));
 
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
@@ -1038,6 +1086,8 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     HeadObjectResponse headObjectResponse = s3Client.headObject(
         b -> b.bucket(bucketName).key(keyName));
     assertEquals(initialResponse.eTag(), headObjectResponse.eTag());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>If-Match</Condition>");
   }
 
   @Test
@@ -1063,12 +1113,15 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     s3Client.createBucket(b -> b.bucket(bucketName));
 
     S3Exception exception = assertThrows(S3Exception.class,
-        () -> s3Client.deleteObject(b -> b.bucket(bucketName).key(keyName).ifMatch(ifMatch)));
+        () -> s3Client.deleteObject(b -> b.bucket(bucketName).key(keyName).ifMatch(ifMatch)
+        .overrideConfiguration(this::captureErrorXml)));
 
     assertEquals(404, exception.statusCode());
     assertEquals("NoSuchKey", exception.awsErrorDetails().errorCode());
     assertThrows(NoSuchKeyException.class, () -> s3Client.headObject(
         b -> b.bucket(bucketName).key(keyName)));
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Key>" + keyName + "</Key>");
   }
 
   @ParameterizedTest
@@ -1151,10 +1204,13 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
 
     S3Exception exception = assertThrows(S3Exception.class,
         () -> s3Client.getObjectAsBytes(
-            b -> b.bucket(bucketName).key(keyName).ifMatch("wrong-etag")));
+            b -> b.bucket(bucketName).key(keyName).ifMatch("wrong-etag")
+            .overrideConfiguration(this::captureErrorXml)));
 
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>If-Match</Condition>");
   }
 
   @Test
@@ -2071,10 +2127,13 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         .key(keyName)
         .uploadId(uploadId)
         .ifNoneMatch("*")
+        .overrideConfiguration(this::captureErrorXml)
         .multipartUpload(CompletedMultipartUpload.builder().parts(completedPart).build())));
 
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>If-None-Match</Condition>");
   }
 
   @Test
@@ -2189,10 +2248,13 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         .key(keyName)
         .uploadId(uploadId)
         .ifMatch("\"wrong-etag\"")
+        .overrideConfiguration(this::captureErrorXml)
         .multipartUpload(CompletedMultipartUpload.builder().parts(completedPart).build())));
 
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>If-Match</Condition>");
   }
 
   @ParameterizedTest
@@ -2229,10 +2291,13 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         .key(keyName)
         .uploadId(uploadId)
         .ifMatch(ifMatch)
+        .overrideConfiguration(this::captureErrorXml)
         .multipartUpload(CompletedMultipartUpload.builder().parts(completedPart).build())));
 
     assertEquals(404, exception.statusCode());
     assertEquals("NoSuchKey", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Key>" + keyName + "</Key>");
   }
 
   @Test
@@ -2660,6 +2725,43 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertEquals(content, objectBytes.asUtf8String());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testCopyMissingKeyXmlIdentifiesSourceOrDestination(boolean sourceMissing) {
+    String bucketName = getBucketName();
+    String sourceKey = getKeyName("source");
+    String destinationKey = getKeyName("destination");
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    if (!sourceMissing) {
+      s3Client.putObject(b -> b.bucket(bucketName).key(sourceKey), fromString("source-content"));
+    }
+    CopyObjectRequest request = CopyObjectRequest.builder()
+        .sourceBucket(bucketName).sourceKey(sourceKey)
+        .destinationBucket(bucketName).destinationKey(destinationKey).ifMatch("wrong-etag")
+        .overrideConfiguration(this::captureErrorXml).build();
+    S3Exception error = assertThrows(S3Exception.class, () -> s3Client.copyObject(request));
+    assertEquals(404, error.statusCode());
+    assertEquals("NoSuchKey", error.awsErrorDetails().errorCode());
+    String affectedKey = sourceMissing ? sourceKey : destinationKey;
+    assertThat(error.awsErrorDetails().rawResponse().asUtf8String()).contains("<Key>" + affectedKey + "</Key>");
+    assertThrows(NoSuchKeyException.class,
+        () -> s3Client.headObject(b -> b.bucket(bucketName).key(destinationKey)));
+  }
+
+  @Test
+  public void testPutEmptyIfMatchXmlNamesArgument() {
+    String bucketName = getBucketName();
+    String keyName = getKeyName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    S3Exception error = assertThrows(S3Exception.class, () -> s3Client.putObject(
+        b -> b.bucket(bucketName).key(keyName).ifMatch(" ")
+        .overrideConfiguration(this::captureErrorXml), fromString("content")));
+    assertEquals(400, error.statusCode());
+    assertEquals("InvalidRequest", error.awsErrorDetails().errorCode());
+    assertThat(error.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<ArgumentName>If-Match</ArgumentName>");
+  }
+
   @Test
   public void testCopyObjectWithSourceIfMatch() {
     final String sourceBucketName = getBucketName("source");
@@ -2707,11 +2809,14 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         .destinationBucket(destBucketName)
         .destinationKey(destKey)
         .copySourceIfMatch("wrong-etag")
+        .overrideConfiguration(this::captureErrorXml)
         .build();
 
     S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.copyObject(copyReq));
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>x-amz-copy-source-If-Match</Condition>");
   }
 
   @Test
@@ -2766,11 +2871,14 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         .destinationBucket(destBucketName)
         .destinationKey(destKey)
         .copySourceIfNoneMatch(sourceETag)
+        .overrideConfiguration(this::captureErrorXml)
         .build();
 
     S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.copyObject(copyReq));
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>x-amz-copy-source-If-None-Match</Condition>");
   }
 
   @Test
@@ -2821,11 +2929,14 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         .destinationBucket(destBucketName)
         .destinationKey(destKey)
         .ifNoneMatch("*")
+        .overrideConfiguration(this::captureErrorXml)
         .build();
 
     S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.copyObject(copyReq));
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>If-None-Match</Condition>");
   }
 
   @Test
@@ -2876,11 +2987,46 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         .destinationBucket(destBucketName)
         .destinationKey(destKey)
         .ifMatch("wrong-etag")
+        .overrideConfiguration(this::captureErrorXml)
         .build();
 
     S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.copyObject(copyReq));
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertThat(exception.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<Condition>If-Match</Condition>");
+  }
+
+  @Test
+  public void testUploadPartCopyMissingSourceKeyXml() {
+    String bucketName = getBucketName();
+    String sourceKey = getKeyName("source");
+    String destKey = getKeyName("destination");
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    String uploadId = s3Client.createMultipartUpload(b -> b.bucket(bucketName).key(destKey)).uploadId();
+    try {
+      S3Exception error = assertThrows(S3Exception.class, () -> s3Client.uploadPartCopy(b -> b
+          .sourceBucket(bucketName).sourceKey(sourceKey).destinationBucket(bucketName).destinationKey(destKey)
+          .uploadId(uploadId).partNumber(1).overrideConfiguration(this::captureErrorXml)));
+      assertEquals(404, error.statusCode());
+      assertEquals("NoSuchKey", error.awsErrorDetails().errorCode());
+      assertThat(error.awsErrorDetails().rawResponse().asUtf8String()).contains("<Key>" + sourceKey + "</Key>");
+    } finally {
+      s3Client.abortMultipartUpload(b -> b.bucket(bucketName).key(destKey).uploadId(uploadId));
+    }
+  }
+
+  @Test
+  public void testDeleteEmptyIfMatchXmlNamesArgument() {
+    String bucketName = getBucketName();
+    String keyName = getKeyName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    S3Exception error = assertThrows(S3Exception.class, () -> s3Client.deleteObject(b -> b
+        .bucket(bucketName).key(keyName).ifMatch(" ").overrideConfiguration(this::captureErrorXml)));
+    assertEquals(400, error.statusCode());
+    assertEquals("InvalidRequest", error.awsErrorDetails().errorCode());
+    assertThat(error.awsErrorDetails().rawResponse().asUtf8String())
+        .contains("<ArgumentName>If-Match</ArgumentName>");
   }
 
   @ParameterizedTest
@@ -3610,6 +3756,41 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
           }
         });
         assertEquals(CONTENT, bos.toString("UTF-8"));
+      }
+    }
+
+    @Test
+    public void testHeadNotModifiedHasNoBody() throws Exception {
+      String keyName = getKeyName();
+      String etag = s3Client.putObject(b -> b.bucket(BUCKET_NAME).key(keyName), fromString(CONTENT)).eTag();
+      assertHeadHasNoBody(HeadObjectRequest.builder().bucket(BUCKET_NAME).key(keyName).ifNoneMatch(etag).build(), 304);
+    }
+
+    @Test
+    public void testHeadMissingKeyHasNoBody() throws Exception {
+      assertHeadHasNoBody(HeadObjectRequest.builder().bucket(BUCKET_NAME).key(getKeyName()).build(), 404);
+    }
+
+    @Test
+    public void testHeadPreconditionFailedHasNoBody() throws Exception {
+      String keyName = getKeyName();
+      s3Client.putObject(b -> b.bucket(BUCKET_NAME).key(keyName), fromString(CONTENT));
+      assertHeadHasNoBody(HeadObjectRequest.builder().bucket(BUCKET_NAME).key(keyName)
+          .ifMatch("wrong-etag").build(), 412);
+    }
+
+    private void assertHeadHasNoBody(HeadObjectRequest head, int status) throws Exception {
+      PresignedHeadObjectRequest signed = presigner.presignHeadObject(HeadObjectPresignRequest.builder()
+          .signatureDuration(duration).headObjectRequest(head).build());
+      SdkHttpRequest.Builder request = SdkHttpRequest.builder().method(SdkHttpMethod.HEAD).uri(signed.url().toURI());
+      signed.signedHeaders().forEach(request::putHeader);
+      HttpExecuteResponse response = sdkHttpClient.prepareRequest(
+          HttpExecuteRequest.builder().request(request.build()).build()).call();
+      assertEquals(status, response.httpResponse().statusCode());
+      if (response.responseBody().isPresent()) {
+        try (InputStream body = response.responseBody().get()) {
+          assertEquals(-1, body.read(), "HEAD must not expose error XML");
+        }
       }
     }
 

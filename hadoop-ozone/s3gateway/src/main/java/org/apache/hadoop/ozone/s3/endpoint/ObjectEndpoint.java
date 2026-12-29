@@ -183,7 +183,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         throw os3Exception;
       }
 
-      throw newError(bucketName, keyPath, ex);
+      throw S3ConditionalRequest.withWriteCondition(newError(bucketName, keyPath, ex), getHeaders());
     }
   }
 
@@ -812,7 +812,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         // keys. Just return 204
         return Response.status(Status.NO_CONTENT).build();
       } else if (ex.getResult() == ResultCodes.ETAG_MISMATCH || ex.getResult() == ResultCodes.ETAG_NOT_AVAILABLE) {
-        throw newError(PRECOND_FAILED, keyPath, ex);
+        throw S3ConditionalRequest.withWriteCondition(newError(PRECOND_FAILED, keyPath, ex), getHeaders());
       } else if (ex.getResult() == ResultCodes.DIRECTORY_NOT_EMPTY) {
         // With PREFIX metadata layout, a dir deletion without recursive flag
         // to true will throw DIRECTORY_NOT_EMPTY error for a non-empty dir.
@@ -820,7 +820,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         // keys. Just return 204
         return Response.status(Status.NO_CONTENT).build();
       }
-      throw newError(context.getBucketName(), keyPath, ex);
+      throw S3ConditionalRequest.withWriteCondition(newError(context.getBucketName(), keyPath, ex), getHeaders());
     } catch (Exception ex) {
       getMetrics().updateDeleteKeyFailureStats(startNanos);
       throw ex;
@@ -970,9 +970,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       } else if (ex.getResult() == ResultCodes.KEY_ALREADY_EXISTS
           || ex.getResult() == ResultCodes.ETAG_MISMATCH
           || ex.getResult() == ResultCodes.ETAG_NOT_AVAILABLE) {
-        throw newError(PRECOND_FAILED, key, ex);
+        throw S3ConditionalRequest.withWriteCondition(newError(PRECOND_FAILED, key, ex), getHeaders());
       }
-      throw newError(bucket, key, ex);
+      throw S3ConditionalRequest.withWriteCondition(newError(bucket, key, ex), getHeaders());
     } catch (Exception ex) {
       auditWriteFailure(context.getAction(), ex);
       getMetrics().updateCompleteMultipartUploadFailureStats(startNanos);
