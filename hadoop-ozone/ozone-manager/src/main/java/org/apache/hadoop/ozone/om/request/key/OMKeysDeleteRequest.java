@@ -349,7 +349,9 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         try {
           OzoneFileStatus fileStatus = getOzoneKeyStatus(
               ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
-          if (hasExpectedETag) {
+          boolean isDirectory = fileStatus != null && fileStatus.isDirectory();
+          if (hasExpectedETag
+              && !matchesWildcardWithoutETag(entry.getExpectedETag(), omKeyInfo, keyName, isDirectory)) {
             validateIfMatchETag(entry.getExpectedETag(), omKeyInfo);
           }
           // Preserve non-recursive DeleteObject behavior even for entries without an ETag in a mixed batch.

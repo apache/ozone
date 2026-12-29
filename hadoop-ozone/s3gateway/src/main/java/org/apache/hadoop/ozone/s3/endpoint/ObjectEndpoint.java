@@ -24,6 +24,7 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_PART_ORDER;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_KEY;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_UPLOAD;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
@@ -43,7 +44,6 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.stripQuotes;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
-import com.google.common.collect.ImmutableMap;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -134,13 +134,12 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   private final Map<String, String> overrideQueryParameter;
 
   public ObjectEndpoint() {
-    overrideQueryParameter = ImmutableMap.<String, String>builder()
-        .put(HttpHeaders.CONTENT_LANGUAGE, "response-content-language")
-        .put(HttpHeaders.EXPIRES, "response-expires")
-        .put(HttpHeaders.CACHE_CONTROL, "response-cache-control")
-        .put(HttpHeaders.CONTENT_DISPOSITION, "response-content-disposition")
-        .put(HttpHeaders.CONTENT_ENCODING, "response-content-encoding")
-        .build();
+    overrideQueryParameter = Map.of(
+        HttpHeaders.CONTENT_LANGUAGE, "response-content-language",
+        HttpHeaders.EXPIRES, "response-expires",
+        HttpHeaders.CACHE_CONTROL, "response-cache-control",
+        HttpHeaders.CONTENT_DISPOSITION, "response-content-disposition",
+        HttpHeaders.CONTENT_ENCODING, "response-content-encoding");
   }
 
   @Override
@@ -805,8 +804,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     } catch (OMException ex) {
       getMetrics().updateDeleteKeyFailureStats(startNanos);
       if (ex.getResult() == ResultCodes.KEY_NOT_FOUND) {
+        // A condition cannot match a missing key, so report the key as missing rather than as a failed condition.
         if (deleteCondition != null && deleteCondition.hasIfMatch()) {
-          throw newError(PRECOND_FAILED, keyPath, ex);
+          throw newError(NO_SUCH_KEY, keyPath, ex);
         }
         //NOT_FOUND is not a problem, AWS doesn't throw exception for missing
         // keys. Just return 204
