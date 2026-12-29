@@ -135,6 +135,7 @@ import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.OpenKeySession;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
+import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.request.key.OMKeysDeleteRequest;
 import org.apache.hadoop.ozone.om.request.util.OMMultipartUploadUtils;
@@ -3179,9 +3180,10 @@ class TestKeyLifecycleService extends OzoneTestBase {
       createKeys(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, KEY_COUNT, 1, prefix, null);
       ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
       FaultInjectorImpl beforeDelete = new FaultInjectorImpl();
-      installInjectors(new FaultInjectorImpl(), beforeDelete);
+      FaultInjectorImpl taskStart = new FaultInjectorImpl();
+      installInjectors(taskStart, beforeDelete);
       createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, "", null, date.toString(), true);
-      Thread.sleep(400);
+      taskStart.awaitPaused(10000);
       
       // Verify service is running and processing the bucket
       status = om.getLifecycleServiceStatus();
@@ -3189,7 +3191,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
       assertEquals(1, status.getRunningBucketsCount());
       assertTrue(status.getRunningBucketsList().contains("/" + volumeName + "/" + bucketName));
       
-      KeyLifecycleService.getInjector(0).resume();
+      taskStart.release();
       beforeDelete.awaitPaused(10000);
       // Without the policy no further scan starts, so the service stays idle below
       deleteLifecyclePolicy(volumeName, bucketName);
@@ -3760,10 +3762,9 @@ class TestKeyLifecycleService extends OzoneTestBase {
               .build())
           .build();
 
+      keyLifecycleService.suspend();
       createLifecyclePolicy(volumeName, bucketName, OBJECT_STORE, Collections.singletonList(tagRule));
-
-      // Wait long enough for the service to run at least once.
-      Thread.sleep(600);
+      runSingleLifecycleScanAndDeleteConfiguration(volumeName, bucketName);
 
       // Orphan MPU must remain: the tag rule cannot evaluate without open key metadata.
       String orphanKey = metadataManager.getMultipartKey(volumeName, bucketName,
@@ -3773,8 +3774,6 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       assertEquals(initialMpuCount + 1, getMultipartUploadCount(volumeName, bucketName),
           "MPU count should not change");
-
-      deleteLifecyclePolicy(volumeName, bucketName);
     }
 
   }
@@ -4147,15 +4146,9 @@ class TestKeyLifecycleService extends OzoneTestBase {
       if (taskStart != null) {
         taskStart.pause();
       }
-      try {
-        // The applied index only advances once the transactions are flushed. awaitDoubleBufferFlush() is not used here
-        // because it can wait up to a second when there is nothing to flush.
-        long committed = om.getOmRatisServer().getServerDivision().getRaftLog().getLastCommittedIndex();
-        GenericTestUtils.waitFor(
-            () -> om.getOmRatisServer().getLastAppliedTermIndex().getIndex() >= committed, 5, 10000);
-      } catch (InterruptedException | TimeoutException e) {
-        throw new IOException(e);
-      }
+      OzoneManagerRatisServer ratisServer = om.getOmRatisServer();
+      long committedIndex = ratisServer.getServerDivision().getRaftLog().getLastCommittedIndex();
+      ratisServer.getOmStateMachine().awaitApplied(committedIndex);
     }
 
     @Override
