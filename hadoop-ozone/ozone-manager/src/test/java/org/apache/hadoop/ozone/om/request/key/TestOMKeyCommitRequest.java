@@ -726,6 +726,23 @@ public class TestOMKeyCommitRequest extends OMKeyRequestTests {
   }
 
   @Test
+  public void testVersionedOverwriteOfEmptyKeyWithoutInheritedBlocks() throws Exception {
+    String bucketKey = addVersionedBucket();
+    List<KeyLocation> keyLocations = getKeyLocation(1);
+
+    // Both writers open the key while it is absent, and the first one commits it without any blocks.
+    assertThat(doKeyCommit(false, Collections.emptyList())).isNullOrEmpty();
+    clientID += 1;
+    // There are no blocks to delete, but the replaced key no longer counts towards the used namespace.
+    assertThat(doKeyCommit(false, keyLocations)).isNullOrEmpty();
+
+    OmKeyInfo secondKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(getOzonePathKey());
+    OmBucketInfo bucketInfo = omMetadataManager.getBucketTable().get(bucketKey);
+    assertEquals(1, bucketInfo.getUsedNamespace());
+    assertEquals(secondKeyInfo.getReplicatedSize(), bucketInfo.getUsedBytes());
+  }
+
+  @Test
   public void testVersionedOverwriteWithInheritedBlocks() throws Exception {
     String bucketKey = addVersionedBucket();
     List<KeyLocation> keyLocations = getKeyLocation(5);
