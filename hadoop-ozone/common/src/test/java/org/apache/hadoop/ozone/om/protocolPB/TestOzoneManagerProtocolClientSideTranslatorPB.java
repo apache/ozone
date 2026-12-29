@@ -296,7 +296,7 @@ class TestOzoneManagerProtocolClientSideTranslatorPB {
     OzoneManagerProtocolClientSideTranslatorPB client =
         new OzoneManagerProtocolClientSideTranslatorPB(transport, "client-id");
 
-    client.setBucketObjectLockConfiguration("vol", "bucket", BucketRetention.empty());
+    client.setBucketObjectLockConfiguration("vol", "bucket", null);
 
     OMRequest request = transport.getLastRequest();
     assertThat(request.getCmdType()).isEqualTo(Type.SetBucketObjectLockConfig);

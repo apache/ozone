@@ -81,7 +81,7 @@ public class TestBucketObjectLockGet {
   @Test
   void returnsEnabledWithoutARule() throws Exception {
     MetricsRecordBuilder before = getMetrics(endpoint.getMetrics());
-    when(proxy.getBucketObjectLockConfiguration(volume, BUCKET)).thenReturn(BucketRetention.empty());
+    when(proxy.getBucketObjectLockConfiguration(volume, BUCKET)).thenReturn(null);
 
     try (Response response = endpoint.get(BUCKET)) {
       assertThat(response.getStatus()).isEqualTo(200);
@@ -120,7 +120,7 @@ public class TestBucketObjectLockGet {
     when(endpoint.getHeaders().getHeaderString(EXPECTED_BUCKET_OWNER_HEADER)).thenReturn(expectedOwner);
 
     if (allowed) {
-      when(proxy.getBucketObjectLockConfiguration(volume, BUCKET)).thenReturn(BucketRetention.empty());
+      when(proxy.getBucketObjectLockConfiguration(volume, BUCKET)).thenReturn(null);
       try (Response response = endpoint.get(BUCKET)) {
         assertThat(response.getStatus()).isEqualTo(200);
       }
