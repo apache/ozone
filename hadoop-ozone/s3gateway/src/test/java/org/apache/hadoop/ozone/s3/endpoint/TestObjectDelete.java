@@ -40,6 +40,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -54,12 +55,15 @@ import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.metrics.S3GatewayMetrics;
 import org.apache.http.HttpStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -224,6 +228,9 @@ public class TestObjectDelete {
         .build();
 
     assertErrorResponse(NO_SUCH_KEY, () -> delete(rest, "b1", "missing"));
+
+    when(headers.getHeaderString(IF_MATCH_SIZE_HEADER)).thenReturn("0");
+    assertErrorResponse(NO_SUCH_KEY, () -> delete(rest, "b1", "missing"));
   }
 
   @Test
@@ -324,6 +331,20 @@ public class TestObjectDelete {
     assertErrorResponse(INVALID_ARGUMENT, () -> delete(endpoint, "b1", "key"));
 
     verify(protocol, never()).deleteKey(any(), anyString(), anyString(), anyBoolean(), any(), any());
+  }
+
+  @ParameterizedTest
+  @EnumSource(names = {"NOT_SUPPORTED_OPERATION", "NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION"})
+  void testDeleteIfMatchSizeUnsupportedByOm(ResultCodes result) throws Exception {
+    ClientProtocol protocol = mock(ClientProtocol.class);
+    ObjectEndpoint original = createObjectEndpoint(protocol, mock(OzoneVolume.class), "b1");
+    HttpHeaders headers = mock(HttpHeaders.class);
+    when(headers.getHeaderString(IF_MATCH_SIZE_HEADER)).thenReturn("42");
+    ObjectEndpoint endpoint = EndpointBuilder.newObjectEndpointBuilder()
+        .setClient(original.getClient()).setHeaders(headers).build();
+    doThrow(new OMException(result)).when(protocol).deleteKey(null, "b1", "key", false, null, 42L);
+
+    assertErrorResponse(NOT_IMPLEMENTED, () -> delete(endpoint, "b1", "key"));
   }
 
   @Test

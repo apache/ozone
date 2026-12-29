@@ -1890,11 +1890,12 @@ public class RpcClient implements ClientProtocol {
   @Override
   public void deleteKey(String volumeName, String bucketName, String keyName, boolean recursive, String expectedETag,
       Long expectedDataSize) throws IOException {
+    if (expectedDataSize != null && !OzoneManagerVersion.S3_IF_MATCH_SIZE_DELETE.isSupportedBy(getOmVersion())) {
+      throw new OMException("OzoneManager does not support conditional key deletion by size.",
+          OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
     if (expectedETag != null && !OzoneManagerVersion.CONDITIONAL_DELETE.isSupportedBy(getOmVersion())) {
       throw new IOException("OzoneManager does not support conditional key deletion.");
-    }
-    if (expectedDataSize != null && !OzoneManagerVersion.S3_IF_MATCH_SIZE_DELETE.isSupportedBy(getOmVersion())) {
-      throw new IOException("OzoneManager does not support conditional key deletion by size.");
     }
     boolean assumeS3Context = volumeName == null
         && OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(getOmVersion());

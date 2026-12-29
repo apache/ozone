@@ -90,6 +90,9 @@ public class MultiDeleteRequest {
     @XmlElement(name = OzoneConsts.ETAG)
     private String eTag;
 
+    @XmlElement(name = "Size")
+    private String size;
+
     public DeleteObject() {
     }
 
@@ -124,6 +127,10 @@ public class MultiDeleteRequest {
 
     public void setETag(String eTagValue) {
       this.eTag = eTagValue;
+    }
+
+    boolean hasSize() {
+      return size != null;
     }
 
     public boolean hasDeletePrecondition() {

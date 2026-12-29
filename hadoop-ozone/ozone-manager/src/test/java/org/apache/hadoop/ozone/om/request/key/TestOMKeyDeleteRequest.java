@@ -32,6 +32,7 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.util.UUID;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
+import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.audit.OMAction;
@@ -44,6 +45,7 @@ import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
 import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
+import org.apache.hadoop.ozone.om.request.validation.RequestValidations;
 import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
@@ -380,27 +382,29 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
     assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey));
   }
 
-  @Test
-  public void testValidateAndUpdateCacheWithExpectedDataSizeMismatch() throws Exception {
+  @ParameterizedTest
+  @ValueSource(longs = {-1, 1})
+  public void testValidateAndUpdateCacheWithExpectedDataSizeMismatch(long delta) throws Exception {
     OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
     String ozoneKey = addKeyToTable();
     long dataSize = omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey).getDataSize();
 
-    OMClientResponse omClientResponse = getOmKeyDeleteRequest(
-        doPreExecute(createDeleteKeyRequest(keyName, null, dataSize + 1))).validateAndUpdateCache(ozoneManager, 100L);
+    OMRequest request = doPreExecute(createDeleteKeyRequest(keyName, null, dataSize + delta));
+    OMClientResponse omClientResponse = getOmKeyDeleteRequest(request).validateAndUpdateCache(ozoneManager, 100L);
 
     assertEquals(OzoneManagerProtocolProtos.Status.DATA_SIZE_MISMATCH, omClientResponse.getOMResponse().getStatus());
     assertNotNull(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey));
   }
 
-  @Test
-  public void testValidateAndUpdateCacheWithExpectedETagMatchAndDataSizeMismatch() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"matching-etag", "*"})
+  public void testValidateAndUpdateCacheWithExpectedETagMatchAndDataSizeMismatch(String expectedETag) throws Exception {
     OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
-    String ozoneKey = addKeyToTableWithETag("matching-etag");
+    String ozoneKey = "*".equals(expectedETag) ? addKeyToTable() : addKeyToTableWithETag(expectedETag);
     long dataSize = omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey).getDataSize();
 
     OMClientResponse omClientResponse = getOmKeyDeleteRequest(
-        doPreExecute(createDeleteKeyRequest(keyName, "matching-etag", dataSize + 1)))
+        doPreExecute(createDeleteKeyRequest(keyName, expectedETag, dataSize + 1)))
         .validateAndUpdateCache(ozoneManager, 100L);
 
     assertEquals(OzoneManagerProtocolProtos.Status.DATA_SIZE_MISMATCH, omClientResponse.getOMResponse().getStatus());
@@ -422,22 +426,25 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
     ValidationContext ctx = ValidationContext.of(OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager(),
         omMetadataManager);
 
-    OMException ex = assertThrows(OMException.class, () -> OMKeyDeleteRequest
-        .disallowDeleteKeyWithExpectedDataSizeBeforeFinalization(createDeleteKeyRequest(keyName, null, 0L), ctx));
+    RequestValidations validations = new RequestValidations().fromPackage(OMKeyDeleteRequest.class.getPackageName())
+        .withinContext(ctx).load();
+    OMRequest withSize = createDeleteKeyRequest(keyName, null, 0L);
+    OMException ex = assertThrows(OMException.class, () -> validations.validateRequest(withSize));
     assertEquals(OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION, ex.getResult());
 
     OMRequest withoutSize = createDeleteKeyRequest(keyName, "etag");
-    assertSame(withoutSize,
-        OMKeyDeleteRequest.disallowDeleteKeyWithExpectedDataSizeBeforeFinalization(withoutSize, ctx));
+    assertSame(withoutSize, validations.validateRequest(withoutSize));
   }
 
   @Test
   public void testAllowExpectedDataSizeAfterFinalization() throws Exception {
     ValidationContext ctx = ValidationContext.of(OMVersionManagerTestUtils.mockFinalizedOmVersionManager(),
         omMetadataManager);
+    RequestValidations validations = new RequestValidations().fromPackage(OMKeyDeleteRequest.class.getPackageName())
+        .withinContext(ctx).load();
     OMRequest request = createDeleteKeyRequest(keyName, null, 0L);
 
-    assertSame(request, OMKeyDeleteRequest.disallowDeleteKeyWithExpectedDataSizeBeforeFinalization(request, ctx));
+    assertSame(request, validations.validateRequest(request));
   }
 
   /**
@@ -496,6 +503,7 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
 
     return OMRequest.newBuilder().setDeleteKeyRequest(deleteKeyRequest)
         .setCmdType(OzoneManagerProtocolProtos.Type.DeleteKey)
+        .setVersion(ClientVersion.CURRENT.serialize())
         .setClientId(UUID.randomUUID().toString()).build();
   }
 

@@ -395,8 +395,8 @@ public class BucketEndpoint extends BucketOperationHandler {
       throw newError(S3ErrorTable.MALFORMED_XML, bucketName);
     }
 
-    // Only the null version can be deleted; ignoring any other VersionId would delete the current object instead.
-    if (objects.stream().anyMatch(o -> isUnsupportedVersionId(o.getVersionId()))) {
+    // Ignoring a non-null VersionId or a Size condition could delete the wrong object.
+    if (objects.stream().anyMatch(o -> isUnsupportedVersionId(o.getVersionId()) || o.hasSize())) {
       throw newError(S3ErrorTable.NOT_IMPLEMENTED, bucketName);
     }
 

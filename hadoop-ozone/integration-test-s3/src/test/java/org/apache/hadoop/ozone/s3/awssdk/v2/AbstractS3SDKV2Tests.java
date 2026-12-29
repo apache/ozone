@@ -1108,6 +1108,21 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testDeleteObjectsWithSizeIsNotImplemented() {
+    final String bucketName = getBucketName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key("plain"), RequestBody.fromString("foo"));
+    s3Client.putObject(b -> b.bucket(bucketName).key("conditional"), RequestBody.fromString("bar"));
+
+    assertNotImplemented(() -> s3Client.deleteObjects(b -> b.bucket(bucketName).delete(d -> d.objects(
+        ObjectIdentifier.builder().key("plain").build(),
+        ObjectIdentifier.builder().key("conditional").size(999L).build()))));
+
+    assertThat(s3Client.listObjectsV2(b -> b.bucket(bucketName)).contents()).extracting(S3Object::key)
+        .containsExactlyInAnyOrder("plain", "conditional");
+  }
+
+  @Test
   public void testDeleteObjectIfMatchSize() {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();

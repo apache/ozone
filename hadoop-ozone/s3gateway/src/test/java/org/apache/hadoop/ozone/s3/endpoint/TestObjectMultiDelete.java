@@ -465,6 +465,20 @@ public class TestObjectMultiDelete {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"<Size>999</Size>", "<Size>0</Size>", "<Size/>", "<Size>invalid</Size>"})
+  public void multiDeleteWithSizeIsNotImplemented(String size) throws Exception {
+    OzoneClient client = new OzoneClientStub();
+    OzoneBucket bucket = initTestData(client);
+    BucketEndpoint rest = EndpointBuilder.newBucketEndpointBuilder().setClient(client).build();
+    MultiDeleteRequest request = unmarshall(
+        ("<Delete><Object><Key>key1</Key></Object><Object><Key>key2</Key>" + size + "</Object></Delete>")
+            .getBytes(UTF_8));
+
+    assertErrorResponse(NOT_IMPLEMENTED, () -> rest.multiDelete("b1", "", request));
+    assertThat(listKeyNames(bucket)).containsExactlyInAnyOrder("key1", "key2", "key3");
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {"<ETag></ETag>", "<ETag/>", "<ETag> </ETag>"})
   public void multiDeleteWithBlankETagIsRejected(String blankETag) throws Exception {
     OzoneClient client = new OzoneClientStub();
