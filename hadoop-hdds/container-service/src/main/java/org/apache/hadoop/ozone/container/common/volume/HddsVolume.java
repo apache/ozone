@@ -647,6 +647,10 @@ public class HddsVolume extends StorageVolume {
         .getAbsolutePath();
     try {
       HddsVolumeUtil.initPerDiskDBStore(containerDBPath, getConf(), false);
+      // Set the dbVolume and dbParentDir of the HddsVolume for db path lookup.
+      // This must happen before dbLoaded is set, check() relies on dbParentDir once the db is loaded.
+      dbVolume = chosenDbVolume;
+      dbParentDir = storageIdDir;
       dbLoaded.set(true);
       dbLoadFailure.set(false);
       LOG.info("SchemaV3 db is created and loaded at {} for volume {}",
@@ -659,9 +663,6 @@ public class HddsVolume extends StorageVolume {
       throw new IOException(errMsg);
     }
 
-    // Set the dbVolume and dbParentDir of the HddsVolume for db path lookup.
-    dbVolume = chosenDbVolume;
-    dbParentDir = storageIdDir;
     if (chosenDbVolume != null) {
       chosenDbVolume.addHddsDbStorePath(getStorageID(), containerDBPath);
     }

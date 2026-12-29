@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.container.common.volume;
 import static org.apache.hadoop.hdds.fs.MockSpaceUsagePersistence.inMemory;
 import static org.apache.hadoop.hdds.fs.MockSpaceUsageSource.fixed;
 import static org.apache.hadoop.ozone.OzoneConsts.CONTAINER_DB_NAME;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -38,6 +39,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.apache.commons.io.FileUtils;
 import org.apache.hadoop.fs.StorageType;
@@ -57,6 +59,10 @@ import org.apache.hadoop.ozone.container.common.ContainerTestUtils;
 import org.apache.hadoop.ozone.container.common.helpers.DatanodeVersionFile;
 import org.apache.hadoop.ozone.container.common.utils.DatanodeStoreCache;
 import org.apache.hadoop.ozone.container.common.utils.StorageVolumeUtil;
+import org.apache.log4j.Appender;
+import org.apache.log4j.AppenderSkeleton;
+import org.apache.log4j.Logger;
+import org.apache.log4j.spi.LoggingEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -549,6 +555,42 @@ public class TestHddsVolume {
     assertEquals(2, volume.getVolumeInfoStats().getNumScans());
     assertEquals(VolumeCheckResult.FAILED, result);
 
+    volume.shutdown();
+  }
+
+  @Test
+  public void testCheckDuringCreateDbStore() throws Exception {
+    ContainerTestUtils.enableSchemaV3(CONF);
+    HddsVolume volume = volumeBuilder.build();
+    volume.format(CLUSTER_ID);
+    // Simulate a periodic disk check that runs right after createDbStore marks the db as loaded.
+    AtomicReference<VolumeCheckResult> result = new AtomicReference<>();
+    Logger logger = Logger.getLogger(HddsVolume.class);
+    Appender appender = new AppenderSkeleton() {
+      @Override
+      protected void append(LoggingEvent event) {
+        if (event.getRenderedMessage().startsWith("SchemaV3 db is created and loaded")) {
+          result.set(assertDoesNotThrow(() -> volume.check(false)));
+        }
+      }
+
+      @Override
+      public void close() {
+      }
+
+      @Override
+      public boolean requiresLayout() {
+        return false;
+      }
+    };
+    logger.addAppender(appender);
+    try {
+      volume.createWorkingDir(CLUSTER_ID, null);
+    } finally {
+      logger.removeAppender(appender);
+    }
+
+    assertEquals(VolumeCheckResult.HEALTHY, result.get());
     volume.shutdown();
   }
 
