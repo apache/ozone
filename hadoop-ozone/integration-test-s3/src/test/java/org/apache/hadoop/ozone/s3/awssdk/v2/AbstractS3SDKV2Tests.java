@@ -3821,6 +3821,58 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     }
 
     @Test
+    public void testPresignedUrlPutIfNoneMatchQuery() throws Exception {
+      String key = getKeyName();
+      PresignedPutObjectRequest request = presigner.presignPutObject(b -> b.signatureDuration(duration)
+          .putObjectRequest(p -> p.bucket(BUCKET_NAME).key(key)
+              .overrideConfiguration(o -> o.putRawQueryParameter(S3Consts.IF_NONE_MATCH_HEADER, "*"))));
+      assertThat(request.url().getQuery()).contains("If-None-Match=%2A");
+      assertConditionalPut(key, request);
+    }
+
+    @Test
+    public void testPresignedUrlPutIfMatchQuery() throws Exception {
+      String key = getKeyName();
+      String etag = s3Client.putObject(b -> b.bucket(BUCKET_NAME).key(key), fromString("initial")).eTag();
+      PresignedPutObjectRequest request = presigner.presignPutObject(b -> b.signatureDuration(duration)
+          .putObjectRequest(p -> p.bucket(BUCKET_NAME).key(key)
+              .overrideConfiguration(o -> o.putRawQueryParameter(S3Consts.IF_MATCH_HEADER, etag))));
+      assertThat(request.url().getQuery()).contains("If-Match=%22");
+      assertConditionalPut(key, request);
+    }
+
+    @Test
+    public void testPresignedUrlPutIfNoneMatchHeader() throws Exception {
+      String key = getKeyName();
+      PresignedPutObjectRequest request = presigner.presignPutObject(b -> b.signatureDuration(duration)
+          .putObjectRequest(p -> p.bucket(BUCKET_NAME).key(key).ifNoneMatch("*")));
+      assertThat(request.httpRequest().firstMatchingHeader(S3Consts.IF_NONE_MATCH_HEADER)).contains("*");
+      assertConditionalPut(key, request);
+    }
+
+    private void assertConditionalPut(String key, PresignedPutObjectRequest request) throws IOException {
+      HttpURLConnection first = S3SDKTestUtils.openHttpURLConnection(request.url(), "PUT", request.signedHeaders(),
+          CONTENT.getBytes(StandardCharsets.UTF_8));
+      try {
+        assertEquals(HttpURLConnection.HTTP_OK, first.getResponseCode());
+      } finally {
+        first.disconnect();
+      }
+
+      HttpURLConnection retry = S3SDKTestUtils.openHttpURLConnection(request.url(), "PUT", request.signedHeaders(),
+          "replacement".getBytes(StandardCharsets.UTF_8));
+      try {
+        assertEquals(HttpURLConnection.HTTP_PRECON_FAILED, retry.getResponseCode());
+        try (InputStream error = retry.getErrorStream()) {
+          assertThat(IoUtils.toUtf8String(error)).contains("<Code>PreconditionFailed</Code>");
+        }
+      } finally {
+        retry.disconnect();
+      }
+      assertEquals(CONTENT, s3Client.getObjectAsBytes(b -> b.bucket(BUCKET_NAME).key(key)).asUtf8String());
+    }
+
+    @Test
     public void testPresignedUrlPutSingleChunkWithWrongSha256() throws Exception {
       final String keyName = getKeyName();
 
