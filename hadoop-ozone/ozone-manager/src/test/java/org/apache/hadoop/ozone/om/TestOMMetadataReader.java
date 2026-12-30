@@ -1091,8 +1091,6 @@ public class TestOMMetadataReader {
     when(ozoneManager.getPerfMetrics()).thenReturn(perfMetrics);
     when(ozoneManager.resolveBucketLink(any(OmKeyArgs.class)))
         .thenReturn(new ResolvedBucket("vol", bucketName, "vol", bucketName, "owner", layout));
-    when(ozoneManager.getS3VolumeContext(true)).thenReturn(new S3VolumeContext(
-        OmVolumeArgs.newBuilder().setVolume("vol").setAdminName("admin").setOwnerName("owner").build(), "user"));
     when(keyManager.getKeyInfo(any(OmKeyArgs.class), any(ResolvedBucket.class), any()))
         .thenReturn(mock(OmKeyInfo.class));
     OMMetadataManager metadataManager = mock(OMMetadataManager.class);

@@ -281,6 +281,34 @@ public class TestMultiTenantVolume {
   }
 
   @Test
+  public void testS3ReadsSnapshotInTenantVolume() throws Exception {
+    String tenantId = "snapshot-tenant";
+    String accessId = "snapshot-tenant$username";
+    String bucketName = "snapshot-bucket";
+    ObjectStore store = getStoreForAccessID(accessId);
+    store.createTenant(tenantId);
+    store.tenantAssignUserAccessId(USER_PRINCIPAL, tenantId, accessId);
+    store.createS3Bucket(bucketName);
+    OzoneBucket bucket = store.getS3Bucket(bucketName);
+
+    // The default S3 volume has a bucket and a snapshot with the same names. A snapshot is a checkpoint of the whole
+    // OM DB, so that one has the previous version of the tenant's key.
+    bucket.createKey("key", 0, bucket.getReplicationConfig(), Collections.singletonMap("version", "1")).close();
+    client.getObjectStore().createS3Bucket(bucketName);
+    client.getObjectStore().createSnapshot(s3VolumeName, bucketName, "snap");
+    bucket.createKey("key", 0, bucket.getReplicationConfig(), Collections.singletonMap("version", "2")).close();
+    store.createSnapshot(tenantId, bucketName, "snap");
+    bucket.deleteKey("key");
+
+    try (OzoneClient s3Client = newS3Client()) {
+      ClientProtocol proxy = s3Client.getProxy();
+      proxy.setThreadLocalS3Auth(new S3Auth("unused1", "unused2", accessId, accessId));
+      assertThat(proxy.headS3Object(bucketName, ".snapshot/snap/key").getMetadata()).containsEntry("version", "2");
+      assertEquals(USER_PRINCIPAL, proxy.getThreadLocalS3Auth().getUserPrincipal());
+    }
+  }
+
+  @Test
   public void testS3DeleteWithOlderClient() throws Exception {
     assertThat(OzoneManagerVersion.S3_VOLUME_CONTEXT_RESOLUTION.isSupportedBy(olderS3Client.getProxy().getOmVersion()))
         .isFalse();

@@ -65,7 +65,6 @@ import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
-import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
 import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
@@ -180,27 +179,13 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
       throws IOException {
     long start = Time.monotonicNowNanos();
 
-    java.util.Optional<S3VolumeContext> s3VolumeContext =
-        java.util.Optional.empty();
-
-    final OmKeyArgs resolvedVolumeArgs;
-    if (assumeS3Context) {
-      S3VolumeContext context = ozoneManager.getS3VolumeContext(true);
-      s3VolumeContext = java.util.Optional.of(context);
-      resolvedVolumeArgs = args.toBuilder()
-          .setVolumeName(context.getOmVolumeArgs().getVolume())
-          .build();
-    } else {
-      resolvedVolumeArgs = args;
-    }
-
     final ResolvedBucket bucket = captureLatencyNs(
         perfMetrics.getGetKeyInfoResolveBucketLatencyNs(),
-        () -> ozoneManager.resolveBucketLink(resolvedVolumeArgs));
+        () -> ozoneManager.resolveBucketLink(args));
 
     boolean auditSuccess = true;
     OmKeyArgs resolvedArgs =
-        normalizeKeyArgs(bucket.update(resolvedVolumeArgs), bucket);
+        normalizeKeyArgs(bucket.update(args), bucket);
 
     try {
       if (resolvedArgs.isRequireFileSystemLayout()) {
@@ -222,22 +207,20 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
           .setKeyInfo(keyInfo)
           .setBucketLayout(Objects.requireNonNullElse(
               bucket.bucketLayout(), BucketLayout.DEFAULT));
-      s3VolumeContext.ifPresent(context -> {
-        builder.setVolumeArgs(context.getOmVolumeArgs());
-        builder.setUserPrincipal(context.getUserPrincipal());
+      if (assumeS3Context) {
         builder.setLifecycleExpiration(getLifecycleExpiration(bucket, resolvedArgs.getKeyName(), keyInfo));
-      });
+      }
       return builder.build();
     } catch (Exception ex) {
       metrics.incNumGetKeyInfoFails();
       auditSuccess = false;
       audit.logReadFailure(buildAuditMessageForFailure(OMAction.READ_KEY,
-          bucket.audit(resolvedVolumeArgs.toAuditMap()), ex));
+          bucket.audit(args.toAuditMap()), ex));
       throw ex;
     } finally {
       if (auditSuccess) {
         audit.logReadSuccess(buildAuditMessageForSuccess(OMAction.READ_KEY,
-            bucket.audit(resolvedVolumeArgs.toAuditMap())));
+            bucket.audit(args.toAuditMap())));
       }
       perfMetrics.addGetKeyInfoLatencyNs(Time.monotonicNowNanos() - start);
     }

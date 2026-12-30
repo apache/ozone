@@ -319,11 +319,8 @@ public class OmSnapshot implements IOmMetadataReader, Closeable {
 
   private KeyInfoWithVolumeContext denormalizeKeyInfoWithVolumeContext(
       KeyInfoWithVolumeContext k) {
-    return new KeyInfoWithVolumeContext.Builder()
+    return k.toBuilder()
         .setKeyInfo(denormalizeOmKeyInfo(k.getKeyInfo()))
-        .setVolumeArgs(k.getVolumeArgs().orElse(null))
-        .setUserPrincipal(k.getUserPrincipal().orElse(null))
-        .setBucketLayout(k.getBucketLayout().orElse(null))
         .build();
   }
 
