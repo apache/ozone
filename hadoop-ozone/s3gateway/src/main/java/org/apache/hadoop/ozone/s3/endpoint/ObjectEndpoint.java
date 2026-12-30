@@ -77,6 +77,7 @@ import org.apache.hadoop.fs.StreamCapabilities;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.AuditLogger.PerformanceStringBuilder;
 import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.client.OzoneBucket;
@@ -248,12 +249,16 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           validateContentLength(info.getEffectiveLength(), 0, keyPath).run();
           S3ObjectWriteGuard.verifyChunksComplete(multiDigestInputStream);
         }
-        getClientProtocol()
-            .createDirectory(bucket.getVolumeName(), bucketName, keyPath);
+        OzoneManagerVersion omVersion = getClientProtocol().getOmVersion();
+        getClientProtocol().createDirectory(bucket.getVolumeName(), bucketName, keyPath);
         long metadataLatencyNs =
             getMetrics().updatePutKeyMetadataStats(startNanos);
         perf.appendMetaLatencyNanos(metadataLatencyNs);
-        return ServerSideEncryption.withHeaders(Response.ok().status(HttpStatus.SC_OK).build(), sseHeaders);
+        ResponseBuilder response = Response.ok();
+        if (OzoneManagerVersion.S3_DIRECTORY_MARKER.isSupportedBy(omVersion)) {
+          response.header(HttpHeaders.ETAG, wrapInQuotes(OzoneConsts.EMPTY_OBJECT_ETAG));
+        }
+        return ServerSideEncryption.withHeaders(response.build(), sseHeaders);
       }
 
       S3ConditionalRequest.WriteConditions writeConditions =

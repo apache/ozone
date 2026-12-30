@@ -1283,13 +1283,22 @@ class TestObjectPut {
         bucket.getKey(KEY_NAME).getReplicationConfig());
   }
 
-  @Test
-  void testDirectoryCreation() throws Exception {
+  @ParameterizedTest
+  @CsvSource({"RENAME_KEY_REJECTS_NON_FSO, false", "S3_DIRECTORY_MARKER, true"})
+  void testDirectoryCreation(OzoneManagerVersion version, boolean expectETag) throws Exception {
     // GIVEN
     final String path = "dir/";
+    ClientProtocol protocol = spy(objectEndpoint.getClientProtocol());
+    when(protocol.getOmVersion()).thenReturn(version);
+    doReturn(protocol).when(objectEndpoint).getClientProtocol();
+    objectEndpoint.init();
 
     // WHEN
-    assertSucceeds(() -> putDir(objectEndpoint, fsoBucket.getName(), path));
+    try (Response response = putDir(objectEndpoint, fsoBucket.getName(), path)) {
+      assertEquals(HttpStatus.SC_OK, response.getStatus());
+      String expected = expectETag ? "\"d41d8cd98f00b204e9800998ecf8427e\"" : null;
+      assertEquals(expected, response.getHeaderString(HttpHeaders.ETAG));
+    }
 
     // THEN
     OzoneKeyDetails key = fsoBucket.getKey(path);

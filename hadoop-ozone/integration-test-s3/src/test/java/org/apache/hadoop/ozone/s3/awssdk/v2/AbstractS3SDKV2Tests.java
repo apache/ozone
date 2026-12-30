@@ -578,6 +578,33 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testFsoDirectoryMarkerPut() throws Exception {
+    String bucketName = getBucketName();
+    String implicitDir = "parent/implicit/";
+    String fileKey = implicitDir + "file";
+    String emptyETag = "d41d8cd98f00b204e9800998ecf8427e";
+    createFsoBucket(bucketName);
+    s3Client.putObject(b -> b.bucket(bucketName).key(fileKey), RequestBody.fromString("data"));
+
+    try (OzoneClient client = cluster.newClient()) {
+      OzoneBucket bucket = client.getObjectStore().getS3Bucket(bucketName);
+      bucket.createDirectory("mkdir/");
+      assertThat(bucket.getFileStatus("mkdir").getKeyInfo().getMetadata()).doesNotContainKey(OzoneConsts.ETAG);
+      assertThat(bucket.getFileStatus(implicitDir).getKeyInfo().getMetadata()).doesNotContainKey(OzoneConsts.ETAG);
+
+      // Create a new marker, mark existing directories and repeat a PUT on an already marked directory.
+      for (String key : Arrays.asList("new/marker/", "mkdir/", implicitDir, implicitDir)) {
+        PutObjectResponse response = s3Client.putObject(b -> b.bucket(bucketName).key(key), RequestBody.empty());
+        assertEquals("\"" + emptyETag + "\"", response.eTag());
+        assertThat(bucket.getFileStatus(key).getKeyInfo().getMetadata()).containsEntry(OzoneConsts.ETAG, emptyETag);
+      }
+      assertThat(bucket.getFileStatus("new").getKeyInfo().getMetadata()).doesNotContainKey(OzoneConsts.ETAG);
+      assertThat(bucket.getFileStatus("parent").getKeyInfo().getMetadata()).doesNotContainKey(OzoneConsts.ETAG);
+      assertEquals("data", s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(fileKey)).asUtf8String());
+    }
+  }
+
+  @Test
   public void testFsoDirectoryContentType() throws Exception {
     final String bucketName = getBucketName();
     final String fileKey = "implicit/file";
