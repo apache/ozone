@@ -1129,6 +1129,21 @@ class TestObjectPut {
   }
 
   @Test
+  void testCopySourceWithoutSlashCannotMatchDirectoryMarker() throws Exception {
+    fsoBucket.createDirectory("dir/");
+    OzoneKeyDetails marker = fsoBucket.getKey("dir/");
+    String etag = OzoneConsts.EMPTY_OBJECT_ETAG;
+    marker.getMetadata().put(OzoneConsts.ETAG, etag);
+    ClientProtocol protocol = spy(objectEndpoint.getClientProtocol());
+    doReturn(marker).when(protocol).getKeyDetails(fsoBucket.getVolumeName(), FSO_BUCKET_NAME, "dir");
+    doReturn(protocol).when(objectEndpoint).getClientProtocol();
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(FSO_BUCKET_NAME + "/dir");
+    when(headers.getHeaderString(S3Consts.COPY_SOURCE_IF_MATCH)).thenReturn("\"" + etag + "\"");
+
+    assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
+  }
+
+  @Test
   void testCopyObjectWithSourceIfMatchSuccess() throws Exception {
     assertSucceeds(() -> putObject(CONTENT));
     OzoneKeyDetails sourceKey = bucket.getKey(KEY_NAME);

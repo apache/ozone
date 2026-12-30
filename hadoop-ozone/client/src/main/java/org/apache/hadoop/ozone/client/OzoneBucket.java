@@ -56,7 +56,6 @@ import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
 import org.apache.hadoop.ozone.om.helpers.ListStatusResult;
 import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
-import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
@@ -1791,14 +1790,12 @@ public class OzoneBucket extends WithMetadata {
   private static OzoneKey toOzoneKey(OzoneFileStatusLight status) {
     BasicOmKeyInfo keyInfo = status.getKeyInfo();
     String keyName = keyInfo.getKeyName();
-    final Map<String, String> metadata;
     if (status.isDirectory()) {
       // add trailing slash to represent directory
       keyName = OzoneFSUtils.addTrailingSlashIfNeeded(keyName);
-      metadata = Collections.emptyMap();
-    } else {
-      metadata = Collections.singletonMap(ETAG, keyInfo.getETag());
     }
+    String eTag = keyInfo.getETag();
+    Map<String, String> metadata = eTag == null ? Collections.emptyMap() : Collections.singletonMap(ETAG, eTag);
     return new OzoneKey(keyInfo.getVolumeName(),
         keyInfo.getBucketName(), keyName,
         keyInfo.getDataSize(), keyInfo.getCreationTime(),
@@ -2274,23 +2271,14 @@ public class OzoneBucket extends WithMetadata {
         if (!status.isDirectory()) {
           return;
         }
-        OmKeyInfo keyInfo = status.getKeyInfo();
-        // add trailing slash to represent directory
-        String keyName =
-            OzoneFSUtils.addTrailingSlashIfNeeded(keyInfo.getKeyName());
+        OzoneKey ozoneKey = toOzoneKey(OzoneFileStatusLight.fromOzoneFileStatus(status));
 
         // removeStartKey - as the startKey is a placeholder, which is
         // managed internally to traverse leaf node's sub-paths.
-        if (StringUtils.equals(keyName, removeStartKey)) {
+        if (StringUtils.equals(ozoneKey.getName(), removeStartKey)) {
           return;
         }
 
-        OzoneKey ozoneKey = new OzoneKey(keyInfo.getVolumeName(),
-            keyInfo.getBucketName(), keyName,
-            keyInfo.getDataSize(), keyInfo.getCreationTime(),
-            keyInfo.getModificationTime(),
-            keyInfo.getReplicationConfig(),
-            keyInfo.isFile(), keyInfo.getOwnerName());
         keysResultList.add(ozoneKey);
       }
     }

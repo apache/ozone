@@ -201,6 +201,7 @@ final class MultipartUploadPart {
     final OzoneKeyDetails sourceKeyDetails = endpoint.runWithS3ActionString(
         "GetObject", () -> endpoint.getClientProtocol().getKeyDetails(
             ozoneBucket.getVolumeName(), sourceBucket, sourceKey));
+    endpoint.validateFileKey(sourceKey, sourceKeyDetails);
     final String range = endpoint.getHeaders().getHeaderString(COPY_SOURCE_HEADER_RANGE);
     final long sourceSize = sourceKeyDetails.getDataSize();
     final RangeHeader rangeHeader = parseCopyRange(range, sourceSize);
