@@ -129,12 +129,16 @@ class TestObjectRetentionPut {
         () -> put(retention(MODE + "<RetainUntilDate>1970-01-01T00:00:00Z</RetainUntilDate>")));
     assertErrorResponse(INVALID_REQUEST, () -> put(retention(MODE
         + "<EventHold>OFF</EventHold><EventHoldDuration><Days>1</Days></EventHoldDuration>")));
+    String expired = "<RetainUntilDate>2000-01-01T00:00:00Z</RetainUntilDate>";
+    String hold = "<EventHold>ON</EventHold><EventHoldDuration><Days>11</Days></EventHoldDuration>";
+    assertErrorResponse(INVALID_REQUEST, () -> put(retention(MODE + expired)));
+    assertErrorResponse(INVALID_REQUEST, () -> put(retention(MODE + expired + hold)));
+    assertErrorResponse(INVALID_ARGUMENT, () -> put(retention(MODE + RETAIN_UNTIL_ELEMENT + hold)));
     verifyNoWrite();
 
-    doThrow(new OMException("RetainUntilDate precedes the event hold", OMException.ResultCodes.INVALID_REQUEST))
+    doThrow(new OMException("Retention expiration time must be in the future", OMException.ResultCodes.INVALID_REQUEST))
         .when(proxy).setObjectRetention(any(), any(), any(), any(), anyBoolean());
-    assertErrorResponse(INVALID_REQUEST, () -> put(retention(MODE + RETAIN_UNTIL_ELEMENT
-        + "<EventHold>ON</EventHold><EventHoldDuration><Days>11</Days></EventHoldDuration>")));
+    assertErrorResponse(INVALID_REQUEST, () -> put(retention(MODE + RETAIN_UNTIL_ELEMENT)));
     verify(proxy).setObjectRetention(any(), any(), any(), any(), anyBoolean());
   }
 

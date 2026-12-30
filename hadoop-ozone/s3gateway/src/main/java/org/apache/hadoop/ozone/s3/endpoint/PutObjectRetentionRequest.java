@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
@@ -37,6 +38,7 @@ import org.apache.hadoop.ozone.om.helpers.RetentionDuration;
 import org.apache.hadoop.ozone.om.helpers.RetentionUtil;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionMode;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RetentionTimeUnit;
+import org.apache.hadoop.util.Time;
 import org.apache.ratis.util.MemoizedSupplier;
 
 /** XML request body for PutObjectRetention. */
@@ -103,6 +105,16 @@ final class PutObjectRetentionRequest {
       RetentionUtil.validateObjectRetentionFields(retention);
     } catch (IllegalArgumentException e) {
       throw newError(INVALID_REQUEST, keyName, e).withMessage(e.getMessage());
+    }
+    if (date != 0) {
+      long now = Time.now();
+      if (date <= now) {
+        throw newError(INVALID_REQUEST, keyName).withMessage("Retention expiration time must be in the future");
+      }
+      if (holdEnabled && date < RetentionUtil.calculateRetainUntilDate(retention.getEventHold().getDuration(), now)) {
+        throw newError(INVALID_ARGUMENT, keyName)
+            .withMessage("RetainUntilDate must be at least the event hold duration from now");
+      }
     }
     return retention;
   }
