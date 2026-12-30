@@ -107,6 +107,12 @@
       <scope>runtime</scope>
     </dependency>
     <dependency>
+      <!-- required by S3 Gateway at runtime, but also for test in this module -->
+      <groupId>org.apache.ozone</groupId>
+      <artifactId>ozone-client</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
       <groupId>org.apache.ozone</groupId>
       <artifactId>ozone-filesystem</artifactId>
       <scope>runtime</scope>
@@ -151,11 +157,6 @@
     <dependency>
       <groupId>org.apache.ozone</groupId>
       <artifactId>hdds-test-utils</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
-      <groupId>org.apache.ozone</groupId>
-      <artifactId>ozone-client</artifactId>
       <scope>test</scope>
     </dependency>
     <dependency>
