@@ -175,11 +175,13 @@ class TestOMKeySetRetentionRequest extends OMKeyRequestTests {
     addBucket(true);
     ObjectRetention original = fixed(GOVERNANCE, 30);
     addKey(original);
+    long generation = getKey().getGeneration();
 
     long requestedDate = original.getRetentionDate() + TimeUnit.DAYS.toMillis(daysOffset);
     ObjectRetention requested = new ObjectRetention(mode, requestedDate, new EventHold(false, null));
     assertEquals(OK, apply(requested, false, 2));
     assertEquals(original, getKey().getRetention());
+    assertEquals(generation, getKey().getGeneration());
   }
 
   @Test

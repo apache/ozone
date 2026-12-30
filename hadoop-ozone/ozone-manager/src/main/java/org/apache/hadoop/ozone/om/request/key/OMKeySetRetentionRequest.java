@@ -28,6 +28,7 @@ import static org.apache.hadoop.ozone.security.acl.OzoneObj.StoreType.OZONE;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.Objects;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
@@ -48,6 +49,7 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.RetentionUtil;
 import org.apache.hadoop.ozone.om.lock.OzoneLockStrategy;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
+import org.apache.hadoop.ozone.om.response.DummyOMClientResponse;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeySetRetentionResponse;
 import org.apache.hadoop.ozone.om.upgrade.DisallowedUntilOmVersion;
@@ -173,16 +175,19 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
             INVALID_REQUEST);
       }
 
-      OmKeyInfo updated = current.toBuilder()
-          .setRetention(update.retention())
-          .setUpdateID(context.getIndex())
-          .build();
-      auditMap.put("newRetention", describeRetention(updated.getRetention()));
-      metadata.getKeyTable(getBucketLayout()).addCacheEntry(new CacheKey<>(dbKey),
-          CacheValue.get(context.getIndex(), updated));
-      result = new OMKeySetRetentionResponse(
-          response.setSetObjectRetentionResponse(SetObjectRetentionResponse.getDefaultInstance()).build(),
-          updated, getBucketLayout());
+      auditMap.put("newRetention", describeRetention(update.retention()));
+      response.setSetObjectRetentionResponse(SetObjectRetentionResponse.getDefaultInstance());
+      if (Objects.equals(previous, update.retention())) {
+        result = new DummyOMClientResponse(response.build());
+      } else {
+        OmKeyInfo updated = current.toBuilder()
+            .setRetention(update.retention())
+            .setUpdateID(context.getIndex())
+            .build();
+        metadata.getKeyTable(getBucketLayout()).addCacheEntry(new CacheKey<>(dbKey),
+            CacheValue.get(context.getIndex(), updated));
+        result = new OMKeySetRetentionResponse(response.build(), updated, getBucketLayout());
+      }
     } catch (IOException e) {
       omMetrics.incNumPutObjectRetentionFails();
       exception = e;
