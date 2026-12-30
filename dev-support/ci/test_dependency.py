@@ -17,6 +17,9 @@
 # limitations under the License.
 """Tests for the binary distribution dependency check."""
 
+import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -113,3 +116,103 @@ class TestDependency(unittest.TestCase):
             check([], REPORT, "")
         with self.assertRaisesRegex(ValueError, "No Maven coordinates"):
             check(["lib-1.2.jar"], "", "org.example:lib")
+
+
+@unittest.skipUnless(shutil.which("bash"), "requires bash")
+class TestDependencyScripts(unittest.TestCase):
+    """Exercise the license to dependency handoff without Maven or a build."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.checks = Path("hadoop-ozone/dev-support/checks")
+        repo = Path(__file__).resolve().parents[2]
+        for name in ("license.sh", "dependency.sh", "license.exceptions", "_post_process.sh"):
+            path = self.checks / name
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(repo / path, self.root / path)
+        cli = Path("dev-support/ci/dependency.py")
+        (self.root / cli).parent.mkdir(parents=True)
+        shutil.copyfile(repo / cli, self.root / cli)
+        lib = self.root / "dist/share/ozone/lib"
+        lib.mkdir(parents=True)
+        (lib / "lib-1.2.jar").touch()
+        (self.root / "dist/LICENSE.txt").write_text("org.example:lib\n", encoding="utf-8")
+        self.source = self.root / "input report.txt"
+        self.source.write_text(REPORT, encoding="utf-8")
+        self.published = self.root / "target/license/THIRD-PARTY.txt"
+        self.rejected = REPORT.replace("(MIT)", "(Unknown license)")
+
+    def run_check(self, script, *args, code=0, **env):
+        settings = dict(os.environ)
+        for key in ("OUTPUT_DIR", "LICENSE_REPORT_DIR", "ITERATIONS", "BASH_ENV", "CI"):
+            settings.pop(key, None)
+        settings.update(OZONE_DIST_DIR="dist", **env)
+        result = subprocess.run(["bash", (self.checks / script).as_posix(), *args],
+                                cwd=self.root, env=settings, text=True, capture_output=True, timeout=30)
+        self.assertEqual(code, result.returncode, result.stdout + result.stderr)
+        return result.stderr
+
+    def test_failed_recheck_invalidates_previous_report(self):
+        self.run_check("license.sh", self.source.name)
+        self.run_check("dependency.sh")
+        self.source.write_text(self.rejected, encoding="utf-8")
+        self.run_check("license.sh", self.source.name, code=1)
+        self.assertFalse(self.published.exists())
+        error = self.run_check("dependency.sh", code=1)
+        self.assertIn("license.sh first", error)
+        self.assertEqual(error, (self.root / "target/dependency/summary.txt").read_text(encoding="utf-8"))
+        self.source.write_text(REPORT, encoding="utf-8")
+        self.run_check("license.sh", self.source.name)
+        self.run_check("dependency.sh", CI="true")
+
+    def test_in_place_failure_preserves_input_but_blocks_use(self):
+        self.published.parent.mkdir(parents=True)
+        self.published.write_text(self.rejected, encoding="utf-8")
+        path = self.published.relative_to(self.root).as_posix()
+        self.run_check("license.sh", path, code=1)
+        self.assertEqual(self.rejected, self.published.read_text(encoding="utf-8"))
+        self.assertIn("license.sh first", self.run_check("dependency.sh", code=1))
+        self.published.write_text(REPORT, encoding="utf-8")
+        self.run_check("license.sh", path)
+        self.run_check("dependency.sh")
+
+    def test_shared_output_dir_never_falls_back_to_default(self):
+        custom = "target/custom report"
+        self.run_check("license.sh", self.source.name)
+        self.assertIn(custom, self.run_check("dependency.sh", OUTPUT_DIR=custom, code=1))
+        self.run_check("license.sh", self.source.name, OUTPUT_DIR=custom)
+        self.published.write_text("invalid\n", encoding="utf-8")
+        self.run_check("dependency.sh", OUTPUT_DIR=custom, CI="true")
+        self.source.write_text(self.rejected, encoding="utf-8")
+        self.run_check("license.sh", self.source.name, OUTPUT_DIR=custom, code=1)
+        error = self.run_check("dependency.sh", OUTPUT_DIR=custom, code=1)
+        report = self.root / custom / "dependency-summary.txt"
+        self.assertEqual(error, report.read_text(encoding="utf-8"))
+        self.assertIn("Unknown license", (self.root / custom / "summary.txt").read_text(encoding="utf-8"))
+
+    def test_separate_dependency_report_dir(self):
+        self.run_check("license.sh", self.source.name, OUTPUT_DIR="license report")
+        self.run_check("dependency.sh", LICENSE_REPORT_DIR="license report", OUTPUT_DIR="dependency report")
+        self.assertEqual(b"", (self.root / "dependency report/summary.txt").read_bytes())
+
+    def test_generation_failure_invalidates_previous_report(self):
+        self.run_check("license.sh", self.source.name)
+        wrapper = self.root / "mvnw"
+        wrapper.write_bytes(b"#!/usr/bin/env bash\nexit 17\n")
+        wrapper.chmod(0o755)
+        self.run_check("license.sh", code=17)
+        self.assertFalse(self.published.exists())
+        self.assertIn("license.sh first", self.run_check("dependency.sh", CI="true", code=1))
+
+    def test_interrupted_copy_is_not_consumed(self):
+        # Leave a readable but incomplete report. Its lone entry would pass this fixture.
+        stub = self.root / "interrupt-copy.sh"
+        stub.write_bytes(b'cp() { grep "(MIT)" "${@: -2:1}" > "${@: -1}"; return 18; }\n')
+        self.run_check("license.sh", self.source.name, BASH_ENV=stub.name, code=18)
+        self.assertIn("org.example:lib", self.published.read_text(encoding="utf-8"))
+        self.assertIn("license.sh first", self.run_check("dependency.sh", code=1))
+        self.run_check("license.sh", self.source.name)
+        self.assertEqual(self.source.read_bytes(), self.published.read_bytes())
+        self.run_check("dependency.sh")

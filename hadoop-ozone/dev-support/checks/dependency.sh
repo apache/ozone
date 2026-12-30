@@ -23,11 +23,17 @@ REPORT_DIR=${OUTPUT_DIR:-"$DIR/../../../target/dependency"}
 mkdir -p "$REPORT_DIR"
 REPORT_FILE="$REPORT_DIR/summary.txt"
 
-third_party=target/generated-sources/license/THIRD-PARTY.txt
-if [[ "${CI:-}" == "true" ]]; then
-  third_party=target/license/THIRD-PARTY.txt
-elif [[ ! -f "$third_party" ]]; then
-  OUTPUT_DIR="" "$DIR/license.sh"
+# Share OUTPUT_DIR with license.sh, or set LICENSE_REPORT_DIR to read from
+# a different directory while keeping OUTPUT_DIR for the dependency report.
+license_dir=${LICENSE_REPORT_DIR:-${OUTPUT_DIR:-target/license}}
+if [[ "$REPORT_DIR" -ef "$license_dir" ]]; then
+  REPORT_FILE="$REPORT_DIR/dependency-summary.txt"
+fi
+
+third_party="$license_dir/THIRD-PARTY.txt"
+if [[ ! -f "$third_party" || -e "$third_party.invalid" ]]; then
+  echo "Missing or invalid $third_party. Run hadoop-ozone/dev-support/checks/license.sh first." | tee "$REPORT_FILE" >&2
+  exit 1
 fi
 
 python3 dev-support/ci/dependency.py "$third_party" 2>&1 | tee "$REPORT_FILE"
