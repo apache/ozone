@@ -2249,15 +2249,19 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         .eTag(partResponse.eTag())
         .build();
 
-    S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.completeMultipartUpload(b -> b
-        .bucket(bucketName)
-        .key(keyName)
-        .uploadId(uploadId)
-        .ifMatch("\"wrong-etag\"")
-        .multipartUpload(CompletedMultipartUpload.builder().parts(completedPart).build())));
+    CompleteMultipartUploadRequest request = CompleteMultipartUploadRequest.builder()
+        .bucket(bucketName).key(keyName).uploadId(uploadId).ifMatch("\"wrong-etag\"")
+        .multipartUpload(CompletedMultipartUpload.builder().parts(completedPart).build()).build();
+    CompletedPart missingPart = completedPart.toBuilder().partNumber(2).build();
+    S3Exception invalidPart = assertThrows(S3Exception.class, () -> s3Client.completeMultipartUpload(request.toBuilder()
+        .multipartUpload(CompletedMultipartUpload.builder().parts(missingPart).build()).build()));
+    assertEquals(SC_BAD_REQUEST, invalidPart.statusCode());
+    assertEquals("InvalidPart", invalidPart.awsErrorDetails().errorCode());
 
+    S3Exception exception = assertThrows(S3Exception.class, () -> s3Client.completeMultipartUpload(request));
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
+    assertEquals("existing", s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)).asUtf8String());
   }
 
   @ParameterizedTest
