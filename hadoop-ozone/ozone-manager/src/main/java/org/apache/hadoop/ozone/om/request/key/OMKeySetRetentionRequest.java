@@ -287,13 +287,12 @@ public class OMKeySetRetentionRequest extends OMKeyRequest {
       if (date == 0) {
         date = oldEffectiveDate;
       }
+    } else if (oldDate > now) {
+      // There is no hold to release, so keep the existing retention unchanged.
+      return new RetentionUpdate(previous, false, false);
     } else {
       hold = oldHold;
-      if (oldDate > now) {
-        // There is no hold to release, so keep the existing future expiry.
-        date = oldDate;
-        earlierDate = false;
-      } else if (date <= now) {
+      if (date <= now) {
         throw new OMException("EventHold=OFF requires a future RetainUntilDate when no hold is active",
             INVALID_REQUEST);
       }

@@ -71,6 +71,7 @@ import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
@@ -169,14 +170,14 @@ class TestOMKeySetRetentionRequest extends OMKeyRequestTests {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {-5, 5})
-  void eventHoldOffPreservesFutureDateWhenNoHoldIsActive(int daysOffset) throws Exception {
+  @CsvSource({"GOVERNANCE, -5", "GOVERNANCE, 5", "COMPLIANCE, 10"})
+  void eventHoldOffPreservesFutureRetentionWhenNoHoldIsActive(RetentionMode mode, int daysOffset) throws Exception {
     addBucket(true);
     ObjectRetention original = fixed(GOVERNANCE, 30);
     addKey(original);
 
     long requestedDate = original.getRetentionDate() + TimeUnit.DAYS.toMillis(daysOffset);
-    ObjectRetention requested = new ObjectRetention(GOVERNANCE, requestedDate, new EventHold(false, null));
+    ObjectRetention requested = new ObjectRetention(mode, requestedDate, new EventHold(false, null));
     assertEquals(OK, apply(requested, false, 2));
     assertEquals(original, getKey().getRetention());
   }
