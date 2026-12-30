@@ -44,6 +44,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_HEADER_PR
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPIRATION_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MATCH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_NONE_MATCH_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_UNMODIFIED_SINCE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER_SUPPORTED_UNIT;
@@ -215,6 +216,22 @@ public class TestObjectHead {
 
     assertErrorResponse(INVALID_RANGE, () -> keyEndpoint.head(bucketName, RANGE_KEY));
     assertEquals(1L, keyEndpoint.getMetrics().getHeadKeyFailure() - failureBefore);
+  }
+
+  @Test
+  public void testHeadWithIfRange() throws Exception {
+    assertSucceeds(() -> put(keyEndpoint, bucketName, RANGE_KEY, RANGE_CONTENT));
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=0-4");
+    when(headers.getHeaderString(IF_RANGE_HEADER)).thenReturn("\"mismatched-etag\"");
+
+    Response response = keyEndpoint.head(bucketName, RANGE_KEY);
+
+    assertEquals(HttpStatus.SC_OK, response.getStatus());
+    assertEquals(String.valueOf(RANGE_CONTENT.length()), response.getHeaderString(HttpHeaders.CONTENT_LENGTH));
+    assertNull(response.getHeaderString(CONTENT_RANGE_HEADER));
+
+    when(headers.getHeaderString(IF_RANGE_HEADER)).thenReturn(response.getHeaderString(HttpHeaders.ETAG));
+    assertEquals(HttpStatus.SC_PARTIAL_CONTENT, keyEndpoint.head(bucketName, RANGE_KEY).getStatus());
   }
 
   @Test

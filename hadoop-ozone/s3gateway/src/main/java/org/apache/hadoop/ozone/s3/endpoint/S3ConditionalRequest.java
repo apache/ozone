@@ -17,10 +17,12 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.ACCESS_DENIED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.parseETag;
+import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
 import java.text.ParseException;
 import java.time.Instant;
@@ -30,9 +32,11 @@ import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.ResponseBuilder;
 import javax.ws.rs.core.Response.Status;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
+import org.apache.hadoop.ozone.s3.signature.SignatureInfo;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.ozone.web.utils.OzoneUtils;
 
@@ -128,6 +132,35 @@ final class S3ConditionalRequest {
     }
 
     return null;
+  }
+
+  /**
+   * Evaluates If-Range for a GET or HEAD request, see RFC 9110, section 13.1.5. The Range header applies only if
+   * If-Range is absent, or exactly the current ETag of the key, or exactly its Last-Modified if the key has no ETag.
+   *
+   * @return true if the Range header applies, false if it must be ignored
+   * @throws OS3Exception with 403 Access Denied if the request has a signed Range, but an unsigned If-Range
+   */
+  static boolean evaluateIfRange(HttpHeaders headers, SignatureInfo signatureInfo, OzoneKey key) throws OS3Exception {
+    String ifRange = headers.getHeaderString(S3Consts.IF_RANGE_HEADER);
+    if (ifRange == null) {
+      return true;
+    }
+
+    // Like in S3, If-Range must be signed if Range is signed. Otherwise, a presigned URL for a part of an object could
+    // be used to get the full object.
+    String[] signedHeaders = StringUtils.split(signatureInfo.getSignedHeaders(), ';');
+    if (Strings.CI.equalsAny(S3Consts.RANGE_HEADER, signedHeaders)
+        && !Strings.CI.equalsAny(S3Consts.IF_RANGE_HEADER, signedHeaders)) {
+      throw newError(ACCESS_DENIED, key.getName())
+          .withMessage("There were headers present in the request which were not signed: " + S3Consts.IF_RANGE_HEADER);
+    }
+
+    // S3 also accepts a weak ETag or a date, but those do not guarantee the same bytes: two versions of a key can have
+    // the same Last-Modified. It counts only for keys without an ETag, e.g. written through ofs. Chrome can add it to
+    // range requests for them, and PDF.js can fail if it gets the whole file instead.
+    String eTag = key.getMetadata().get(OzoneConsts.ETAG);
+    return ifRange.equals(StringUtils.isEmpty(eTag) ? ObjectEndpoint.formatLastModified(key) : wrapInQuotes(eTag));
   }
 
   static WriteConditions parseWriteConditions(HttpHeaders headers,
