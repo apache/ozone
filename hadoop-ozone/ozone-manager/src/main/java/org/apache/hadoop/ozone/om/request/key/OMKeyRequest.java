@@ -1483,6 +1483,23 @@ public abstract class OMKeyRequest extends OMClientRequest {
         && OzoneFSUtils.isFile(keyName);
   }
 
+  protected boolean isS3DirectoryMarkerEnabled(OzoneManager ozoneManager) {
+    return getBucketLayout().isFileSystemOptimized() && getOmRequest().hasS3Authentication()
+        && ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_DIRECTORY_MARKER);
+  }
+
+  /** A slashless key never names a marker. An unconditional delete can still clean up an empty implicit directory. */
+  protected static boolean isMissingS3Marker(String keyName, OmKeyInfo directory, boolean conditional) {
+    return OzoneFSUtils.isFile(keyName) || (conditional && !directory.hasEtag());
+  }
+
+  protected static OmDirectoryInfo clearS3Marker(OmKeyInfo directory, long trxnLogIndex) {
+    OmDirectoryInfo.Builder builder = directory.toDirectoryInfoBuilder()
+        .setOwner(directory.getOwnerName()).setUpdateID(trxnLogIndex);
+    builder.metadata().remove(OzoneConsts.ETAG);
+    return builder.build();
+  }
+
   protected void validateIfNoneMatchETag(KeyArgs keyArgs, OmKeyInfo dbKeyInfo) throws OMException {
     if (keyArgs.hasExcludedETag() && dbKeyInfo != null && dbKeyInfo.isEtagEquals(keyArgs.getExcludedETag())) {
       throw new OMException("ETag matches If-None-Match", OMException.ResultCodes.KEY_ALREADY_EXISTS);

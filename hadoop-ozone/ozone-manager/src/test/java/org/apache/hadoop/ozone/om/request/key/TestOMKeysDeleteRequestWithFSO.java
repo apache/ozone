@@ -261,6 +261,26 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   }
 
   @Test
+  public void testS3BatchRetainsMarkedChildDirectory() throws Exception {
+    addFile("a/b", "file");
+    OmDirectoryInfo dir = getFileStatus("a/b/").getKeyInfo().toDirectoryInfoBuilder().setOwner("owner").build();
+    OmDirectoryInfo marker = dir.toBuilder().addAllMetadata(Map.of(OzoneConsts.ETAG, OzoneConsts.EMPTY_OBJECT_ETAG))
+        .build();
+    String dbKey = OMRequestTestUtils.addDirKeyToDirTable(true, marker, volumeName, bucketName, 60L, omMetadataManager);
+    String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
+    long namespace = omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace();
+
+    assertEquals(Status.OK, deleteKeys(true, "a/", "a/b/").getStatus());
+
+    OmDirectoryInfo expected = dir.toBuilder().setUpdateID(100L).build();
+    assertEquals(expected, omMetadataManager.getDirectoryTable().get(dbKey));
+    assertEquals(expected, omMetadataManager.getDirectoryTable().getSkipCache(dbKey));
+    assertEquals(namespace, omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace());
+    assertEquals(0, omMetrics.getNumKeys());
+    assertNotNull(getFileStatus("a/b/file"));
+  }
+
+  @Test
   public void testNonS3RequestDeletesDirectoryRecursively() throws Exception {
     addFile("a/b", "file");
 

@@ -25,6 +25,7 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
+import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 
@@ -36,6 +37,14 @@ public class OMKeyDeleteResponseWithFSO extends OMKeyDeleteResponse {
   private boolean isDeleteDirectory;
   private String keyName;
   private long volumeId;
+  private OmDirectoryInfo retainedDirectory;
+
+  public OMKeyDeleteResponseWithFSO(OMResponse omResponse, OmKeyInfo omKeyInfo, OmBucketInfo omBucketInfo,
+      long volumeId, OmDirectoryInfo retainedDirectory) {
+    super(omResponse, omKeyInfo, omBucketInfo, null);
+    this.volumeId = volumeId;
+    this.retainedDirectory = retainedDirectory;
+  }
 
   @SuppressWarnings("parameternumber")
   public OMKeyDeleteResponseWithFSO(@Nonnull OMResponse omResponse,
@@ -67,6 +76,10 @@ public class OMKeyDeleteResponseWithFSO extends OMKeyDeleteResponse {
         getOmBucketInfo().getObjectID(), getOmKeyInfo().getParentObjectID(),
         getOmKeyInfo().getFileName());
 
+    if (retainedDirectory != null) {
+      omMetadataManager.getDirectoryTable().putWithBatch(batchOperation, ozoneDbKey, retainedDirectory);
+      return;
+    }
     if (isDeleteDirectory) {
       omMetadataManager.getDirectoryTable().deleteWithBatch(batchOperation,
               ozoneDbKey);

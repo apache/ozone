@@ -1579,6 +1579,65 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testDeleteFsoDirectoryMarker() throws Exception {
+    String bucket = getBucketName();
+    createFsoBucket(bucket);
+    s3Client.putObject(b -> b.bucket(bucket).key("dir/file"), fromString("child"));
+    String etag = s3Client.putObject(b -> b.bucket(bucket).key("dir/"), RequestBody.empty()).eTag();
+    assertEquals(404, assertThrows(S3Exception.class, () ->
+        s3Client.deleteObject(b -> b.bucket(bucket).key("dir").ifMatch(etag))).statusCode());
+    assertEquals(412, assertThrows(S3Exception.class, () ->
+        s3Client.deleteObject(b -> b.bucket(bucket).key("dir/").ifMatch("\"wrong\""))).statusCode());
+
+    for (String condition : Arrays.asList(etag, "*", null)) {
+      assertEquals(204, s3Client.deleteObject(b -> b.bucket(bucket).key("dir/").ifMatch(condition))
+          .sdkHttpResponse().statusCode());
+      S3Exception missing = assertThrows(S3Exception.class, () ->
+          s3Client.deleteObject(b -> b.bucket(bucket).key("dir/").ifMatch("*")));
+      assertEquals(404, missing.statusCode());
+      assertEquals("NoSuchKey", missing.awsErrorDetails().errorCode());
+      assertEquals("child", s3Client.getObjectAsBytes(b -> b.bucket(bucket).key("dir/file")).asUtf8String());
+      s3Client.putObject(b -> b.bucket(bucket).key("dir/"), RequestBody.empty());
+    }
+  }
+
+  @Test
+  public void testDeleteFsoDirectoryMarkersInBatch() throws Exception {
+    String bucket = getBucketName();
+    createFsoBucket(bucket);
+    s3Client.putObject(b -> b.bucket(bucket).key("parent/dir/file"), fromString("child"));
+    String key = "parent/dir/";
+    String etag = s3Client.putObject(b -> b.bucket(bucket).key(key), RequestBody.empty()).eTag();
+    DeleteObjectsResponse failed = s3Client.deleteObjects(b -> b.bucket(bucket).delete(d -> d.objects(
+        ObjectIdentifier.builder().key("parent/").eTag("*").build(),
+        ObjectIdentifier.builder().key("parent/dir").eTag(etag).build(),
+        ObjectIdentifier.builder().key(key).eTag("wrong").build())));
+    assertThat(failed.errors()).extracting(S3Error::key, S3Error::code).containsExactlyInAnyOrder(
+        tuple("parent/", "NoSuchKey"), tuple("parent/dir", "NoSuchKey"), tuple(key, "PreconditionFailed"));
+
+    for (String condition : Arrays.asList(etag, "*", null)) {
+      DeleteObjectsResponse result = s3Client.deleteObjects(b -> b.bucket(bucket).delete(d -> d.objects(
+          ObjectIdentifier.builder().key(key).eTag(condition).build())));
+      assertThat(result.errors()).isEmpty();
+      assertThat(result.deleted()).extracting(DeletedObject::key).containsExactly(key);
+      assertEquals(404, assertThrows(S3Exception.class, () ->
+          s3Client.deleteObject(b -> b.bucket(bucket).key(key).ifMatch("*"))).statusCode());
+      assertEquals("child", s3Client.getObjectAsBytes(b -> b.bucket(bucket).key("parent/dir/file")).asUtf8String());
+      s3Client.putObject(b -> b.bucket(bucket).key(key), RequestBody.empty());
+    }
+
+    // A later entry sees the marker as deleted, but the physical directory still keeps its parent non-empty.
+    s3Client.putObject(b -> b.bucket(bucket).key("parent/"), RequestBody.empty());
+    DeleteObjectsResponse mixed = s3Client.deleteObjects(b -> b.bucket(bucket).delete(d -> d.objects(
+        ObjectIdentifier.builder().key(key).eTag("*").build(),
+        ObjectIdentifier.builder().key(key).eTag("*").build(),
+        ObjectIdentifier.builder().key("parent/").eTag("*").build())));
+    assertThat(mixed.deleted()).extracting(DeletedObject::key).containsExactly(key, "parent/");
+    assertThat(mixed.errors()).extracting(S3Error::key, S3Error::code).containsExactly(tuple(key, "NoSuchKey"));
+    assertEquals("child", s3Client.getObjectAsBytes(b -> b.bucket(bucket).key("parent/dir/file")).asUtf8String());
+  }
+
+  @Test
   public void testDeleteObjectsKeepsNonEmptyFsoDirectory() throws Exception {
     final String bucketName = getBucketName();
     final List<String> keyNames = Arrays.asList("c/d2/file1.txt", "c/other.txt");

@@ -26,6 +26,7 @@ import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
+import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleScanState;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
@@ -36,17 +37,20 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 public class OMKeysDeleteResponseWithFSO extends OMKeysDeleteResponse {
 
   private List<OmKeyInfo> dirsList;
+  private final Map<String, OmDirectoryInfo> retainedDirs;
   private long volumeId;
 
+  @SuppressWarnings("parameternumber")
   public OMKeysDeleteResponseWithFSO(
       @Nonnull OzoneManagerProtocolProtos.OMResponse omResponse,
       @Nonnull List<OmKeyInfo> keyDeleteList,
       @Nonnull List<OmKeyInfo> dirDeleteList,
       @Nonnull OmBucketInfo omBucketInfo, @Nonnull long volId,
       @Nonnull Map<String, OmKeyInfo> openKeyInfoMap,
-      OmLifecycleScanState scanState) {
+      OmLifecycleScanState scanState, Map<String, OmDirectoryInfo> retainedDirs) {
     super(omResponse, keyDeleteList, omBucketInfo, openKeyInfoMap, scanState);
     this.dirsList = dirDeleteList;
+    this.retainedDirs = retainedDirs;
     this.volumeId = volId;
   }
 
@@ -57,6 +61,9 @@ public class OMKeysDeleteResponseWithFSO extends OMKeysDeleteResponse {
         omMetadataManager.getKeyTable(getBucketLayout());
 
     final long bucketId = getOmBucketInfo().getObjectID();
+    for (Map.Entry<String, OmDirectoryInfo> dir : retainedDirs.entrySet()) {
+      omMetadataManager.getDirectoryTable().putWithBatch(batchOperation, dir.getKey(), dir.getValue());
+    }
     // remove dirs from DirTable and add to DeletedDirTable
     for (OmKeyInfo omKeyInfo : dirsList) {
       String ozoneDbKey = omMetadataManager.getOzonePathKey(volumeId, bucketId,
