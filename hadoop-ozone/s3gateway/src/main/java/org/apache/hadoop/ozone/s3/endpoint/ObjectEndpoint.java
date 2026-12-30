@@ -399,7 +399,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         perf.appendMetaLatencyNanos(metadataLatencyNs);
         long opLatencyNs = getMetrics().updateGetKeySuccessStats(startNanos);
         perf.appendOpLatencyNanos(opLatencyNs);
-        return conditionalResponse;
+        return addCacheControl(conditionalResponse, keyDetails);
       }
 
       long length = keyDetails.getDataSize();
@@ -611,6 +611,16 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     }
   }
 
+  /**
+   * Adds the Cache-Control that a 200 response to the same request would have, as required for a 304 by RFC 9110.
+   */
+  private Response addCacheControl(Response notModified, OzoneKey key) {
+    ResponseBuilder responseBuilder = Response.fromResponse(notModified);
+    addStoredObjectHeader(responseBuilder, key, getContext().getUriInfo().getQueryParameters(),
+        HttpHeaders.CACHE_CONTROL, overrideQueryParameter.get(HttpHeaders.CACHE_CONTROL));
+    return responseBuilder.build();
+  }
+
   private void addStoredObjectHeaders(ResponseBuilder responseBuilder, OzoneKey key) {
     MultivaluedMap<String, String> queryParams =
         getContext().getUriInfo().getQueryParameters();
@@ -704,7 +714,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       if (conditionalResponse != null) {
         getMetrics().updateHeadKeySuccessStats(startNanos);
         auditReadSuccess(context.getAction());
-        return conditionalResponse;
+        return addCacheControl(conditionalResponse, key);
       }
 
       if (rangeHeaderVal != null) {

@@ -3562,6 +3562,46 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
       }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "GET, max-age=3600, , max-age=3600",
+        "GET, , , ",
+        "GET, max-age=3600, max-age=0, max-age=0",
+        "GET, , max-age=0, max-age=0",
+        "HEAD, max-age=3600, , max-age=3600",
+        "HEAD, , , ",
+        "HEAD, max-age=3600, max-age=0, max-age=0",
+        "HEAD, , max-age=0, max-age=0"
+    })
+    public void testConditionalResponseCacheHeaders(String method, String stored, String override, String expected)
+        throws Exception {
+      final String keyName = getKeyName();
+      final String eTag = s3Client.putObject(b -> b.bucket(BUCKET_NAME).key(keyName).cacheControl(stored),
+          RequestBody.fromString(CONTENT)).eTag();
+      final URL presignedUrl = "GET".equals(method)
+          ? presigner.presignGetObject(b -> b.signatureDuration(duration)
+              .getObjectRequest(r -> r.bucket(BUCKET_NAME).key(keyName).responseCacheControl(override))).url()
+          : presigner.presignHeadObject(b -> b.signatureDuration(duration)
+              .headObjectRequest(r -> r.bucket(BUCKET_NAME).key(keyName).responseCacheControl(override))).url();
+
+      assertCacheHeaders(presignedUrl, method, "If-None-Match", eTag, 304, expected);
+      assertCacheHeaders(presignedUrl, method, "If-Match", "\"other\"", 412, null);
+    }
+
+    private void assertCacheHeaders(URL url, String method, String conditionHeader, String conditionValue,
+        int expectedStatus, String expectedCacheControl) throws Exception {
+      final HttpURLConnection connection = S3SDKTestUtils.openHttpURLConnection(url, method,
+          Collections.singletonMap(conditionHeader, Collections.singletonList(conditionValue)), null);
+      try {
+        assertEquals(expectedStatus, connection.getResponseCode());
+        assertEquals(expectedCacheControl, connection.getHeaderField("Cache-Control"));
+        assertNull(connection.getHeaderField("Expires"));
+        assertNull(connection.getHeaderField("Pragma"));
+      } finally {
+        connection.disconnect();
+      }
+    }
+
     @Test
     public void testPresignedUrlGet() throws Exception {
       final String keyName = getKeyName();
