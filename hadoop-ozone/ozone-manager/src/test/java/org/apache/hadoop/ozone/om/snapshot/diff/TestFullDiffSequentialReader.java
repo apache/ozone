@@ -152,6 +152,11 @@ class TestFullDiffSequentialReader {
       EntryValue newModify = EntryValue.fromBytes(store.getNewList(2L));
       EntryValue oldModify = EntryValue.fromBytes(store.getOldList(2L));
       assertFalse(java.util.Arrays.equals(newModify.getSignature(), oldModify.getSignature()));
+
+      SnapDiffJobStats stats = store.getStats();
+      assertEquals(3L, stats.get(SnapDiffJobStats.Stat.UPDATE_ID_CANDIDATES));
+      assertEquals(1L, stats.get(SnapDiffJobStats.Stat.UPDATE_ID_GATED_OUT));
+      assertEquals(8L, stats.get(SnapDiffJobStats.Stat.TABLE_ROWS_SCANNED));
     }
   }
 
@@ -170,6 +175,9 @@ class TestFullDiffSequentialReader {
       assertTrue(isNewListCandidate(store, 2L));
       assertNotNull(store.getOldList(1L));
       assertEquals(0, store.getDiffCandidateCount());
+      assertFalse(store.getStats().isRecorded(SnapDiffJobStats.Stat.UPDATE_ID_CANDIDATES));
+      assertFalse(store.getStats().isRecorded(SnapDiffJobStats.Stat.UPDATE_ID_GATED_OUT));
+      assertEquals(3L, store.getStats().get(SnapDiffJobStats.Stat.TABLE_ROWS_SCANNED));
     }
   }
 

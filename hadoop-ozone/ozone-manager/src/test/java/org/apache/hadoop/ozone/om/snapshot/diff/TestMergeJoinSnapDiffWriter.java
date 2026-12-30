@@ -140,6 +140,13 @@ class TestMergeJoinSnapDiffWriter {
       assertEquals("newname", new String(entries.get(2).getTargetPath(), StandardCharsets.UTF_8));
       assertEquals(CREATE, entries.get(3).getType());
       assertEquals("created", new String(entries.get(3).getSourcePath(), StandardCharsets.UTF_8));
+
+      SnapDiffJobStats stats = store.getStats();
+      assertEquals(1L, stats.get(SnapDiffJobStats.Stat.CREATE_ENTRIES));
+      assertEquals(1L, stats.get(SnapDiffJobStats.Stat.DELETE_ENTRIES));
+      assertEquals(1L, stats.get(SnapDiffJobStats.Stat.MODIFY_ENTRIES));
+      assertEquals(1L, stats.get(SnapDiffJobStats.Stat.RENAME_ENTRIES));
+      assertTrue(stats.isRecorded(SnapDiffJobStats.Stat.CLASSIFY_MS));
     }
   }
 
@@ -188,6 +195,11 @@ class TestMergeJoinSnapDiffWriter {
       assertEquals(1, entries.size());
       assertEquals(DELETE, entries.get(0).getType());
       assertEquals("dirA", new String(entries.get(0).getSourcePath(), StandardCharsets.UTF_8));
+
+      assertEquals(3L, store.getStats().get(SnapDiffJobStats.Stat.DELETE_ENTRIES));
+      assertEquals(2L, store.getStats().get(SnapDiffJobStats.Stat.CHILD_DELETES_AVOIDED));
+      assertTrue(store.getStats().isRecorded(SnapDiffJobStats.Stat.RESOLVE_DELETES_MS));
+      assertTrue(store.getStats().isRecorded(SnapDiffJobStats.Stat.RESOLVE_PATHS_MS));
     }
   }
 

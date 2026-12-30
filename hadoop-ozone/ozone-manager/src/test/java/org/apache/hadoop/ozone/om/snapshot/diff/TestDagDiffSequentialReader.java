@@ -314,6 +314,8 @@ class TestDagDiffSequentialReader {
       EntryValue newModify = EntryValue.fromBytes(store.getNewList(2L));
       EntryValue oldModify = EntryValue.fromBytes(store.getOldList(2L));
       assertFalse(Arrays.equals(newModify.getSignature(), oldModify.getSignature()));
+
+      assertEquals(delta.size(), store.getStats().get(SnapDiffJobStats.Stat.RANDOM_LOOKUPS));
     }
   }
 
@@ -408,6 +410,9 @@ class TestDagDiffSequentialReader {
       assertToEdge(store, 4L, null, null);
       assertToEdge(store, 8L, BUCKET_OBJECT_ID, "recreated");
       assertToEdge(store, 7L, BUCKET_OBJECT_ID, "reoccupied");
+
+      // All 6 from-side and 5 to-side directory table rows are scanned.
+      assertEquals(11L, store.getStats().get(SnapDiffJobStats.Stat.TABLE_ROWS_SCANNED));
     }
   }
 

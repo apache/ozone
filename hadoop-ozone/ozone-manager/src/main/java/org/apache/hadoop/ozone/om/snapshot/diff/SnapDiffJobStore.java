@@ -162,6 +162,7 @@ public final class SnapDiffJobStore implements AutoCloseable {
   private long newListCount;
   private long oldListCount;
   private final EnumMap<DiffType, Long> classifiedCounts = new EnumMap<>(DiffType.class);
+  private final SnapDiffJobStats stats = new SnapDiffJobStats();
 
   /** Reusable big-endian key buffers; safe because RocksDB copies keys on put/get. */
   private final byte[] objectIdKeyBuffer = new byte[Long.BYTES];
@@ -221,6 +222,11 @@ public final class SnapDiffJobStore implements AutoCloseable {
   @FunctionalInterface
   public interface JobActiveCheck {
     boolean isActive() throws IOException;
+  }
+
+  /** Returns the statistics collected by the pipeline stages that share this store. */
+  public SnapDiffJobStats getStats() {
+    return stats;
   }
 
   int getMaxInMemoryEntries() {

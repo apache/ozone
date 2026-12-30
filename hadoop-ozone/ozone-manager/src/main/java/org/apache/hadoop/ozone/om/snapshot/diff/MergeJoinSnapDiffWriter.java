@@ -74,8 +74,9 @@ public final class MergeJoinSnapDiffWriter {
     if (isFso) {
       long classifyStart = Time.monotonicNow();
       classifyMergeJoin(store, true, reportProgress);
-      LOG.info("SnapDiff job {} classify stage elapsed: {}ms", store.getJobId(),
-          Time.monotonicNow() - classifyStart);
+      long classifyElapsed = Time.monotonicNow() - classifyStart;
+      store.getStats().add(SnapDiffJobStats.Stat.CLASSIFY_MS, classifyElapsed);
+      LOG.info("SnapDiff job {} classify stage elapsed: {}ms", store.getJobId(), classifyElapsed);
       store.dropListColumnFamilies();
 
       ResolveProgress resolveProgress = new ResolveProgress(store, reportProgress,
@@ -86,8 +87,10 @@ public final class MergeJoinSnapDiffWriter {
       boolean[] dependencyOrderingEnabledRef = {dependencyOrderingEnabled};
       int nodeCount = filterAndResolveTopLevelDeletes(manager, store, bucketObjectId,
           fromResolver, dependencyOrderingEnabledRef, resolveProgress);
+      long deleteResolveElapsed = Time.monotonicNow() - deleteResolveStart;
+      store.getStats().add(SnapDiffJobStats.Stat.RESOLVE_DELETES_MS, deleteResolveElapsed);
       LOG.info("SnapDiff job {} filter and resolve deletes stage elapsed: {}ms", store.getJobId(),
-          Time.monotonicNow() - deleteResolveStart);
+          deleteResolveElapsed);
       store.dropDirectoryIdColumnFamilies();
       store.dropClassifiedColumnFamily(DELETE);
 
@@ -95,8 +98,9 @@ public final class MergeJoinSnapDiffWriter {
       SnapDiffPathResolver toResolver = store.newToPathResolver(bucketObjectId);
       nodeCount = resolveDiffPaths(store, fromResolver, toResolver, dependencyOrderingEnabledRef,
           nodeCount, resolveProgress);
-      LOG.info("SnapDiff job {} resolve paths stage elapsed: {}ms", store.getJobId(),
-          Time.monotonicNow() - pathResolveStart);
+      long pathResolveElapsed = Time.monotonicNow() - pathResolveStart;
+      store.getStats().add(SnapDiffJobStats.Stat.RESOLVE_PATHS_MS, pathResolveElapsed);
+      LOG.info("SnapDiff job {} resolve paths stage elapsed: {}ms", store.getJobId(), pathResolveElapsed);
       fromResolver.clearPathCache();
       toResolver.clearPathCache();
       for (DiffType diffType : FSO_RESOLVE_ORDER) {
@@ -111,8 +115,9 @@ public final class MergeJoinSnapDiffWriter {
       if (dependencyOrderingEnabledRef[0]) {
         long orderStart = Time.monotonicNow();
         dependencyOrderingEnabledRef[0] = orderAndWriteReport(store, nodeCount, reportProgress);
-        LOG.info("SnapDiff job {} ordering stage elapsed: {}ms", store.getJobId(),
-            Time.monotonicNow() - orderStart);
+        long orderElapsed = Time.monotonicNow() - orderStart;
+        store.getStats().add(SnapDiffJobStats.Stat.ORDER_MS, orderElapsed);
+        LOG.info("SnapDiff job {} ordering stage elapsed: {}ms", store.getJobId(), orderElapsed);
         if (reportProgress != null) {
           reportProgress.accept(FSO_ORDER_END);
         }
@@ -123,8 +128,9 @@ public final class MergeJoinSnapDiffWriter {
     } else {
       long classifyStart = Time.monotonicNow();
       classifyMergeJoin(store, false, reportProgress);
-      LOG.info("SnapDiff job {} classify stage elapsed: {}ms", store.getJobId(),
-          Time.monotonicNow() - classifyStart);
+      long classifyElapsed = Time.monotonicNow() - classifyStart;
+      store.getStats().add(SnapDiffJobStats.Stat.CLASSIFY_MS, classifyElapsed);
+      LOG.info("SnapDiff job {} classify stage elapsed: {}ms", store.getJobId(), classifyElapsed);
       store.dropListColumnFamilies();
       if (reportProgress != null) {
         reportProgress.accept(1.0);
@@ -198,6 +204,7 @@ public final class MergeJoinSnapDiffWriter {
     if (store.isPresentMarker(newEntry.getValue())) {
       return;
     }
+    store.getStats().add(SnapDiffJobStats.Stat.CREATE_ENTRIES, 1L);
     EntryValue value = EntryValue.fromBytes(newEntry.getValue());
     if (isFso) {
       store.putClassified(CREATE, newEntry.getKey(),
@@ -210,6 +217,7 @@ public final class MergeJoinSnapDiffWriter {
 
   private static void emitDelete(SnapDiffJobStore store, Map.Entry<Long, byte[]> oldEntry,
       boolean isFso) throws IOException {
+    store.getStats().add(SnapDiffJobStats.Stat.DELETE_ENTRIES, 1L);
     EntryValue value = EntryValue.fromBytes(oldEntry.getValue());
     if (isFso) {
       if (value.isDir()) {
@@ -243,6 +251,7 @@ public final class MergeJoinSnapDiffWriter {
         || !newValue.getName().equals(oldValue.getName());
     boolean contentDiffers = !Arrays.equals(newValue.getSignature(), oldValue.getSignature());
     if (pathDiffers) {
+      store.getStats().add(SnapDiffJobStats.Stat.RENAME_ENTRIES, 1L);
       if (isFso) {
         store.putClassified(RENAME, oldEntry.getKey(), SnapDiffJobStore.encodeClassifiedRename(
             oldValue.getParentId(), nameBytes(oldValue.getName()),
@@ -255,6 +264,7 @@ public final class MergeJoinSnapDiffWriter {
       }
     }
     if (contentDiffers) {
+      store.getStats().add(SnapDiffJobStats.Stat.MODIFY_ENTRIES, 1L);
       if (isFso) {
         store.putClassified(MODIFY, oldEntry.getKey(), SnapDiffJobStore.encodeEdgeLink(
             oldValue.getParentId(), nameBytes(oldValue.getName())));
@@ -323,6 +333,7 @@ public final class MergeJoinSnapDiffWriter {
     int survivorIndex = 0;
     for (int i = 0; i < deleteBatch.size(); i++) {
       if (hasDeletedAncestor[i]) {
+        store.getStats().add(SnapDiffJobStats.Stat.CHILD_DELETES_AVOIDED, 1L);
         continue;
       }
       Map.Entry<Long, byte[]> row = deleteBatch.get(i);
@@ -469,6 +480,7 @@ public final class MergeJoinSnapDiffWriter {
     for (int i = 0; i < objectIds.size(); i++) {
       DiffReportEntry reportEntry = reportEntries.get(i);
       if (reportEntry == null) {
+        store.getStats().add(SnapDiffJobStats.Stat.UNRESOLVED_ENTRIES_DROPPED, 1L);
         LOG.debug("SnapDiff job {}: dropping {} report entry for unresolvable objectId: {}",
             store.getJobId(), diffType.name(), objectIds.get(i));
         continue;

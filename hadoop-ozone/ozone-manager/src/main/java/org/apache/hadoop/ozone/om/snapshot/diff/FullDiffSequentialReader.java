@@ -129,6 +129,7 @@ public class FullDiffSequentialReader {
       throw new IOException(e);
     }
     store.flushWrites();
+    store.getStats().add(SnapDiffJobStats.Stat.TABLE_ROWS_SCANNED, processedRows);
     if (progress != null) {
       progress.accept(TO_TABLE_PROGRESS_END);
     }
@@ -154,6 +155,7 @@ public class FullDiffSequentialReader {
     }
     store.clearDiffCandidates();
     store.flushWrites();
+    store.getStats().add(SnapDiffJobStats.Stat.TABLE_ROWS_SCANNED, processedRows);
     if (progress != null) {
       progress.accept(1.0);
     }
@@ -172,8 +174,12 @@ public class FullDiffSequentialReader {
       byte[] signature = computeSignature(value, isDir);
       store.putNewList(objectId,
           new EntryValue(info.getParentId(), info.getName(), isDir, signature).toBytes());
+      if (gatingEnabled) {
+        store.getStats().add(SnapDiffJobStats.Stat.UPDATE_ID_CANDIDATES, 1L);
+      }
     } else {
       store.putNewListPresentMarker(objectId);
+      store.getStats().add(SnapDiffJobStats.Stat.UPDATE_ID_GATED_OUT, 1L);
     }
   }
 
