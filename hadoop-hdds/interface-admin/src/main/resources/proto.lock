@@ -1,6 +1,150 @@
 {
   "definitions": [
     {
+      "protopath": "ReconfigureProtocol.proto",
+      "def": {
+        "messages": [
+          {
+            "name": "GetServerNameRequestProto"
+          },
+          {
+            "name": "GetServerNameResponseProto",
+            "fields": [
+              {
+                "id": 1,
+                "name": "name",
+                "type": "string",
+                "required": true
+              }
+            ]
+          },
+          {
+            "name": "StartReconfigureRequestProto"
+          },
+          {
+            "name": "StartReconfigureResponseProto"
+          },
+          {
+            "name": "GetReconfigureStatusRequestProto"
+          },
+          {
+            "name": "GetConfigurationChangeProto",
+            "fields": [
+              {
+                "id": 1,
+                "name": "name",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "oldValue",
+                "type": "string",
+                "required": true
+              },
+              {
+                "id": 3,
+                "name": "newValue",
+                "type": "string",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "errorMessage",
+                "type": "string",
+                "optional": true
+              }
+            ]
+          },
+          {
+            "name": "GetReconfigureStatusResponseProto",
+            "fields": [
+              {
+                "id": 1,
+                "name": "startTime",
+                "type": "int64",
+                "required": true
+              },
+              {
+                "id": 2,
+                "name": "endTime",
+                "type": "int64",
+                "optional": true
+              },
+              {
+                "id": 3,
+                "name": "changes",
+                "type": "GetConfigurationChangeProto",
+                "is_repeated": true
+              }
+            ]
+          },
+          {
+            "name": "ListReconfigurePropertiesRequestProto"
+          },
+          {
+            "name": "ListReconfigurePropertiesResponseProto",
+            "fields": [
+              {
+                "id": 1,
+                "name": "name",
+                "type": "string",
+                "is_repeated": true
+              }
+            ]
+          }
+        ],
+        "services": [
+          {
+            "name": "ReconfigureProtocolService",
+            "rpcs": [
+              {
+                "name": "getServerName",
+                "in_type": "GetServerNameRequestProto",
+                "out_type": "GetServerNameResponseProto"
+              },
+              {
+                "name": "getReconfigureStatus",
+                "in_type": "GetReconfigureStatusRequestProto",
+                "out_type": "GetReconfigureStatusResponseProto"
+              },
+              {
+                "name": "startReconfigure",
+                "in_type": "StartReconfigureRequestProto",
+                "out_type": "StartReconfigureResponseProto"
+              },
+              {
+                "name": "listReconfigureProperties",
+                "in_type": "ListReconfigurePropertiesRequestProto",
+                "out_type": "ListReconfigurePropertiesResponseProto"
+              }
+            ]
+          }
+        ],
+        "package": {
+          "name": "hadoop.hdds"
+        },
+        "options": [
+          {
+            "name": "java_package",
+            "value": "org.apache.hadoop.hdds.protocol.proto"
+          },
+          {
+            "name": "java_outer_classname",
+            "value": "ReconfigureProtocolProtos"
+          },
+          {
+            "name": "java_generic_services",
+            "value": "true"
+          },
+          {
+            "name": "java_generate_equals_and_hash",
+            "value": "true"
+          }
+        ]
+      }
+    },
+    {
       "protopath": "ScmAdminProtocol.proto",
       "def": {
         "enums": [
