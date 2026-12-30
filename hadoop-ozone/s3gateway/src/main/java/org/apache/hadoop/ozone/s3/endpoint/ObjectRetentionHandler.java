@@ -51,6 +51,10 @@ class ObjectRetentionHandler extends ObjectOperationHandler {
       return null;
     }
     try {
+      // Versioning is not implemented; ignoring versionId would return the retention of the current object.
+      if (isUnsupportedVersionId(queryParams().get(S3Consts.QueryParams.VERSION_ID))) {
+        throw newError(NOT_IMPLEMENTED, keyName);
+      }
       ObjectRetention retention = getClientProtocol().getObjectRetention(null, context.getBucketName(), keyName);
       getMetrics().updateGetObjectRetentionSuccessStats(context.getStartNanos());
       return Response.ok(S3ObjectRetention.fromObjectRetention(retention), MediaType.APPLICATION_XML_TYPE).build();
