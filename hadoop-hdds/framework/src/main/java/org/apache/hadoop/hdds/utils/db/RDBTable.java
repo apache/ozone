@@ -27,6 +27,7 @@ import java.util.function.Supplier;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
 import org.apache.hadoop.hdds.utils.MetadataKeyFilters.KeyPrefixFilter;
 import org.apache.hadoop.hdds.utils.db.RocksDatabase.ColumnFamily;
+import org.apache.hadoop.hdds.utils.db.managed.RocksDBCompression;
 import org.apache.hadoop.util.Time;
 import org.rocksdb.ByteBufferGetStatus;
 import org.slf4j.Logger;
@@ -46,18 +47,21 @@ class RDBTable implements Table<byte[], byte[]> {
   private final RocksDatabase db;
   private final ColumnFamily family;
   private final RDBMetrics rdbMetrics;
+  private final RocksDBCompression compression;
 
   /**
    * Constructs a TableStore.
    *
    * @param db - DBstore that we are using.
    * @param family - ColumnFamily Handle.
+   * @param compression - compression of the files written by {@link #dumpToFileWithPrefix}.
    */
   RDBTable(RocksDatabase db, ColumnFamily family,
-      RDBMetrics rdbMetrics) {
+      RDBMetrics rdbMetrics, RocksDBCompression compression) {
     this.db = db;
     this.family = family;
     this.rdbMetrics = rdbMetrics;
+    this.compression = compression;
   }
 
   public ColumnFamily getColumnFamily() {
@@ -316,7 +320,7 @@ class RDBTable implements Table<byte[], byte[]> {
       }
       throw e;
     }
-    try (RDBSstFileWriter fileWriter = new RDBSstFileWriter(externalFile)) {
+    try (RDBSstFileWriter fileWriter = new RDBSstFileWriter(externalFile, compression)) {
       while (iter.hasNext()) {
         final KeyValue<CodecBuffer, CodecBuffer> entry = iter.next();
         fileWriter.put(entry.getKey(), entry.getValue());

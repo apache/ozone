@@ -62,6 +62,7 @@ import org.apache.hadoop.hdds.utils.db.ManagedRawSSTFileReader;
 import org.apache.hadoop.hdds.utils.db.RDBSstFileWriter;
 import org.apache.hadoop.hdds.utils.db.RDBStore;
 import org.apache.hadoop.hdds.utils.db.RocksDBCheckpoint;
+import org.apache.hadoop.hdds.utils.db.RocksDBConfiguration;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.SstFileSetReader;
 import org.apache.hadoop.hdds.utils.db.StringCodec;
@@ -338,7 +339,8 @@ public class SnapshotDefragService extends BackgroundService
              sstFileSetReader.getKeyStreamWithTombstone(tableKeyPrefix, sstFileReaderUpperBound);
          TableMergeIterator<String, CodecBuffer> tableMergeIterator = new TableMergeIterator<>(keysToCheck,
              tableKeyPrefix, snapshotTable, previousSnapshotTable);
-         RDBSstFileWriter rdbSstFileWriter = new RDBSstFileWriter(fileToBeIngested.toFile())) {
+         RDBSstFileWriter rdbSstFileWriter = new RDBSstFileWriter(fileToBeIngested.toFile(),
+             conf.getObject(RocksDBConfiguration.class).getCompression())) {
       while (tableMergeIterator.hasNext()) {
         Table.KeyValue<String, List<CodecBuffer>> kvs = tableMergeIterator.next();
         // Check if the values are equal or if they are not equal then the value should be written to the

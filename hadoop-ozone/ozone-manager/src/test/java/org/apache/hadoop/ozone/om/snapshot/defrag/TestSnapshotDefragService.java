@@ -27,6 +27,7 @@ import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.VOLUME_TABLE;
 import static org.apache.hadoop.ozone.om.lock.DAGLeveledResource.BOOTSTRAP_LOCK;
 import static org.apache.hadoop.ozone.om.lock.DAGLeveledResource.SNAPSHOT_DB_CONTENT_LOCK;
 import static org.apache.hadoop.ozone.om.snapshot.defrag.SnapshotDefragService.DefragCheckResult;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -91,6 +92,7 @@ import org.apache.hadoop.hdds.utils.db.ManagedRawSSTFileReader;
 import org.apache.hadoop.hdds.utils.db.RDBSstFileWriter;
 import org.apache.hadoop.hdds.utils.db.RDBStore;
 import org.apache.hadoop.hdds.utils.db.RocksDBCheckpoint;
+import org.apache.hadoop.hdds.utils.db.RocksDatabase;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.SstFileSetReader;
 import org.apache.hadoop.hdds.utils.db.StringCodec;
@@ -139,6 +141,7 @@ import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.rocksdb.LiveFileMetaData;
+import org.rocksdb.TableProperties;
 
 /**
  * Unit tests for SnapshotDefragService.
@@ -776,6 +779,7 @@ public class TestSnapshotDefragService {
         UUID.randomUUID(), "vol1", "bucket1", "snap2");
     TablePrefixInfo prefixInfo = new TablePrefixInfo(
         ImmutableMap.of(tableName, "ab"));
+    configuration.set("hadoop.hdds.db.rocksdb.compression", "LZ4");
 
     try (DBStore sourceStore = createDBStore(
         "source-" + liveSstType + "-" + UUID.randomUUID(), tableName);
@@ -835,6 +839,10 @@ public class TestSnapshotDefragService {
 
       assertEquals(currentValue, checkpointStore.getTable(
           tableName, StringCodec.get(), StringCodec.get()).get(key));
+      RocksDatabase checkpointDb = ((RDBStore) checkpointStore).getDb();
+      assertThat(checkpointDb.getManagedRocksDb().get()
+          .getPropertiesOfAllTables(checkpointDb.getColumnFamily(tableName).getHandle()).values())
+          .extracting(TableProperties::getCompressionName).containsExactly("LZ4");
     }
   }
 

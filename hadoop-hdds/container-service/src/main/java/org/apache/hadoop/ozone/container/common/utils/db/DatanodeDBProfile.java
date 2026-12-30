@@ -130,9 +130,8 @@ public abstract class DatanodeDBProfile {
 
     private ManagedColumnFamilyOptions createColumnFamilyOptions(
         ConfigurationSource config) {
-      double deletionRatio = config == null ? 0
-          : config.getObject(RocksDBConfiguration.class).getCompactionDeletionRatio();
-      ManagedColumnFamilyOptions options = baseProfile.getColumnFamilyOptions(deletionRatio);
+      ManagedColumnFamilyOptions options = config == null ? baseProfile.getColumnFamilyOptions()
+          : baseProfile.getColumnFamilyOptions(config.getObject(RocksDBConfiguration.class));
       options.setReused(true);
       return options.closeAndSetTableFormatConfig(
           getBlockBasedTableConfig(config));

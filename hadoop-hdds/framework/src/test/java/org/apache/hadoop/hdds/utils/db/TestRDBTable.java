@@ -33,6 +33,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.function.Supplier;
 import org.apache.hadoop.hdds.utils.db.RocksDatabase.ColumnFamily;
+import org.apache.hadoop.hdds.utils.db.managed.RocksDBCompression;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -46,7 +47,7 @@ public class TestRDBTable {
     RocksDatabase db = mock(RocksDatabase.class);
     ColumnFamily columnFamily = mock(ColumnFamily.class);
     RDBMetrics metrics = mock(RDBMetrics.class);
-    RDBTable table = new RDBTable(db, columnFamily, metrics);
+    RDBTable table = new RDBTable(db, columnFamily, metrics, RocksDBCompression.SNAPPY);
 
     byte[] keyBytes = "key-1".getBytes(UTF_8);
     ByteBuffer key = ByteBuffer.wrap(keyBytes);
@@ -81,7 +82,7 @@ public class TestRDBTable {
     RocksDatabase db = mock(RocksDatabase.class);
     ColumnFamily columnFamily = mock(ColumnFamily.class);
     RDBMetrics metrics = mock(RDBMetrics.class);
-    RDBTable table = new RDBTable(db, columnFamily, metrics);
+    RDBTable table = new RDBTable(db, columnFamily, metrics, RocksDBCompression.SNAPPY);
 
     byte[] keyBytes = "key-1".getBytes(UTF_8);
     byte[] valueBytes = "value-1".getBytes(UTF_8);
@@ -114,7 +115,7 @@ public class TestRDBTable {
     RocksDatabase db = mock(RocksDatabase.class);
     ColumnFamily columnFamily = mock(ColumnFamily.class);
     RDBMetrics metrics = mock(RDBMetrics.class);
-    RDBTable table = new RDBTable(db, columnFamily, metrics);
+    RDBTable table = new RDBTable(db, columnFamily, metrics, RocksDBCompression.SNAPPY);
 
     byte[] key1 = "key-1".getBytes(UTF_8);
     byte[] key2 = "key-2".getBytes(UTF_8);

@@ -26,6 +26,7 @@ import org.apache.hadoop.hdds.conf.Config;
 import org.apache.hadoop.hdds.conf.ConfigGroup;
 import org.apache.hadoop.hdds.conf.ConfigType;
 import org.apache.hadoop.hdds.conf.PostConstruct;
+import org.apache.hadoop.hdds.utils.db.managed.RocksDBCompression;
 
 /**
  * Holds configuration items for OM RocksDB.
@@ -96,11 +97,39 @@ public class RocksDBConfiguration {
           + "Does not flush tombstones from memtables or override disabled automatic compaction. Requires restart.")
   private double compactionDeletionRatio;
 
+  @Config(key = "hadoop.hdds.db.rocksdb.compression",
+      type = ConfigType.STRING,
+      defaultValue = "SNAPPY",
+      tags = {OM, SCM, DATANODE},
+      description = "Compression of newly written SST files: NONE, SNAPPY, LZ4 or ZSTD. ZSTD may be followed by a "
+          + "level from 1 to 22, e.g. ZSTD:3. Existing files keep their compression until a compaction rewrites them. "
+          + "Applies to default DB profiles; explicit column family options and options files take precedence. "
+          + "Requires restart.")
+  private String compression = "SNAPPY";
+
+  @Config(key = "hadoop.hdds.db.rocksdb.bottommost.compression",
+      type = ConfigType.STRING,
+      defaultValue = "",
+      tags = {OM, SCM, DATANODE},
+      description = "Compression of newly written SST files in the bottommost level, which holds most of the data. "
+          + "Takes the same values as hadoop.hdds.db.rocksdb.compression, which is used if this is empty.")
+  private String bottommostCompression = "";
+
   @PostConstruct
   public void validate() {
     Preconditions.checkArgument(compactionDeletionRatio >= 0 && compactionDeletionRatio <= 1,
         "hadoop.hdds.db.rocksdb.compaction.deletion.ratio must be between 0 and 1 inclusive: %s",
         compactionDeletionRatio);
+    try {
+      getCompression();
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException("Invalid hadoop.hdds.db.rocksdb.compression or "
+          + "hadoop.hdds.db.rocksdb.bottommost.compression: " + e.getMessage(), e);
+    }
+  }
+
+  public RocksDBCompression getCompression() {
+    return RocksDBCompression.parse(compression, bottommostCompression);
   }
 
   public double getCompactionDeletionRatio() {

@@ -230,7 +230,7 @@ public final class DBStoreBuilder {
       return new RDBStore(dbFile, rocksDBOption, statistics, writeOptions, tableConfigs,
           openReadOnly, dbJmxBeanNameName, enableCompactionDag, differLockSupplier,
           maxDbUpdatesSizeThreshold, createCheckpointDirs, configuration,
-          enableRocksDbMetrics);
+          enableRocksDbMetrics, rocksDBConfiguration.getCompression());
     } catch (Exception ex) {
       try {
         if (writeOptions != null) {
@@ -316,7 +316,7 @@ public final class DBStoreBuilder {
    */
   public DBStoreBuilder setProfile(DBProfile prof) {
     setDBOptions(prof.getDBOptions());
-    setDefaultCFOptions(prof.getColumnFamilyOptions(rocksDBConfiguration.getCompactionDeletionRatio()));
+    setDefaultCFOptions(prof.getColumnFamilyOptions(rocksDBConfiguration));
     return this;
   }
 
@@ -359,7 +359,7 @@ public final class DBStoreBuilder {
 
   private ManagedColumnFamilyOptions getDefaultCfOptions() {
     return Optional.ofNullable(defaultCfOptions)
-        .orElseGet(() -> defaultCfProfile.getColumnFamilyOptions(rocksDBConfiguration.getCompactionDeletionRatio()));
+        .orElseGet(() -> defaultCfProfile.getColumnFamilyOptions(rocksDBConfiguration));
   }
 
   private ManagedColumnFamilyOptions getFromFileOrDefault(String cfName) {
