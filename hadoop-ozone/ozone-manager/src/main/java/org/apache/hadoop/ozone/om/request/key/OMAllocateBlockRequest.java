@@ -76,8 +76,8 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
       LoggerFactory.getLogger(OMAllocateBlockRequest.class);
 
   public OMAllocateBlockRequest(OMRequest omRequest,
-      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
-    super(omRequest, bucketLayout, metadataManager);
+      BucketLayout bucketLayout) {
+    super(omRequest, bucketLayout);
   }
 
   @Override
@@ -167,7 +167,7 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
     Map<String, String> auditMap = buildKeyArgsAuditMap(keyArgs);
     auditMap.put(OzoneConsts.CLIENT_ID, String.valueOf(clientID));
 
-    OMMetadataManager omMetadataManager = getMetadataManager();
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     String openKeyName = null;
 
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
@@ -180,7 +180,7 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
     boolean acquiredLock = false;
 
     try {
-      validateBucketAndVolume(volumeName,
+      validateBucketAndVolume(omMetadataManager, volumeName,
           bucketName);
 
       // Here we don't acquire bucket/volume lock because for a single client
@@ -189,9 +189,9 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
       // assuming that later it will fail at the key commit operation.
 
       openKeyName =
-          getOpenKeyName(volumeName, bucketName, keyName, clientID);
+          getOpenKeyName(volumeName, bucketName, keyName, clientID, omMetadataManager);
       openKeyInfo =
-          getOpenKeyInfo(openKeyName, keyName);
+          getOpenKeyInfo(omMetadataManager, openKeyName, keyName);
 
       if (openKeyInfo == null) {
         throw new OMException("Open Key not found " + openKeyName,
@@ -224,7 +224,7 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
       long totalAllocatedSpace = QuotaUtil.getReplicatedSize(
           preAllocatedKeySize, repConfig) + QuotaUtil.getReplicatedSize(
           hadAllocatedKeySize, repConfig);
-      checkBucketQuotaInBytes(omBucketInfo,
+      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
           totalAllocatedSpace);
       // Append new block
       openKeyInfo.appendNewBlocks(newLocationList, false);
@@ -238,13 +238,13 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
           .build();
 
       // Add to cache.
-      addOpenTableCacheEntry(trxnLogIndex,
+      addOpenTableCacheEntry(trxnLogIndex, omMetadataManager,
           openKeyName, keyName, openKeyInfo);
 
       omResponse.setAllocateBlockResponse(AllocateBlockResponse.newBuilder()
           .setKeyLocation(blockLocation).build());
       omClientResponse = getOmClientResponse(clientID, omResponse, openKeyInfo,
-          omBucketInfo);
+          omBucketInfo, omMetadataManager);
 
       LOG.debug("Allocated block for Volume:{}, Bucket:{}, OpenKey:{}",
           volumeName, bucketName, openKeyName);
@@ -271,21 +271,21 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
     return omClientResponse;
   }
 
-  protected OmKeyInfo getOpenKeyInfo(
+  protected OmKeyInfo getOpenKeyInfo(OMMetadataManager omMetadataManager,
       String openKeyName, String keyName) throws IOException {
-    return getMetadataManager().getOpenKeyTable(getBucketLayout()).get(openKeyName);
+    return omMetadataManager.getOpenKeyTable(getBucketLayout()).get(openKeyName);
   }
 
   protected String getOpenKeyName(String volumeName, String bucketName,
-      String keyName, long clientID)
+      String keyName, long clientID, OMMetadataManager omMetadataManager)
           throws IOException {
-    return getMetadataManager().getOpenKey(volumeName, bucketName, keyName, clientID);
+    return omMetadataManager.getOpenKey(volumeName, bucketName, keyName, clientID);
   }
 
   protected void addOpenTableCacheEntry(long trxnLogIndex,
-      String openKeyName, String keyName,
+      OMMetadataManager omMetadataManager, String openKeyName, String keyName,
       OmKeyInfo openKeyInfo) {
-    getMetadataManager().getOpenKeyTable(getBucketLayout()).addCacheEntry(
+    omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
         new CacheKey<>(openKeyName),
         CacheValue.get(trxnLogIndex, openKeyInfo));
   }
@@ -293,7 +293,7 @@ public class OMAllocateBlockRequest extends OMKeyRequest {
   @Nonnull
   protected OMClientResponse getOmClientResponse(long clientID,
       OMResponse.Builder omResponse, OmKeyInfo openKeyInfo,
-      OmBucketInfo omBucketInfo)
+      OmBucketInfo omBucketInfo, OMMetadataManager omMetadataManager)
           throws IOException {
     return new OMAllocateBlockResponse(omResponse.build(),
         openKeyInfo, clientID, getBucketLayout());

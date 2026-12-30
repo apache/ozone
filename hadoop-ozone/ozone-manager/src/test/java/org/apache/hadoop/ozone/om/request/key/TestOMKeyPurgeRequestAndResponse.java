@@ -128,7 +128,7 @@ public class TestOMKeyPurgeRequestAndResponse extends OMKeyRequestTests {
 
   private OMRequest preExecute(OMRequest originalOmRequest) throws IOException {
     OMKeyPurgeRequest omKeyPurgeRequest =
-        new OMKeyPurgeRequest(originalOmRequest, omMetadataManager);
+        new OMKeyPurgeRequest(originalOmRequest);
 
     OMRequest modifiedOmRequest = omKeyPurgeRequest.preExecute(ozoneManager);
 
@@ -183,7 +183,7 @@ public class TestOMKeyPurgeRequestAndResponse extends OMKeyRequestTests {
         .build();
 
     OMClientResponse omClientResponse =
-        new OMKeyPurgeRequest(preExecute(omRequest), omMetadataManager).validateAndUpdateCache(ozoneManager, 100L);
+        new OMKeyPurgeRequest(preExecute(omRequest)).validateAndUpdateCache(ozoneManager, 100L);
     assertEquals(Status.OK, omClientResponse.getOMResponse().getStatus());
 
     OmBucketInfo cached = omMetadataManager.getBucketTable().get(bucketKey);
@@ -219,7 +219,7 @@ public class TestOMKeyPurgeRequestAndResponse extends OMKeyRequestTests {
 
     OMRequest preExecutedRequest = preExecute(omRequest);
     OMKeyPurgeRequest omKeyPurgeRequest =
-        new OMKeyPurgeRequest(preExecutedRequest, omMetadataManager);
+        new OMKeyPurgeRequest(preExecutedRequest);
 
     omKeyPurgeRequest.validateAndUpdateCache(ozoneManager, 100L);
 
@@ -294,7 +294,7 @@ public class TestOMKeyPurgeRequestAndResponse extends OMKeyRequestTests {
 
     OMRequest preExecutedRequest = preExecute(omRequest);
     OMKeyPurgeRequest omKeyPurgeRequest =
-        new OMKeyPurgeRequest(preExecutedRequest, omMetadataManager);
+        new OMKeyPurgeRequest(preExecutedRequest);
 
     omKeyPurgeRequest.validateAndUpdateCache(ozoneManager, 100L);
 

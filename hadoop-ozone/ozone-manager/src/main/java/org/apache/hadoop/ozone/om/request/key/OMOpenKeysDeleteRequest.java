@@ -67,8 +67,8 @@ public class OMOpenKeysDeleteRequest extends OMKeyRequest {
   private static final String AUDIT_PARAM_OPEN_KEYS = "openKeysDeleted";
 
   public OMOpenKeysDeleteRequest(OMRequest omRequest,
-                                 BucketLayout bucketLayout, OMMetadataManager metadataManager) {
-    super(omRequest, bucketLayout, metadataManager);
+                                 BucketLayout bucketLayout) {
+    super(omRequest, bucketLayout);
   }
 
   @Override
@@ -173,7 +173,7 @@ public class OMOpenKeysDeleteRequest extends OMKeyRequest {
     boolean acquiredLock = false;
     String volumeName = keysPerBucket.getVolumeName();
     String bucketName = keysPerBucket.getBucketName();
-    OMMetadataManager omMetadataManager = getMetadataManager();
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
 
     try {
       mergeOmLockDetails(omMetadataManager.getLock()
@@ -198,7 +198,7 @@ public class OMOpenKeysDeleteRequest extends OMKeyRequest {
           }
 
           final String hsyncClientId = omKeyInfo.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID);
-          if (hsyncClientId != null && isReferencedByCommittedKey(fullKeyName, hsyncClientId)) {
+          if (hsyncClientId != null && isReferencedByCommittedKey(omMetadataManager, fullKeyName, hsyncClientId)) {
             LOG.debug("Key {} was not deleted, as the committed key still refers to it.", fullKeyName);
             continue;
           }
@@ -233,13 +233,13 @@ public class OMOpenKeysDeleteRequest extends OMKeyRequest {
     }
   }
 
-  private boolean isReferencedByCommittedKey(String openKeyName,
+  private boolean isReferencedByCommittedKey(OMMetadataManager omMetadataManager, String openKeyName,
       String hsyncClientId) throws IOException {
     final OpenKeyDBKey openKey = new OpenKeyDBKey(openKeyName);
     if (openKey.isUpload() || !hsyncClientId.equals(String.valueOf(openKey.getClientId()))) {
       return false;
     }
-    final OmKeyInfo committedKeyInfo = getMetadataManager().getKeyTable(getBucketLayout())
+    final OmKeyInfo committedKeyInfo = omMetadataManager.getKeyTable(getBucketLayout())
         .get(openKey.getKeyTableDBKey());
     return committedKeyInfo != null
         && hsyncClientId.equals(committedKeyInfo.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID));

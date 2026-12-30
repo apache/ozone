@@ -71,8 +71,8 @@ public class OMKeyPurgeRequest extends OMKeyRequest {
   private static final String AUDIT_PARAMS_RENAMED_KEYS_LIST = "renamedKeysList";
   private static final String AUDIT_PARAM_SNAPSHOT_ID = "snapshotId";
 
-  public OMKeyPurgeRequest(OMRequest omRequest, OMMetadataManager metadataManager) {
-    super(omRequest, metadataManager);
+  public OMKeyPurgeRequest(OMRequest omRequest) {
+    super(omRequest);
   }
 
   @Override
@@ -81,7 +81,7 @@ public class OMKeyPurgeRequest extends OMKeyRequest {
     List<DeletedKeys> bucketDeletedKeysList = purgeKeysRequest.getDeletedKeysList();
     List<SnapshotMoveKeyInfos> keysToUpdateList = purgeKeysRequest.getKeysToUpdateList();
     String fromSnapshot = purgeKeysRequest.hasSnapshotTableKey() ? purgeKeysRequest.getSnapshotTableKey() : null;
-    OmMetadataManagerImpl omMetadataManager = (OmMetadataManagerImpl) getMetadataManager();
+    OmMetadataManagerImpl omMetadataManager = (OmMetadataManagerImpl) ozoneManager.getMetadataManager();
 
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
         getOmRequest());
@@ -142,7 +142,7 @@ public class OMKeyPurgeRequest extends OMKeyRequest {
         deletingServiceMetrics.setLastAOSTransactionInfo(transactionInfo);
       }
       List<OmBucketInfo> bucketInfoList = updateBucketSize(purgeKeysRequest.getBucketPurgeKeysSizeList(),
-          context.getIndex());
+          omMetadataManager, context.getIndex());
 
       if (LOG.isDebugEnabled()) {
         Map<String, String> auditParams = new LinkedHashMap<>();
@@ -168,8 +168,7 @@ public class OMKeyPurgeRequest extends OMKeyRequest {
   }
 
   private List<OmBucketInfo> updateBucketSize(List<BucketPurgeKeysSize> bucketPurgeKeysSizeList,
-      long trxnLogIndex) throws OMException {
-    OMMetadataManager omMetadataManager = getMetadataManager();
+      OMMetadataManager omMetadataManager, long trxnLogIndex) throws OMException {
     Map<String, Map<String, List<BucketPurgeKeysSize>>> bucketPurgeKeysSizes = new HashMap<>();
     List<String[]> bucketKeyList = new ArrayList<>();
     for (BucketPurgeKeysSize bucketPurgeKey : bucketPurgeKeysSizeList) {

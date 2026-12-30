@@ -69,8 +69,8 @@ public class OMKeyDeleteRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(OMKeyDeleteRequest.class);
 
-  public OMKeyDeleteRequest(OMRequest omRequest, BucketLayout bucketLayout, OMMetadataManager metadataManager) {
-    super(omRequest, bucketLayout, metadataManager);
+  public OMKeyDeleteRequest(OMRequest omRequest, BucketLayout bucketLayout) {
+    super(omRequest, bucketLayout);
   }
 
   @Override
@@ -132,7 +132,7 @@ public class OMKeyDeleteRequest extends OMKeyRequest {
 
     OMResponse.Builder omResponse =
         OmResponseUtil.getOMResponseBuilder(getOmRequest());
-    OMMetadataManager omMetadataManager = getMetadataManager();
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     Exception exception = null;
     boolean acquiredLock = false;
     OMClientResponse omClientResponse = null;
@@ -147,7 +147,7 @@ public class OMKeyDeleteRequest extends OMKeyRequest {
       acquiredLock = getOmLockDetails().isLockAcquired();
 
       // Validate bucket and volume exists or not.
-      validateBucketAndVolume(volumeName, bucketName);
+      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
       OmKeyInfo omKeyInfo =
           omMetadataManager.getKeyTable(getBucketLayout()).get(objectKey);

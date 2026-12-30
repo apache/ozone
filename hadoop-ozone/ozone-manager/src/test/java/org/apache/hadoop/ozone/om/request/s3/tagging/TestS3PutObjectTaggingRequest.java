@@ -259,7 +259,7 @@ public class TestS3PutObjectTaggingRequest extends OMKeyRequestTests {
   }
 
   protected S3PutObjectTaggingRequest getPutObjectTaggingRequest(OMRequest originalRequest) {
-    return new S3PutObjectTaggingRequest(originalRequest, getBucketLayout(), omMetadataManager);
+    return new S3PutObjectTaggingRequest(originalRequest, getBucketLayout());
   }
 
   protected Map<String, String> getTags(int size) {

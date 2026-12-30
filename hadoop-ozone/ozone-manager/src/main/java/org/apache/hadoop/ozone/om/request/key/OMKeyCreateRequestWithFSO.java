@@ -56,8 +56,8 @@ import org.apache.hadoop.util.Time;
 public class OMKeyCreateRequestWithFSO extends OMKeyCreateRequest {
 
   public OMKeyCreateRequestWithFSO(OMRequest omRequest,
-      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
-    super(omRequest, bucketLayout, metadataManager);
+      BucketLayout bucketLayout) {
+    super(omRequest, bucketLayout);
   }
 
   @Override
@@ -78,7 +78,7 @@ public class OMKeyCreateRequestWithFSO extends OMKeyCreateRequest {
     OMMetrics omMetrics = ozoneManager.getMetrics();
     omMetrics.incNumKeyAllocates();
 
-    OMMetadataManager omMetadataManager = getMetadataManager();
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     OmBucketInfo omBucketInfo = null;
     final List<OmKeyLocationInfo> locations = new ArrayList<>();
 
@@ -96,7 +96,7 @@ public class OMKeyCreateRequestWithFSO extends OMKeyCreateRequest {
       mergeOmLockDetails(omMetadataManager.getLock()
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquireLock = getOmLockDetails().isLockAcquired();
-      validateBucketAndVolume(volumeName, bucketName);
+      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
       final long volumeId = omMetadataManager.getVolumeTable()
               .get(omMetadataManager.getVolumeKey(volumeName)).getObjectID();
@@ -107,7 +107,7 @@ public class OMKeyCreateRequestWithFSO extends OMKeyCreateRequest {
       OmKeyInfo dbFileInfo = null;
 
       OMFileRequest.OMPathInfoWithFSO pathInfoFSO =
-              verifyDirectoryKeysInPath(
+              OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager,
                       volumeName, bucketName, keyName, Paths.get(keyName));
 
       if (pathInfoFSO.getDirectoryResult()
@@ -142,7 +142,7 @@ public class OMKeyCreateRequestWithFSO extends OMKeyCreateRequest {
               bucketInfo.getDefaultReplicationConfig(),
               ozoneManager);
 
-      OmKeyInfo omFileInfo = prepareFileInfo(keyArgs,
+      OmKeyInfo omFileInfo = prepareFileInfo(omMetadataManager, keyArgs,
               dbFileInfo, keyArgs.getDataSize(), locations,
               getFileEncryptionInfo(keyArgs), ozoneManager.getPrefixManager(),
               bucketInfo, pathInfoFSO, trxnLogIndex,
@@ -170,7 +170,7 @@ public class OMKeyCreateRequestWithFSO extends OMKeyCreateRequest {
           newLocationList.size() * ozoneManager.getScmBlockSize() * repConfig
               .getRequiredNodes();
       long quotaCheckStartTime = Time.monotonicNowNanos();
-      checkBucketQuotaInBytes(omBucketInfo,
+      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
           preAllocatedSpace);
       checkBucketQuotaInNamespace(omBucketInfo, numKeysCreated + 1L);
       CreateKeyResponse.Builder createKeyResponseBuilder = CreateKeyResponse.newBuilder();
@@ -249,13 +249,15 @@ public class OMKeyCreateRequestWithFSO extends OMKeyCreateRequest {
    * @param bucketName        - bucket name.
    * @param keyName           - key name.
    * @param uploadID          - Multi part upload ID for this key.
+   * @param omMetadataManager
    * @return {@code String}
    * @throws IOException
    */
   @Override
   protected String getDBMultipartOpenKey(String volumeName, String bucketName,
-                                         String keyName, String uploadID)
+                                         String keyName, String uploadID,
+                                         OMMetadataManager omMetadataManager)
       throws IOException {
-    return getMetadataManager().getMultipartKeyFSO(volumeName, bucketName, keyName, uploadID);
+    return omMetadataManager.getMultipartKeyFSO(volumeName, bucketName, keyName, uploadID);
   }
 }

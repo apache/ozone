@@ -61,8 +61,8 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
       LoggerFactory.getLogger(OMFileCreateRequestWithFSO.class);
 
   public OMFileCreateRequestWithFSO(OMRequest omRequest,
-                                    BucketLayout bucketLayout, OMMetadataManager metadataManager) {
-    super(omRequest, bucketLayout, metadataManager);
+                                    BucketLayout bucketLayout) {
+    super(omRequest, bucketLayout);
   }
 
   @Override
@@ -85,7 +85,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
     OMMetrics omMetrics = ozoneManager.getMetrics();
     omMetrics.incNumCreateFile();
 
-    OMMetadataManager omMetadataManager = getMetadataManager();
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
 
     boolean acquiredLock = false;
     int numKeysCreated = 0;
@@ -114,7 +114,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
           .acquireWriteLock(BUCKET_LOCK, volumeName, bucketName));
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      omClientResponse = applyFileCreate(createFileRequest,
+      omClientResponse = applyFileCreate(omMetadataManager, createFileRequest,
           prepared, trxnLogIndex, omResponse);
 
       result = Result.SUCCESS;
@@ -156,7 +156,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
    */
   private PreparedFileCreate prepareFileCreate(OzoneManager ozoneManager,
       CreateFileRequest createFileRequest, long trxnLogIndex) throws IOException {
-    OMMetadataManager omMetadataManager = getMetadataManager();
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     KeyArgs keyArgs = createFileRequest.getKeyArgs();
     String volumeName = keyArgs.getVolumeName();
     String bucketName = keyArgs.getBucketName();
@@ -164,7 +164,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
     // if isOverWrite is true, file would be over written.
     boolean isOverWrite = createFileRequest.getIsOverwrite();
 
-    validateBucketAndVolume(volumeName, bucketName);
+    validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
     final long volumeId = omMetadataManager.getVolumeId(volumeName);
     final long bucketId = omMetadataManager
@@ -173,7 +173,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
     OmKeyInfo dbFileInfo = null;
 
     OMFileRequest.OMPathInfoWithFSO pathInfoFSO =
-            verifyDirectoryKeysInPath(
+            OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager,
                     volumeName, bucketName, keyName, Paths.get(keyName));
 
     final String dbFileKey = omMetadataManager.getOzonePathKey(volumeId,
@@ -211,7 +211,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
             bucketInfo.getDefaultReplicationConfig(),
             ozoneManager);
 
-    OmKeyInfo omFileInfo = prepareFileInfo(keyArgs,
+    OmKeyInfo omFileInfo = prepareFileInfo(omMetadataManager, keyArgs,
             dbFileInfo, keyArgs.getDataSize(), new ArrayList<>(),
             getFileEncryptionInfo(keyArgs), ozoneManager.getPrefixManager(),
             bucketInfo, pathInfoFSO, trxnLogIndex,
@@ -250,10 +250,9 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
    * applies the open-file and directory cache entries and the bucket quota charge and publishes the
    * bucket copy.
    */
-  private OMClientResponse applyFileCreate(
+  private OMClientResponse applyFileCreate(OMMetadataManager omMetadataManager,
       CreateFileRequest createFileRequest, PreparedFileCreate prepared, long trxnLogIndex,
       OMResponse.Builder omResponse) throws IOException {
-    OMMetadataManager omMetadataManager = getMetadataManager();
     KeyArgs keyArgs = createFileRequest.getKeyArgs();
     String volumeName = keyArgs.getVolumeName();
     String bucketName = keyArgs.getBucketName();
@@ -271,7 +270,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
 
     OmBucketInfo omBucketInfo = getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
     // check bucket and volume quota
-    checkBucketQuotaInBytes(omBucketInfo,
+    checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
         prepared.preAllocatedSpace);
     final int numKeysCreated = prepared.missingParentInfos.size();
     checkBucketQuotaInNamespace(omBucketInfo, numKeysCreated + 1L);

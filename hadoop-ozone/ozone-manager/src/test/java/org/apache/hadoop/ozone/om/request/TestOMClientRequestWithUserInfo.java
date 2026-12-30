@@ -72,7 +72,6 @@ public class TestOMClientRequestWithUserInfo {
   private Path folder;
 
   private OzoneManager ozoneManager;
-  private OMMetadataManager omMetadataManager;
   private UserGroupInformation userGroupInformation =
       UserGroupInformation.createRemoteUser("temp");
   private InetAddress inetAddress;
@@ -84,7 +83,7 @@ public class TestOMClientRequestWithUserInfo {
     OMMetrics omMetrics = OMMetrics.create(ozoneConfiguration);
     ozoneConfiguration.set(OMConfigKeys.OZONE_OM_DB_DIRS,
         folder.toAbsolutePath().toString());
-    omMetadataManager = new OmMetadataManagerImpl(ozoneConfiguration,
+    OMMetadataManager omMetadataManager = new OmMetadataManagerImpl(ozoneConfiguration,
         ozoneManager);
     when(ozoneManager.getMetrics()).thenReturn(omMetrics);
     when(ozoneManager.getMetadataManager()).thenReturn(omMetadataManager);
@@ -151,7 +150,7 @@ public class TestOMClientRequestWithUserInfo {
     OMRequest s3SignedOMRequest = createRequestWithS3Credentials("AccessId",
         "Signature", "StringToSign");
     OMClientRequest omClientRequest =
-        new OMKeyCommitRequest(s3SignedOMRequest, mock(BucketLayout.class), omMetadataManager);
+        new OMKeyCommitRequest(s3SignedOMRequest, mock(BucketLayout.class));
 
     // The gRPC transport propagates the client host/IP through the request
     // Context rather than the Hadoop RPC Server thread-local, so attach a real
@@ -181,7 +180,7 @@ public class TestOMClientRequestWithUserInfo {
             .setUserName("forged-admin"))
         .build();
     OMClientRequest omClientRequest =
-        new OMKeyCommitRequest(request, mock(BucketLayout.class), omMetadataManager);
+        new OMKeyCommitRequest(request, mock(BucketLayout.class));
 
     assertEquals("AccessId", omClientRequest.getUserInfo().getUserName());
   }
@@ -191,7 +190,7 @@ public class TestOMClientRequestWithUserInfo {
     when(ozoneManager.getOmRpcServerAddr()).thenReturn(new InetSocketAddress(inetAddress, 9862));
 
     OMRequest request = createRequestWithS3Credentials("AccessId", "Signature", "StringToSign");
-    OMClientRequest omClientRequest = new OMKeyCommitRequest(request, mock(BucketLayout.class), omMetadataManager);
+    OMClientRequest omClientRequest = new OMKeyCommitRequest(request, mock(BucketLayout.class));
 
     OzoneManagerProtocolProtos.UserInfo userInfo = omClientRequest.getUserIfNotExists(ozoneManager);
 
@@ -227,8 +226,7 @@ public class TestOMClientRequestWithUserInfo {
           .setS3Authentication(s3Authentication);
 
       final OMRequest omRequest = omRequestBuilder.build();
-      final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class),
-          omMetadataManager);
+      final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class));
 
       final OzoneManagerProtocolProtos.UserInfo userInfo = omClientRequest.getUserInfo();
       assertEquals(originalAccessKeyId, userInfo.getUserName());
@@ -328,8 +326,7 @@ public class TestOMClientRequestWithUserInfo {
             .build())
         .build();
 
-    final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class),
-        omMetadataManager);
+    final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class));
     final IOException ex = assertThrows(IOException.class, omClientRequest::getUserInfo);
 
     assertEquals("Error with STS token", ex.getMessage());
@@ -360,8 +357,7 @@ public class TestOMClientRequestWithUserInfo {
     OzoneManager.setStsTokenIdentifier(null);
 
     try {
-      final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class),
-          omMetadataManager);
+      final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class));
       final IOException ex = assertThrows(IOException.class, omClientRequest::getUserInfo);
 
       assertEquals("Error with STS Token", ex.getMessage());
@@ -399,8 +395,7 @@ public class TestOMClientRequestWithUserInfo {
           .setS3Authentication(s3Authentication)
           .build();
 
-      final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class),
-          omMetadataManager);
+      final OMClientRequest omClientRequest = new OMKeyCommitRequest(omRequest, mock(BucketLayout.class));
       final IOException ex = assertThrows(IOException.class, omClientRequest::getUserInfo);
 
       assertEquals("Error with STS Token", ex.getMessage());

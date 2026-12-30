@@ -104,7 +104,7 @@ public class TestOMKeyCommitRequestWithFSO extends TestOMKeyCommitRequest {
   @Nonnull
   protected OMKeyCommitRequest getOmKeyCommitRequest(OMRequest omRequest) {
     return new OMKeyCommitRequestWithFSO(omRequest,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED);
   }
 
   @Override

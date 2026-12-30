@@ -45,17 +45,18 @@ public class S3MultipartUploadCompleteRequestWithFSO
         extends S3MultipartUploadCompleteRequest {
 
   public S3MultipartUploadCompleteRequestWithFSO(OMRequest omRequest,
-      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
-    super(omRequest, bucketLayout, metadataManager);
+      BucketLayout bucketLayout) {
+    super(omRequest, bucketLayout);
   }
 
   @Override
   protected void checkDirectoryAlreadyExists(OzoneManager ozoneManager,
-      OmBucketInfo omBucketInfo, String keyName) throws IOException {
+      OmBucketInfo omBucketInfo, String keyName,
+      OMMetadataManager omMetadataManager) throws IOException {
 
     Path keyPath = Paths.get(keyName);
     OMFileRequest.OMPathInfoWithFSO pathInfoFSO =
-        verifyDirectoryKeysInPath(
+        OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager,
             omBucketInfo.getVolumeName(), omBucketInfo.getBucketName(),
             keyName, keyPath);
     OMFileRequest.checkDirectoryResult(keyName, true, pathInfoFSO.getDirectoryResult());
@@ -64,7 +65,7 @@ public class S3MultipartUploadCompleteRequestWithFSO
   @Override
   protected void addMissingParentsToCache(OmBucketInfo omBucketInfo,
       List<OmDirectoryInfo> missingParentInfos,
-      long volumeId, long bucketId,
+      OMMetadataManager omMetadataManager, long volumeId, long bucketId,
       long transactionLogIndex) throws IOException {
 
     // validate and update namespace for missing parent directory.
@@ -72,20 +73,20 @@ public class S3MultipartUploadCompleteRequestWithFSO
     omBucketInfo.incrUsedNamespace(missingParentInfos.size());
 
     // Add cache entries for the missing parent directories.
-    OMFileRequest.addDirectoryTableCacheEntries(getMetadataManager(),
+    OMFileRequest.addDirectoryTableCacheEntries(omMetadataManager,
         volumeId, bucketId, transactionLogIndex,
         missingParentInfos, null);
   }
 
   @Override
   protected void addMultiPartToCache(
-      String multipartOpenKey,
+      OMMetadataManager omMetadataManager, String multipartOpenKey,
       OMFileRequest.OMPathInfoWithFSO pathInfoFSO, OmKeyInfo omKeyInfo,
       String keyName, long transactionLogIndex
   ) throws IOException {
 
     // Add multi part to cache
-    OMFileRequest.addOpenFileTableCacheEntry(getMetadataManager(),
+    OMFileRequest.addOpenFileTableCacheEntry(omMetadataManager,
         multipartOpenKey, omKeyInfo,
         keyName, transactionLogIndex);
 
@@ -93,32 +94,31 @@ public class S3MultipartUploadCompleteRequestWithFSO
 
   @Override
   protected OmKeyInfo getOmKeyInfoFromKeyTable(String dbOzoneFileKey,
-      String keyName) throws IOException {
+      String keyName, OMMetadataManager omMetadataManager) throws IOException {
     return OMFileRequest.getOmKeyInfoFromFileTable(false,
-            getMetadataManager(), dbOzoneFileKey, keyName);
+            omMetadataManager, dbOzoneFileKey, keyName);
   }
 
   @Override
   protected OmKeyInfo getOmKeyInfoFromOpenKeyTable(String dbMultipartKey,
-      String keyName) throws IOException {
+      String keyName, OMMetadataManager omMetadataManager) throws IOException {
     return OMFileRequest.getOmKeyInfoFromFileTable(true,
-            getMetadataManager(), dbMultipartKey, keyName);
+            omMetadataManager, dbMultipartKey, keyName);
   }
 
   @Override
-  protected void addKeyTableCacheEntry(
+  protected void addKeyTableCacheEntry(OMMetadataManager omMetadataManager,
       String ozoneKey, OmKeyInfo omKeyInfo, long transactionLogIndex)
       throws IOException {
 
     // Add key entry to file table.
-    OMFileRequest.addFileTableCacheEntry(getMetadataManager(), ozoneKey, omKeyInfo,
+    OMFileRequest.addFileTableCacheEntry(omMetadataManager, ozoneKey, omKeyInfo,
         omKeyInfo.getFileName(), transactionLogIndex);
   }
 
   @Override
-  protected String getDBOzoneKey(
+  protected String getDBOzoneKey(OMMetadataManager omMetadataManager,
       String volumeName, String bucketName, String keyName)throws IOException {
-    OMMetadataManager omMetadataManager = getMetadataManager();
 
     long parentId =
         getParentId(omMetadataManager, volumeName, bucketName, keyName);
@@ -138,9 +138,9 @@ public class S3MultipartUploadCompleteRequestWithFSO
 
   @Override
   protected String getDBMultipartOpenKey(String volumeName, String bucketName,
-      String keyName, String uploadID)
+      String keyName, String uploadID, OMMetadataManager omMetadataManager)
       throws IOException {
-    return getMetadataManager().getMultipartKeyFSO(volumeName, bucketName, keyName, uploadID);
+    return omMetadataManager.getMultipartKeyFSO(volumeName, bucketName, keyName, uploadID);
   }
 
   @Override

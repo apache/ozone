@@ -214,9 +214,9 @@ public final class OzoneManagerRatisUtils {
     case DeleteRevokedSTSTokens:
       return new S3DeleteRevokedSTSTokensRequest(omRequest);
     case PurgeKeys:
-      return new OMKeyPurgeRequest(omRequest, ozoneManager.getMetadataManager());
+      return new OMKeyPurgeRequest(omRequest);
     case PurgeDirectories:
-      return new OMDirectoriesPurgeRequestWithFSO(omRequest, ozoneManager.getMetadataManager());
+      return new OMDirectoriesPurgeRequestWithFSO(omRequest);
     case CreateTenant:
       ozoneManager.checkS3MultiTenancyEnabled();
       return new OMTenantCreateRequest(omRequest);
@@ -257,7 +257,7 @@ public final class OzoneManagerRatisUtils {
         bktLayout = BucketLayout.fromProto(
             omRequest.getDeleteOpenKeysRequest().getBucketLayout());
       }
-      return new OMOpenKeysDeleteRequest(omRequest, bktLayout, ozoneManager.getMetadataManager());
+      return new OMOpenKeysDeleteRequest(omRequest, bktLayout);
     case RecoverLease:
       volumeName = omRequest.getRecoverLeaseRequest().getVolumeName();
       bucketName = omRequest.getRecoverLeaseRequest().getBucketName();
@@ -268,7 +268,7 @@ public final class OzoneManagerRatisUtils {
         throw new IOException("Bucket " + bucketName + " is not FSO layout. " +
                 "It does not support lease recovery");
       }
-      return new OMRecoverLeaseRequest(omRequest, ozoneManager.getMetadataManager());
+      return new OMRecoverLeaseRequest(omRequest);
     /*
      * Key requests that can have multiple variants based on the bucket layout
      * should be created using {@link BucketLayoutAwareOMKeyRequestFactory}.
@@ -363,7 +363,7 @@ public final class OzoneManagerRatisUtils {
     case EchoRPC:
       return new OMEchoRPCWriteRequest(omRequest);
     case AbortExpiredMultiPartUploads:
-      return new S3ExpiredMultipartUploadsAbortRequest(omRequest, ozoneManager.getMetadataManager());
+      return new S3ExpiredMultipartUploadsAbortRequest(omRequest);
     case QuotaRepair:
       return new OMQuotaRepairRequest(omRequest);
     case PutObjectTagging:

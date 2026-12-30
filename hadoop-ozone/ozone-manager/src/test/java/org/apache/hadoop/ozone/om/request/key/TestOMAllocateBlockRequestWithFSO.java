@@ -85,7 +85,7 @@ public class TestOMAllocateBlockRequestWithFSO
   protected OMAllocateBlockRequest getOmAllocateBlockRequest(
       OzoneManagerProtocolProtos.OMRequest modifiedOmRequest) {
     return new OMAllocateBlockRequestWithFSO(modifiedOmRequest,
-        BucketLayout.FILE_SYSTEM_OPTIMIZED, omMetadataManager);
+        BucketLayout.FILE_SYSTEM_OPTIMIZED);
   }
 
   @Override

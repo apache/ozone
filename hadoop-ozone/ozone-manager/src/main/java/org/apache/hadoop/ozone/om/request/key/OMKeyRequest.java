@@ -38,7 +38,6 @@ import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nonnull;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
-import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.PrivilegedExceptionAction;
 import java.security.SecureRandom;
@@ -100,7 +99,6 @@ import org.apache.hadoop.ozone.om.helpers.OmPrefixInfo;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.OzoneAclUtil;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
-import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
@@ -135,20 +133,14 @@ public abstract class OMKeyRequest extends OMClientRequest {
   private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
   private BucketLayout bucketLayout = BucketLayout.DEFAULT;
-  private final OMMetadataManager omMetadataManager;
 
-  public OMKeyRequest(OMRequest omRequest, OMMetadataManager metadataManager) {
+  public OMKeyRequest(OMRequest omRequest) {
     super(omRequest);
-    this.omMetadataManager = Objects.requireNonNull(metadataManager, "metadataManager");
   }
 
-  public OMKeyRequest(OMRequest omRequest, BucketLayout bucketLayoutArg, OMMetadataManager metadataManager) {
-    this(omRequest, metadataManager);
+  public OMKeyRequest(OMRequest omRequest, BucketLayout bucketLayoutArg) {
+    super(omRequest);
     this.bucketLayout = bucketLayoutArg;
-  }
-
-  protected final OMMetadataManager getMetadataManager() {
-    return omMetadataManager;
   }
 
   public BucketLayout getBucketLayout() {
@@ -313,11 +305,12 @@ public abstract class OMKeyRequest extends OMClientRequest {
 
   /**
    * Validate bucket and volume exists or not.
+   * @param omMetadataManager
    * @param volumeName
    * @param bucketName
    * @throws IOException
    */
-  public void validateBucketAndVolume(
+  public void validateBucketAndVolume(OMMetadataManager omMetadataManager,
       String volumeName, String bucketName)
       throws IOException {
     String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
@@ -343,20 +336,8 @@ public abstract class OMKeyRequest extends OMClientRequest {
         getBucketLayout());
   }
 
-  protected OMFileRequest.OMPathInfoWithFSO verifyDirectoryKeysInPath(@Nonnull String volumeName,
-      @Nonnull String bucketName, @Nonnull String keyName, @Nonnull Path keyPath) throws IOException {
-    return OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager, volumeName, bucketName, keyName, keyPath);
-  }
-
-  @Nullable
-  protected OzoneFileStatus getOMKeyInfoIfExists(String volumeName, String bucketName, String keyName,
-      ReplicationConfig defaultReplication) throws IOException {
-    return OMFileRequest.getOMKeyInfoIfExists(omMetadataManager, volumeName, bucketName, keyName, 0,
-        defaultReplication);
-  }
-
   // For keys batch delete and rename only
-  protected String getVolumeOwner(
+  protected String getVolumeOwner(OMMetadataManager omMetadataManager,
       String volumeName) throws IOException {
     String dbVolumeKey = omMetadataManager.getVolumeKey(volumeName);
     OmVolumeArgs volumeArgs =
@@ -791,6 +772,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
     String bucketName = keyArgs.getBucketName();
 
     boolean acquireLock = false;
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     newKeyArgs.clearPartIv();
 
     // When TDE is enabled, we are doing a DB read in pre-execute. As for
@@ -853,6 +835,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
       KeyArgs.Builder newKeyArgs, OzoneManager ozoneManager)
       throws IOException {
 
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     newKeyArgs.clearPartIv();
 
     if (ozoneManager.getKmsProvider() != null) {
@@ -868,7 +851,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
         // resolved volume/bucket.
         String dbMultipartOpenKey =
             getDBMultipartOpenKey(realVolume, realBucket, keyArgs.getKeyName(),
-                keyArgs.getMultipartUploadID());
+                keyArgs.getMultipartUploadID(), omMetadataManager);
 
         OmKeyInfo omKeyInfo =
             omMetadataManager.getOpenKeyTable(getBucketLayout())
@@ -914,12 +897,13 @@ public abstract class OMKeyRequest extends OMClientRequest {
 
   /**
    * Check bucket quota in bytes.
+   * @param metadataManager
    * @param omBucketInfo
    * @param allocateSize
    * @throws IOException
    */
   protected void checkBucketQuotaInBytes(
-      OmBucketInfo omBucketInfo,
+      OMMetadataManager metadataManager, OmBucketInfo omBucketInfo,
       long allocateSize) throws IOException {
     if (omBucketInfo.getQuotaInBytes() > OzoneConsts.QUOTA_RESET) {
       long usedBytes = omBucketInfo.getTotalBucketSpace();
@@ -958,10 +942,11 @@ public abstract class OMKeyRequest extends OMClientRequest {
    * @param volumeName
    * @param bucketName
    * @param keyName
+   * @param omMetadataManager
    * @throws IOException
    */
   protected boolean checkDirectoryAlreadyExists(String volumeName,
-      String bucketName, String keyName)
+      String bucketName, String keyName, OMMetadataManager omMetadataManager)
       throws IOException {
     if (omMetadataManager.getKeyTable(getBucketLayout()).isExist(
         omMetadataManager.getOzoneDirKey(volumeName, bucketName,
@@ -1031,6 +1016,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
    */
   @SuppressWarnings("parameternumber")
   protected OmKeyInfo prepareKeyInfo(
+          @Nonnull OMMetadataManager omMetadataManager,
           @Nonnull KeyArgs keyArgs, OmKeyInfo dbKeyInfo, long size,
           @Nonnull List<OmKeyLocationInfo> locations,
           @Nullable FileEncryptionInfo encInfo,
@@ -1041,7 +1027,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
           ReplicationConfig replicationConfig, OmConfig config)
           throws IOException {
 
-    return prepareFileInfo(keyArgs, dbKeyInfo, size,
+    return prepareFileInfo(omMetadataManager, keyArgs, dbKeyInfo, size,
             locations, encInfo, prefixManager, omBucketInfo, omPathInfo,
             transactionLogIndex, objectID, replicationConfig, config);
   }
@@ -1053,6 +1039,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
    */
   @SuppressWarnings("parameternumber")
   protected OmKeyInfo prepareFileInfo(
+          @Nonnull OMMetadataManager omMetadataManager,
           @Nonnull KeyArgs keyArgs, OmKeyInfo dbKeyInfo, long size,
           @Nonnull List<OmKeyLocationInfo> locations,
           @Nullable FileEncryptionInfo encInfo,
@@ -1063,7 +1050,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
           ReplicationConfig replicationConfig,
           OmConfig config) throws IOException {
     if (keyArgs.getIsMultipartKey()) {
-      return prepareMultipartFileInfo(keyArgs,
+      return prepareMultipartFileInfo(omMetadataManager, keyArgs,
               size, locations, encInfo, prefixManager, omBucketInfo,
               omPathInfo, transactionLogIndex, objectID, config);
       //TODO args.getMetadata
@@ -1167,6 +1154,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
    */
   @SuppressWarnings("parameternumber")
   private OmKeyInfo prepareMultipartFileInfo(
+          @Nonnull OMMetadataManager omMetadataManager,
           @Nonnull KeyArgs args, long size,
           @Nonnull List<OmKeyLocationInfo> locations,
           FileEncryptionInfo encInfo,  @Nonnull PrefixManager prefixManager,
@@ -1226,11 +1214,13 @@ public abstract class OMKeyRequest extends OMClientRequest {
    * @param bucketName        - bucket name.
    * @param keyName           - key name.
    * @param uploadID          - Multi part upload ID for this key.
+   * @param omMetadataManager
    * @return {@code String}
    * @throws IOException
    */
   protected String getDBMultipartOpenKey(String volumeName, String bucketName,
-                                         String keyName, String uploadID)
+                                         String keyName, String uploadID,
+                                         OMMetadataManager omMetadataManager)
       throws IOException {
 
     return omMetadataManager

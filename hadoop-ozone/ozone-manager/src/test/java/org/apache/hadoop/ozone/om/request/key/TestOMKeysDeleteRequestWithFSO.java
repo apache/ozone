@@ -87,7 +87,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     createPreRequisites(sourceType);
     OmKeysDeleteRequestWithFSO omKeysDeleteRequest =
         new OmKeysDeleteRequestWithFSO(getOmRequest(),
-            getBucketLayout(), omMetadataManager);
+            getBucketLayout());
     checkDeleteKeysResponse(omKeysDeleteRequest, sourceType);
 
   }
@@ -110,7 +110,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
 
     OmKeysDeleteRequestWithFSO omKeysDeleteRequest =
         new OmKeysDeleteRequestWithFSO(getOmRequest(),
-            getBucketLayout(), omMetadataManager);
+            getBucketLayout());
     checkDeleteKeysResponseForFailure(omKeysDeleteRequest, Status.PARTIAL_DELETE, sourceType);
   }
 
@@ -131,7 +131,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
                 .addAllKeys(getDeleteKeyList()).addAllUpdateIDs(updateIDList))).build();
 
     OmKeysDeleteRequestWithFSO omKeysDeleteRequest =
-        new OmKeysDeleteRequestWithFSO(omRequest, getBucketLayout(), omMetadataManager);
+        new OmKeysDeleteRequestWithFSO(omRequest, getBucketLayout());
     checkDeleteKeysResponse(omKeysDeleteRequest);
   }
 
@@ -153,7 +153,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
 
     assertEquals(Status.METADATA_ERROR, response.getStatus());
     assertEquals(0, response.getDeleteKeysResponse().getErrorsCount());
-    assertNotNull(delete.getOmKeyInfo(ozoneManager, volumeName, bucketName, "dir0/file0"));
+    assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "dir0/file0"));
   }
 
   @ParameterizedTest
@@ -179,7 +179,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     if (denyConditionalKey) {
       assertEquals("ACCESS_DENIED", response.getDeleteKeysResponse().getErrors(1).getErrorCode());
     }
-    assertNotNull(delete.getOmKeyInfo(ozoneManager, volumeName, bucketName, "dir0/file0"));
+    assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "dir0/file0"));
   }
 
   @ParameterizedTest
@@ -204,11 +204,11 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     verify(omMetadataManager, never()).getCachedChildren(anySet());
     if (expectedStatus == Status.OK) {
       assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(fileKey));
-      assertNull(delete.getOmKeyInfo(ozoneManager, volumeName, bucketName, "parent/"));
+      assertNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "parent/"));
       assertEquals(3, ozoneManager.getMetrics().getNumKeyDeletes());
     } else {
       assertEquals(3, response.getDeleteKeysResponse().getErrorsCount());
-      assertNotNull(delete.getOmKeyInfo(ozoneManager, volumeName, bucketName, "parent/dir/child"));
+      assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "parent/dir/child"));
     }
   }
 
@@ -229,7 +229,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
         .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
         .containsExactlyInAnyOrder(tuple("dir0", "ETAG_NOT_AVAILABLE"), tuple("dir1/", "ETAG_NOT_AVAILABLE"));
     for (String key : Arrays.asList("dir0/", "dir0/file0", "dir1/", "dir1/file1")) {
-      assertNotNull(delete.getOmKeyInfo(ozoneManager, volumeName, bucketName, key), key);
+      assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, key), key);
     }
   }
 
@@ -384,7 +384,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
 
   @Override
   protected OMKeysDeleteRequest getOmKeysDeleteRequest(OMRequest request) {
-    return new OmKeysDeleteRequestWithFSO(request, getBucketLayout(), omMetadataManager);
+    return new OmKeysDeleteRequestWithFSO(request, getBucketLayout());
   }
 
   @Override

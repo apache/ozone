@@ -57,9 +57,8 @@ public class S3DeleteObjectTaggingRequest extends OMKeyRequest {
   private static final Logger LOG =
       LoggerFactory.getLogger(S3DeleteObjectTaggingRequest.class);
 
-  public S3DeleteObjectTaggingRequest(OMRequest omRequest, BucketLayout bucketLayout,
-      OMMetadataManager metadataManager) {
-    super(omRequest, bucketLayout, metadataManager);
+  public S3DeleteObjectTaggingRequest(OMRequest omRequest, BucketLayout bucketLayout) {
+    super(omRequest, bucketLayout);
   }
 
   @Override
@@ -115,7 +114,7 @@ public class S3DeleteObjectTaggingRequest extends OMKeyRequest {
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
         getOmRequest());
 
-    OMMetadataManager omMetadataManager = getMetadataManager();
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     boolean acquiredLock = false;
     OMClientResponse omClientResponse = null;
     IOException exception = null;
@@ -127,7 +126,7 @@ public class S3DeleteObjectTaggingRequest extends OMKeyRequest {
       );
       acquiredLock = getOmLockDetails().isLockAcquired();
 
-      validateBucketAndVolume(volumeName, bucketName);
+      validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
       String dbOzoneKey =
           omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);

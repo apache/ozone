@@ -54,17 +54,17 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
 
   public OmKeysDeleteRequestWithFSO(
       OzoneManagerProtocolProtos.OMRequest omRequest,
-      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
-    super(omRequest, bucketLayout, metadataManager);
+      BucketLayout bucketLayout) {
+    super(omRequest, bucketLayout);
   }
 
   @Override
   protected OmKeyInfo getOmKeyInfo(
-      OzoneManager ozoneManager,
+      OzoneManager ozoneManager, OMMetadataManager omMetadataManager,
       String volumeName, String bucketName, String keyName)
       throws IOException {
     OzoneFileStatus keyStatus = getOzoneKeyStatus(
-        ozoneManager, volumeName, bucketName, keyName);
+        ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
     return keyStatus != null ? keyStatus.getKeyInfo() : null;
   }
 
@@ -80,18 +80,17 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
 
   @Override
   protected OzoneFileStatus getOzoneKeyStatus(
-      OzoneManager ozoneManager,
+      OzoneManager ozoneManager, OMMetadataManager omMetadataManager,
       String volumeName, String bucketName, String keyName) throws IOException {
-    return getOMKeyInfoIfExists(
-        volumeName, bucketName, keyName,
+    return OMFileRequest.getOMKeyInfoIfExists(omMetadataManager,
+        volumeName, bucketName, keyName, 0,
         ozoneManager.getDefaultReplicationConfig());
   }
 
   @Override
   protected DeletedKeysQuota markKeysAsDeletedInCache(boolean conditional, long trxnLogIndex,
       List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList, Set<OmKeyInfo> nonEmptyDirs,
-      Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
-    OMMetadataManager omMetadataManager = getMetadataManager();
+      OMMetadataManager omMetadataManager, Map<String, OmKeyInfo> openKeyInfoMap) throws IOException {
     long quotaReleased = 0L;
     int emptyKeys = 0;
     // Mark all keys which can be deleted, in cache as deleted.

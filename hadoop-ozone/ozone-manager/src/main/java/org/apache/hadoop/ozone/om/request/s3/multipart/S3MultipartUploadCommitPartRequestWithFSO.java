@@ -42,29 +42,29 @@ public class S3MultipartUploadCommitPartRequestWithFSO
         extends S3MultipartUploadCommitPartRequest {
 
   public S3MultipartUploadCommitPartRequestWithFSO(OMRequest omRequest,
-      BucketLayout bucketLayout, OMMetadataManager metadataManager) {
-    super(omRequest, bucketLayout, metadataManager);
+      BucketLayout bucketLayout) {
+    super(omRequest, bucketLayout);
   }
 
   @Override
   protected String getOpenKey(String volumeName, String bucketName,
-      String keyName, long clientID)
+      String keyName, OMMetadataManager omMetadataManager, long clientID)
       throws IOException {
 
     return new OmFSOFile.Builder()
           .setVolumeName(volumeName)
           .setBucketName(bucketName)
           .setKeyName(keyName)
-          .setOmMetadataManager(getMetadataManager())
+          .setOmMetadataManager(omMetadataManager)
           .build().getOpenFileName(clientID);
   }
 
   @Override
-  protected OmKeyInfo getOmKeyInfo(
+  protected OmKeyInfo getOmKeyInfo(OMMetadataManager omMetadataManager,
       String openKey, String keyName) throws IOException {
 
     return OMFileRequest.getOmKeyInfoFromFileTable(true,
-        getMetadataManager(), openKey, keyName);
+        omMetadataManager, openKey, keyName);
   }
 
   @Override
