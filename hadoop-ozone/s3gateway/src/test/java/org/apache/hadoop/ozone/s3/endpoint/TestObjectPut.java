@@ -798,6 +798,23 @@ class TestObjectPut {
         () -> put(objectEndpoint, "nonexistent", KEY_NAME, CONTENT));
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {S3Consts.COPY_SOURCE_IF_MATCH, S3Consts.IF_MATCH_HEADER})
+  void testCopyObjectToSelfWithMismatchedETag(String header) throws Exception {
+    when(headers.getHeaderString(STORAGE_CLASS_HEADER)).thenReturn("REDUCED_REDUNDANCY");
+    assertSucceeds(() -> putObject(CONTENT));
+    OzoneKeyDetails original = bucket.getKey(KEY_NAME);
+
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(BUCKET_NAME + "/" + urlEncode(KEY_NAME));
+    when(headers.getHeaderString(STORAGE_CLASS_HEADER)).thenReturn("STANDARD");
+    when(headers.getHeaderString(header)).thenReturn("\"different-etag\"");
+    assertErrorResponse(S3ErrorTable.PRECOND_FAILED, () -> putObject(CONTENT));
+
+    OzoneKeyDetails current = assertKeyContent(bucket, KEY_NAME, CONTENT);
+    assertThat(current.getGeneration()).isNotNull().isEqualTo(original.getGeneration());
+    assertEquals(S3StorageType.REDUCED_REDUNDANCY.getReplicationConfig(), current.getReplicationConfig());
+  }
+
   @Test
   void testCopyObjectToSelfWithMetadataReplace() throws Exception {
     // Put the source object with some custom metadata.
@@ -994,8 +1011,6 @@ class TestObjectPut {
       when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn(ifMatch);
       assertSucceeds(() -> putObject(CONTENT));
     }
-    when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn("\"different-etag\"");
-    assertErrorResponse(S3ErrorTable.PRECOND_FAILED, () -> putObject(CONTENT));
 
     when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn(null);
     for (String ifNoneMatch : new String[] {etag, "*"}) {
