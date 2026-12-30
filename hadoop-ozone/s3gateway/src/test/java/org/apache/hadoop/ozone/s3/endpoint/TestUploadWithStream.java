@@ -23,6 +23,7 @@ import static org.apache.hadoop.ozone.client.OzoneClientTestUtils.assertKeyConte
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.FailingInputStream;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertSucceeds;
+import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.initiateMultipartUpload;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
 import static org.apache.hadoop.ozone.s3.signature.SignatureTestUtils.signatureInfo;
 import static org.apache.hadoop.ozone.s3.signature.SignatureTestUtils.signedChunkedBody;
@@ -35,6 +36,8 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_HMAC_SHA25
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_TRAILER;
+import static org.apache.ozone.test.MetricsAsserts.getLongCounter;
+import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -288,6 +291,40 @@ public class TestUploadWithStream {
         MessageDigest.getInstance("MD5").digest(S3_COPY_EXISTING_KEY_CONTENT.getBytes(UTF_8))).toLowerCase();
     OzoneBucket bucket = client.getObjectStore().getS3Bucket(S3BUCKET);
     assertEquals(expectedETag, bucket.getKey(S3KEY).getMetadata().get(OzoneConsts.ETAG));
+  }
+
+  @Test
+  public void testStreamingMultipartUploadSuccessMetrics() throws Exception {
+    String uploadId = initiateMultipartUpload(rest, S3BUCKET, S3KEY);
+    long oriSuccess = rest.getMetrics().getCreateMultipartKeySuccess();
+    long oriBytes = getPutKeySuccessLength();
+
+    assertSucceeds(() -> put(rest, S3BUCKET, S3KEY, 1, uploadId, S3_COPY_EXISTING_KEY_CONTENT));
+
+    assertEquals(1L, rest.getMetrics().getCreateMultipartKeySuccess() - oriSuccess);
+    assertEquals(S3_COPY_EXISTING_KEY_CONTENT.length(), getPutKeySuccessLength() - oriBytes);
+  }
+
+  @Test
+  public void testStreamingMultipartUploadDigestFailureMetrics() throws Exception {
+    String uploadId = initiateMultipartUpload(rest, S3BUCKET, S3KEY);
+    long oriSuccess = rest.getMetrics().getCreateMultipartKeySuccess();
+    long oriFailure = rest.getMetrics().getCreateMultipartKeyFailure();
+    long oriCreateKeyFailure = rest.getMetrics().getCreateKeyFailure();
+    long oriBytes = getPutKeySuccessLength();
+    when(headers.getHeaderString(S3Consts.CHECKSUM_HEADER)).thenReturn("1B2M2Y8AsgTpgAmY7PhCfg==");
+
+    assertErrorResponse(S3ErrorTable.BAD_DIGEST,
+        () -> put(rest, S3BUCKET, S3KEY, 1, uploadId, S3_COPY_EXISTING_KEY_CONTENT));
+
+    assertEquals(0L, rest.getMetrics().getCreateMultipartKeySuccess() - oriSuccess);
+    assertEquals(1L, rest.getMetrics().getCreateMultipartKeyFailure() - oriFailure);
+    assertEquals(0L, rest.getMetrics().getCreateKeyFailure() - oriCreateKeyFailure);
+    assertEquals(0L, getPutKeySuccessLength() - oriBytes);
+  }
+
+  private long getPutKeySuccessLength() {
+    return getLongCounter("PutKeySuccessLength", getMetrics(rest.getMetrics()));
   }
 
   private void createCopySourceKey(String eTag) throws IOException {
