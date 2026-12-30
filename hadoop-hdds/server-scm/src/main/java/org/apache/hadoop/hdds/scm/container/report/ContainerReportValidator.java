@@ -17,7 +17,6 @@
 
 package org.apache.hadoop.hdds.scm.container.report;
 
-import com.google.common.collect.ImmutableMap;
 import java.util.Map;
 import java.util.Optional;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -37,8 +36,7 @@ public final class ContainerReportValidator {
   private static final ContainerReportValidator CONTAINER_REPORT_VALIDATOR;
 
   private ContainerReportValidator() {
-    this.replicaValidators = ImmutableMap.of(ReplicationType.EC,
-            new ECReplicaValidator());
+    this.replicaValidators = Map.of(ReplicationType.EC, new ECReplicaValidator());
   }
 
   private interface ReplicaValidator {

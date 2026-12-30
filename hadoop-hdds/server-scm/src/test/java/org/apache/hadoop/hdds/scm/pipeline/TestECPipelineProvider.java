@@ -34,7 +34,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableSet;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -140,7 +139,7 @@ public class TestECPipelineProvider {
     DatanodeDetails dead3 = iterator.next().getDatanodeDetails();
     when(nodeManager.getNodeStatus(dead3))
         .thenReturn(NodeStatus.valueOf(DECOMMISSIONED, DEAD));
-    Set<DatanodeDetails> deadNodes = ImmutableSet.of(dead, dead2, dead3);
+    Set<DatanodeDetails> deadNodes = Set.of(dead, dead2, dead3);
 
     Pipeline pipeline = provider.createForRead(ecConf, replicas);
 
