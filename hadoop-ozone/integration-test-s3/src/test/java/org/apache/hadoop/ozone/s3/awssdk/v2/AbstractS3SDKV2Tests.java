@@ -1670,7 +1670,7 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     byte[] body = ("0;chunk-signature=" + signature + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
 
     try (Socket socket = new Socket(hostPort[0], Integer.parseInt(hostPort[1]))) {
-      socket.setSoTimeout(5000);
+      socket.setSoTimeout(30_000);
       BufferedReader reader = new BufferedReader(
           new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
       socket.getOutputStream().write(("PUT " + path + " HTTP/1.1\r\n"

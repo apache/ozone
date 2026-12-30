@@ -473,6 +473,7 @@ class TestObjectPut {
       assertSucceeds(() -> objectEndpoint.put(bucketName, key, body));
       assertThat(body.available()).isZero();
     }
+    assertThat(objectEndpoint.getClient().getObjectStore().getS3Bucket(bucketName).getKey(key).getDataSize()).isZero();
   }
 
   @Test
