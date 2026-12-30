@@ -23,12 +23,15 @@ import java.io.IOException;
  * Exception thrown by
  * {@link org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB} when
  * an OM follower rejects a LOCAL_LEASE read, because local lease is disabled on it or it fails the local lease check.
- * The client should retry the read on another OM without disabling follower read.
+ * The client should retry the read on the leader without disabling follower read.
+ *
+ * @see OMLocalLeaseLeaderUnknownException for a rejection by a follower that does not know the leader.
  */
 public class OMLocalLeaseReadException extends IOException {
 
   private final String suggestedLeaderNodeId;
 
+  /** Used by Hadoop RPC to recreate the exception on the client, which loses the suggested leader. */
   public OMLocalLeaseReadException(String message) {
     this(message, null);
   }

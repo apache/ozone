@@ -42,6 +42,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.io.retry.RetryPolicy;
 import org.apache.hadoop.ipc_.RPC;
+import org.apache.hadoop.ipc_.RemoteException;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
@@ -149,17 +150,22 @@ public class TestOMFailoverProxyProvider {
     assertEquals(suggestedLeader, provider.getNextProxyOMNodeId());
   }
 
+  /** Hadoop RPC recreates the exception from its message only, so the client does not get the suggested leader. */
   @Test
-  public void testLocalLeaseReadFailureFailsOverToSuggestedLeader() throws Exception {
+  public void testLocalLeaseReadFailureFallsBackToRoundRobin() throws Exception {
     final List<String> nodeIds = new ArrayList<>(provider.getOMProxyMap().getNodeIds());
-    // Not the next node, which a failover without the suggested leader would try.
-    final String suggestedLeader = nodeIds.get((nodeIds.indexOf(provider.getCurrentProxyOMNodeId()) + 2) % numNodes);
+    final String nextNode = nodeIds.get((nodeIds.indexOf(provider.getCurrentProxyOMNodeId()) + 1) % numNodes);
+    final ServiceException failure = new ServiceException(new RemoteException(
+        OMLocalLeaseReadException.class.getName(), "local lease check failed"));
 
-    final RetryPolicy.RetryAction action = provider.getRetryPolicy(10).shouldRetry(
-        new ServiceException(new OMLocalLeaseReadException("local lease check failed", suggestedLeader)), 0, 0, true);
+    final OMLocalLeaseReadException unwrapped = OMFailoverProxyProviderBase.getLocalLeaseReadException(failure);
+    assertNotNull(unwrapped);
+    assertNull(unwrapped.getSuggestedLeaderNodeId());
+
+    final RetryPolicy.RetryAction action = provider.getRetryPolicy(10).shouldRetry(failure, 0, 0, true);
 
     assertEquals(RetryPolicy.RetryAction.RetryDecision.FAILOVER_AND_RETRY, action.action);
-    assertEquals(suggestedLeader, provider.getNextProxyOMNodeId());
+    assertEquals(nextNode, provider.getNextProxyOMNodeId());
   }
 
   @Test

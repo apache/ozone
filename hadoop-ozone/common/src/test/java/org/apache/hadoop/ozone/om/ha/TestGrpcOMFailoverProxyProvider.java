@@ -26,7 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.protobuf.ByteString;
 import com.google.protobuf.ServiceException;
+import com.google.protobuf.UnknownFieldSet;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
@@ -36,14 +38,17 @@ import java.util.Map;
 import java.util.stream.Stream;
 import javax.net.ssl.SSLHandshakeException;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.io.retry.RetryPolicy;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseLeaderUnknownException;
 import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMGrpcErrorProto;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
@@ -73,7 +78,7 @@ public class TestGrpcOMFailoverProxyProvider {
   private static final String OM_SERVICE_ID = "om-service-test1";
   private static final int BASE_PORT = 19880;
   private static final OMLocalLeaseReadException LOCAL_LEASE_REJECTION =
-      new OMLocalLeaseReadException("follower rejected the LOCAL_LEASE read");
+      new OMLocalLeaseReadException("follower rejected the LOCAL_LEASE read", "om3");
 
   private final OzoneConfiguration conf = new OzoneConfiguration();
   private OMFollowerReadFailoverProxyProvider provider;
@@ -249,6 +254,51 @@ public class TestGrpcOMFailoverProxyProvider {
   }
 
   @Test
+  void testLocalLeaseRejectionWithUnknownLeaderTriesNextNode() throws Exception {
+    failures.put(nodeIds.get(0), toServerError(new OMLocalLeaseLeaderUnknownException("leader is unknown")));
+
+    submit(newRequest(Type.ListVolume).toBuilder().setReadConsistencyHint(ReadConsistency.LOCAL_LEASE.getHint())
+        .build());
+
+    assertTrue(provider.isOmServiceSupportsFollowerRead());
+    assertEquals(1, nodeRequests.get(nodeIds.get(0)).size());
+    assertEquals(1, nodeRequests.get(nodeIds.get(1)).size());
+    assertEquals(0, nodeRequests.get(leaderNodeId).size());
+    assertEquals(nodeIds.get(1), provider.getCurrentFollowerReadNodeId());
+  }
+
+  @Test
+  void testLocalLeaseRejectionFailsOverToSuggestedLeader() throws Exception {
+    // The current node is the last one, so a failover without the suggested leader would try the first one.
+    final String suggestedLeader = nodeIds.get(1);
+    final OMFailoverProxyProviderBase<OzoneManagerProtocolPB> leaderProxy = provider.getLeaderProxy();
+    failures.put(leaderNodeId, toServerError(new OMLocalLeaseReadException("lease check failed", suggestedLeader)));
+    final ServiceException e = assertThrows(ServiceException.class,
+        () -> leaderProxy.getProxy().getProxy().submitRequest(null, newRequest(Type.ListVolume)));
+
+    final RetryPolicy.RetryAction action = leaderProxy.getRetryPolicy(10).shouldRetry(e, 0, 0, true);
+
+    assertEquals(RetryPolicy.RetryAction.RetryDecision.FAILOVER_AND_RETRY, action.action);
+    assertEquals(suggestedLeader, leaderProxy.getNextProxyOMNodeId());
+  }
+
+  /** A client older than the OM does not know the error, e.g. a local lease rejection, during a rolling upgrade. */
+  @Test
+  void testErrorUnknownToOldClientTriesNextNode() throws Exception {
+    final StatusRuntimeException failure = newErrorUnknownToClient();
+    assertEquals(OMGrpcError.Kind.INTERNAL, OMGrpcError.fromStatusRuntimeException(failure).getKind());
+    failures.put(nodeIds.get(0), failure);
+
+    submit(newRequest(Type.ListVolume).toBuilder().setReadConsistencyHint(ReadConsistency.LOCAL_LEASE.getHint())
+        .build());
+
+    assertTrue(provider.isOmServiceSupportsFollowerRead());
+    assertEquals(1, nodeRequests.get(nodeIds.get(0)).size());
+    assertEquals(1, nodeRequests.get(nodeIds.get(1)).size());
+    assertEquals(0, nodeRequests.get(leaderNodeId).size());
+  }
+
+  @Test
   void testLocalLeaseRejectionWithLocalLeaseDefault() throws Exception {
     provider = new OMFollowerReadFailoverProxyProvider(provider.getLeaderProxy(),
         ReadConsistency.LOCAL_LEASE, ReadConsistency.DEFAULT, true);
@@ -350,6 +400,17 @@ public class TestGrpcOMFailoverProxyProvider {
   /** The error that the OM gRPC server returns for an exception, see OzoneManagerServiceGrpc. */
   private static StatusRuntimeException toServerError(IOException e) {
     return OMGrpcError.toStatusRuntimeException(e);
+  }
+
+  /** An OM error with a field that the client does not know in the error oneof. */
+  private static StatusRuntimeException newErrorUnknownToClient() {
+    final UnknownFieldSet unknownError = UnknownFieldSet.newBuilder()
+        .addField(1000, UnknownFieldSet.Field.newBuilder().addLengthDelimited(ByteString.EMPTY).build())
+        .build();
+    final Metadata trailers = new Metadata();
+    trailers.put(Metadata.Key.of("om-grpc-error-bin", Metadata.BINARY_BYTE_MARSHALLER),
+        OMGrpcErrorProto.newBuilder().setUnknownFields(unknownError).build().toByteArray());
+    return Status.INTERNAL.withDescription("unknown error").asRuntimeException(trailers);
   }
 
   private static OMRequest newRequest(Type cmdType) {

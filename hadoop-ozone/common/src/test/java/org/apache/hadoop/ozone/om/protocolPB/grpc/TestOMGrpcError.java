@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import java.io.IOException;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseLeaderUnknownException;
 import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError.Kind;
@@ -54,6 +55,8 @@ public class TestOMGrpcError {
     assertError(OMGrpcError.fromException(new ReadException("read failed")), Kind.READ_FAILED, "read failed", null);
     assertError(OMGrpcError.fromException(LOCAL_LEASE_READ_FAILED),
         Kind.LOCAL_LEASE_READ_FAILED, "local lease read failed", "om2");
+    assertError(OMGrpcError.fromException(new OMLocalLeaseLeaderUnknownException("leader is unknown")),
+        Kind.LOCAL_LEASE_LEADER_UNKNOWN, "leader is unknown", null);
 
     final IllegalStateException other = new IllegalStateException("unexpected");
     assertError(OMGrpcError.fromException(other), Kind.INTERNAL, other.toString(), null);
@@ -68,7 +71,8 @@ public class TestOMGrpcError {
         "local lease read failed", "om2");
 
     for (IOException omException : new IOException[] {new OMLeaderNotReadyException("om1 is not ready"),
-        new ReadIndexException("read index failed"), new ReadException("read failed")}) {
+        new ReadIndexException("read index failed"), new ReadException("read failed"),
+        new OMLocalLeaseLeaderUnknownException("leader is unknown")}) {
       final OMGrpcError error = OMGrpcError.fromException(omException);
       assertError(OMGrpcError.getFromProtobuf(error.getProtobuf()), error.getKind(), omException.getMessage(), null);
     }
@@ -105,6 +109,7 @@ public class TestOMGrpcError {
     assertToException(new OMLeaderNotReadyException("om1 is not ready"));
     assertToException(new ReadIndexException("read index failed"));
     assertToException(new ReadException("read failed"));
+    assertToException(new OMLocalLeaseLeaderUnknownException("leader is unknown"));
     final IOException localLeaseReadFailed = OMGrpcError.fromException(LOCAL_LEASE_READ_FAILED).toException();
     assertThat(localLeaseReadFailed).isInstanceOf(OMLocalLeaseReadException.class)
         .hasMessage("local lease read failed");
