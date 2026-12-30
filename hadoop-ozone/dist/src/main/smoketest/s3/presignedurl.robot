@@ -41,6 +41,14 @@ Presigned URL PUT Object
     ${head_result} =         Execute AWSS3ApiCli    head-object --bucket ${BUCKET} --key test-presigned-put
     Should Not Contain       ${head_result}    Error
 
+Presigned URL PUT Object With Signed Query Conditions
+    [Documentation]    HDDS-18192. Retrying a create-only PUT or a PUT with a stale ETag must leave the object unchanged.
+    ${key} =     Generate Ozone String
+    Verify Presigned Conditional Put    ${key}    If-None-Match    *          initial
+    ${etag} =    Execute AWSS3ApiCli    head-object --bucket ${BUCKET} --key ${key} --query ETag --output text
+    Verify Presigned Conditional Put    ${key}    If-Match         ${etag}    updated
+    [Teardown]    Execute AWSS3ApiCli    delete-object --bucket ${BUCKET} --key ${key}
+
 Presigned URL PUT Object using wrong x-amz-content-sha256
     [Documentation]    Test presigned URL PUT object with wrong x-amz-content-sha256
     Execute                  echo "Randomtext" > /tmp/testfile
@@ -65,3 +73,21 @@ Presigned URL PUT Object using malformed x-amz-content-sha256
     ${head_result} =         Execute AWSS3APICli and ignore error    head-object --bucket ${BUCKET} --key test-presigned-put-malformed-sha
     Should contain           ${head_result}    404
     Should contain           ${head_result}    Not Found
+
+*** Keywords ***
+Verify Presigned Conditional Put
+    [Arguments]    ${key}    ${condition}    ${value}    ${content}
+    ${query} =     Create Dictionary    ${condition}=${value}
+    ${url} =       Generate Presigned Put Object Url    bucket_name=${BUCKET}    object_key=${key}
+    ...            endpoint_url=${ENDPOINT_URL}    query_params=${query}
+    Should Contain    ${url}    X-Amz-Algorithm=AWS4-HMAC-SHA256
+    Should Contain    ${url}    ${condition}=
+
+    ${put} =       Set Variable    curl -sS -X PUT -H 'Content-Type: text/plain' -w '\%{http_code}' '${url}'
+    ${status} =    Execute    ${put} --data-binary '${content}'
+    Should Be Equal    ${status}    200
+    ${retry} =     Execute    ${put} --data-binary 'replacement'
+    Should End With    ${retry}    412
+    Should Contain    ${retry}    <Code>PreconditionFailed</Code>
+    ${stored} =    Execute AWSS3Cli    cp s3://${BUCKET}/${key} -
+    Should Be Equal    ${stored}    ${content}
