@@ -19,6 +19,9 @@ package org.apache.hadoop.ozone.om.snapshot;
 
 import static org.apache.hadoop.hdds.utils.db.DBStoreBuilder.DEFAULT_COLUMN_FAMILY_NAME;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
 import java.io.IOException;
@@ -35,9 +38,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.StringUtils;
+import org.apache.hadoop.hdds.utils.db.Codec;
+import org.apache.hadoop.hdds.utils.db.CodecException;
 import org.apache.hadoop.hdds.utils.db.CodecRegistry;
+import org.apache.hadoop.hdds.utils.db.StringCodec;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedColumnFamilyOptions;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedDBOptions;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedRocksDB;
@@ -157,23 +162,23 @@ public class TestRocksDbPersistentMap {
             Optional.of("key202"),
             Stream.concat(IntStream.range(0, 100).boxed(),
                     IntStream.range(200, 300).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList()),
             Stream.concat(IntStream.range(0, 100).boxed(),
                     IntStream.range(200, 202).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList())),
         Arguments.of(Optional.of("key050"),
             Optional.empty(), Stream.concat(IntStream.range(50, 100).boxed(),
                     IntStream.range(200, 300).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList()),
             Stream.concat(IntStream.range(50, 100).boxed(),
                     IntStream.range(200, 300).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList())
             ),
@@ -181,12 +186,12 @@ public class TestRocksDbPersistentMap {
             Optional.of("key210"),
             Stream.concat(IntStream.range(50, 100).boxed(),
                     IntStream.range(200, 300).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList()),
             Stream.concat(IntStream.range(50, 100).boxed(),
                     IntStream.range(200, 210).boxed())
-                .map(i -> Pair.of(String.format("key%03d", i),
+                .map(i -> new KeyValue(String.format("key%03d", i),
                     String.format("value%03d", i)))
                 .collect(Collectors.toList())
         ));
@@ -195,8 +200,8 @@ public class TestRocksDbPersistentMap {
   @ParameterizedTest
   @MethodSource("rocksDBPersistentMapIteratorCases")
   public void testRocksDBPersistentMapIterator(Optional<String> lowerBound,
-              Optional<String> upperBound, List<Pair<String, String>> keys,
-              List<Pair<String, String>> expectedKeys)
+              Optional<String> upperBound, List<KeyValue> keys,
+              List<KeyValue> expectedKeys)
       throws IOException, RocksDBException {
     ColumnFamilyHandle columnFamily = null;
     try {
@@ -213,17 +218,15 @@ public class TestRocksDbPersistentMap {
           String.class
       );
 
-      for (Pair<String, String> stringStringPair : keys) {
-        String key = stringStringPair.getKey();
-        String value = stringStringPair.getValue();
-        persistentMap.put(key, value);
+      for (KeyValue keyValue : keys) {
+        persistentMap.put(keyValue.key(), keyValue.value());
       }
       ClosableIterator<Map.Entry<String, String>> iterator =
           persistentMap.iterator(lowerBound, upperBound);
       int idx = 0;
       while (iterator.hasNext()) {
         Map.Entry<String, String> e = iterator.next();
-        assertEquals(Pair.of(e.getKey(), e.getValue()), expectedKeys.get(idx));
+        assertEquals(new KeyValue(e.getKey(), e.getValue()), expectedKeys.get(idx));
         idx += 1;
       }
 
@@ -232,6 +235,87 @@ public class TestRocksDbPersistentMap {
         db.get().dropColumnFamily(columnFamily);
         columnFamily.close();
       }
+    }
+  }
+
+  @Test
+  public void testIteratorClosesResourcesWhenBoundCodecFails()
+      throws IOException, RocksDBException {
+    ColumnFamilyHandle columnFamily = null;
+    try {
+      final String failKey = "fail-upper";
+      final CodecRegistry codecRegistry = CodecRegistry.newBuilder()
+          .addCodec(String.class, new FailingStringCodec(failKey))
+          .build();
+      columnFamily = db.get().createColumnFamily(new ColumnFamilyDescriptor(
+          codecRegistry.asRawData("testMap" + id.incrementAndGet()),
+          columnFamilyOptions));
+
+      PersistentMap<String, String> persistentMap = new RocksDbPersistentMap<>(
+          db,
+          columnFamily,
+          codecRegistry,
+          String.class,
+          String.class
+      );
+
+      RuntimeException thrown = assertThrows(RuntimeException.class,
+          () -> persistentMap.iterator(Optional.of("key000"), Optional.of(failKey)));
+      assertInstanceOf(IOException.class, thrown.getCause());
+
+      RuntimeException lowerThrown = assertThrows(RuntimeException.class,
+          () -> persistentMap.iterator(Optional.of(failKey), Optional.empty()));
+      assertInstanceOf(IOException.class, lowerThrown.getCause());
+
+      persistentMap.put("key001", "value001");
+      try (ClosableIterator<Map.Entry<String, String>> iterator =
+               persistentMap.iterator(Optional.of("key001"), Optional.of("key002"))) {
+        assertTrue(iterator.hasNext());
+        assertEquals("value001", iterator.next().getValue());
+      }
+    } finally {
+      if (columnFamily != null) {
+        db.get().dropColumnFamily(columnFamily);
+        columnFamily.close();
+      }
+    }
+  }
+
+  /**
+   * A map key paired with its value, used as a test input and expected entry of the map iterator.
+   */
+  private record KeyValue(String key, String value) {
+  }
+
+  private static final class FailingStringCodec implements Codec<String> {
+    private final String failKey;
+    private final Codec<String> delegate = StringCodec.get();
+
+    private FailingStringCodec(String failKey) {
+      this.failKey = failKey;
+    }
+
+    @Override
+    public Class<String> getTypeClass() {
+      return String.class;
+    }
+
+    @Override
+    public byte[] toPersistedFormat(String object) throws CodecException {
+      if (failKey.equals(object)) {
+        throw new CodecException("injected codec failure for " + object);
+      }
+      return delegate.toPersistedFormat(object);
+    }
+
+    @Override
+    public String fromPersistedFormat(byte[] rawData) throws CodecException {
+      return delegate.fromPersistedFormat(rawData);
+    }
+
+    @Override
+    public String copyObject(String object) {
+      return delegate.copyObject(object);
     }
   }
 }

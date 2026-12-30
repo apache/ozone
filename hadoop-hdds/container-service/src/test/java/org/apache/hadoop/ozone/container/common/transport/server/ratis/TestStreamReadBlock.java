@@ -37,7 +37,6 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Type;
 import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher;
 import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher.ReadBlockObserver;
-import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher.ReadBlockResponse;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Test;
 
@@ -65,7 +64,7 @@ class TestStreamReadBlock {
         final ByteBuffer buffer = observer.allocate(response, d.length);
         buffer.put(d);
         buffer.flip();
-        observer.onNext(new ReadBlockResponse(response, buffer.asReadOnlyBuffer()));
+        observer.onNext(response);
         offset += d.length;
       }
     });
@@ -100,7 +99,7 @@ class TestStreamReadBlock {
         .build();
     final ContainerDispatcher dispatcher = dispatcher(observer -> {
       observer.allocate(response(0), 100);
-      observer.onNext(new ReadBlockResponse(error, null));
+      observer.onNext(error);
     });
     final Stream stream = new Stream();
 

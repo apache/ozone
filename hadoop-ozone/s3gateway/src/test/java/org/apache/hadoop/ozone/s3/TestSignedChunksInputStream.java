@@ -27,16 +27,19 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Arrays;
+import java.util.Base64;
+import java.util.stream.Stream;
 import org.apache.commons.io.IOUtils;
-import org.apache.hadoop.ozone.s3.SignedChunksInputStream.TrailerHeader;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.signature.ChunksValidator;
 import org.apache.hadoop.ozone.s3.signature.SignatureTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EmptySource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -87,11 +90,14 @@ public class TestSignedChunksInputStream {
       "false, false, true", "false, true, true", "true, false, true", "true, true, true"})
   void consumesFramingWithoutValidator(boolean buffered, boolean empty, boolean trailer) throws IOException {
     String payload = empty ? "" : "data";
+    String checksum = empty ? "AAAAAA==" : "rth90Q==";
     String body = (empty ? "" : "4;chunk-signature=" + FAKE_SIGNATURE + "\r\ndata\r\n")
         + "0;chunk-signature=" + FAKE_SIGNATURE + "\r\n"
-        + (trailer ? "x-amz-checksum-crc32c:sOO8/Q==\r\nx-amz-trailer-signature:" + FAKE_SIGNATURE + "\r\n" : "")
+        + (trailer ? "x-amz-checksum-crc32c:" + checksum + "\r\nx-amz-trailer-signature:"
+            + FAKE_SIGNATURE + "\r\n" : "")
         + "\r\n";
-    ByteArrayInputStream original = new ByteArrayInputStream((body + "after-trailer").getBytes(UTF_8));
+    String extra = trailer ? "" : "after-trailer";
+    ByteArrayInputStream original = new ByteArrayInputStream((body + extra).getBytes(UTF_8));
     try (SignedChunksInputStream stream = new SignedChunksInputStream(
         original, KEY_PATH, trailer ? TrailerHeader.CRC32C : TrailerHeader.NONE)) {
       if (buffered) {
@@ -102,29 +108,79 @@ public class TestSignedChunksInputStream {
         }
       }
       assertThat(stream.read()).isEqualTo(-1);
-      assertThat(IOUtils.toString(original, UTF_8)).isEqualTo("after-trailer");
+      assertThat(IOUtils.toString(original, UTF_8)).isEqualTo(extra);
+    }
+  }
+
+  @Test
+  void chunkLengthSupportsLongRange() throws IOException {
+    String header = "7fffffffffffffff;chunk-signature=" + FAKE_SIGNATURE;
+    try (SignedChunksInputStream stream =
+        new SignedChunksInputStream(new ByteArrayInputStream(new byte[0]), KEY_PATH)) {
+      assertThat(stream.parseChunkSize(header)).isEqualTo(Long.MAX_VALUE);
+    }
+    // Reading part of a chunk does not need a buffer of the declared size.
+    byte[] buffer = new byte[4];
+    assertThat(wrapContent(header + "\r\na").read(buffer, 2, 1)).isEqualTo(1);
+    assertThat(buffer[2]).isEqualTo((byte) 'a');
+  }
+
+  @Test
+  void rejectsOutOfRangeChunkSize() {
+    InputStream stream = wrapContent("8000000000000000;chunk-signature=" + FAKE_SIGNATURE + "\r\n");
+    assertBodyError(stream, S3ErrorTable.INVALID_REQUEST, "Invalid signed chunk size");
+  }
+
+  @Test
+  void rejectsBlankChunkHeader() {
+    assertBodyError(verifiedStream("\r\n"), S3ErrorTable.INVALID_REQUEST, "Invalid signature line");
+  }
+
+  @Test
+  void rejectsWrongChunkTerminatorBeforeEof() {
+    InputStream stream = verifiedStream("0;chunk-signature=" + FAKE_SIGNATURE + "\r\nX");
+    assertBodyError(stream, S3ErrorTable.INVALID_REQUEST, "Invalid chunk data terminator");
+  }
+
+  /** A body has to be complete when it has a trailer, and without one when it is verified. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void rejectEveryTruncatedBody(boolean trailer) throws IOException {
+    String body = trailer
+        ? SignatureTestUtils.signedChunkedBodyWithTrailer(new String[]{"1234", "56", "789"}, "x-amz-checksum-crc32c",
+            "4waSgw==")
+        : SignatureTestUtils.signedChunkedBody("123456789");
+    for (int length = 0; length < body.length(); length++) {
+      try (SignedChunksInputStream stream = new SignedChunksInputStream(
+          new ByteArrayInputStream(body.substring(0, length).getBytes(UTF_8)), KEY_PATH,
+          trailer ? TrailerHeader.CRC32C : TrailerHeader.NONE)) {
+        if (!trailer) {
+          stream.attachValidator(new ChunksValidator(SignatureTestUtils.signingKey(),
+              SignatureTestUtils.signatureInfo().getDateTime(), SignatureTestUtils.signatureInfo().getCredentialScope(),
+              SignatureTestUtils.signatureInfo().getSignature(), KEY_PATH));
+        }
+        OS3Exception error = assertThrows(OS3Exception.class, () -> IOUtils.toByteArray(stream),
+            "Accepted truncated body at length " + length);
+        assertThat(error.getCode()).isEqualTo(S3ErrorTable.INCOMPLETE_BODY.getCode());
+        assertThat(error.getHttpCode()).isEqualTo(S3ErrorTable.INCOMPLETE_BODY.getHttpCode());
+      }
     }
   }
 
   @ParameterizedTest
-  @EmptySource
   @ValueSource(strings = {
-      "x-amz-checksum-crc32c:sOO8/Q==",
-      "x-amz-checksum-crc32c:sOO8/Q==\r\n",
-      "x-amz-checksum-crc32c:sOO8/Q==\r\nx-amz-trailer-signature:" + TRAILER_SIGNATURE,
-      "x-amz-checksum-crc32c:sOO8/Q==\r\nx-amz-trailer-signature:" + TRAILER_SIGNATURE + "\r\n",
+      "\r\n",
       "x-amz-checksum-crc32c:sOO8/Q==\r\nx-amz-trailer-signature:not-hex\r\n\r\n",
       "malformed-header\r\nx-amz-trailer-signature:" + TRAILER_SIGNATURE + "\r\n\r\n",
       "x-amz-checksum-sha256:checksum\r\nx-amz-trailer-signature:" + TRAILER_SIGNATURE + "\r\n\r\n"
   })
-  void toleratesMalformedTrailersWithoutValidator(String trailers) throws IOException {
+  void rejectsMalformedTrailersWithoutValidator(String trailers) throws IOException {
     String body = "4;chunk-signature=" + FAKE_SIGNATURE + "\r\ndata\r\n"
         + "0;chunk-signature=" + FAKE_SIGNATURE + "\r\n" + trailers;
     ByteArrayInputStream original = new ByteArrayInputStream(body.getBytes(UTF_8));
     try (SignedChunksInputStream stream = new SignedChunksInputStream(original, KEY_PATH, TrailerHeader.CRC32C)) {
-      assertThat(IOUtils.toString(stream, UTF_8)).isEqualTo("data");
-      assertThat(stream.read()).isEqualTo(-1);
-      assertThat(original.available()).isZero();
+      OS3Exception error = assertThrows(OS3Exception.class, () -> IOUtils.toByteArray(stream));
+      assertThat(error.getCode()).isEqualTo(S3ErrorTable.MALFORMED_TRAILER_ERROR.getCode());
     }
   }
 
@@ -137,7 +193,7 @@ public class TestSignedChunksInputStream {
       if (verify) {
         stream.attachValidator(newTrailerValidator());
       }
-      assertInvalidBody(stream, "Chunk or trailing header line is too long");
+      assertBodyError(stream, S3ErrorTable.MALFORMED_TRAILER_ERROR, "Chunk or trailing header line is too long");
     }
   }
 
@@ -331,6 +387,74 @@ public class TestSignedChunksInputStream {
     }
   }
 
+  static Stream<Arguments> checksumCases() {
+    return Stream.of(
+        Arguments.of(TrailerHeader.CRC32, "y/Q5Jg=="),
+        Arguments.of(TrailerHeader.CRC32C, "4waSgw=="),
+        Arguments.of(TrailerHeader.CRC64NVME, "rosUhgp5mIg="),
+        Arguments.of(TrailerHeader.SHA1, "98O8HYCOBHMq32eZZczDTKeuNEE="),
+        Arguments.of(TrailerHeader.SHA256, "FeKw08M4keuw8e9gnsQZQgwg4yDOlMZfvIwzEkSOsiU="))
+        .flatMap(args -> Stream.of(false, true).flatMap(buffered -> Stream.of(false, true)
+            .map(verify -> Arguments.of(args.get()[0], args.get()[1], buffered, verify))));
+  }
+
+  @ParameterizedTest
+  @MethodSource("checksumCases")
+  void verifiesPayloadChecksum(TrailerHeader header, String value, boolean buffered, boolean verify)
+      throws IOException {
+    String payload = "123456789";
+    for (boolean correct : new boolean[]{true, false}) {
+      byte[] checksum = Base64.getDecoder().decode(value);
+      if (!correct) {
+        checksum[0] ^= 1;
+      }
+      String body = SignatureTestUtils.signedChunkedBodyWithTrailer(
+          new String[]{"1234", "56", "789"}, header.getHeaderName(), Base64.getEncoder().encodeToString(checksum));
+      try (SignedChunksInputStream stream = new SignedChunksInputStream(
+          new ByteArrayInputStream(body.getBytes(UTF_8)), KEY_PATH, header)) {
+        if (verify) {
+          stream.attachValidator(new ChunksValidator(SignatureTestUtils.signingKey(),
+              SignatureTestUtils.signatureInfo().getDateTime(), SignatureTestUtils.signatureInfo().getCredentialScope(),
+              SignatureTestUtils.signatureInfo().getSignature(), KEY_PATH));
+        }
+        if (buffered) {
+          byte[] actual = new byte[payload.length() + 4];
+          Arrays.fill(actual, (byte) '!');
+          assertThat(stream.read(actual, 2, 5)).isEqualTo(5);
+          assertThat(stream.read(actual, 7, 4)).isEqualTo(4);
+          assertThat(actual).isEqualTo(("!!" + payload + "!!").getBytes(UTF_8));
+        } else {
+          for (char expected : payload.toCharArray()) {
+            assertThat(stream.read()).isEqualTo(expected);
+          }
+        }
+        if (correct) {
+          stream.verifyComplete();
+          assertThat(stream.read()).isEqualTo(-1);
+          stream.verifyComplete();
+        } else {
+          OS3Exception error = assertThrows(OS3Exception.class, stream::verifyComplete);
+          assertThat(error.getCode()).isEqualTo(S3ErrorTable.BAD_DIGEST.getCode());
+        }
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @EmptySource
+  @ValueSource(strings = {"not-base64", "AAAA", "AAAAAAAAAAA="})
+  void rejectsMalformedChecksumWithValidSignature(String value) throws IOException {
+    String body = SignatureTestUtils.signedChunkedBodyWithTrailer("", "x-amz-checksum-crc32c", value);
+    try (SignedChunksInputStream stream = new SignedChunksInputStream(
+        new ByteArrayInputStream(body.getBytes(UTF_8)), KEY_PATH, TrailerHeader.CRC32C)) {
+      stream.attachValidator(new ChunksValidator(SignatureTestUtils.signingKey(),
+          SignatureTestUtils.signatureInfo().getDateTime(), SignatureTestUtils.signatureInfo().getCredentialScope(),
+          SignatureTestUtils.signatureInfo().getSignature(), KEY_PATH));
+      OS3Exception error = assertThrows(OS3Exception.class, stream::verifyComplete);
+      assertThat(error.getCode()).isEqualTo(S3ErrorTable.INVALID_REQUEST.getCode());
+    }
+  }
+
   @Test
   void verifiesTrailerSignature() throws Exception {
     String body = trailerBody();
@@ -352,41 +476,12 @@ public class TestSignedChunksInputStream {
   }
 
   @Test
-  void rejectsMissingTrailerSignature() {
-    String body = trailerBody().replace("x-amz-trailer-signature:" + TRAILER_SIGNATURE + "\r\n\r\n", "");
-    SignedChunksInputStream is = new SignedChunksInputStream(
-        new ByteArrayInputStream(body.getBytes(UTF_8)), KEY_PATH, TrailerHeader.CRC32C);
-    is.attachValidator(newTrailerValidator());
-    assertInvalidBody(is, "Missing trailing signature");
-  }
-
-  @Test
-  void rejectsUnterminatedTrailerSignature() {
-    String body = trailerBody();
-    body = body.substring(0, body.length() - 4);
-    SignedChunksInputStream is = new SignedChunksInputStream(
-        new ByteArrayInputStream(body.getBytes(UTF_8)), KEY_PATH, TrailerHeader.CRC32C);
-    is.attachValidator(newTrailerValidator());
-    assertInvalidBody(is, "Truncated trailing header");
-  }
-
-  @Test
   void rejectsDataAfterTrailerSignature() {
     SignedChunksInputStream is = new SignedChunksInputStream(
         new ByteArrayInputStream((trailerBody() + "extra").getBytes(UTF_8)), KEY_PATH,
         TrailerHeader.CRC32C);
     is.attachValidator(newTrailerValidator());
-    assertInvalidBody(is, "Unexpected data after trailing signature");
-  }
-
-  @Test
-  void rejectsMissingTrailerTerminator() {
-    String body = trailerBody();
-    SignedChunksInputStream is = new SignedChunksInputStream(
-        new ByteArrayInputStream(body.substring(0, body.length() - 2).getBytes(UTF_8)), KEY_PATH,
-        TrailerHeader.CRC32C);
-    is.attachValidator(newTrailerValidator());
-    assertInvalidBody(is, "Invalid trailer terminator");
+    assertBodyError(is, S3ErrorTable.MALFORMED_TRAILER_ERROR, "Unexpected data after trailer terminator");
   }
 
   @ParameterizedTest
@@ -436,31 +531,6 @@ public class TestSignedChunksInputStream {
   }
 
   @Test
-  void rejectsBodyMissingFinalZeroChunk() throws Exception {
-    String body = "10000;chunk-signature=" + CHUNK1_SIGNATURE + "\r\n"
-        + repeat('a', 65536) + "\r\n"
-        + "400;chunk-signature=" + CHUNK2_SIGNATURE + "\r\n"
-        + repeat('a', 1024) + "\r\n";
-    InputStream is = verifiedStream(body);
-    assertInvalidBody(is, "terminating 0-byte chunk");
-  }
-
-  @Test
-  void rejectsFinalChunkMissingDataTerminator() {
-    String body = signedChunkedBody('a');
-    body = body.substring(0, body.length() - 2);
-    InputStream is = verifiedStream(body);
-    assertInvalidBody(is, "Invalid chunk data terminator");
-  }
-
-  @Test
-  void rejectsBodyTruncatedMidPayload() throws Exception {
-    String body = "10000;chunk-signature=" + CHUNK1_SIGNATURE + "\r\n" + repeat('a', 100);
-    InputStream is = verifiedStream(body);
-    assertInvalidBody(is, "terminating 0-byte chunk");
-  }
-
-  @Test
   void rejectsTamperedChunkSignatureHeader() throws IOException {
     String tamperedSig = CHUNK1_SIGNATURE.substring(0, 1)
         + (CHUNK1_SIGNATURE.charAt(1) == 'a' ? 'b' : 'a') + CHUNK1_SIGNATURE.substring(2);
@@ -478,7 +548,7 @@ public class TestSignedChunksInputStream {
   })
   void rejectsChunkSignatureThatIsNotHmacSha256(String signature) {
     InputStream is = wrapContent("0A;chunk-signature=" + signature + "\r\n1234567890\r\n");
-    assertInvalidBody(is, "Invalid signature line");
+    assertBodyError(is, S3ErrorTable.INVALID_REQUEST, "Invalid signature line");
   }
 
   /** A chunk that fails verification must surface as SignatureDoesNotMatch (HTTP 403), not any other error. */
@@ -488,11 +558,10 @@ public class TestSignedChunksInputStream {
     assertEquals(S3ErrorTable.SIGNATURE_DOES_NOT_MATCH.getHttpCode(), ex.getHttpCode());
   }
 
-  /** A malformed body must surface as InvalidRequest (HTTP 400), not as an InternalError. */
-  private static void assertInvalidBody(InputStream is, String expectedMessage) {
+  private static void assertBodyError(InputStream is, S3ErrorTable expected, String expectedMessage) {
     OS3Exception ex = assertThrows(OS3Exception.class, () -> IOUtils.toString(is, UTF_8));
-    assertEquals(S3ErrorTable.INVALID_REQUEST.getCode(), ex.getCode());
-    assertEquals(S3ErrorTable.INVALID_REQUEST.getHttpCode(), ex.getHttpCode());
+    assertEquals(expected.getCode(), ex.getCode());
+    assertEquals(expected.getHttpCode(), ex.getHttpCode());
     assertThat(ex.getErrorMessage()).contains(expectedMessage);
   }
 

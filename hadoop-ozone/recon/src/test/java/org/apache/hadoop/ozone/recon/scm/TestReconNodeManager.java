@@ -19,6 +19,8 @@ package org.apache.hadoop.ozone.recon.scm;
 
 import static org.apache.hadoop.hdds.protocol.MockDatanodeDetails.randomDatanodeDetails;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState.DECOMMISSIONING;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState.ENTERING_MAINTENANCE;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState.IN_MAINTENANCE;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState.IN_SERVICE;
 import static org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.SCMRegisteredResponseProto.ErrorCode.errorNodeNotPermitted;
 import static org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.SCMRegisteredResponseProto.ErrorCode.success;
@@ -36,29 +38,41 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.stream.Stream;
 import org.apache.hadoop.hdds.ComponentVersion;
 import org.apache.hadoop.hdds.HDDSVersion;
+import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.DatanodeVersionProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.SCMCommandProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.SCMRegisteredResponseProto.ErrorCode;
+import org.apache.hadoop.hdds.scm.container.ContainerID;
+import org.apache.hadoop.hdds.scm.container.ContainerInfo;
+import org.apache.hadoop.hdds.scm.container.ContainerManager;
+import org.apache.hadoop.hdds.scm.container.ContainerReplica;
 import org.apache.hadoop.hdds.scm.net.NetworkTopology;
 import org.apache.hadoop.hdds.scm.net.NetworkTopologyImpl;
 import org.apache.hadoop.hdds.scm.node.DatanodeInfo;
+import org.apache.hadoop.hdds.scm.node.NodeStatus;
 import org.apache.hadoop.hdds.scm.node.states.NodeNotFoundException;
+import org.apache.hadoop.hdds.scm.pipeline.PipelineManager;
 import org.apache.hadoop.hdds.scm.server.OzoneStorageContainerManager;
 import org.apache.hadoop.hdds.scm.server.upgrade.ScmVersionManager;
+import org.apache.hadoop.hdds.server.events.EventPublisher;
 import org.apache.hadoop.hdds.server.events.EventQueue;
 import org.apache.hadoop.hdds.upgrade.HDDSLayoutFeature;
 import org.apache.hadoop.hdds.utils.db.DBStore;
@@ -70,6 +84,7 @@ import org.apache.hadoop.ozone.protocol.commands.SCMCommand;
 import org.apache.hadoop.ozone.protocol.commands.SetNodeOperationalStateCommand;
 import org.apache.hadoop.ozone.recon.ReconContext;
 import org.apache.hadoop.ozone.recon.ReconUtils;
+import org.apache.hadoop.ozone.recon.spi.StorageContainerServiceProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -250,6 +265,68 @@ public class TestReconNodeManager {
         reconNodeManager.getNodes(DECOMMISSIONING, null);
     assertEquals(1, nodes.size());
     assertEquals(datanodeDetails.getID(), nodes.get(0).getID());
+  }
+
+  /**
+   * The dead node handler takes the operational state from SCM before it decides on the replicas. Recon learns
+   * it from heartbeats only, so it can still have ENTERING_MAINTENANCE for a node that SCM had IN_MAINTENANCE
+   * when the node stopped. A null state from SCM means the SCM call fails: Recon's own state is used and the sync
+   * tasks are skipped.
+   */
+  @ParameterizedTest
+  @MethodSource("deadNodeOperationalStatesFromScm")
+  public void testDeadNodeHandlerUsesOperationalStateFromScm(
+      HddsProtos.NodeOperationalState scmOpState, boolean replicaRemoved) throws Exception {
+    ReconStorageConfig scmStorageConfig = new ReconStorageConfig(conf, new ReconUtils());
+    final Table<DatanodeID, DatanodeDetails> nodeTable = ReconSCMDBDefinition.NODES.getTable(store);
+    try (ReconNodeManager reconNodeManager = new ReconNodeManager(conf, scmStorageConfig, new EventQueue(),
+        new NetworkTopologyImpl(conf), nodeTable, versionManager, reconContext)) {
+      DatanodeDetails datanodeDetails = randomDatanodeDetails();
+      reconNodeManager.register(datanodeDetails, null, null);
+      final ContainerID containerID = ContainerID.valueOf(1);
+      reconNodeManager.addContainer(datanodeDetails, containerID);
+      final ContainerReplica replica = ContainerReplica.newBuilder()
+          .setContainerID(containerID)
+          .setContainerState(ContainerReplicaProto.State.CLOSED)
+          .setDatanodeDetails(datanodeDetails)
+          .build();
+      ContainerManager containerManager = mock(ContainerManager.class);
+      when(containerManager.getContainer(containerID)).thenReturn(new ContainerInfo.Builder()
+          .setContainerID(1)
+          .setState(HddsProtos.LifeCycleState.CLOSED)
+          .setReplicationConfig(RatisReplicationConfig.getInstance(HddsProtos.ReplicationFactor.THREE))
+          .build());
+      when(containerManager.getContainerReplicas(containerID)).thenReturn(Collections.singleton(replica));
+      StorageContainerServiceProvider scmClient = mock(StorageContainerServiceProvider.class);
+      if (scmOpState == null) {
+        when(scmClient.getNodes()).thenThrow(new IOException("SCM is not reachable"));
+      } else {
+        when(scmClient.getNodes()).thenReturn(Collections.singletonList(HddsProtos.Node.newBuilder()
+            .setNodeID(datanodeDetails.getProtoBufMessage())
+            .addNodeOperationalStates(scmOpState)
+            .addNodeStates(HddsProtos.NodeState.DEAD)
+            .build()));
+      }
+      // The node stopped before its heartbeat could tell Recon that it is IN_MAINTENANCE.
+      reconNodeManager.getNode(datanodeDetails.getID())
+          .setNodeStatus(NodeStatus.valueOf(ENTERING_MAINTENANCE, HddsProtos.NodeState.DEAD));
+
+      PipelineSyncTask pipelineSyncTask = mock(PipelineSyncTask.class);
+      ReconDeadNodeHandler deadNodeHandler = new ReconDeadNodeHandler(reconNodeManager, mock(PipelineManager.class),
+          containerManager, scmClient, mock(ReconScmTask.class), pipelineSyncTask);
+      deadNodeHandler.onMessage(datanodeDetails, mock(EventPublisher.class));
+
+      verify(containerManager, times(replicaRemoved ? 1 : 0)).removeContainerReplica(containerID, replica);
+      // Without an answer from SCM the pipeline sync is skipped, it would only wait for SCM again.
+      verify(pipelineSyncTask, times(scmOpState == null ? 0 : 1)).initializeAndRunTask();
+    }
+  }
+
+  private static Stream<Arguments> deadNodeOperationalStatesFromScm() {
+    return Stream.of(
+        Arguments.of(IN_MAINTENANCE, false),
+        Arguments.of(IN_SERVICE, true),
+        Arguments.of(null, true));
   }
 
   private static Stream<Arguments> reconDatanodeVersionCombinations() {

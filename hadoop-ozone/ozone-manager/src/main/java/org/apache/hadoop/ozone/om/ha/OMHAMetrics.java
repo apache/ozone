@@ -25,8 +25,10 @@ import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.annotation.Metrics;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.Interns;
-import org.apache.hadoop.metrics2.lib.MetricsRegistry;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
+import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer.RaftServerStatus;
+import org.apache.hadoop.ozone.util.MetricUtil;
 
 /**
  * Class to maintain metrics and info related to OM HA.
@@ -35,98 +37,65 @@ import org.apache.hadoop.ozone.OzoneConsts;
 public final class OMHAMetrics implements MetricsSource {
 
   public static final String SOURCE_NAME = OMHAMetrics.class.getSimpleName();
-  private final OMHAMetricsInfo omhaMetricsInfo = new OMHAMetricsInfo();
-  private MetricsRegistry metricsRegistry;
+  private static final MetricsInfo OZONE_MANAGER_HA_LEADER_STATE =
+      Interns.info("OzoneManagerHALeaderState", "Leader active state of OzoneManager node (1 leader, 0 follower)");
+  private static final MetricsInfo NODE_ID = Interns.info("NodeId", "OM node Id");
 
-  private String currNodeId;
-  private String leaderId;
+  private final String sourceName;
+  private final String currNodeId;
+  private final OzoneManagerRatisServer ratisServer;
 
-  /**
-   * Private nested class to hold the values
-   * of MetricsInfo for OMHAMetrics.
-   */
-  private static final class OMHAMetricsInfo {
-
-    private static final MetricsInfo OZONE_MANAGER_HA_LEADER_STATE =
-        Interns.info("OzoneManagerHALeaderState",
-            "Leader active state of OzoneManager node (1 leader, 0 follower)");
-
-    private static final MetricsInfo NODE_ID =
-        Interns.info("NodeId", "OM node Id");
-
-    private int ozoneManagerHALeaderState;
-    private String nodeId;
-
-    OMHAMetricsInfo() {
-      this.ozoneManagerHALeaderState = 0;
-      this.nodeId = "";
-    }
-
-    public int getOzoneManagerHALeaderState() {
-      return ozoneManagerHALeaderState;
-    }
-
-    public void setOzoneManagerHALeaderState(int ozoneManagerHALeaderState) {
-      this.ozoneManagerHALeaderState = ozoneManagerHALeaderState;
-    }
-
-    public String getNodeId() {
-      return nodeId;
-    }
-
-    public void setNodeId(String nodeId) {
-      this.nodeId = nodeId;
-    }
-  }
-
-  private OMHAMetrics(String currNodeId, String leaderId) {
+  private OMHAMetrics(String sourceName, String currNodeId, OzoneManagerRatisServer ratisServer) {
+    this.sourceName = sourceName;
     this.currNodeId = currNodeId;
-    this.leaderId = leaderId;
-    this.metricsRegistry = new MetricsRegistry(SOURCE_NAME);
+    this.ratisServer = ratisServer;
   }
 
   /**
    * Create and return OMHAMetrics instance.
+   * @param omServiceId OM service ID, used only to make the source name unique in a mini cluster.
+   * @param omNodeId OM node ID, reported as the NodeId tag and also used in the source name in a mini cluster.
+   * @param ratisServer checked for the current OM's leadership each time the metrics are read.
    * @return OMHAMetrics
    */
-  public static OMHAMetrics create(
-      String nodeId, String leaderId) {
-    OMHAMetrics metrics = new OMHAMetrics(nodeId, leaderId);
+  public static OMHAMetrics create(String omServiceId, String omNodeId, OzoneManagerRatisServer ratisServer) {
+    String sourceName = MetricUtil.getMetricsSourceName(SOURCE_NAME, omServiceId, omNodeId);
+    OMHAMetrics metrics = new OMHAMetrics(sourceName, omNodeId, ratisServer);
     return DefaultMetricsSystem.instance()
-        .register(SOURCE_NAME, "Metrics for OM HA", metrics);
+        .register(sourceName, "Metrics for OM HA", metrics);
   }
 
   /**
    * Unregister the metrics instance.
    */
-  public static void unRegister() {
-    DefaultMetricsSystem.instance().unregisterSource(SOURCE_NAME);
+  public void unRegister() {
+    DefaultMetricsSystem.instance().unregisterSource(sourceName);
   }
 
   @Override
-  public synchronized void getMetrics(MetricsCollector collector, boolean all) {
+  public void getMetrics(MetricsCollector collector, boolean all) {
 
     MetricsRecordBuilder recordBuilder = collector.addRecord(SOURCE_NAME);
 
-    // Check current node state (1 leader, 0 follower)
-    int state = currNodeId.equals(leaderId) ? 1 : 0;
-    omhaMetricsInfo.setNodeId(currNodeId);
-    omhaMetricsInfo.setOzoneManagerHALeaderState(state);
-
     recordBuilder
-        .tag(OMHAMetricsInfo.NODE_ID, currNodeId)
-        .addGauge(OMHAMetricsInfo.OZONE_MANAGER_HA_LEADER_STATE, state);
+        .tag(NODE_ID, currNodeId)
+        .addGauge(OZONE_MANAGER_HA_LEADER_STATE, getOmhaInfoOzoneManagerHALeaderState());
 
     recordBuilder.endRecord();
   }
 
   @VisibleForTesting
   public String getOmhaInfoNodeId() {
-    return omhaMetricsInfo.getNodeId();
+    return currNodeId;
   }
 
+  /**
+   * @return the current node state (1 leader, 0 follower).
+   */
   @VisibleForTesting
   public int getOmhaInfoOzoneManagerHALeaderState() {
-    return omhaMetricsInfo.getOzoneManagerHALeaderState();
+    RaftServerStatus leaderStatus = ratisServer.getLeaderStatus();
+    return leaderStatus == RaftServerStatus.LEADER_AND_READY || leaderStatus == RaftServerStatus.LEADER_AND_NOT_READY
+        ? 1 : 0;
   }
 }

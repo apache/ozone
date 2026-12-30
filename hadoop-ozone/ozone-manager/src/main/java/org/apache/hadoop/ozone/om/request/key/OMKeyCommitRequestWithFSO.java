@@ -28,7 +28,6 @@ import java.nio.file.InvalidPathException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
@@ -51,7 +50,6 @@ import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeyCommitResponseWithFSO;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyRequest;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CommitKeyResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
@@ -248,12 +246,17 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
           Long.parseLong(keyToDelete.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID)));
       OmKeyInfo openKeyToDelete = OMFileRequest.getOmKeyInfoFromFileTable(true,
           omMetadataManager, prepared.dbOpenKeyToDeleteKey, keyName);
-      openKeyToDelete = openKeyToDelete.toBuilder()
-          .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
-          .setUpdateID(trxnLogIndex)
-          .build();
-      openKeyToDelete.setModificationTime(Time.now());
-      prepared.openKeyToDelete = openKeyToDelete;
+      if (openKeyToDelete != null) {
+        openKeyToDelete = openKeyToDelete.toBuilder()
+            .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
+            .setUpdateID(trxnLogIndex)
+            .build();
+        openKeyToDelete.setModificationTime(Time.now());
+        prepared.openKeyToDelete = openKeyToDelete;
+      } else {
+        LOG.warn("Potentially inconsistent DB state: open key not found with dbOpenKey '{}'",
+            prepared.dbOpenKeyToDeleteKey);
+      }
       // The cache write for this overwritten open key is deferred to the Phase 2 mutation tail, so it
       // happens under the narrowed bucket write lock with the other mutations.
     }
@@ -340,7 +343,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     OmBucketInfo omBucketInfo = getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
 
     // Deferred from Phase 1: mark the overwritten hsync open key, under the lock with the rest.
-    if (prepared.isOverwrittenHsyncKey) {
+    if (prepared.openKeyToDelete != null) {
       OMFileRequest.addOpenFileTableCacheEntry(omMetadataManager,
           prepared.dbOpenKeyToDeleteKey, prepared.openKeyToDelete, keyName, trxnLogIndex);
     }
@@ -394,9 +397,8 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     omMetadataManager.getBucketTable().addCacheEntry(
         omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);
 
-    omResponse.setCommitKeyResponse(CommitKeyResponse.newBuilder()
-        .setModificationTime(commitKeyArgs.getModificationTime())
-        .build());
+    omResponse.setCommitKeyResponse(getCommitKeyResponse(ozoneManager, commitKeyArgs, prepared.omKeyInfo,
+        needsLifecycleExpiration(isHSync, isRecovery)));
 
     return new OMKeyCommitResponseWithFSO(omResponse.build(),
         prepared.omKeyInfo, prepared.dbFileKey, prepared.dbOpenFileKey, omBucketInfo.copyObject(),
@@ -445,9 +447,9 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
       // and local ID with omKeyInfo blocks'.
       // Otherwise, it causes data loss once those shared blocks are added
       // to deletedTable and processed by KeyDeletingService for deletion.
-      Pair<Map<OmKeyInfo, List<OmKeyLocationInfo>>, Integer> filteredUsedBlockCnt =
+      FilteredBlocks filteredBlocks =
           filterOutBlocksStillInUse(prepared.omKeyInfo, oldVerKeyInfo);
-      Map<OmKeyInfo, List<OmKeyLocationInfo>> blocks = filteredUsedBlockCnt.getLeft();
+      Map<OmKeyInfo, List<OmKeyLocationInfo>> blocks = filteredBlocks.blocks();
       state.correctedSpace -= blocks.entrySet().stream().mapToLong(filteredKeyBlocks ->
           filteredKeyBlocks.getValue().stream().mapToLong(block -> QuotaUtil.getReplicatedSize(
               block.getLength(), filteredKeyBlocks.getKey().getReplicationConfig())).sum()).sum();
@@ -470,7 +472,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
           state.correctedSpace);
       // Subtract the size of blocks to be overwritten.
       omBucketInfo.decrUsedNamespace(totalNamespace, true);
-      omBucketInfo.decrUsedNamespace(filteredUsedBlockCnt.getRight(), false);
+      omBucketInfo.decrUsedNamespace(filteredBlocks.emptyKeysRemoved(), false);
       omBucketInfo.decrUsedBytes(totalSize, true);
       omBucketInfo.incrUsedNamespace(1L);
     } else {

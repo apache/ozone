@@ -82,18 +82,18 @@ callback() {
 #     versions and docker compose cluster.
 ## @param The directory with a load.sh file that can be sourced to load the
 #     docker compose cluster to run the test in.
-## @param The directory of the upgrade type to run.
+## @param The execution mode of the upgrade: rolling or non-rolling.
 ## @param The version of Ozone to upgrade from.
 ## @param The version of Ozone to upgrade to.
 run_test() {
   local compose_cluster="$1"
-  local upgrade_type="$2"
+  export EXECUTION_MODE="$2"
   export OZONE_UPGRADE_FROM="$3"
   export OZONE_UPGRADE_TO="$4"
 
-  local test_dir="$_upgrade_dir/upgrades/$upgrade_type"
+  local test_dir="$_upgrade_dir/upgrades/upgrade"
   local callback_dir="$test_dir"/callbacks
-  local execution_dir="$test_dir"/execution/"$compose_cluster-$upgrade_type-${OZONE_UPGRADE_FROM}-${OZONE_UPGRADE_TO}"
+  local execution_dir="$test_dir"/execution/"$compose_cluster-$EXECUTION_MODE-${OZONE_UPGRADE_FROM}-${OZONE_UPGRADE_TO}"
   local compose_dir="$_upgrade_dir"/compose/"$compose_cluster"
   # Export variables needed by test, since it is run in a subshell.
   export OZONE_UPGRADE_CALLBACK="$callback_dir"/"$OZONE_UPGRADE_TO"/callback.sh
@@ -134,4 +134,28 @@ generate() {
 ##        see https://robotframework.org/robotframework/latest/RobotFrameworkUserGuide.html#all-command-line-options
 validate() {
   execute_robot_test "${2}" -N "${OUTPUT_NAME}-validate-${1}" -v PREFIX:"$1" ${@:3} upgrade/validate.robot
+}
+
+## @description Creates a snapshot of the bucket generated with the given prefix,
+##   reads earlier snapshots and diffs against the previous one.
+## @param The prefix of the data to be snapshotted.
+## @param The name of the snapshot to create.
+## @param The container to run the robot test in.
+## @param All remaining parameters are passed directly to the robot command.
+snapshot() {
+  # Snapshots were added in 1.4.0.
+  if [[ "$OZONE_UPGRADE_FROM" == 1.[0-3].* ]]; then
+    return
+  fi
+  execute_robot_test "${3}" -N "${OUTPUT_NAME}-snapshot-${2}" -v PREFIX:"$1" -v SNAPSHOT:"$2" ${@:4} upgrade/snapshot.robot
+}
+
+## @description Waits until the RPC port of every OM is open.
+##   wait_for_om_leader returns as soon as one OM is leader, and OM roles lists
+##   peers from config, so neither notices an OM that failed to start.
+wait_for_all_oms() {
+  local om
+  for om in $(docker-compose config --services | grep '^om'); do
+    wait_for_port "$om" 9862 120
+  done
 }

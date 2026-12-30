@@ -24,10 +24,10 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandResponseProto;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
-import org.apache.hadoop.hdds.utils.io.RandomAccessFileChannel;
+import org.apache.hadoop.ozone.container.common.helpers.ReadBlockContext;
 import org.apache.hadoop.ozone.container.common.transport.server.ratis.DispatcherContext;
-import org.apache.ratis.datastream.DataStreamObserver;
 import org.apache.ratis.statemachine.StateMachine;
+import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
 import org.apache.ratis.util.function.CheckedConsumer;
 
 /**
@@ -39,35 +39,10 @@ import org.apache.ratis.util.function.CheckedConsumer;
  * The reply from the request is dispatched to the client.
  */
 public interface ContainerDispatcher {
-  /** A ReadBlock response with its data kept outside the protobuf metadata. */
-  final class ReadBlockResponse {
-    private final ContainerCommandResponseProto response;
-    private final ByteBuffer data;
-
-    public ReadBlockResponse(ContainerCommandResponseProto response,
-        ByteBuffer data) {
-      this.response = response;
-      this.data = data;
-    }
-
-    public ContainerCommandResponseProto getResponse() {
-      return response;
-    }
-
-    public ByteBuffer getData() {
-      return data;
-    }
-  }
-
-  /** Receives the responses of {@link #streamDataReadOnly}. */
-  interface ReadBlockObserver extends DataStreamObserver<ReadBlockResponse> {
-    /**
-     * @return the buffer to read the {@code length} bytes of data of {@code response} into, from position 0, before
-     *     they are passed to {@link #onNext}. The default is a new heap buffer, which the observer may keep.
-     */
-    default ByteBuffer allocate(ContainerCommandResponseProto response, int length) {
-      return ByteBuffer.allocate(length);
-    }
+  /** A stream that reads the payload directly into its outgoing reply, after the protobuf metadata. */
+  interface ReadBlockObserver extends StreamObserver<ContainerCommandResponseProto> {
+    /** Return a buffer for the payload. Once filled, the metadata is passed to {@link #onNext}. */
+    ByteBuffer allocate(ContainerCommandResponseProto metadata, int length);
   }
 
   /**
@@ -133,8 +108,8 @@ public interface ContainerDispatcher {
    */
   default void streamDataReadOnly(
        ContainerCommandRequestProto msg,
-       ReadBlockObserver streamObserver,
-       RandomAccessFileChannel blockFile,
+       StreamObserver<ContainerCommandResponseProto> streamObserver,
+       ReadBlockContext readBlockContext,
        DispatcherContext dispatcherContext) {
     throw new UnsupportedOperationException("streamDataReadOnly not supported.");
   }

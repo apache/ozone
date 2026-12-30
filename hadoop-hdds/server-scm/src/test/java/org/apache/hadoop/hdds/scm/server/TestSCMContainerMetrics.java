@@ -25,7 +25,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableMap;
 import java.util.Map;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.metrics2.MetricsCollector;
@@ -42,15 +41,14 @@ public class TestSCMContainerMetrics {
   public void testSCMContainerMetrics() {
     SCMMXBean scmmxBean = mock(SCMMXBean.class);
 
-    Map<String, Integer> stateInfo = ImmutableMap.<String, Integer>builder()
-        .put(HddsProtos.LifeCycleState.OPEN.toString(), 2)
-        .put(HddsProtos.LifeCycleState.CLOSING.toString(), 3)
-        .put(HddsProtos.LifeCycleState.QUASI_CLOSED.toString(), 4)
-        .put(HddsProtos.LifeCycleState.CLOSED.toString(), 5)
-        .put(HddsProtos.LifeCycleState.DELETING.toString(), 6)
-        .put(HddsProtos.LifeCycleState.DELETED.toString(), 7)
-        .put(HddsProtos.LifeCycleState.RECOVERING.toString(), 8)
-        .build();
+    Map<String, Integer> stateInfo = Map.of(
+        HddsProtos.LifeCycleState.OPEN.toString(), 2,
+        HddsProtos.LifeCycleState.CLOSING.toString(), 3,
+        HddsProtos.LifeCycleState.QUASI_CLOSED.toString(), 4,
+        HddsProtos.LifeCycleState.CLOSED.toString(), 5,
+        HddsProtos.LifeCycleState.DELETING.toString(), 6,
+        HddsProtos.LifeCycleState.DELETED.toString(), 7,
+        HddsProtos.LifeCycleState.RECOVERING.toString(), 8);
 
     when(scmmxBean.getContainerStateCount()).thenReturn(stateInfo);
 
@@ -60,7 +58,8 @@ public class TestSCMContainerMetrics {
     MetricsCollector metricsCollector = mock(MetricsCollector.class);
     when(metricsCollector.addRecord(anyString())).thenReturn(mb);
 
-    SCMContainerMetrics containerMetrics = new SCMContainerMetrics(scmmxBean);
+    SCMContainerMetrics containerMetrics =
+        new SCMContainerMetrics("SCMContainerMetrics", scmmxBean);
 
     containerMetrics.getMetrics(metricsCollector, true);
 

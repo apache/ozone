@@ -24,13 +24,13 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
-import org.apache.hadoop.hdds.client.RatisReplicationConfig;
+import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.scm.SCMCommonPlacementPolicy;
-import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.net.NetworkTopology;
 import org.apache.hadoop.hdds.scm.node.NodeManager;
@@ -54,7 +54,8 @@ public final class PipelinePlacementPolicy extends SCMCommonPlacementPolicy {
       LoggerFactory.getLogger(PipelinePlacementPolicy.class);
   private final NodeManager nodeManager;
   private final PipelineStateManager stateManager;
-  private final int datanodePipelineLimit;
+  /** Only the pipelines with this type are counted for the pipeline limit. */
+  private final ReplicationType replicationType;
   private static final int REQUIRED_RACKS = 2;
 
   public static final String MULTIPLE_RACK_PIPELINE_MSG =
@@ -69,22 +70,27 @@ public final class PipelinePlacementPolicy extends SCMCommonPlacementPolicy {
    * @param nodeManager NodeManager
    * @param stateManager PipelineStateManagerImpl
    * @param conf        Configuration
+   * @param replicationType Only the pipelines with this type are counted for the pipeline limit.
    */
-  public PipelinePlacementPolicy(final NodeManager nodeManager,
-                                 final PipelineStateManager stateManager,
-                                 final ConfigurationSource conf) {
+  public PipelinePlacementPolicy(NodeManager nodeManager, PipelineStateManager stateManager, ConfigurationSource conf,
+      ReplicationType replicationType) {
     super(nodeManager, conf);
     this.nodeManager = nodeManager;
     this.stateManager = stateManager;
-    this.datanodePipelineLimit = conf.getInt(
-        ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT,
-        ScmConfigKeys.OZONE_DATANODE_PIPELINE_LIMIT_DEFAULT);
+    this.replicationType = replicationType;
   }
 
   static int currentRatisThreePipelineCount(
       NodeManager nodeManager,
       PipelineStateManager stateManager,
       DatanodeDetails datanodeDetails) {
+    return currentPipelineCount(nodeManager, stateManager, datanodeDetails, ReplicationType.RATIS);
+  }
+
+  /** @return the number of non-closed factor THREE pipelines with the given type in the given datanode. */
+  static int currentPipelineCount(NodeManager nodeManager, PipelineStateManager stateManager,
+      DatanodeDetails datanodeDetails, ReplicationType type) {
+    final ReplicationConfig threeFactor = ReplicationConfig.fromProtoTypeAndFactor(type, ReplicationFactor.THREE);
     // Safe to cast collection's size to int
     return (int) nodeManager.getPipelines(datanodeDetails).stream()
         .map(id -> {
@@ -96,7 +102,7 @@ public final class PipelinePlacementPolicy extends SCMCommonPlacementPolicy {
             return null;
           }
         })
-        .filter(PipelinePlacementPolicy::isNonClosedRatisThreePipeline)
+        .filter(p -> p != null && p.getReplicationConfig().equals(threeFactor) && !p.isClosed())
         .count();
   }
 
@@ -104,18 +110,12 @@ public final class PipelinePlacementPolicy extends SCMCommonPlacementPolicy {
   List<DatanodeDetails> filterPipelineLimit(Iterable<DatanodeDetails> datanodes) {
     final SortedList<DatanodeDetails> sorted = new SortedList<>(DatanodeDetails.class);
     for (DatanodeDetails d : datanodes) {
-      final int count = currentRatisThreePipelineCount(nodeManager, stateManager, d);
-      if (count < nodeManager.pipelineLimit(d)) {
+      final int count = currentPipelineCount(nodeManager, stateManager, d, replicationType);
+      if (count < nodeManager.pipelineLimit(d, replicationType)) {
         sorted.add(d, count);
       }
     }
     return sorted;
-  }
-
-  private static boolean isNonClosedRatisThreePipeline(Pipeline p) {
-    return p != null && p.getReplicationConfig()
-        .equals(RatisReplicationConfig.getInstance(ReplicationFactor.THREE))
-        && !p.isClosed();
   }
 
   @Override
@@ -186,16 +186,16 @@ public final class PipelinePlacementPolicy extends SCMCommonPlacementPolicy {
     if (healthyList.size() < nodesRequired) {
       if (LOG.isDebugEnabled()) {
         LOG.debug("Unable to find enough nodes that meet the criteria that" +
-            " cannot engage in more than" + datanodePipelineLimit +
-            " pipelines. Nodes required: " + nodesRequired + " Excluded: " +
+            " cannot engage in more than the " + replicationType +
+            " pipeline limit. Nodes required: " + nodesRequired + " Excluded: " +
             excludedNodesSize + " Found:" +
             healthyList.size() + " healthy nodes count in NodeManager: " +
             initialHealthyNodesCount);
       }
       msg = String.format("Pipeline creation failed because nodes are engaged" +
               " in other pipelines and every node can only be engaged in" +
-              " max %d pipelines. Required %d. Found %d. Excluded: %d.",
-          datanodePipelineLimit, nodesRequired, healthyList.size(),
+              " limited %s pipelines. Required %d. Found %d. Excluded: %d.",
+          replicationType, nodesRequired, healthyList.size(),
           excludedNodesSize);
       throw new SCMException(msg,
           SCMException.ResultCodes.FAILED_TO_FIND_SUITABLE_NODE);

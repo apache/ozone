@@ -56,4 +56,9 @@ public class SharedTmpDirAuthorizer implements IAccessAuthorizer {
     }
     return authorizer.checkAccess(ozObject, context);
   }
+
+  @Override
+  public String generateAssumeRoleSessionPolicy(AssumeRoleRequest assumeRoleRequest) throws OMException {
+    return authorizer.generateAssumeRoleSessionPolicy(assumeRoleRequest);
+  }
 }

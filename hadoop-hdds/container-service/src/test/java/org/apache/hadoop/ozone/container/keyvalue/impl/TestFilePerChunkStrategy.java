@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import org.apache.commons.io.FileUtils;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.common.ChunkBuffer;
@@ -163,4 +164,19 @@ public class TestFilePerChunkStrategy extends CommonChunkManagerTestCases {
     assertFalse(file.exists());
   }
 
+  @Test
+  public void testReadChunkAtOffsetWithMissingChunksDirectory() throws Exception {
+    ChunkManager chunkManager = createTestSubject();
+    KeyValueContainer container = getKeyValueContainer();
+    BlockID blockID = getBlockID();
+    ChunkInfo chunkInfo = getChunkInfo();
+    chunkManager.writeChunk(container, blockID, chunkInfo, getData(), COMBINED_STAGE);
+    // Caches the chunks directory for later reads.
+    chunkManager.readChunk(container, blockID, chunkInfo, null);
+    FileUtils.deleteDirectory(new File(getKeyValueContainerData().getChunksPath()));
+
+    // A non-zero offset looks up the block first, which fails because the block was never put.
+    ChunkInfo nextChunk = new ChunkInfo(blockID.getLocalID() + ".data.1", chunkInfo.getLen(), chunkInfo.getLen());
+    assertMissingChunksDirectory(() -> chunkManager.readChunk(container, blockID, nextChunk, null));
+  }
 }

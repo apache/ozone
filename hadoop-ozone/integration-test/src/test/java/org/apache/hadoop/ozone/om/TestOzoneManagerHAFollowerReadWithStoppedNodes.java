@@ -46,7 +46,6 @@ import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFollowerReadFailoverProxyProvider;
-import org.apache.hadoop.ozone.om.ha.OMProxyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
@@ -91,13 +90,21 @@ public class TestOzoneManagerHAFollowerReadWithStoppedNodes extends OzoneManager
    */
   @Test
   void oneOMDown() throws Exception {
-    changeFollowerReadInitialProxy(1);
+    OzoneManager currentLeader = getCluster().getOMLeader();
+    OzoneManager stoppedOM = getCluster().getOzoneManagersList().stream()
+        .filter(om -> om != currentLeader).findFirst().get();
+    changeFollowerReadInitialProxy(stoppedOM.getOMNodeId());
 
-    getCluster().stopOzoneManager(1);
+    getCluster().stopOzoneManager(stoppedOM.getOMNodeId());
     waitForLeaderToBeReady();
 
     createVolumeTest(true);
     createKeyTest(true);
+
+    OzoneManager newLeader = getCluster().transferOMLeadershipToAnotherNode(currentLeader);
+    assertNotEquals(currentLeader, newLeader);
+    assertNotEquals(stoppedOM, newLeader);
+    assertTrue(newLeader.isRunning());
   }
 
   /**
@@ -247,6 +254,7 @@ public class TestOzoneManagerHAFollowerReadWithStoppedNodes extends OzoneManager
     // On stopping the current OM Proxy, the next connection attempt should
     // failover to another OM proxy.
     getCluster().stopOzoneManager(firstProxyNodeId);
+    waitForLeaderToBeReady();
 
     // Next request to the proxy provider should result in a failover
     objectStore.getClientProxy().listVolumes(null, null, 1000);
@@ -281,10 +289,8 @@ public class TestOzoneManagerHAFollowerReadWithStoppedNodes extends OzoneManager
     followerReadFailoverProxyProvider.changeInitialProxyForTest(stoppedFollowerNodeId);
     objectStore.getClientProxy().listVolumes(null, null, 10);
 
-    OMProxyInfo lastProxy =
-        (OMProxyInfo) followerReadFailoverProxyProvider.getLastProxy();
-    assertNotNull(lastProxy);
-    assertNotEquals(stoppedFollowerNodeId, lastProxy.getNodeId());
+    assertNotEquals(stoppedFollowerNodeId,
+        followerReadFailoverProxyProvider.getCurrentProxy().getNodeId());
   }
 
   @Test

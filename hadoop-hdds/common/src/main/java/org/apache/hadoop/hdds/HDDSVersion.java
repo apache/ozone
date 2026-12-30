@@ -42,7 +42,9 @@ public enum HDDSVersion implements ComponentVersion {
 
   ZDU(100, "Version that supports zero downtime upgrade"),
 
-  RATIS_DATASTREAM_READ_BLOCK_SUPPORT(101,
+  STREAM_PUTBLOCK_WITHOUT_RAFT(101, "PutBlock can be committed through a Ratis data stream without the Raft log."),
+
+  RATIS_DATASTREAM_READ_BLOCK_SUPPORT(102,
       "This version supports Ratis DataStream ReadBlock, including group-independent reads for closed containers."),
 
   UNKNOWN_VERSION(-1, "Used when a version cannot be deserialized to any version recognized by this" +

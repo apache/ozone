@@ -509,7 +509,8 @@ class TestRatisDataStreamBlockInputStream {
     final OzoneClientConfig config = new OzoneClientConfig();
     config.setChecksumVerify(verifyChecksum);
     config.setRatisStreamReadWindowSize(window);
-    return new RatisDataStreamBlockInputStream(blockID, blockLength, pipeline, null, factory, config);
+    BlockLocationInfo blockInfo = new BlockLocationInfo.Builder().setBlockID(blockID).setLength(blockLength).build();
+    return new RatisDataStreamBlockInputStream(blockInfo, pipeline, null, factory, null, config);
   }
 
   private static byte[] block(int length) {

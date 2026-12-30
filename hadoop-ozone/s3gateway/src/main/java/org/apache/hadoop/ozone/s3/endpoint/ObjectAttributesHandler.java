@@ -60,8 +60,8 @@ import org.slf4j.LoggerFactory;
  * <p>For general-purpose buckets, individual {@code Part} elements under {@code ObjectParts}
  * are omitted unless an additional checksum is stored on the object, matching AWS S3 behavior.
  * For FSO layout buckets (Ozone directory buckets), {@code Part} elements are always returned,
- * matching AWS S3 directory-bucket behavior. Object versioning ({@code versionId}) and
- * SSE-C encryption headers are also not supported and are silently ignored.
+ * matching AWS S3 directory-bucket behavior. Object versioning ({@code versionId}) is not supported and is
+ * ignored. SSE-C encryption headers are not supported either, and are rejected with {@code NotImplemented}.
  *
  * <p>See https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectAttributes.html
  */
@@ -124,6 +124,7 @@ class ObjectAttributesHandler extends ObjectOperationHandler {
     }
 
     context.setAction(S3GAction.GET_OBJECT_ATTRIBUTES);
+    ServerSideEncryption.rejectCustomerKey(getHeaders(), keyPath);
 
     final long startNanos = context.getStartNanos();
     try {
@@ -243,9 +244,8 @@ class ObjectAttributesHandler extends ObjectOperationHandler {
    * multipart object, including per-part sizes and optional pagination.
    *
    * <p>When {@code x-amz-max-parts} is omitted, the page size defaults to 1000, matching ListParts.
-   * Part numbers and sizes are paginated over the actual part numbers from OM, which may be
-   * non-contiguous. {@code TotalPartsCount} follows the block-derived part count when it differs
-   * from the ETag suffix.
+   * Pagination uses the same one-based part positions as GET and HEAD.
+   * {@code TotalPartsCount} follows the block-derived part count when it differs from the ETag suffix.
    *
    * <p>For general-purpose buckets, individual {@code Part} elements are returned only when the
    * object has a stored AWS additional checksum in key metadata; otherwise only {@code ObjectParts}

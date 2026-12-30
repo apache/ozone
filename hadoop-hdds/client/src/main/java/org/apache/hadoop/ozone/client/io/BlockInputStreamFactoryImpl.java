@@ -20,9 +20,12 @@ package org.apache.hadoop.ozone.client.io;
 import static org.apache.hadoop.hdds.HDDSVersion.RATIS_DATASTREAM_READ_BLOCK_SUPPORT;
 import static org.apache.hadoop.hdds.HDDSVersion.STREAM_BLOCK_SUPPORT;
 
+import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.apache.hadoop.hdds.HDDSVersion;
@@ -58,15 +61,36 @@ public class BlockInputStreamFactoryImpl implements BlockInputStreamFactory {
         ecReconstructExecutorSupplier);
   }
 
+  /**
+   * @param ecParallelReadExecutorSupplier executor for reading the cells of a healthy EC block in parallel, or
+   *     null to always read them one at a time
+   */
+  public static BlockInputStreamFactory getInstance(
+      ByteBufferPool byteBufferPool,
+      Supplier<ExecutorService> ecReconstructExecutorSupplier,
+      Supplier<ExecutorService> ecParallelReadExecutorSupplier) {
+    return new BlockInputStreamFactoryImpl(byteBufferPool,
+        ecReconstructExecutorSupplier, ecParallelReadExecutorSupplier);
+  }
+
   public BlockInputStreamFactoryImpl() {
-    this(new ElasticByteBufferPool(), Executors::newSingleThreadExecutor);
+    // These executors have no external owner. Retire idle workers as well as allowing JVM shutdown.
+    this(new ElasticByteBufferPool(), () -> new ThreadPoolExecutor(0, 1, 60, TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>(), new ThreadFactoryBuilder()
+            .setNameFormat("EC-reconstruction-%d").setDaemon(true).build()));
   }
 
   public BlockInputStreamFactoryImpl(ByteBufferPool byteBufferPool,
       Supplier<ExecutorService> ecReconstructExecutorSupplier) {
+    this(byteBufferPool, ecReconstructExecutorSupplier, null);
+  }
+
+  public BlockInputStreamFactoryImpl(ByteBufferPool byteBufferPool,
+      Supplier<ExecutorService> ecReconstructExecutorSupplier,
+      Supplier<ExecutorService> ecParallelReadExecutorSupplier) {
     this.ecBlockStreamFactory =
         ECBlockInputStreamFactoryImpl.getInstance(this, byteBufferPool,
-            ecReconstructExecutorSupplier);
+            ecReconstructExecutorSupplier, ecParallelReadExecutorSupplier);
   }
 
   /**
@@ -95,17 +119,11 @@ public class BlockInputStreamFactoryImpl implements BlockInputStreamFactory {
     } else if (config.isRatisStreamReadBlock()
         && repConfig.getReplicationType().equals(HddsProtos.ReplicationType.RATIS)
         && pipeline.getType().equals(HddsProtos.ReplicationType.RATIS)
-        && allDataNodesSupport(pipeline,
-            RATIS_DATASTREAM_READ_BLOCK_SUPPORT)
-        && pipeline.getNodes().stream().allMatch(dn ->
-            dn.hasPort(DatanodeDetails.Port.Name.RATIS_DATASTREAM))) {
-      return new RatisDataStreamBlockInputStream(blockInfo.getBlockID(),
-          blockInfo.getLength(), pipeline, token, xceiverFactory,
-          config);
-    } else if (config.isStreamReadBlock()
-        && allDataNodesSupport(pipeline, STREAM_BLOCK_SUPPORT)) {
-      return new StreamBlockInputStream(blockInfo.getBlockID(), blockInfo.getLength(), pipeline, token, xceiverFactory,
-          refreshFunction, config);
+        && allDataNodesSupport(pipeline, RATIS_DATASTREAM_READ_BLOCK_SUPPORT)
+        && pipeline.getNodes().stream().allMatch(dn -> dn.hasPort(DatanodeDetails.Port.Name.RATIS_DATASTREAM))) {
+      return new RatisDataStreamBlockInputStream(blockInfo, pipeline, token, xceiverFactory, refreshFunction, config);
+    } else if (config.isStreamReadBlock() && allDataNodesSupport(pipeline, STREAM_BLOCK_SUPPORT)) {
+      return new StreamBlockInputStream(blockInfo, pipeline, token, xceiverFactory, refreshFunction, config);
     } else {
       return new BlockInputStream(blockInfo,
           pipeline, token, xceiverFactory, refreshFunction,

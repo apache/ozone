@@ -360,9 +360,8 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
 
     scmHANodeDetails = SCMHANodeDetails.loadSCMHAConfig(conf, scmStorageConfig);
 
-    initMetrics();
-    initPerfMetrics();
-
+    // Check storage state before registering any metrics, so that a failed
+    // construction does not leak registered metrics sources.
     if (scmStorageConfig.getState() != StorageState.INITIALIZED) {
       String errMsg = "Please make sure you have run 'ozone scm --init' " +
           "command to generate all the required metadata to " +
@@ -373,6 +372,9 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
       throw new SCMException("SCM not initialized due to storage config " +
           "failure.", ResultCodes.SCM_NOT_INITIALIZED);
     }
+
+    initMetrics();
+    initPerfMetrics();
 
     // Initialize Ratis if needed.
     // This is for the clusters which got upgraded from older version of Ozone.
@@ -739,9 +741,11 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     if (configurator.getScmNodeManager() != null) {
       scmNodeManager = configurator.getScmNodeManager();
     } else {
-      scmNodeManager = new SCMNodeManager(conf, scmStorageConfig, eventQueue,
+      final SCMNodeManager nodeManager = new SCMNodeManager(conf, scmStorageConfig, eventQueue,
           clusterMap, scmContext, versionManager,
           this::resolveNodeLocation);
+      reconfigurationHandler.register(nodeManager.getChainedPipelineConfig());
+      scmNodeManager = nodeManager;
     }
 
     placementMetrics = SCMContainerPlacementMetrics.create();
@@ -767,7 +771,8 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
               eventQueue,
               scmContext,
               serviceManager,
-              systemClock
+              systemClock,
+              versionManager
               );
     }
 
@@ -1274,7 +1279,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     if (state != StorageState.INITIALIZED) {
       try {
         if (clusterId != null && !clusterId.isEmpty()) {
-          // clusterId must be an UUID
+          // clusterId must be a UUID
           Objects.requireNonNull(UUID.fromString(clusterId), "clusterId UUID == null");
           scmStorageConfig.setClusterId(clusterId);
         }
@@ -1401,7 +1406,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
    * Initialize SCM metrics.
    */
   public void initMetrics() {
-    metrics = SCMMetrics.create(configuration);
+    metrics = SCMMetrics.create(getScmId(), configuration);
   }
 
   /**
@@ -1454,7 +1459,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
   }
 
   private void registerMetricsSource(SCMMXBean scmMBean) {
-    scmContainerMetrics = SCMContainerMetrics.create(scmMBean);
+    scmContainerMetrics = SCMContainerMetrics.create(getScmId(), scmMBean);
   }
 
   private void unregisterMXBean() {
@@ -1534,17 +1539,23 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
    */
   @Override
   public void start() throws IOException {
+    // If the SCM stopped during a snapshot install after the DB was replaced, the VERSION file is behind the DB, and
+    // the finalization included in the snapshot is not in the Raft log to be replayed.
+    versionManager.finalizeFromDBIfRequired(scmMetadataStore.getMetaTable());
     if (LOG.isInfoEnabled()) {
       LOG.info(buildRpcServerStartMessage(
           "StorageContainerLocationProtocol RPC server",
           getClientRpcAddress()));
     }
 
+    scmHAMetrics = SCMHAMetrics.create(getScmId(), scmContext,
+        scmHAManager.asSCMHADBTransactionBuffer());
     scmHAManager.start();
 
     ms = HddsServerUtil
         .initializeMetrics(configuration, "StorageContainerManager");
 
+    containerExportManager.start();
     getClientProtocolServer().start();
 
     if (LOG.isInfoEnabled()) {
@@ -1575,7 +1586,6 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
 
     scmBlockManager.start();
     leaseManager.start();
-    containerExportManager.start();
 
     try {
       httpServer = new StorageContainerManagerHttpServer(configuration, this);
@@ -1586,9 +1596,6 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     }
 
     setStartTime();
-
-    RaftPeerId leaderId = getScmHAManager().getRatisServer().getLeaderId();
-    scmHAMetricsUpdate(Objects.toString(leaderId, null));
 
     if (scmCertificateClient != null) {
       // In case root CA certificate is rotated during this SCM is offline
@@ -1744,7 +1751,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     }
 
     if (scmHAMetrics != null) {
-      SCMHAMetrics.unRegister();
+      scmHAMetrics.unRegister();
     }
 
     IOUtils.cleanupWithLogger(LOG, pipelineManager);
@@ -1799,7 +1806,7 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
   @Override
   public void shutDown(String message) {
     stop();
-    ExitUtils.terminate(0, message, LOG);
+    ExitUtils.terminate(1, message, LOG);
   }
 
   public boolean isStopped() {
@@ -2343,13 +2350,6 @@ public final class StorageContainerManager extends ServiceRuntimeInfoImpl
     }
     return getScmHAManager().getRatisServer().getDivision()
         .getGroup().getPeer(RaftPeerId.valueOf(scmId)) != null;
-  }
-
-  public void scmHAMetricsUpdate(String leaderId) {
-    // unregister, in case metrics already exist
-    // so that the metric tags will get updated.
-    SCMHAMetrics.unRegister();
-    scmHAMetrics = SCMHAMetrics.create(getScmId(), leaderId);
   }
 
   @Override

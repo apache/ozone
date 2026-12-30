@@ -46,7 +46,8 @@ import org.apache.hadoop.ozone.client.io.BlockDataStreamOutputEntry;
 import org.apache.hadoop.ozone.client.io.KeyInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneDataStreamOutput;
 import org.apache.hadoop.ozone.container.OzoneTestHelper;
-import org.apache.hadoop.ozone.container.common.transport.server.XceiverServerSpi;
+import org.apache.hadoop.ozone.container.common.transport.server.ratis.XceiverServerRatis;
+import org.apache.hadoop.ozone.container.ozoneimpl.OzoneContainer;
 import org.apache.hadoop.ozone.om.BucketForTesting;
 import org.apache.ratis.util.SizeInBytes;
 import org.junit.jupiter.api.Test;
@@ -177,13 +178,13 @@ public class TestRatisDataStreamReadBlock {
       List<Pipeline> pipelines) throws Exception {
     for (Pipeline pipeline : pipelines) {
       for (DatanodeDetails dn : pipeline.getNodes()) {
-        final XceiverServerSpi server = cluster.getHddsDatanodes()
-            .get(cluster.getHddsDatanodeIndex(dn)).getDatanodeStateMachine()
-            .getContainer().getWriteChannel();
-        if (server.isExist(pipeline.getId().getProtobuf())) {
-          server.removeGroup(pipeline.getId().getProtobuf());
+        final OzoneContainer container = cluster.getHddsDatanodes().get(cluster.getHddsDatanodeIndex(dn))
+            .getDatanodeStateMachine().getContainer();
+        final XceiverServerRatis server = assertInstanceOf(XceiverServerRatis.class, container.getWriteChannel());
+        if (server.isExist(pipeline.getId())) {
+          server.removeGroup(pipeline.getId().getGroupId(), container.getTlsClientConfig());
         }
-        assertFalse(server.isExist(pipeline.getId().getProtobuf()));
+        assertFalse(server.isExist(pipeline.getId()));
       }
     }
   }

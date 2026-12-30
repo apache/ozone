@@ -27,8 +27,8 @@ import java.security.MessageDigest;
 import java.time.ZonedDateTime;
 import java.util.HashMap;
 import java.util.Map;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.ozone.s3.signature.AWSSignatureProcessor.LowerCaseKeyStringMap;
-import org.apache.kerby.util.Hex;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -325,7 +325,7 @@ public class TestAuthorizationV4QueryParser {
     assertEquals("AWS4-HMAC-SHA256\n"
         + DATETIME + "\n"
         + CREDENTIAL_DATE + "/us-east-1/s3/aws4_request\n"
-        + Hex.encode(md.digest()).toLowerCase(),
+        + Hex.encodeHexString(md.digest()),
         stringToSign);
   }
 

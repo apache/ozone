@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.container.keyvalue;
 
 import static org.apache.hadoop.hdds.HddsConfigKeys.OZONE_METADATA_DIRS;
 import static org.apache.hadoop.hdds.protocol.MockDatanodeDetails.randomDatanodeDetails;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.RATIS;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.HDDS_DATANODE_DIR_KEY;
 import static org.apache.hadoop.ozone.container.common.ContainerTestUtils.WRITE_STAGE;
 import static org.apache.hadoop.ozone.container.common.ContainerTestUtils.createDbInstancesForTestIfNeeded;
@@ -178,7 +179,7 @@ public class TestReconcileChunksPerBlockHoleBcsId {
                 .setContainerType(ContainerProtos.ContainerType.KeyValueContainer)
                 .build())
             .build();
-    handler.handleCreateContainer(createRequest, null);
+    handler.handleCreateContainer(createRequest, null, RATIS);
     KeyValueContainer kvContainer =
         (KeyValueContainer) containerSet.getContainer(CONTAINER_ID);
 

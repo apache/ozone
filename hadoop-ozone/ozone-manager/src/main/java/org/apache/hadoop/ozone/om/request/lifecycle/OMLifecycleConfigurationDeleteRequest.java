@@ -21,7 +21,6 @@ import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.B
 
 import java.io.IOException;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -32,6 +31,7 @@ import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
@@ -75,7 +75,7 @@ public class OMLifecycleConfigurationDeleteRequest extends OMClientRequest {
 
     // Resolve bucket link and check ACLs
     ResolvedBucket resolvedBucket = ozoneManager.resolveBucketLink(
-        Pair.of(volumeName, bucketName), this);
+        new VolumeBucket(volumeName, bucketName), this);
 
     if (ozoneManager.getAclsEnabled()) {
       checkAclPermission(ozoneManager, resolvedBucket.realVolume(), resolvedBucket.realBucket());
@@ -136,6 +136,8 @@ public class OMLifecycleConfigurationDeleteRequest extends OMClientRequest {
 
       // Update table cache.
       metadataManager.getLifecycleConfigurationTable().addCacheEntry(
+          new CacheKey<>(bucketKey), CacheValue.get(transactionLogIndex));
+      metadataManager.getLifecycleScanStateTable().addCacheEntry(
           new CacheKey<>(bucketKey), CacheValue.get(transactionLogIndex));
 
       omResponse.setDeleteLifecycleConfigurationResponse(

@@ -28,7 +28,6 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.STS_UNSUPPORTED_
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.STS_VALIDATION_ERROR;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.collect.ImmutableSet;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.time.Instant;
@@ -98,7 +97,7 @@ public class S3STSEndpoint extends S3STSEndpointBase {
 
   private static final String SIGV4_PARAM_PREFIX = "X-Amz-";
 
-  private static final Set<String> ASSUME_ROLE_ALLOWED_PARAMS = ImmutableSet.of(
+  private static final Set<String> ASSUME_ROLE_ALLOWED_PARAMS = Set.of(
       "Action", "RoleArn", "RoleSessionName", "DurationSeconds", "Version", "Policy");
 
   private static final String POLICY_ARNS_MEMBER_PREFIX = "PolicyArns.member.";
@@ -106,7 +105,7 @@ public class S3STSEndpoint extends S3STSEndpointBase {
   private static final String TAGS_MEMBER_PREFIX = "Tags.member.";
   private static final String TRANSITIVE_TAG_KEYS_MEMBER_PREFIX = "TransitiveTagKeys.member.";
 
-  private static final Set<String> AWS_VALID_ASSUME_ROLE_OPTIONAL_PARAMS = ImmutableSet.of(
+  private static final Set<String> AWS_VALID_ASSUME_ROLE_OPTIONAL_PARAMS = Set.of(
       "ExternalId", "SerialNumber", "SourceIdentity", "TokenCode");
 
   // JAXBContext is relatively expensive to create and is threadsafe, so cache and reuse
@@ -124,9 +123,17 @@ public class S3STSEndpoint extends S3STSEndpointBase {
   @Inject
   private RequestIdentifier requestIdentifier;
 
+  @Inject
+  private S3STSDurationConfig stsDurationConfig;
+
   @VisibleForTesting
   public void setRequestIdentifier(RequestIdentifier requestIdentifier) {
     this.requestIdentifier = requestIdentifier;
+  }
+
+  @VisibleForTesting
+  public void setS3STSDurationConfig(S3STSDurationConfig config) {
+    this.stsDurationConfig = config;
   }
 
   /**
@@ -225,7 +232,7 @@ public class S3STSEndpoint extends S3STSEndpointBase {
     int duration = S3STSUtils.DEFAULT_DURATION_SECONDS;
     String durationValidationError = null;
     try {
-      duration = S3STSUtils.validateDuration(durationSeconds);
+      duration = S3STSUtils.validateDuration(durationSeconds, stsDurationConfig.getMinDurationSeconds());
     } catch (OMException e) {
       durationValidationError = e.getMessage();
     }

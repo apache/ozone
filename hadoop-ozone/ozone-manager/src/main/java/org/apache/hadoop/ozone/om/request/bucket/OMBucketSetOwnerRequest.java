@@ -28,6 +28,7 @@ import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
+import org.apache.hadoop.ozone.om.OzoneConfigUtil;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
@@ -65,6 +66,19 @@ public class OMBucketSetOwnerRequest extends OMClientRequest {
       throws IOException {
     final OMRequest omRequest = super.preExecute(ozoneManager);
 
+    if (ozoneManager.getAclsEnabled()) {
+      final BucketArgs bucketArgs = omRequest.getSetBucketPropertyRequest().getBucketArgs();
+      try {
+        checkAcls(ozoneManager, OzoneObj.ResourceType.BUCKET,
+            OzoneObj.StoreType.OZONE, IAccessAuthorizer.ACLType.WRITE_ACL,
+            bucketArgs.getVolumeName(), bucketArgs.getBucketName(), null);
+      } catch (IOException ex) {
+        markForAudit(ozoneManager.getAuditLogger(), buildAuditMessage(OMAction.SET_OWNER,
+            OmBucketArgs.getFromProtobuf(bucketArgs).toAuditMap(), ex, omRequest.getUserInfo()));
+        throw ex;
+      }
+    }
+
     long modificationTime = Time.now();
     OzoneManagerProtocolProtos.SetBucketPropertyRequest.Builder
         setBucketPropertyRequestBuilder = omRequest
@@ -97,7 +111,7 @@ public class OMBucketSetOwnerRequest extends OMClientRequest {
     omMetrics.incNumBucketUpdates();
 
     BucketArgs bucketArgs = setBucketPropertyRequest.getBucketArgs();
-    OmBucketArgs omBucketArgs = OmBucketArgs.getFromProtobuf(bucketArgs);
+    OmBucketArgs omBucketArgs = null;
 
     String volumeName = bucketArgs.getVolumeName();
     String bucketName = bucketArgs.getBucketName();
@@ -110,12 +124,11 @@ public class OMBucketSetOwnerRequest extends OMClientRequest {
     boolean acquiredBucketLock = false, success = true;
     OMClientResponse omClientResponse = null;
     try {
-      // check Acl
-      if (ozoneManager.getAclsEnabled()) {
-        checkAcls(ozoneManager, OzoneObj.ResourceType.BUCKET,
-            OzoneObj.StoreType.OZONE, IAccessAuthorizer.ACLType.WRITE_ACL,
-            volumeName, bucketName, null);
+      // Parse here, so that an invalid replication config fails the request
+      if (bucketArgs.hasDefaultReplicationConfig()) {
+        OzoneConfigUtil.toDefaultReplicationConfig(bucketArgs.getDefaultReplicationConfig());
       }
+      omBucketArgs = OmBucketArgs.getFromProtobuf(bucketArgs);
 
       // acquire lock.
       mergeOmLockDetails(omMetadataManager.getLock().acquireWriteLock(
@@ -183,7 +196,7 @@ public class OMBucketSetOwnerRequest extends OMClientRequest {
 
     // Performing audit logging outside of the lock.
     markForAudit(auditLogger, buildAuditMessage(OMAction.SET_OWNER,
-        omBucketArgs.toAuditMap(), exception, userInfo));
+        omBucketArgs == null ? null : omBucketArgs.toAuditMap(), exception, userInfo));
 
     // return response.
     if (success) {

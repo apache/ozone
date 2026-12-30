@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Supplier;
 import org.apache.hadoop.hdds.client.ContainerBlockID;
@@ -40,6 +41,7 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.storage.BufferPool;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
+import org.apache.hadoop.ozone.om.helpers.OmKeyCommitInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
@@ -84,6 +86,7 @@ public class BlockOutputStreamEntryPool implements KeyMetadataAware {
   private final BufferPool bufferPool;
   private OmMultipartCommitUploadPartInfo commitUploadPartInfo;
   private long modificationTime;
+  private OmKeyCommitInfo commitInfo;
   private final long openID;
   private final ExcludeList excludeList;
   private final ContainerClientMetrics clientMetrics;
@@ -182,38 +185,23 @@ public class BlockOutputStreamEntryPool implements KeyMetadataAware {
    * where the blocks of the key have been written.
    * @return the location info list of written blocks.
    */
-  @VisibleForTesting
-  public List<OmKeyLocationInfo> getLocationInfoList() {
-    List<OmKeyLocationInfo> locationInfoList;
-    List<OmKeyLocationInfo> currBlocksLocationInfoList =
-        getOmKeyLocationInfos(streamEntries);
-    locationInfoList = currBlocksLocationInfoList;
-    return locationInfoList;
-  }
-
-  private List<OmKeyLocationInfo> getOmKeyLocationInfos(
-      List<BlockOutputStreamEntry> streams) {
+  List<OmKeyLocationInfo> getLocationInfoList() {
     List<OmKeyLocationInfo> locationInfoList = new ArrayList<>();
-    for (BlockOutputStreamEntry streamEntry : streams) {
+    for (BlockOutputStreamEntry streamEntry : streamEntries) {
       long length = streamEntry.getCurrentPosition();
       // Commit only those blocks to OzoneManager which are not empty
-      if (length != 0) {
+      if (length > 0) {
         OmKeyLocationInfo info =
             new OmKeyLocationInfo.Builder()
                 .setBlockID(streamEntry.getBlockID())
-                .setLength(streamEntry.getCurrentPosition())
-                .setOffset(0)
+                .setLength(length)
                 .setToken(streamEntry.getToken())
                 .setPipeline(streamEntry.getPipeline())
                 .build();
         locationInfoList.add(info);
       }
-      if (LOG.isDebugEnabled()) {
-        LOG.debug(
-            "block written " + streamEntry.getBlockID() + ", length " + length
-                + " bcsID " + streamEntry.getBlockID()
-                .getBlockCommitSequenceId());
-      }
+      LOG.debug("Block written: {} length: {}; bcsID: {}",
+          streamEntry.getBlockID(), length, streamEntry.getBlockID().getBlockCommitSequenceId());
     }
     return locationInfoList;
   }
@@ -332,7 +320,8 @@ public class BlockOutputStreamEntryPool implements KeyMetadataAware {
             omClient.commitMultipartUploadPart(buildKeyArgs(), openID);
         modificationTime = commitUploadPartInfo.getModificationTime();
       } else {
-        modificationTime = omClient.commitKey(buildKeyArgs(), openID);
+        commitInfo = omClient.commitKey(buildKeyArgs(), openID);
+        modificationTime = commitInfo.getModificationTime();
       }
     } else {
       LOG.warn("Closing KeyOutputStream, but key args is null");
@@ -426,6 +415,11 @@ public class BlockOutputStreamEntryPool implements KeyMetadataAware {
 
   public long getModificationTime() {
     return modificationTime;
+  }
+
+  /** @return what OM returned on commit, empty if the key is not committed yet or is a multipart upload part */
+  public Optional<OmKeyCommitInfo> getCommitInfo() {
+    return Optional.ofNullable(commitInfo);
   }
 
   public ExcludeList getExcludeList() {

@@ -26,6 +26,7 @@ import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
@@ -100,11 +101,10 @@ public class RatisDataStreamBlockInputStream extends StreamBlockInputStream {
   /** The size of the next read-ahead request; 0 until read-ahead starts. */
   private long readAheadSize;
 
-  public RatisDataStreamBlockInputStream(BlockID blockID, long length,
-      Pipeline pipeline, Token<OzoneBlockTokenIdentifier> token,
-      XceiverClientFactory xceiverClientFactory,
-      OzoneClientConfig config) throws IOException {
-    super(blockID, length, pipeline, token, xceiverClientFactory, null, config);
+  public RatisDataStreamBlockInputStream(BlockLocationInfo blockInfo, Pipeline pipeline,
+      Token<OzoneBlockTokenIdentifier> token, XceiverClientFactory xceiverClientFactory,
+      Function<BlockID, BlockLocationInfo> refreshFunction, OzoneClientConfig config) throws IOException {
+    super(blockInfo, pipeline, token, xceiverClientFactory, refreshFunction, config);
     this.readAheadRequestSize = Math.max(1L, config.getRatisStreamReadWindowSize() / 2);
     this.windowSize = 2 * readAheadRequestSize;
     this.initialReadAhead = Math.min(INITIAL_READ_AHEAD, readAheadRequestSize);
@@ -167,8 +167,8 @@ public class RatisDataStreamBlockInputStream extends StreamBlockInputStream {
   }
 
   @Override
-  synchronized void advancePosition(long delta, boolean preRead) {
-    super.advancePosition(delta, preRead);
+  synchronized void advancePosition(long delta) {
+    super.advancePosition(delta);
     if (dataReply != null && !dataReply.getByteBuffer().hasRemaining() && !dataReply.nextBuffer()) {
       releaseDataReply();
       if (current != null && getPos() >= current.end) {
@@ -189,6 +189,7 @@ public class RatisDataStreamBlockInputStream extends StreamBlockInputStream {
     if (!dst.hasRemaining()) {
       return 0;
     }
+    updateBlockLength();
     if (blockOffset < 0 || blockOffset >= getLength()) {
       return ExtendedInputStream.EOF;
     }

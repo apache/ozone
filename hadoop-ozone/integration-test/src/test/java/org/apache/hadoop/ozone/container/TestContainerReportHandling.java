@@ -36,7 +36,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.apache.hadoop.fs.FileUtil;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
@@ -145,8 +144,8 @@ public class TestContainerReportHandling {
       int keyCount = 0;
 
       for (TestCase testCase : delStatesAndReplication()) {
-        LifeCycleState desiredState = testCase.getLeft();
-        ReplicationInput replicationInput = testCase.getRight();
+        LifeCycleState desiredState = testCase.state();
+        ReplicationInput replicationInput = testCase.replication();
         // create a container and close it
         String key = "key" + keyCount;
         DataTestUtil.createKey(bucket, key, replicationInput.getReplicationConfig(), "Hello".getBytes(UTF_8));
@@ -218,9 +217,10 @@ public class TestContainerReportHandling {
     return locations.createLocationList();
   }
 
-  private static class TestCase extends ImmutablePair<LifeCycleState, ReplicationInput> {
-    TestCase(LifeCycleState state, ReplicationInput replication) {
-      super(state, replication);
-    }
+  /**
+   * A container state to reach paired with the replication of the key written to the container,
+   * used as a test case for reporting containers in that state.
+   */
+  private record TestCase(LifeCycleState state, ReplicationInput replication) {
   }
 }

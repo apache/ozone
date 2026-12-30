@@ -22,11 +22,14 @@ import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.api.trace.TracerProvider;
 import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
 import io.opentelemetry.context.Context;
+import io.opentelemetry.context.ContextStorage;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.context.propagation.ContextPropagators;
 import io.opentelemetry.context.propagation.TextMapGetter;
@@ -40,7 +43,9 @@ import io.opentelemetry.sdk.trace.samplers.Sampler;
 import java.lang.reflect.Proxy;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -48,6 +53,7 @@ import org.apache.ratis.util.function.CheckedRunnable;
 import org.apache.ratis.util.function.CheckedSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 /**
  * Utility class to collect all the tracing helper methods.
@@ -59,12 +65,35 @@ public final class TracingUtil {
   private static volatile boolean isInit = false;
   private static volatile boolean tracingEnabled;
   private static volatile boolean applicationAware;
+  private static volatile boolean internalTracingEnabled;
   private static Tracer tracer = OpenTelemetry.noop().getTracer("noop");
   private static volatile SdkTracerProvider sdkTracerProvider;
   private static BatchSpanProcessor batchSpanProcessor;
+  private static boolean mdcContextStorageInstalled;
+  // Application-aware mode without an application GlobalOpenTelemetry: the SDK is built for the first span with a
+  // valid parent (initPendingSdk), not at start-up. Set together under the class lock; written before being cleared.
+  private static volatile TracingConfig pendingSdkConfig;
+  private static String pendingSdkServiceName;
   public static final String GLOBAL_TRACER_NAME = "ozone";
 
   private TracingUtil() {
+  }
+
+  /**
+   * Adds the current trace and span IDs to the logging MDC.
+   * Only for Ozone services and CLIs, not the client library, so applications keep their own MDC.
+   * Must be called before OpenTelemetry {@link Context} is first used in the JVM.
+   */
+  public static synchronized void installMdcContextStorage() {
+    if (mdcContextStorageInstalled) {
+      return;
+    }
+    mdcContextStorageInstalled = true;
+    ContextStorage.addWrapper(MdcContextStorage::new);
+    if (!(ContextStorage.get() instanceof MdcContextStorage)) {
+      LOG.warn("OpenTelemetry context is already initialized, {} and {} will not be added to the logging MDC",
+          MdcContextStorage.MDC_TRACE_ID, MdcContextStorage.MDC_SPAN_ID);
+    }
   }
 
   /**
@@ -128,6 +157,7 @@ public final class TracingUtil {
 
   /**
    * This function initializes tracing, runs the command in a span, and exports spans before returning for CLI spans.
+   * Only for Ozone CLIs: it also installs the MDC context storage, see {@link #installMdcContextStorage()}.
    */
   public static <R, E extends Exception> R execute(
       String serviceName,
@@ -143,6 +173,7 @@ public final class TracingUtil {
       SpanKind spanKind,
       ConfigurationSource conf,
       CheckedSupplier<R, E> supplier) throws E {
+    installMdcContextStorage();
     initTracing(serviceName, conf);
     try {
       return executeInNewSpan(spanName, spanKind, supplier);
@@ -161,9 +192,12 @@ public final class TracingUtil {
     } finally {
       sdkTracerProvider = null;
       batchSpanProcessor = null;
+      pendingSdkConfig = null;
+      pendingSdkServiceName = null;
       tracer = OpenTelemetry.noop().getTracer("noop");
       tracingEnabled = false;
       applicationAware = false;
+      internalTracingEnabled = false;
       isInit = false;
     }
   }
@@ -171,6 +205,7 @@ public final class TracingUtil {
   private static void initialize(String serviceName, TracingConfig cfg, boolean isReconfig) {
     tracingEnabled = cfg.isTracingEnabled();
     applicationAware = cfg.isApplicationAware();
+    internalTracingEnabled = cfg.isInternalTracingEnabled();
 
     if (!tracingEnabled && !applicationAware) {
       tracer = OpenTelemetry.noop().getTracer(GLOBAL_TRACER_NAME);
@@ -187,7 +222,24 @@ public final class TracingUtil {
     // Global first: adopt an application-registered GlobalOpenTelemetry when present.
     if (GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
       tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
-      LOG.info("Tracing: adopted application GlobalOpenTelemetry");
+      LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
+      return;
+    }
+
+    if (!tracingEnabled) {
+      // Application-aware only: spans are created only under a valid parent, which most client processes never have.
+      // Build Ozone's SDK (exporter, export thread, global registration) when the first such span needs it.
+      // Check its configuration now, so that a bad one leaves tracing inactive as an eager build would.
+      try {
+        validateSdkConfig(cfg);
+      } catch (RuntimeException e) {
+        LOG.error("Failed to initialize tracing", e);
+        pendingSdkServiceName = null;
+        pendingSdkConfig = null;
+        return;
+      }
+      pendingSdkServiceName = serviceName;
+      pendingSdkConfig = cfg;
       return;
     }
 
@@ -196,39 +248,112 @@ public final class TracingUtil {
     initOzoneSdk(serviceName, cfg, true);
   }
 
+  /**
+   * Completes application-aware initialization left pending by {@link #initialize}: adopts an application
+   * GlobalOpenTelemetry registered since then, or builds Ozone's SDK. Called before creating a span with a parent.
+   */
+  private static void initPendingSdk() {
+    if (pendingSdkConfig == null) {
+      return;
+    }
+    synchronized (TracingUtil.class) {
+      final TracingConfig cfg = pendingSdkConfig;
+      if (cfg == null) {
+        return;
+      }
+      try {
+        if (GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
+          tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+          LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
+        } else {
+          initOzoneSdk(pendingSdkServiceName, cfg, true);
+          LOG.debug("Tracing: built Ozone's OpenTelemetry SDK for {}", pendingSdkServiceName);
+        }
+      } catch (RuntimeException e) {
+        LOG.error("Failed to initialize tracing", e);
+      } finally {
+        pendingSdkServiceName = null;
+        pendingSdkConfig = null;
+      }
+    }
+  }
+
   private static void initOzoneSdk(String serviceName, TracingConfig cfg, boolean registerGlobal) {
+    if (registerGlobal && GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
+      tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+      LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
+      return;
+    }
     SdkTracerProvider tracerProvider = buildSdkTracerProvider(serviceName, cfg);
+    if (registerGlobal && GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get())) {
+      shutdownUnusedOzoneSdk(tracerProvider);
+      tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+      LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
+      return;
+    }
     try {
-      OpenTelemetrySdk sdk;
       if (registerGlobal) {
-        sdk = OpenTelemetrySdk.builder()
+        OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
             .setTracerProvider(tracerProvider)
             .setPropagators(ContextPropagators.create(W3CTraceContextPropagator.getInstance()))
             .build();
-        if (!GlobalOpenTelemetry.isSet() || !isRealGlobal(GlobalOpenTelemetry.get())) {
-          GlobalOpenTelemetry.set(sdk);
+        if (!GlobalOpenTelemetry.isSet() && trySetGlobal(sdk)) {
+          tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+          sdkTracerProvider = tracerProvider;
+        } else if (isRealGlobal(GlobalOpenTelemetry.get())) {
+          shutdownUnusedOzoneSdk(tracerProvider);
+          tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
+          LOG.debug("Tracing: adopted application GlobalOpenTelemetry");
+        } else {
+          // A global was set already, e.g. OpenTelemetry's default after an early GlobalOpenTelemetry.get(); it can't
+          // be replaced, so Ozone uses its SDK without registering it.
+          LOG.debug("Tracing: GlobalOpenTelemetry is already set to a no-op, using Ozone's SDK without registering it");
+          tracer = sdk.getTracer(GLOBAL_TRACER_NAME);
+          sdkTracerProvider = tracerProvider;
         }
-        tracer = GlobalOpenTelemetry.get().getTracer(GLOBAL_TRACER_NAME);
       } else {
-        sdk = OpenTelemetrySdk.builder()
+        OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
             .setTracerProvider(tracerProvider)
             .build();
         tracer = sdk.getTracer(GLOBAL_TRACER_NAME);
+        sdkTracerProvider = tracerProvider;
       }
-      sdkTracerProvider = tracerProvider;
     } catch (RuntimeException e) {
-      tracerProvider.shutdown();
-      batchSpanProcessor = null;
+      shutdownUnusedOzoneSdk(tracerProvider);
       throw e;
+    }
+  }
+
+  /** Shut down an Ozone SdkTracerProvider that is not kept as {@link #sdkTracerProvider}. */
+  private static void shutdownUnusedOzoneSdk(SdkTracerProvider tracerProvider) {
+    try {
+      tracerProvider.shutdown().join(10L, TimeUnit.SECONDS);
+    } catch (Exception e) {
+      LOG.warn("Failed to shut down unused Ozone tracing SDK", e);
+    } finally {
+      batchSpanProcessor = null;
+    }
+  }
+
+  /** Sets the global, unless another thread has set one first. */
+  private static boolean trySetGlobal(OpenTelemetrySdk sdk) {
+    try {
+      GlobalOpenTelemetry.set(sdk);
+      return true;
+    } catch (IllegalStateException e) {
+      return false;
     }
   }
 
   /**
    * Distinguish an application-registered GlobalOpenTelemetry from the OTel built-in noop.
-   * OpenTelemetry.noop() returns a singleton, so identity comparison is sufficient.
+   * OpenTelemetry.noop() returns a singleton. GlobalOpenTelemetry.get() without a registered global installs it wrapped
+   * in another object, which delegates to the same no-op tracer provider, so that is compared too.
    */
   private static boolean isRealGlobal(OpenTelemetry global) {
-    return global != null && global != OpenTelemetry.noop();
+    return global != null && global != OpenTelemetry.noop()
+        && global.getTracerProvider() != OpenTelemetry.noop().getTracerProvider()
+        && global.getTracerProvider() != TracerProvider.noop();
   }
 
   /**
@@ -244,6 +369,18 @@ public final class TracingUtil {
       return false;
     }
     return Span.current().getSpanContext().isValid();
+  }
+
+  private static boolean canStartInternalRootSpan() {
+    return tracingEnabled && internalTracingEnabled && hasUsableTracer();
+  }
+
+  /**
+   * Fails like {@link #buildSdkTracerProvider} would on an invalid endpoint, without building the exporter or its
+   * export thread. (The sampler ratio needs no check: {@link TracingConfig} keeps it in range.)
+   */
+  private static void validateSdkConfig(TracingConfig tracingConfig) {
+    OtlpGrpcSpanExporter.builder().setEndpoint(tracingConfig.getTracingEndpoint());
   }
 
   /**
@@ -287,6 +424,10 @@ public final class TracingUtil {
 
   private static boolean canStartSpanWithoutParent() {
     return tracingEnabled;
+  }
+
+  public static boolean isCurrentSpanSampled() {
+    return Span.current().getSpanContext().isSampled();
   }
 
   /**
@@ -339,8 +480,9 @@ public final class TracingUtil {
           .startSpan();
     }
 
+    initPendingSdk();
     W3CTraceContextPropagator propagator = W3CTraceContextPropagator.getInstance();
-    Context extract = propagator.extract(Context.current(), encodedParent, new TextExtractor());
+    Context extract = propagator.extract(Context.current(), encodedParent, TextExtractor.INSTANCE);
     return tracer.spanBuilder(name)
         .setParent(extract)
         .setSpanKind(spanKind)
@@ -348,11 +490,11 @@ public final class TracingUtil {
   }
 
   /**
-   * True when the current tracer can actually build spans — an Ozone-owned SDK is configured,
+   * True when the current tracer can actually build spans — an Ozone-owned SDK is configured or pending,
    * or an adopted GlobalOpenTelemetry provides a non-noop tracer.
    */
   private static boolean hasUsableTracer() {
-    if (sdkTracerProvider != null) {
+    if (sdkTracerProvider != null || pendingSdkConfig != null) {
       return true;
     }
     return GlobalOpenTelemetry.isSet() && isRealGlobal(GlobalOpenTelemetry.get());
@@ -369,15 +511,39 @@ public final class TracingUtil {
    * @return A new interface which implements interface but delegate all the
    * calls to the delegate and also enables tracing.
    */
-  public static <T> T createProxy(
+  public static <T> T createInternalProxy(
       T delegate, Class<T> itf, ConfigurationSource conf) {
+    return createProxy(delegate, itf, conf, SpanKind.INTERNAL);
+  }
+
+  /** Same as {@link #createInternalProxy(Object, Class, ConfigurationSource)}, with CLIENT spans for an RPC delegate.*/
+  public static <T> T createClientProxy(T delegate, Class<T> itf, ConfigurationSource conf) {
+    return createProxy(delegate, itf, conf, SpanKind.CLIENT);
+  }
+
+  /** Creates a proxy with spans named {@code <delegate class>.<method>}, also usable at startup without a span. */
+  public static <T> T createProxy(T delegate, Class<T> itf, SpanKind spanKind) {
+    if (!tracingEnabled && !applicationAware) {
+      return delegate;
+    }
+    if (!hasUsableTracer()) {
+      return delegate;
+    }
+    return newProxy(delegate, itf, spanKind);
+  }
+
+  private static <T> T createProxy(T delegate, Class<T> itf, ConfigurationSource conf, SpanKind spanKind) {
     if (!shouldCreateTracingProxy(conf)) {
       return delegate;
     }
+    return newProxy(delegate, itf, spanKind);
+  }
+
+  private static <T> T newProxy(T delegate, Class<T> itf, SpanKind spanKind) {
     Class<?> aClass = delegate.getClass();
     return itf.cast(Proxy.newProxyInstance(aClass.getClassLoader(),
         new Class<?>[] {itf},
-        new TraceAllMethod<>(delegate, itf.getSimpleName())));
+        new TraceAllMethod<>(delegate, spanKind)));
   }
 
   public static boolean isTracingEnabled(ConfigurationSource conf) {
@@ -466,6 +632,21 @@ public final class TracingUtil {
   }
 
   /**
+   * Execute timer-driven internal work in a span gated by {@code ozone.tracing.internal.enabled}.
+   * Without a current span and with internal tracing disabled, runs under {@link Span#getInvalid()}.
+   */
+  public static <E extends Exception> void executeInternalSpan(String spanName,
+      CheckedRunnable<E> runnable) throws E {
+    executeInSpan(buildInternalSpan(spanName), runnable);
+  }
+
+  /** Same as {@link #executeInternalSpan(String, CheckedRunnable)}, returning the value of {@code supplier}. */
+  public static <R, E extends Exception> R executeInternalSpan(String spanName,
+      CheckedSupplier<R, E> supplier) throws E {
+    return executeInSpan(buildInternalSpan(spanName), supplier);
+  }
+
+  /**
    * Execute {@code supplier} in the given {@code span}.
    *
    * @return the value returned by {@code supplier}
@@ -475,8 +656,7 @@ public final class TracingUtil {
     try (Scope ignored = span.makeCurrent()) {
       return supplier.get();
     } catch (Exception ex) {
-      span.addEvent("Failed with exception: " + ex.getMessage());
-      span.setStatus(StatusCode.ERROR);
+      recordError(span, ex);
       throw ex;
     } finally {
       span.end();
@@ -491,21 +671,11 @@ public final class TracingUtil {
     try (Scope ignored = span.makeCurrent()) {
       runnable.run();
     } catch (Exception ex) {
-      span.addEvent("Failed with exception: " + ex.getMessage());
-      span.setStatus(StatusCode.ERROR);
+      recordError(span, ex);
       throw ex;
     } finally {
       span.end();
     }
-  }
-
-  /**
-   * Execute a new function as a child span of the parent.
-   */
-  public static <E extends Exception> void executeAsChildSpan(String spanName,
-      String parentName, CheckedRunnable<E> runnable) throws E {
-    Span span = TracingUtil.importAndCreateSpan(spanName, parentName);
-    executeInSpan(span, runnable);
   }
 
   /**
@@ -533,6 +703,75 @@ public final class TracingUtil {
     return Span.current();
   }
 
+  public static Span createInternalSpan(String spanName) {
+    return createSpan(spanName, SpanKind.INTERNAL);
+  }
+
+  public static Span createSpan(String spanName, SpanKind spanKind) {
+    return buildSpan(spanName, spanKind);
+  }
+
+  public static void recordErrorInCurrentSpan(Throwable t) {
+    recordError(Span.current(), t);
+  }
+
+  public static void recordError(Span span, Throwable t) {
+    if (!span.isRecording()) {
+      return;
+    }
+    if (t == null) {
+      span.setStatus(StatusCode.ERROR);
+      return;
+    }
+    span.recordException(t);
+    span.setStatus(StatusCode.ERROR, t.getMessage());
+  }
+
+  public static void addAttributesToCurrentSpan(String key, String value) {
+    Span span = Span.current();
+    if (value != null && span.isRecording()) {
+      span.setAttribute(key, value);
+    }
+  }
+
+  public static void addAttributesToCurrentSpan(String key, long value) {
+    Span span = Span.current();
+    if (span.isRecording()) {
+      span.setAttribute(key, value);
+    }
+  }
+
+  public static void addAttributesToCurrentSpan(String key, boolean value) {
+    Span span = Span.current();
+    if (span.isRecording()) {
+      span.setAttribute(key, value);
+    }
+  }
+
+  public static void addAttributesToCurrentSpan(Map<String, String> attributes) {
+    Span span = Span.current();
+    if (attributes == null || !span.isRecording()) {
+      return;
+    }
+    attributes.forEach((key, value) -> {
+      if (value != null) {
+        span.setAttribute(key, value);
+      }
+    });
+  }
+
+  public static void addEventToCurrentSpan(String name, String key, String value) {
+    Span span = Span.current();
+    if (!span.isRecording()) {
+      return;
+    }
+    if (value == null) {
+      span.addEvent(name);
+    } else {
+      span.addEvent(name, Attributes.of(AttributeKey.stringKey(key), value));
+    }
+  }
+
   /**
    * AutoCloseable interface for tracing span but no exception is thrown in close.
    */
@@ -543,37 +782,55 @@ public final class TracingUtil {
 
   /**
    * A TextMapGetter implementation to extract tracing info from String.
+   * The carrier has the form {@code key1=value1;key2=value2;} as written by {@link #exportCurrentSpan()}.
+   * A value is everything after the first '=' of its entry, so W3C {@code tracestate} values keep their '='.
+   * Entries are not trimmed or validated here; the propagator validates the values it reads.
+   * Stateless: each lookup scans the carrier instead of building a map, so one instance is shared.
    */
   public static class TextExtractor implements io.opentelemetry.context.propagation.TextMapGetter<String> {
-    private Map<String, String> map = new HashMap<>();
+    static final TextExtractor INSTANCE = new TextExtractor();
 
     @Override
     public Iterable<String> keys(String carrier) {
-      if (map.isEmpty()) {
-        parse(carrier);
+      Set<String> keys = new LinkedHashSet<>();
+      if (carrier == null) {
+        return keys;
       }
-      return map.keySet();
+      int len = carrier.length();
+      int start = 0;
+      while (start < len) {
+        int end = carrier.indexOf(';', start);
+        if (end < 0) {
+          end = len;
+        }
+        int eq = carrier.indexOf('=', start);
+        if (eq >= 0 && eq < end) {
+          keys.add(carrier.substring(start, eq));
+        }
+        start = end + 1;
+      }
+      return keys;
     }
 
     @Override
     public String get(String carrier, String key) {
-      if (map.isEmpty()) {
-        parse(carrier);
+      if (carrier == null || key == null) {
+        return null;
       }
-      return map.get(key);
-    }
-
-    private void parse(String carrier) {
-      if (carrier == null || carrier.isEmpty()) {
-        return;
-      }
-      String[] parts = carrier.split(";");
-      for (String part : parts) {
-        String[] kv = part.split("=");
-        if (kv.length == 2) {
-          map.put(kv[0].trim(), kv[1].trim());
+      int len = carrier.length();
+      int start = 0;
+      while (start < len) {
+        int end = carrier.indexOf(';', start);
+        if (end < 0) {
+          end = len;
         }
+        int eq = start + key.length();
+        if (eq < end && carrier.charAt(eq) == '=' && carrier.startsWith(key, start)) {
+          return carrier.substring(eq + 1, end);
+        }
+        start = end + 1;
       }
+      return null;
     }
   }
 
@@ -587,6 +844,7 @@ public final class TracingUtil {
     Span parentSpan = Span.fromContext(currentContext);
 
     if (parentSpan.getSpanContext().isValid()) {
+      initPendingSdk();
       return tracer.spanBuilder(spanName)
           .setParent(currentContext)
           .setSpanKind(spanKind)
@@ -599,6 +857,17 @@ public final class TracingUtil {
         .setNoParent()
         .setSpanKind(spanKind)
         .startSpan();
+  }
+
+  /**
+   * Creates a span for timer-driven internal work: a child of the current span if valid; otherwise a root span
+   * only when {@code ozone.tracing.internal.enabled=true}, else {@link Span#getInvalid()}.
+   */
+  private static Span buildInternalSpan(String spanName) {
+    if (!Span.current().getSpanContext().isValid() && !canStartInternalRootSpan()) {
+      return Span.getInvalid();
+    }
+    return tracer.spanBuilder(spanName).setSpanKind(SpanKind.INTERNAL).startSpan();
   }
 
   /**
@@ -635,6 +904,7 @@ public final class TracingUtil {
       return createActivatedSpan(spanName);
     }
 
+    initPendingSdk();
     Span span = tracer.spanBuilder(spanName)
         .setParent(remote)
         .setSpanKind(SpanKind.SERVER)
@@ -647,5 +917,57 @@ public final class TracingUtil {
       scope.close();
       span.end();
     };
+  }
+
+  /**
+   * {@link ContextStorage} that keeps the logging MDC in sync with the current span.
+   * Installed through {@link #installMdcContextStorage()} by Ozone services and CLIs only,
+   * so applications using the Ozone client keep their own MDC and context storage.
+   * Every {@code makeCurrent()} / {@code Context.wrap(...)} goes through {@link #attach(Context)},
+   * so trace and span IDs are available to log patterns without changes at the call sites.
+   * The MDC is always derived from the current context (never saved and restored),
+   * so values inherited by child threads through the MDC are overwritten on the next attach or close.
+   */
+  static final class MdcContextStorage implements ContextStorage {
+    static final String MDC_TRACE_ID = "trace_id";
+    static final String MDC_SPAN_ID = "span_id";
+
+    private final ContextStorage delegate;
+
+    MdcContextStorage(ContextStorage delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public Scope attach(Context toAttach) {
+      Scope scope = delegate.attach(toAttach);
+      updateMdc(delegate.current());
+      return () -> {
+        scope.close();
+        updateMdc(delegate.current());
+      };
+    }
+
+    @Override
+    public Context current() {
+      return delegate.current();
+    }
+
+    @Override
+    public Context root() {
+      return delegate.root();
+    }
+
+    private static void updateMdc(Context context) {
+      SpanContext spanContext = context == null ? SpanContext.getInvalid()
+          : Span.fromContext(context).getSpanContext();
+      if (spanContext.isValid()) {
+        MDC.put(MDC_TRACE_ID, spanContext.getTraceId());
+        MDC.put(MDC_SPAN_ID, spanContext.getSpanId());
+      } else {
+        MDC.remove(MDC_TRACE_ID);
+        MDC.remove(MDC_SPAN_ID);
+      }
+    }
   }
 }

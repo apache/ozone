@@ -37,7 +37,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableMap;
 import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -69,6 +68,7 @@ import org.apache.hadoop.hdds.scm.block.DeletedBlockLogImpl;
 import org.apache.hadoop.hdds.scm.block.SCMBlockDeletingService;
 import org.apache.hadoop.hdds.scm.container.common.helpers.AllocatedBlock;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
+import org.apache.hadoop.hdds.scm.container.placement.metrics.SCMPerformanceMetrics;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.scm.ha.SCMContext;
 import org.apache.hadoop.hdds.scm.ha.SCMHAManagerStub;
@@ -80,10 +80,12 @@ import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline.PipelineState;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.protocol.ScmBlockLocationProtocolServerSideTranslatorPB;
-import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationProtocol;
+import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInterface;
 import org.apache.hadoop.hdds.scm.safemode.SCMSafeModeManager.SafeModeStatus;
 import org.apache.hadoop.hdds.scm.server.upgrade.FinalizationManager;
 import org.apache.hadoop.hdds.scm.server.upgrade.ScmVersionManager;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.HAUtils;
 import org.apache.hadoop.hdds.utils.ProtocolMessageMetrics;
 import org.apache.hadoop.net.StaticMapping;
@@ -95,15 +97,17 @@ import org.apache.hadoop.ozone.container.common.SCMTestUtils;
 import org.apache.hadoop.security.AccessControlException;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ozone.test.GenericTestUtils.LogCapturer;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 
 /**
  * Test class for @{@link SCMBlockProtocolServer}.
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class TestSCMBlockProtocolServer {
   private OzoneConfiguration config;
   private SCMBlockProtocolServer server;
@@ -112,7 +116,7 @@ public class TestSCMBlockProtocolServer {
   private ScmBlockLocationProtocolServerSideTranslatorPB service;
   private static final int NODE_COUNT = 10;
 
-  private static final Map<String, String> EDGE_NODES = ImmutableMap.of(
+  private static final Map<String, String> EDGE_NODES = Map.of(
       "edge0", "/rack0",
       "edge1", "/rack1"
   );
@@ -186,7 +190,7 @@ public class TestSCMBlockProtocolServer {
     }
   }
 
-  @BeforeEach
+  @BeforeAll
   void setUp(@TempDir File dir) throws Exception {
     config = SCMTestUtils.getConf(dir);
     config.set(SCMBlockProtocolServer.OM_KERBEROS_PRINCIPAL_KEY, "om/_HOST@EXAMPLE.COM");
@@ -219,7 +223,7 @@ public class TestSCMBlockProtocolServer {
     service = new ScmBlockLocationProtocolServerSideTranslatorPB(server, scm, mock(ProtocolMessageMetrics.class));
   }
 
-  @AfterEach
+  @AfterAll
   public void tearDown() throws Exception {
     if (scm != null) {
       scm.stop();
@@ -364,6 +368,19 @@ public class TestSCMBlockProtocolServer {
   }
 
   @Test
+  void testAllocateBlockAuditParamsAreAddedToSpan() throws IOException {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
+      TracingUtil.executeInNewSpan("allocateBlock", this::allocateBlock);
+
+      collector.assertAttribute("allocateBlock", "size", String.valueOf(128 * MB));
+      collector.assertAttribute("allocateBlock", "num", "1");
+      collector.assertAttribute("allocateBlock", "replication",
+          RatisReplicationConfig.getInstance(ReplicationFactor.THREE).toString());
+      collector.assertAttribute("allocateBlock", "allocated", "1");
+    }
+  }
+
+  @Test
   void testAllocateBlockWithClientMachine() throws IOException {
     final DatanodeDetails clientDatanode = nodeManager.getAllNodes().get(0);
     final String clientAddress = clientDatanode.getIpAddress();
@@ -417,7 +434,7 @@ public class TestSCMBlockProtocolServer {
   @Test
   public void testFinalizeProceedsWhenAllPeersMatch() throws IOException {
     FinalizationManager finalizationManager = mock(FinalizationManager.class);
-    StorageContainerLocationProtocol matching = peerClient(HDDSVersion.SOFTWARE_VERSION);
+    StorageContainerLocationInternalInterface matching = peerClient(HDDSVersion.SOFTWARE_VERSION);
 
     try (SCMBlockProtocolServer testServer =
              buildTestServer(finalizationManager, Arrays.asList(peerNode("scm2"), peerNode("scm3")));
@@ -431,8 +448,8 @@ public class TestSCMBlockProtocolServer {
   @Test
   public void testFinalizeRejectsOlderPeerUnlessForced() throws IOException {
     FinalizationManager finalizationManager = mock(FinalizationManager.class);
-    StorageContainerLocationProtocol matching = peerClient(HDDSVersion.SOFTWARE_VERSION);
-    StorageContainerLocationProtocol older = peerClient(HDDSVersion.DEFAULT_VERSION);
+    StorageContainerLocationInternalInterface matching = peerClient(HDDSVersion.SOFTWARE_VERSION);
+    StorageContainerLocationInternalInterface older = peerClient(HDDSVersion.DEFAULT_VERSION);
 
     try (SCMBlockProtocolServer testServer =
              buildTestServer(finalizationManager, Arrays.asList(peerNode("scm2"), peerNode("scm3")));
@@ -450,9 +467,9 @@ public class TestSCMBlockProtocolServer {
   @Test
   public void testFinalizeRejectsUnknownFuturePeerUnlessForced() throws IOException {
     FinalizationManager finalizationManager = mock(FinalizationManager.class);
-    StorageContainerLocationProtocol matching = peerClient(HDDSVersion.SOFTWARE_VERSION);
+    StorageContainerLocationInternalInterface matching = peerClient(HDDSVersion.SOFTWARE_VERSION);
     // A version not recognized by this binary deserializes to UNKNOWN_VERSION in the client translator.
-    StorageContainerLocationProtocol unknown = peerClient(HDDSVersion.UNKNOWN_VERSION);
+    StorageContainerLocationInternalInterface unknown = peerClient(HDDSVersion.UNKNOWN_VERSION);
 
     try (SCMBlockProtocolServer testServer =
              buildTestServer(finalizationManager, Arrays.asList(peerNode("scm2"), peerNode("scm3")));
@@ -471,7 +488,7 @@ public class TestSCMBlockProtocolServer {
   @Test
   public void testFinalizeRejectsUnreachablePeerUnlessForced() throws IOException {
     FinalizationManager finalizationManager = mock(FinalizationManager.class);
-    StorageContainerLocationProtocol unreachable = mock(StorageContainerLocationProtocol.class);
+    StorageContainerLocationInternalInterface unreachable = mock(StorageContainerLocationInternalInterface.class);
     when(unreachable.getPeerUpgradeStatus()).thenThrow(new IOException("connection refused"));
 
     try (SCMBlockProtocolServer testServer =
@@ -589,11 +606,34 @@ public class TestSCMBlockProtocolServer {
   public void testQueryUpgradeStatusInSafemode() {
     // Put SCM into safe mode via the context the server consults.
     scm.getScmContext().updateSafeModeStatus(SafeModeStatus.INITIAL);
-    assertTrue(scm.getScmContext().isInSafeMode());
+    try {
+      assertTrue(scm.getScmContext().isInSafeMode());
 
-    // Querying upgrade status is blocked while SCM is in safe mode.
-    SCMException ex = assertThrows(SCMException.class, () -> server.queryUpgradeStatus());
-    assertEquals(SCMException.ResultCodes.SAFE_MODE_EXCEPTION, ex.getResult());
+      // Querying upgrade status is blocked while SCM is in safe mode.
+      SCMException ex = assertThrows(SCMException.class, () -> server.queryUpgradeStatus());
+      assertEquals(SCMException.ResultCodes.SAFE_MODE_EXCEPTION, ex.getResult());
+    } finally {
+      scm.getScmContext().updateSafeModeStatus(SafeModeStatus.OUT_OF_SAFE_MODE);
+    }
+  }
+
+  @Test
+  void testDeleteKeyBlocksFailureInResponseIsRecordedOnSpan() throws Exception {
+    StorageContainerManager mockScm = mockScmForBlockServer();
+    when(mockScm.getPerfMetrics()).thenReturn(mock(SCMPerformanceMetrics.class));
+    BlockManager blockManager = mock(BlockManager.class);
+    doThrow(new SCMException("SafeModePrecheck failed for deleteBlocks", SCMException.ResultCodes.SAFE_MODE_EXCEPTION))
+        .when(blockManager).deleteBlocks(any());
+    when(mockScm.getScmBlockManager()).thenReturn(blockManager);
+    try (SCMBlockProtocolServer blockServer = new SCMBlockProtocolServer(new OzoneConfiguration(), mockScm);
+         InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
+      List<DeleteBlockGroupResult> results =
+          TracingUtil.executeInNewSpan("deleteKeyBlocks", () -> blockServer.deleteKeyBlocks(Collections.emptyList()));
+
+      assertThat(results).isEmpty();
+      collector.assertError("deleteKeyBlocks", "SafeModePrecheck failed for deleteBlocks");
+      collector.assertExceptionRecorded("deleteKeyBlocks", SCMException.class);
+    }
   }
 
   private SCMBlockProtocolServer buildTestServer(
@@ -635,8 +675,8 @@ public class TestSCMBlockProtocolServer {
     return mockScm;
   }
 
-  private StorageContainerLocationProtocol peerClient(HDDSVersion version) throws IOException {
-    StorageContainerLocationProtocol client = mock(StorageContainerLocationProtocol.class);
+  private StorageContainerLocationInternalInterface peerClient(HDDSVersion version) throws IOException {
+    StorageContainerLocationInternalInterface client = mock(StorageContainerLocationInternalInterface.class);
     when(client.getPeerUpgradeStatus()).thenReturn(version);
     return client;
   }

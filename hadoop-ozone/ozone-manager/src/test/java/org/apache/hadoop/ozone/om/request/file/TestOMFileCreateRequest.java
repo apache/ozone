@@ -21,6 +21,7 @@ import static org.apache.hadoop.ozone.om.request.OMRequestTestUtils.addVolumeAnd
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.BUCKET_NOT_FOUND;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.DIRECTORY_NOT_FOUND;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.FILE_ALREADY_EXISTS;
+import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.INVALID_PART;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.NOT_A_FILE;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.VOLUME_NOT_FOUND;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -41,8 +42,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.protobuf.ByteString;
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
+import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -58,6 +61,8 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.AllocatedBlock;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketEncryptionKeyInfo;
@@ -142,6 +147,38 @@ public class TestOMFileCreateRequest extends OMKeyRequestTests {
     assertNotNull(keyArgs);
     assertEquals(0, keyArgs.getModificationTime());
     assertEquals(0, keyArgs.getKeyLocationsList().size());
+  }
+
+  @Test
+  public void testPreExecuteWithInvalidUploadId() {
+    OMRequest omRequest = createFileRequest(volumeName, bucketName, keyName,
+        HddsProtos.ReplicationFactor.ONE, HddsProtos.ReplicationType.RATIS, false, false);
+    KeyArgs keyArgs = omRequest.getCreateFileRequest().getKeyArgs().toBuilder()
+        .setIsMultipartKey(true).setMultipartNumber(1).setMultipartUploadID("invalid/" + UUID.randomUUID()).build();
+    OMRequest invalidRequest = omRequest.toBuilder()
+        .setCreateFileRequest(omRequest.getCreateFileRequest().toBuilder().setKeyArgs(keyArgs)).build();
+
+    OMException e = assertThrows(OMException.class,
+        () -> getOMFileCreateRequest(invalidRequest).preExecute(ozoneManager));
+    assertEquals(OMException.ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR, e.getResult());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testPreExecuteClearsPartIv(boolean isMultipartKey) throws Exception {
+    OMRequest omRequest = createFileRequest(volumeName, bucketName, keyName,
+        HddsProtos.ReplicationFactor.ONE, HddsProtos.ReplicationType.RATIS, false, false);
+    // A part IV sent by the client is not used.
+    KeyArgs.Builder keyArgs = omRequest.getCreateFileRequest().getKeyArgs().toBuilder()
+        .setPartIv(ByteString.copyFrom(new byte[16]));
+    if (isMultipartKey) {
+      keyArgs.setIsMultipartKey(true).setMultipartNumber(1).setMultipartUploadID(UUID.randomUUID().toString());
+    }
+    OMRequest requestWithPartIv = omRequest.toBuilder()
+        .setCreateFileRequest(omRequest.getCreateFileRequest().toBuilder().setKeyArgs(keyArgs)).build();
+
+    OMRequest modifiedOmRequest = getOMFileCreateRequest(requestWithPartIv).preExecute(ozoneManager);
+    assertFalse(modifiedOmRequest.getCreateFileRequest().getKeyArgs().hasPartIv());
   }
 
   @Test
@@ -295,6 +332,23 @@ public class TestOMFileCreateRequest extends OMKeyRequestTests {
         omFileCreateRequest.validateAndUpdateCache(ozoneManager, 100L);
     assertEquals(BUCKET_NOT_FOUND,
         omFileCreateResponse.getOMResponse().getStatus());
+  }
+
+  @Test
+  public void testValidateAndUpdateCacheWithInvalidPartNumber() throws Exception {
+    addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+
+    for (int partNumber : new int[] {0, -1}) {
+      OMRequest omRequest = createFileRequest(volumeName, bucketName, keyName,
+          HddsProtos.ReplicationFactor.ONE, HddsProtos.ReplicationType.RATIS, false, true);
+      CreateFileRequest createFileRequest = omRequest.getCreateFileRequest();
+      omRequest = omRequest.toBuilder().setCreateFileRequest(createFileRequest.toBuilder().setKeyArgs(
+          createFileRequest.getKeyArgs().toBuilder().setIsMultipartKey(true).setMultipartNumber(partNumber))).build();
+
+      OMRequest modifiedOmRequest = getOMFileCreateRequest(omRequest).preExecute(ozoneManager);
+      OMClientResponse response = getOMFileCreateRequest(modifiedOmRequest).validateAndUpdateCache(ozoneManager, 100L);
+      assertEquals(INVALID_PART, response.getOMResponse().getStatus());
+    }
   }
 
   @Test
@@ -811,6 +865,74 @@ public class TestOMFileCreateRequest extends OMKeyRequestTests {
     assertTrue(
         responseCreateFileRequest.getKeyArgs().getKeyLocationsCount() > 0,
         "File without explicit dataSize should have key locations allocated");
+  }
+
+  @Test
+  public void testPreExecuteTracesGenerateEncryptedKey() throws Exception {
+    KeyProviderCryptoExtension.EncryptedKeyVersion eKV =
+        KeyProviderCryptoExtension.EncryptedKeyVersion.createForDecryption(
+            "key1", "v1", new byte[0], new byte[0]);
+    KeyProviderCryptoExtension mockKeyProvider = mock(KeyProviderCryptoExtension.class);
+    when(mockKeyProvider.generateEncryptedKey(any())).thenReturn(eKV);
+    when(ozoneManager.getKmsProvider()).thenReturn(mockKeyProvider);
+    keyName = "test/" + keyName;
+    OMRequest omRequest = createFileRequest(volumeName, bucketName, keyName,
+        HddsProtos.ReplicationFactor.ONE, HddsProtos.ReplicationType.RATIS,
+        false, true);
+
+    // add volume and create bucket with bucket encryption key
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, omMetadataManager,
+        OmBucketInfo.newBuilder().setVolumeName(volumeName)
+            .setBucketName(bucketName)
+            .setBucketLayout(getBucketLayout())
+            .setBucketEncryptionKey(
+                new BucketEncryptionKeyInfo.Builder()
+                    .setKeyName("key1")
+                    .setSuite(mock(CipherSuite.class))
+                    .setVersion(mock(CryptoProtocolVersion.class))
+                    .build()));
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      TracingUtil.executeInNewSpan("request", () -> getOMFileCreateRequest(omRequest).preExecute(ozoneManager));
+
+      collector.assertParent("KeyProviderCryptoExtension.generateEncryptedKey", "request");
+      collector.assertNotError("KeyProviderCryptoExtension.generateEncryptedKey");
+    } finally {
+      when(ozoneManager.getKmsProvider()).thenReturn(null);
+    }
+  }
+
+  @Test
+  public void testPreExecuteRecordsGenerateEncryptedKeyFailure() throws Exception {
+    KeyProviderCryptoExtension mockKeyProvider = mock(KeyProviderCryptoExtension.class);
+    when(mockKeyProvider.generateEncryptedKey(any())).thenThrow(new GeneralSecurityException("kms down"));
+    when(ozoneManager.getKmsProvider()).thenReturn(mockKeyProvider);
+    keyName = "test/" + keyName;
+    OMRequest omRequest = createFileRequest(volumeName, bucketName, keyName,
+        HddsProtos.ReplicationFactor.ONE, HddsProtos.ReplicationType.RATIS,
+        false, true);
+
+    // add volume and create bucket with bucket encryption key
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, omMetadataManager,
+        OmBucketInfo.newBuilder().setVolumeName(volumeName)
+            .setBucketName(bucketName)
+            .setBucketLayout(getBucketLayout())
+            .setBucketEncryptionKey(
+                new BucketEncryptionKeyInfo.Builder()
+                    .setKeyName("key1")
+                    .setSuite(mock(CipherSuite.class))
+                    .setVersion(mock(CryptoProtocolVersion.class))
+                    .build()));
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      assertThrows(IOException.class, () -> TracingUtil.executeInNewSpan("request",
+          () -> getOMFileCreateRequest(omRequest).preExecute(ozoneManager)));
+
+      collector.assertExceptionRecorded("KeyProviderCryptoExtension.generateEncryptedKey",
+          GeneralSecurityException.class);
+    } finally {
+      when(ozoneManager.getKmsProvider()).thenReturn(null);
+    }
   }
 
   /**

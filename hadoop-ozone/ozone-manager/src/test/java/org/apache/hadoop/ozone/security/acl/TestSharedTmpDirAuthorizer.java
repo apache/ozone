@@ -17,12 +17,17 @@
 
 package org.apache.hadoop.ozone.security.acl;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.util.stream.Stream;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -74,5 +79,15 @@ public class TestSharedTmpDirAuthorizer {
     } else {
       verify(authorizer).checkAccess(objInfo, context);
     }
+  }
+
+  @Test
+  public void testGenerateAssumeRoleSessionPolicy() throws OMException {
+    AssumeRoleRequest request = mock(AssumeRoleRequest.class);
+    when(authorizer.generateAssumeRoleSessionPolicy(request)).thenReturn("session-policy");
+
+    assertEquals("session-policy", sharedTmpDirAuthorizer.generateAssumeRoleSessionPolicy(request));
+    verify(authorizer).generateAssumeRoleSessionPolicy(request);
+    verify(nativeAuthorizer, never()).generateAssumeRoleSessionPolicy(any());
   }
 }

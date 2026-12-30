@@ -24,19 +24,14 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_STORAGE_
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.AWS_CHUNKED;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.DECODED_CONTENT_LENGTH_HEADER;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.MULTI_CHUNKS_UPLOAD_PREFIX;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_UNSIGNED_PAYLOAD_TRAILER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.UNSIGNED_PAYLOAD;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
 
-import jakarta.annotation.Nonnull;
 import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
-import java.util.Arrays;
 import java.util.Base64;
-import java.util.Objects;
-import java.util.stream.Collectors;
+import java.util.regex.Pattern;
 import javax.ws.rs.WebApplicationException;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MediaType;
@@ -53,6 +48,7 @@ import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
  * Utilities.
  */
 public final class S3Utils {
+  private static final Pattern SHA256_HEX_PATTERN = Pattern.compile("[0-9a-fA-F]{64}");
 
   public static String urlDecode(String str)
       throws UnsupportedEncodingException {
@@ -83,12 +79,20 @@ public final class S3Utils {
     if (contentEncoding == null || contentEncoding.isEmpty()) {
       return null;
     }
-    String normalized = Arrays.stream(contentEncoding.split(","))
-        .map(String::trim)
-        .filter(value -> !value.isEmpty())
-        .filter(value -> !AWS_CHUNKED.equalsIgnoreCase(value))
-        .collect(Collectors.joining(", "));
-    return normalized.isEmpty() ? null : normalized;
+    StringBuilder normalized = null;
+    for (String part : contentEncoding.split(",")) {
+      String value = part.trim();
+      if (value.isEmpty() || AWS_CHUNKED.equalsIgnoreCase(value)) {
+        continue;
+      }
+      if (normalized == null) {
+        normalized = new StringBuilder(contentEncoding.length());
+      } else {
+        normalized.append(", ");
+      }
+      normalized.append(value);
+    }
+    return normalized == null ? null : normalized.toString();
   }
 
   private S3Utils() {
@@ -137,7 +141,7 @@ public final class S3Utils {
       S3StorageType storageType = S3StorageType.valueOf(s3StorageType);
       if (S3StorageType.STANDARD_IA.equals(storageType) &&
           !StringUtils.isEmpty(s3StorageConfig)) {
-        return new ECReplicationConfig(s3StorageConfig);
+        return ECReplicationConfig.getInstance(s3StorageConfig);
       }
       return storageType.getReplicationConfig();
     } catch (IllegalArgumentException ex) {
@@ -153,30 +157,6 @@ public final class S3Utils {
             .build());
   }
 
-  public static boolean hasUnsignedPayload(@Nonnull String amzContentSha256Header) {
-    Objects.requireNonNull(amzContentSha256Header);
-    return amzContentSha256Header.equals(UNSIGNED_PAYLOAD) ||
-        amzContentSha256Header.equals(STREAMING_UNSIGNED_PAYLOAD_TRAILER);
-  }
-
-  public static boolean hasMultiChunksPayload(@Nonnull String amzContentSha256Header) {
-    Objects.requireNonNull(amzContentSha256Header);
-    // Multiple chunk uploads
-    // - https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-streaming.html
-    // - https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-streaming-trailers.html
-    // Possible values
-    // - STREAMING-UNSIGNED-PAYLOAD-TRAILER
-    // - STREAMING-AWS4-HMAC-SHA256-PAYLOAD
-    // - STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER
-    // - STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD
-    // - STREAMING-AWS4-ECDSA-P256-SHA256-PAYLOAD-TRAILER
-    // Currently since all the multi chunks values have x-amz-content-sha256 header value that starts
-    // with STREAMING, we can use this prefix to differentiates between multi chunks and single chunks upload.
-    // In the future if there are more multi chunks signature algorithms that has the same prefix,
-    // this function will be able to handle detect it.
-    return amzContentSha256Header.startsWith(MULTI_CHUNKS_UPLOAD_PREFIX);
-  }
-
   public static void validateMultiChunksUpload(HttpHeaders headers, String amzDecodedContentLength,
                                                String resource) throws OS3Exception {
     final String contentEncoding = headers.getHeaderString(HttpHeaders.CONTENT_ENCODING);
@@ -185,9 +165,13 @@ public final class S3Utils {
     if (contentEncoding != null) {
       // Amazon S3 supports multiple content encoding values for example "Content-Encoding : aws-chunked,gzip"
       // We are only interested on "aws-chunked"
-      boolean containsAwsChunked = Arrays.stream(contentEncoding.split(","))
-          .map(String::trim)
-          .anyMatch(AWS_CHUNKED::equalsIgnoreCase);
+      boolean containsAwsChunked = false;
+      for (String part : contentEncoding.split(",")) {
+        if (AWS_CHUNKED.equalsIgnoreCase(part.trim())) {
+          containsAwsChunked = true;
+          break;
+        }
+      }
       if (!containsAwsChunked) {
         OS3Exception ex = S3ErrorTable.newError(S3ErrorTable.INVALID_ARGUMENT, resource);
         ex.setErrorMessage("An error occurred (InvalidArgument) for multi chunks upload: " +
@@ -214,6 +198,17 @@ public final class S3Utils {
       OS3Exception ex = S3ErrorTable.newError(S3ErrorTable.INVALID_ARGUMENT, resource);
       ex.setErrorMessage("An error occurred (InvalidArgument): " +
           "The " + X_AMZ_CONTENT_SHA256 + " header is not specified");
+      throw ex;
+    }
+
+    S3ContentSha256Type payloadType = S3ContentSha256Type.fromHeaderValue(xAmzContentSha256Header);
+    if (payloadType.isUnsigned() || payloadType.isStreaming()) {
+      return xAmzContentSha256Header;
+    }
+    if (!SHA256_HEX_PATTERN.matcher(xAmzContentSha256Header).matches()) {
+      OS3Exception ex = S3ErrorTable.newError(S3ErrorTable.INVALID_ARGUMENT, resource);
+      ex.setErrorMessage("An error occurred (InvalidArgument): " +
+          "The " + X_AMZ_CONTENT_SHA256 + " header must contain 64 hexadecimal characters");
       throw ex;
     }
 

@@ -20,6 +20,8 @@ package org.apache.hadoop.ozone.container.common.transport.server.ratis;
 import static java.nio.file.StandardOpenOption.CREATE;
 import static java.nio.file.StandardOpenOption.TRUNCATE_EXISTING;
 import static java.nio.file.StandardOpenOption.WRITE;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.CHAINED;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.RATIS;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
@@ -70,6 +72,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ReadChunkR
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ReadChunkResponseProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Type;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.WriteChunkRequestProto;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.ratis.ContainerCommandRequestMessage;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerNotOpenException;
@@ -77,14 +80,13 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerExcep
 import org.apache.hadoop.hdds.scm.utils.ClientCommandsUtils;
 import org.apache.hadoop.hdds.utils.Cache;
 import org.apache.hadoop.hdds.utils.ResourceCache;
-import org.apache.hadoop.hdds.utils.io.RandomAccessFileChannel;
 import org.apache.hadoop.ozone.HddsDatanodeService;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.common.utils.BufferUtils;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
+import org.apache.hadoop.ozone.container.common.helpers.ReadBlockContext;
 import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher;
 import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher.ReadBlockObserver;
-import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher.ReadBlockResponse;
 import org.apache.hadoop.ozone.container.common.statemachine.DatanodeConfiguration;
 import org.apache.hadoop.ozone.container.keyvalue.impl.KeyValueStreamDataChannel;
 import org.apache.hadoop.ozone.container.ozoneimpl.ContainerController;
@@ -118,6 +120,7 @@ import org.apache.ratis.thirdparty.com.google.protobuf.CodedOutputStream;
 import org.apache.ratis.thirdparty.com.google.protobuf.InvalidProtocolBufferException;
 import org.apache.ratis.thirdparty.com.google.protobuf.TextFormat;
 import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
+import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
 import org.apache.ratis.thirdparty.io.netty.buffer.ByteBuf;
 import org.apache.ratis.thirdparty.io.netty.buffer.PooledByteBufAllocator;
 import org.apache.ratis.util.FileUtils;
@@ -161,6 +164,7 @@ public class ContainerStateMachine extends BaseStateMachine {
   private final ContainerDispatcher dispatcher;
   private final ContainerController containerController;
   private final XceiverServerRatis ratisServer;
+  private final ReplicationType replicationType;
   private final NavigableMap<Long, WriteFutures> writeChunkFutureMap;
 
   private final long writeChunkWaitMaxNs;
@@ -264,12 +268,16 @@ public class ContainerStateMachine extends BaseStateMachine {
 
   @SuppressWarnings("parameternumber")
   public ContainerStateMachine(HddsDatanodeService hddsDatanodeService, RaftGroupId gid,
+      ReplicationType replicationType,
       ContainerDispatcher dispatcher,
       ContainerController containerController,
       List<ThreadPoolExecutor> chunkExecutors,
       XceiverServerRatis ratisServer,
       ConfigurationSource conf,
       String threadNamePrefix) {
+    Preconditions.checkArgument(replicationType == RATIS || replicationType == CHAINED,
+        "Unexpected replicationType %s", replicationType);
+    this.replicationType = replicationType;
     this.datanodeService = hddsDatanodeService;
     this.dispatcher = dispatcher;
     this.containerController = containerController;
@@ -287,8 +295,8 @@ public class ContainerStateMachine extends BaseStateMachine {
     stateMachineDataCache = new ResourceCache<>(
         (index, data) -> data.size(),
         pendingRequestsBytesLimit,
-        (p) -> {
-          if (p.wasEvicted()) {
+        (index, data, cause) -> {
+          if (cause.wasEvicted()) {
             metrics.incNumEvictedCacheCount();
           }
         });
@@ -321,6 +329,10 @@ public class ContainerStateMachine extends BaseStateMachine {
 
     this.writeChunkWaitMaxNs = conf.getTimeDuration(ScmConfigKeys.HDDS_CONTAINER_RATIS_STATEMACHINE_WRITE_WAIT_INTERVAL,
         ScmConfigKeys.HDDS_CONTAINER_RATIS_STATEMACHINE_WRITE_WAIT_INTERVAL_NS_DEFAULT, TimeUnit.NANOSECONDS);
+  }
+
+  ReplicationType getReplicationType() {
+    return replicationType;
   }
 
   private void validatePeers() throws IOException {
@@ -457,10 +469,18 @@ public class ContainerStateMachine extends BaseStateMachine {
     return -1;
   }
 
+  private StorageContainerException newUnsupportedException(String op) {
+    return new StorageContainerException(getGroupId() + ": " + op + " is not supported for " + replicationType,
+        ContainerProtos.Result.UNSUPPORTED_REQUEST);
+  }
+
   /** For applying log entry. */
   @Override
   public TransactionContext startTransaction(LogEntryProto entry, RaftPeerRole role) {
     final TransactionContext trx = super.startTransaction(entry, role);
+    if (replicationType == CHAINED) {
+      return trx.setException(newUnsupportedException("startTransaction"));
+    }
 
     final StateMachineLogEntryProto stateMachineLogEntry = entry.getStateMachineLogEntry();
     final ContainerCommandRequestProto logProto;
@@ -487,8 +507,16 @@ public class ContainerStateMachine extends BaseStateMachine {
 
   /** For the Leader to serve the given client request. */
   @Override
-  public TransactionContext startTransaction(RaftClientRequest request)
-      throws IOException {
+  public TransactionContext startTransaction(RaftClientRequest request) throws IOException {
+    if (replicationType == CHAINED) {
+      return TransactionContext.newBuilder()
+          .setClientRequest(request)
+          .setStateMachine(this)
+          .setServerRole(RaftPeerRole.LEADER)
+          .build()
+          .setException(newUnsupportedException("startTransaction"));
+    }
+
     long startTime = Time.monotonicNowNanos();
     final ContainerCommandRequestProto proto =
         message2ContainerCommandRequestProto(request.getMessage());
@@ -588,6 +616,21 @@ public class ContainerStateMachine extends BaseStateMachine {
     return response;
   }
 
+  private ContainerCommandResponseProto dispatchCommandOrThrow(ContainerCommandRequestProto requestProto,
+      DispatcherContext context) throws StorageContainerException {
+    final ContainerCommandResponseProto response = dispatchCommand(requestProto, context);
+    if (response.getResult() != ContainerProtos.Result.SUCCESS) {
+      throw new StorageContainerException(response.getMessage(), response.getResult());
+    }
+    return response;
+  }
+
+  private DispatcherContext.Builder newBuilder(DispatcherContext.Op op) {
+    return DispatcherContext.newBuilder(op)
+        .setReplicationType(replicationType)
+        .setContainer2BCSIDMap(container2BCSIDMap);
+  }
+
   private CompletableFuture<Message> writeStateMachineData(
       ContainerCommandRequestProto requestProto, long entryIndex, long term,
       long startTime) {
@@ -614,15 +657,12 @@ public class ContainerStateMachine extends BaseStateMachine {
     } catch (IOException ioe) {
       return completeExceptionally(ioe);
     }
-    final DispatcherContext context =
-        DispatcherContext
-            .newBuilder(DispatcherContext.Op.WRITE_STATE_MACHINE_DATA)
-            .setTerm(term)
-            .setLogIndex(entryIndex)
-            .setStage(DispatcherContext.WriteChunkStage.WRITE_DATA)
-            .setContainer2BCSIDMap(container2BCSIDMap)
-            .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto))
-            .build();
+    final DispatcherContext context = newBuilder(DispatcherContext.Op.WRITE_STATE_MACHINE_DATA)
+        .setTerm(term)
+        .setLogIndex(entryIndex)
+        .setStage(DispatcherContext.WriteChunkStage.WRITE_DATA)
+        .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto))
+        .build();
     CompletableFuture<Message> raftFuture = new CompletableFuture<>();
     // ensure the write chunk happens asynchronously in writeChunkExecutor pool thread.
     Future<ContainerCommandResponseProto> future = getChunkExecutor(
@@ -640,7 +680,7 @@ public class ContainerStateMachine extends BaseStateMachine {
             ContainerCommandResponseProto result = dispatchCommand(requestProto, context);
             handleCommandResult(requestProto, entryIndex, startTime, result, write, raftFuture);
             return result;
-          } catch (Exception e) {
+          } catch (Throwable e) {
             LOG.error("{}: writeChunk writeStateMachineData failed: blockId" +
                 "{} logIndex {} chunkName {}", getGroupId(), write.getBlockID(),
                 entryIndex, write.getChunkData().getChunkName(), e);
@@ -743,18 +783,43 @@ public class ContainerStateMachine extends BaseStateMachine {
               requestProto.getContainerID(), requestProto.getPipelineID(),
               requestProto.getTraceID());
     }
-    dispatchCommand(requestProto, context);  // stream init
+    dispatchCommandOrThrow(requestProto, context);  // stream init
     final CheckedConsumer<ContainerCommandRequestProto, IOException> putBlock
-        = requestProto.getCmdType() == Type.StreamInitWithPutBlock ? this::streamPutBlock : null;
+        = requestProto.getCmdType() == Type.StreamInitWithPutBlock ? r -> streamPutBlock(requestProto, r) : null;
     return dispatcher.getStreamDataChannel(requestProto, putBlock);
   }
 
-  void streamPutBlock(ContainerCommandRequestProto request) throws IOException {
-    final DispatcherContext context = DispatcherContext.newBuilder(DispatcherContext.Op.STREAM_LINK)
+  /** A PutBlock sent on a data stream must be a PutBlock for the block the stream was opened for. */
+  private static void checkStreamPutBlock(ContainerCommandRequestProto streamInit,
+      ContainerCommandRequestProto request) throws StorageContainerException {
+    if (request.getCmdType() != Type.PutBlock) {
+      throw new StorageContainerException("Unexpected stream PutBlock request type " + request.getCmdType()
+          + ", expected " + Type.PutBlock, ContainerProtos.Result.MALFORMED_REQUEST);
+    }
+    final ContainerProtos.DatanodeBlockID putBlock = request.getPutBlock().getBlockData().getBlockID();
+    if (request.getContainerID() != putBlock.getContainerID()) {
+      throw new StorageContainerException("Container ID mismatched: request " + request.getContainerID()
+          + " != PutBlock " + putBlock.getContainerID(), ContainerProtos.Result.MALFORMED_REQUEST);
+    }
+    if (request.getContainerID() != streamInit.getContainerID()) {
+      throw new StorageContainerException("Container ID mismatched: request " + request.getContainerID()
+          + " != stream " + streamInit.getContainerID(), ContainerProtos.Result.MALFORMED_REQUEST);
+    }
+    final ContainerProtos.DatanodeBlockID streamBlock = streamInit.getWriteChunk().getBlockID();
+    if (!putBlock.equals(streamBlock)) {
+      throw new StorageContainerException("DatanodeBlockID mismatched: PutBlock "
+          + TextFormat.shortDebugString(putBlock) + " != stream " + TextFormat.shortDebugString(streamBlock),
+          ContainerProtos.Result.MALFORMED_REQUEST);
+    }
+  }
+
+  void streamPutBlock(ContainerCommandRequestProto streamInit, ContainerCommandRequestProto request)
+      throws IOException {
+    checkStreamPutBlock(streamInit, request);
+    final DispatcherContext context = newBuilder(DispatcherContext.Op.STREAM_LINK)
         .setStage(DispatcherContext.WriteChunkStage.COMBINED)
-        .setContainer2BCSIDMap(container2BCSIDMap)
         .build();
-    dispatchCommand(request, context);
+    dispatchCommandOrThrow(request, context);
   }
 
   /**
@@ -765,22 +830,27 @@ public class ContainerStateMachine extends BaseStateMachine {
    * @return the serialized {@link ContainerCommandResponseProto},
    *         which is identical on all the peers of the pipeline.
    */
-  ByteBuffer streamCommand(ByteBuffer command) throws IOException {
+  ByteBuffer streamCommand(ContainerCommandRequestProto streamInit, ByteBuffer command, DataChannel channel)
+      throws IOException {
+    // TODO: Once SCM and client support CHAINED pipelines
+    //       Disallow streamCommand for RATIS as below.
+    //       if (replicationType == RATIS) {
+    //         throw newUnsupportedException("streamCommand");
+    //       }
+    //       and update TestContainerStateMachineStream (run as NonHATests$ContainerStateMachineStream)
+    //       which writes RATIS keys with datastreamPutBlockWithoutRaftEnabled=true.
+
     // unsafeWrap is okay since the command buffer can be modified after this method has returned.
     final ContainerCommandRequestProto request = ContainerCommandRequestMessage.toProto(
         UnsafeByteOperations.unsafeWrap(command), getGroupId());
-    if (request.getCmdType() != Type.PutBlock) {
-      throw new StorageContainerException("Unexpected stream command " + request.getCmdType()
-          + ", expected " + Type.PutBlock, ContainerProtos.Result.MALFORMED_REQUEST);
+    checkStreamPutBlock(streamInit, request);
+    if (request.getPutBlock().getSync()) {
+      channel.force(false);
     }
-    final DispatcherContext context = DispatcherContext.newBuilder(DispatcherContext.Op.STREAM_COMMAND)
+    final DispatcherContext context = newBuilder(DispatcherContext.Op.STREAM_COMMAND)
         .setStage(DispatcherContext.WriteChunkStage.COMBINED)
-        .setContainer2BCSIDMap(container2BCSIDMap)
         .build();
-    final ContainerCommandResponseProto response = dispatchCommand(request, context);
-    if (response.getResult() != ContainerProtos.Result.SUCCESS) {
-      throw new StorageContainerException(response.getMessage(), response.getResult());
-    }
+    final ContainerCommandResponseProto response = dispatchCommandOrThrow(request, context);
     return response.toByteString().asReadOnlyByteBuffer();
   }
 
@@ -790,17 +860,14 @@ public class ContainerStateMachine extends BaseStateMachine {
       try {
         ContainerCommandRequestProto requestProto =
             message2ContainerCommandRequestProto(request.getMessage());
-        DispatcherContext context =
-            DispatcherContext
-                .newBuilder(DispatcherContext.Op.STREAM_INIT)
-                .setStage(DispatcherContext.WriteChunkStage.WRITE_DATA)
-                .setContainer2BCSIDMap(container2BCSIDMap)
-                .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto))
-                .build();
+        final DispatcherContext context = newBuilder(DispatcherContext.Op.STREAM_INIT)
+            .setStage(DispatcherContext.WriteChunkStage.WRITE_DATA)
+            .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto))
+            .build();
         final DataChannel channel = getStreamDataChannel(requestProto, context);
         final ExecutorService chunkExecutor = requestProto.hasWriteChunk() ?
             getChunkExecutor(requestProto.getWriteChunk()) : null;
-        return new LocalStream(channel, chunkExecutor, this::streamCommand);
+        return new LocalStream(channel, chunkExecutor, command -> streamCommand(requestProto, command, channel));
       } catch (IOException e) {
         throw new CompletionException("Failed to create data stream", e);
       }
@@ -946,15 +1013,15 @@ public class ContainerStateMachine extends BaseStateMachine {
           }
 
           @Override
-          public void onNext(ReadBlockResponse response) {
+          public void onNext(ContainerCommandResponseProto response) {
             responseSeen.set(true);
             final ByteBuf reply = allocated.getAndSet(null);
             try {
               // The stream sends a direct buffer without copying it, and its write returns once the buffer is sent
-              long wirttenLength = reply != null && response.getData() != null
+              long writtenLength = reply != null && response.getResult() == ContainerProtos.Result.SUCCESS
                   ? writeFully(stream, reply.nioBuffer(0, reply.capacity()))
-                  : writeReadBlockStreamResponse(stream, response.getResponse(), response.getData());
-              bytesTransferred.addAndGet(wirttenLength);
+                  : writeFully(stream, encodeReadBlockStreamResponse(response));
+              bytesTransferred.addAndGet(writtenLength);
             } catch (IOException e) {
               error.compareAndSet(null, e);
               throw new CompletionException(e);
@@ -977,8 +1044,8 @@ public class ContainerStateMachine extends BaseStateMachine {
 
         };
 
-    try (RandomAccessFileChannel blockFile = new RandomAccessFileChannel()) {
-      dispatcher.streamDataReadOnly(requestProto, observer, blockFile, null);
+    try (ReadBlockContext readBlockContext = new ReadBlockContext()) {
+      dispatcher.streamDataReadOnly(requestProto, observer, readBlockContext, null);
     } catch (CompletionException e) {
       if (e.getCause() instanceof IOException) {
         throw (IOException) e.getCause();
@@ -1013,12 +1080,6 @@ public class ContainerStateMachine extends BaseStateMachine {
     }
   }
 
-  private static long writeReadBlockStreamResponse(
-      WritableByteChannel stream, ContainerCommandResponseProto response,
-      ByteBuffer data) throws IOException {
-    return writeFully(stream, encodeReadBlockStreamResponse(response, data));
-  }
-
   private static long writeFully(WritableByteChannel stream, ByteBuffer buffer)
       throws IOException {
     final int bytes = buffer.remaining();
@@ -1047,14 +1108,12 @@ public class ContainerStateMachine extends BaseStateMachine {
     return bytes;
   }
 
-  private static ByteBuffer encodeReadBlockStreamResponse(
-      ContainerCommandResponseProto response, ByteBuffer dataBuffer) {
+  private static ByteBuffer encodeReadBlockStreamResponse(ContainerCommandResponseProto response) {
     final ByteBuffer data;
     final ContainerCommandResponseProto metadata;
     if (response.hasReadBlock()) {
       final ReadBlockResponseProto readBlock = response.getReadBlock();
-      data = dataBuffer != null ? dataBuffer.asReadOnlyBuffer()
-          : readBlock.getData().asReadOnlyByteBuffer();
+      data = readBlock.getData().asReadOnlyByteBuffer();
       metadata = response.toBuilder()
           .setReadBlock(readBlock.toBuilder().setData(ByteString.EMPTY))
           .build();
@@ -1110,15 +1169,15 @@ public class ContainerStateMachine extends BaseStateMachine {
       ContainerCommandRequestProto requestProto) throws IOException {
     final List<ContainerCommandResponseProto> responses = new ArrayList<>();
     final AtomicReference<Throwable> error = new AtomicReference<>();
-    final ReadBlockObserver observer =
-        new ReadBlockObserver() {
+    final StreamObserver<ContainerCommandResponseProto> observer =
+        new StreamObserver<ContainerCommandResponseProto>() {
           @Override
-          public void onNext(ReadBlockResponse response) {
-            responses.add(response.getData() == null ? response.getResponse()
-                : response.getResponse().toBuilder()
-                    .setReadBlock(response.getResponse().getReadBlock().toBuilder()
-                        .setData(ByteString.copyFrom(response.getData())))
-                    .build());
+          public void onNext(ContainerCommandResponseProto response) {
+            // The next response can reuse the read buffer, so keep a copy for the merged reply.
+            responses.add(!response.hasReadBlock() ? response : response.toBuilder()
+                .setReadBlock(response.getReadBlock().toBuilder()
+                    .setData(ByteString.copyFrom(response.getReadBlock().getData().asReadOnlyByteBuffer())))
+                .build());
           }
 
           @Override
@@ -1131,8 +1190,8 @@ public class ContainerStateMachine extends BaseStateMachine {
           }
         };
 
-    try (RandomAccessFileChannel blockFile = new RandomAccessFileChannel()) {
-      dispatcher.streamDataReadOnly(requestProto, observer, blockFile, null);
+    try (ReadBlockContext readBlockContext = new ReadBlockContext()) {
+      dispatcher.streamDataReadOnly(requestProto, observer, readBlockContext, null);
     }
 
     if (error.get() != null) {
@@ -1446,6 +1505,10 @@ public class ContainerStateMachine extends BaseStateMachine {
    */
   @Override
   public CompletableFuture<Message> applyTransaction(TransactionContext trx) {
+    if (replicationType == CHAINED) {
+      return JavaUtils.completeExceptionally(newUnsupportedException("applyTransaction"));
+    }
+
     long index = trx.getLogEntry().getIndex();
     try {
       // Remove the stateMachine data once both followers have caught up. If any
@@ -1456,10 +1519,6 @@ public class ContainerStateMachine extends BaseStateMachine {
       // if waitOnBothFollower is false, remove the entry from the cache
       // as soon as its applied and such entry exists in the cache.
       removeStateMachineDataIfMajorityFollowSync(index);
-      final DispatcherContext.Builder builder = DispatcherContext
-          .newBuilder(DispatcherContext.Op.APPLY_TRANSACTION)
-          .setTerm(trx.getLogEntry().getTerm())
-          .setLogIndex(index);
 
       final Context context = (Context) trx.getStateMachineContext();
       long applyTxnStartTime = Time.monotonicNowNanos();
@@ -1471,17 +1530,15 @@ public class ContainerStateMachine extends BaseStateMachine {
       Objects.requireNonNull(context, "context == null");
       final ContainerCommandRequestProto requestProto = context.getLogProto();
       final Type cmdType = requestProto.getCmdType();
-      builder.setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto));
+      final DispatcherContext.Builder builder = newBuilder(DispatcherContext.Op.APPLY_TRANSACTION)
+          .setTerm(trx.getLogEntry().getTerm())
+          .setLogIndex(index)
+          .setWriteVersion(ClientCommandsUtils.getWritePipelineVersion(requestProto));
       // Make sure that in write chunk, the user data is not set
       if (cmdType == Type.WriteChunk) {
         Preconditions
             .checkArgument(requestProto.getWriteChunk().getData().isEmpty());
         builder.setStage(DispatcherContext.WriteChunkStage.COMMIT_DATA);
-      }
-      if (cmdType == Type.WriteChunk || cmdType == Type.PutSmallFile
-          || cmdType == Type.PutBlock || cmdType == Type.CreateContainer
-          || cmdType == Type.StreamInit) {
-        builder.setContainer2BCSIDMap(container2BCSIDMap);
       }
       CompletableFuture<Message> applyTransactionFuture =
           new CompletableFuture<>();
@@ -1639,15 +1696,20 @@ public class ContainerStateMachine extends BaseStateMachine {
   public void notifyGroupRemove() {
     ratisServer.notifyGroupRemove(getGroupId());
     // Make best effort to quasi-close all the containers on group removal.
+    // CHAINED containers cannot be quasi-closed, so close them directly.
     // Containers already in terminal state like CLOSED or UNHEALTHY will not
     // be affected.
     for (Long cid : container2BCSIDMap.keySet()) {
       try {
         containerController.markContainerForClose(cid);
-        containerController.quasiCloseContainer(cid,
-            "Ratis group removed. Group id: " + getGroupId());
+        if (replicationType == CHAINED) {
+          containerController.closeContainer(cid);
+        } else {
+          containerController.quasiCloseContainer(cid,
+              "Ratis group removed. Group id: " + getGroupId());
+        }
       } catch (IOException e) {
-        LOG.debug("Failed to quasi-close container {}", cid);
+        LOG.debug("Failed to close {} container {}", replicationType, cid);
       }
     }
   }

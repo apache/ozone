@@ -102,6 +102,9 @@ public class RocksDBStoreMetrics implements MetricsSource {
   // level-x sst file info (Global)
   private static final String NUM_FILES_AT_LEVEL = "num_files_at_level";
   private static final String SIZE_AT_LEVEL = "size_at_level";
+  private static final String NUM_DELETIONS_AT_LEVEL =
+      "num_deletions_at_level";
+  private static final String NUM_DELETIONS = "num_deletions";
 
   private static final String LAST_SEQUENCE_NUMBER = "last_sequence_number";
 
@@ -237,11 +240,36 @@ public class RocksDBStoreMetrics implements MetricsSource {
 
       // Export file total size
       exportSstFileStat(rb, data.get(SIZE_AT_LEVEL), SIZE_AT_LEVEL);
+
+      // Export per-CF per-level SST tombstone counts (point + range
+      // deletions)
+      exportSstFileStat(rb, data.get(NUM_DELETIONS_AT_LEVEL),
+          NUM_DELETIONS_AT_LEVEL);
+
+      // Export aggregated SST tombstone counts per column family
+      exportDeletionsPerCF(rb, data.get(NUM_DELETIONS_AT_LEVEL));
     } catch (IOException e) {
       LOG.error("Failed to compute sst file stat", e);
     }
   }
 
+  /**
+   * Compute per-column-family, per-level statistics from the live SST file
+   * metadata: number of files, total size, and number of deletions.
+   * <p>
+   * The deletion count is {@link LiveFileMetaData#numDeletions()}, which
+   * RocksDB increments for both point deletions (kTypeDeletion /
+   * kTypeSingleDeletion) and range tombstones (kTypeRangeDeletion), so it
+   * reflects any {@code deleteRange} calls as well. These counts cover SST
+   * files only and do not include tombstones still resident in memtables.
+   * <p>
+   * The deletion count can under-report when {@code max_open_files} is
+   * bounded: RocksDB only initializes {@code num_deletions} for up to
+   * {@code kMaxInitCount} (20 in {@code Version::UpdateAccumulatedStats})
+   * files and reports 0 for the rest. The active OM DB uses
+   * {@code max_open_files = -1} (unbounded) and is accurate, but snapshot DBs
+   * (100) and datanode DBs (1024) can under-report.
+   */
   private Map<String, Map<Integer, Map<String, Long>>> computeSstFileStat()
       throws IOException {
     // Calculate number of files per level and size per level
@@ -251,8 +279,10 @@ public class RocksDBStoreMetrics implements MetricsSource {
     Map<String, Map<Integer, Map<String, Long>>> ret = new HashMap();
     Map<Integer, Map<String, Long>> numStatPerCF = new HashMap<>();
     Map<Integer, Map<String, Long>> sizeStatPerCF = new HashMap<>();
+    Map<Integer, Map<String, Long>> deletionStatPerCF = new HashMap<>();
     Map<String, Long> numStat;
     Map<String, Long> sizeStat;
+    Map<String, Long> deletionStat;
     for (LiveFileMetaData file : liveFileMetaDataList) {
       numStat = numStatPerCF.get(file.level());
       String cf = StringUtils.bytes2String(file.columnFamilyName());
@@ -274,10 +304,22 @@ public class RocksDBStoreMetrics implements MetricsSource {
         sizeStat.put(cf, file.size());
         sizeStatPerCF.put(file.level(), sizeStat);
       }
+
+      deletionStat = deletionStatPerCF.get(file.level());
+      if (deletionStat != null) {
+        Long value = deletionStat.get(cf);
+        deletionStat.put(cf,
+            value == null ? file.numDeletions() : value + file.numDeletions());
+      } else {
+        deletionStat = new HashMap<>();
+        deletionStat.put(cf, file.numDeletions());
+        deletionStatPerCF.put(file.level(), deletionStat);
+      }
     }
 
     ret.put(NUM_FILES_AT_LEVEL, numStatPerCF);
     ret.put(SIZE_AT_LEVEL, sizeStatPerCF);
+    ret.put(NUM_DELETIONS_AT_LEVEL, deletionStatPerCF);
     return ret;
   }
 
@@ -292,6 +334,18 @@ public class RocksDBStoreMetrics implements MetricsSource {
           Interns.info(metricName + entry.getKey(), "RocksDBProperty"),
           numStat.values().stream().mapToLong(p -> p.longValue()).sum());
     }
+  }
+
+  private void exportDeletionsPerCF(MetricsRecordBuilder rb,
+      Map<Integer, Map<String, Long>> deletionStatPerLevel) {
+    // Aggregate SST tombstone counts (point + range deletions) across all
+    // levels for each CF
+    Map<String, Long> aggregated = new HashMap<>();
+    for (Map<String, Long> perCF : deletionStatPerLevel.values()) {
+      perCF.forEach((cf, v) -> aggregated.merge(cf, v, Long::sum));
+    }
+    aggregated.forEach((cf, v) -> rb.addCounter(Interns.info(
+        cf + "_" + NUM_DELETIONS, "RocksDBProperty"), v));
   }
 
   private void getLatestSequenceNumber(MetricsRecordBuilder rb) {

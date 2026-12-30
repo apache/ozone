@@ -164,6 +164,23 @@ public class TestS3LifecycleConfigurationGet {
     assertNull(rule.getExpiration().getDays());
   }
 
+  @Test
+  public void testGetLifecycleWithZeroDaysExpiration() throws Exception {
+    ClientProtocol proxy = mock(ClientProtocol.class);
+    BucketEndpoint endpoint = newEndpoint(proxy, mock(HttpHeaders.class));
+    OzoneLifecycleConfiguration.OzoneLCRule zeroDaysRule = new OzoneLifecycleConfiguration.OzoneLCRule(
+        "zero-days", "prefix/", "Enabled", new OzoneLifecycleConfiguration.OzoneLCExpiration(0, null), null, null);
+    when(proxy.getLifecycleConfiguration("volume1", "bucket1")).thenReturn(
+        new OzoneLifecycleConfiguration("volume1", "bucket1", 0, Collections.singletonList(zeroDaysRule)));
+
+    try (Response response = endpoint.get("bucket1")) {
+      assertEquals(HTTP_OK, response.getStatus());
+      S3LifecycleConfiguration.Rule rule = ((S3LifecycleConfiguration) response.getEntity()).getRules().get(0);
+      assertEquals(0, rule.getExpiration().getDays().intValue());
+      assertNull(rule.getExpiration().getDate());
+    }
+  }
+
   @ParameterizedTest
   @CsvSource({", 0", "'', 0", "owner, 1"})
   public void testGetLifecycleOnlyLooksUpBucketForOwner(String expectedOwner, int bucketLookups) throws Exception {
@@ -179,7 +196,7 @@ public class TestS3LifecycleConfigurationGet {
       assertThat(((S3LifecycleConfiguration) response.getEntity()).getRules()).isEmpty();
     }
 
-    verify(proxy, times(bucketLookups)).getBucketDetails("volume1", "bucket1");
+    verify(proxy, times(bucketLookups)).getBucketDetails(null, "bucket1");
     verify(proxy).getLifecycleConfiguration("volume1", "bucket1");
   }
 
@@ -192,7 +209,7 @@ public class TestS3LifecycleConfigurationGet {
 
     assertErrorResponse(ACCESS_DENIED, () -> endpoint.get("bucket1"));
 
-    verify(proxy).getBucketDetails("volume1", "bucket1");
+    verify(proxy).getBucketDetails(null, "bucket1");
     verify(proxy, never()).getLifecycleConfiguration("volume1", "bucket1");
   }
 
@@ -211,7 +228,7 @@ public class TestS3LifecycleConfigurationGet {
 
     assertErrorResponse(expectedError, () -> endpoint.get("bucket1"));
 
-    verify(proxy, never()).getBucketDetails("volume1", "bucket1");
+    verify(proxy, never()).getBucketDetails(null, "bucket1");
     verify(proxy).getLifecycleConfiguration("volume1", "bucket1");
   }
 
@@ -221,7 +238,7 @@ public class TestS3LifecycleConfigurationGet {
         .setName("volume1").setAcls(Collections.emptyList()).build();
     OzoneBucket bucket = OzoneBucket.newBuilder(conf, proxy)
         .setVolumeName("volume1").setName("bucket1").setOwner("owner").build();
-    when(proxy.getBucketDetails("volume1", "bucket1")).thenReturn(bucket);
+    when(proxy.getBucketDetails(null, "bucket1")).thenReturn(bucket);
     ObjectStore objectStore = mock(ObjectStore.class);
     when(objectStore.getS3Volume()).thenReturn(volume);
     when(objectStore.getClientProxy()).thenReturn(proxy);

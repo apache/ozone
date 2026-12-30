@@ -24,8 +24,6 @@ import static org.apache.hadoop.ozone.OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATAS
 import static org.apache.hadoop.ozone.OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATASTREAM_ENABLED_DEFAULT;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_FS_DATASTREAM_AUTO_THRESHOLD;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_FS_DATASTREAM_AUTO_THRESHOLD_DEFAULT;
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_S3G_STS_HTTP_ENABLED_DEFAULT;
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_S3G_STS_HTTP_ENABLED_KEY;
 import static org.apache.hadoop.ozone.OzoneConsts.ETAG;
 import static org.apache.hadoop.ozone.OzoneConsts.KB;
 import static org.apache.hadoop.ozone.s3.S3GatewayConfigKeys.OZONE_S3G_CLIENT_BUFFER_SIZE_DEFAULT;
@@ -47,22 +45,17 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.NULL_VERSION_ID;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RESERVED_USER_METADATA_KEY_PREFIX;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CONFIG_HEADER;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_HMAC_SHA256_PAYLOAD;
-import static org.apache.hadoop.ozone.s3.util.S3Consts.STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_KEY_LENGTH_LIMIT;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_NUM_LIMIT;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_REGEX_PATTERN;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_VALUE_LENGTH_LIMIT;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_TRAILER;
-import static org.apache.hadoop.ozone.s3.util.S3Utils.hasMultiChunksPayload;
-import static org.apache.hadoop.ozone.s3.util.S3Utils.hasUnsignedPayload;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.urlDecode;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.validateMultiChunksUpload;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.collect.ImmutableMap;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -92,11 +85,11 @@ import javax.ws.rs.core.Response;
 import net.jcip.annotations.Immutable;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.OzoneSecurityUtil;
 import org.apache.hadoop.ozone.audit.AuditAction;
 import org.apache.hadoop.ozone.audit.AuditEventStatus;
@@ -118,7 +111,7 @@ import org.apache.hadoop.ozone.om.protocol.S3Auth;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
 import org.apache.hadoop.ozone.s3.RequestIdentifier;
 import org.apache.hadoop.ozone.s3.SignedChunksInputStream;
-import org.apache.hadoop.ozone.s3.SignedChunksInputStream.TrailerHeader;
+import org.apache.hadoop.ozone.s3.TrailerHeader;
 import org.apache.hadoop.ozone.s3.UnsignedChunksInputStream;
 import org.apache.hadoop.ozone.s3.commontypes.RequestParameters;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
@@ -128,6 +121,7 @@ import org.apache.hadoop.ozone.s3.signature.ChunksValidator;
 import org.apache.hadoop.ozone.s3.signature.SignatureInfo;
 import org.apache.hadoop.ozone.s3.util.AuditUtils;
 import org.apache.hadoop.ozone.s3.util.ReadConsistencyContext;
+import org.apache.hadoop.ozone.s3.util.S3ContentSha256Type;
 import org.apache.hadoop.ozone.s3.util.S3GActionIamMapper;
 import org.apache.hadoop.ozone.s3.util.S3Utils;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -162,21 +156,19 @@ public abstract class EndpointBase {
   // collides with the system ETag / Content-Type stored under the same key, so
   // it is remapped on write and rebuilt on read; the system value is returned
   // via its own ETag / Content-Type response header.
-  private static final Map<String, String> RESERVED_METADATA_KEYS =
-      ImmutableMap.<String, String>builder()
-          .put(ETAG, ETAG_CUSTOM)
-          .put(HttpHeaders.CONTENT_TYPE, CONTENT_TYPE_CUSTOM)
-          .put(HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_CUSTOM)
-          .put(HttpHeaders.EXPIRES, EXPIRES_CUSTOM)
-          .put(HttpHeaders.CONTENT_ENCODING, CONTENT_ENCODING_CUSTOM)
-          .put(HttpHeaders.CONTENT_LANGUAGE, CONTENT_LANGUAGE_CUSTOM)
-          .put(HttpHeaders.CONTENT_DISPOSITION, CONTENT_DISPOSITION_CUSTOM)
-          .build();
+  private static final Map<String, String> RESERVED_METADATA_KEYS = Map.of(
+      ETAG, ETAG_CUSTOM,
+      HttpHeaders.CONTENT_TYPE, CONTENT_TYPE_CUSTOM,
+      HttpHeaders.CACHE_CONTROL, CACHE_CONTROL_CUSTOM,
+      HttpHeaders.EXPIRES, EXPIRES_CUSTOM,
+      HttpHeaders.CONTENT_ENCODING, CONTENT_ENCODING_CUSTOM,
+      HttpHeaders.CONTENT_LANGUAGE, CONTENT_LANGUAGE_CUSTOM,
+      HttpHeaders.CONTENT_DISPOSITION, CONTENT_DISPOSITION_CUSTOM);
 
   // Custom key -> lower-cased header, to rebuild remapped user metadata on read.
   private static final Map<String, String> REBUILT_RESERVED_KEYS =
       RESERVED_METADATA_KEYS.entrySet().stream()
-          .collect(ImmutableMap.toImmutableMap(
+          .collect(Collectors.toUnmodifiableMap(
               Map.Entry::getValue, e -> e.getKey().toLowerCase()));
 
   private static final ThreadLocal<MessageDigest> MD5_PROVIDER;
@@ -216,7 +208,6 @@ public abstract class EndpointBase {
   private int chunkSize;
   private boolean datastreamEnabled;
   private long datastreamMinLength;
-  private boolean s3StsEnabled;
 
   @Context
   private ContainerRequestContext context;
@@ -281,10 +272,6 @@ public abstract class EndpointBase {
         OZONE_FS_DATASTREAM_AUTO_THRESHOLD,
         OZONE_FS_DATASTREAM_AUTO_THRESHOLD_DEFAULT, StorageUnit.BYTES);
 
-    s3StsEnabled = getOzoneConfiguration().getBoolean(
-        OZONE_S3G_STS_HTTP_ENABLED_KEY,
-        OZONE_S3G_STS_HTTP_ENABLED_DEFAULT);
-
     init();
   }
 
@@ -314,11 +301,12 @@ public abstract class EndpointBase {
   }
 
   /**
-   * Sets the IAM S3 action on thread-local {@link S3Auth} for fine-grained STS authorization.
-   * Called when the handler resolves the {@link S3GAction}.
+   * Sets the IAM S3 action on thread-local {@link S3Auth} for authorization (STS session policies and
+   * S3 action-based authorizer policies such as Ranger). Called when the handler resolves the
+   * {@link S3GAction}.
    */
   protected void applyS3Action(S3GAction action) {
-    if (s3Auth != null && s3StsEnabled) {
+    if (s3Auth != null) {
       s3Auth.setS3Action(S3GActionIamMapper.toS3ActionString(action));
     }
   }
@@ -334,7 +322,7 @@ public abstract class EndpointBase {
    */
   protected <T, E extends Exception> T runWithS3ActionString(String s3Action, CheckedSupplier<T, E> checkedSupplier)
       throws E {
-    if (s3Auth == null || !s3StsEnabled) {
+    if (s3Auth == null) {
       return checkedSupplier.get();
     }
     final String originalS3Action = s3Auth.getS3Action();
@@ -356,7 +344,7 @@ public abstract class EndpointBase {
    */
   protected OS3Exception newDuplicateBucketError(String bucketName, OMException cause) {
     try {
-      OzoneBucket existingBucket = getVolume().getBucket(bucketName);
+      OzoneBucket existingBucket = getClientProtocol().getBucketDetails(null, bucketName);
       if (isSameBucketOwner(existingBucket.getOwner())) {
         return newError(BUCKET_ALREADY_OWNED_BY_YOU, bucketName, cause);
       }
@@ -453,41 +441,32 @@ public abstract class EndpointBase {
       return customMetadata;
     }
 
-    Set<String> customMetadataKeys = requestHeaders.keySet().stream()
-            .filter(k -> {
-              if (k.toLowerCase().startsWith(CUSTOM_METADATA_HEADER_PREFIX) &&
-                  !excludeMetadataFields.contains(
-                        k.substring(
-                          CUSTOM_METADATA_HEADER_PREFIX.length()))) {
-                return true;
-              }
-              return false;
-            })
-            .collect(Collectors.toSet());
-
     long sizeInBytes = 0;
-    if (!customMetadataKeys.isEmpty()) {
-      for (String key : customMetadataKeys) {
-        String mapKey =
-            key.substring(CUSTOM_METADATA_HEADER_PREFIX.length());
-        if (mapKey.regionMatches(true, 0, RESERVED_USER_METADATA_KEY_PREFIX, 0,
-            RESERVED_USER_METADATA_KEY_PREFIX.length())) {
-          OS3Exception ex = newError(INVALID_ARGUMENT, key);
-          ex.setErrorMessage("User metadata keys must not start with the reserved prefix "
-              + RESERVED_USER_METADATA_KEY_PREFIX);
-          throw ex;
-        }
-        List<String> values = requestHeaders.get(key);
-        String value = StringUtils.join(values, ",");
-        sizeInBytes += mapKey.getBytes(UTF_8).length;
-        sizeInBytes += value.getBytes(UTF_8).length;
-
-        if (sizeInBytes >
-                OzoneConsts.S3_REQUEST_HEADER_METADATA_SIZE_LIMIT_KB * KB) {
-          throw newError(S3ErrorTable.METADATA_TOO_LARGE, key);
-        }
-        customMetadata.put(mapKey, value);
+    for (String key : requestHeaders.keySet()) {
+      if (!key.toLowerCase().startsWith(CUSTOM_METADATA_HEADER_PREFIX)) {
+        continue;
       }
+      String mapKey = key.substring(CUSTOM_METADATA_HEADER_PREFIX.length());
+      if (excludeMetadataFields.contains(mapKey)) {
+        continue;
+      }
+      if (mapKey.regionMatches(true, 0, RESERVED_USER_METADATA_KEY_PREFIX, 0,
+          RESERVED_USER_METADATA_KEY_PREFIX.length())) {
+        OS3Exception ex = newError(INVALID_ARGUMENT, key);
+        ex.setErrorMessage("User metadata keys must not start with the reserved prefix "
+            + RESERVED_USER_METADATA_KEY_PREFIX);
+        throw ex;
+      }
+      List<String> values = requestHeaders.get(key);
+      String value = StringUtils.join(values, ",");
+      sizeInBytes += mapKey.getBytes(UTF_8).length;
+      sizeInBytes += value.getBytes(UTF_8).length;
+
+      if (sizeInBytes >
+              OzoneConsts.S3_REQUEST_HEADER_METADATA_SIZE_LIMIT_KB * KB) {
+        throw newError(S3ErrorTable.METADATA_TOO_LARGE, key);
+      }
+      customMetadata.put(mapKey, value);
     }
 
     // Remap user values that collide with a reserved system key.
@@ -519,8 +498,11 @@ public abstract class EndpointBase {
     Map<String, String> metadata = key.getMetadata();
     for (Map.Entry<String, String> entry : metadata.entrySet()) {
       String metadataKey = entry.getKey();
-      // System ETag / Content-Type are returned via their own response header.
-      if (RESERVED_METADATA_KEYS.containsKey(metadataKey)) {
+      // System metadata is not user metadata; only remapped user values are rebuilt below.
+      if (RESERVED_METADATA_KEYS.containsKey(metadataKey)
+          || ServerSideEncryption.ALGORITHM_METADATA_KEY.equals(metadataKey)
+          || (metadataKey.startsWith(RESERVED_USER_METADATA_KEY_PREFIX)
+              && !REBUILT_RESERVED_KEYS.containsKey(metadataKey))) {
         continue;
       }
       // Rebuild a remapped user value (e.g. ozone-s3-internal-content-type -> content-type).
@@ -719,7 +701,6 @@ public abstract class EndpointBase {
     }
     target.queryParams = queryParams;
     target.s3Auth = s3Auth;
-    target.s3StsEnabled = s3StsEnabled;
     target.setClient(this.client);
     target.setOzoneConfiguration(this.ozoneConfiguration);
     target.setContext(this.context);
@@ -849,8 +830,7 @@ public abstract class EndpointBase {
   /**
    * Parse the key and bucket name from copy header.
    */
-  public static Pair<String, String> parseSourceHeader(String copyHeader)
-      throws OS3Exception {
+  public static CopySource parseSourceHeader(String copyHeader) throws OS3Exception {
     String header = copyHeader;
     if (header.startsWith("/")) {
       header = copyHeader.substring(1);
@@ -866,7 +846,7 @@ public abstract class EndpointBase {
     try {
       String bucket = header.substring(0, pos);
       String key = urlDecode(header.substring(pos + 1));
-      return Pair.of(bucket, key);
+      return new CopySource(bucket, key);
     } catch (UnsupportedEncodingException e) {
       OS3Exception ex = newError(INVALID_ARGUMENT, header, e);
       ex.setErrorMessage("Copy Source header could not be url-decoded");
@@ -888,15 +868,30 @@ public abstract class EndpointBase {
    */
   protected S3ChunkInputStreamInfo getS3ChunkInputStreamInfo(
       InputStream body, long contentLength, String amzDecodedLength, String keyPath) throws OS3Exception {
+    return getS3ChunkInputStreamInfo(body, contentLength, amzDecodedLength, keyPath, true);
+  }
+
+  /**
+   * Same as {@link #getS3ChunkInputStreamInfo(InputStream, long, String, String)}. Pass {@code opensKey = false}
+   * when no key is opened for the payload, which then needs no derived key from OM.
+   */
+  protected S3ChunkInputStreamInfo getS3ChunkInputStreamInfo(InputStream body, long contentLength,
+      String amzDecodedLength, String keyPath, boolean opensKey) throws OS3Exception {
     final String amzContentSha256Header = validateSignatureHeader(getHeaders(), keyPath, signatureInfo.isSignPayload());
+    final S3ContentSha256Type payloadType = S3ContentSha256Type.fromHeaderValue(amzContentSha256Header);
+    if (payloadType.isEcdsaSignedStreaming()) {
+      throw newError(S3ErrorTable.NOT_IMPLEMENTED, keyPath)
+          .withMessage("ECDSA streaming payload signatures are not supported.");
+    }
     final InputStream chunkInputStream;
     final long effectiveLength;
-    if (hasMultiChunksPayload(amzContentSha256Header)) {
+    if (payloadType.isStreaming()) {
       validateMultiChunksUpload(getHeaders(), amzDecodedLength, keyPath);
-      if (hasUnsignedPayload(amzContentSha256Header)) {
-        chunkInputStream = new UnsignedChunksInputStream(body);
+      if (payloadType.isUnsigned()) {
+        chunkInputStream = new UnsignedChunksInputStream(body, keyPath,
+            TrailerHeader.fromHeader(getHeaders().getHeaderString(X_AMZ_TRAILER), keyPath));
       } else {
-        TrailerHeader trailerHeader = STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER.equals(amzContentSha256Header)
+        TrailerHeader trailerHeader = payloadType == S3ContentSha256Type.STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER
             ? TrailerHeader.fromHeader(getHeaders().getHeaderString(X_AMZ_TRAILER), keyPath) : TrailerHeader.NONE;
         chunkInputStream = new SignedChunksInputStream(body, keyPath, trailerHeader);
       }
@@ -914,16 +909,20 @@ public abstract class EndpointBase {
     // and Sha256Digest is used for "x-amz-content-sha256" header verification
     List<MessageDigest> digests = new ArrayList<>();
     digests.add(getMD5DigestInstance());
-    if (!hasUnsignedPayload(amzContentSha256Header) && !hasMultiChunksPayload(amzContentSha256Header)) {
+    if (!payloadType.isUnsigned() && !payloadType.isStreaming()) {
       digests.add(getSha256DigestInstance());
     }
     MultiDigestInputStream multiDigestInputStream =
         new MultiDigestInputStream(chunkInputStream, digests);
     // Header auth only: for a presigned (query) request the payload hash is not part of the signed
     // canonical request, so its seed signature cannot start the chunk signature chain.
-    boolean verifyChunkSignature = signatureInfo.isSignPayload()
-        && (STREAMING_AWS4_HMAC_SHA256_PAYLOAD.equals(amzContentSha256Header)
-        || STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER.equals(amzContentSha256Header));
+    boolean verifyChunkSignature = signatureInfo.isSignPayload() && payloadType.isHmacSignedStreaming();
+    if (opensKey && verifyChunkSignature && OzoneSecurityUtil.isSecurityEnabled(getOzoneConfiguration())
+        && !OzoneManagerVersion.S3_DERIVED_KEY.isSupportedBy(getClientProtocol().getOmVersion())) {
+      OS3Exception ex = newError(S3ErrorTable.NOT_IMPLEMENTED, keyPath);
+      ex.setErrorMessage("The connected Ozone Manager does not support signed chunk verification.");
+      throw ex;
+    }
     return new S3ChunkInputStreamInfo(multiDigestInputStream, effectiveLength, verifyChunkSignature);
   }
 
@@ -932,7 +931,7 @@ public abstract class EndpointBase {
    * the signing key OM derived (HDDS-15140). Called after the key is opened
    * (when the derived key is available) and before the payload is read.
    *
-   * <p>In secure mode OM always returns the derived key for a signed upload, so
+   * <p>In secure mode a supporting OM returns the derived key for a signed upload, so
    * a missing key is treated as a server-side anomaly and the request is
    * rejected rather than stored unverified. In non-secure mode there is no
    * secret to verify against, so verification is skipped.

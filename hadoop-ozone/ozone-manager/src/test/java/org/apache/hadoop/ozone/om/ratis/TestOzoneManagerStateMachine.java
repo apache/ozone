@@ -60,6 +60,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.DBStore;
 import org.apache.hadoop.io.Text;
@@ -682,6 +684,21 @@ public class TestOzoneManagerStateMachine {
         () -> sm.processResponse(response));
   }
 
+  @Test
+  public void testNotifyLogFailedTerminates() {
+    IOException cause = new IOException("Raft log write failed");
+    try {
+      assertThatThrownBy(() -> sm.notifyLogFailed(cause, null))
+          .isInstanceOfSatisfying(ExitUtils.ExitException.class, e -> assertThat(e.getStatus()).isEqualTo(1))
+          .hasCause(cause);
+      assertThatThrownBy(() -> sm.notifyLogFailed(cause, LogProtoUtils.toLogEntryProto(7, 2, 7)))
+          .isInstanceOfSatisfying(ExitUtils.ExitException.class, e -> assertThat(e.getStatus()).isEqualTo(1))
+          .hasMessageContaining(TermIndex.valueOf(2, 7).toString());
+    } finally {
+      ExitUtils.clear();
+    }
+  }
+
   // --- createErrorResponse tests ---
 
   @Test
@@ -1256,7 +1273,6 @@ public class TestOzoneManagerStateMachine {
 
     // Same node becomes leader → should warm up EDEK cache
     verify(om).initializeEdekCache(any());
-    verify(om).omHAMetricsInit("om1");
   }
 
   @Test
@@ -1273,7 +1289,6 @@ public class TestOzoneManagerStateMachine {
 
     // Different node is leader → should NOT warm up cache
     verify(om, never()).initializeEdekCache(any());
-    verify(om).omHAMetricsInit("om2");
   }
 
   @Test
@@ -1347,6 +1362,38 @@ public class TestOzoneManagerStateMachine {
   }
 
   // --- notifySnapshotInstalled tests ---
+
+  @Test
+  public void testNotifyInstallSnapshotFromLeaderSuccess() throws Exception {
+    TermIndex termIndex = TermIndex.valueOf(1, 10);
+    when(om.installSnapshotFromLeader("leader-om")).thenReturn(termIndex);
+
+    CompletableFuture<TermIndex> future = sm.notifyInstallSnapshotFromLeader(
+        roleInfoWithLeader("leader-om"), TermIndex.valueOf(1, 11));
+
+    assertEquals(termIndex, future.get());
+  }
+
+  @Test
+  public void testNotifyInstallSnapshotFromLeaderNullResult() throws Exception {
+    CompletableFuture<TermIndex> future = sm.notifyInstallSnapshotFromLeader(
+        roleInfoWithLeader("leader-om"), TermIndex.valueOf(1, 11));
+
+    assertNull(future.get());
+  }
+
+  @Test
+  public void testNotifyInstallSnapshotFromLeaderFailure() throws Exception {
+    IOException failure = new IOException("Failed to install checkpoint");
+    doThrow(failure).when(om).installSnapshotFromLeader("leader-om");
+
+    CompletableFuture<TermIndex> future = sm.notifyInstallSnapshotFromLeader(
+        roleInfoWithLeader("leader-om"), TermIndex.valueOf(1, 11));
+
+    ExecutionException exception = assertThrows(ExecutionException.class, future::get);
+
+    assertSame(failure, exception.getCause());
+  }
 
   @Test
   public void testNotifySnapshotInstalledSuccess() {
@@ -1740,6 +1787,15 @@ public class TestOzoneManagerStateMachine {
         .build();
   }
 
+  private RaftProtos.RoleInfoProto roleInfoWithLeader(String leaderId) {
+    return RaftProtos.RoleInfoProto.newBuilder()
+        .setFollowerInfo(RaftProtos.FollowerInfoProto.newBuilder()
+            .setLeaderInfo(RaftProtos.ServerRpcProto.newBuilder()
+                .setId(RaftProtos.RaftPeerProto.newBuilder()
+                    .setId(ByteString.copyFromUtf8(leaderId)))))
+        .build();
+  }
+
   @Test
   public void testRatisEventsRecording() {
     OzoneConfiguration conf = new OzoneConfiguration();
@@ -1762,5 +1818,83 @@ public class TestOzoneManagerStateMachine {
     assertTrue(metrics.getRatisEvents().contains("New peers [] added at term index "));
 
     metrics.unRegister();
+  }
+
+  @Test
+  public void testApplyTransactionIsTraced() throws Exception {
+    OMClientResponse clientResponse = mock(OMClientResponse.class);
+    when(clientResponse.getOMResponse()).thenReturn(OMResponse.newBuilder()
+        .setCmdType(Type.CreateKey)
+        .setStatus(Status.OK)
+        .setSuccess(true)
+        .build());
+    when(handler.handleWriteRequest(any(), any(), eq(doubleBuffer))).thenAnswer(invocation -> {
+      // The write audit log adds the audit params to the current span.
+      TracingUtil.addAttributesToCurrentSpan("volume", "vol");
+      return clientResponse;
+    });
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
+      OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
+
+      sm.applyTransaction(mockTrx(request, 1, 5)).get();
+
+      collector.assertParent("OzoneManagerStateMachine.applyTransaction", "request");
+      collector.assertAttribute("OzoneManagerStateMachine.applyTransaction", "volume", "vol");
+      collector.assertNotError("OzoneManagerStateMachine.applyTransaction");
+    }
+  }
+
+  @Test
+  public void testApplyTransactionWithoutTraceIDCreatesNoSpan() throws Exception {
+    OMClientResponse clientResponse = mock(OMClientResponse.class);
+    when(clientResponse.getOMResponse()).thenReturn(OMResponse.newBuilder()
+        .setCmdType(Type.CreateKey)
+        .setStatus(Status.OK)
+        .setSuccess(true)
+        .build());
+    when(handler.handleWriteRequest(any(), any(), eq(doubleBuffer))).thenReturn(clientResponse);
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      sm.applyTransaction(mockTrx(sampleWriteRequest(), 1, 5)).get();
+
+      collector.assertNoSpan("OzoneManagerStateMachine.applyTransaction");
+    }
+  }
+
+  @Test
+  public void testApplyTransactionExecutorRejectEndsSpan() throws Exception {
+    ExecutorService rejectedExecutor = Executors.newSingleThreadExecutor();
+    rejectedExecutor.shutdownNow();
+    OzoneManagerStateMachine testSm = new OzoneManagerStateMachine(
+        om, doubleBuffer, handler, rejectedExecutor, null);
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
+      OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
+
+      assertThrows(ExecutionException.class, () -> testSm.applyTransaction(mockTrx(request, 1, 5)).get());
+
+      collector.assertExceptionRecorded("OzoneManagerStateMachine.applyTransaction",
+          RejectedExecutionException.class);
+    } finally {
+      testSm.stop();
+    }
+  }
+
+  @Test
+  public void testApplyTransactionAcquireFailureEndsSpan() throws Exception {
+    doThrow(new IllegalStateException("buffer full")).when(doubleBuffer).acquireUnFlushedTransactions(1);
+
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
+      String traceID = TracingUtil.executeInNewSpan("request", () -> TracingUtil.exportCurrentSpan());
+      OMRequest request = sampleWriteRequest().toBuilder().setTraceID(traceID).build();
+
+      assertThrows(ExecutionException.class, () -> sm.applyTransaction(mockTrx(request, 1, 5)).get());
+
+      collector.assertError("OzoneManagerStateMachine.applyTransaction", "buffer full");
+      collector.assertExceptionRecorded("OzoneManagerStateMachine.applyTransaction", IllegalStateException.class);
+    }
   }
 }

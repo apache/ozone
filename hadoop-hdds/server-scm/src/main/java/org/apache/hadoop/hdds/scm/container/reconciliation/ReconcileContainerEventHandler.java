@@ -19,6 +19,7 @@ package org.apache.hadoop.hdds.scm.container.reconciliation;
 
 import static org.apache.hadoop.hdds.scm.events.SCMEvents.DATANODE_COMMAND;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -26,8 +27,6 @@ import org.apache.hadoop.hdds.ComponentVersion;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerManager;
-import org.apache.hadoop.hdds.scm.container.ContainerNotFoundException;
-import org.apache.hadoop.hdds.scm.container.ContainerReplica;
 import org.apache.hadoop.hdds.scm.container.reconciliation.ReconciliationEligibilityHandler.EligibilityResult;
 import org.apache.hadoop.hdds.scm.ha.SCMContext;
 import org.apache.hadoop.hdds.scm.node.DatanodeInfo;
@@ -42,8 +41,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * When a reconcile container event is fired, this class will check if the container is eligible for reconciliation,
- * and if so, send the reconcile request to all datanodes with a replica of that container.
+ * When a reconcile container event is fired, this class checks whether the container is eligible for reconciliation
+ * and sends reconcile requests to eligible datanodes with a replica of that container.
  */
 public class ReconcileContainerEventHandler implements EventHandler<ContainerID> {
   public static final Logger LOG =
@@ -68,37 +67,32 @@ public class ReconcileContainerEventHandler implements EventHandler<ContainerID>
     }
 
     EligibilityResult result = ReconciliationEligibilityHandler.isEligibleForReconciliation(containerID,
-        containerManager);
+        containerManager, nodeManager);
     if (!result.isOk()) {
       LOG.error("{}", result);
       return;
     }
 
     try {
-      // TODO HDDS-10714 restriction peer and target nodes based on node status.
-      Set<DatanodeDetails> allReplicaNodes = containerManager.getContainerReplicas(containerID)
-          .stream()
-          .map(ContainerReplica::getDatanodeDetails)
-          .collect(Collectors.toSet());
+      Set<DatanodeDetails> targets = result.getTargets();
+      Set<DatanodeDetails> peers = result.getPeers();
+      LOG.info("Reconcile container event triggered for container {} with targets {} and peers {}",
+          containerID, targets, peers);
 
-      LOG.info("Reconcile container event triggered for container {} with peers {}", containerID, allReplicaNodes);
-
-      List<DatanodeInfo> involved = allReplicaNodes.stream()
+      List<DatanodeInfo> involved = peers.stream()
           .map(this::getDatanodeInfo)
           .collect(Collectors.toList());
       ComponentVersion apparentVersion = ScmVersionManager.computeVersionForReplication(involved);
 
-      for (DatanodeDetails replica : allReplicaNodes) {
-        Set<DatanodeDetails> otherReplicas = allReplicaNodes.stream()
-            .filter(other -> !other.equals(replica))
-            .collect(Collectors.toSet());
-        ReconcileContainerCommand command = new ReconcileContainerCommand(containerID.getId(), otherReplicas);
+      for (DatanodeDetails target : targets) {
+        Set<DatanodeDetails> otherPeers = new HashSet<>(peers);
+        otherPeers.remove(target);
+        // Even with no peers, the command generates missing checksum data and triggers a container scan on the target.
+        ReconcileContainerCommand command = new ReconcileContainerCommand(containerID.getId(), otherPeers);
         command.setTerm(scmContext.getTermOfLeader());
         command.setApparentVersion(apparentVersion);
-        publisher.fireEvent(DATANODE_COMMAND, new CommandForDatanode<>(replica, command));
+        publisher.fireEvent(DATANODE_COMMAND, new CommandForDatanode<>(target, command));
       }
-    } catch (ContainerNotFoundException ex) {
-      LOG.error("Failed to start reconciliation for container {}. Container not found.", containerID);
     } catch (NotLeaderException nle) {
       LOG.info("Skip reconciling container {} since current SCM is not leader.", containerID);
     }

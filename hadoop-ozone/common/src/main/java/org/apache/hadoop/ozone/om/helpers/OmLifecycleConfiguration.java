@@ -17,6 +17,9 @@
 
 package org.apache.hadoop.ozone.om.helpers;
 
+import jakarta.annotation.Nullable;
+import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -34,6 +37,7 @@ import org.apache.hadoop.ozone.audit.Auditable;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleConfiguration;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleRule;
+import org.apache.ratis.util.function.CheckedSupplier;
 
 /**
  * A class that encapsulates lifecycle configuration.
@@ -50,6 +54,8 @@ public final class OmLifecycleConfiguration extends WithObjectID
 
   // Ref: https://docs.aws.amazon.com/AmazonS3/latest/userguide/intro-lifecycle-rules.html#intro-lifecycle-rule-id
   public static final int LC_MAX_RULES = 1000;
+  // The latest expiry time LifecycleExpirationInfo can carry as epoch milliseconds.
+  private static final Instant MAX_EXPIRY_TIME = Instant.ofEpochMilli(Long.MAX_VALUE);
   private final String volume;
   private final String bucket;
   private final Long bucketObjectID;
@@ -75,6 +81,32 @@ public final class OmLifecycleConfiguration extends WithObjectID
     this.bucketLayout = builder.bucketLayout;
   }
 
+  /**
+   * Returns when the key expires under this lifecycle configuration: the earliest expiry time among the enabled
+   * Expiration rules that apply to the key. A rule whose expiry time is beyond the epoch millisecond range is skipped.
+   *
+   * @param omKeyInfo detail Key info to evaluate against the rules
+   * @param keyPath path include key name and all its parent, except bucket and volume
+   * @return the expiry time and rule ID, or null if no enabled Expiration rule applies to the key
+   */
+  @Nullable
+  public LifecycleExpirationInfo getExpiration(OmKeyInfo omKeyInfo, String keyPath) {
+    LifecycleExpirationInfo earliest = null;
+    for (OmLCRule rule : rules) {
+      if (!rule.appliesForExpiration(omKeyInfo, keyPath)) {
+        continue;
+      }
+      Instant expiryTime = rule.getExpiration().getExpiryTime(omKeyInfo.getModificationTime());
+      if (expiryTime == null || expiryTime.isAfter(MAX_EXPIRY_TIME)) {
+        continue;
+      }
+      if (earliest == null || expiryTime.isBefore(earliest.getExpiryTime())) {
+        earliest = new LifecycleExpirationInfo(expiryTime, rule.getId());
+      }
+    }
+    return earliest;
+  }
+
   public List<OmLCRule> getRules() {
     return rules;
   }
@@ -97,6 +129,56 @@ public final class OmLifecycleConfiguration extends WithObjectID
 
   public BucketLayout getBucketLayout() {
     return bucketLayout;
+  }
+
+  /**
+   * Returns when a multipart upload becomes eligible for abort and the rule that aborts it. Among the enabled rules
+   * with an AbortIncompleteMultipartUpload action that match the multipart upload, it is the one with the earliest
+   * abort time, and of rules with the same abort time the one listed first.
+   *
+   * @param keyName the key name of the multipart upload
+   * @param uploadCreationTime the creation time of the multipart upload in milliseconds since epoch
+   * @param openKeyInfo supplies the open key of the multipart upload, which has its tags, or null if there is none;
+   *                    it is called at most once, and only if a rule with a tag filter has to be checked
+   * @return the abort time and the rule ID, or null if no rule applies to the multipart upload
+   */
+  @Nullable
+  public LifecycleAbortInfo getAbortInfo(String keyName, long uploadCreationTime,
+      CheckedSupplier<OmKeyInfo, IOException> openKeyInfo) throws IOException {
+    OmLCRule abortRule = null;
+    Instant abortTime = null;
+    OmKeyInfo openKey = null;
+    boolean openKeyRead = false;
+    for (OmLCRule rule : rules) {
+      OmLCAbortIncompleteMultipartUpload abort = rule.getAbortIncompleteMultipartUpload();
+      if (!rule.isEnabled() || abort == null) {
+        continue;
+      }
+      Instant ruleAbortTime = abort.getAbortTime(uploadCreationTime);
+      if (abortRule != null && !ruleAbortTime.isBefore(abortTime)) {
+        continue;
+      }
+      if (rule.isTagEnable()) {
+        // The open key is not read for a rule whose prefix does not match.
+        String prefix = rule.getEffectivePrefix();
+        if (prefix != null && !keyName.startsWith(prefix)) {
+          continue;
+        }
+        if (!openKeyRead) {
+          openKey = openKeyInfo.get();
+          openKeyRead = true;
+        }
+        if (openKey == null) {
+          continue;
+        }
+      }
+      // Only a rule with a tag filter looks at the open key; for any other rule it may be null here.
+      if (rule.matchPrefixOrFilter(openKey, keyName)) {
+        abortRule = rule;
+        abortTime = ruleAbortTime;
+      }
+    }
+    return abortRule == null ? null : new LifecycleAbortInfo(abortTime, abortRule.getId());
   }
 
   /**

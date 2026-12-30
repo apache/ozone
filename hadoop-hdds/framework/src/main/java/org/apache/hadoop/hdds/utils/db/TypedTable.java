@@ -684,6 +684,11 @@ public class TypedTable<KEY, VALUE> implements Table<KEY, VALUE> {
     cache.cleanup(epochs);
   }
 
+  @Override
+  public void closeCache() {
+    cache.close();
+  }
+
   @VisibleForTesting
   TableCache<KEY, VALUE> getCache() {
     return cache;
@@ -820,11 +825,6 @@ public class TypedTable<KEY, VALUE> implements Table<KEY, VALUE> {
       } catch (CodecException e) {
         throw new IllegalStateException("Failed next() in " + TypedTable.this, e);
       }
-    }
-
-    @Override
-    public void removeFromDB() throws RocksDatabaseException, CodecException {
-      rawIterator.removeFromDB();
     }
   }
 }

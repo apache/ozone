@@ -21,11 +21,17 @@ import static org.apache.hadoop.security.SaslRpcServer.AuthMethod.KERBEROS;
 
 import java.io.IOException;
 import java.util.Optional;
+import org.apache.hadoop.hdds.utils.db.Table;
+import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
+import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine;
+import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMultiTenantManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.S3SecretManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.logging.log4j.util.Strings;
 import org.slf4j.Logger;
@@ -40,6 +46,52 @@ public final class S3SecretRequestHelper {
       LoggerFactory.getLogger(S3SecretRequestHelper.class);
 
   private S3SecretRequestHelper() {
+  }
+
+  /**
+   * Revokes a secret from a store without batch support when a revoke is flushed, unless a later transaction has
+   * already re-created it: S3GetSecretRequest writes such a store at apply time, before this revoke is flushed.
+   * A later value that is not stored yet (e.g. a tenant reassignment) does not skip the revoke: it is stored when
+   * it is flushed, and the old secret must not survive a restart before then.
+   * The S3 secret lock keeps a re-create from running between the check and the revoke.
+   */
+  public static void revokeUnlessRecreated(S3SecretManager s3SecretManager, String accessId, long transactionLogIndex)
+      throws IOException {
+    s3SecretManager.doUnderLock(accessId, manager -> {
+      if (!manager.isStoredAfter(accessId, transactionLogIndex)) {
+        manager.revokeSecret(accessId);
+      }
+      return null;
+    });
+  }
+
+  /** Records the attached cutoff without lowering an existing one; old log entries without a cutoff return null. */
+  public static Long updateStsRevocationCutoff(OMMetadataManager metadataManager, OMRequest request, String accessId,
+      long transactionIndex) throws IOException {
+    final Long cutoff = getStsRevocationCutoff(metadataManager, request, accessId);
+    addStsRevocationCutoffCacheEntry(metadataManager, accessId, cutoff, transactionIndex);
+    return cutoff;
+  }
+
+  /** Adds the cutoff from {@link #getStsRevocationCutoff} to the table cache; does nothing if it is null. */
+  public static void addStsRevocationCutoffCacheEntry(OMMetadataManager metadataManager, String accessId, Long cutoff,
+      long transactionIndex) {
+    if (cutoff != null) {
+      metadataManager.getS3RevokedStsTokenTable()
+          .addCacheEntry(new CacheKey<>(accessId), CacheValue.get(transactionIndex, cutoff));
+    }
+  }
+
+  /** Same as {@link #updateStsRevocationCutoff} but does not update the table cache. */
+  public static Long getStsRevocationCutoff(OMMetadataManager metadataManager, OMRequest request, String accessId)
+      throws IOException {
+    if (!request.hasRevokeSTSTokenRequest()) {
+      return null;
+    }
+    Table<String, Long> table = metadataManager.getS3RevokedStsTokenTable();
+    Long existing = table.getIfExist(accessId);
+    long requested = request.getRevokeSTSTokenRequest().getRevocationTimeMillis();
+    return existing == null ? requested : Math.max(existing, requested);
   }
 
   /**

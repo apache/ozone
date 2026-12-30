@@ -24,15 +24,16 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import java.io.IOException;
 import java.time.Instant;
 import javax.ws.rs.core.Response;
+import javax.ws.rs.core.Response.ResponseBuilder;
 import javax.ws.rs.core.Response.Status;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditLogger.PerformanceStringBuilder;
 import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.client.OzoneMultipartUploadPartListParts;
-import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.ozone.s3.util.S3StorageType;
@@ -59,8 +60,12 @@ class MultipartKeyHandler extends ObjectOperationHandler {
     final AuditLogger.PerformanceStringBuilder perf = context.getPerf();
 
     try {
+      if (maxParts <= 0) {
+        throw newError(S3ErrorTable.INVALID_ARGUMENT, QueryParams.MAX_PARTS).withMessage("max-parts must be positive");
+      }
+      ServerSideEncryption.rejectCustomerKey(getHeaders(), keyPath);
       int partMarker = parsePartNumberMarker(partNumberMarker);
-      Response response = listParts(context.getVolume(), context.getBucketName(), keyPath, uploadId,
+      Response response = listParts(context.getCachedVolumeName(), context.getBucketName(), keyPath, uploadId,
           partMarker, maxParts, perf);
       long opLatencyNs = getMetrics().updateListPartsSuccessStats(context.getStartNanos());
       perf.appendOpLatencyNanos(opLatencyNs);
@@ -77,7 +82,7 @@ class MultipartKeyHandler extends ObjectOperationHandler {
       throws IOException, OS3Exception {
 
     final String uploadId = queryParams().get(QueryParams.UPLOAD_ID);
-    if (StringUtils.isEmpty(uploadId)) {
+    if (uploadId == null) {
       // not MPU -> let next handler run
       return null;
     }
@@ -85,8 +90,12 @@ class MultipartKeyHandler extends ObjectOperationHandler {
     context.setAction(S3GAction.ABORT_MULTIPART_UPLOAD);
 
     try {
-      Response r = abortMultipartUpload(context.getVolume(),
-          context.getBucketName(), keyPath, uploadId);
+      if (uploadId.isEmpty()) {
+        // An empty uploadId names no upload. Letting the next handler run would turn this abort into a delete of the
+        // committed key.
+        throw newError(S3ErrorTable.NO_SUCH_UPLOAD, uploadId);
+      }
+      Response r = abortMultipartUpload(context.getCachedVolumeName(), context.getBucketName(), keyPath, uploadId);
 
       getMetrics().updateAbortMultipartUploadSuccessStats(context.getStartNanos());
       return r;
@@ -97,10 +106,10 @@ class MultipartKeyHandler extends ObjectOperationHandler {
     }
   }
 
-  private Response abortMultipartUpload(OzoneVolume volume, String bucket,
+  private Response abortMultipartUpload(String volumeName, String bucket,
       String key, String uploadId) throws IOException, OS3Exception {
     try {
-      getClientProtocol().abortMultipartUpload(volume.getName(), bucket, key, uploadId);
+      getClientProtocol().abortMultipartUpload(volumeName, bucket, key, uploadId);
     } catch (OMException ex) {
       if (ex.getResult() == ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR) {
         throw newError(S3ErrorTable.NO_SUCH_UPLOAD, uploadId, ex);
@@ -113,7 +122,7 @@ class MultipartKeyHandler extends ObjectOperationHandler {
   /**
    * Returns response for the listParts request.
    * See: https://docs.aws.amazon.com/AmazonS3/latest/API/mpUploadListParts.html
-   * @param volume
+   * @param volumeName
    * @param bucketName
    * @param key
    * @param uploadId
@@ -123,17 +132,19 @@ class MultipartKeyHandler extends ObjectOperationHandler {
    * @throws IOException
    * @throws OS3Exception
    */
-  private Response listParts(OzoneVolume volume, String bucketName, String key, String uploadId,
+  private Response listParts(String volumeName, String bucketName, String key, String uploadId,
       int partNumberMarker, int maxParts,
       PerformanceStringBuilder perf)
       throws IOException, OS3Exception {
 
     ListPartsResponse resp = new ListPartsResponse();
+    LifecycleAbortInfo abortInfo;
 
     try {
       OzoneMultipartUploadPartListParts parts =
-          getClientProtocol().listParts(volume.getName(), bucketName, key, uploadId,
+          getClientProtocol().listParts(volumeName, bucketName, key, uploadId,
               partNumberMarker, maxParts);
+      abortInfo = parts.getLifecycleAbortInfo();
 
       resp.setBucket(bucketName);
       resp.setKey(key);
@@ -172,6 +183,8 @@ class MultipartKeyHandler extends ObjectOperationHandler {
     }
 
     perf.appendCount(resp.getPartList().size());
-    return Response.status(Status.OK).entity(resp).build();
+    ResponseBuilder responseBuilder = Response.status(Status.OK).entity(resp);
+    ObjectEndpoint.addAbortHeadersIfAny(responseBuilder, abortInfo);
+    return responseBuilder.build();
   }
 }

@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.om.ratis;
 
+import static org.apache.hadoop.ozone.OzoneConsts.TRANSACTION_INFO_KEY;
 import static org.apache.hadoop.security.authentication.util.KerberosName.DEFAULT_MECHANISM;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -43,9 +44,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
+import org.apache.hadoop.hdds.utils.db.BatchOperation;
+import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
@@ -66,6 +70,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.authentication.util.KerberosName;
+import org.apache.ratis.server.protocol.TermIndex;
+import org.apache.ratis.util.ExitUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -103,6 +109,7 @@ class TestOzoneManagerDoubleBuffer {
   private File tempDir;
   private OzoneManagerDoubleBuffer.FlushNotifier flushNotifier;
   private OzoneManagerDoubleBuffer.FlushNotifier spyFlushNotifier;
+  private AtomicReference<TermIndex> lastAppliedIndex;
 
   @BeforeEach
   public void setup() throws IOException {
@@ -134,9 +141,11 @@ class TestOzoneManagerDoubleBuffer {
 
     flushNotifier = new OzoneManagerDoubleBuffer.FlushNotifier();
     spyFlushNotifier = spy(flushNotifier);
+    lastAppliedIndex = new AtomicReference<>();
     doubleBuffer = OzoneManagerDoubleBuffer.newBuilder()
         .setOmMetadataManager(omMetadataManager)
         .setS3SecretManager(secretManager)
+        .setUpdateLastAppliedIndex(lastAppliedIndex::set)
         .setMaxUnFlushedTransactionCount(1000)
         .setFlushNotifier(spyFlushNotifier)
         .build()
@@ -189,40 +198,40 @@ class TestOzoneManagerDoubleBuffer {
             1L, 2L, 1L, 2L, 2L, 2.0F),
         Arguments.of(Arrays.asList(omSnapshotCreateResponse1,
                 omSnapshotCreateResponse2),
-            2L, 2L, 3L, 4L, 1L, 1.333F),
+            2L, 2L, 2L, 2L, 1L, 1.0F),
         Arguments.of(Arrays.asList(omKeyCreateResponse,
                 omBucketCreateResponse,
                 omSnapshotCreateResponse1,
                 omSnapshotCreateResponse2),
-            3L, 4L, 6L, 8L, 2L, 1.333F),
+            3L, 4L, 3L, 4L, 2L, 1.333F),
         Arguments.of(Arrays.asList(omKeyCreateResponse,
                 omSnapshotCreateResponse1,
                 omBucketCreateResponse,
                 omSnapshotCreateResponse2),
-            4L, 4L, 10L, 12L, 1L, 1.200F),
+            4L, 4L, 4L, 4L, 1L, 1.0F),
         Arguments.of(Arrays.asList(omKeyCreateResponse,
                 omSnapshotCreateResponse1,
                 omSnapshotCreateResponse2,
                 omBucketCreateResponse),
-            4L, 4L, 14L, 16L, 1L, 1.142F),
+            4L, 4L, 4L, 4L, 1L, 1.0F),
         Arguments.of(Arrays.asList(omSnapshotPurgeResponse1,
                 omSnapshotPurgeResponse2),
-            2L, 2L, 16L, 18L, 1L, 1.125F),
+            2L, 2L, 2L, 2L, 1L, 1.0F),
         Arguments.of(Arrays.asList(omKeyCreateResponse,
                 omBucketCreateResponse,
                 omSnapshotPurgeResponse1,
                 omSnapshotPurgeResponse2),
-            3L, 4L, 19L, 22L, 2L, 1.157F),
+            3L, 4L, 3L, 4L, 2L, 1.333F),
         Arguments.of(Arrays.asList(omKeyCreateResponse,
                 omSnapshotPurgeResponse1,
                 omBucketCreateResponse,
                 omSnapshotPurgeResponse2),
-            4L, 4L, 23L, 26L, 1L, 1.1300F),
+            4L, 4L, 4L, 4L, 1L, 1.0F),
         Arguments.of(Arrays.asList(omKeyCreateResponse,
                 omSnapshotPurgeResponse1,
                 omSnapshotPurgeResponse2,
                 omBucketCreateResponse),
-            4L, 4L, 27L, 30L, 1L, 1.111F),
+            4L, 4L, 4L, 4L, 1L, 1.0F),
         Arguments.of(Arrays.asList(omKeyCreateResponse,
                 omBucketCreateResponse,
                 omSnapshotPurgeResponse1,
@@ -230,7 +239,7 @@ class TestOzoneManagerDoubleBuffer {
                 omSnapshotPurgeResponse2,
                 omBucketCreateResponse,
                 omSnapshotCreateResponse2),
-            6L, 7L, 33L, 37L, 2L, 1.121F)
+            6L, 7L, 6L, 7L, 2L, 1.167F)
 
         );
   }
@@ -242,9 +251,7 @@ class TestOzoneManagerDoubleBuffer {
    * @param expectedFlushCounts, Total flush count per OzoneManagerDoubleBuffer.
    * @param expectedFlushedTransactionCount, Total transaction count per
    *                                         OzoneManagerDoubleBuffer.
-   * @param expectedFlushCountsInMetric, Overall flush count, and it is not
-   *                                     same as expectedFlushCounts because
-   *                                     metric static and shared object.
+   * @param expectedFlushCountsInMetric, Total flush count in the metrics for this double buffer.
    * @param expectedFlushedTransactionCountInMetric, Overall transaction count.
    * @param expectedMaxNumberOfTransactionsFlushedInMetric, Overall max
    *                                                        transaction count
@@ -290,6 +297,44 @@ class TestOzoneManagerDoubleBuffer {
 
     // reset max
     bufferMetrics.setMaxNumberOfTransactionsFlushedInOneIteration(0);
+  }
+
+  @Test
+  public void testIOExceptionTerminatesWithoutCommittingOrAdvancing() throws Exception {
+    doubleBuffer.stopDaemon();
+    ExitUtils.clear();
+    ExitUtils.disableSystemExit();
+
+    OmMetadataManagerImpl metadataManager =
+        (OmMetadataManagerImpl) ozoneManager.getMetadataManager();
+    String key = UUID.randomUUID().toString();
+    OMClientResponse failingResponse = mock(OMClientResponse.class);
+    OMResponse omResponse = OMResponse.newBuilder()
+        .setCmdType(OzoneManagerProtocolProtos.Type.CreateSnapshot)
+        .setStatus(OzoneManagerProtocolProtos.Status.OK)
+        .setSuccess(true)
+        .build();
+    when(failingResponse.getOMResponse()).thenReturn(omResponse);
+    doAnswer(invocation -> {
+      BatchOperation batchOperation = invocation.getArgument(1);
+      metadataManager.getMetaTable().putWithBatch(batchOperation, key, "value");
+      throw new RocksDatabaseException("Injected checkpoint failure");
+    }).when(failingResponse).checkAndUpdateDB(any(), any());
+
+    doubleBuffer.add(failingResponse, TransactionInfo.getTermIndex(1));
+    try {
+      assertThrows(ExitUtils.ExitException.class,
+          doubleBuffer::flushCurrentBuffer);
+      // The first termination is the production path. With System.exit
+      // disabled, its ExitException reaches the outer catch and terminates again.
+      assertEquals(1, ExitUtils.getFirstExitException().getStatus());
+      assertNull(metadataManager.getMetaTable().get(key));
+      assertNull(metadataManager.getTransactionInfoTable().get(TRANSACTION_INFO_KEY));
+      assertNull(lastAppliedIndex.get());
+      assertEquals(0, doubleBuffer.getFlushedTransactionCountForTesting());
+    } finally {
+      ExitUtils.clear();
+    }
   }
 
   @Test
@@ -456,7 +501,6 @@ class TestOzoneManagerDoubleBuffer {
     for (int i = 0; i < 3; i++) {
       tasks.add(waitFN(fn));
     }
-    Thread.sleep(2000);
 
     // Confirm not done.
     for (Future<Boolean> task : tasks) {
@@ -466,7 +510,6 @@ class TestOzoneManagerDoubleBuffer {
 
     // Add a fourth.
     tasks.add(waitFN(fn));
-    Thread.sleep(2000);
     assertEquals(4, fn.notifyFlush());
 
     // Confirm the initial ones are done,

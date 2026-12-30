@@ -17,15 +17,42 @@
 
 package org.apache.hadoop.ozone.om.protocolPB;
 
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import org.apache.hadoop.ozone.om.helpers.ErrorInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyEntry;
+import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadList;
+import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadListParts;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyHint;
 
 /**
  * OzoneManagerClientProtocol defines interfaces needed on the client side
  * when communicating with Ozone Manager.
  */
 public interface OzoneManagerClientProtocol extends OzoneManagerProtocol {
+  /** Returns failures by zero-based request index, including for repeated key names. */
+  Map<Integer, ErrorInfo> deleteKeyEntries(String volumeName, String bucketName, List<OmKeyEntry> entries,
+      boolean quiet) throws IOException;
+
+  /**
+   * Lists the parts of a multipart upload.
+   * @param assumeS3Context if true, OM resolves the S3 volume and ignores the given volume name.
+   */
+  OmMultipartUploadListParts listParts(String volumeName, String bucketName, String keyName, String uploadID,
+      int partNumberMarker, int maxParts, boolean assumeS3Context) throws IOException;
+
+  /**
+   * Lists in-flight multipart uploads.
+   * @param assumeS3Context if true, OM resolves the S3 volume and ignores the given volume name.
+   */
+  @SuppressWarnings("checkstyle:ParameterNumber")
+  OmMultipartUploadList listMultipartUploads(String volumeName, String bucketName, String prefix, String keyMarker,
+      String uploadIdMarker, int maxUploads, boolean withPagination, boolean assumeS3Context) throws IOException;
+
   /**
    * Sets the S3 Authentication information when OM request is generated as
    * part of the S3 API implementation from Ozone. S3 Gateway needs to add
@@ -48,4 +75,10 @@ public interface OzoneManagerClientProtocol extends OzoneManagerProtocol {
   void clearThreadLocalReadConsistency();
 
   ThreadLocal<S3Auth> getS3CredentialsProvider();
+
+  /**
+   * The thread-local read consistency hint sent with OM read requests, so it can be carried to threads that make
+   * OM calls on behalf of the request.
+   */
+  ThreadLocal<ReadConsistencyHint> getReadConsistencyHintProvider();
 }

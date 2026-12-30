@@ -17,11 +17,13 @@
 
 package org.apache.hadoop.ozone.container.common.transport.server.ratis;
 
+import java.io.RandomAccessFile;
 import java.util.Map;
 import java.util.Objects;
 import org.apache.hadoop.hdds.HDDSVersion;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
 import org.apache.hadoop.hdds.annotation.InterfaceStability;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.util.Time;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.util.Preconditions;
@@ -52,6 +54,7 @@ public final class DispatcherContext {
   // the log index in Ratis log to which the request belongs to
   private final long logIndex;
 
+  private final ReplicationType replicationType;
   private final Map<Long, Long> container2BCSIDMap;
 
   // the component version the client asked the datanode to execute this write at
@@ -60,6 +63,8 @@ public final class DispatcherContext {
 
   private final boolean releaseSupported;
   private volatile Runnable releaseMethod;
+  // block file opened for a short-circuit GetBlock; set and read on the same Receiver task thread
+  private RandomAccessFile shortCircuitBlockFile;
 
   private final long startTime = Time.monotonicNowNanos();
 
@@ -107,6 +112,7 @@ public final class DispatcherContext {
     HANDLE_WRITE_CHUNK,
     HANDLE_GET_SMALL_FILE,
     HANDLE_PUT_SMALL_FILE,
+    HANDLE_SHORT_CIRCUIT_READ,
 
     READ_STATE_MACHINE_DATA,
     WRITE_STATE_MACHINE_DATA,
@@ -125,8 +131,6 @@ public final class DispatcherContext {
       case APPLY_TRANSACTION:
       case WRITE_STATE_MACHINE_DATA:
       case READ_STATE_MACHINE_DATA:
-      case STREAM_LINK:
-      case STREAM_COMMAND:
         return false;
       default:
         return true;
@@ -143,6 +147,7 @@ public final class DispatcherContext {
     this.term = b.term;
     this.logIndex = b.logIndex;
     this.stage = b.stage;
+    this.replicationType = Objects.requireNonNull(b.replicationType, "replicationType == null");
     this.container2BCSIDMap = b.container2BCSIDMap;
     this.writeVersion = b.writeVersion;
     this.releaseSupported = b.releaseSupported;
@@ -177,6 +182,10 @@ public final class DispatcherContext {
     return writeVersion;
   }
 
+  public ReplicationType getReplicationType() {
+    return replicationType;
+  }
+
   public long getStartTime() {
     return startTime;
   }
@@ -194,6 +203,15 @@ public final class DispatcherContext {
     if (releaseMethod != null) {
       releaseMethod.run();
     }
+  }
+
+  public RandomAccessFile getShortCircuitBlockFile() {
+    return shortCircuitBlockFile;
+  }
+
+  public void setShortCircuitBlockFile(RandomAccessFile file) {
+    Preconditions.assertTrue(op == Op.HANDLE_SHORT_CIRCUIT_READ, "Unsupported short-circuit block file");
+    this.shortCircuitBlockFile = file;
   }
 
   @Override
@@ -215,6 +233,7 @@ public final class DispatcherContext {
     private long logIndex;
     private Map<Long, Long> container2BCSIDMap;
     private HDDSVersion writeVersion = HDDSVersion.ZDU;
+    private ReplicationType replicationType = ReplicationType.RATIS;
     private boolean releaseSupported;
 
     private Builder(Op op) {
@@ -251,6 +270,11 @@ public final class DispatcherContext {
      */
     public Builder setLogIndex(long index) {
       this.logIndex = index;
+      return this;
+    }
+
+    public Builder setReplicationType(ReplicationType type) {
+      this.replicationType = type;
       return this;
     }
 

@@ -61,17 +61,34 @@ class TestConfigurationReflectionUtil {
       Optional<ConfigType> expectedType,
       Optional<String> expectedKey,
       Optional<String> expectedDefault) {
-    Optional<ConfigType> type = ConfigurationReflectionUtil.getType(
-        testClass, fieldName);
+    final Optional<Config> config = getConfigAnnotationByName(testClass, fieldName);
+    final Optional<ConfigType> type = config.map(Config::type);
     assertEquals(expectedType, type);
 
-    Optional<String> key = ConfigurationReflectionUtil.getKey(
-        testClass, fieldName);
+    final Optional<String> key = config.map(Config::key);
     assertEquals(expectedKey, key);
 
-    Optional<String> defaultValue = ConfigurationReflectionUtil.getDefaultValue(
-        testClass, fieldName);
+    final Optional<String> defaultValue = config.map(Config::defaultValue);
     assertEquals(expectedDefault, defaultValue);
+  }
+
+  static Optional<Config> getConfigAnnotationByName(Class<?> configClass, String fieldName) {
+    for (Class<?> clazz = configClass; clazz != null;) {
+      Optional<Config> config = Stream.of(clazz.getDeclaredFields())
+          .filter(f -> f.getName().equals(fieldName))
+          .findFirst()
+          .map(f -> f.getAnnotation(Config.class));
+
+      if (config.isPresent()) {
+        return config;
+      }
+
+      clazz = clazz.getSuperclass();
+      if (Object.class.equals(clazz)) {
+        clazz = null;
+      }
+    }
+    return Optional.empty();
   }
 
   @Test
@@ -85,4 +102,5 @@ class TestConfigurationReflectionUtil {
         prefix + ".dynamic"
     ), props);
   }
+
 }

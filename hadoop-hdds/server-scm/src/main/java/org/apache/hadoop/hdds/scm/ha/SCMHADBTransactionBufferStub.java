@@ -92,6 +92,11 @@ public class SCMHADBTransactionBufferStub implements SCMHADBTransactionBuffer {
   }
 
   @Override
+  public FlushState getLatestFlushState() {
+    return new FlushState(0L, 0L);
+  }
+
+  @Override
   public void setLatestSnapshot(SnapshotInfo latestSnapshot) {
 
   }
