@@ -98,6 +98,7 @@ import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
+import org.apache.hadoop.ozone.s3.signature.SignatureInfo;
 import org.apache.hadoop.ozone.s3.util.RFC1123Util;
 import org.apache.hadoop.ozone.s3.util.RangeHeader;
 import org.apache.hadoop.ozone.s3.util.RangeHeaderParserUtil;
@@ -256,8 +257,10 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         return ServerSideEncryption.withHeaders(Response.ok().status(HttpStatus.SC_OK).build(), sseHeaders);
       }
 
-      S3ConditionalRequest.WriteConditions writeConditions =
-          S3ConditionalRequest.parseWriteConditions(getHeaders(), keyPath);
+      // SigV4 query authentication signs the query parameters and leaves the payload unsigned.
+      boolean presigned = signatureInfo.getVersion() == SignatureInfo.Version.V4 && !signatureInfo.isSignPayload();
+      S3ConditionalRequest.WriteConditions writeConditions = S3ConditionalRequest.parseWriteConditions(
+          getHeaders(), keyPath, presigned ? getContext().getUriInfo().getQueryParameters() : Map.of());
 
       // Normal put object
       S3ChunkInputStreamInfo chunkInputStreamInfo = getS3ChunkInputStreamInfo(body,
@@ -984,7 +987,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
   /**
    * Opens a key for put, applying conditional write logic based on
-   * If-None-Match and If-Match headers. Only signed multi-chunk uploads ask OM to piggyback
+   * If-None-Match and If-Match conditions. Only signed multi-chunk uploads ask OM to piggyback
    * the derived signing key (HDDS-15140); every other PUT passes false.
    */
   @SuppressWarnings("checkstyle:ParameterNumber")

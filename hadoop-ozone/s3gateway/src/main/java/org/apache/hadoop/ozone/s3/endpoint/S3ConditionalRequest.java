@@ -27,7 +27,9 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 import java.text.ParseException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.ResponseBuilder;
@@ -43,7 +45,7 @@ import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.ozone.web.utils.OzoneUtils;
 
 /**
- * Shared parsing and evaluation for S3 conditional request headers.
+ * Shared parsing and evaluation for S3 conditional requests.
  */
 final class S3ConditionalRequest {
 
@@ -173,31 +175,41 @@ final class S3ConditionalRequest {
 
   static WriteConditions parseWriteConditions(HttpHeaders headers,
       String keyPath) throws OS3Exception {
-    String ifNoneMatch = headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER);
-    if (ifNoneMatch != null && StringUtils.isBlank(ifNoneMatch)) {
-      OS3Exception ex = newError(INVALID_REQUEST, keyPath);
-      ex.setErrorMessage("If-None-Match header cannot be empty.");
-      throw ex;
-    }
+    return parseWriteConditions(headers, keyPath, Map.of());
+  }
 
-    String ifMatch = headers.getHeaderString(S3Consts.IF_MATCH_HEADER);
-    if (ifMatch != null && StringUtils.isBlank(ifMatch)) {
-      OS3Exception ex = newError(INVALID_REQUEST, keyPath);
-      ex.setErrorMessage("If-Match header cannot be empty.");
-      throw ex;
-    }
-
-    String trimmedIfNoneMatch = ifNoneMatch == null ? null : ifNoneMatch.trim();
-    String trimmedIfMatch = ifMatch == null ? null : ifMatch.trim();
-
-    if (trimmedIfNoneMatch != null && trimmedIfMatch != null) {
+  static WriteConditions parseWriteConditions(HttpHeaders headers, String keyPath,
+      Map<String, List<String>> signedQuery) throws OS3Exception {
+    String ifNoneMatch = writeCondition(headers, signedQuery, S3Consts.IF_NONE_MATCH_HEADER, keyPath);
+    String ifMatch = writeCondition(headers, signedQuery, S3Consts.IF_MATCH_HEADER, keyPath);
+    if (ifNoneMatch != null && ifMatch != null) {
       OS3Exception ex = newError(INVALID_REQUEST, keyPath);
       ex.setErrorMessage(
           "If-Match and If-None-Match cannot be specified together.");
       throw ex;
     }
 
-    return new WriteConditions(trimmedIfNoneMatch, trimmedIfMatch);
+    return new WriteConditions(ifNoneMatch, ifMatch);
+  }
+
+  private static String writeCondition(HttpHeaders headers, Map<String, List<String>> signedQuery, String name,
+      String keyPath) throws OS3Exception {
+    String header = headers.getHeaderString(name);
+    if (header != null && StringUtils.isBlank(header)) {
+      throw newError(INVALID_REQUEST, keyPath).withMessage(name + " header cannot be empty.");
+    }
+    List<String> values = signedQuery.get(name);
+    if (values == null) {
+      return StringUtils.trim(header);
+    }
+    if (values.size() != 1 || StringUtils.isBlank(values.get(0))) {
+      throw newError(INVALID_REQUEST, keyPath).withMessage(name + " must have exactly one non-empty query value.");
+    }
+    String value = values.get(0).trim();
+    if (header != null && !header.trim().equals(value)) {
+      throw newError(INVALID_REQUEST, keyPath).withMessage(name + " header and query parameter must match.");
+    }
+    return value;
   }
 
   static DeleteCondition parseDeleteCondition(HttpHeaders headers, String keyPath)
