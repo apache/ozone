@@ -71,8 +71,10 @@ import org.apache.hadoop.hdds.scm.protocol.ScmBlockLocationProtocol;
 import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInterface;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
+import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.KeyInfoWithVolumeContext;
 import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
@@ -679,6 +681,33 @@ class TestKeyManagerUnit extends OzoneTestBase {
     // Ensure SCM is called.
     verify(containerClient, times(2))
         .getContainerWithPipelineBatch(containerIDs);
+  }
+
+  @Test
+  void testCompletedPartsCountSurvivesPartFilteringAndProtobuf() throws IOException {
+    String volume = volumeName();
+    insertVolume(volume);
+    insertBucket(volume, "bucket");
+    List<OmKeyLocationInfo> blocks = Arrays.asList(
+        new OmKeyLocationInfo.Builder().setBlockID(new BlockID(1, 1)).setPartNumber(2).setLength(10).build(),
+        new OmKeyLocationInfo.Builder().setBlockID(new BlockID(1, 2)).setPartNumber(2).setLength(20).build(),
+        new OmKeyLocationInfo.Builder().setBlockID(new BlockID(1, 3)).setPartNumber(5).setLength(40).build());
+    OmKeyInfo key = new OmKeyInfo.Builder().setVolumeName(volume).setBucketName("bucket").setKeyName("key")
+        .setReplicationConfig(RatisReplicationConfig.getInstance(ReplicationFactor.THREE))
+        .setOmKeyLocationInfos(singletonList(new OmKeyLocationInfoGroup(0, blocks, true)))
+        .setDataSize(70).build();
+    OMRequestTestUtils.addKeyToOM(metadataManager, key);
+
+    OmKeyArgs args = new Builder().setVolumeName(volume).setBucketName("bucket").setKeyName("key")
+        .setHeadOp(true).setMultipartUploadPartNumber(2).build();
+    KeyInfoWithVolumeContext.Builder response = KeyInfoWithVolumeContext.newBuilder();
+    OmKeyInfo part = keyManager.getKeyInfo(args, resolveBucket(args), "test", response::setCompletedPartsCount);
+    KeyInfoWithVolumeContext result = KeyInfoWithVolumeContext.fromProtobuf(
+        response.setKeyInfo(part).build().toProtobuf(ClientVersion.CURRENT));
+
+    assertEquals(40L, result.getKeyInfo().getDataSize());
+    assertThat(result.getKeyInfo().getLatestVersionLocations().getBlocksLatestVersionOnly()).hasSize(1);
+    assertThat(result.getCompletedPartsCount()).contains(2);
   }
 
   private ResolvedBucket resolveBucket(OmKeyArgs keyArgs) {

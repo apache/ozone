@@ -328,6 +328,49 @@ public class TestObjectAttributesGet {
   }
 
   @Test
+  public void testHeadObjectWithLegacyMultipartETag() throws Exception {
+    String key = "legacy-mpu";
+    completeMultipartUploadWithParts(key, "part-one", "part-three", "part-five");
+
+    // Simulate an object completed before HDDS-17572.
+    ((OzoneBucketStub) bucket).putKeyMetadataForTest(key, OzoneConsts.ETAG, "abc123-5");
+
+    Response response = rest.head(BUCKET_NAME, key);
+
+    assertEquals(HTTP_OK, response.getStatus());
+    assertEquals("\"abc123-5\"", response.getHeaderString(HttpHeaders.ETAG));
+    assertEquals("3", response.getHeaderString(S3Consts.MP_PARTS_COUNT));
+  }
+
+  @Test
+  public void testGetObjectWithLegacyMultipartETag() throws Exception {
+    String key = "legacy-mpu-get";
+    completeMultipartUploadWithParts(key, "part-one", "part-three", "part-five");
+
+    ((OzoneBucketStub) bucket).putKeyMetadataForTest(key, OzoneConsts.ETAG, "abc123-5");
+
+    Response response = EndpointTestUtils.get(rest, BUCKET_NAME, key);
+
+    assertEquals(HTTP_OK, response.getStatus());
+    assertEquals("\"abc123-5\"", response.getHeaderString(HttpHeaders.ETAG));
+    assertEquals("3", response.getHeaderString(S3Consts.MP_PARTS_COUNT));
+  }
+
+  @Test
+  public void testGetObjectPartWithLegacyMultipartETag() throws Exception {
+    String key = "legacy-mpu-part";
+    completeMultipartUploadWithParts(key, "part-one", "part-three", "part-five");
+
+    ((OzoneBucketStub) bucket).putKeyMetadataForTest(key, OzoneConsts.ETAG, "abc123-5");
+    rest.queryParamsForTest().setInt(S3Consts.QueryParams.PART_NUMBER, 2);
+
+    Response response = EndpointTestUtils.get(rest, BUCKET_NAME, key);
+
+    assertEquals("\"abc123-5\"", response.getHeaderString(HttpHeaders.ETAG));
+    assertEquals("3", response.getHeaderString(S3Consts.MP_PARTS_COUNT));
+  }
+
+  @Test
   public void testGetObjectAttrFsoMPUPartsWithoutChecksum()
       throws IOException, OS3Exception {
     OzoneClient client = rest.getClient();
@@ -446,6 +489,8 @@ public class TestObjectAttributesGet {
       partsList.add(uploadPart(rest, bucketName, key, i + 1, uploadID, partContents[i]));
     }
     completeMultipartUpload(rest, bucketName, key, uploadID, partsList);
+    rest.queryParamsForTest().unset(S3Consts.QueryParams.UPLOAD_ID);
+    rest.queryParamsForTest().unset(S3Consts.QueryParams.PART_NUMBER);
   }
 
   private void completeMultipartUploadWithParts(String key, String... partContents)

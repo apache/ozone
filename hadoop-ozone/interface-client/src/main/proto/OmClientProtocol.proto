@@ -1457,6 +1457,7 @@ message GetKeyInfoResponse {
   optional BucketLayoutProto bucketLayout = 4;
   // Set by OM for S3 requests when an enabled lifecycle Expiration rule of the bucket applies to the key.
   optional LifecycleExpirationInfo lifecycleExpiration = 5;
+  optional uint32 completedPartsCount = 6;
 }
 
 // When a key expires under the bucket lifecycle configuration, as returned in the S3 x-amz-expiration header.

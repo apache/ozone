@@ -103,6 +103,7 @@ import java.util.Stack;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.IntConsumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.StringUtils;
@@ -591,7 +592,11 @@ public class KeyManagerImpl implements KeyManager {
     return value;
   }
 
-  private OmKeyInfo readKeyInfo(OmKeyArgs args, BucketLayout bucketLayout)
+  private OmKeyInfo readKeyInfo(OmKeyArgs args, BucketLayout bucketLayout) throws IOException {
+    return readKeyInfo(args, bucketLayout, null);
+  }
+
+  private OmKeyInfo readKeyInfo(OmKeyArgs args, BucketLayout bucketLayout, @Nullable IntConsumer completedPartsCount)
       throws IOException {
     String volumeName = args.getVolumeName();
     String bucketName = args.getBucketName();
@@ -649,6 +654,9 @@ public class KeyManagerImpl implements KeyManager {
               INVALID_PART);
         }
 
+        if (completedPartsCount != null) {
+          completedPartsCount.accept(latestLocationVersion.getPartSizes().size());
+        }
         value.updateLocationInfoList(currentLocations, true, true);
 
         value.setDataSize(currentLocations.stream()
@@ -2470,11 +2478,17 @@ public class KeyManagerImpl implements KeyManager {
   @Override
   public OmKeyInfo getKeyInfo(OmKeyArgs args, ResolvedBucket bucket,
       String clientAddress) throws IOException {
+    return getKeyInfo(args, bucket, clientAddress, null);
+  }
+
+  @Override
+  public OmKeyInfo getKeyInfo(OmKeyArgs args, ResolvedBucket bucket, String clientAddress,
+      @Nullable IntConsumer completedPartsCount) throws IOException {
     Objects.requireNonNull(args, "args == null");
 
     OmKeyInfo value = captureLatencyNs(
         metrics.getGetKeyInfoReadKeyInfoLatencyNs(),
-        () -> readKeyInfo(args, bucket.bucketLayout()));
+        () -> readKeyInfo(args, bucket.bucketLayout(), completedPartsCount));
 
     // If operation is head, do not perform any additional steps based on flags.
     // As head operation does not need any of those details.

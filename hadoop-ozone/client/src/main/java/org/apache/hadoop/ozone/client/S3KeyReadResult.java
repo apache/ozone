@@ -31,10 +31,20 @@ public final class S3KeyReadResult<K extends OzoneKey> {
 
   private final K key;
   private final Optional<LifecycleExpirationInfo> lifecycleExpiration;
+  private final Optional<Integer> completedPartsCount;
 
   public S3KeyReadResult(K key, LifecycleExpirationInfo lifecycleExpiration) {
+    this(key, lifecycleExpiration, null);
+  }
+
+  public S3KeyReadResult(K key, LifecycleExpirationInfo lifecycleExpiration, Integer completedPartsCount) {
     this.key = Objects.requireNonNull(key, "key == null");
     this.lifecycleExpiration = Optional.ofNullable(lifecycleExpiration);
+    this.completedPartsCount = Optional.ofNullable(completedPartsCount);
+  }
+
+  public Optional<Integer> getCompletedPartsCount() {
+    return completedPartsCount;
   }
 
   public K getKey() {

@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntConsumer;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.scm.net.NetworkTopology;
@@ -91,6 +92,10 @@ public interface KeyManager extends OzoneManagerFS, IOzoneAcl {
    */
   OmKeyInfo getKeyInfo(OmKeyArgs args, ResolvedBucket buctket,
       String clientAddress) throws IOException;
+
+  /** For multipart part reads, report the completed part count before filtering the key locations. */
+  OmKeyInfo getKeyInfo(OmKeyArgs args, ResolvedBucket bucket, String clientAddress, IntConsumer completedPartsCount)
+      throws IOException;
 
   /**
    * List the status for a file or a directory and its contents.

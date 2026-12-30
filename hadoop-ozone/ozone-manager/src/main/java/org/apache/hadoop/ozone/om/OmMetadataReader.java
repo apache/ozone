@@ -61,6 +61,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketArgs;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
@@ -215,17 +216,25 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
       }
 
       metrics.incNumGetKeyInfo();
-      OmKeyInfo keyInfo = keyManager.getKeyInfo(resolvedArgs, bucket,
-              OmMetadataReader.getClientAddress());
-      KeyInfoWithVolumeContext.Builder builder = KeyInfoWithVolumeContext
-          .newBuilder()
-          .setKeyInfo(keyInfo)
+      KeyInfoWithVolumeContext.Builder builder = KeyInfoWithVolumeContext.newBuilder();
+      String clientAddress = OmMetadataReader.getClientAddress();
+      boolean partRequest = resolvedArgs.getMultipartUploadPartNumber() > 0;
+      OmKeyInfo keyInfo = assumeS3Context && partRequest
+          ? keyManager.getKeyInfo(resolvedArgs, bucket, clientAddress, builder::setCompletedPartsCount)
+          : keyManager.getKeyInfo(resolvedArgs, bucket, clientAddress);
+      builder.setKeyInfo(keyInfo)
           .setBucketLayout(Objects.requireNonNullElse(
               bucket.bucketLayout(), BucketLayout.DEFAULT));
       s3VolumeContext.ifPresent(context -> {
         builder.setVolumeArgs(context.getOmVolumeArgs());
         builder.setUserPrincipal(context.getUserPrincipal());
         builder.setLifecycleExpiration(getLifecycleExpiration(bucket, resolvedArgs.getKeyName(), keyInfo));
+        if (!partRequest) {
+          OmKeyLocationInfoGroup locations = keyInfo.getLatestVersionLocations();
+          if (locations != null && locations.isMultipartKey()) {
+            builder.setCompletedPartsCount(locations.getPartSizes().size());
+          }
+        }
       });
       return builder.build();
     } catch (Exception ex) {

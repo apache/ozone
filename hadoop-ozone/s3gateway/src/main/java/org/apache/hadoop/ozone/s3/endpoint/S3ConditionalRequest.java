@@ -27,6 +27,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 import java.text.ParseException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Optional;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.ResponseBuilder;
@@ -99,6 +100,11 @@ final class S3ConditionalRequest {
    */
   static Response evaluatePreconditions(HttpHeaders headers,
       String keyPath, OzoneKey key, PreconditionContext context) throws OS3Exception {
+    return evaluatePreconditions(headers, keyPath, key, context, Optional.empty());
+  }
+
+  static Response evaluatePreconditions(HttpHeaders headers, String keyPath, OzoneKey key,
+      PreconditionContext context, Optional<Integer> completedPartsCount) throws OS3Exception {
     String currentETag = key.getMetadata().get(OzoneConsts.ETAG);
 
     String ifMatch = headers.getHeaderString(context.ifMatchHeader);
@@ -118,7 +124,7 @@ final class S3ConditionalRequest {
         if (context == PreconditionContext.COPY_SOURCE) {
           throw newError(PRECOND_FAILED, keyPath);
         }
-        return buildNotModifiedResponse(key);
+        return buildNotModifiedResponse(key, completedPartsCount);
       }
       return null;
     }
@@ -128,7 +134,7 @@ final class S3ConditionalRequest {
       if (context == PreconditionContext.COPY_SOURCE) {
         throw newError(PRECOND_FAILED, keyPath);
       }
-      return buildNotModifiedResponse(key);
+      return buildNotModifiedResponse(key, completedPartsCount);
     }
 
     return null;
@@ -212,9 +218,9 @@ final class S3ConditionalRequest {
     return new DeleteCondition(eTag);
   }
 
-  private static Response buildNotModifiedResponse(OzoneKey key) {
+  private static Response buildNotModifiedResponse(OzoneKey key, Optional<Integer> completedPartsCount) {
     ResponseBuilder responseBuilder = Response.status(Status.NOT_MODIFIED);
-    ObjectEndpoint.addEntityTagHeader(responseBuilder, key);
+    ObjectEndpoint.addEntityTagHeader(responseBuilder, key, completedPartsCount);
     ObjectEndpoint.addLastModifiedDate(responseBuilder, key);
     return responseBuilder.build();
   }
