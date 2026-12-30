@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.om.request.util;
 import static org.apache.hadoop.ozone.OzoneConsts.OM_KEY_PREFIX;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR;
 
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -35,13 +36,18 @@ import org.apache.hadoop.hdds.utils.db.TableIterator;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
+import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartPartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartPartKey;
 import org.apache.hadoop.ozone.om.helpers.QuotaUtil;
 import org.apache.hadoop.ozone.util.UUIDv7;
+import org.apache.ratis.util.function.CheckedSupplier;
+import org.slf4j.Logger;
 
 /**
  * Utility class related to OM Multipart Upload.
@@ -190,5 +196,39 @@ public final class OMMultipartUploadUtils {
           replicationConfig));
     }
     return keyInfos;
+  }
+
+  /**
+   * Returns when a multipart upload becomes eligible for abort under the lifecycle configuration of its bucket, for
+   * the S3 x-amz-abort-date and x-amz-abort-rule-id headers. Nothing is returned while the lifecycle service is
+   * disabled, since no rule would abort the multipart upload. A failed lookup only omits the abort info.
+   *
+   * @param volumeName volume of the multipart upload, with bucket links already resolved
+   * @param bucketName bucket of the multipart upload, with bucket links already resolved
+   * @param creationTime the creation time of the multipart upload in milliseconds since epoch
+   * @param openKeyInfo supplies the open key of the multipart upload, which has its tags
+   */
+  @Nullable
+  public static LifecycleAbortInfo getLifecycleAbortInfo(OzoneManager ozoneManager, String volumeName,
+      String bucketName, String keyName, long creationTime, CheckedSupplier<OmKeyInfo, IOException> openKeyInfo,
+      Logger log) {
+    try {
+      if (!ozoneManager.getKeyLifecycleServiceConfig().isEnabled()) {
+        return null;
+      }
+      OMMetadataManager metadataManager = ozoneManager.getMetadataManager();
+      OmLifecycleConfiguration lifecycleConfiguration = metadataManager.getLifecycleConfigurationTable()
+          .get(metadataManager.getBucketKey(volumeName, bucketName));
+      if (lifecycleConfiguration == null) {
+        return null;
+      }
+      lifecycleConfiguration.valid();
+      return lifecycleConfiguration.getAbortInfo(keyName, creationTime, openKeyInfo);
+    } catch (IOException | RuntimeException e) {
+      // The abort info is optional, and an unchecked exception that escapes while a transaction is applied
+      // terminates OM.
+      log.debug("Failed to get the lifecycle abort info of multipart upload {}/{}", volumeName, bucketName, e);
+      return null;
+    }
   }
 }

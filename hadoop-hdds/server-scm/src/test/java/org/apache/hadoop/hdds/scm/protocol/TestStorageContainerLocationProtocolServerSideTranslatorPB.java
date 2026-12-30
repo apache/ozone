@@ -79,7 +79,7 @@ import org.apache.hadoop.hdds.scm.protocolPB.StorageContainerLocationProtocolCli
 import org.apache.hadoop.hdds.scm.protocolPB.StorageContainerLocationProtocolPB;
 import org.apache.hadoop.hdds.scm.proxy.SCMContainerLocationFailoverProxyProvider;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.utils.ProtocolMessageMetrics;
 import org.apache.hadoop.io.retry.FailoverProxyProvider;
 import org.apache.hadoop.io_.retry.RetryPolicies;
@@ -411,7 +411,7 @@ class TestStorageContainerLocationProtocolServerSideTranslatorPB {
         .setGetContainerWithPipelineRequest(GetContainerWithPipelineRequestProto.newBuilder().setContainerID(1L))
         .build();
 
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       assertThrows(ServiceException.class, () -> service.submitRequest(null, request));
       collector.assertError("GetContainerWithPipeline",
           "org.apache.hadoop.hdds.scm.exceptions.SCMException: container 1 not found");

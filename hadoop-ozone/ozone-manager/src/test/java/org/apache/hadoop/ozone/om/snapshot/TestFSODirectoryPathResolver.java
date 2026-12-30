@@ -87,11 +87,6 @@ public class TestFSODirectoryPathResolver {
             public Table.KeyValue<String, OmDirectoryInfo> seek(String s) {
               return null;
             }
-
-            @Override
-            public void removeFromDB() {
-
-            }
           };
 
         });

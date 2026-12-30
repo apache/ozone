@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.hdds.scm.safemode;
 
+import static org.apache.hadoop.hdds.scm.upgrade.ScmUpgradeTestUtils.mockVersionManager;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -102,7 +103,7 @@ public class TestHealthyPipelineSafeModeRule {
               eventQueue,
               scmContext,
               serviceManager,
-              Clock.system(ZoneOffset.UTC));
+              Clock.system(ZoneOffset.UTC), mockVersionManager());
       PipelineProvider mockRatisProvider =
           new MockRatisPipelineProvider(nodeManager,
               pipelineManager.getStateManager(), config);
@@ -154,7 +155,7 @@ public class TestHealthyPipelineSafeModeRule {
               eventQueue,
               scmContext,
               serviceManager,
-              Clock.system(ZoneOffset.UTC));
+              Clock.system(ZoneOffset.UTC), mockVersionManager());
 
       PipelineProvider mockRatisProvider =
           new MockRatisPipelineProvider(nodeManager,
@@ -247,7 +248,7 @@ public class TestHealthyPipelineSafeModeRule {
               eventQueue,
               scmContext,
               serviceManager,
-              Clock.system(ZoneOffset.UTC));
+              Clock.system(ZoneOffset.UTC), mockVersionManager());
 
       PipelineProvider mockRatisProvider =
           new MockRatisPipelineProvider(nodeManager,
@@ -337,7 +338,7 @@ public class TestHealthyPipelineSafeModeRule {
               eventQueue,
               scmContext,
               serviceManager,
-              Clock.system(ZoneOffset.UTC));
+              Clock.system(ZoneOffset.UTC), mockVersionManager());
 
       PipelineProvider mockRatisProvider =
           new MockRatisPipelineProvider(nodeManager,
@@ -446,7 +447,7 @@ public class TestHealthyPipelineSafeModeRule {
               eventQueue,
               scmContext,
               serviceManager,
-              Clock.system(ZoneOffset.UTC));
+              Clock.system(ZoneOffset.UTC), mockVersionManager());
 
       PipelineProvider mockRatisProvider =
           new MockRatisPipelineProvider(nodeManager,
@@ -530,7 +531,7 @@ public class TestHealthyPipelineSafeModeRule {
               eventQueue,
               scmContext,
               serviceManager,
-              Clock.system(ZoneOffset.UTC));
+              Clock.system(ZoneOffset.UTC), mockVersionManager());
       PipelineProvider mockRatisProvider =
           new MockRatisPipelineProvider(nodeManager, pipelineManager.getStateManager(), config);
       pipelineManager.setPipelineProvider(HddsProtos.ReplicationType.RATIS, mockRatisProvider);
@@ -613,7 +614,7 @@ public class TestHealthyPipelineSafeModeRule {
               eventQueue,
               scmContext,
               serviceManager,
-              Clock.system(ZoneOffset.UTC));
+              Clock.system(ZoneOffset.UTC), mockVersionManager());
       PipelineProvider mockRatisProvider =
           new MockRatisPipelineProvider(nodeManager, pipelineManager.getStateManager(), config);
       pipelineManager.setPipelineProvider(HddsProtos.ReplicationType.RATIS, mockRatisProvider);

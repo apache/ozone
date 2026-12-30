@@ -51,7 +51,7 @@ jobs:
       
       - name: Generate configuration documentation
         run: |
-          python3 dev-support/ci/xml_to_md.py ozone-bin/extracted Configurations.md
+          python3 dev-support/ci/xml_to_md.py ozone-bin/extracted/ozone-* Configurations.md
       
       - name: Upload generated documentation
         uses: actions/upload-artifact@v7

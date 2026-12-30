@@ -20,6 +20,8 @@ package org.apache.hadoop.hdds.scm.ha;
 import static org.apache.ozone.test.MetricsAsserts.assertGauge;
 import static org.apache.ozone.test.MetricsAsserts.getMetrics;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import org.apache.commons.lang3.RandomStringUtils;
 import org.junit.jupiter.api.AfterEach;
@@ -31,6 +33,8 @@ import org.junit.jupiter.api.Test;
 class TestSCMHAMetrics {
 
   private static final String LEADER_STATE = "SCMHALeaderState";
+  private static final String LAST_TXN_INFO_INDEX = "SCMHALastTransactionInfoIndex";
+  private static final String LAST_FLUSH_TIME_MS = "SCMHALastFlushTimeMs";
   private static final String NODE_ID =
       "scm" + RandomStringUtils.secure().nextNumeric(5);
 
@@ -78,6 +82,24 @@ class TestSCMHAMetrics {
     // WHEN this SCM steps down, THEN the same registered source reports it
     scmContext.updateLeaderAndTerm(false, 0);
     assertGauge(LEADER_STATE, 0, getMetrics(scmhaMetrics));
+  }
+
+  @Test
+  public void testGetMetricsWithFlushMetrics() {
+    // GIVEN
+    SCMHADBTransactionBuffer transactionBuffer = mock(SCMHADBTransactionBuffer.class);
+    when(transactionBuffer.getLatestFlushState())
+        .thenReturn(new SCMHADBTransactionBuffer.FlushState(123L, 456L));
+
+    // WHEN
+    scmhaMetrics = SCMHAMetrics.create(NODE_ID, newContext(true), transactionBuffer);
+    getMetrics(scmhaMetrics);
+
+    // THEN
+    assertGauge(LAST_TXN_INFO_INDEX, 123L, getMetrics(scmhaMetrics));
+    assertGauge(LAST_FLUSH_TIME_MS, 456L, getMetrics(scmhaMetrics));
+    assertEquals(123L, scmhaMetrics.getSCMHAMetricsInfoLastTransactionInfoIndex());
+    assertEquals(456L, scmhaMetrics.getSCMHAMetricsInfoLastFlushTimeMs());
   }
 
   private static SCMContext newContext(boolean isLeader) {

@@ -154,6 +154,7 @@ public final class S3Consts {
   public static final String IF_MODIFIED_SINCE_HEADER = "If-Modified-Since";
   public static final String IF_UNMODIFIED_SINCE_HEADER =
       "If-Unmodified-Since";
+  public static final String IF_RANGE_HEADER = "If-Range";
 
   // Constants related to S3 Express / ListDirectoryBuckets
   public static final int MAX_DIRECTORY_BUCKETS_LIMIT = 1000;
@@ -174,6 +175,11 @@ public final class S3Consts {
 
   // Maximum number of parts returned in one GetObjectAttributes response.
   public static final int GET_OBJECT_ATTRIBUTES_MAX_PARTS_LIMIT = 1000;
+
+  // Response headers of CreateMultipartUpload and ListParts for a bucket lifecycle rule with an
+  // AbortIncompleteMultipartUpload action.
+  public static final String ABORT_DATE_HEADER = "x-amz-abort-date";
+  public static final String ABORT_RULE_ID_HEADER = "x-amz-abort-rule-id";
 
   //Never Constructed
   private S3Consts() {

@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.CloseContainerCommandProto;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.SCMCommandProto;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
@@ -116,8 +117,11 @@ public class CloseContainerCommandHandler implements CommandHandler {
         case OPEN:
         case CLOSING:
           final PipelineID pipelineID = ((CloseContainerCommand) command).getPipelineID();
-          // If the container is part of open pipeline, close it via write channel
-          if (ozoneContainer.getWriteChannel().isExist(pipelineID)) {
+          if (container.getContainerData().getReplicationType() == ReplicationType.CHAINED) {
+            // CHAINED containers are closed by the SCM command directly, without a Raft transaction.
+            controller.closeContainer(containerId);
+          } else if (ozoneContainer.getWriteChannel().isExist(pipelineID)) {
+            // If the container is part of open pipeline, close it via write channel
             ContainerCommandRequestProto request =
                 getContainerCommandRequestProto(datanodeDetails,
                     closeCommand.getContainerID(),

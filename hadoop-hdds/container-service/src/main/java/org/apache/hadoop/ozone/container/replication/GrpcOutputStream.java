@@ -121,6 +121,19 @@ abstract class GrpcOutputStream<T> extends OutputStream {
     }
   }
 
+  /**
+   * Ends the stream with an error instead of completing it, so that the receiver discards what it got.
+   */
+  void abort(Throwable cause) throws IOException {
+    if (!closed.getAndSet(true)) {
+      try {
+        streamObserver.onError(cause);
+      } finally {
+        buffer.close();
+      }
+    }
+  }
+
   protected long getContainerId() {
     return containerId;
   }

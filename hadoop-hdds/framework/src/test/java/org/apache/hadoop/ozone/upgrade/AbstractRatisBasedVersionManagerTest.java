@@ -26,9 +26,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import org.apache.hadoop.hdds.ComponentVersion;
 import org.apache.hadoop.hdds.utils.db.InMemoryTestTable;
 import org.apache.hadoop.hdds.utils.db.Table;
+import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -154,6 +159,56 @@ public abstract class AbstractRatisBasedVersionManagerTest extends AbstractCompo
       assertEquals(initialVersion().serialize(), versionManager.getPersistedApparentVersion());
       assertEquals(serializedDBVersion, finalizationStore.get(APPARENT_VERSION_KEY));
     }
+  }
+
+  /**
+   * Two callers finalize from a DB that is ahead of the VERSION file at the same time. The second caller waits for the
+   * first, then finds nothing left to finalize, so no upgrade action runs twice.
+   */
+  @Test
+  public void testConcurrentFinalizeFromDBWaitsAndDoesNotRepeatUpgradeActions() throws Exception {
+    List<ComponentVersion> allVersions = allVersionsInOrder();
+    List<ComponentVersion> executedVersions = new CopyOnWriteArrayList<>();
+    CountDownLatch actionStarted = new CountDownLatch(1);
+    CountDownLatch releaseActions = new CountDownLatch(1);
+    UpgradeAction<ComponentVersion> blockingAction = version -> {
+      executedVersions.add(version);
+      actionStarted.countDown();
+      releaseActions.await();
+    };
+    Table<String, String> finalizationStore = storeWithVersion(expectedSoftwareVersion());
+
+    try (RatisBasedVersionManager versionManager = (RatisBasedVersionManager)
+        createManagerWithUpgradeAction(initialVersion().serialize(), blockingAction)) {
+      FutureTask<Void> firstFinalize = newFinalizeFromDBTask(versionManager, finalizationStore);
+      new Thread(firstFinalize, "first-finalize").start();
+      assertTrue(actionStarted.await(30, TimeUnit.SECONDS), "First finalization should have started an upgrade action");
+
+      // The second caller must wait for the first to finish, not run the same upgrade action concurrently.
+      FutureTask<Void> secondFinalize = newFinalizeFromDBTask(versionManager, finalizationStore);
+      Thread secondThread = new Thread(secondFinalize, "second-finalize");
+      secondThread.start();
+      try {
+        GenericTestUtils.waitFor(() -> secondThread.getState() == Thread.State.BLOCKED, 10, 30000);
+        assertFalse(secondFinalize.isDone());
+      } finally {
+        releaseActions.countDown();
+      }
+      firstFinalize.get(30, TimeUnit.SECONDS);
+      secondFinalize.get(30, TimeUnit.SECONDS);
+
+      assertEquals(allVersions.subList(1, allVersions.size()), executedVersions,
+          "Each version's upgrade action should run exactly once, in order");
+      assertVersions(versionManager, finalizationStore, expectedSoftwareVersion(), expectedSoftwareVersion());
+    }
+  }
+
+  private static FutureTask<Void> newFinalizeFromDBTask(RatisBasedVersionManager versionManager,
+      Table<String, String> finalizationStore) {
+    return new FutureTask<>(() -> {
+      versionManager.finalizeFromDBIfRequired(finalizationStore);
+      return null;
+    });
   }
 
   private ComponentVersion initialVersion() {

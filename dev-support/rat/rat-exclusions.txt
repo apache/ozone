@@ -24,6 +24,7 @@ CONTRIBUTING.md
 README.md
 SECURITY.md
 THREAT_MODEL.md
+licenses/**
 
 # hadoop-hdds/interface-client
 src/main/resources/proto.lock

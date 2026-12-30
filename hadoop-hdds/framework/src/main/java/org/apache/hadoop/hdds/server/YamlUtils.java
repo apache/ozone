@@ -20,7 +20,6 @@ package org.apache.hadoop.hdds.server;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import org.apache.ratis.util.AtomicFileOutputStream;
@@ -53,12 +52,16 @@ public final class YamlUtils {
   }
 
   public static void dump(Yaml yaml, Object data, File file, Logger log) throws IOException {
-    try (OutputStream out = new AtomicFileOutputStream(file);
-         OutputStreamWriter writer = new OutputStreamWriter(out, StandardCharsets.UTF_8)) {
+    final AtomicFileOutputStream out = new AtomicFileOutputStream(file);
+    try {
+      final OutputStreamWriter writer = new OutputStreamWriter(out, StandardCharsets.UTF_8);
       yaml.dump(data, writer);
-    } catch (IOException e) {
-      log.warn("Failed to dump {}", data, e);
-      throw e;
+      writer.flush();
+    } catch (Throwable t) {
+      out.abort();
+      log.warn("Failed to dump {}", data, t);
+      throw t;
     }
+    out.close();
   }
 }

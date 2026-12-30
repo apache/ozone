@@ -69,6 +69,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.OZONE_RATIS_SNAPSHOT_DIR;
 import static org.apache.hadoop.ozone.common.Storage.StorageState.INITIALIZED;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_DB_DIRS;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_HTTPS_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_HTTPS_BIND_HOST_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_HTTP_ADDRESS_KEY;
@@ -180,6 +181,7 @@ public final class LocalOzoneCluster implements LocalOzoneRuntime {
   private static final String OM_HTTP_PORT_KEY = "om.http";
   private static final String OM_HTTPS_PORT_KEY = "om.https";
   private static final String OM_RATIS_PORT_KEY = "om.ratis";
+  private static final String OM_GRPC_PORT_KEY = "om.grpc";
   private static final String S3G_HTTP_PORT_KEY = "s3g.http";
   private static final String S3G_WEBADMIN_HTTP_PORT_KEY = "s3g.web.http";
   private static final String RECON_HTTP_PORT_KEY = "recon.http";
@@ -684,6 +686,7 @@ public final class LocalOzoneCluster implements LocalOzoneRuntime {
         OM_HTTPS_PORT_KEY, 0);
     int omRatisPort = reservePort(portAllocator, persistedPorts,
         OM_RATIS_PORT_KEY, 0);
+    int omGrpcPort = reservePort(portAllocator, persistedPorts, OM_GRPC_PORT_KEY, 0);
 
     conf.set(OZONE_OM_ADDRESS_KEY, address(config.getHost(), omRpcPort));
     conf.set(OZONE_OM_HTTP_ADDRESS_KEY, address(config.getHost(), omHttpPort));
@@ -692,6 +695,7 @@ public final class LocalOzoneCluster implements LocalOzoneRuntime {
         address(config.getHost(), omHttpsPort));
     conf.set(OZONE_OM_HTTPS_BIND_HOST_KEY, config.getBindHost());
     conf.setInt(OZONE_OM_RATIS_PORT_KEY, omRatisPort);
+    conf.setInt(OZONE_OM_GRPC_PORT_KEY, omGrpcPort);
     configureOmStorage(conf);
     return omRpcPort;
   }

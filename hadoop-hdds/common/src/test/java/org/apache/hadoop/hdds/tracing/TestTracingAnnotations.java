@@ -63,7 +63,7 @@ public class TestTracingAnnotations {
 
   @Test
   public void testSkipTracingNoSpan() {
-    try (TestSpanCollector spans = TestSpanCollector.install("TestService")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("TestService")) {
       ServiceImpl impl = new ServiceImpl();
       Service serviceProxy = TracingUtil.createInternalProxy(impl, Service.class, tracingEnabled());
 
@@ -75,7 +75,7 @@ public class TestTracingAnnotations {
 
   @Test
   public void testSkipTracingExceptionUnwrapped() {
-    try (TestSpanCollector spans = TestSpanCollector.install("TestService")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("TestService")) {
       ServiceImpl impl = new ServiceImpl();
       Service serviceProxy = TracingUtil.createInternalProxy(impl, Service.class, tracingEnabled());
 
@@ -88,7 +88,7 @@ public class TestTracingAnnotations {
 
   @Test
   public void testProxyNormalVsSkipped() {
-    try (TestSpanCollector spans = TestSpanCollector.install("TestService")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("TestService")) {
       ServiceImpl impl = new ServiceImpl();
       Service serviceProxy = TracingUtil.createInternalProxy(impl, Service.class, tracingEnabled());
 
@@ -104,7 +104,7 @@ public class TestTracingAnnotations {
 
   @Test
   public void testInternalSpanKind() {
-    try (TestSpanCollector spans = TestSpanCollector.install("TestService")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("TestService")) {
       ServiceImpl impl = new ServiceImpl();
       Service serviceProxy = createClientProxy(impl, Service.class, tracingEnabled());
       serviceProxy.localMethod();
@@ -116,7 +116,7 @@ public class TestTracingAnnotations {
 
   @Test
   public void testInterfaceMethodAnnotationIsIgnored() {
-    try (TestSpanCollector spans = TestSpanCollector.install("TestService")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("TestService")) {
       Service serviceProxy = createClientProxy(new ServiceImpl(), Service.class, tracingEnabled());
       serviceProxy.annotatedOnlyOnInterface();
       spans.assertKind("ServiceImpl.annotatedOnlyOnInterface", SpanKind.CLIENT);
@@ -125,7 +125,7 @@ public class TestTracingAnnotations {
 
   @Test
   public void testLambdaDelegateUsesDefaultKind() {
-    try (TestSpanCollector spans = TestSpanCollector.install("TestService")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("TestService")) {
       LocalService serviceProxy = createClientProxy(() -> "local", LocalService.class, tracingEnabled());
       assertEquals("local", serviceProxy.call());
       spans.assertKind("LocalService.call", SpanKind.CLIENT);
@@ -134,11 +134,11 @@ public class TestTracingAnnotations {
 
   @Test
   public void testCreateProxyKinds() {
-    try (TestSpanCollector spans = TestSpanCollector.install("TestService")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("TestService")) {
       TracingUtil.createInternalProxy(new ServiceImpl(), Service.class, tracingEnabled()).normalMethod();
       spans.assertKind("ServiceImpl.normalMethod", SpanKind.INTERNAL);
     }
-    try (TestSpanCollector spans = TestSpanCollector.install("TestService")) {
+    try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("TestService")) {
       createClientProxy(new ServiceImpl(), Service.class, tracingEnabled()).normalMethod();
       spans.assertKind("ServiceImpl.normalMethod", SpanKind.CLIENT);
     }
