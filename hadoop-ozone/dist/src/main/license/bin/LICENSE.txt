@@ -480,6 +480,7 @@ CC0
 BSD 3-Clause
 =====================
 
+   bloom filter (bundled in org.apache.hadoop:hadoop-common)
    com.github.vlsi.mxgraph:jgraphx
    com.google.protobuf:protobuf-java
    com.google.re2j:re2j
@@ -492,6 +493,7 @@ BSD 3-Clause
    org.ow2.asm:asm-commons
    org.ow2.asm:asm-tree
    org.ow2.asm:asm-util
+   slicing-by-8 CRC32C (bundled in libhadoop)
 
 
 BSD 2-Clause
