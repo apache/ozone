@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.hdds.scm.container;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -54,6 +55,7 @@ public class ReplicationManagerReport {
 
   private final Map<String, LongAdder> stats;
   private final Map<String, List<ContainerID>> containerSample = new ConcurrentHashMap<>();
+  private final LongAdder atRisk = new LongAdder();
 
   public static ReplicationManagerReport fromProtobuf(
       HddsProtos.ReplicationManagerReportProto proto) {
@@ -90,6 +92,23 @@ public class ReplicationManagerReport {
 
   public void increment(HddsProtos.LifeCycleState stat) {
     increment(stat.toString());
+  }
+
+  /**
+   * Count a container that would lose data if it lost one more replica. This is counted in addition to its health
+   * state.
+   */
+  public void incrementAtRisk() {
+    atRisk.increment();
+  }
+
+  /**
+   * Returns the number of containers that would lose data if they lost one more replica. It is only available in the
+   * process that created the report, as it is not part of the protobuf message.
+   */
+  @JsonIgnore
+  public long getAtRiskCount() {
+    return atRisk.longValue();
   }
 
   public void setComplete() {

@@ -87,6 +87,11 @@ public final class ReplicationManagerMetrics implements MetricsSource {
       "OverReplicatedQueueSize",
       "Number of containers currently in the over replicated queue");
 
+  private static final MetricsInfo AT_RISK_CONTAINERS = Interns.info(
+      "AtRiskContainers",
+      "Containers that would lose data if they lost one more replica: Ratis containers with one healthy replica left, "
+          + "and EC containers with only as many healthy indexes left as data blocks");
+
   private static final MetricsInfo INFLIGHT_EC_RECONSTRUCTION = Interns.info(
       "InflightEcReconstruction",
       "Number of active EC reconstruction commands across the cluster.");
@@ -297,6 +302,7 @@ public final class ReplicationManagerMetrics implements MetricsSource {
         CONTAINER_HEALTH_STATE_METRICS.entrySet()) {
       builder.addGauge(e.getValue(), report.getStat(e.getKey()));
     }
+    builder.addGauge(AT_RISK_CONTAINERS, report.getAtRiskCount());
 
     replicationCmdsSentTotal.snapshot(builder, all);
     replicasCreatedTotal.snapshot(builder, all);

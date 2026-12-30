@@ -218,6 +218,33 @@ public class TestQuasiClosedStuckReplicationCheck {
   }
 
   @Test
+  public void testAtRiskWithOneHealthyReplica() {
+    ContainerInfo containerInfo = ReplicationTestUtil.createContainerInfo(
+        RatisReplicationConfig.getInstance(THREE), 1, QUASI_CLOSED);
+    Set<ContainerReplica> containerReplicas = ReplicationTestUtil
+        .createReplicasWithOriginAndOpState(containerInfo.containerID(), State.QUASI_CLOSED,
+            new NodeOperationalStateAndOrigin(origin1, IN_SERVICE));
+    containerReplicas.addAll(ReplicationTestUtil
+        .createReplicasWithOriginAndOpState(containerInfo.containerID(), State.UNHEALTHY,
+            new NodeOperationalStateAndOrigin(origin2, IN_SERVICE)));
+    ContainerCheckRequest.Builder request = new ContainerCheckRequest.Builder()
+        .setPendingOps(Collections.emptyList())
+        .setReport(report)
+        .setContainerInfo(containerInfo)
+        .setContainerReplicas(containerReplicas)
+        .setReplicationQueue(queue);
+
+    assertTrue(handler.handle(request.build()));
+    assertEquals(1, report.getAtRiskCount());
+
+    containerReplicas.addAll(ReplicationTestUtil
+        .createReplicasWithOriginAndOpState(containerInfo.containerID(), State.QUASI_CLOSED,
+            new NodeOperationalStateAndOrigin(origin1, IN_SERVICE)));
+    assertTrue(handler.handle(request.build()));
+    assertEquals(1, report.getAtRiskCount());
+  }
+
+  @Test
   public void testUnderReplicatedWithPendingAddIsNotQueued() {
     ContainerInfo containerInfo = ReplicationTestUtil.createContainerInfo(
         RatisReplicationConfig.getInstance(THREE), 1, QUASI_CLOSED);

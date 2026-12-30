@@ -103,6 +103,9 @@ public class QuasiClosedStuckReplicationCheck  extends AbstractCheck {
       // Container is both QUASI_CLOSED_STUCK and UNDER_REPLICATED
       request.setSimplifiedHealthStateForReporting(
           SimplifiedContainerHealthStateForReporting.QUASI_CLOSED_STUCK_UNDER_REPLICATED);
+      if (request.getContainerReplicas().stream().filter(r -> r.getState() != State.UNHEALTHY).count() == 1) {
+        request.getReport().incrementAtRisk();
+      }
       if (pendingAdd == 0) {
         // Only queue if there are no pending adds, as that could correct the under replication.
         LOG.debug("Queueing under-replicated health result for container {}", request.getContainerInfo());

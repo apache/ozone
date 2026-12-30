@@ -61,6 +61,8 @@ public class TestReplicationManagerMetrics {
         report.increment(s);
       }
     }
+    report.incrementAtRisk();
+    report.incrementAtRisk();
     when(replicationManager.getConfig()).thenReturn(rmConf);
     when(replicationManager.getContainerReport()).thenReturn(report);
     when(replicationManager.getContainerReplicaPendingOps())
@@ -90,6 +92,11 @@ public class TestReplicationManagerMetrics {
         SimplifiedContainerHealthStateForReporting.values()) {
       assertEquals(s.ordinal(), getGauge(s.getMetricName()));
     }
+  }
+
+  @Test
+  public void testAtRiskMetricPresent() {
+    assertEquals(2, getGauge("AtRiskContainers"));
   }
 
   private long getGauge(String metricName) {

@@ -91,6 +91,9 @@ public class ECReplicationCheckHandler extends AbstractCheck {
         request.getReplicationQueue().enqueue(underHealth);
       }
       request.setSimplifiedHealthStateForReporting(healthState);
+      if (underHealth.getRemainingRedundancy() == 0) {
+        request.getReport().incrementAtRisk();
+      }
       LOG.debug("Container {} is Under Replicated. isReplicatedOkAfterPending "
           + "is [{}]. isUnrecoverable is [{}]. isMissing is [{}]. "
           + "hasUnreplicatedOfflineIndexes is [{}]",
