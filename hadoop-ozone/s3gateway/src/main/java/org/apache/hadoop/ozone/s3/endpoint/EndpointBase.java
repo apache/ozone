@@ -173,8 +173,7 @@ public abstract class EndpointBase {
           .collect(Collectors.toUnmodifiableMap(
               Map.Entry::getValue, e -> e.getKey().toLowerCase()));
 
-  // Written only by Ozone. Gateways before 2.3 return these keys as user metadata, so clients that copy the metadata of
-  // an object can send them back.
+  // Values that Ozone sets itself, ignored in requests.
   private static final Set<String> INTERNAL_METADATA_KEYS = Set.of(
       OmKeyInfo.COMPLETED_UPLOAD_ID, OmKeyInfo.COMPLETED_UPLOAD_PARTS, ServerSideEncryption.ALGORITHM_METADATA_KEY);
 
@@ -454,14 +453,21 @@ public abstract class EndpointBase {
         continue;
       }
       String mapKey = key.substring(CUSTOM_METADATA_HEADER_PREFIX.length());
-      if (excludeMetadataFields.contains(mapKey) || INTERNAL_METADATA_KEYS.contains(mapKey.toLowerCase(Locale.ROOT))) {
+      if (excludeMetadataFields.contains(mapKey)) {
         continue;
       }
       if (hasReservedPrefix(mapKey)) {
-        OS3Exception ex = newError(INVALID_ARGUMENT, key);
-        ex.setErrorMessage("User metadata keys must not start with the reserved prefix "
-            + RESERVED_USER_METADATA_KEY_PREFIX);
-        throw ex;
+        // Gateways before 2.3 return the stored keys, so clients that copy the metadata of an object send them back.
+        mapKey = mapKey.toLowerCase(Locale.ROOT);
+        if (INTERNAL_METADATA_KEYS.contains(mapKey)) {
+          continue;
+        }
+        if (!REBUILT_RESERVED_KEYS.containsKey(mapKey)) {
+          OS3Exception ex = newError(INVALID_ARGUMENT, key);
+          ex.setErrorMessage("User metadata keys must not start with the reserved prefix "
+              + RESERVED_USER_METADATA_KEY_PREFIX);
+          throw ex;
+        }
       }
       List<String> values = requestHeaders.get(key);
       String value = StringUtils.join(values, ",");
@@ -484,7 +490,8 @@ public abstract class EndpointBase {
 
   /**
    * Move a user value under {@code headerName} (canonical or lower-case) to
-   * {@code customKey} so it does not collide with the system value.
+   * {@code customKey} so it does not collide with the system value. A value sent as
+   * {@code customKey} wins, because gateways before 2.3 return the system value as {@code headerName}.
    */
   private static void remapReservedMetadataKey(Map<String, String> metadata,
       String headerName, String customKey) {
@@ -494,7 +501,7 @@ public abstract class EndpointBase {
           ? metadata.get(headerName) : metadata.get(lowerName);
       metadata.remove(headerName);
       metadata.remove(lowerName);
-      metadata.put(customKey, value);
+      metadata.putIfAbsent(customKey, value);
     }
   }
 

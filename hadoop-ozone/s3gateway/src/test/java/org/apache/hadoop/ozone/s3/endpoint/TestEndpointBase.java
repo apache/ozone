@@ -264,6 +264,18 @@ public class TestEndpointBase {
   }
 
   @Test
+  void testRemappedMetadataReturnedByOlderGatewayIsKept() {
+    MultivaluedMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+    requestHeaders.add(CUSTOM_METADATA_HEADER_PREFIX + "Ozone-S3-Internal-Cache-Control", "user-control");
+    requestHeaders.add(CUSTOM_METADATA_HEADER_PREFIX + "ozone-s3-internal-content-type", "user-type");
+    requestHeaders.add(CUSTOM_METADATA_HEADER_PREFIX + "Content-Type", "system-type");
+
+    assertEquals(
+        Map.of(EndpointBase.CACHE_CONTROL_CUSTOM, "user-control", EndpointBase.CONTENT_TYPE_CUSTOM, "user-type"),
+        new EndpointBase() { }.getCustomMetadataFromHeaders(requestHeaders));
+  }
+
+  @Test
   public void testReadConsistencyHeaderLocalLease() {
     HttpHeaders headers = mock(HttpHeaders.class);
     when(headers.getHeaderString(READ_CONSISTENCY_HEADER))
@@ -424,9 +436,8 @@ public class TestEndpointBase {
 
   private static Stream<String> reservedInternalMetadataKeyPrefixCases() {
     return Stream.of(
-        RESERVED_USER_METADATA_KEY_PREFIX + "unknown",
-        RESERVED_USER_METADATA_KEY_PREFIX + "cache-control",
-        RESERVED_USER_METADATA_KEY_PREFIX.toUpperCase(Locale.ROOT) + "cache-control");
+        RESERVED_USER_METADATA_KEY_PREFIX + "multipart-parts-extra",
+        RESERVED_USER_METADATA_KEY_PREFIX.toUpperCase(Locale.ROOT) + "unknown");
   }
 
   static Stream<Arguments> signedChunkOmVersionCases() {
