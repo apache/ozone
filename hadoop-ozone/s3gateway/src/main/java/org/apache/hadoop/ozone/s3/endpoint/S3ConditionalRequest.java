@@ -27,12 +27,14 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 import java.text.ParseException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Locale;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.ResponseBuilder;
 import javax.ws.rs.core.Response.Status;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
+import org.apache.commons.lang3.time.DateUtils;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
@@ -135,8 +137,8 @@ final class S3ConditionalRequest {
   }
 
   /**
-   * Evaluates If-Range for a GET or HEAD request, see RFC 9110, section 13.1.5. The Range header applies only if
-   * If-Range is absent, or exactly the current ETag of the key, or exactly its Last-Modified if the key has no ETag.
+   * Evaluates If-Range for GET and HEAD. S3 honors dates from Last-Modified through the current time even when the key
+   * has an ETag. Clients need a strong ETag to distinguish writes within the same second.
    *
    * @return true if the Range header applies, false if it must be ignored
    * @throws OS3Exception with 403 Access Denied if the request has a signed Range, but an unsigned If-Range
@@ -156,11 +158,17 @@ final class S3ConditionalRequest {
           .withMessage("There were headers present in the request which were not signed: " + S3Consts.IF_RANGE_HEADER);
     }
 
-    // S3 also accepts a weak ETag or a date, but those do not guarantee the same bytes: two versions of a key can have
-    // the same Last-Modified. It counts only for keys without an ETag, e.g. written through ofs. Chrome can add it to
-    // range requests for them, and PDF.js can fail if it gets the whole file instead.
-    String eTag = key.getMetadata().get(OzoneConsts.ETAG);
-    return ifRange.equals(StringUtils.isEmpty(eTag) ? ObjectEndpoint.formatLastModified(key) : wrapInQuotes(eTag));
+    if (ifRange.startsWith("\"")) {
+      return ifRange.equals(wrapInQuotes(key.getMetadata().get(OzoneConsts.ETAG)));
+    }
+
+    // Parse the whole field. A valid date followed by another validator must not enable a partial response.
+    try {
+      Instant date = DateUtils.parseDateStrictly(ifRange, Locale.US, OzoneConsts.OZONE_DATE_FORMAT).toInstant();
+      return !date.isAfter(Instant.now()) && !key.getModificationTime().truncatedTo(ChronoUnit.SECONDS).isAfter(date);
+    } catch (ParseException ex) {
+      return false;
+    }
   }
 
   static WriteConditions parseWriteConditions(HttpHeaders headers,

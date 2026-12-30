@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.s3.endpoint;
 
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -76,14 +77,29 @@ class TestS3ConditionalRequest {
       "etag, '\"other\", \"etag\"', false",
       "etag, *, false",
       "etag, '', false",
-      "etag, 'Wed, 01 Jan 2020 00:00:00 GMT', false",
+      "etag, 'Tue, 31 Dec 2019 23:59:59 GMT', false",
+      "etag, 'Wed, 01 Jan 2020 00:00:00 GMT', true",
+      "etag, 'Wed, 01 Jan 2020 00:00:01 GMT', true",
+      "etag, 'Wed, 01 Jan 2020 08:00:00 +0800', true",
+      "etag, '01 Jan 2020 00:00:00 GMT', false",
+      "etag, 'Wed, 01 Jan 2020 00:00 GMT', false",
+      "etag, 'Wed, 01 Jan 2020 00:00:00 GMTjunk', false",
+      "etag, 'Wed, 01 Jan 2020 00:00:00 GMT, \"etag\"', false",
       "'', '', false",
+      ", '\"etag\"', false",
       ", 'Tue, 31 Dec 2019 23:59:59 GMT', false",
       ", 'Wed, 01 Jan 2020 00:00:00 GMT', true",
-      ", 'Wed, 01 Jan 2020 00:00:01 GMT', false"
+      ", 'Wed, 01 Jan 2020 00:00:01 GMT', true"
   })
   void testIfRange(String eTag, String ifRange, boolean rangeApplies) {
     assertEquals(rangeApplies, evaluateIfRange(eTag, ifRange, "host"));
+  }
+
+  @Test
+  void testFutureIfRangeDateIgnoresRange() {
+    String future = OzoneUtils.formatTime(Instant.now().plusSeconds(86400).toEpochMilli());
+    assertFalse(evaluateIfRange("etag", future, "host"));
+    assertFalse(evaluateIfRange(null, future, "host"));
   }
 
   @Test

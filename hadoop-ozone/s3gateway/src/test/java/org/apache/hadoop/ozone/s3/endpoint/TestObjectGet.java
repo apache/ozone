@@ -448,9 +448,10 @@ public class TestObjectGet {
           .setClient(client)
           .setHeaders(headers)
           .build();
-      String lastModified = get(endpoint, BUCKET_NAME, KEY_NAME).getHeaderString(HttpHeaders.LAST_MODIFIED);
+      Response initial = get(endpoint, BUCKET_NAME, KEY_NAME);
+      String lastModified = initial.getHeaderString(HttpHeaders.LAST_MODIFIED);
       when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=5-");
-      when(headers.getHeaderString(IF_RANGE_HEADER)).thenReturn(lastModified);
+      when(headers.getHeaderString(IF_RANGE_HEADER)).thenReturn(initial.getHeaderString(HttpHeaders.ETAG));
       Response response = get(endpoint, BUCKET_NAME, KEY_NAME);
 
       assertEquals(lastModified, response.getHeaderString(HttpHeaders.LAST_MODIFIED));
@@ -459,6 +460,12 @@ public class TestObjectGet {
       ByteArrayOutputStream output = new ByteArrayOutputStream();
       ((StreamingOutput) response.getEntity()).write(output);
       assertEquals("abcdefghij", output.toString(UTF_8));
+
+      // Unlike the ETag, the HTTP date cannot distinguish these two writes.
+      when(headers.getHeaderString(IF_RANGE_HEADER)).thenReturn(lastModified);
+      Response byDate = get(endpoint, BUCKET_NAME, KEY_NAME);
+      assertEquals(Response.Status.PARTIAL_CONTENT.getStatusCode(), byDate.getStatus());
+      assertEquals("bytes 5-9/10", byDate.getHeaderString("Content-Range"));
     }
   }
 
