@@ -44,6 +44,9 @@ public enum HDDSVersion implements ComponentVersion {
 
   STREAM_PUTBLOCK_WITHOUT_RAFT(101, "PutBlock can be committed through a Ratis data stream without the Raft log."),
 
+  EC_INCREMENTAL_CHUNK_LIST(102, "PutBlock with an incremental chunk list keeps the block metadata of the request, " +
+      "such as the EC block group length, so EC clients can send incremental chunk lists."),
+
   UNKNOWN_VERSION(-1, "Used when a version cannot be deserialized to any version recognized by this" +
       " component, which may indicate it came from a component in a newer version");
 

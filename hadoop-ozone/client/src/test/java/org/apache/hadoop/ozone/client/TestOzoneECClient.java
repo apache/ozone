@@ -42,6 +42,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.apache.hadoop.conf.StorageUnit;
+import org.apache.hadoop.hdds.HDDSVersion;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.DefaultReplicationConfig;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
@@ -509,6 +510,115 @@ public class TestOzoneECClient {
             Long.parseLong(metadataList.get(0).getValue()));
       }
     }
+  }
+
+  /**
+   * With an incremental chunk list, the datanodes end up with the same chunks and block group length as with the
+   * whole chunk list: a stripe with a data replica that gets no cell, a partial stripe, a whole block group, and
+   * several block groups with a partial last stripe. A replica without chunks gets the whole, empty, chunk list.
+   */
+  @ParameterizedTest
+  @ValueSource(ints = {1024 + 10, 1024 * 3 + 10, 1024 * 6, 1024 * 13 + 500})
+  public void testIncrementalChunkListStoresSameBlocks(int size) throws IOException {
+    allocator.getClusterDns().replaceAll(
+        dn -> dn.toBuilder().setCurrentVersion(HDDSVersion.EC_INCREMENTAL_CHUNK_LIST.serialize()).build());
+    byte[] data = new byte[size];
+    for (int i = 0; i < size; i++) {
+      data[i] = (byte) i;
+    }
+    close();
+    createNewClient(createIncrementalChunkListConfiguration(false), transportStub);
+    store.createVolume(volumeName);
+    store.getVolume(volumeName).createBucket(bucketName);
+    writeKey(store.getVolume(volumeName).getBucket(bucketName), "whole", data);
+    close();
+    createNewClient(createIncrementalChunkListConfiguration(true), transportStub);
+    OzoneBucket bucket = store.getVolume(volumeName).getBucket(bucketName);
+    writeKey(bucket, "incremental", data);
+
+    List<List<ContainerProtos.BlockData>> wholeBlocks = getStoredBlocks("whole");
+    List<List<ContainerProtos.BlockData>> incrementalBlocks = getStoredBlocks("incremental");
+    assertEquals(wholeBlocks.size(), incrementalBlocks.size());
+    for (int g = 0; g < wholeBlocks.size(); g++) {
+      for (int i = 0; i < dataBlocks + parityBlocks; i++) {
+        ContainerProtos.BlockData whole = wholeBlocks.get(g).get(i);
+        ContainerProtos.BlockData incremental = incrementalBlocks.get(g).get(i);
+        assertThat(getMetadataKeys(whole)).doesNotContain(OzoneConsts.INCREMENTAL_CHUNK_LIST);
+        assertEquals(incremental.getChunksCount() > 0,
+            getMetadataKeys(incremental).contains(OzoneConsts.INCREMENTAL_CHUNK_LIST));
+        assertEquals(getBlockGroupLength(whole), getBlockGroupLength(incremental));
+        assertEquals(withoutNameAndMetadata(whole.getChunksList()),
+            withoutNameAndMetadata(incremental.getChunksList()));
+      }
+    }
+
+    byte[] read = new byte[size];
+    try (OzoneInputStream is = bucket.readKey("incremental")) {
+      assertEquals(size, is.read(read));
+    }
+    assertArrayEquals(data, read);
+  }
+
+  /** A datanode before {@link HDDSVersion#EC_INCREMENTAL_CHUNK_LIST} gets the whole chunk list. */
+  @Test
+  public void testIncrementalChunkListNeedsDatanodeSupport() throws IOException {
+    close();
+    createNewClient(createIncrementalChunkListConfiguration(true), transportStub);
+    writeIntoECKey(inputChunks, keyName, null);
+    for (ContainerProtos.BlockData block : getStoredBlocks(keyName).get(0)) {
+      assertThat(getMetadataKeys(block)).doesNotContain(OzoneConsts.INCREMENTAL_CHUNK_LIST);
+      assertEquals(1, block.getChunksCount());
+    }
+  }
+
+  private OzoneConfiguration createIncrementalChunkListConfiguration(boolean enabled) {
+    OzoneConfiguration config = new OzoneConfiguration(conf);
+    OzoneClientConfig clientConfig = config.getObject(OzoneClientConfig.class);
+    clientConfig.setEcIncrementalChunkList(enabled);
+    config.setFromObject(clientConfig);
+    return config;
+  }
+
+  private void writeKey(OzoneBucket bucket, String key, byte[] data) throws IOException {
+    try (OzoneOutputStream out = bucket.createKey(key, data.length,
+        new ECReplicationConfig(dataBlocks, parityBlocks, ECReplicationConfig.EcCodec.RS, chunkSize),
+        new HashMap<>())) {
+      out.write(data);
+    }
+  }
+
+  /** @return for each block group of the key, the block of each replica index as stored by its datanode. */
+  private List<List<ContainerProtos.BlockData>> getStoredBlocks(String key) {
+    Map<DatanodeDetails, MockDatanodeStorage> storages = factoryStub.getStorages();
+    List<List<ContainerProtos.BlockData>> blocks = new ArrayList<>();
+    for (OzoneManagerProtocolProtos.KeyLocation location : transportStub.getKeys().get(volumeName).get(bucketName)
+        .get(key).getKeyLocationListList().get(0).getKeyLocationsList()) {
+      HddsProtos.ContainerBlockID blockID = location.getBlockID().getContainerBlockID();
+      List<ContainerProtos.BlockData> replicas = new ArrayList<>();
+      for (HddsProtos.DatanodeDetailsProto member : location.getPipeline().getMembersList()) {
+        MockDatanodeStorage storage = storages.get(getMatchingStorage(storages, DatanodeID.fromProto(member.getId())));
+        replicas.add(storage.getBlock(ContainerProtos.DatanodeBlockID.newBuilder()
+            .setContainerID(blockID.getContainerID()).setLocalID(blockID.getLocalID()).build()));
+      }
+      blocks.add(replicas);
+    }
+    return blocks;
+  }
+
+  private static List<String> getMetadataKeys(ContainerProtos.BlockData block) {
+    return block.getMetadataList().stream().map(ContainerProtos.KeyValue::getKey).collect(Collectors.toList());
+  }
+
+  private static String getBlockGroupLength(ContainerProtos.BlockData block) {
+    return block.getMetadataList().stream()
+        .filter(kv -> kv.getKey().equals(OzoneConsts.BLOCK_GROUP_LEN_KEY_IN_PUT_BLOCK))
+        .map(ContainerProtos.KeyValue::getValue).findFirst().orElse(null);
+  }
+
+  /** Chunk names contain the local ID of the block, and the incremental chunk list marks chunks as full. */
+  private static List<ContainerProtos.ChunkInfo> withoutNameAndMetadata(List<ContainerProtos.ChunkInfo> chunks) {
+    return chunks.stream().map(c -> c.toBuilder().setChunkName("").clearMetadata().build())
+        .collect(Collectors.toList());
   }
 
   private static DatanodeDetails getMatchingStorage(

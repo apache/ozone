@@ -163,6 +163,15 @@ class TestOzoneClientConfig {
   }
 
   @Test
+  void testEcIncrementalChunkListConfigParsing() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    assertTrue(conf.getObject(OzoneClientConfig.class).getEcIncrementalChunkList());
+
+    conf.setBoolean(OzoneClientConfig.OZONE_CLIENT_EC_INCREMENTAL_CHUNK_LIST, false);
+    assertFalse(conf.getObject(OzoneClientConfig.class).getEcIncrementalChunkList());
+  }
+
+  @Test
   void testNettyWarmUpEnabledByDefault() {
     assertTrue(new OzoneConfiguration().getObject(OzoneClientConfig.class).isNettyWarmUpEnabled());
 

@@ -38,9 +38,11 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import org.apache.commons.lang3.NotImplementedException;
 import org.apache.commons.lang3.RandomUtils;
 import org.apache.hadoop.hdds.HddsConfigKeys;
+import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.DefaultReplicationConfig;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
@@ -61,6 +63,7 @@ import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.ozone.ClientConfigForTesting;
 import org.apache.hadoop.ozone.MiniOzoneCluster;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
+import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.BucketArgs;
 import org.apache.hadoop.ozone.client.ObjectStore;
 import org.apache.hadoop.ozone.client.OzoneBucket;
@@ -74,7 +77,12 @@ import org.apache.hadoop.ozone.client.io.KeyOutputStream;
 import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.container.OzoneTestHelper;
+import org.apache.hadoop.ozone.container.common.helpers.BlockData;
+import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.interfaces.Handler;
+import org.apache.hadoop.ozone.container.keyvalue.KeyValueHandler;
+import org.apache.hadoop.ozone.container.ozoneimpl.OzoneContainer;
+import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ozone.test.tag.Unhealthy;
@@ -459,6 +467,81 @@ public class TestECKeyOutputStream {
       }
     }, 100, 10000);
     validateContent(inputData, bucket, key);
+  }
+
+  /**
+   * With ozone.client.ec.incremental.chunk.list, the datanodes store the same chunks, stripe checksums and block group
+   * length as with the whole chunk list: several block groups, the last ending with a partial stripe in which a data
+   * replica gets no cell, so it gets the whole, empty, chunk list.
+   */
+  @Test
+  public void testIncrementalChunkListStoresSameBlocks() throws Exception {
+    byte[] inputData = RandomUtils.secure().randomBytes(25 * chunkSize + 123);
+    OzoneBucket bucket = getOzoneBucket();
+    writeWithChecksums(bucket, "whole", inputData, false);
+    writeWithChecksums(bucket, "incremental", inputData, true);
+
+    List<OmKeyLocationInfo> wholeLocations = getLocations(bucket, "whole");
+    List<OmKeyLocationInfo> incrementalLocations = getLocations(bucket, "incremental");
+    assertThat(wholeLocations).hasSizeGreaterThan(1);
+    assertEquals(wholeLocations.size(), incrementalLocations.size());
+    for (int g = 0; g < wholeLocations.size(); g++) {
+      Map<Integer, BlockData> wholeBlocks = getStoredBlocks(wholeLocations.get(g));
+      Map<Integer, BlockData> incrementalBlocks = getStoredBlocks(incrementalLocations.get(g));
+      assertEquals(5, wholeBlocks.size());
+      assertEquals(wholeBlocks.keySet(), incrementalBlocks.keySet());
+      for (Map.Entry<Integer, BlockData> entry : wholeBlocks.entrySet()) {
+        BlockData whole = entry.getValue();
+        BlockData incremental = incrementalBlocks.get(entry.getKey());
+        assertThat(whole.getMetadata()).doesNotContainKey(OzoneConsts.INCREMENTAL_CHUNK_LIST);
+        assertEquals(!incremental.getChunks().isEmpty(),
+            incremental.getMetadata().containsKey(OzoneConsts.INCREMENTAL_CHUNK_LIST));
+        assertEquals(whole.getBlockGroupLength(), incremental.getBlockGroupLength());
+        assertEquals(withoutNameAndMetadata(whole.getChunks()), withoutNameAndMetadata(incremental.getChunks()));
+      }
+    }
+    validateContent(inputData, bucket, bucket.getKey("incremental"));
+  }
+
+  private static void writeWithChecksums(OzoneBucket bucket, String keyName, byte[] data,
+      boolean incrementalChunkList) throws IOException {
+    OzoneConfiguration config = new OzoneConfiguration(conf);
+    OzoneClientConfig clientConfig = config.getObject(OzoneClientConfig.class);
+    clientConfig.setChecksumType(ContainerProtos.ChecksumType.CRC32C);
+    clientConfig.setEcIncrementalChunkList(incrementalChunkList);
+    config.setFromObject(clientConfig);
+    try (OzoneClient ozoneClient = OzoneClientFactory.getRpcClient(config);
+         OzoneOutputStream out = ozoneClient.getObjectStore().getVolume(volumeName).getBucket(bucket.getName())
+             .createKey(keyName, data.length, new ECReplicationConfig(3, 2, ECReplicationConfig.EcCodec.RS,
+                 chunkSize), new HashMap<>())) {
+      out.write(data);
+    }
+  }
+
+  private static List<OmKeyLocationInfo> getLocations(OzoneBucket bucket, String keyName) throws IOException {
+    OmKeyArgs keyArgs = new OmKeyArgs.Builder().setVolumeName(volumeName).setBucketName(bucket.getName())
+        .setKeyName(keyName).build();
+    return cluster.getOzoneManager().lookupKey(keyArgs).getLatestVersionLocations().getBlocksLatestVersionOnly();
+  }
+
+  /** @return the block of each replica index as stored by its datanode. */
+  private static Map<Integer, BlockData> getStoredBlocks(OmKeyLocationInfo location) throws IOException {
+    BlockID blockID = new BlockID(location.getContainerID(), location.getLocalID());
+    Map<Integer, BlockData> blocks = new HashMap<>();
+    for (DatanodeDetails dn : location.getPipeline().getNodes()) {
+      OzoneContainer ozoneContainer = cluster.getHddsDatanode(dn).getDatanodeStateMachine().getContainer();
+      KeyValueHandler handler = (KeyValueHandler) ozoneContainer.getDispatcher()
+          .getHandler(ContainerProtos.ContainerType.KeyValueContainer);
+      Container<?> container = ozoneContainer.getContainerSet().getContainer(blockID.getContainerID());
+      blocks.put(location.getPipeline().getReplicaIndex(dn), handler.getBlockManager().getBlock(container, blockID));
+    }
+    return blocks;
+  }
+
+  /** Chunk names contain the local ID of the block, and the incremental chunk list marks chunks as full. */
+  private static List<ContainerProtos.ChunkInfo> withoutNameAndMetadata(List<ContainerProtos.ChunkInfo> chunks) {
+    return chunks.stream().map(c -> c.toBuilder().setChunkName("").clearMetadata().build())
+        .collect(Collectors.toList());
   }
 
   private void validateContent(byte[] inputData, OzoneBucket bucket,

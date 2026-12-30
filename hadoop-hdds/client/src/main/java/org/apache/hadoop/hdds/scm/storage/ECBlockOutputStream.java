@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.hdds.scm.storage;
 
+import static org.apache.hadoop.hdds.HDDSVersion.EC_INCREMENTAL_CHUNK_LIST;
 import static org.apache.hadoop.hdds.scm.storage.ContainerProtocolCalls.putBlockAsync;
 
 import com.google.common.base.Preconditions;
@@ -66,6 +67,12 @@ public class ECBlockOutputStream extends BlockOutputStream {
   private CompletableFuture<ContainerProtos.ContainerCommandResponseProto>
       putBlkRspFuture = null;
 
+  // Whether a PutBlock carries only the chunks that earlier PutBlocks did not, see
+  // ozone.client.ec.incremental.chunk.list.
+  private final boolean incrementalChunkList;
+  // The number of chunks of getContainerBlockData() that earlier PutBlocks sent.
+  private int sentChunkCount = 0;
+
   /**
    * Creates a new ECBlockOutputStream.
    *
@@ -106,6 +113,19 @@ public class ECBlockOutputStream extends BlockOutputStream {
     // In EC stream, there will be only one node in pipeline.
     this.datanodeDetails = pipeline.getClosestNode();
     this.containerAutoCreate = containerAutoCreate;
+    this.incrementalChunkList = canEnableIncrementalChunkList(config);
+  }
+
+  private boolean canEnableIncrementalChunkList(OzoneClientConfig config) {
+    if (!config.getEcIncrementalChunkList()) {
+      return false;
+    }
+    if (!EC_INCREMENTAL_CHUNK_LIST.isSupportedBy(datanodeDetails.getCurrentVersion())) {
+      LOG.debug("Datanode {} at version {} does not support {}; PutBlock sends the whole chunk list",
+          datanodeDetails, datanodeDetails.getCurrentVersion(), EC_INCREMENTAL_CHUNK_LIST);
+      return false;
+    }
+    return true;
   }
 
   @Override
@@ -293,7 +313,10 @@ public class ECBlockOutputStream extends BlockOutputStream {
     CompletableFuture<ContainerProtos.
         ContainerCommandResponseProto> flushFuture;
     try {
-      ContainerProtos.BlockData blockData = getContainerBlockData().build();
+      // Until the stream has a chunk, the whole chunk list is empty, and the datanode expects no block file for it.
+      // An incremental chunk list that ends the block would make the datanode close the block file instead.
+      ContainerProtos.BlockData blockData = incrementalChunkList && getContainerBlockData().getChunksCount() > 0
+          ? buildIncrementalBlockData() : getContainerBlockData().build();
       XceiverClientReply asyncReply =
           putBlockAsync(getXceiverClient(), blockData, close, getTokenString(), containerAutoCreate());
       CompletableFuture<ContainerProtos.ContainerCommandResponseProto> future =
@@ -327,6 +350,26 @@ public class ECBlockOutputStream extends BlockOutputStream {
     }
     this.putBlkRspFuture = flushFuture;
     return flushFuture.thenApply(r -> new PutBlockResult(0, r));
+  }
+
+  /**
+   * Builds the block data of an incremental chunk list: the chunks that earlier PutBlocks did not send, each marked
+   * as a full chunk, so that the datanode appends them to the chunks it has. Each chunk is a cell, which is complete
+   * once written, and the stripe checksum of the first and the parity replicas is set on the chunk of the stripe
+   * before the PutBlock of that stripe, so a chunk is never changed after it is sent.
+   */
+  private ContainerProtos.BlockData buildIncrementalBlockData() {
+    ContainerProtos.BlockData.Builder blockData = getContainerBlockData();
+    ContainerProtos.BlockData.Builder incremental = ContainerProtos.BlockData.newBuilder()
+        .setBlockID(blockData.getBlockID())
+        .addAllMetadata(blockData.getMetadataList())
+        .addMetadata(INCREMENTAL_CHUNK_LIST_KV);
+    final int chunkCount = blockData.getChunksCount();
+    for (int i = sentChunkCount; i < chunkCount; i++) {
+      incremental.addChunks(blockData.getChunks(i).toBuilder().addMetadata(FULL_CHUNK_KV));
+    }
+    sentChunkCount = chunkCount;
+    return incremental.build();
   }
 
   /**

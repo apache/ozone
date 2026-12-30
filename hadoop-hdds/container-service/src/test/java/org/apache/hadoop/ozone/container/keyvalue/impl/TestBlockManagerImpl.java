@@ -33,6 +33,7 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import org.apache.hadoop.conf.StorageUnit;
@@ -468,6 +469,42 @@ public class TestBlockManagerImpl {
       assertEquals(chunkLimit, chunkInfos.get(i).getLen());
       assertEquals(chunkLimit * i, chunkInfos.get(i).getOffset());
     }
+  }
+
+  /**
+   * EC PutBlocks with an incremental chunk list: one full chunk per stripe, and the block group length growing.
+   * The stored block gets every chunk and the latest block group length, and keeps the entries sent only before.
+   */
+  @ContainerTestVersionInfo.ContainerTest
+  public void testIncrementalPutBlocksKeepLatestMetadata(ContainerTestVersionInfo versionInfo) throws Exception {
+    initTest(versionInfo);
+    Assumptions.assumeFalse(isSameSchemaVersion(schemaVersion, OzoneConsts.SCHEMA_V1));
+    long containerID = 1;
+    long blockNo = 2;
+    long cellSize = 1024;
+    for (int stripe = 0; stripe < 3; stripe++) {
+      BlockData putBlock = new BlockData(new BlockID(containerID, blockNo));
+      ChunkInfo chunk = new ChunkInfo(String.format("%d_chunk_%d", blockNo, stripe + 1), stripe * cellSize, cellSize);
+      chunk.addMetadata(FULL_CHUNK, "");
+      putBlock.setChunks(Collections.singletonList(chunk.getProtoBufMessage()));
+      putBlock.setBlockCommitSequenceId(stripe + 1);
+      putBlock.addMetadata(INCREMENTAL_CHUNK_LIST, "");
+      putBlock.addMetadata(OzoneConsts.BLOCK_GROUP_LEN_KEY_IN_PUT_BLOCK, String.valueOf(3 * cellSize * (stripe + 1)));
+      if (stripe == 0) {
+        putBlock.addMetadata(OzoneConsts.VOLUME, OzoneConsts.OZONE);
+      }
+      blockManager.putBlock(keyValueContainer, putBlock, stripe == 2);
+    }
+
+    BlockData stored = blockManager.getBlock(keyValueContainer, new BlockID(containerID, blockNo));
+    assertEquals(3 * cellSize, stored.getSize());
+    assertEquals(3, stored.getChunks().size());
+    for (int stripe = 0; stripe < 3; stripe++) {
+      assertEquals(stripe * cellSize, stored.getChunks().get(stripe).getOffset());
+    }
+    assertEquals(3, stored.getBlockCommitSequenceId());
+    assertEquals(9 * cellSize, stored.getBlockGroupLength());
+    assertEquals(OzoneConsts.OZONE, stored.getMetadata().get(OzoneConsts.VOLUME));
   }
 
   @ContainerTestVersionInfo.ContainerTest

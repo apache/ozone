@@ -294,6 +294,17 @@ public class OzoneClientConfig {
   // 10 data indexes, so this allows 3 such reads in parallel.
   private int ecParallelReadPoolLimit = 10 * 3;
 
+  static final String OZONE_CLIENT_EC_INCREMENTAL_CHUNK_LIST = "ozone.client.ec.incremental.chunk.list";
+  @Config(key = OZONE_CLIENT_EC_INCREMENTAL_CHUNK_LIST,
+      defaultValue = "true",
+      type = ConfigType.BOOLEAN,
+      description = "When enabled, the PutBlock that an EC client sends to each datanode after every stripe carries" +
+          " only the chunks written since the previous PutBlock, instead of the whole chunk list of the block, so" +
+          " the PutBlock size does not grow with the number of stripes. It takes effect only for datanodes that" +
+          " support it; others get the whole chunk list. Set to false to always send the whole chunk list.",
+      tags = ConfigTag.CLIENT)
+  private boolean ecIncrementalChunkList = true;
+
   @Config(key = "ozone.client.checksum.combine.mode",
       defaultValue = "COMPOSITE_CRC",
       description = "The combined checksum type [MD5MD5CRC / COMPOSITE_CRC] "
@@ -340,7 +351,7 @@ public class OzoneClientConfig {
       type = ConfigType.BOOLEAN,
       description = "Client PutBlock request can choose incremental chunk " +
           "list rather than full chunk list to optimize performance. " +
-          "Critical to HBase. EC does not support this feature. " +
+          "Critical to HBase. EC does not use this key, see ozone.client.ec.incremental.chunk.list. " +
           "Can be enabled only when ozone.client.hbase.enhancements.allowed = true",
       tags = ConfigTag.CLIENT)
   private boolean incrementalChunkList = false;
@@ -781,6 +792,14 @@ public class OzoneClientConfig {
 
   public void setEcParallelReadPoolLimit(int poolLimit) {
     this.ecParallelReadPoolLimit = poolLimit;
+  }
+
+  public boolean getEcIncrementalChunkList() {
+    return ecIncrementalChunkList;
+  }
+
+  public void setEcIncrementalChunkList(boolean enable) {
+    this.ecIncrementalChunkList = enable;
   }
 
   public void setFsDefaultBucketLayout(String bucketLayout) {
