@@ -353,7 +353,10 @@ public class OmMetadataReader implements IOmMetadataReader, Auditor {
           startKey, maxListingPageSize, getClientAddress(),
           allowPartialPrefixes, false);
       List<OzoneFileStatusLight> lightStatuses = ozoneFileStatuses.stream()
-          .map(OzoneFileStatusLight::fromOzoneFileStatus)
+          .map(status -> new OzoneFileStatusLight(
+              BasicOmKeyInfo.fromOmKeyInfo(S3ETag.addForRead(
+                  status.getKeyInfo(), status.isDirectory(), ozoneManager.getVersionManager())),
+              status.getBlockSize(), status.isDirectory()))
           .collect(Collectors.toList());
       audit.logReadSuccess(buildAuditMessageForSuccess(
           OMAction.LIST_STATUS, auditMap));

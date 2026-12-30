@@ -352,7 +352,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           boolean isDirectory = fileStatus != null && fileStatus.isDirectory();
           if (hasExpectedETag
               && !matchesWildcardWithoutETag(entry.getExpectedETag(), omKeyInfo, keyName, isDirectory)) {
-            validateIfMatchETag(entry.getExpectedETag(), omKeyInfo);
+            validateIfMatchETag(entry.getExpectedETag(), omKeyInfo, isDirectory);
           }
           // Preserve non-recursive DeleteObject behavior even for entries without an ETag in a mixed batch.
           if (conditional && fileStatus != null && fileStatus.isDirectory() &&

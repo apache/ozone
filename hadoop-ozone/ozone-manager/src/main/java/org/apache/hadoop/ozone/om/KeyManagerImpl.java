@@ -638,6 +638,7 @@ public class KeyManagerImpl implements KeyManager {
     if (args.getLatestVersionLocation()) {
       slimLocationVersion(value);
     }
+    value = S3ETag.addForRead(value, !value.isFile(), ozoneManager.getVersionManager());
     int partNumberParam = args.getMultipartUploadPartNumber();
     if (partNumberParam > 0) {
       OmKeyLocationInfoGroup latestLocationVersion = value.getLatestVersionLocations();

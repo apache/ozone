@@ -64,6 +64,10 @@ public final class OMThreadContext {
     Objects.requireNonNull(request, "request");
     Objects.requireNonNull(ozoneManager, "ozoneManager");
     UserInfo requestUserInfo = request.hasUserInfo() ? request.getUserInfo() : null;
+    if (!ozoneManager.isSecurityEnabled() && request.hasS3Authentication()) {
+      // There is no STS token without security, but reads need to know that this is an S3 request.
+      return new OMThreadContext(requestUserInfo, request.getS3Authentication(), null);
+    }
     return fromRequest(requestUserInfo, request, ozoneManager);
   }
 

@@ -96,6 +96,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.service.KeyLifecycleServiceConfig;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.apache.ozone.test.OzoneTestBase;
@@ -752,6 +753,34 @@ class TestKeyManagerUnit extends OzoneTestBase {
         newBlockLocation.getPipeline().getId());
     assertThat(newBlockLocation.getPipeline().getNodes())
         .contains(dnFour, dnFive, dnSix);
+  }
+
+  @Test
+  void partHasComputedETagOfWholeObject() throws IOException {
+    final String volume = volumeName();
+    insertVolume(volume);
+    insertBucket(volume, "bucket");
+    List<OmKeyLocationInfo> blocks = Arrays.asList(
+        new OmKeyLocationInfo.Builder().setBlockID(new BlockID(1, 2)).setLength(10).setPartNumber(1).build(),
+        new OmKeyLocationInfo.Builder().setBlockID(new BlockID(3, 4)).setLength(10).setPartNumber(2).build());
+    OMRequestTestUtils.addKeyToOM(metadataManager, new OmKeyInfo.Builder()
+        .setVolumeName(volume)
+        .setBucketName("bucket")
+        .setKeyName("key")
+        .setOmKeyLocationInfos(singletonList(new OmKeyLocationInfoGroup(0, blocks, true)))
+        .setDataSize(20)
+        .setReplicationConfig(RatisReplicationConfig.getInstance(ReplicationFactor.THREE))
+        .build());
+
+    OzoneManager.setS3Auth(S3Authentication.newBuilder().setAccessId("user").build());
+    try {
+      OmKeyArgs keyArgs = new OmKeyArgs.Builder().setVolumeName(volume).setBucketName("bucket").setKeyName("key")
+          .setHeadOp(true).setMultipartUploadPartNumber(2).build();
+      OmKeyInfo keyInfo = keyManager.getKeyInfo(keyArgs, resolveBucket(keyArgs), "test");
+      assertEquals("00000000000000010000000000000002-oz", keyInfo.getMetadata().get(OzoneConsts.ETAG));
+    } finally {
+      OzoneManager.setS3Auth(null);
+    }
   }
 
   private void insertKey(Pipeline pipeline, String volumeName,

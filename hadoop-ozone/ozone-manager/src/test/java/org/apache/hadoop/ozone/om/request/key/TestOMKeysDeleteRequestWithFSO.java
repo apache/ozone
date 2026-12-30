@@ -214,12 +214,13 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
 
   /** A wildcard asks whether a file exists. A directory is not a file, so neither it nor its children are deleted. */
   @Test
-  void testWildcardETagDoesNotDeleteDirectory() throws Exception {
+  void testETagConditionDoesNotDeleteDirectory() throws Exception {
     createPreRequisites();
-    OMRequest.Builder request = getOmRequest().toBuilder();
+    OMRequest.Builder request = withS3Authentication(getOmRequest());
     request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
         .addEntries(KeyEntry.newBuilder().setKey("dir0").setExpectedETag("*"))
-        .addEntries(KeyEntry.newBuilder().setKey("dir1/").setExpectedETag("*"));
+        .addEntries(KeyEntry.newBuilder().setKey("dir1/").setExpectedETag("*"))
+        .addEntries(KeyEntry.newBuilder().setKey("dir2").setExpectedETag("d41d8cd98f00b204e9800998ecf8427e"));
     OMKeysDeleteRequest delete = getOmKeysDeleteRequest(request.build());
 
     OzoneManagerProtocolProtos.OMResponse response = delete.validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
@@ -227,8 +228,9 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     assertEquals(Status.PARTIAL_DELETE, response.getStatus());
     assertThat(response.getDeleteKeysResponse().getErrorsList())
         .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
-        .containsExactlyInAnyOrder(tuple("dir0", "ETAG_NOT_AVAILABLE"), tuple("dir1/", "ETAG_NOT_AVAILABLE"));
-    for (String key : Arrays.asList("dir0/", "dir0/file0", "dir1/", "dir1/file1")) {
+        .containsExactlyInAnyOrder(tuple("dir0", "ETAG_NOT_AVAILABLE"), tuple("dir1/", "ETAG_NOT_AVAILABLE"),
+            tuple("dir2", "ETAG_NOT_AVAILABLE"));
+    for (String key : Arrays.asList("dir0/", "dir0/file0", "dir1/", "dir1/file1", "dir2/", "dir2/file2")) {
       assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, key), key);
     }
   }

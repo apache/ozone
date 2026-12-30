@@ -49,6 +49,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.junit.jupiter.api.Test;
@@ -61,6 +62,9 @@ import org.mockito.ArgumentCaptor;
  * Tests OmKeyDelete request.
  */
 public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
+
+  /** OM computes this ETag for an empty file that was stored without one. */
+  protected static final String EMPTY_FILE_ETAG = "d41d8cd98f00b204e9800998ecf8427e";
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
@@ -295,6 +299,20 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
         .get(ozoneKey));
   }
 
+  @Test
+  public void testS3DeleteOfFileStoredWithoutETag() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    String ozoneKey = addKeyToTable();
+    omMetadataManager.getKeyTable(getBucketLayout()).put(ozoneKey,
+        omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey).toBuilder().setDataSize(0).build());
+
+    OMRequest request = withS3Authentication(doPreExecute(createDeleteKeyRequestWithExpectedETag(EMPTY_FILE_ETAG)));
+    OMClientResponse response = getOmKeyDeleteRequest(request).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey));
+  }
+
   /** A wildcard asks only whether the key exists, so a key written without an ETag (e.g. through ofs) matches it. */
   @Test
   public void testValidateAndUpdateCacheWithExpectedWildcardETag()
@@ -390,6 +408,10 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
    */
   protected OMRequest createDeleteKeyRequest() {
     return createDeleteKeyRequest(keyName);
+  }
+
+  protected static OMRequest withS3Authentication(OMRequest request) {
+    return request.toBuilder().setS3Authentication(S3Authentication.newBuilder().setAccessId("user")).build();
   }
 
   protected OMRequest createDeleteKeyRequest(String testKeyName) {

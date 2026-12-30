@@ -47,9 +47,11 @@ import java.util.List;
 import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.OzoneManager;
@@ -72,10 +74,12 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteK
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LayoutVersion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LifecycleScanState;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.RequestSource;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
 import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
 import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -288,6 +292,29 @@ public class TestOMKeysDeleteRequest extends OMKeyRequestTests {
     DeleteKeyArgs.Builder args = request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys();
     deleteKeyList.forEach(key -> args.addEntries(KeyEntry.newBuilder().setKey(key)));
     checkDeleteKeysResponse(getOmKeysDeleteRequest(request.build()));
+  }
+
+  @Test
+  void testS3DeleteOfFileStoredWithoutETag() throws Exception {
+    createPreRequisites();
+    String dbKey = addKeyWithETag("no-etag", null);
+    Table<String, OmKeyInfo> keyTable = omMetadataManager.getKeyTable(getBucketLayout());
+    keyTable.put(dbKey, keyTable.get(dbKey).toBuilder().setDataSize(0).build());
+    OMRequest.Builder request = withS3Authentication(omRequest);
+    // OM computes this ETag, because the file is empty.
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("no-etag").setExpectedETag("d41d8cd98f00b204e9800998ecf8427e"));
+
+    OMClientResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(Status.OK, response.getOMResponse().getStatus());
+    assertNull(keyTable.get(dbKey));
+  }
+
+  protected static OMRequest.Builder withS3Authentication(OMRequest request) {
+    return request.toBuilder()
+        .setS3Authentication(S3Authentication.newBuilder().setAccessId("user"))
+        .setLayoutVersion(LayoutVersion.newBuilder().setVersion(OzoneManagerVersion.S3_COMPUTED_ETAG.serialize()));
   }
 
   @Test

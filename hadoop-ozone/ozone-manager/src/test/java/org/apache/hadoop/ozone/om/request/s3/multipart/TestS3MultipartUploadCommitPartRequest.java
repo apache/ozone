@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.om.request.s3.multipart;
 
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.INVALID_PART;
+import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.OK;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status.QUOTA_EXCEEDED;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -36,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.SortedMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -47,6 +49,7 @@ import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
@@ -62,13 +65,17 @@ import org.apache.hadoop.ozone.om.request.util.OMMultipartUploadUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.s3.multipart.S3MultipartUploadCommitPartResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLocation;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.LayoutVersion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Part;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PartKeyInfo;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
 import org.apache.hadoop.util.Time;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -880,6 +887,44 @@ public class TestS3MultipartUploadCommitPartRequest
     SortedMap<Integer, OmMultipartPartInfo> parts =
         OMMultipartUploadUtils.scanParts(omMetadataManager, uploadId);
     assertEquals(0, parts.size());
+  }
+
+  /** For a copied part, old gateways send the computed ETag of the source, or none. Newer ones send the MD5. */
+  @ParameterizedTest
+  @CsvSource({
+      "00000000000000010000000000000010-oz, true, 00000000000003e80000000000000064-oz",
+      "00000000000000010000000000000010-oz, false, 00000000000000010000000000000010-oz",
+      "14979451a8c46ae1691eb3aedab3359d, true, 14979451a8c46ae1691eb3aedab3359d",
+      ", true, "})
+  public void testETagOfPartFromGateway(String sentETag, boolean finalized, String expectedETag) throws Exception {
+    String volumeName = UUID.randomUUID().toString();
+    String bucketName = UUID.randomUUID().toString();
+    String keyName = getKeyName();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    createParentPath(volumeName, bucketName);
+    String uploadId = UUID.randomUUID().toString();
+    createSplitSchemaMpuEntry(volumeName, bucketName, keyName, uploadId, 1L);
+    long clientID = Time.now();
+    List<KeyLocation> blocks = getKeyLocation(1);
+    addKeyToOpenKeyTable(volumeName, bucketName, keyName, clientID,
+        Collections.singletonList(OmKeyLocationInfo.getFromProtobuf(blocks.get(0))));
+
+    OMRequest.Builder commit = doPreExecuteCommitMPU(volumeName, bucketName, keyName, clientID, uploadId, 1, blocks)
+        .toBuilder()
+        .setS3Authentication(S3Authentication.newBuilder().setAccessId("user"))
+        .setLayoutVersion(LayoutVersion.newBuilder()
+            .setVersion(OzoneManagerVersion.S3_COMPUTED_ETAG.serialize() - (finalized ? 0 : 1)));
+    KeyArgs.Builder keyArgs = commit.getCommitMultiPartUploadRequestBuilder().getKeyArgsBuilder().clearMetadata();
+    if (sentETag != null) {
+      keyArgs.addMetadata(HddsProtos.KeyValue.newBuilder().setKey(OzoneConsts.ETAG).setValue(sentETag));
+    }
+    OMClientResponse response = getS3MultipartUploadCommitReq(commit.build()).validateAndUpdateCache(ozoneManager, 2L);
+
+    assertEquals(expectedETag == null ? INVALID_REQUEST : OK, response.getOMResponse().getStatus());
+    assertEquals(Objects.toString(expectedETag, ""),
+        response.getOMResponse().getCommitMultiPartUploadResponse().getETag());
+    OmMultipartPartInfo part = omMetadataManager.getMultipartPartsTable().get(OmMultipartPartKey.of(uploadId, 1));
+    assertEquals(expectedETag, part == null ? null : part.getETag());
   }
 
   @ParameterizedTest

@@ -86,6 +86,7 @@ import org.apache.hadoop.ozone.om.OzoneConfigUtil;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.PrefixManager;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
+import org.apache.hadoop.ozone.om.S3ETag;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketEncryptionKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
@@ -1454,20 +1455,22 @@ public abstract class OMKeyRequest extends OMClientRequest {
   protected void validateIfMatchETag(KeyArgs keyArgs, OmKeyInfo dbKeyInfo)
       throws OMException {
     if (keyArgs.hasExpectedETag()) {
-      validateIfMatchETag(keyArgs.getExpectedETag(), dbKeyInfo);
+      validateIfMatchETag(keyArgs.getExpectedETag(), dbKeyInfo, false);
     }
   }
 
-  protected static void validateIfMatchETag(String expectedETag, OmKeyInfo dbKeyInfo) throws OMException {
+  protected void validateIfMatchETag(String expectedETag, OmKeyInfo dbKeyInfo, boolean isDirectory)
+      throws OMException {
     if (dbKeyInfo == null) {
       throw new OMException("Key not found for If-Match",
           OMException.ResultCodes.KEY_NOT_FOUND);
     }
-    if (!dbKeyInfo.hasEtag()) {
+    OmKeyInfo s3KeyInfo = S3ETag.addForWrite(dbKeyInfo, isDirectory, getOmRequest());
+    if (!s3KeyInfo.hasEtag()) {
       throw new OMException("Key does not have an ETag",
           OMException.ResultCodes.ETAG_NOT_AVAILABLE);
     }
-    if (!dbKeyInfo.isEtagEquals(expectedETag)) {
+    if (!s3KeyInfo.isEtagEquals(expectedETag)) {
       throw new OMException("ETag mismatch",
           OMException.ResultCodes.ETAG_MISMATCH);
     }
@@ -1484,7 +1487,8 @@ public abstract class OMKeyRequest extends OMClientRequest {
   }
 
   protected void validateIfNoneMatchETag(KeyArgs keyArgs, OmKeyInfo dbKeyInfo) throws OMException {
-    if (keyArgs.hasExcludedETag() && dbKeyInfo != null && dbKeyInfo.isEtagEquals(keyArgs.getExcludedETag())) {
+    if (keyArgs.hasExcludedETag() && dbKeyInfo != null
+        && S3ETag.addForWrite(dbKeyInfo, false, getOmRequest()).isEtagEquals(keyArgs.getExcludedETag())) {
       throw new OMException("ETag matches If-None-Match", OMException.ResultCodes.KEY_ALREADY_EXISTS);
     }
   }
