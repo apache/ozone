@@ -2607,10 +2607,23 @@ public class RpcClient implements ClientProtocol {
   @Override
   public void createDirectory(String volumeName, String bucketName,
       String keyName) throws IOException {
+    createDirectory(volumeName, bucketName, keyName, null, null);
+  }
+
+  @Override
+  public void createDirectory(String volumeName, String bucketName, String keyName, String expectedETag,
+      String excludedETag) throws IOException {
+    if ((expectedETag != null || excludedETag != null) &&
+        !OzoneManagerVersion.S3_DIRECTORY_MARKER.isSupportedBy(getOmVersion())) {
+      throw new OMException("OM does not support conditional directory creation",
+          OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
     String ownerName = getRealUserInfo().getShortUserName();
     OmKeyArgs keyArgs = new OmKeyArgs.Builder().setVolumeName(volumeName)
         .setBucketName(bucketName)
         .setKeyName(keyName)
+        .setExpectedETag(expectedETag)
+        .setExcludedETag(excludedETag)
         .setOwnerName(ownerName)
         .build();
     ozoneManagerClient.createDirectory(keyArgs);

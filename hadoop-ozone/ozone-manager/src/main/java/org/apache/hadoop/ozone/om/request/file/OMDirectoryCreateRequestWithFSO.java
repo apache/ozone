@@ -40,6 +40,7 @@ import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.file.OMDirectoryCreateResponseWithFSO;
@@ -185,6 +186,15 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
     OMFileRequest.OMDirectoryResult omDirectoryResult =
         omPathInfo.getDirectoryResult();
 
+    // S3 Gateway calls CreateDirectory only for a zero-byte PUT of a key ending in '/'.
+    final boolean isS3Marker = getOmRequest().hasS3Authentication()
+        && ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_DIRECTORY_MARKER);
+    if ((keyArgs.hasExpectedETag() || keyArgs.hasExcludedETag()) && !isS3Marker) {
+      throw new OMException("Conditional mkdir is unsupported", OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
+    if (omDirectoryResult != DIRECTORY_EXISTS) {
+      validateIfMatchETag(keyArgs, null);
+    }
     if (omDirectoryResult == FILE_EXISTS ||
         omDirectoryResult == FILE_EXISTS_IN_GIVENPATH) {
       throw new OMException("Unable to create directory: " + keyName
@@ -192,9 +202,6 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
               "file:" + omPathInfo.getFileExistsInPath() + " already exists",
           FILE_ALREADY_EXISTS);
     }
-    // S3 Gateway calls CreateDirectory only for a zero-byte PUT of a key ending in '/'.
-    final boolean isS3Marker = getOmRequest().hasS3Authentication()
-        && ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_DIRECTORY_MARKER);
     if (omDirectoryResult == DIRECTORY_EXISTS && !isS3Marker) {
       return null;
     }
@@ -256,6 +263,12 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
       OmDirectoryInfo existing = omMetadataManager.getDirectoryTable().get(dbLeafKey);
       if (existing == null) {
         throw new OMException("Directory not found: " + keyName, OMException.ResultCodes.DIRECTORY_NOT_FOUND);
+      }
+      if (keyArgs.hasExpectedETag() || keyArgs.hasExcludedETag()) {
+        OmKeyInfo markerInfo = existing.getMetadata().containsKey(OzoneConsts.ETAG)
+            ? OMFileRequest.getOmKeyInfo(volumeName, bucketName, existing, keyName) : null;
+        validateIfMatchETag(keyArgs, markerInfo);
+        validateIfNoneMatchETag(keyArgs, markerInfo);
       }
       OmDirectoryInfo marker = existing.toBuilder().addAllMetadata(MARKER_METADATA)
           .setModificationTime(keyArgs.getModificationTime()).setUpdateID(trxnLogIndex).build();

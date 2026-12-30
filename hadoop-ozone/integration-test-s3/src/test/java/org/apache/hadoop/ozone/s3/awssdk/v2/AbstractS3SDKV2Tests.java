@@ -70,6 +70,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -607,6 +612,59 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
       assertThat(bucket.getFileStatus("new").getKeyInfo().getMetadata()).doesNotContainKey(OzoneConsts.ETAG);
       assertThat(bucket.getFileStatus("parent").getKeyInfo().getMetadata()).doesNotContainKey(OzoneConsts.ETAG);
       assertEquals("data", s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(fileKey)).asUtf8String());
+    }
+  }
+
+  @Test
+  public void testConditionalFsoDirectoryMarkerPut() throws Exception {
+    String bucket = getBucketName();
+    createFsoBucket(bucket);
+    s3Client.putObject(b -> b.bucket(bucket).key("parent/file"), fromString("data"));
+    for (String key : Arrays.asList("absent/", "parent/", "parent/file/")) {
+      S3Exception missing = assertThrows(S3Exception.class, () ->
+          s3Client.putObject(b -> b.bucket(bucket).key(key).ifMatch("*"), RequestBody.empty()));
+      assertEquals(404, missing.statusCode());
+      assertEquals("NoSuchKey", missing.awsErrorDetails().errorCode());
+    }
+
+    String marker = "parent/";
+    String etag = s3Client.putObject(b -> b.bucket(bucket).key(marker).ifNoneMatch("*"), RequestBody.empty()).eTag();
+    assertEquals(etag, s3Client.putObject(b -> b.bucket(bucket).key(marker).ifMatch(etag), RequestBody.empty()).eTag());
+    assertEquals(412, assertThrows(S3Exception.class, () ->
+        s3Client.putObject(b -> b.bucket(bucket).key(marker).ifMatch("\"other\""), RequestBody.empty())).statusCode());
+    assertEquals(412, assertThrows(S3Exception.class, () ->
+        s3Client.putObject(b -> b.bucket(bucket).key(marker).ifNoneMatch(etag), RequestBody.empty())).statusCode());
+    assertEquals("data", s3Client.getObjectAsBytes(b -> b.bucket(bucket).key("parent/file")).asUtf8String());
+  }
+
+  @Test
+  public void testConcurrentFsoDirectoryMarkerPut() throws Exception {
+    String bucket = getBucketName();
+    createFsoBucket(bucket);
+    int writers = 8;
+    CyclicBarrier start = new CyclicBarrier(writers);
+    Callable<Boolean> create = () -> {
+      start.await(30, TimeUnit.SECONDS);
+      try {
+        s3Client.putObject(b -> b.bucket(bucket).key("lock/").ifNoneMatch("*"), RequestBody.empty());
+        return true;
+      } catch (S3Exception e) {
+        assertEquals(412, e.statusCode());
+        assertEquals("PreconditionFailed", e.awsErrorDetails().errorCode());
+        return false;
+      }
+    };
+    ExecutorService pool = Executors.newFixedThreadPool(writers);
+    try {
+      int successes = 0;
+      for (Future<Boolean> result : pool.invokeAll(Collections.nCopies(writers, create))) {
+        if (result.get()) {
+          successes++;
+        }
+      }
+      assertEquals(1, successes);
+    } finally {
+      pool.shutdownNow();
     }
   }
 

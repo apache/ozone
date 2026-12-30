@@ -1713,6 +1713,13 @@ class TestObjectPut {
   }
 
   @Test
+  void testPresignedDirectoryPutRejectsConflictingHeader() {
+    setPresignedPutCondition(S3Consts.IF_NONE_MATCH_HEADER, "*");
+    when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn("\"other\"");
+    assertErrorResponse(INVALID_REQUEST, () -> putDir(objectEndpoint, FSO_BUCKET_NAME, "dir/"));
+  }
+
+  @Test
   void testPresignedPutWithMatchingHeaderAndQueryCondition() throws Exception {
     setPresignedPutCondition(S3Consts.IF_NONE_MATCH_HEADER, "*");
     when(headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER)).thenReturn("*");

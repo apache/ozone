@@ -427,6 +427,11 @@ public class TestOMDirectoryCreateRequestWithFSO {
     response = new OMDirectoryCreateRequestWithFSO(request, getBucketLayout())
         .validateAndUpdateCache(ozoneManager, 101L);
     assertEquals(OzoneManagerProtocolProtos.Status.DIRECTORY_ALREADY_EXISTS, response.getOMResponse().getStatus());
+    OMRequest.Builder conditional = request.toBuilder();
+    conditional.getCreateDirectoryRequestBuilder().getKeyArgsBuilder().setExcludedETag("*");
+    response = new OMDirectoryCreateRequestWithFSO(conditional.build(), getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 102L);
+    assertEquals(OzoneManagerProtocolProtos.Status.NOT_SUPPORTED_OPERATION, response.getOMResponse().getStatus());
     assertEquals(dir, omMetadataManager.getDirectoryTable().get(dbKey));
   }
 
@@ -447,7 +452,7 @@ public class TestOMDirectoryCreateRequestWithFSO {
 
     OMRequest.Builder request = createDirectoryRequest(volume, bucket, "dir").toBuilder();
     request.setS3Authentication(OzoneManagerProtocolProtos.S3Authentication.getDefaultInstance());
-    request.getCreateDirectoryRequestBuilder().getKeyArgsBuilder().setModificationTime(1234L);
+    request.getCreateDirectoryRequestBuilder().getKeyArgsBuilder().setModificationTime(1234L).setExcludedETag("*");
     OMClientResponse response = new OMDirectoryCreateRequestWithFSO(request.build(), getBucketLayout())
         .validateAndUpdateCache(ozoneManager, 100L);
 
@@ -464,6 +469,11 @@ public class TestOMDirectoryCreateRequestWithFSO {
     }
     assertEquals(expected, omMetadataManager.getDirectoryTable().getSkipCache(dbKey));
     assertEquals(1, omMetadataManager.getBucketTable().getSkipCache(bucketKey).getUsedNamespace());
+
+    response = new OMDirectoryCreateRequestWithFSO(request.build(), getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 101L);
+    assertEquals(OzoneManagerProtocolProtos.Status.KEY_ALREADY_EXISTS, response.getOMResponse().getStatus());
+    assertEquals(expected, omMetadataManager.getDirectoryTable().get(dbKey));
   }
 
   @Test

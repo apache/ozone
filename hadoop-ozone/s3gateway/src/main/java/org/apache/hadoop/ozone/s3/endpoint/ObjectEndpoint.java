@@ -225,6 +225,11 @@ public class ObjectEndpoint extends ObjectOperationHandler {
             sseHeaders);
       }
 
+      // SigV4 query authentication signs the query parameters and leaves the payload unsigned.
+      boolean presigned = signatureInfo.getVersion() == SignatureInfo.Version.V4 && !signatureInfo.isSignPayload();
+      S3ConditionalRequest.WriteConditions writeConditions = S3ConditionalRequest.parseWriteConditions(
+          getHeaders(), keyPath, presigned ? getContext().getUriInfo().getQueryParameters() : Map.of());
+
       boolean canCreateDirectory = getOzoneConfiguration()
           .getBoolean(OZONE_S3G_FSO_DIRECTORY_CREATION_ENABLED,
               OZONE_S3G_FSO_DIRECTORY_CREATION_ENABLED_DEFAULT) &&
@@ -251,7 +256,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           S3ObjectWriteGuard.verifyChunksComplete(multiDigestInputStream);
         }
         OzoneManagerVersion omVersion = getClientProtocol().getOmVersion();
-        getClientProtocol().createDirectory(bucket.getVolumeName(), bucketName, keyPath);
+        String excludedETag = writeConditions.isCreateIfAbsent() ? "*" : writeConditions.getExcludedETag();
+        getClientProtocol().createDirectory(bucket.getVolumeName(), bucketName, keyPath,
+            writeConditions.getExpectedETag(), excludedETag);
         long metadataLatencyNs =
             getMetrics().updatePutKeyMetadataStats(startNanos);
         perf.appendMetaLatencyNanos(metadataLatencyNs);
@@ -261,11 +268,6 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         }
         return ServerSideEncryption.withHeaders(response.build(), sseHeaders);
       }
-
-      // SigV4 query authentication signs the query parameters and leaves the payload unsigned.
-      boolean presigned = signatureInfo.getVersion() == SignatureInfo.Version.V4 && !signatureInfo.isSignPayload();
-      S3ConditionalRequest.WriteConditions writeConditions = S3ConditionalRequest.parseWriteConditions(
-          getHeaders(), keyPath, presigned ? getContext().getUriInfo().getQueryParameters() : Map.of());
 
       // Normal put object
       S3ChunkInputStreamInfo chunkInputStreamInfo = getS3ChunkInputStreamInfo(body,
