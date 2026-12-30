@@ -207,6 +207,11 @@ class TestKeyLifecycleService extends OzoneTestBase {
     ExitUtils.disableSystemExit();
   }
 
+  @AfterAll
+  void clearInjectors() {
+    KeyLifecycleService.setInjectors(null);
+  }
+
   private void createConfig(File testDir) {
     conf = new OzoneConfiguration();
     System.setProperty(DBConfigFromFile.CONFIG_DIR, "/");
