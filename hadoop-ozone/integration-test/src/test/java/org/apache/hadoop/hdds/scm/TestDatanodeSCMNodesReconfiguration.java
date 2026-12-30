@@ -38,7 +38,6 @@ import java.util.List;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.DecommissionScmResponseProto;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
@@ -103,9 +102,8 @@ public class TestDatanodeSCMNodesReconfiguration {
   void testSCMMigration() throws Exception {
     assertEquals(3, cluster.getStorageContainerManagersList().size());
     // Bootstrap three new SCMs (there will be 6 SCMs after this)
-    // (SCM ID, SCM Node ID)
-    List<Pair<String, String>> initialSCMs = cluster.getStorageContainerManagersList().stream()
-        .map(scm -> Pair.of(scm.getScmId(), scm.getSCMNodeId())).collect(Collectors.toList());
+    List<ScmIds> initialSCMs = cluster.getStorageContainerManagersList().stream()
+        .map(scm -> new ScmIds(scm.getScmId(), scm.getSCMNodeId())).collect(Collectors.toList());
     String newScmNodeIdPrefix = "newScmNode-";
     List<String> newSCMIds = new ArrayList<>();
     for (int i = 1; i <= 3; i++) {
@@ -211,8 +209,8 @@ public class TestDatanodeSCMNodesReconfiguration {
     cluster.getStorageContainerLocationClient().transferLeadership(newLeaderScmId);
 
     // Decommission the initial SCMs (there will be 3 SCMs after this)
-    for (Pair<String, String> pair : initialSCMs) {
-      decommissionSCM(pair.getLeft(), pair.getRight());
+    for (ScmIds scm : initialSCMs) {
+      decommissionSCM(scm.scmId(), scm.scmNodeId());
     }
 
     for (HddsDatanodeService datanode : cluster.getHddsDatanodes()) {
@@ -444,5 +442,11 @@ public class TestDatanodeSCMNodesReconfiguration {
   private void assertIsPropertyReconfigurable(HddsDatanodeService datanode, String configKey) throws IOException {
     assertTrue(datanode.getReconfigurationHandler().isPropertyReconfigurable(configKey));
     assertTrue(datanode.getReconfigurationHandler().listReconfigureProperties().contains(configKey));
+  }
+
+  /**
+   * SCM ID paired with its SCM node ID, used to decommission an SCM.
+   */
+  private record ScmIds(String scmId, String scmNodeId) {
   }
 }

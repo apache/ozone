@@ -46,7 +46,6 @@ import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFollowerReadFailoverProxyProvider;
-import org.apache.hadoop.ozone.om.ha.OMProxyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
@@ -290,10 +289,8 @@ public class TestOzoneManagerHAFollowerReadWithStoppedNodes extends OzoneManager
     followerReadFailoverProxyProvider.changeInitialProxyForTest(stoppedFollowerNodeId);
     objectStore.getClientProxy().listVolumes(null, null, 10);
 
-    OMProxyInfo lastProxy =
-        (OMProxyInfo) followerReadFailoverProxyProvider.getLastProxy();
-    assertNotNull(lastProxy);
-    assertNotEquals(stoppedFollowerNodeId, lastProxy.getNodeId());
+    assertNotEquals(stoppedFollowerNodeId,
+        followerReadFailoverProxyProvider.getCurrentProxy().getNodeId());
   }
 
   @Test

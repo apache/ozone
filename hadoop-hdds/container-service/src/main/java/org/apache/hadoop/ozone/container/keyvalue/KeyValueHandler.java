@@ -1655,6 +1655,11 @@ public class KeyValueHandler extends Handler {
       if (state == State.QUASI_CLOSED) {
         return;
       }
+      // CHAINED containers are closed directly; they cannot be quasi-closed.
+      if (container.getContainerData().getReplicationType() == ReplicationType.CHAINED) {
+        throw new StorageContainerException("Cannot quasi close CHAINED container #"
+            + container.getContainerData().getContainerID(), CONTAINER_INTERNAL_ERROR);
+      }
       // The container has to be in CLOSING state.
       if (state != State.CLOSING) {
         ContainerProtos.Result error =
@@ -2396,7 +2401,7 @@ public class KeyValueHandler extends Handler {
               + blockData.getSize()));
     }
     final BlockReadCursor cursor = new BlockReadCursor(readBlock.getOffset(), readBlock.getLength(),
-        responseDataSize, blockData.getChunks());
+        responseDataSize, blockData.getChunks(), readBlock.getIncludeChecksums() || validateChunkChecksumData);
     long bytesRead = 0;
     while (cursor.hasNext()) {
       final BlockReadCursor.ReadRange range = cursor.next();

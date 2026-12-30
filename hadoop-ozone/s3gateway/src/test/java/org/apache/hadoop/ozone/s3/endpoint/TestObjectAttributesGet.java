@@ -304,7 +304,7 @@ public class TestObjectAttributesGet {
     assertEquals(2, objectParts.getParts().size());
     assertEquals(1, objectParts.getParts().get(0).getPartNumber());
     assertEquals(partOneContent.length(), objectParts.getParts().get(0).getSize());
-    assertEquals(3, objectParts.getParts().get(1).getPartNumber());
+    assertEquals(2, objectParts.getParts().get(1).getPartNumber());
     assertEquals(partThreeContent.length(), objectParts.getParts().get(1).getSize());
 
     Response paginatedResponse = getObjectAttributes(rest, BUCKET_NAME, key, "ObjectParts", 1, 1);
@@ -317,8 +317,14 @@ public class TestObjectAttributesGet {
     assertEquals(1, paginatedParts.getPartNumberMarker().intValue());
     assertNull(paginatedParts.getNextPartNumberMarker());
     assertEquals(1, paginatedParts.getParts().size());
-    assertEquals(3, paginatedParts.getParts().get(0).getPartNumber());
+    assertEquals(2, paginatedParts.getParts().get(0).getPartNumber());
     assertEquals(partThreeContent.length(), paginatedParts.getParts().get(0).getSize());
+
+    Response afterLast = getObjectAttributes(rest, BUCKET_NAME, key, "ObjectParts", 1, 2);
+    GetObjectAttributesResponse.ObjectParts lastPage =
+        ((GetObjectAttributesResponse) afterLast.getEntity()).getObjectParts();
+    assertTrue(lastPage.getParts().isEmpty());
+    assertFalse(lastPage.isTruncated());
   }
 
   @Test

@@ -296,7 +296,7 @@ class ReconStorageContainerSyncHelper {
       }
       if (reconState == HddsProtos.LifeCycleState.CLOSING) {
         containerManager.updateContainerState(containerID, QUASI_CLOSE);
-        LOG.info("Container {} corrected to QUASI_CLOSED based on SCM state.",
+        LOG.debug("Container {} corrected to QUASI_CLOSED based on SCM state.",
             containerID);
         return 1;
       }
@@ -349,13 +349,13 @@ class ReconStorageContainerSyncHelper {
       }
       if (reconState == HddsProtos.LifeCycleState.CLOSING) {
         containerManager.updateContainerState(containerID, CLOSE);
-        LOG.info("Container {} corrected to CLOSED based on SCM state.",
+        LOG.debug("Container {} corrected to CLOSED based on SCM state.",
             containerID);
         return 1;
       }
       if (reconState == HddsProtos.LifeCycleState.QUASI_CLOSED) {
         containerManager.updateContainerState(containerID, FORCE_CLOSE);
-        LOG.info("Container {} corrected from QUASI_CLOSED to CLOSED based "
+        LOG.debug("Container {} corrected from QUASI_CLOSED to CLOSED based "
             + "on SCM state.", containerID);
         return 1;
       }
@@ -688,7 +688,7 @@ class ReconStorageContainerSyncHelper {
           containerManager.addNewContainer(cwp);
           addedViaFastPath.add(cid);
           added++;
-          LOG.info("{}: added missing container {}.", passLabel, cid);
+          LOG.debug("{}: added missing container {}.", passLabel, cid);
         } catch (IOException e) {
           LOG.error("{}: could not add missing container {}.", passLabel, cid, e);
         }

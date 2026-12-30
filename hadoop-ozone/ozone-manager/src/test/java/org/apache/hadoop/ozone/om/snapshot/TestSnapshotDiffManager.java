@@ -59,6 +59,7 @@ import static org.apache.hadoop.ozone.snapshot.SnapshotDiffResponse.JobStatus.QU
 import static org.apache.hadoop.ozone.snapshot.SnapshotDiffResponse.JobStatus.REJECTED;
 import static org.apache.ratis.util.JavaUtils.attempt;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -153,6 +154,7 @@ import org.apache.hadoop.ozone.snapshot.SubmitSnapshotDiffResponse;
 import org.apache.hadoop.ozone.util.ClosableIterator;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.ExitUtil;
+import org.apache.ozone.test.GenericTestUtils.LogCapturer;
 import org.apache.ozone.test.HddsWhiteboxTestUtils;
 import org.apache.ratis.util.ExitUtils;
 import org.apache.ratis.util.TimeDuration;
@@ -829,6 +831,39 @@ public class TestSnapshotDiffManager {
         assertEquals(diffMap.get(objectId), entry.getType());
       }
       assertEquals(expectedOrder, actualOrder);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testSnapshotDiffFailureAfterCancelPreservesCause(boolean checkedException) throws Exception {
+    SnapDiffTestContext ctx = setupRandomSnapDiffTestContext();
+    PersistentMap<String, SnapshotDiffJob> jobs = snapshotDiffManager.getSnapDiffJobTable();
+    String jobId = UUID.randomUUID().toString();
+
+    jobs.put(ctx.diffJobKey, new SnapshotDiffJob(0L, jobId, IN_PROGRESS,
+        ctx.volumeName, ctx.bucketName, ctx.fromSnapshotName, ctx.toSnapshotName,
+        false, false, 0L, null, 0.0, null));
+
+    Exception originalFailure = checkedException
+        ? new IOException("Snapshot load failed") : new IllegalStateException("Snapshot load failed");
+    OmSnapshotManager omSnapshotManager = ozoneManager.getOmSnapshotManager();
+
+    doAnswer(invocation -> {
+      snapshotDiffManager.cancelSnapshotDiff(ctx.volumeName, ctx.bucketName, ctx.fromSnapshotName, ctx.toSnapshotName);
+      throw originalFailure;
+    }).when(omSnapshotManager).getActiveSnapshot(
+        eq(ctx.volumeName), eq(ctx.bucketName), eq(ctx.fromSnapshotName), any(UUID.class));
+
+    try (LogCapturer logs = LogCapturer.captureLogs(SnapshotDiffManager.class)) {
+      RuntimeException failure = assertThrows(RuntimeException.class, () ->
+          snapshotDiffManager.generateSnapshotDiffReport(ctx.diffJobKey, jobId, ctx.volumeName, ctx.bucketName,
+              ctx.fromSnapshotName, ctx.toSnapshotName, false, false, false));
+
+      assertEquals(CANCELLED, jobs.get(ctx.diffJobKey).getStatus());
+      assertThat(failure.getCause()).isSameAs(originalFailure);
+      assertThat(logs.getOutput())
+          .contains(originalFailure.toString());
     }
   }
 
@@ -2043,6 +2078,14 @@ public class TestSnapshotDiffManager {
     SnapshotDiffJob fallbackDone = snapshotDiffManager.getSnapDiffJobTable().get(fallbackCtx.diffJobKey);
     assertTrue(fallbackDone.isOrderedReport());
     assertEquals("Report is dependency unordered.", fallbackDone.getReason());
+  }
+
+  @Test
+  public void testUpdateJobStatusToFailedSkipsMissingJob() throws IOException {
+    SnapDiffTestContext ctx = setupRandomSnapDiffTestContext();
+
+    assertDoesNotThrow(() ->
+        snapshotDiffManager.updateJobStatusToFailed(ctx.diffJobKey, UUID.randomUUID().toString(), "job failure"));
   }
 
   @Test

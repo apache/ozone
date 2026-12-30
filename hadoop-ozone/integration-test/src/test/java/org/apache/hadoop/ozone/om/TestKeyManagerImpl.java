@@ -73,7 +73,6 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.FileSystem;
@@ -1297,40 +1296,40 @@ public class TestKeyManagerImpl {
         Arguments.of(
             "false positive",
             Stream.of(
-                Pair.of(bucket1, "dir1/file1"),
-                Pair.of(bucket2, "dir2/file2")
+                new BucketKey(bucket1, "dir1/file1"),
+                new BucketKey(bucket2, "dir2/file2")
             ),
             // positives
             Stream.of(
-                Pair.of(bucket1, "dir1"),
-                Pair.of(bucket2, "dir2")
+                new BucketKey(bucket1, "dir1"),
+                new BucketKey(bucket2, "dir2")
             ),
             // negatives
             Stream.of(
-                Pair.of(bucket1, "dir0"),
+                new BucketKey(bucket1, "dir0"),
                 // RocksIterator#seek("volume1/bucket1/dir2/") will position
                 // at the 2nd dbKey "volume1/bucket2/dir2/file2", which is
                 // not belong to bucket1.
                 // This might be a false positive, see HDDS-7871.
-                Pair.of(bucket1, "dir2"),
-                Pair.of(bucket2, "dir0"),
-                Pair.of(bucket2, "dir1"),
-                Pair.of(bucket2, "dir3")
+                new BucketKey(bucket1, "dir2"),
+                new BucketKey(bucket2, "dir0"),
+                new BucketKey(bucket2, "dir1"),
+                new BucketKey(bucket2, "dir3")
             )
         ),
         Arguments.of(
             "false negative",
             Stream.of(
-                Pair.of(bucket1, "dir1/file1"),
-                Pair.of(bucket1, "dir1/file2"),
-                Pair.of(bucket1, "dir1/file3"),
-                Pair.of(bucket2, "dir1/file1"),
-                Pair.of(bucket2, "dir1/file2")
+                new BucketKey(bucket1, "dir1/file1"),
+                new BucketKey(bucket1, "dir1/file2"),
+                new BucketKey(bucket1, "dir1/file3"),
+                new BucketKey(bucket2, "dir1/file1"),
+                new BucketKey(bucket2, "dir1/file2")
             ),
             // positives
             Stream.of(
-                Pair.of(bucket1, "dir1"),
-                Pair.of(bucket2, "dir1")
+                new BucketKey(bucket1, "dir1"),
+                new BucketKey(bucket2, "dir1")
             ),
             // negatives
             Stream.empty()
@@ -1342,12 +1341,12 @@ public class TestKeyManagerImpl {
   @MethodSource("fakeDirScenarios")
   public void testGetFileStatusWithFakeDirs(
       String description,
-      Stream<Pair<String, String>> keys,
-      Stream<Pair<String, String>> positives,
-      Stream<Pair<String, String>> negatives) {
-    keys.forEach(f -> createFile(f.getLeft(), f.getRight()));
-    positives.forEach(f -> assertIsDirectory(f.getLeft(), f.getRight()));
-    negatives.forEach(f -> assertFileNotFound(f.getLeft(), f.getRight()));
+      Stream<BucketKey> keys,
+      Stream<BucketKey> positives,
+      Stream<BucketKey> negatives) {
+    keys.forEach(f -> createFile(f.bucket(), f.key()));
+    positives.forEach(f -> assertIsDirectory(f.bucket(), f.key()));
+    negatives.forEach(f -> assertFileNotFound(f.bucket(), f.key()));
   }
 
   @Test
@@ -1465,7 +1464,7 @@ public class TestKeyManagerImpl {
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1491,7 +1490,7 @@ public class TestKeyManagerImpl {
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1510,12 +1509,37 @@ public class TestKeyManagerImpl {
   }
 
   @Test
+  void testReadNonContiguousMultipartPartsByPosition() throws IOException {
+    String keyName = RandomStringUtils.secure().nextAlphabetic(5);
+    initKeyTableForMultipartTest(keyName, VOLUME_NAME, 2, 2, 3, 5);
+    OmKeyArgs.Builder args = createBuilder().setKeyName(keyName);
+
+    OmKeyInfo first = keyManager.getKeyInfo(args.setMultipartUploadPartNumber(1).build(), RESOLVED_BUCKET, "test");
+    assertThat(first.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getContainerID).containsExactly(0L, 1L);
+
+    // Upload part 2 is the first part. A request for the second part must return upload part 3.
+    OmKeyInfo second = keyManager.getKeyInfo(args.setMultipartUploadPartNumber(2).build(), RESOLVED_BUCKET, "test");
+    assertThat(second.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getContainerID).containsExactly(2L);
+
+    OMException ex = assertThrows(OMException.class,
+        () -> keyManager.getKeyInfo(args.setMultipartUploadPartNumber(5).build(), RESOLVED_BUCKET, "test"));
+    assertEquals(OMException.ResultCodes.INVALID_PART, ex.getResult());
+
+    String dbKey = metadataManager.getOzoneKey(VOLUME_NAME, BUCKET_NAME, keyName);
+    OmKeyInfo stored = metadataManager.getKeyTable(BucketLayout.LEGACY).get(dbKey);
+    assertThat(stored.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getPartNumber).containsExactly(2, 2, 3, 5);
+  }
+
+  @Test
   void testGetNotExistedPart() throws IOException {
     String keyName = RandomStringUtils.secure().nextAlphabetic(5);
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1660,13 +1684,13 @@ public class TestKeyManagerImpl {
     assertNull(km.getPreviousSnapshotOzoneDirInfo(volumeId, bucketInfo, currentKeyDir4).apply(prevKM));
   }
 
-  private void initKeyTableForMultipartTest(String keyName, String volume) throws IOException {
+  private void initKeyTableForMultipartTest(String keyName, String volume, int... partNumbers) throws IOException {
     List<OmKeyLocationInfoGroup> locationInfoGroups = new ArrayList<>();
     List<OmKeyLocationInfo> locationInfoList = new ArrayList<>();
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < partNumbers.length; i++) {
       OmKeyLocationInfo locationInfo1 = new OmKeyLocationInfo.Builder()
               .setBlockID(new BlockID(i, i))
-              .setPartNumber(i)
+              .setPartNumber(partNumbers[i])
               .build();
       locationInfoList.add(locationInfo1);
     }
@@ -1894,5 +1918,12 @@ public class TestKeyManagerImpl {
         .setFileEncryptionInfo(null).build();
     OMRequestTestUtils.addKeyToTable(false, false, omKeyInfo,
         1000L, 0L, metadataManager);
+  }
+
+  /**
+   * A bucket name paired with a key name in that bucket,
+   * used to describe files and directories in fake directory scenarios.
+   */
+  private record BucketKey(String bucket, String key) {
   }
 }

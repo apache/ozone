@@ -19,14 +19,18 @@ package org.apache.hadoop.hdds.scm;
 
 import com.google.common.annotations.VisibleForTesting;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
+import org.apache.hadoop.hdds.protocol.datanode.proto.XceiverClientProtocolServiceGrpc;
+import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.netty.buffer.PooledByteBufAllocator;
 import org.apache.ratis.thirdparty.io.netty.handler.ssl.OpenSsl;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Initializes Netty, and for TLS netty-tcnative (BoringSSL), on a background thread, so that a client's first
- * datanode connection finds them ready instead of initializing them itself (about 0.1 s in a cold JVM).
+ * Initializes Netty, and for TLS netty-tcnative (BoringSSL), then gRPC's Netty transport and the container protocol
+ * classes, on a background thread, so that a client's first datanode connection finds them ready instead of
+ * initializing them itself (in a cold JVM about 0.1 s for Netty and TLS, and 26-64 ms more for gRPC and the protocol).
  */
 final class NettyWarmUp {
   private static final Logger LOG = LoggerFactory.getLogger(NettyWarmUp.class);
@@ -57,6 +61,10 @@ final class NettyWarmUp {
       if (tls) {
         OpenSsl.isAvailable();
       }
+      // static initialization only: no channel, connection or event loop is created
+      Class.forName(NettyChannelBuilder.class.getName(), true, NettyWarmUp.class.getClassLoader());
+      ContainerProtos.getDescriptor();
+      XceiverClientProtocolServiceGrpc.getServiceDescriptor();
     } catch (Throwable t) {
       // the first connection initializes whatever is missing, as without the warm-up
       LOG.debug("Netty warm-up failed", t);

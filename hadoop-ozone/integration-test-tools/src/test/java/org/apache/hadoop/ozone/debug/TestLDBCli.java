@@ -41,7 +41,6 @@ import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.StringUtils;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -117,153 +116,153 @@ public class TestLDBCli {
   private static Stream<Arguments> scanTestCases() {
     return Stream.of(
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("No extra args", Collections.emptyList()),
-            Named.of("Expect key1-key5", Pair.of("key1", "key6"))
+            Named.of("Expect key1-key5", new KeyRange("key1", "key6"))
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Length", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Length", new ExpectedResult(0, "")),
             Named.of("Limit 1", Arrays.asList("--length", "1")),
-            Named.of("Expect key1 only", Pair.of("key1", "key2"))
+            Named.of("Expect key1 only", new KeyRange("key1", "key2"))
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("InvalidLength", Pair.of(1, "IllegalArgumentException")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("InvalidLength", new ExpectedResult(1, "IllegalArgumentException")),
             Named.of("Limit 0", Arrays.asList("--length", "0")),
             Named.of("Expect empty result", null)
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("UnlimitedLength", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("UnlimitedLength", new ExpectedResult(0, "")),
             Named.of("Limit -1", Arrays.asList("--length", "-1")),
-            Named.of("Expect key1-key5", Pair.of("key1", "key6"))
+            Named.of("Expect key1-key5", new KeyRange("key1", "key6"))
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("StartKey key3", Arrays.asList("--startkey", "key3")),
-            Named.of("Expect key3-key5", Pair.of("key3", "key6"))
+            Named.of("Expect key3-key5", new KeyRange("key3", "key6"))
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("invalid StartKey key9", Arrays.asList("--startkey", "key9")),
             Named.of("Expect empty result", null)
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("EndKey key3", Arrays.asList("--endkey", "key3")),
-            Named.of("Expect key1-key3", Pair.of("key1", "key4"))
+            Named.of("Expect key1-key3", new KeyRange("key1", "key4"))
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("Invalid EndKey key9", Arrays.asList("--endkey", "key9")),
-            Named.of("Expect key1-key5", Pair.of("key1", "key6"))
+            Named.of("Expect key1-key5", new KeyRange("key1", "key6"))
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("Filter key3", Arrays.asList("--filter", "keyName:equals:key3")),
-            Named.of("Expect key3", Pair.of("key3", "key4"))
+            Named.of("Expect key3", new KeyRange("key3", "key4"))
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("Filter invalid key", Arrays.asList("--filter", "keyName:equals:key9")),
             Named.of("Expect key1-key3", null)
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("Filter dataSize<2000", Arrays.asList("--filter", "dataSize:lesser:2000")),
-            Named.of("Expect key1-key5", Pair.of("key1", "key6"))
+            Named.of("Expect key1-key5", new KeyRange("key1", "key6"))
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("Filter dataSize<500", Arrays.asList("--filter", "dataSize:lesser:500")),
             Named.of("Expect empty result", null)
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("Filter dataSize>500", Arrays.asList("--filter", "dataSize:greater:500")),
-            Named.of("Expect key1-key5", Pair.of("key1", "key6"))
+            Named.of("Expect key1-key5", new KeyRange("key1", "key6"))
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("Filter dataSize>2000", Arrays.asList("--filter", "dataSize:greater:2000")),
             Named.of("Expect empty result", null)
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("Filter key3 regex", Arrays.asList("--filter", "keyName:regex:^.*3$")),
-            Named.of("Expect key3", Pair.of("key3", "key4"))
+            Named.of("Expect key3", new KeyRange("key3", "key4"))
         ),
         Arguments.of(
-            Named.of(KEY_TABLE, Pair.of(KEY_TABLE, false)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(KEY_TABLE, new TableAndSchema(KEY_TABLE, false)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("Filter keys whose dataSize digits start with 5 using regex",
                 Arrays.asList("--filter", "dataSize:regex:^5.*$")),
             Named.of("Expect empty result", null)
         ),
         Arguments.of(
-            Named.of(BLOCK_DATA + " V3", Pair.of(BLOCK_DATA, true)),
-            Named.of("Default", Pair.of(0, "")),
+            Named.of(BLOCK_DATA + " V3", new TableAndSchema(BLOCK_DATA, true)),
+            Named.of("Default", new ExpectedResult(0, "")),
             Named.of("V3", Arrays.asList("--dn-schema", "V3")),
-            Named.of("Expect '1|1'-'2|4'", Pair.of("1|1", "3|5"))
+            Named.of("Expect '1|1'-'2|4'", new KeyRange("1|1", "3|5"))
         ),
         Arguments.of(
-            Named.of(BLOCK_DATA + " V3", Pair.of(BLOCK_DATA, true)),
-            Named.of("Specify", Pair.of(0, "")),
+            Named.of(BLOCK_DATA + " V3", new TableAndSchema(BLOCK_DATA, true)),
+            Named.of("Specify", new ExpectedResult(0, "")),
             Named.of("V3", Collections.emptyList()),
-            Named.of("Expect '1|1'-'2|4'", Pair.of("1|1", "3|5"))
+            Named.of("Expect '1|1'-'2|4'", new KeyRange("1|1", "3|5"))
         ),
         Arguments.of(
-            Named.of(BLOCK_DATA + " V3", Pair.of(BLOCK_DATA, true)),
-            Named.of("ContainerID 1", Pair.of(0, "")),
+            Named.of(BLOCK_DATA + " V3", new TableAndSchema(BLOCK_DATA, true)),
+            Named.of("ContainerID 1", new ExpectedResult(0, "")),
             Named.of("V3 + cid 1", Arrays.asList(
                 "--dn-schema", "V3",
                 "--container-id", "1",
                 "--length", "2")),
-            Named.of("Expect '1|1' and '1|2'", Pair.of("1|1", "2|3"))
+            Named.of("Expect '1|1' and '1|2'", new KeyRange("1|1", "2|3"))
         ),
         Arguments.of(
-            Named.of(BLOCK_DATA + " V3", Pair.of(BLOCK_DATA, true)),
-            Named.of("ContainerID 2", Pair.of(0, "")),
+            Named.of(BLOCK_DATA + " V3", new TableAndSchema(BLOCK_DATA, true)),
+            Named.of("ContainerID 2", new ExpectedResult(0, "")),
             Named.of("V3 + cid 2", Arrays.asList(
                 "--dn-schema", "V3",
                 "--container-id", "2",
                 "--length", "2")),
-            Named.of("Expect '2|3' and '2|4'", Pair.of("2|3", "3|5"))
+            Named.of("Expect '2|3' and '2|4'", new KeyRange("2|3", "3|5"))
         ),
         Arguments.of(
-            Named.of(BLOCK_DATA + " V3", Pair.of(BLOCK_DATA, true)),
-            Named.of("ContainerID 2 + Length", Pair.of(0, "")),
+            Named.of(BLOCK_DATA + " V3", new TableAndSchema(BLOCK_DATA, true)),
+            Named.of("ContainerID 2 + Length", new ExpectedResult(0, "")),
             Named.of("V3 + cid 2 + limit 1", Arrays.asList(
                 "--dn-schema", "V3",
                 "--container-id", "2",
                 "--length", "1")),
-            Named.of("Expect '2|3' only", Pair.of("2|3", "2|4"))
+            Named.of("Expect '2|3' only", new KeyRange("2|3", "2|4"))
         ),
         Arguments.of(
-            Named.of(BLOCK_DATA + " V2", Pair.of(BLOCK_DATA, false)),
+            Named.of(BLOCK_DATA + " V2", new TableAndSchema(BLOCK_DATA, false)),
             Named.of("Erroneously parse V2 table as V3",
-                Pair.of(1, "Error: Invalid")),
+                new ExpectedResult(1, "Error: Invalid")),
             Named.of("Default to V3", Collections.emptyList()),
             Named.of("Expect exception", null)
         ),
         Arguments.of(
-            Named.of(BLOCK_DATA + " V2", Pair.of(BLOCK_DATA, false)),
-            Named.of("Explicit V2", Pair.of(0, "")),
+            Named.of(BLOCK_DATA + " V2", new TableAndSchema(BLOCK_DATA, false)),
+            Named.of("Explicit V2", new ExpectedResult(0, "")),
             Named.of("V2", Arrays.asList("--dn-schema", "V2")),
-            Named.of("Expect 1-4", Pair.of("1", "5"))
+            Named.of("Expect 1-4", new KeyRange("1", "5"))
         )
     );
   }
@@ -271,13 +270,13 @@ public class TestLDBCli {
   @ParameterizedTest
   @MethodSource("scanTestCases")
   void testLDBScan(
-      @Nonnull Pair<String, Boolean> tableAndOption,
-      @Nonnull Pair<Integer, String> expectedExitCodeStderrPair,
+      @Nonnull TableAndSchema tableAndSchema,
+      @Nonnull ExpectedResult expectedResult,
       List<String> scanArgs,
-      Pair<String, String> dbMapRange) throws IOException {
+      KeyRange dbMapRange) throws IOException {
 
-    final String tableName = tableAndOption.getLeft();
-    final Boolean schemaV3 = tableAndOption.getRight();
+    final String tableName = tableAndSchema.tableName();
+    final boolean schemaV3 = tableAndSchema.schemaV3();
     // Prepare dummy table. Populate dbMap that contains expected results
     prepareTable(tableName, schemaV3);
 
@@ -291,13 +290,13 @@ public class TestLDBCli {
 
     int exitCode = cmd.execute(completeScanArgs.toArray(new String[0]));
     // Check exit code. Print stderr if not expected
-    int expectedExitCode = expectedExitCodeStderrPair.getLeft();
+    int expectedExitCode = expectedResult.exitCode();
     assertEquals(expectedExitCode, exitCode, stderr.toString());
 
     // Construct expected result map given test param input
     Map<String, Map<String, ?>> expectedMap;
     if (dbMapRange != null) {
-      expectedMap = dbMap.subMap(dbMapRange.getLeft(), dbMapRange.getRight());
+      expectedMap = dbMap.subMap(dbMapRange.fromKey(), dbMapRange.toKey());
     } else {
       expectedMap = new TreeMap<>();
     }
@@ -308,7 +307,7 @@ public class TestLDBCli {
     }
 
     // Check stderr
-    final String stderrShouldContain = expectedExitCodeStderrPair.getRight();
+    final String stderrShouldContain = expectedResult.stderr();
     assertThat(stderr.toString()).contains(stderrShouldContain);
   }
 
@@ -503,4 +502,24 @@ public class TestLDBCli {
     return MAPPER.readValue(json, new TypeReference<Map<String, Object>>() { });
   }
 
+  /**
+   * A column family name paired with whether its data uses datanode schema V3,
+   * used to prepare the table a scan test case runs on.
+   */
+  private record TableAndSchema(String tableName, boolean schemaV3) {
+  }
+
+  /**
+   * The expected exit code of a scan paired with text its stderr should contain,
+   * used to check the result of a scan test case.
+   */
+  private record ExpectedResult(int exitCode, String stderr) {
+  }
+
+  /**
+   * The first (inclusive) and last (exclusive) key of the entries a scan should return,
+   * used to pick the expected results from the prepared table.
+   */
+  private record KeyRange(String fromKey, String toKey) {
+  }
 }

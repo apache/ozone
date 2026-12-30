@@ -30,8 +30,8 @@ import org.apache.hadoop.hdds.protocol.proto.SCMSecurityProtocolProtos.Status;
 import org.apache.hadoop.hdds.protocol.proto.SCMSecurityProtocolProtos.Type;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.security.exception.SCMSecurityException;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.OzoneTracingAttributes;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
 import org.apache.hadoop.hdds.utils.ProtocolMessageMetrics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -58,7 +58,7 @@ class TestSCMSecurityProtocolServerSideTranslatorPB {
 
   @Test
   void testSuccessfulResponseLeavesServerSpanWithoutStatus() throws Exception {
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       assertEquals(Status.OK, service.submitRequest(null, REQUEST).getStatus());
       collector.assertNotError("ListCACertificate");
       collector.assertNoAttribute("ListCACertificate", OzoneTracingAttributes.ERROR_STATUS);
@@ -70,7 +70,7 @@ class TestSCMSecurityProtocolServerSideTranslatorPB {
     when(impl.listCACertificate()).thenThrow(
         new SCMSecurityException("no CA", SCMSecurityException.ErrorCode.GET_CA_CERT_FAILED));
 
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       SCMSecurityResponse response = service.submitRequest(null, REQUEST);
       assertEquals(Status.GET_CA_CERT_FAILED, response.getStatus());
       collector.assertError("ListCACertificate", "no CA");
@@ -85,7 +85,7 @@ class TestSCMSecurityProtocolServerSideTranslatorPB {
     when(impl.listCACertificate()).thenThrow(
         new SCMSecurityException("retry", SCMSecurityException.ErrorCode.GET_CERTIFICATE_FAILED));
 
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       assertThrows(ServiceException.class, () -> service.submitRequest(null, REQUEST));
       collector.assertExceptionRecorded("ListCACertificate", ServiceException.class);
       collector.assertNoAttribute("ListCACertificate", OzoneTracingAttributes.ERROR_STATUS);

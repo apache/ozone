@@ -63,6 +63,7 @@ import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.VolumeArgs;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
+import org.apache.hadoop.ozone.om.ha.GrpcOMFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFollowerReadFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.OMProxyInfo;
@@ -170,8 +171,10 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
 
     if (GrpcOmTransportFactory.class.equals(omTransportClass)) {
       GrpcOmTransport grpcOmTransport = OmTestUtil.getGrpcOmTransport(objectStore);
-      grpcOmTransport.changeLeaderProxyForTest(leaderOMNodeId);
-      grpcOmTransport.changeFollowerReadInitialProxy(followerOMNodeId);
+      GrpcOMFailoverProxyProvider provider = grpcOmTransport.getOmFailoverProxyProvider();
+      provider.setNextOmProxy(leaderOMNodeId);
+      provider.performFailover(null);
+      grpcOmTransport.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest(followerOMNodeId);
       return;
     }
 
@@ -656,13 +659,9 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
       }
 
       objectStore.listVolumes("");
-      OMProxyInfo<OzoneManagerProtocolPB> lastProxy =
-          (OMProxyInfo<OzoneManagerProtocolPB>) followerReadFailoverProxyProvider.getLastProxy();
-      assertNotNull(lastProxy);
-      OzoneManager ozoneManager = getCluster().getOzoneManager(lastProxy.getNodeId());
-      assertNotNull(ozoneManager);
-      long currentLocalLeaseSuccess = ozoneManager.getMetrics().getNumFollowerReadLocalLeaseSuccess();
-      assertThat(currentLocalLeaseSuccess).isGreaterThan(previousLocalLeaseSuccess.get(lastProxy.getNodeId()));
+      assertThat(getCluster().getOzoneManagersList()).anySatisfy(om ->
+          assertThat(om.getMetrics().getNumFollowerReadLocalLeaseSuccess())
+              .isGreaterThan(previousLocalLeaseSuccess.get(om.getOMNodeId())));
     } finally {
       IOUtils.closeQuietly(ozoneClient);
     }

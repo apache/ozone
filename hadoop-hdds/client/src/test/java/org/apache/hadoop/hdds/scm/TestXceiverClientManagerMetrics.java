@@ -18,13 +18,18 @@
 package org.apache.hadoop.hdds.scm;
 
 import static org.apache.ozone.test.MetricsAsserts.assertCounter;
+import static org.apache.ozone.test.MetricsAsserts.getLongGauge;
 import static org.apache.ozone.test.MetricsAsserts.getMetrics;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
+import org.apache.hadoop.metrics2.MetricsRecordBuilder;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
+import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -54,6 +59,23 @@ class TestXceiverClientManagerMetrics {
       assertSame(metrics, XceiverClientManager.getXceiverClientMetrics());
       assertNotNull(DefaultMetricsSystem.instance().getSource(XceiverClientMetrics.SOURCE_NAME));
       assertCounter("TotalOps", totalOps + 1, getMetrics(XceiverClientMetrics.SOURCE_NAME));
+    }
+  }
+
+  @Test
+  void testPercentileIntervalsFromGivenConfiguration() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set(OzoneConfigKeys.OZONE_XCEIVER_CLIENT_METRICS_PERCENTILES_INTERVALS_SECONDS_KEY, "7");
+    // registering injects the @Metric fields; a separate name keeps the JVM-wide source untouched
+    String name = "TestXceiverClientMetricsIntervals";
+    XceiverClientMetrics metrics = DefaultMetricsSystem.instance().register(name, null, new XceiverClientMetrics(conf));
+    try {
+      MetricsRecordBuilder rb = getMetrics(metrics);
+      assertEquals(0, getLongGauge("ReadChunkLatency7sNumOps", rb));
+      // the default interval from ozone-default.xml is not used
+      assertThrows(AssertionError.class, () -> getLongGauge("ReadChunkLatency60sNumOps", rb));
+    } finally {
+      DefaultMetricsSystem.instance().unregisterSource(name);
     }
   }
 }

@@ -37,7 +37,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
-import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
@@ -52,7 +51,6 @@ import org.apache.hadoop.util.Time;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.util.ExitUtils;
 import org.apache.ratis.util.Preconditions;
-import org.apache.ratis.util.function.CheckedRunnable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -91,8 +89,6 @@ public final class OzoneManagerDoubleBuffer {
   private final Consumer<TermIndex> updateLastAppliedIndex;
 
   private final S3SecretManager s3SecretManager;
-
-  private final boolean isTracingEnabled;
 
   private final OzoneManagerDoubleBufferMetrics metrics = OzoneManagerDoubleBufferMetrics.create();
 
@@ -143,7 +139,6 @@ public final class OzoneManagerDoubleBuffer {
   public static final class Builder {
     private OMMetadataManager omMetadataManager;
     private Consumer<TermIndex> updateLastAppliedIndex = termIndex -> { };
-    private boolean isTracingEnabled = false;
     private int maxUnFlushedTransactionCount = 0;
     private FlushNotifier flushNotifier;
     private S3SecretManager s3SecretManager;
@@ -158,11 +153,6 @@ public final class OzoneManagerDoubleBuffer {
 
     Builder setUpdateLastAppliedIndex(Consumer<TermIndex> updateLastAppliedIndex) {
       this.updateLastAppliedIndex = updateLastAppliedIndex;
-      return this;
-    }
-
-    public Builder enableTracing(boolean enableTracing) {
-      this.isTracingEnabled = enableTracing;
       return this;
     }
 
@@ -215,8 +205,6 @@ public final class OzoneManagerDoubleBuffer {
     this.flushNotifier = b.flushNotifier;
     this.unFlushedTransactions = newSemaphore(b.maxUnFlushedTransactionCount);
 
-    this.isTracingEnabled = b.isTracingEnabled;
-
     // Daemon thread which runs in background and flushes transactions to DB.
     daemon = new Daemon(this::flushTransactions);
     daemon.setName(b.threadPrefix + "OMDoubleBufferFlushThread");
@@ -258,49 +246,6 @@ public final class OzoneManagerDoubleBuffer {
    */
   void releaseUnFlushedTransactions(int n) {
     unFlushedTransactions.release(n);
-  }
-
-  // TODO: pass the trace id further down and trace all methods of DBStore.
-
-  /**
-   * Add to write batch with trace span if tracing is enabled.
-   */
-  private void addToBatchWithTrace(OMResponse omResponse,
-      CheckedRunnable<IOException> runnable) throws IOException {
-    if (!isTracingEnabled) {
-      runnable.run();
-      return;
-    }
-    String spanName = "DB-addToWriteBatch" + "-" +
-        omResponse.getCmdType();
-    TracingUtil.executeAsChildSpan(spanName, omResponse.getTraceID(), runnable);
-  }
-
-  /**
-   * Flush write batch with trace span if tracing is enabled.
-   */
-  private void flushBatchWithTrace(String parentName, int batchSize,
-      CheckedRunnable<IOException> runnable) throws IOException {
-    if (!isTracingEnabled) {
-      runnable.run();
-      return;
-    }
-    String spanName = "DB-commitWriteBatch-Size-" + batchSize;
-    TracingUtil.executeAsChildSpan(spanName, parentName, runnable);
-  }
-
-  /**
-   * Add to writeBatch {@link TransactionInfo}.
-   */
-  private void addToBatchTransactionInfoWithTrace(String parentName,
-      long transactionIndex, CheckedRunnable<IOException> runnable)
-      throws IOException {
-    if (!isTracingEnabled) {
-      runnable.run();
-      return;
-    }
-    String spanName = "DB-addWriteBatch-transactioninfo-" + transactionIndex;
-    TracingUtil.executeAsChildSpan(spanName, parentName, runnable);
   }
 
   /**
@@ -412,25 +357,21 @@ public final class OzoneManagerDoubleBuffer {
     try (BatchOperation batchOperation = omMetadataManager.getStore()
         .initBatchOperation()) {
 
-      String lastTraceId = addToBatch(buffer, batchOperation);
+      addToBatch(buffer, batchOperation);
 
       buffer.iterator().forEachRemaining(
           entry -> addCleanupEntry(entry, cleanupEpochs));
 
 
-      addToBatchTransactionInfoWithTrace(lastTraceId,
-          lastTransaction.getIndex(),
-          () -> omMetadataManager.getTransactionInfoTable().putWithBatch(
-              batchOperation, TRANSACTION_INFO_KEY, TransactionInfo.valueOf(lastTransaction)));
+      omMetadataManager.getTransactionInfoTable().putWithBatch(
+          batchOperation, TRANSACTION_INFO_KEY, TransactionInfo.valueOf(lastTransaction));
 
       long startTime = Time.monotonicNow();
       // The commit is the point where this batch's transactions and the index describing them
       // both become visible, so it is what persistIfNewer has to be ordered against. Only the
       // flush daemon commits and snapshots are rare, so the lock is all but uncontended.
       synchronized (transactionInfoLock) {
-        flushBatchWithTrace(lastTraceId, buffer.size(),
-            () -> omMetadataManager.getStore()
-                .commitBatchOperation(batchOperation));
+        omMetadataManager.getStore().commitBatchOperation(batchOperation);
       }
 
       metrics.updateFlushTime(Time.monotonicNow() - startTime);
@@ -452,16 +393,13 @@ public final class OzoneManagerDoubleBuffer {
     metrics.updateFlush(flushedTransactionsSize);
   }
 
-  private String addToBatch(Queue<Entry> buffer, BatchOperation batchOperation) {
-    String lastTraceId = null;
+  private void addToBatch(Queue<Entry> buffer, BatchOperation batchOperation) {
     for (Entry entry: buffer) {
       OMClientResponse response = entry.getResponse();
       OMResponse omResponse = response.getOMResponse();
-      lastTraceId = omResponse.getTraceID();
 
       try {
-        addToBatchWithTrace(omResponse,
-            () -> response.checkAndUpdateDB(omMetadataManager, batchOperation));
+        response.checkAndUpdateDB(omMetadataManager, batchOperation);
       } catch (IOException ex) {
         // During Adding to RocksDB batch entry got an exception.
         // We should terminate the OM.
@@ -470,8 +408,6 @@ public final class OzoneManagerDoubleBuffer {
         terminate(t, 2, omResponse);
       }
     }
-
-    return lastTraceId;
   }
 
   /**

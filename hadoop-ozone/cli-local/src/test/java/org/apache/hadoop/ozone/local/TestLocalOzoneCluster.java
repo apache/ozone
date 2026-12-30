@@ -36,6 +36,7 @@ import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_METADATA_DIRS;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_REPLICATION;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_REPLICATION_TYPE;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_HTTP_BIND_HOST_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_RATIS_MINIMUM_TIMEOUT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_SERVER_DEFAULT_REPLICATION_KEY;
@@ -390,7 +391,7 @@ class TestLocalOzoneCluster {
     LocalOzoneClusterConfig config =
         LocalOzoneClusterConfig.builder(dataDir).build();
 
-    prepare(config);
+    LocalOzoneCluster.PreparedConfiguration prepared = prepare(config);
 
     Properties properties = loadPortState(dataDir);
     assertPositivePort(properties, "scm.client");
@@ -404,6 +405,8 @@ class TestLocalOzoneCluster {
     assertPositivePort(properties, "om.rpc");
     assertPositivePort(properties, "om.http");
     assertPositivePort(properties, "om.ratis");
+    assertPositivePort(properties, "om.grpc");
+    assertEquals(properties.getProperty("om.grpc"), prepared.getConfiguration().get(OZONE_OM_GRPC_PORT_KEY));
     assertPositivePort(properties, "s3g.http");
     assertPositivePort(properties, "s3g.web.http");
     assertNotEquals(properties.getProperty("scm.client"),

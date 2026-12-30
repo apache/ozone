@@ -42,7 +42,6 @@ import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.audit.OMAction;
@@ -59,10 +58,13 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
 import org.apache.hadoop.ozone.om.helpers.OMAuditLogger;
+import org.apache.hadoop.ozone.om.helpers.OmLCRule;
+import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
+import org.apache.hadoop.ozone.om.service.KeyLifecycleServiceConfig;
 import org.apache.hadoop.ozone.om.upgrade.OMLayoutFeature;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
 import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
@@ -72,6 +74,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMReque
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Part;
 import org.apache.hadoop.ozone.security.acl.OzoneNativeAuthorizer;
 import org.apache.hadoop.security.UserGroupInformation;
+import org.apache.hadoop.util.Time;
 import org.apache.ratis.util.function.UncheckedAutoCloseableSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -135,6 +138,7 @@ public class S3MultipartRequestTests {
     when(ozoneManager.getVersionManager()).thenReturn(versionManager);
     when(ozoneManager.getConfiguration()).thenReturn(ozoneConfiguration);
     when(ozoneManager.getConfig()).thenReturn(ozoneConfiguration.getObject(OmConfig.class));
+    when(ozoneManager.getKeyLifecycleServiceConfig()).thenReturn(mock(KeyLifecycleServiceConfig.class));
   }
 
   /**
@@ -147,16 +151,6 @@ public class S3MultipartRequestTests {
   protected void finalizeMpuPartsTableSplit() {
     when(ozoneManager.getVersionManager()
         .isAllowed(OMLayoutFeature.MPU_PARTS_TABLE_SPLIT)).thenReturn(true);
-  }
-
-  /**
-   * Simulate a cluster that has finalized {@link OzoneManagerVersion#MULTIPART_PART_RENUMBERING}, so completing a
-   * multipart upload numbers its parts 1..N. Call it before preExecute of the complete request, which is where the
-   * decision is stamped into the request.
-   */
-  protected void finalizeMultipartPartRenumbering() {
-    when(ozoneManager.getVersionManager()
-        .isAllowed(OzoneManagerVersion.MULTIPART_PART_RENUMBERING)).thenReturn(true);
   }
 
   @AfterEach
@@ -502,6 +496,20 @@ public class S3MultipartRequestTests {
   protected S3MultipartUploadAbortRequest getS3MultipartUploadAbortReq(
       OMRequest omRequest) {
     return new S3MultipartUploadAbortRequest(omRequest, BucketLayout.DEFAULT);
+  }
+
+  /**
+   * Stores a lifecycle configuration of the bucket that holds the given rule.
+   */
+  protected void addLifecycleRuleToDB(String volumeName, String bucketName, OmLCRule rule) throws IOException {
+    omMetadataManager.getLifecycleConfigurationTable().put(omMetadataManager.getBucketKey(volumeName, bucketName),
+        new OmLifecycleConfiguration.Builder()
+            .setVolume(volumeName)
+            .setBucket(bucketName)
+            .setBucketLayout(getBucketLayout())
+            .setCreationTime(Time.now())
+            .addRule(rule)
+            .build());
   }
 
   public BucketLayout getBucketLayout() {

@@ -57,6 +57,11 @@ public final class BucketArgs {
   private final Map<String, String> metadata;
 
   /**
+   * S3-style bucket tags.
+   */
+  private final Map<String, String> tags;
+
+  /**
    * Bucket encryption key name.
    */
   private final String bucketEncryptionKey;
@@ -79,6 +84,7 @@ public final class BucketArgs {
     versioning = b.versioning;
     storageType = b.storageType;
     metadata = b.metadata == null ? ImmutableMap.of() : ImmutableMap.copyOf(b.metadata);
+    tags = b.tags == null ? ImmutableMap.of() : ImmutableMap.copyOf(b.tags);
     bucketEncryptionKey = b.bucketEncryptionKey;
     sourceVolume = b.sourceVolume;
     sourceBucket = b.sourceBucket;
@@ -120,6 +126,15 @@ public final class BucketArgs {
    */
   public Map<String, String> getMetadata() {
     return metadata;
+  }
+
+  /**
+   * S3-style tags for the bucket.
+   *
+   * @return key value map
+   */
+  public Map<String, String> getTags() {
+    return tags;
   }
 
   /**
@@ -193,6 +208,7 @@ public final class BucketArgs {
     private StorageType storageType;
     private List<OzoneAcl> acls;
     private Map<String, String> metadata;
+    private Map<String, String> tags;
     private String bucketEncryptionKey;
     private String sourceVolume;
     private String sourceBucket;
@@ -230,6 +246,14 @@ public final class BucketArgs {
         metadata = new HashMap<>();
       }
       metadata.put(key, value);
+      return this;
+    }
+
+    public BucketArgs.Builder addAllTags(Map<String, String> tagMap) {
+      if (tags == null) {
+        tags = new HashMap<>();
+      }
+      tags.putAll(tagMap);
       return this;
     }
 

@@ -59,6 +59,7 @@ import org.apache.hadoop.ozone.container.common.DatanodeStorage;
 import org.apache.hadoop.ozone.container.common.statemachine.DatanodeStateMachine;
 import org.apache.hadoop.ozone.upgrade.AbstractComponentVersionManagerTest;
 import org.apache.hadoop.ozone.upgrade.ComponentUpgradeActionProvider;
+import org.apache.hadoop.ozone.upgrade.UpgradeAction;
 import org.apache.hadoop.ozone.upgrade.UpgradeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -103,6 +104,16 @@ class TestDatanodeVersionManager extends AbstractComponentVersionManagerTest {
   @Override
   protected DatanodeVersionManager createManager(int serializedApparentVersion) throws IOException {
     return createManager(serializedApparentVersion, HashMap::new);
+  }
+
+  @Override
+  protected DatanodeVersionManager createManagerWithUpgradeAction(int serializedApparentVersion,
+      UpgradeAction<ComponentVersion> action) throws IOException {
+    return createManager(serializedApparentVersion, () -> {
+      Map<ComponentVersion, DatanodeUpgradeAction> m = new HashMap<>();
+      ALL_VERSIONS.forEach(v -> m.put(v, dsm -> action.execute(v)));
+      return m;
+    });
   }
 
   private DatanodeVersionManager createManager(int serializedApparentVersion,

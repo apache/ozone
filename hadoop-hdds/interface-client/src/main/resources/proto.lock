@@ -102,6 +102,10 @@
               {
                 "name": "ReadBlock",
                 "integer": 24
+              },
+              {
+                "name": "StreamInitWithPutBlock",
+                "integer": 25
               }
             ]
           },
@@ -295,6 +299,10 @@
               {
                 "name": "CONTAINER_ID_MISMATCH",
                 "integer": 48
+              },
+              {
+                "name": "GET_SHORT_CIRCUIT_FD_FAILED",
+                "integer": 49
               }
             ]
           },
@@ -642,6 +650,24 @@
                 "name": "readBlock",
                 "type": "ReadBlockRequestProto",
                 "optional": true
+              },
+              {
+                "id": 29,
+                "name": "writePipelineVersion",
+                "type": "uint32",
+                "optional": true
+              },
+              {
+                "id": 100,
+                "name": "clientId",
+                "type": "bytes",
+                "optional": true
+              },
+              {
+                "id": 101,
+                "name": "callId",
+                "type": "uint64",
+                "optional": true
               }
             ]
           },
@@ -796,6 +822,18 @@
                 "id": 25,
                 "name": "readBlock",
                 "type": "ReadBlockResponseProto",
+                "optional": true
+              },
+              {
+                "id": 100,
+                "name": "clientId",
+                "type": "bytes",
+                "optional": true
+              },
+              {
+                "id": 101,
+                "name": "callId",
+                "type": "uint64",
                 "optional": true
               }
             ]
@@ -1067,6 +1105,18 @@
                 "name": "eof",
                 "type": "bool",
                 "optional": true
+              },
+              {
+                "id": 3,
+                "name": "containerAutoCreate",
+                "type": "bool",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "sync",
+                "type": "bool",
+                "optional": true
               }
             ]
           },
@@ -1111,6 +1161,18 @@
                 "name": "blockID",
                 "type": "DatanodeBlockID",
                 "required": true
+              },
+              {
+                "id": 2,
+                "name": "requestShortCircuitAccess",
+                "type": "bool",
+                "optional": true,
+                "options": [
+                  {
+                    "name": "default",
+                    "value": "false"
+                  }
+                ]
               }
             ]
           },
@@ -1122,6 +1184,18 @@
                 "name": "blockData",
                 "type": "BlockData",
                 "required": true
+              },
+              {
+                "id": 2,
+                "name": "shortCircuitAccessGranted",
+                "type": "bool",
+                "optional": true,
+                "options": [
+                  {
+                    "name": "default",
+                    "value": "false"
+                  }
+                ]
               }
             ]
           },
@@ -1221,18 +1295,24 @@
                 "name": "responseDataSize",
                 "type": "uint32",
                 "optional": true
+              },
+              {
+                "id": 5,
+                "name": "includeChecksums",
+                "type": "bool",
+                "optional": true,
+                "options": [
+                  {
+                    "name": "default",
+                    "value": "true"
+                  }
+                ]
               }
             ]
           },
           {
             "name": "ReadBlockResponseProto",
             "fields": [
-              {
-                "id": 1,
-                "name": "checksumData",
-                "type": "ChecksumData",
-                "required": true
-              },
               {
                 "id": 2,
                 "name": "offset",
@@ -1244,7 +1324,19 @@
                 "name": "data",
                 "type": "bytes",
                 "required": true
+              },
+              {
+                "id": 4,
+                "name": "chunkInfoList",
+                "type": "ChunkInfo",
+                "is_repeated": true
               }
+            ],
+            "reserved_ids": [
+              1
+            ],
+            "reserved_names": [
+              "checksumData"
             ]
           },
           {
@@ -1415,6 +1507,12 @@
                 "id": 4,
                 "name": "block",
                 "type": "PutBlockRequestProto",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "containerAutoCreate",
+                "type": "bool",
                 "optional": true
               }
             ]
@@ -2968,6 +3066,23 @@
             ]
           },
           {
+            "name": "FinalizationStatus",
+            "enum_fields": [
+              {
+                "name": "UNFINALIZED",
+                "integer": 1
+              },
+              {
+                "name": "FINALIZED",
+                "integer": 2
+              },
+              {
+                "name": "IN_PROGRESS",
+                "integer": 3
+              }
+            ]
+          },
+          {
             "name": "DiskBalancerRunningStatus",
             "enum_fields": [
               {
@@ -3571,7 +3686,13 @@
                 "id": 8,
                 "name": "deleteTransactionId",
                 "type": "int64",
-                "optional": true
+                "optional": true,
+                "options": [
+                  {
+                    "name": "deprecated",
+                    "value": "true"
+                  }
+                ]
               },
               {
                 "id": 9,
@@ -3976,6 +4097,53 @@
                 "name": "messages",
                 "type": "string",
                 "is_repeated": true
+              }
+            ]
+          },
+          {
+            "name": "UpgradeStatus",
+            "fields": [
+              {
+                "id": 1,
+                "name": "hddsFinalizationStatus",
+                "type": "FinalizationStatus",
+                "optional": true
+              },
+              {
+                "id": 2,
+                "name": "scmFinalizationStatus",
+                "type": "FinalizationStatus",
+                "optional": true
+              },
+              {
+                "id": 3,
+                "name": "numDatanodesFinalized",
+                "type": "int32",
+                "optional": true
+              },
+              {
+                "id": 4,
+                "name": "numDatanodesTotal",
+                "type": "int32",
+                "optional": true
+              },
+              {
+                "id": 5,
+                "name": "scmApparentVersion",
+                "type": "uint32",
+                "optional": true
+              },
+              {
+                "id": 6,
+                "name": "minDatanodeApparentVersion",
+                "type": "uint32",
+                "optional": true
+              },
+              {
+                "id": 7,
+                "name": "maxDatanodeApparentVersion",
+                "type": "uint32",
+                "optional": true
               }
             ]
           },

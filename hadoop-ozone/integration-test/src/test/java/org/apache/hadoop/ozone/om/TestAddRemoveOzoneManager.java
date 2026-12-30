@@ -428,6 +428,28 @@ public class TestAddRemoveOzoneManager {
   }
 
   /**
+   * A forced bootstrap without config update leaves the new OM out of the peer list of the existing OMs. A later
+   * bootstrap of another OM must keep it in the Ratis ring.
+   */
+  @Test
+  public void testBootstrapKeepsOMMissingFromLeaderPeerList() throws Exception {
+    setupCluster(3);
+    cluster.setupExitManagerForTesting();
+    String forcedNodeId = "omNode-bootstrap-1";
+    String nextNodeId = "omNode-bootstrap-2";
+
+    cluster.bootstrapOzoneManager(forcedNodeId, false, true);
+    OzoneManagerRatisServer leaderRatisServer = cluster.getOMLeader().getOmRatisServer();
+    assertThat(getCurrentPeersFromRaftConf(leaderRatisServer)).contains(forcedNodeId);
+    assertThat(leaderRatisServer.doesPeerExist(forcedNodeId)).isFalse();
+
+    cluster.bootstrapOzoneManager(nextNodeId);
+
+    assertThat(getCurrentPeersFromRaftConf(leaderRatisServer)).contains(forcedNodeId, nextNodeId);
+    assertTrue(cluster.getOzoneManager(forcedNodeId).isRunning());
+  }
+
+  /**
    * Decommissioning Tests:
    * 1. Stop an OM and decommission it from a 3 node cluster
    * 2. Decommission another OM without stopping it.

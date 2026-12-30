@@ -69,8 +69,8 @@ import org.apache.hadoop.hdds.scm.protocolPB.ScmBlockLocationProtocolPB;
 import org.apache.hadoop.hdds.scm.proxy.SCMBlockLocationFailoverProxyProvider;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.scm.server.upgrade.ScmVersionManager;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
 import org.apache.hadoop.hdds.tracing.OzoneTracingAttributes;
-import org.apache.hadoop.hdds.tracing.TestSpanCollector;
 import org.apache.hadoop.hdds.utils.ProtocolMessageMetrics;
 import org.apache.hadoop.io.retry.FailoverProxyProvider.ProxyInfo;
 import org.apache.hadoop.io_.retry.RetryPolicies;
@@ -355,7 +355,7 @@ class TestScmBlockLocationProtocolServerSideTranslatorPB {
 
   @Test
   public void testSendLeavesServerSpanWithoutStatusOnSuccess() throws Exception {
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       assertEquals(Status.OK, service.send(null, ALLOCATE_BLOCK).getStatus());
       collector.assertNotError("AllocateScmBlock");
       collector.assertNoAttribute("AllocateScmBlock", OzoneTracingAttributes.ERROR_STATUS);
@@ -367,7 +367,7 @@ class TestScmBlockLocationProtocolServerSideTranslatorPB {
     when(impl.allocateBlock(anyLong(), anyInt(), any(ReplicationConfig.class), anyString(), any(), anyString()))
         .thenThrow(new SCMException("safe mode", SCMException.ResultCodes.SAFE_MODE_EXCEPTION));
 
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       assertEquals(Status.SAFE_MODE_EXCEPTION, service.send(null, ALLOCATE_BLOCK).getStatus());
       collector.assertError("AllocateScmBlock", "safe mode");
       collector.assertAttribute("AllocateScmBlock", OzoneTracingAttributes.ERROR_STATUS, "SAFE_MODE_EXCEPTION");
@@ -380,7 +380,7 @@ class TestScmBlockLocationProtocolServerSideTranslatorPB {
     when(impl.allocateBlock(anyLong(), anyInt(), any(ReplicationConfig.class), anyString(), any(), anyString()))
         .thenThrow(new StateMachineException("apply failed"));
 
-    try (TestSpanCollector collector = TestSpanCollector.install("scm")) {
+    try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       assertThrows(ServiceException.class, () -> service.send(null, ALLOCATE_BLOCK));
       collector.assertExceptionRecorded("AllocateScmBlock", ServiceException.class);
       collector.assertNoAttribute("AllocateScmBlock", OzoneTracingAttributes.ERROR_STATUS);
