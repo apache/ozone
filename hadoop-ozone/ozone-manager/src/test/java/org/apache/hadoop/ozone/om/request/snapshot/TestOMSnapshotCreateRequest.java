@@ -531,7 +531,8 @@ public class TestOMSnapshotCreateRequest extends SnapshotRequestAndResponseTests
     OMKeyRenameResponseWithFSO omKeyRenameResponse =
         new OMKeyRenameResponseWithFSO(omResponse, getDBKeyName(fromKeyInfo),
             getDBKeyName(toKeyInfo), fromKeyParent, null, toKeyInfo,
-            null, true, BucketLayout.FILE_SYSTEM_OPTIMIZED);
+            null, true, BucketLayout.FILE_SYSTEM_OPTIMIZED, getOmMetadataManager().getVolumeId(volumeName),
+            getOmMetadataManager().getBucketId(volumeName, bucketName));
     omKeyRenameResponse.addToDBBatch(getOmMetadataManager(), getBatchOperation());
     getOmMetadataManager().getStore().commitBatchOperation(getBatchOperation());
   }
