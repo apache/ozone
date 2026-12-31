@@ -1044,8 +1044,9 @@ public class ContainerStateMachine extends BaseStateMachine {
 
         };
 
-    try (ReadBlockContext readBlockContext = new ReadBlockContext()) {
-      dispatcher.streamDataReadOnly(requestProto, observer, readBlockContext, null);
+    try {
+      // Each range has its own Ratis stream. The handler manages the context after validating the request.
+      dispatcher.streamDataReadOnly(requestProto, observer, null, null);
     } catch (CompletionException e) {
       if (e.getCause() instanceof IOException) {
         throw (IOException) e.getCause();

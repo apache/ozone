@@ -48,6 +48,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerDataProto;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
@@ -87,9 +88,12 @@ public class KeyValueContainerData extends ContainerData {
 
   private String schemaVersion;
 
-  private long deleteTransactionId;
+  private volatile long deleteTransactionId;
 
   private long blockCommitSequenceId;
+
+  // In-memory only. Reconciliation can replace chunk metadata without advancing the block's BCSID.
+  private final AtomicLong blockRepairVersion = new AtomicLong();
 
   private final Set<Long> finalizedBlockSet;
 
@@ -231,6 +235,14 @@ public class KeyValueContainerData extends ContainerData {
    */
   public void updateBlockCommitSequenceId(long id) {
     this.blockCommitSequenceId = id;
+  }
+
+  long getBlockRepairVersion() {
+    return blockRepairVersion.get();
+  }
+
+  void recordBlockRepair() {
+    blockRepairVersion.incrementAndGet();
   }
 
   /**

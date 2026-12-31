@@ -104,7 +104,7 @@ public interface ContainerDispatcher {
   }
 
   /**
-   * When reading data form client by streaming chunks.
+   * Stream a read using the caller's context, or null for a Ratis range whose context the handler manages.
    */
   default void streamDataReadOnly(
        ContainerCommandRequestProto msg,

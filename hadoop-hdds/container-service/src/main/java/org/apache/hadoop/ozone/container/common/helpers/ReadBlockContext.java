@@ -24,8 +24,8 @@ import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.utils.io.RandomAccessFileChannel;
 
 /**
- * State kept across the ReadBlock requests of one gRPC stream, which serves one block: the block file, the block's
- * {@link BlockData} and the read buffer. Unlike a per-request DispatcherContext, it lives until {@link #close()}.
+ * The file, {@link BlockData} and read buffer for one block. A gRPC stream owns its context, while Ratis ranges
+ * can borrow one exclusively for a closed block. The context lives until {@link #close()}.
  */
 public class ReadBlockContext implements Closeable {
   private final RandomAccessFileChannel blockFile = new RandomAccessFileChannel();
