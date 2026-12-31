@@ -21,7 +21,6 @@ import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.B
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -106,8 +105,7 @@ public class S3InitiateMultipartUploadRequestWithFSO
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
       OMFileRequest.OMPathInfoWithFSO pathInfoFSO = OMFileRequest
-          .verifyDirectoryKeysInPath(omMetadataManager, volumeName, bucketName,
-              keyName, Paths.get(keyName));
+          .verifyDirectoryKeysInPath(omMetadataManager, volumeName, bucketName, keyName);
 
       // check if the directory already existed in OM
       OMFileRequest.checkDirectoryResult(keyName, true, pathInfoFSO.getDirectoryResult());

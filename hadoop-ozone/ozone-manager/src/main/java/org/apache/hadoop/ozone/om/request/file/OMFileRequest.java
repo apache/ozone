@@ -207,16 +207,15 @@ public final class OMFileRequest {
    * @param volumeName        volume name
    * @param bucketName        bucket name
    * @param keyName           key name
-   * @param keyPath           path
    * @return OMPathInfoWithFSO path info object
    * @throws IOException on DB failure
    */
   public static OMPathInfoWithFSO verifyDirectoryKeysInPath(
           @Nonnull OMMetadataManager omMetadataManager,
           @Nonnull String volumeName,
-          @Nonnull String bucketName, @Nonnull String keyName,
-          @Nonnull Path keyPath) throws IOException {
+          @Nonnull String bucketName, @Nonnull String keyName) throws IOException {
 
+    Path keyPath = Paths.get(keyName);
     String leafNodeName = OzoneFSUtils.getFileName(keyName);
     List<String> missing = new ArrayList<>();
 

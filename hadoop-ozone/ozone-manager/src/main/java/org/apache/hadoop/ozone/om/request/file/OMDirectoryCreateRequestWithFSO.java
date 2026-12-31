@@ -26,8 +26,6 @@ import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryR
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
 import org.apache.hadoop.ozone.audit.OMAction;
@@ -168,14 +166,11 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
 
     validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
-    Path keyPath = Paths.get(keyName);
-
     // Need to check if any files exist in the given path, if they exist we
     // cannot create a directory with the given key.
     // Verify the path against directory table
     OMFileRequest.OMPathInfoWithFSO omPathInfo =
-        OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager, volumeName,
-            bucketName, keyName, keyPath);
+        OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager, volumeName, bucketName, keyName);
     OMFileRequest.OMDirectoryResult omDirectoryResult =
         omPathInfo.getDirectoryResult();
 
