@@ -493,12 +493,16 @@ BSD 3-Clause
    org.ow2.asm:asm-commons
    org.ow2.asm:asm-tree
    org.ow2.asm:asm-util
-   slicing-by-8 CRC32C (bundled in libhadoop and org.apache.hadoop:hadoop-common)
+   slicing-by-8 CRC32C (bundled in libhadoop)
 
 
 BSD 2-Clause
 =====================
 
+   CRC32C lookup tables (bundled in commons-codec:commons-codec)
+   CRC32C lookup tables (bundled in org.apache.hadoop:hadoop-common)
+   CRC32C lookup tables (bundled in org.apache.ozone:hdds-common)
+   CRC32C lookup tables (bundled in org.apache.ratis:ratis-common)
    com.github.luben:zstd-jni
    org.codehaus.woodstox:stax2-api
 
