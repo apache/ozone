@@ -23,6 +23,8 @@ import javax.ws.rs.core.Response;
 import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.s3.endpoint.ObjectEndpoint.ObjectRequestContext;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
+import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
+import org.apache.hadoop.ozone.s3.util.S3Consts;
 
 /** Interface for handling object operations using chain of responsibility pattern. */
 abstract class ObjectOperationHandler extends EndpointBase {
@@ -35,6 +37,13 @@ abstract class ObjectOperationHandler extends EndpointBase {
    */
   S3GAction getAction() {
     return null;
+  }
+
+  // Ignoring an unsupported versionId would target the current object.
+  void rejectVersionId(String keyName) {
+    if (isUnsupportedVersionId(queryParams().get(S3Consts.QueryParams.VERSION_ID))) {
+      throw S3ErrorTable.newError(S3ErrorTable.NOT_IMPLEMENTED, keyName);
+    }
   }
 
   Response handleDeleteRequest(ObjectRequestContext context, String keyName) throws IOException, OS3Exception {

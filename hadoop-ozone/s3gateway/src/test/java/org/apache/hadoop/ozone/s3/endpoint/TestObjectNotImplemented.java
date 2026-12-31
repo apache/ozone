@@ -24,6 +24,7 @@ import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertStatus
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertSucceeds;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.delete;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.get;
+import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.getTagging;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.put;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.NULL_VERSION_ID;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
@@ -129,5 +130,68 @@ public class TestObjectNotImplemented {
 
     assertStatus(HTTP_NO_CONTENT, () -> delete(objectEndpoint, BUCKET_NAME, KEY_NAME));
     assertThat(bucket.listKeys("")).isExhausted();
+  }
+
+  @Test
+  public void getWithNonNullVersionIdIsNotImplemented() {
+    objectEndpoint.queryParamsForTest().set(QueryParams.VERSION_ID, "nonexistent");
+
+    assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED, () -> get(objectEndpoint, BUCKET_NAME, KEY_NAME));
+  }
+
+  @Test
+  public void getWithEmptyVersionIdIsInvalidArgument() {
+    objectEndpoint.queryParamsForTest().set(QueryParams.VERSION_ID, "");
+
+    assertErrorResponse(S3ErrorTable.INVALID_ARGUMENT, () -> get(objectEndpoint, BUCKET_NAME, KEY_NAME));
+  }
+
+  @Test
+  public void getWithNullVersionIdSucceeds() throws IOException {
+    objectEndpoint.queryParamsForTest().set(QueryParams.VERSION_ID, NULL_VERSION_ID);
+
+    assertSucceeds(() -> get(objectEndpoint, BUCKET_NAME, KEY_NAME));
+  }
+
+  @Test
+  public void headWithNonNullVersionIdIsNotImplemented() {
+    objectEndpoint.queryParamsForTest().set(QueryParams.VERSION_ID, "nonexistent");
+
+    assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED, () -> objectEndpoint.head(BUCKET_NAME, KEY_NAME));
+  }
+
+  @Test
+  public void headWithEmptyVersionIdIsInvalidArgument() {
+    objectEndpoint.queryParamsForTest().set(QueryParams.VERSION_ID, "");
+
+    assertErrorResponse(S3ErrorTable.INVALID_ARGUMENT, () -> objectEndpoint.head(BUCKET_NAME, KEY_NAME));
+  }
+
+  @Test
+  public void headWithNullVersionIdSucceeds() throws IOException {
+    objectEndpoint.queryParamsForTest().set(QueryParams.VERSION_ID, NULL_VERSION_ID);
+
+    assertSucceeds(() -> objectEndpoint.head(BUCKET_NAME, KEY_NAME));
+  }
+
+  @Test
+  public void getTaggingWithNonNullVersionIdIsNotImplemented() {
+    objectEndpoint.queryParamsForTest().set(QueryParams.VERSION_ID, "nonexistent");
+
+    assertErrorResponse(S3ErrorTable.NOT_IMPLEMENTED, () -> getTagging(objectEndpoint, BUCKET_NAME, KEY_NAME));
+  }
+
+  @Test
+  public void getTaggingWithEmptyVersionIdIsInvalidArgument() {
+    objectEndpoint.queryParamsForTest().set(QueryParams.VERSION_ID, "");
+
+    assertErrorResponse(S3ErrorTable.INVALID_ARGUMENT, () -> getTagging(objectEndpoint, BUCKET_NAME, KEY_NAME));
+  }
+
+  @Test
+  public void getTaggingWithNullVersionIdSucceeds() throws IOException {
+    objectEndpoint.queryParamsForTest().set(QueryParams.VERSION_ID, NULL_VERSION_ID);
+
+    assertSucceeds(() -> getTagging(objectEndpoint, BUCKET_NAME, KEY_NAME));
   }
 }
