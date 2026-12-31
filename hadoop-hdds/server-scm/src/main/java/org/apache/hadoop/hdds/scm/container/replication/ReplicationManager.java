@@ -792,7 +792,6 @@ public class ReplicationManager implements SCMService, ContainerReplicaPendingOp
         getMetrics().incrEcDeletionCmdsSentTotal();
       } else if (rcc.getReplicaIndex() == 0) {
         getMetrics().incrDeletionCmdsSentTotal();
-        getMetrics().incrDeletionBytesTotal(containerInfo.getUsedBytes());
       }
     } else if (cmd.getType() == Type.reconstructECContainersCommand) {
       ReconstructECContainersCommand rcc = (ReconstructECContainersCommand) cmd;
