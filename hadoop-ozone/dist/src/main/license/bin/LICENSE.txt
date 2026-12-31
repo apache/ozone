@@ -493,7 +493,7 @@ BSD 3-Clause
    org.ow2.asm:asm-commons
    org.ow2.asm:asm-tree
    org.ow2.asm:asm-util
-   slicing-by-8 CRC32C (bundled in libhadoop)
+   slicing-by-8 CRC32C (bundled in libhadoop and org.apache.hadoop:hadoop-common)
 
 
 BSD 2-Clause
