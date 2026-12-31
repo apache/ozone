@@ -90,6 +90,7 @@ public final class ReplicationManagerMetrics implements MetricsSource {
   private static final MetricsInfo AT_RISK_CONTAINERS = Interns.info(
       "AtRiskContainers",
       "Containers that would lose data if they lost one more replica: Ratis containers with one healthy replica left, "
+          + "quasi-closed stuck containers with one healthy replica left that has the newest data, "
           + "and EC containers with only as many healthy indexes left as data blocks");
 
   private static final MetricsInfo INFLIGHT_EC_RECONSTRUCTION = Interns.info(

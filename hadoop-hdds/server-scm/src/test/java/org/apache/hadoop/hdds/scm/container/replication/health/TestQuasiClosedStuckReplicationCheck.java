@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -35,6 +36,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.protocol.MockDatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto.State;
+import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerReplica;
 import org.apache.hadoop.hdds.scm.container.ReplicationManagerReport;
@@ -219,29 +221,52 @@ public class TestQuasiClosedStuckReplicationCheck {
 
   @Test
   public void testAtRiskWithOneHealthyReplica() {
-    ContainerInfo containerInfo = ReplicationTestUtil.createContainerInfo(
-        RatisReplicationConfig.getInstance(THREE), 1, QUASI_CLOSED);
-    Set<ContainerReplica> containerReplicas = ReplicationTestUtil
-        .createReplicasWithOriginAndOpState(containerInfo.containerID(), State.QUASI_CLOSED,
-            new NodeOperationalStateAndOrigin(origin1, IN_SERVICE));
-    containerReplicas.addAll(ReplicationTestUtil
-        .createReplicasWithOriginAndOpState(containerInfo.containerID(), State.UNHEALTHY,
-            new NodeOperationalStateAndOrigin(origin2, IN_SERVICE)));
-    ContainerCheckRequest.Builder request = new ContainerCheckRequest.Builder()
-        .setPendingOps(Collections.emptyList())
+    ContainerReplica healthy = createReplica(origin1, State.QUASI_CLOSED, 10);
+    ContainerReplica unhealthy = createReplica(origin2, State.UNHEALTHY, 20);
+    assertAtRisk(1, Collections.emptyList(), healthy, unhealthy);
+    assertAtRisk(0, Collections.emptyList(), healthy, unhealthy, createReplica(origin1, State.QUASI_CLOSED, 10));
+  }
+
+  @Test
+  public void testAtRiskWithOneReplicaOfNewestData() {
+    ContainerReplica newest = createReplica(origin1, State.QUASI_CLOSED, 20);
+    ContainerReplica older1 = createReplica(origin2, State.QUASI_CLOSED, 10);
+    ContainerReplica older2 = createReplica(origin2, State.QUASI_CLOSED, 10);
+    assertAtRisk(1, Collections.emptyList(), newest, older1, older2);
+    assertAtRisk(0, Collections.emptyList(), newest, older1, older2, createReplica(origin1, State.QUASI_CLOSED, 20));
+    // The newest data can also be on more than one origin.
+    assertAtRisk(0, Collections.emptyList(), newest, older1, older2, createReplica(origin3, State.CLOSED, 20));
+  }
+
+  @Test
+  public void testAtRiskWithPendingDelete() {
+    ContainerReplica replica1 = createReplica(origin1, State.QUASI_CLOSED, 10);
+    ContainerReplica replica2 = createReplica(origin2, State.QUASI_CLOSED, 10);
+    assertAtRisk(0, Collections.emptyList(), replica1, replica2);
+    assertAtRisk(1, Collections.singletonList(new ContainerReplicaOp(ContainerReplicaOp.PendingOpType.DELETE,
+        replica2.getDatanodeDetails(), 0, null, Long.MAX_VALUE, 0)), replica1, replica2);
+    // A pending add does not make the data safer until the new replica exists.
+    assertAtRisk(1, Collections.singletonList(new ContainerReplicaOp(ContainerReplicaOp.PendingOpType.ADD,
+        MockDatanodeDetails.randomDatanodeDetails(), 0, null, Long.MAX_VALUE, 0)),
+        replica1, createReplica(origin2, State.UNHEALTHY, 10));
+  }
+
+  private static ContainerReplica createReplica(DatanodeID origin, State state, long sequenceId) {
+    return ReplicationTestUtil.createReplicaWithOriginAndSeqId(ContainerID.valueOf(1), origin, IN_SERVICE, state,
+        sequenceId);
+  }
+
+  private void assertAtRisk(int expected, List<ContainerReplicaOp> pendingOps, ContainerReplica... replicas) {
+    long before = report.getAtRiskCount();
+    assertTrue(handler.handle(new ContainerCheckRequest.Builder()
+        .setPendingOps(pendingOps)
         .setReport(report)
-        .setContainerInfo(containerInfo)
-        .setContainerReplicas(containerReplicas)
-        .setReplicationQueue(queue);
-
-    assertTrue(handler.handle(request.build()));
-    assertEquals(1, report.getAtRiskCount());
-
-    containerReplicas.addAll(ReplicationTestUtil
-        .createReplicasWithOriginAndOpState(containerInfo.containerID(), State.QUASI_CLOSED,
-            new NodeOperationalStateAndOrigin(origin1, IN_SERVICE)));
-    assertTrue(handler.handle(request.build()));
-    assertEquals(1, report.getAtRiskCount());
+        .setContainerInfo(ReplicationTestUtil.createContainerInfo(
+            RatisReplicationConfig.getInstance(THREE), 1, QUASI_CLOSED))
+        .setContainerReplicas(new HashSet<>(Arrays.asList(replicas)))
+        .setReplicationQueue(queue)
+        .build()));
+    assertEquals(expected, report.getAtRiskCount() - before);
   }
 
   @Test
