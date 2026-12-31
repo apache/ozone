@@ -56,7 +56,8 @@ import org.slf4j.event.Level;
  * longer runs, and {@code -Dscm.simulation.racks=N} (or {@code random}, which picks it from the seed) for other
  * topologies than 3 racks, and {@code -Dscm.simulation.fault.weights=RESTART_WITH_NEW_PORTS:1,CRASH:0} to change how
  * often each kind of fault is injected. The trace of a failed run is written to {@code target/scm-simulation}; pass
- * {@code -Dscm.simulation.full.trace=true} to keep the whole trace of every run.
+ * {@code -Dscm.simulation.full.trace=true} to keep the whole trace of every run. New seeds can fail on open SCM bugs
+ * that the simulation found, such as HDDS-17362, HDDS-17363 and HDDS-17400.
  * <p>
  * {@code -Dscm.simulation.scms=3} runs SCM HA. With it, {@code -Dscm.simulation.snapshot.threshold=N} makes the SCMs
  * take a snapshot every N log entries, and {@code -Dscm.simulation.purge.gap=G} makes them purge their Raft logs up to
@@ -155,6 +156,7 @@ public class TestScmSimulation {
     SimResult result = run(config, dir.resolve("seed-" + seed));
     assertThat(result.getViolations()).as(result.report()).isEmpty();
     assertThat(result.getCounter("client.write.ok")).as(result.report()).isPositive();
+    assertThat(result.getCounter("client.writeEc.ok")).as(result.report()).isPositive();
   }
 
   /** Without faults nothing may go wrong, and the cluster must still be healthy at the end. */
@@ -179,6 +181,7 @@ public class TestScmSimulation {
     SimResult result = run(config, dir.resolve("ha-seed-" + seed));
     assertThat(result.getViolations()).as(result.report()).isEmpty();
     assertThat(result.getCounter("client.write.ok")).as(result.report()).isPositive();
+    assertThat(result.getCounter("client.writeEc.ok")).as(result.report()).isPositive();
   }
 
   /**

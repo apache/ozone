@@ -322,8 +322,7 @@ final class ScmSimulation implements AutoCloseable {
       chaos.stopAndHeal();
     }
     runUntil(chaosEnd + config.getSettleDurationMs());
-    if (violations.size() < MAX_VIOLATIONS) {
-      checkConvergence();
+    if (violations.size() < MAX_VIOLATIONS && checkConvergence()) {
       checkQuiet();
     }
     return result();
@@ -517,15 +516,9 @@ final class ScmSimulation implements AutoCloseable {
       return;
     }
     Set<Long> current = new HashSet<>();
-    try (Table.KeyValueIterator<Long, DeletedBlocksTransaction> iter = ((DeletedBlockLogImpl) scm.getScmBlockManager()
-        .getDeletedBlockLog()).getDeletedBlockLogStateManager().getReadOnlyIterator()) {
-      while (iter.hasNext()) {
-        Table.KeyValue<Long, DeletedBlocksTransaction> tx = iter.next();
-        current.add(tx.getKey());
-        deleteTransactions.putIfAbsent(tx.getKey(), tx.getValue());
-      }
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
+    for (DeletedBlocksTransaction tx : loggedDeleteTransactions()) {
+      current.add(tx.getTxID());
+      deleteTransactions.putIfAbsent(tx.getTxID(), tx);
     }
     for (Iterator<DeletedBlocksTransaction> it = deleteTransactions.values().iterator(); it.hasNext();) {
       DeletedBlocksTransaction tx = it.next();
@@ -535,6 +528,20 @@ final class ScmSimulation implements AutoCloseable {
         datanodes.values().forEach(dn -> deleteAcks.remove(tx.getTxID() + "@" + dn.getName()));
       }
     }
+  }
+
+  /** The delete transactions in the leader's log. */
+  private List<DeletedBlocksTransaction> loggedDeleteTransactions() {
+    List<DeletedBlocksTransaction> transactions = new ArrayList<>();
+    try (Table.KeyValueIterator<Long, DeletedBlocksTransaction> iter = ((DeletedBlockLogImpl) scm.getScmBlockManager()
+        .getDeletedBlockLog()).getDeletedBlockLogStateManager().getReadOnlyIterator()) {
+      while (iter.hasNext()) {
+        transactions.add(iter.next().getValue());
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return transactions;
   }
 
   private void checkPurged(DeletedBlocksTransaction tx) {
@@ -1137,8 +1144,8 @@ final class ScmSimulation implements AutoCloseable {
     }
   }
 
-  /** Liveness: after faults stop and the cluster settles, SCM must have repaired everything. */
-  private void checkConvergence() {
+  /** Liveness: after faults stop and the cluster settles, SCM must have repaired everything. Returns whether it has. */
+  private boolean checkConvergence() {
     int violationsBefore = violations.size();
     try {
       checkConvergenceOnce();
@@ -1147,6 +1154,7 @@ final class ScmSimulation implements AutoCloseable {
         describeCluster().forEach(line -> record("diagnose", line));
       }
     }
+    return violations.size() == violationsBefore;
   }
 
   private void checkConvergenceOnce() {
@@ -1230,20 +1238,33 @@ final class ScmSimulation implements AutoCloseable {
 
   /**
    * After settling, every block the client did not delete is still readable, and every block it deleted is gone from
-   * the containers SCM sends deletions for. SCM holds deletions back for open and unhealthy containers, and for
-   * containers with a replica on a datanode that is not in service and healthy; those are only counted. So are
-   * containers with a replica SCM did not know while it purged the deletions, see {@link #missedDeletions}.
+   * the containers SCM sends deletions for. While a deletion is in SCM's log, SCM holds it back for open and unhealthy
+   * containers, and for containers with a replica on a datanode that is not in service and healthy; those are only
+   * counted. SCM does not send a deletion again once it purged it, so the blocks of a purged deletion are only counted
+   * on a replica SCM did not know while it purged it, see {@link #missedDeletions}.
    */
   private void checkBlocks() {
     List<String> lost = new ArrayList<>();
     List<String> notDeleted = new ArrayList<>();
+    List<String> unknown = containersWithLiveBlocks().stream()
+        .filter(id -> !scm.getContainerManager().containerExist(ContainerID.valueOf(id)))
+        .map(id -> "#" + id).collect(Collectors.toList());
+    if (!unknown.isEmpty()) {
+      violation("after settling, SCM does not know " + unknown.size() + " container(s) with blocks the client did not "
+          + "delete: " + unknown.subList(0, Math.min(10, unknown.size())));
+    }
+    Map<Long, Set<Long>> logged = new HashMap<>();
+    loggedDeleteTransactions().forEach(tx -> logged.computeIfAbsent(tx.getContainerID(), k -> new HashSet<>())
+        .addAll(tx.getLocalIDList()));
     for (ContainerInfo container : scm.getContainerManager().getContainers()) {
       long id = container.getContainerID();
       Set<Long> deleted = deletedBlocks.getOrDefault(id, Collections.emptySet());
+      Set<Long> stillLogged = logged.getOrDefault(id, Collections.emptySet());
       // Indexes of the readable replicas holding each block; 0 for RATIS replicas.
       Map<Long, Set<Integer>> holders = new HashMap<>();
-      // Replicas holding deleted blocks, and why SCM may not know they do.
-      Map<SimDatanode, String> deletedLeft = new LinkedHashMap<>();
+      // Replicas holding deleted blocks, and whether SCM still logs the deletions of these blocks (true), purged them
+      // (false) or both.
+      Map<SimDatanode, Set<Boolean>> deletedLeft = new LinkedHashMap<>();
       for (SimDatanode dn : datanodes.values()) {
         SimReplica replica = dn.getReplica(id);
         if (replica == null || replica.isRecovering()) {
@@ -1254,7 +1275,7 @@ final class ScmSimulation implements AutoCloseable {
             holders.computeIfAbsent(block, k -> new HashSet<>()).add(replica.getReplicaIndex());
           }
           if (deleted.contains(block)) {
-            deletedLeft.put(dn, missedDeletions.get(replicaKey(id, dn)));
+            deletedLeft.computeIfAbsent(dn, k -> new TreeSet<>()).add(stillLogged.contains(block));
           }
         }
       }
@@ -1268,12 +1289,15 @@ final class ScmSimulation implements AutoCloseable {
       if (!deletedLeft.isEmpty() && container.getState() != LifeCycleState.DELETING
           && container.getState() != LifeCycleState.DELETED) {
         String heldBack = deletionHeldBack(container);
-        for (Map.Entry<SimDatanode, String> e : deletedLeft.entrySet()) {
-          String cause = heldBack != null ? heldBack : e.getValue();
-          if (cause == null) {
-            notDeleted.add("#" + id + " on " + e.getKey().getName());
-          } else {
-            counters.merge("final.deletedBlocksLeft." + cause, 1L, Long::sum);
+        for (Map.Entry<SimDatanode, Set<Boolean>> e : deletedLeft.entrySet()) {
+          for (boolean stillInLog : e.getValue()) {
+            String cause = stillInLog ? heldBack : missedDeletions.get(replicaKey(id, e.getKey()));
+            if (cause == null) {
+              notDeleted.add("#" + id + " on " + e.getKey().getName()
+                  + (stillInLog ? "" : " after SCM purged the deletion"));
+            } else {
+              counters.merge("final.deletedBlocksLeft." + cause, 1L, Long::sum);
+            }
           }
         }
       }
