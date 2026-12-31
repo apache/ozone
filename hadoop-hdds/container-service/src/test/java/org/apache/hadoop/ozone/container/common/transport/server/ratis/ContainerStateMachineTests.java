@@ -73,6 +73,7 @@ import org.apache.ratis.protocol.RaftGroup;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftPeer;
 import org.apache.ratis.protocol.RaftPeerId;
+import org.apache.ratis.protocol.exceptions.DataStreamException;
 import org.apache.ratis.server.DivisionInfo;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.statemachine.StateMachine;
@@ -81,6 +82,7 @@ import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
+import org.apache.ratis.util.ProtoUtils;
 import org.apache.ratis.util.function.CheckedConsumer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -352,14 +354,16 @@ abstract class ContainerStateMachineTests {
   /** The stream stays open, so Ratis sends the failure as the terminal reply. */
   @Test
   public void testTransferToReadBlockReadFailure() throws Exception {
-    final StatusRuntimeException failure = Status.OUT_OF_RANGE.asRuntimeException();
+    final StatusRuntimeException failure = Status.OUT_OF_RANGE.withDescription("Offset past EOF").asRuntimeException();
     setUpMockReadBlock(observer -> observer.onError(failure));
     final WritableByteChannel stream = mock(WritableByteChannel.class);
 
     final IOException e = assertThrows(IOException.class,
         () -> stateMachine.transferTo(newRequest(ContainerProtos.Type.ReadBlock), stream));
 
-    assertSame(failure, e.getCause());
+    final DataStreamException error = new DataStreamException(RaftPeerId.valueOf("s0"), e);
+    final RaftProtos.ThrowableProto proto = ProtoUtils.toThrowableProto(error);
+    assertTrue(ProtoUtils.toThrowable(proto, DataStreamException.class).getMessage().contains(failure.getMessage()));
     verify(stream, never()).write(any());
     verify(stream, never()).close();
   }

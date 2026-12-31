@@ -46,20 +46,26 @@ final class ClosedContainerReadResolver implements DataStreamApi.Resolver {
   }
 
   /**
-   * @return the API to serve a ReadBlock of a container on this datanode that is not open or closing. Otherwise, null:
-   *     Ratis then serves the request with its Raft group.
+   * @return null for an open or closing container so Ratis uses its Raft group, otherwise the local read API
+   * @throws IOException if the command is unsupported, targets another datanode or the container is missing
    */
   @Override
   public DataStreamApi resolve(RaftClientRequest request) throws IOException {
     final ContainerCommandRequestProto requestProto = ContainerCommandRequestMessage.toProto(
         request.getMessage().getContent(), request.getRaftGroupId());
-    if (requestProto.getCmdType() != Type.ReadBlock
-        || requestProto.hasDatanodeUuid() && !datanodeUuid.equals(requestProto.getDatanodeUuid())) {
-      return null;
+    if (requestProto.getCmdType() != Type.ReadBlock) {
+      throw new IOException("Unsupported command for a read-only data stream: " + requestProto.getCmdType());
+    }
+    if (!datanodeUuid.equals(requestProto.getDatanodeUuid())) {
+      throw new IOException("ReadBlock targets datanode " + requestProto.getDatanodeUuid()
+          + " but the local datanode is " + datanodeUuid);
     }
 
     final Container<?> container = containerController.getContainer(requestProto.getContainerID());
-    if (container == null || container.getContainerData().isOpen() || container.getContainerData().isClosing()) {
+    if (container == null) {
+      throw new IOException("Container not found: " + requestProto.getContainerID());
+    }
+    if (container.getContainerData().isOpen() || container.getContainerData().isClosing()) {
       return null;
     }
     return (message, stream) -> ContainerStateMachine.streamReadBlock(dispatcher, requestProto, stream);

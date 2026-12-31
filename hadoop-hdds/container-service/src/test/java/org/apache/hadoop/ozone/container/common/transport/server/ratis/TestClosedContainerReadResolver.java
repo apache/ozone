@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.container.common.transport.server.ratis;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -84,24 +85,27 @@ class TestClosedContainerReadResolver {
   }
 
   @Test
-  void declinesReadBlockForMissingContainer() throws IOException {
+  void rejectsReadBlockForMissingContainer() {
     when(containerController.getContainer(CONTAINER_ID)).thenReturn(null);
 
-    assertNull(resolver.resolve(newRequest(Type.ReadBlock, datanodeUuid)));
+    final RaftClientRequest request = newRequest(Type.ReadBlock, datanodeUuid);
+    assertThrows(IOException.class, () -> resolver.resolve(request));
   }
 
   @Test
-  void declinesOtherCommandForClosedContainer() throws IOException {
+  void rejectsOtherCommandForClosedContainer() {
     containerData.setState(State.CLOSED);
 
-    assertNull(resolver.resolve(newRequest(Type.GetBlock, datanodeUuid)));
+    final RaftClientRequest request = newRequest(Type.GetBlock, datanodeUuid);
+    assertThrows(IOException.class, () -> resolver.resolve(request));
   }
 
   @Test
-  void declinesRequestForAnotherDatanode() throws IOException {
+  void rejectsRequestForAnotherDatanode() {
     containerData.setState(State.CLOSED);
 
-    assertNull(resolver.resolve(newRequest(Type.ReadBlock, UUID.randomUUID().toString())));
+    final RaftClientRequest request = newRequest(Type.ReadBlock, UUID.randomUUID().toString());
+    assertThrows(IOException.class, () -> resolver.resolve(request));
   }
 
   private static RaftClientRequest newRequest(Type type, String targetUuid) {

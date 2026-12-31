@@ -1022,9 +1022,14 @@ public class ContainerStateMachine extends BaseStateMachine {
     } catch (StatusRuntimeException e) {
       error.compareAndSet(null, e);
     }
-    if (error.get() != null) {
-      throw new IOException("Failed to read block " + BlockID.getFromProtobuf(request.getReadBlock().getBlockID()),
-          error.get());
+    final Throwable failure = error.get();
+    if (failure != null) {
+      final String message = "Failed to read block " + BlockID.getFromProtobuf(request.getReadBlock().getBlockID());
+      if (failure instanceof StatusRuntimeException) {
+        // Ratis serializes the cause of DataStreamException, but gRPC Status is not serializable.
+        throw new IOException(message + ": " + failure.getMessage());
+      }
+      throw new IOException(message, failure);
     }
     stream.close();
     return bytesWritten.get();
