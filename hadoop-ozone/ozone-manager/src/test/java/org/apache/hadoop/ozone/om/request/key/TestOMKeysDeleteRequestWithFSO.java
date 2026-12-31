@@ -183,14 +183,21 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   }
 
   @ParameterizedTest
-  @CsvSource({"false, current, OK", "true, current, OK", "false, stale, PARTIAL_DELETE"})
-  void testMixedDeleteChildBeforeParent(boolean cacheFile, String eTag, Status expectedStatus) throws Exception {
+  @CsvSource({"child, false, current, OK", "child, true, current, OK", "child, false, stale, PARTIAL_DELETE",
+      "' ', false, current, OK", "' ', true, current, OK"})
+  void testMixedDeleteChildBeforeParent(String leaf, boolean unflushed, String eTag, Status expectedStatus)
+      throws Exception {
     long dirId = addParents("parent/dir");
-    OmKeyInfo child = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, "child", replicationConfig)
+    String childPath = "parent/dir/" + leaf;
+    OmKeyInfo child = OMRequestTestUtils.createOmKeyInfo(volumeName, bucketName, leaf, replicationConfig)
         .setParentObjectID(dirId).setObjectID(dirId + 1).addMetadata(OzoneConsts.ETAG, "current").build();
-    String fileKey = OMRequestTestUtils.addFileToKeyTable(false, cacheFile, "child", child, -1, 50L, omMetadataManager);
+    String fileKey = OMRequestTestUtils.addFileToKeyTable(false, unflushed, leaf, child, -1, 50L, omMetadataManager);
+    if (unflushed) {
+      // addFileToKeyTable always writes to RocksDB. Keep only the cached entry.
+      omMetadataManager.getFileTable().delete(fileKey);
+    }
     DeleteKeyArgs.Builder keys = DeleteKeyArgs.newBuilder().setVolumeName(volumeName).setBucketName(bucketName)
-        .addEntries(KeyEntry.newBuilder().setKey("parent/dir/child").setExpectedETag(eTag))
+        .addEntries(KeyEntry.newBuilder().setKey(childPath).setExpectedETag(eTag))
         .addEntries(KeyEntry.newBuilder().setKey("parent/dir/"))
         .addEntries(KeyEntry.newBuilder().setKey("parent/"));
     OMRequest request = OMRequest.newBuilder().setClientId(UUID.randomUUID().toString()).setCmdType(DeleteKeys)
@@ -208,7 +215,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
       assertEquals(3, ozoneManager.getMetrics().getNumKeyDeletes());
     } else {
       assertEquals(3, response.getDeleteKeysResponse().getErrorsCount());
-      assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "parent/dir/child"));
+      assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, childPath));
     }
   }
 
