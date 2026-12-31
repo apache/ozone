@@ -228,6 +228,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     assertThat(response.getDeleteKeysResponse().getErrorsList())
         .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
         .containsExactlyInAnyOrder(tuple("dir0", "ETAG_NOT_AVAILABLE"), tuple("dir1/", "ETAG_NOT_AVAILABLE"));
+    verify(omMetadataManager, times(0)).getCachedChildren(anySet());
     for (String key : Arrays.asList("dir0/", "dir0/file0", "dir1/", "dir1/file1")) {
       assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, key), key);
     }
@@ -255,31 +256,70 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     }
   }
 
+  /** The caches are scanned up front only if the request checks more than one directory. */
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void testDirectoryBeforeItsOnlyChildIsNotEmpty(boolean unflushed) throws Exception {
-    String childKey = addChild(addParents("dir"), unflushed, 50L);
+  @CsvSource({"false, false", "false, true", "true, false", "true, true"})
+  void testDirectoryBeforeItsOnlyChildIsNotEmpty(boolean unflushed, boolean deleteParent) throws Exception {
+    String childKey = addChild(addParents("parent/dir"), unflushed, 50L);
     if (unflushed) {
       // A child that is not flushed yet exists only in the table cache.
       omMetadataManager.getFileTable().delete(childKey);
     }
+    List<KeyEntry.Builder> entries = new ArrayList<>();
+    entries.add(KeyEntry.newBuilder().setKey("parent/dir/"));
+    entries.add(KeyEntry.newBuilder().setKey("parent/dir/child").setExpectedETag("current"));
+    if (deleteParent) {
+      entries.add(KeyEntry.newBuilder().setKey("parent/"));
+    }
 
-    OMResponse response = deleteEntries(KeyEntry.newBuilder().setKey("dir/"),
-        KeyEntry.newBuilder().setKey("dir/child").setExpectedETag("current"));
+    OMResponse response = deleteEntries(entries.toArray(new KeyEntry.Builder[0]));
+
+    verify(omMetadataManager, times(deleteParent ? 1 : 0)).getCachedChildren(anySet());
+    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    assertThat(response.getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
+        .containsExactlyElementsOf(deleteParent
+            ? List.of(tuple("parent/dir/", "DIRECTORY_NOT_EMPTY"), tuple("parent/", "DIRECTORY_NOT_EMPTY"))
+            : List.of(tuple("parent/dir/", "DIRECTORY_NOT_EMPTY")));
+    assertNotNull(getFileStatus("parent/dir/"));
+    assertNull(getFileStatus("parent/dir/child"));
+  }
+
+  @Test
+  void testUnflushedChildWithStaleETagKeepsParents() throws Exception {
+    String childKey = addChild(addParents("parent/dir"), true, 50L);
+    // Only the table cache has the child, so the DB cannot hide a wrong removal from the cached children.
+    omMetadataManager.getFileTable().delete(childKey);
+
+    OMResponse response = deleteEntries(KeyEntry.newBuilder().setKey("parent/dir/child").setExpectedETag("stale"),
+        KeyEntry.newBuilder().setKey("parent/dir/"), KeyEntry.newBuilder().setKey("parent/"));
 
     assertEquals(Status.PARTIAL_DELETE, response.getStatus());
     assertThat(response.getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
+        .containsExactly(tuple("parent/dir/child", "ETAG_MISMATCH"), tuple("parent/dir/", "DIRECTORY_NOT_EMPTY"),
+            tuple("parent/", "DIRECTORY_NOT_EMPTY"));
+    assertNotNull(getFileStatus("parent/dir/child"));
+  }
+
+  @Test
+  void testRepeatedDirectoryScansCachesOnce() throws Exception {
+    addChild(addParents("dir"), false, 50L);
+
+    OMResponse response = deleteEntries(KeyEntry.newBuilder().setKey("dir/"), KeyEntry.newBuilder().setKey("dir/"),
+        KeyEntry.newBuilder().setKey("dir/child").setExpectedETag("current"));
+
+    verify(omMetadataManager, times(1)).getCachedChildren(anySet());
+    assertThat(response.getDeleteKeysResponse().getErrorsList())
         .extracting(DeleteKeyError::getIndex, DeleteKeyError::getErrorCode)
-        .containsExactly(tuple(0, "DIRECTORY_NOT_EMPTY"));
-    assertNotNull(getFileStatus("dir/"));
-    assertNull(getFileStatus("dir/child"));
+        .containsExactly(tuple(0, "DIRECTORY_NOT_EMPTY"), tuple(1, "DIRECTORY_NOT_EMPTY"));
   }
 
   @Test
   void testConditionalDeleteOfChildEvictedFromCache() throws Exception {
-    String childKey = addChild(addParents("dir"), true, 1L);
+    String childKey = addChild(addParents("parent/dir"), true, 1L);
     Table<String, OmKeyInfo> files = omMetadataManager.getFileTable();
-    // Simulate double buffer eviction after the scan but before the request deletes dir/child.
+    // Simulate double buffer eviction after the scan but before the request deletes parent/dir/child.
     doAnswer(invocation -> {
       Object children = invocation.callRealMethod();
       files.cleanupCache(Collections.singletonList(1L));
@@ -287,12 +327,16 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
       return children;
     }).when(omMetadataManager).getCachedChildren(anySet());
 
-    OMResponse response = deleteEntries(KeyEntry.newBuilder().setKey("dir/child").setExpectedETag("current"),
-        KeyEntry.newBuilder().setKey("dir/"));
+    OMResponse response = deleteEntries(
+        KeyEntry.newBuilder().setKey("parent/dir/child").setExpectedETag("current"),
+        KeyEntry.newBuilder().setKey("parent/dir/"), KeyEntry.newBuilder().setKey("parent/"));
 
+    // Without the scan, the eviction above would never happen.
+    verify(omMetadataManager, times(1)).getCachedChildren(anySet());
     assertEquals(Status.OK, response.getStatus());
-    assertNull(getFileStatus("dir/child"));
-    assertNull(getFileStatus("dir/"));
+    for (String key : Arrays.asList("parent/dir/child", "parent/dir/", "parent/")) {
+      assertNull(getFileStatus(key), key);
+    }
   }
 
   @Test

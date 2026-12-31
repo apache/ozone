@@ -166,10 +166,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       final String dbDirKey = omMetadataManager.getOzonePathKey(
           volumeId, bucketId, parentId, dirName);
       // Update the snapshot because the double buffer may have evicted this directory on some OMs since the scan.
-      final Set<Long> siblings = cachedChildren.get(parentId);
-      if (siblings != null) {
-        siblings.remove(dirInfo.getObjectID());
-      }
+      removeFromCachedChildren(cachedChildren, dirInfo);
       omMetadataManager.getDirectoryTable()
           .addCacheEntry(new CacheKey<>(dbDirKey),
             CacheValue.get(trxnLogIndex));
