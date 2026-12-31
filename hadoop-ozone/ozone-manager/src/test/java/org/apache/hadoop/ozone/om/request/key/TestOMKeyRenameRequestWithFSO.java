@@ -203,6 +203,31 @@ public class TestOMKeyRenameRequestWithFSO extends TestOMKeyRenameRequest {
   }
 
   @Test
+  public void testRenameAcrossBucketRootUpdatesModificationTime() throws Exception {
+    addKeyToTable(fromKeyInfo);
+    addFileToBucketRoot("rootFile");
+
+    // directory -> bucket root
+    assertRenameUpdatesBucketAndDir(fromKeyName, "", fromKeyParentInfo, 100L);
+    // bucket root -> directory
+    assertRenameUpdatesBucketAndDir("rootFile", toKeyName, toKeyParentInfo, 101L);
+  }
+
+  private void assertRenameUpdatesBucketAndDir(String fromKey, String toKey, OmKeyInfo dir, long trxnLogIndex)
+      throws Exception {
+    OMRequest omRequest = doPreExecute(createRenameKeyRequest(volumeName, bucketName, fromKey, toKey));
+    long modificationTime = omRequest.getRenameKeyRequest().getKeyArgs().getModificationTime();
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, getOMKeyRenameRequest(omRequest)
+        .validateAndUpdateCache(ozoneManager, trxnLogIndex).getOMResponse().getStatus());
+
+    assertEquals(modificationTime, omMetadataManager.getBucketTable()
+        .get(omMetadataManager.getBucketKey(volumeName, bucketName)).getModificationTime());
+    assertEquals(modificationTime, omMetadataManager.getDirectoryTable()
+        .get(getDBKeyName(dir)).getModificationTime());
+  }
+
+  @Test
   public void testRenameToBucketRootWithExistingFile() throws Exception {
     addKeyToTable(fromKeyInfo);
     OmKeyInfo rootFile = addFileToBucketRoot("fromKey");

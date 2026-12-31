@@ -353,7 +353,6 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     final long volumeId = ommm.getVolumeId(fromKeyValue.getVolumeName());
     final long bucketId = ommm.getBucketId(fromKeyValue.getVolumeName(),
             fromKeyValue.getBucketName());
-    OmBucketInfo omBucketInfo = null;
     final String dbFromKey = ommm.getOzonePathKey(volumeId, bucketId,
             fromKeyValue.getParentObjectID(), fromKeyValue.getFileName());
     String toKeyFileName;
@@ -380,28 +379,26 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
       throw new OMException("Key not found " + fromKeyName, KEY_NOT_FOUND);
     }
 
-    OmKeyInfo.Builder fromKeyBuilder = fromKeyValue.toBuilder()
-        .setUpdateID(trxnLogIndex);
-    // Set toFileName
-    fromKeyBuilder.setKeyName(toKeyFileName);
-    // Set toKeyObjectId
+    // For Filesystem. rename will change renamed file parent directory
+    // modification time but not change its modification time.
+    // For FSO a bucket is root of the filesystem, so rename an
+    // object at the root of a bucket need change bucket's modificationTime
+    OmBucketInfo omBucketInfo = null;
+    if (fromKeyParent == null || toKeyParent == null) {
+      omBucketInfo = updateBucketModificationTime(ommm, bucketKey, modificationTime, trxnLogIndex);
+    }
     if (toKeyParent != null) {
-      fromKeyBuilder.setParentObjectID(toKeyParent.getObjectID());
-    } else {
-      omBucketInfo = metadataMgr.getBucketTable().get(bucketKey);
-      fromKeyBuilder.setParentObjectID(omBucketInfo.getObjectID());
+      updateDirModificationTime(ommm, toKeyParent, volumeId, bucketId, modificationTime, trxnLogIndex);
     }
-    fromKeyValue = fromKeyBuilder.build();
+    if (fromKeyParent != null) {
+      updateDirModificationTime(ommm, fromKeyParent, volumeId, bucketId, modificationTime, trxnLogIndex);
+    }
 
-    // Set modification time
-    omBucketInfo = setModificationTime(ommm, omBucketInfo, toKeyParent, volumeId, bucketId,
-        modificationTime, dirTable, trxnLogIndex);
-    if (fromKeyParent == null && omBucketInfo == null) {
-      // Get omBucketInfo only when needed to reduce unnecessary DB IO
-      omBucketInfo = metadataMgr.getBucketTable().get(bucketKey);
-    }
-    omBucketInfo = setModificationTime(ommm, omBucketInfo, fromKeyParent, volumeId,
-        bucketId, modificationTime, dirTable, trxnLogIndex);
+    fromKeyValue = fromKeyValue.toBuilder()
+        .setUpdateID(trxnLogIndex)
+        .setKeyName(toKeyFileName)
+        .setParentObjectID(toKeyParent != null ? toKeyParent.getObjectID() : omBucketInfo.getObjectID())
+        .build();
 
     // destination dbKeyName
     String dbToKey = ommm.getOzonePathKey(volumeId, bucketId,
@@ -436,38 +433,25 @@ public class OMKeyRenameRequestWithFSO extends OMKeyRenameRequest {
     return omClientResponse;
   }
 
-  @SuppressWarnings("checkstyle:ParameterNumber")
-  private OmBucketInfo setModificationTime(OMMetadataManager omMetadataManager,
-      OmBucketInfo bucketInfo, OmKeyInfo keyParent,
-      long volumeId, long bucketId, long modificationTime,
-      Table<String, OmDirectoryInfo> dirTable, long trxnLogIndex)
-      throws OMException {
-    // For Filesystem. rename will change renamed file parent directory
-    // modification time but not change its modification time.
-    if (keyParent != null) {
-      keyParent.setModificationTime(modificationTime);
-      String dbToKeyParent = omMetadataManager.getOzonePathKey(volumeId,
-          bucketId, keyParent.getParentObjectID(), keyParent.getFileName());
-      dirTable.addCacheEntry(new CacheKey<>(dbToKeyParent),
-          CacheValue.get(trxnLogIndex,
-              OMFileRequest.getDirectoryInfo(keyParent)));
-      return bucketInfo;
-    }
-    // For FSO a bucket is root of the filesystem, so rename an
-    // object at the root of a bucket need change bucket's modificationTime
+  private static void updateDirModificationTime(OMMetadataManager omMetadataManager, OmKeyInfo dir,
+      long volumeId, long bucketId, long modificationTime, long trxnLogIndex) {
+    dir.setModificationTime(modificationTime);
+    String dbDirKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, dir.getParentObjectID(), dir.getFileName());
+    omMetadataManager.getDirectoryTable().addCacheEntry(new CacheKey<>(dbDirKey),
+        CacheValue.get(trxnLogIndex, OMFileRequest.getDirectoryInfo(dir)));
+  }
+
+  private static OmBucketInfo updateBucketModificationTime(OMMetadataManager omMetadataManager, String bucketKey,
+      long modificationTime, long trxnLogIndex) throws IOException {
+    OmBucketInfo bucketInfo = omMetadataManager.getBucketTable().get(bucketKey);
     if (bucketInfo == null) {
-      throw new OMException("Bucket not found",
-          OMException.ResultCodes.BUCKET_NOT_FOUND);
+      throw new OMException("Bucket not found", OMException.ResultCodes.BUCKET_NOT_FOUND);
     }
     OmBucketInfo newBucketInfo = bucketInfo.toBuilder()
         .setModificationTime(modificationTime)
         .build();
-    String bucketKey = omMetadataManager.getBucketKey(
-        newBucketInfo.getVolumeName(), newBucketInfo.getBucketName());
-    omMetadataManager.getBucketTable().addCacheEntry(
-        new CacheKey<>(bucketKey),
+    omMetadataManager.getBucketTable().addCacheEntry(new CacheKey<>(bucketKey),
         CacheValue.get(trxnLogIndex, newBucketInfo));
-
     return newBucketInfo;
   }
 
