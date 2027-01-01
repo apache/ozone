@@ -293,14 +293,6 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
             OMException.ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR);
       }
 
-      // Conditional write validation (If-None-Match / If-Match).
-      // BUCKET_LOCK is held, so validation and commit are atomic.
-      // Only 412 PreconditionFailed is possible; 409 Conflict cannot occur.
-      OmKeyInfo existingKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey);
-      validateAtomicRewrite(existingKeyInfo, keyArgs);
-      validateIfMatchETag(keyArgs, existingKeyInfo);
-      validateIfNoneMatchETag(keyArgs, existingKeyInfo);
-
       if (!partsList.isEmpty()) {
         SortedMap<Integer, OmMultipartPartInfo> multipartPartInfoMap =
             Collections.emptySortedMap();
@@ -330,6 +322,13 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
         long dataSize = getMultipartDataSize(requestedVolume, requestedBucket,
                 keyName, ozoneKey, partKeyInfoMap, partsListSize,
                 partLocationInfos, partsList, ozoneManager);
+
+        // Check the parts first so a failed destination condition cannot hide a part error.
+        // BUCKET_LOCK keeps the condition checks and the key cache update atomic.
+        OmKeyInfo existingKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey);
+        validateAtomicRewrite(existingKeyInfo, keyArgs);
+        validateIfMatchETag(keyArgs, existingKeyInfo);
+        validateIfNoneMatchETag(keyArgs, existingKeyInfo);
 
         // All parts have same replication information. Here getting from last
         // part.

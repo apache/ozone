@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
 
 import com.google.protobuf.ByteString;
 import java.io.IOException;
@@ -239,6 +240,66 @@ public class TestS3MultipartUploadCompleteRequest
         .build();
     OMClientResponse success = getS3MultipartUploadCompleteReq(nonMatching).validateAndUpdateCache(ozoneManager, 7L);
     assertEquals(OzoneManagerProtocolProtos.Status.OK, success.getOMResponse().getStatus());
+  }
+
+  @Test
+  public void testInvalidPartBeforeIfMatchOnMissingKey() throws Exception {
+    OMRequest.Builder request = prepareCompleteRequest(false, 1L);
+    request.getCompleteMultiPartUploadRequestBuilder().getKeyArgsBuilder().setExpectedETag("stale-etag");
+    request.getCompleteMultiPartUploadRequestBuilder().getPartsListBuilder(0)
+        .setETag("wrong-etag").setPartName("wrong-etag");
+
+    OMClientResponse result = getS3MultipartUploadCompleteReq(request.build()).validateAndUpdateCache(ozoneManager, 7L);
+    assertEquals(OzoneManagerProtocolProtos.Status.INVALID_PART, result.getOMResponse().getStatus());
+  }
+
+  @Test
+  public void testMissingPartBeforeIfNoneMatchOnExistingKey() throws Exception {
+    OMRequest.Builder request = prepareCompleteRequest(true, 1L);
+    request.getCompleteMultiPartUploadRequestBuilder().getKeyArgsBuilder()
+        .setExpectedDataGeneration(OzoneConsts.EXPECTED_GEN_CREATE_IF_ABSENT);
+    request.getCompleteMultiPartUploadRequestBuilder().getPartsListBuilder(0).setPartNumber(2);
+
+    OMClientResponse result = getS3MultipartUploadCompleteReq(request.build()).validateAndUpdateCache(ozoneManager, 7L);
+    assertEquals(OzoneManagerProtocolProtos.Status.INVALID_PART, result.getOMResponse().getStatus());
+  }
+
+  @Test
+  public void testEntityTooSmallBeforeIfMatch() throws Exception {
+    when(ozoneManager.getMinMultipartUploadPartSize()).thenReturn(OzoneConsts.OM_MULTIPART_MIN_SIZE);
+    OMRequest.Builder request = prepareCompleteRequest(true, 1L, OzoneConsts.OM_MULTIPART_MIN_SIZE);
+    request.getCompleteMultiPartUploadRequestBuilder().getKeyArgsBuilder().setExpectedETag("stale-etag");
+
+    OMClientResponse result = getS3MultipartUploadCompleteReq(request.build()).validateAndUpdateCache(ozoneManager, 7L);
+    assertEquals(OzoneManagerProtocolProtos.Status.ENTITY_TOO_SMALL, result.getOMResponse().getStatus());
+  }
+
+  private OMRequest.Builder prepareCompleteRequest(boolean keyExists, long... partSizes) throws Exception {
+    String volumeName = UUID.randomUUID().toString();
+    String bucketName = UUID.randomUUID().toString();
+    String keyName = getKeyName();
+    addVolumeAndBucket(volumeName, bucketName);
+    if (keyExists) {
+      checkValidateAndUpdateCacheSuccess(volumeName, bucketName, keyName, new HashMap<>(), new HashMap<>());
+    }
+
+    OMRequest initiate = doPreExecuteInitiateMPU(volumeName, bucketName, keyName);
+    String uploadID = getS3InitiateMultipartUploadReq(initiate).validateAndUpdateCache(ozoneManager, 4L)
+        .getOMResponse().getInitiateMultiPartUploadResponse().getMultipartUploadID();
+    List<Part> parts = new ArrayList<>();
+    for (int partNumber = 1; partNumber <= partSizes.length; partNumber++) {
+      long trxnLogIndex = 4L + partNumber;
+      addKeyToTable(volumeName, bucketName, keyName, trxnLogIndex);
+      OMRequest.Builder commit = doPreExecuteCommitMPU(volumeName, bucketName, keyName, trxnLogIndex, uploadID,
+          partNumber).toBuilder();
+      commit.getCommitMultiPartUploadRequestBuilder().getKeyArgsBuilder().setDataSize(partSizes[partNumber - 1]);
+      OMClientResponse response = getS3MultipartUploadCommitReq(commit.build())
+          .validateAndUpdateCache(ozoneManager, trxnLogIndex);
+      assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+      String eTag = response.getOMResponse().getCommitMultiPartUploadResponse().getETag();
+      parts.add(Part.newBuilder().setPartNumber(partNumber).setETag(eTag).setPartName(eTag).build());
+    }
+    return doPreExecuteCompleteMPU(volumeName, bucketName, keyName, uploadID, parts).toBuilder();
   }
 
   @Test
