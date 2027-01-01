@@ -302,8 +302,7 @@ public class OMKeyCreateRequest extends OMKeyRequest {
           * replicationConfig.getRequiredNodes();
       // check bucket and volume quota
       long quotaCheckStartTime = Time.monotonicNowNanos();
-      checkBucketQuotaInBytes(omMetadataManager, bucketInfo,
-          preAllocatedSpace);
+      checkBucketQuotaInBytes(bucketInfo, preAllocatedSpace);
       checkBucketQuotaInNamespace(bucketInfo, numMissingParents + 1L);
       CreateKeyResponse.Builder builder = CreateKeyResponse.newBuilder();
       perfMetrics.addCreateKeyQuotaCheckLatencyNs(Time.monotonicNowNanos() - quotaCheckStartTime);

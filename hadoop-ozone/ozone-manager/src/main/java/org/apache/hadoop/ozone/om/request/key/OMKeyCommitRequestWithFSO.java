@@ -424,8 +424,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     // Same-client hsync re-commit does not consume namespace.
     if (keyToDelete != null && prepared.isSameHsyncKey) {
       state.correctedSpace -= keyToDelete.getReplicatedSize();
-      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-          state.correctedSpace);
+      checkBucketQuotaInBytes(omBucketInfo, state.correctedSpace);
     } else if (keyToDelete != null && !omBucketInfo.getIsVersionEnabled()) {
       // If bucket versioning is turned on during the update, between key
       // creation and key commit, old versions will be just overwritten and
@@ -468,8 +467,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
       }
       // Subtract the size of blocks to be overwritten.
       checkBucketQuotaInNamespace(omBucketInfo, 1L);
-      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-          state.correctedSpace);
+      checkBucketQuotaInBytes(omBucketInfo, state.correctedSpace);
       // Subtract the size of blocks to be overwritten.
       omBucketInfo.decrUsedNamespace(totalNamespace, true);
       omBucketInfo.decrUsedNamespace(filteredBlocks.emptyKeysRemoved(), false);
@@ -477,8 +475,7 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
       omBucketInfo.incrUsedNamespace(1L);
     } else {
       checkBucketQuotaInNamespace(omBucketInfo, 1L);
-      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-          state.correctedSpace);
+      checkBucketQuotaInBytes(omBucketInfo, state.correctedSpace);
       omBucketInfo.incrUsedNamespace(1L);
     }
   }

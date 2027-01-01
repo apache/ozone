@@ -296,8 +296,7 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
           keyVersionsToDeleteMap.put(delKeyName, oldVerKeyInfo);
         }
       }
-      checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-          correctedSpace);
+      checkBucketQuotaInBytes(omBucketInfo, correctedSpace);
       omBucketInfo.incrUsedBytes(correctedSpace);
 
       // let the uncommitted blocks pretend as key's old version blocks
