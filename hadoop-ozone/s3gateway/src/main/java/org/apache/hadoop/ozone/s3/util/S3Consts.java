@@ -154,6 +154,7 @@ public final class S3Consts {
   public static final String IF_MODIFIED_SINCE_HEADER = "If-Modified-Since";
   public static final String IF_UNMODIFIED_SINCE_HEADER =
       "If-Unmodified-Since";
+  public static final String IF_RANGE_HEADER = "If-Range";
 
   // Constants related to S3 Express / ListDirectoryBuckets
   public static final int MAX_DIRECTORY_BUCKETS_LIMIT = 1000;

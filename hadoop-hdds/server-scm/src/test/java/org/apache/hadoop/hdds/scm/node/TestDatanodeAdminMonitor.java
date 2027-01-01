@@ -30,7 +30,6 @@ import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableSet;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashSet;
@@ -263,7 +262,7 @@ public class TestDatanodeAdminMonitor {
             container.getNumberOfKeys(), container.getUsedBytes(), dn1,
             dn1.getID(), container.getSequenceId());
     replicas.add(unhealthy);
-    nodeManager.setContainers(dn1, ImmutableSet.of(containerID));
+    nodeManager.setContainers(dn1, Set.of(containerID));
 
     when(repManager.getContainerReplicaCount(eq(containerID)))
         .thenReturn(new RatisContainerReplicaCount(container, replicas,
@@ -327,7 +326,7 @@ public class TestDatanodeAdminMonitor {
             container.getNumberOfKeys(), container.getUsedBytes(), dn1,
             dn1.getID(), container.getSequenceId());
     replicas.add(unhealthy);
-    nodeManager.setContainers(dn1, ImmutableSet.of(containerID));
+    nodeManager.setContainers(dn1, Set.of(containerID));
 
     when(repManager.getContainerReplicaCount(eq(containerID)))
         .thenReturn(new RatisContainerReplicaCount(container, replicas,

@@ -1902,6 +1902,50 @@ class TestObjectPut {
   }
 
   @Test
+  void testHeaderAuthIgnoresQueryConditions() throws Exception {
+    assertSucceeds(() -> putObject(CONTENT));
+    objectEndpoint.queryParamsForTest().set(S3Consts.IF_NONE_MATCH_HEADER, "*");
+    assertSucceeds(() -> putObject("replacement"));
+    assertKeyContent(bucket, KEY_NAME, "replacement");
+  }
+
+  private void setPresignedPutCondition(String name, String value) {
+    objectEndpoint.setSignatureInfo(signatureInfo(false));
+    objectEndpoint.init();
+    objectEndpoint.queryParamsForTest().set(name, value);
+  }
+
+  @Test
+  void testPresignedPutWithMatchingHeaderAndQueryCondition() throws Exception {
+    setPresignedPutCondition(S3Consts.IF_NONE_MATCH_HEADER, "*");
+    when(headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER)).thenReturn("*");
+    assertSucceeds(() -> putObject(CONTENT));
+    assertErrorResponse(S3ErrorTable.PRECOND_FAILED, () -> putObject("replacement"));
+    assertKeyContent(bucket, KEY_NAME, CONTENT);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
+  void testPresignedPutRejectsConflictingHeader(String header) throws Exception {
+    setPresignedPutCondition(S3Consts.IF_NONE_MATCH_HEADER, "*");
+    when(headers.getHeaderString(header)).thenReturn("\"other\"");
+    assertErrorResponse(INVALID_REQUEST, () -> putObject(CONTENT));
+    assertKeyWasNotCommitted();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
+  void testPresignedPutRejectsBlankOrRepeatedQueryCondition(String name) throws Exception {
+    setPresignedPutCondition(name, " ");
+    assertErrorResponse(INVALID_REQUEST, () -> putObject(CONTENT));
+
+    objectEndpoint.queryParamsForTest().set(name, "*");
+    objectEndpoint.getContext().getUriInfo().getQueryParameters().add(name, "\"other\"");
+    assertErrorResponse(INVALID_REQUEST, () -> putObject(CONTENT));
+    assertKeyWasNotCommitted();
+  }
+
+  @Test
   void testIfNoneMatchKeyDoesNotExistSuccess() throws Exception {
     when(headers.getHeaderString("If-None-Match")).thenReturn("*");
 

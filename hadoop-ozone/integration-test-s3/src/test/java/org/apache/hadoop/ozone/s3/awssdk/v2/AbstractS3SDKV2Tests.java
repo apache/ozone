@@ -486,6 +486,12 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     final ResponseBytes<GetObjectResponse> object = s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName));
     assertNull(object.response().eTag());
     assertEquals(value, object.asUtf8String());
+
+    final String lastModified = object.response().sdkHttpResponse().firstMatchingHeader("Last-Modified").orElse(null);
+    final ResponseBytes<GetObjectResponse> range = s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)
+        .range("bytes=7-")
+        .overrideConfiguration(c -> c.putHeader(S3Consts.IF_RANGE_HEADER, lastModified)));
+    assertEquals("value", range.asUtf8String());
   }
 
   @Test
@@ -1209,6 +1215,65 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
         b -> b.bucket(bucketName).key(keyName).ifModifiedSince(Instant.now().plusSeconds(86400)));
 
     assertEquals(content, response.asUtf8String());
+  }
+
+  @Test
+  public void testGetObjectRangeWithIfRange() {
+    final String bucketName = getBucketName();
+    final String keyName = getKeyName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    PutObjectResponse putResponse = s3Client.putObject(b -> b.bucket(bucketName).key(keyName),
+        RequestBody.fromString("0123456789"));
+    GetObjectRequest resumeRequest = GetObjectRequest.builder()
+        .bucket(bucketName)
+        .key(keyName)
+        .range("bytes=5-")
+        .overrideConfiguration(c -> c.putHeader(S3Consts.IF_RANGE_HEADER, putResponse.eTag()))
+        .build();
+
+    assertEquals("56789", s3Client.getObjectAsBytes(resumeRequest).asUtf8String());
+    ResponseBytes<GetObjectResponse> multipleRanges = s3Client.getObjectAsBytes(
+        resumeRequest.toBuilder().range("bytes=0-1,4-5").build());
+    assertEquals(SC_OK, multipleRanges.response().sdkHttpResponse().statusCode());
+    assertEquals("0123456789", multipleRanges.asUtf8String());
+    assertNull(multipleRanges.response().contentRange());
+
+    s3Client.putObject(b -> b.bucket(bucketName).key(keyName), RequestBody.fromString("abcdefghij"));
+    ResponseBytes<GetObjectResponse> response = s3Client.getObjectAsBytes(resumeRequest);
+
+    assertEquals("abcdefghij", response.asUtf8String());
+    assertNull(response.response().contentRange());
+  }
+
+  @Test
+  public void testGetMultipartObjectRangeWithIfRange(@TempDir Path tempDir) throws Exception {
+    final String bucketName = getBucketName();
+    final String keyName = getKeyName();
+    final int partSize = (int) (5 * MB);
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    File file = tempDir.resolve("object").toFile();
+    createFile(file, partSize + 10);
+    multipartUpload(bucketName, keyName, file, partSize, Collections.emptyMap(), Collections.emptyList());
+    byte[] content = Files.readAllBytes(file.toPath());
+    String eTag = s3Client.headObject(b -> b.bucket(bucketName).key(keyName)).eTag();
+    assertThat(eTag).endsWith("-2\"");
+    GetObjectRequest request = GetObjectRequest.builder()
+        .bucket(bucketName)
+        .key(keyName)
+        .range("bytes=" + (partSize - 5) + "-" + (partSize + 4))
+        .overrideConfiguration(c -> c.putHeader(S3Consts.IF_RANGE_HEADER, eTag))
+        .build();
+
+    ResponseBytes<GetObjectResponse> partial = s3Client.getObjectAsBytes(request);
+    assertEquals(SC_PARTIAL_CONTENT, partial.response().sdkHttpResponse().statusCode());
+    assertArrayEquals(Arrays.copyOfRange(content, partSize - 5, partSize + 5), partial.asByteArray());
+
+    ResponseBytes<GetObjectResponse> full = s3Client.getObjectAsBytes(request.toBuilder()
+        .overrideConfiguration(c -> c.putHeader(S3Consts.IF_RANGE_HEADER, eTag.replace("-2\"", "-3\"")))
+        .build());
+    assertEquals(SC_OK, full.response().sdkHttpResponse().statusCode());
+    assertArrayEquals(content, full.asByteArray());
+    assertNull(full.response().contentRange());
   }
 
   /**
@@ -3651,6 +3716,25 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     }
 
     @Test
+    public void testPresignedUrlGetRangeWithUnsignedIfRange() throws Exception {
+      final String keyName = getKeyName();
+      s3Client.putObject(b -> b.bucket(BUCKET_NAME).key(keyName), RequestBody.fromString(CONTENT));
+      final PresignedGetObjectRequest presignedRequest = presigner.presignGetObject(b -> b.signatureDuration(duration)
+          .getObjectRequest(o -> o.bucket(BUCKET_NAME).key(keyName).range("bytes=0-0")));
+      final Map<String, List<String>> headers = new HashMap<>(presignedRequest.signedHeaders());
+      headers.put(S3Consts.IF_RANGE_HEADER, Collections.singletonList("\"mismatched-etag\""));
+
+      final HttpURLConnection connection =
+          S3SDKTestUtils.openHttpURLConnection(presignedRequest.url(), "GET", headers, null);
+      try {
+        assertEquals(HttpURLConnection.HTTP_FORBIDDEN, connection.getResponseCode());
+        assertThat(IoUtils.toUtf8String(connection.getErrorStream())).contains("<Code>AccessDenied</Code>");
+      } finally {
+        connection.disconnect();
+      }
+    }
+
+    @Test
     public void testPresignedUrlHead() throws Exception {
       final String keyName = getKeyName();
 
@@ -3771,6 +3855,58 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
       ResponseInputStream<GetObjectResponse> object = s3Client.getObject(b -> b.bucket(BUCKET_NAME).key(keyName));
       actualContent = IoUtils.toUtf8String(object);
       assertEquals(CONTENT, actualContent);
+    }
+
+    @Test
+    public void testPresignedUrlPutIfNoneMatchQuery() throws Exception {
+      String key = getKeyName();
+      PresignedPutObjectRequest request = presigner.presignPutObject(b -> b.signatureDuration(duration)
+          .putObjectRequest(p -> p.bucket(BUCKET_NAME).key(key)
+              .overrideConfiguration(o -> o.putRawQueryParameter(S3Consts.IF_NONE_MATCH_HEADER, "*"))));
+      assertThat(request.url().getQuery()).contains("If-None-Match=%2A");
+      assertConditionalPut(key, request);
+    }
+
+    @Test
+    public void testPresignedUrlPutIfMatchQuery() throws Exception {
+      String key = getKeyName();
+      String etag = s3Client.putObject(b -> b.bucket(BUCKET_NAME).key(key), fromString("initial")).eTag();
+      PresignedPutObjectRequest request = presigner.presignPutObject(b -> b.signatureDuration(duration)
+          .putObjectRequest(p -> p.bucket(BUCKET_NAME).key(key)
+              .overrideConfiguration(o -> o.putRawQueryParameter(S3Consts.IF_MATCH_HEADER, etag))));
+      assertThat(request.url().getQuery()).contains("If-Match=%22");
+      assertConditionalPut(key, request);
+    }
+
+    @Test
+    public void testPresignedUrlPutIfNoneMatchHeader() throws Exception {
+      String key = getKeyName();
+      PresignedPutObjectRequest request = presigner.presignPutObject(b -> b.signatureDuration(duration)
+          .putObjectRequest(p -> p.bucket(BUCKET_NAME).key(key).ifNoneMatch("*")));
+      assertThat(request.httpRequest().firstMatchingHeader(S3Consts.IF_NONE_MATCH_HEADER)).contains("*");
+      assertConditionalPut(key, request);
+    }
+
+    private void assertConditionalPut(String key, PresignedPutObjectRequest request) throws IOException {
+      HttpURLConnection first = S3SDKTestUtils.openHttpURLConnection(request.url(), "PUT", request.signedHeaders(),
+          CONTENT.getBytes(StandardCharsets.UTF_8));
+      try {
+        assertEquals(HttpURLConnection.HTTP_OK, first.getResponseCode());
+      } finally {
+        first.disconnect();
+      }
+
+      HttpURLConnection retry = S3SDKTestUtils.openHttpURLConnection(request.url(), "PUT", request.signedHeaders(),
+          "replacement".getBytes(StandardCharsets.UTF_8));
+      try {
+        assertEquals(HttpURLConnection.HTTP_PRECON_FAILED, retry.getResponseCode());
+        try (InputStream error = retry.getErrorStream()) {
+          assertThat(IoUtils.toUtf8String(error)).contains("<Code>PreconditionFailed</Code>");
+        }
+      } finally {
+        retry.disconnect();
+      }
+      assertEquals(CONTENT, s3Client.getObjectAsBytes(b -> b.bucket(BUCKET_NAME).key(key)).asUtf8String());
     }
 
     @Test

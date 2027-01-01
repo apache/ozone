@@ -19,11 +19,11 @@ package org.apache.hadoop.hdds.scm.container.states;
 
 import static org.apache.hadoop.hdds.scm.exceptions.SCMException.ResultCodes.FAILED_TO_CHANGE_CONTAINER_STATE;
 
-import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.Maps;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.SortedMap;
@@ -62,7 +62,7 @@ import org.apache.ratis.util.Preconditions;
  */
 public class ContainerAttribute<T extends Enum<T>> {
   private final Class<T> attributeClass;
-  private final ImmutableMap<T, NavigableMap<ContainerID, ContainerInfo>> attributeMap;
+  private final Map<T, NavigableMap<ContainerID, ContainerInfo>> attributeMap;
 
   /**
    * Create an empty Container Attribute map.
@@ -74,7 +74,7 @@ public class ContainerAttribute<T extends Enum<T>> {
     for (T t : attributeClass.getEnumConstants()) {
       map.put(t, new TreeMap<>());
     }
-    this.attributeMap = Maps.immutableEnumMap(map);
+    this.attributeMap = Collections.unmodifiableMap(map);
   }
 
   /**
