@@ -323,7 +323,8 @@ public class S3MultipartUploadCompleteRequest extends OMKeyRequest {
                 keyName, ozoneKey, partKeyInfoMap, partsListSize,
                 partLocationInfos, partsList, ozoneManager);
 
-        // Part errors take precedence over destination conditions. BUCKET_LOCK keeps the check and commit atomic.
+        // Check the parts first so a failed destination condition cannot hide a part error.
+        // BUCKET_LOCK keeps the condition checks and the key cache update atomic.
         OmKeyInfo existingKeyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey);
         validateAtomicRewrite(existingKeyInfo, keyArgs);
         validateIfMatchETag(keyArgs, existingKeyInfo);

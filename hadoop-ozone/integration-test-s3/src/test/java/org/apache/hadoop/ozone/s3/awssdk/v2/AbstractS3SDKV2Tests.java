@@ -2224,8 +2224,9 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     s3Client.createBucket(b -> b.bucket(bucketName));
 
     // First, create an existing key
-    s3Client.putObject(b -> b.bucket(bucketName).key(keyName),
-        RequestBody.fromString("existing"));
+    String existingETag = s3Client.putObject(b -> b.bucket(bucketName).key(keyName),
+        RequestBody.fromString("existing")).eTag();
+    assertThat(existingETag).isNotEmpty();
 
     // Initiate multipart upload for same key
     CreateMultipartUploadResponse createResponse = s3Client.createMultipartUpload(b -> b
@@ -2262,6 +2263,9 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertEquals(412, exception.statusCode());
     assertEquals("PreconditionFailed", exception.awsErrorDetails().errorCode());
     assertEquals("existing", s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)).asUtf8String());
+
+    s3Client.completeMultipartUpload(request.toBuilder().ifMatch(existingETag).build());
+    assertEquals(partContent, s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)).asUtf8String());
   }
 
   @ParameterizedTest
