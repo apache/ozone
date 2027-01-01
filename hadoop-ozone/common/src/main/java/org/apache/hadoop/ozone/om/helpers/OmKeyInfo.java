@@ -1068,7 +1068,7 @@ public final class OmKeyInfo extends WithParentObjectId
   }
 
   public String getPath() {
-    if (StringUtils.isBlank(getFileName())) {
+    if (StringUtils.isEmpty(getFileName())) {
       return getKeyName();
     }
     return getParentObjectID() + OzoneConsts.OM_KEY_PREFIX + getFileName();
