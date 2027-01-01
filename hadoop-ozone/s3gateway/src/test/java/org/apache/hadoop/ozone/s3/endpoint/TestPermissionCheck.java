@@ -34,6 +34,7 @@ import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.anyMap;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.isNull;
@@ -44,6 +45,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.stream.Stream;
 import javax.ws.rs.core.HttpHeaders;
@@ -181,6 +183,21 @@ public class TestPermissionCheck {
         .build();
     OS3Exception e = assertThrows(OS3Exception.class, () -> bucketEndpoint.get("bucketName"));
     assertEquals(HTTP_FORBIDDEN, e.getHttpCode());
+  }
+
+  @Test
+  public void testListKeyDeniedWhileIterating() throws IOException {
+    final Iterator<?> keys = mock(Iterator.class);
+    when(keys.hasNext()).thenThrow(new RuntimeException(exception));
+    doReturn(keys).when(bucket).listKeys(anyString(), isNull(), anyBoolean());
+    final BucketEndpoint bucketEndpoint = EndpointBuilder.newBucketEndpointBuilder()
+        .setClient(client)
+        .build();
+    final long failures = bucketEndpoint.getMetrics().getGetBucketFailure();
+
+    assertErrorResponse(S3ErrorTable.ACCESS_DENIED, () -> bucketEndpoint.get("bucketName"));
+
+    assertEquals(failures + 1, bucketEndpoint.getMetrics().getGetBucketFailure());
   }
 
   @Test
