@@ -21,6 +21,12 @@ import static org.apache.hadoop.hdds.conf.ConfigTag.CLIENT;
 import static org.apache.hadoop.hdds.conf.ConfigTag.OM;
 import static org.apache.hadoop.hdds.conf.ConfigTag.OZONE;
 import static org.apache.hadoop.hdds.conf.ConfigTag.PERFORMANCE;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_DEFAULT;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_DEFAULT;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_DEFAULT;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY;
 
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
@@ -30,6 +36,9 @@ import org.apache.hadoop.hdds.conf.ConfigGroup;
 import org.apache.hadoop.hdds.conf.ConfigType;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.PostConstruct;
+import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyHint;
+import org.apache.ratis.util.Preconditions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -126,5 +135,32 @@ public class OMClientConfig {
     LOG.warn("Invalid ozone.om.client.metrics.percentiles.intervals.seconds: {}. The default interval is {} seconds.",
         metricsPercentilesIntervals, DEFAULT_METRICS_PERCENTILES_INTERVAL);
     return new int[] {DEFAULT_METRICS_PERCENTILES_INTERVAL};
+  }
+
+  /** OM read settings under the ozone.client prefix. */
+  public static final class ReadConfig {
+    private final ConfigurationSource conf;
+
+    public ReadConfig(ConfigurationSource conf) {
+      this.conf = conf;
+    }
+
+    public boolean isFollowerReadEnabled() {
+      return conf.getBoolean(OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, OZONE_CLIENT_FOLLOWER_READ_ENABLED_DEFAULT);
+    }
+
+    public ReadConsistencyHint getFollowerReadHint() {
+      final ReadConsistency value = conf.getEnum(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY,
+          ReadConsistency.valueOf(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_DEFAULT));
+      Preconditions.assertTrue(value.allowFollowerRead(), "Invalid follower read consistency " + value);
+      return value.getHint();
+    }
+
+    public ReadConsistencyHint getLeaderReadHint() {
+      final ReadConsistency value = conf.getEnum(OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY,
+          ReadConsistency.valueOf(OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_DEFAULT));
+      Preconditions.assertTrue(!value.allowFollowerRead(), "Invalid leader read consistency " + value);
+      return value.getHint();
+    }
   }
 }

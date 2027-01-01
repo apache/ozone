@@ -17,12 +17,6 @@
 
 package org.apache.hadoop.ozone.om.ha;
 
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_DEFAULT;
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY;
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_DEFAULT;
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY;
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_DEFAULT;
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLeaderNotReadyException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLocalLeaseReadException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getNotLeaderException;
@@ -43,6 +37,7 @@ import org.apache.hadoop.io.retry.RetryPolicy;
 import org.apache.hadoop.io_.retry.RetryProxy;
 import org.apache.hadoop.ipc_.RpcNoSuchProtocolException;
 import org.apache.hadoop.ozone.OmUtils;
+import org.apache.hadoop.ozone.conf.OMClientConfig.ReadConfig;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
 import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
@@ -53,7 +48,6 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRespo
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyHint;
 import org.apache.ratis.protocol.exceptions.ReadException;
 import org.apache.ratis.protocol.exceptions.ReadIndexException;
-import org.apache.ratis.util.Preconditions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -102,28 +96,14 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
     //  like latency, applied index, etc.
     //  So instead of enabling using follower read configuration, we can simply let user to configure the
     //  failover proxy provider instead (similar to dfs.client.failover.proxy.provider.<nameservice>)
-    this.defaultFollowerReadEnabled = leaderProxy.getConf().getBoolean(OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY,
-        OZONE_CLIENT_FOLLOWER_READ_ENABLED_DEFAULT);
-    this.followerReadConsistency = getFollowerReadHint();
-    this.leaderReadConsistency = getLeaderReadHint();
+    final ReadConfig readConfig = new ReadConfig(leaderProxy.getConf());
+    this.defaultFollowerReadEnabled = readConfig.isFollowerReadEnabled();
+    this.followerReadConsistency = readConfig.getFollowerReadHint();
+    this.leaderReadConsistency = readConfig.getLeaderReadHint();
     final String combinedInfo = leaderProxy.getOMProxies().stream()
         .map(p -> p.proxyInfo)
         .collect(Collectors.joining(", ", "[", "]"));
     this.combinedProxy = new ProxyInfo<>(new FollowerReadProxy(), combinedInfo);
-  }
-
-  private ReadConsistencyHint getFollowerReadHint() {
-    final ReadConsistency value = leaderProxy.getConf().getEnum(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY,
-        ReadConsistency.valueOf(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_DEFAULT));
-    Preconditions.assertTrue(value.allowFollowerRead(), "Invalid follower read consistency " + value);
-    return value.getHint();
-  }
-
-  private ReadConsistencyHint getLeaderReadHint() {
-    final ReadConsistency value = leaderProxy.getConf().getEnum(OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY,
-        ReadConsistency.valueOf(OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_DEFAULT));
-    Preconditions.assertTrue(!value.allowFollowerRead(), "Invalid leader read consistency " + value);
-    return value.getHint();
   }
 
   /** @return the inner proxy provider used for leader-based failover. */
