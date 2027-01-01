@@ -1142,6 +1142,7 @@ class TestOzoneManagerHAWithAllRunning extends OzoneManagerHATests {
 
       // Get the leader OM node ID
       String leaderOMNodeId = leaderFailoverProxyProvider.getCurrentProxyOMNodeId();
+      OzoneManager leaderOM = getCluster().getOzoneManager(leaderOMNodeId);
 
       // Pick a follower and tigger read so that read failover proxy provider fall back to the leader-only read
       // on encountering OMNotLeaderException
@@ -1154,15 +1155,13 @@ class TestOzoneManagerHAWithAllRunning extends OzoneManagerHATests {
       }
       assertNotNull(followerOMNodeId);
       followerReadFailoverProxyProvider.changeInitialProxyForTest(followerOMNodeId);
+      long previousVolumeInfos = leaderOM.getMetrics().getNumVolumeInfos();
       objectStore.getVolume(volumeName);
 
       // Client follower read is disabled since it detected that the cluster does not
       // support follower read
       assertFalse(followerReadFailoverProxyProvider.isOmServiceSupportsFollowerRead());
-      OMProxyInfo<OzoneManagerProtocolPB> lastProxy =
-          (OMProxyInfo<OzoneManagerProtocolPB>) followerReadFailoverProxyProvider.getLastProxy();
-      // The last read will be done on the leader
-      assertEquals(leaderFailoverProxyProvider.getCurrentProxyOMNodeId(), lastProxy.getNodeId());
+      assertThat(leaderOM.getMetrics().getNumVolumeInfos()).isGreaterThan(previousVolumeInfos);
     } finally {
       IOUtils.closeQuietly(ozoneClient);
     }

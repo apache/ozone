@@ -310,8 +310,8 @@ public class OMObjectRenameRequestWithFSO extends OMKeyRenameRequestWithFSO {
 
     return new OMObjectRenameResponseWithFSO(
         omResponse.setRenameKeyResponse(RenameKeyResponse.newBuilder()).build(), prepared.dbFromKey,
-        prepared.dbToKey, prepared.toKeyValue, prepared.volumeId, prepared.missingParentInfos, prepared.replacedKey,
-        omBucketInfo == null ? null : omBucketInfo.copyObject(), getBucketLayout());
+        prepared.dbToKey, prepared.toKeyValue, prepared.volumeId, prepared.bucketId, prepared.missingParentInfos,
+        prepared.replacedKey, omBucketInfo == null ? null : omBucketInfo.copyObject(), getBucketLayout());
   }
 
   /**

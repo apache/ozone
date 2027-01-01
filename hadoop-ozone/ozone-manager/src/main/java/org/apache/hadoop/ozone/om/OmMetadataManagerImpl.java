@@ -123,6 +123,7 @@ import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
 import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.helpers.WithMetadata;
+import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.lock.HierarchicalResourceLockManager;
 import org.apache.hadoop.ozone.om.lock.IOzoneManagerLock;
 import org.apache.hadoop.ozone.om.lock.OmReadOnlyLock;
@@ -829,6 +830,24 @@ public class OmMetadataManagerImpl implements OMMetadataManager,
       return !isKeyPresentInTable(keyPrefix, dirTable);
     }
     return true;
+  }
+
+  @Override
+  public Map<Long, Set<Long>> getCachedChildren(Set<Long> parentIds) {
+    Map<Long, Set<Long>> children = new HashMap<>();
+    addCachedChildren(getDirectoryTable(), parentIds, children);
+    addCachedChildren(getFileTable(), parentIds, children);
+    return children;
+  }
+
+  private static <T extends WithParentObjectId> void addCachedChildren(Table<String, T> table, Set<Long> parentIds,
+      Map<Long, Set<Long>> children) {
+    table.cacheIterator().forEachRemaining(entry -> {
+      T child = entry.getValue().getCacheValue();
+      if (child != null && parentIds.contains(child.getParentObjectID())) {
+        children.computeIfAbsent(child.getParentObjectID(), id -> new HashSet<>()).add(child.getObjectID());
+      }
+    });
   }
 
   /**

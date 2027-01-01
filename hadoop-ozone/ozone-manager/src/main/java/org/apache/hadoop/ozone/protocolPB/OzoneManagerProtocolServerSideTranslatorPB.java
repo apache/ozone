@@ -316,6 +316,7 @@ public class OzoneManagerProtocolServerSideTranslatorPB implements OzoneManagerP
     case NOT_LEADER:
     case LEADER_AND_NOT_READY:
       if (!ozoneManager.getConfig().isFollowerReadLocalLeaseEnabled()) {
+        ozoneManager.getMetrics().incNumFollowerReadLocalLeaseDisabled();
         throw createLeaderErrorException(raftServerStatus);
       }
       long localLeaseLogLimit = localLeaseContext != null && localLeaseContext.hasLogLimit() ?

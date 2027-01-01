@@ -667,7 +667,7 @@ public class ContainerStateMachine extends BaseStateMachine {
             ContainerCommandResponseProto result = dispatchCommand(requestProto, context);
             handleCommandResult(requestProto, entryIndex, startTime, result, write, raftFuture);
             return result;
-          } catch (Exception e) {
+          } catch (Throwable e) {
             LOG.error("{}: writeChunk writeStateMachineData failed: blockId" +
                 "{} logIndex {} chunkName {}", getGroupId(), write.getBlockID(),
                 entryIndex, write.getChunkData().getChunkName(), e);

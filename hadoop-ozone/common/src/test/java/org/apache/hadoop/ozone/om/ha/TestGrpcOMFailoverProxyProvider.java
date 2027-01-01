@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.om.ha;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
+import static org.apache.hadoop.ozone.om.protocolPB.GrpcTestServers.mockChannel;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -50,12 +51,8 @@ import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.protocol.exceptions.ReadException;
 import org.apache.ratis.protocol.exceptions.ReadIndexException;
-import org.apache.ratis.thirdparty.io.grpc.CallOptions;
 import org.apache.ratis.thirdparty.io.grpc.Channel;
-import org.apache.ratis.thirdparty.io.grpc.ClientCall;
 import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
-import org.apache.ratis.thirdparty.io.grpc.Metadata;
-import org.apache.ratis.thirdparty.io.grpc.MethodDescriptor;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
@@ -258,52 +255,14 @@ public class TestGrpcOMFailoverProxyProvider {
 
   /** A gRPC channel stub for a single OM node that records requests and returns any configured failure. */
   private Channel newNodeChannel(String nodeId) {
-    return new Channel() {
-      @Override
-      public <ReqT, RespT> ClientCall<ReqT, RespT> newCall(
-          MethodDescriptor<ReqT, RespT> methodDescriptor, CallOptions callOptions) {
-        return new ClientCall<ReqT, RespT>() {
-          private Listener<RespT> responseListener;
-
-          @Override
-          public void start(Listener<RespT> listener, Metadata headers) {
-            this.responseListener = listener;
-          }
-
-          @Override
-          public void request(int numMessages) {
-          }
-
-          @Override
-          public void cancel(String message, Throwable cause) {
-          }
-
-          @Override
-          public void halfClose() {
-          }
-
-          @Override
-          @SuppressWarnings("unchecked")
-          public void sendMessage(ReqT message) {
-            OMRequest request = (OMRequest) message;
-            nodeRequests.get(nodeId).add(request);
-            StatusRuntimeException failure = failures.remove(nodeId);
-            if (failure != null) {
-              Metadata trailers = failure.getTrailers() != null ? failure.getTrailers() : new Metadata();
-              responseListener.onClose(failure.getStatus(), trailers);
-              return;
-            }
-            responseListener.onMessage((RespT) newResponse(request));
-            responseListener.onClose(Status.OK, new Metadata());
-          }
-        };
+    return mockChannel(nodeId, request -> {
+      nodeRequests.get(nodeId).add(request);
+      StatusRuntimeException failure = failures.remove(nodeId);
+      if (failure != null) {
+        throw failure;
       }
-
-      @Override
-      public String authority() {
-        return nodeId;
-      }
-    };
+      return newResponse(request);
+    });
   }
 
   private int countNodeRequests() {

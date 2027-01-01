@@ -154,6 +154,7 @@ public class TestOMObjectRenameRequestWithFSO extends OMKeyRequestTests {
         OmUtils.getObjectIdFromTxId(omMetadataManager.getOmEpoch(), 100L),
         omMetadataManager.getOzoneKey(volumeName, bucketName, toKeyName)));
     assertThat(deleted.getOmKeyInfoList()).hasSize(1);
+    assertEquals(bucketBefore.getObjectID(), deleted.getBucketId());
     assertEquals(toKeyInfo.getObjectID(), deleted.getOmKeyInfoList().get(0).getObjectID());
     assertTrue(deleted.getOmKeyInfoList().get(0).isDeletedKeyCommitted());
     OmBucketInfo bucketAfter = getBucketInfo();

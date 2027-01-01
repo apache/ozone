@@ -50,11 +50,10 @@ public interface TableIterator<KEY, T> extends Iterator<T>, Closeable {
    */
   T seek(KEY key) throws RocksDatabaseException, CodecException;
 
-  /**
-   * Remove the actual value of the iterator from the database table on
-   * which the iterator is working on.
-   */
-  void removeFromDB() throws RocksDatabaseException, CodecException;
+  @Override
+  default void remove() {
+    throw new UnsupportedOperationException();
+  }
 
   /**
    * Convert the given {@link KeyValueIterator} to a {@link TableIterator} using the given converter.
@@ -94,11 +93,6 @@ public interface TableIterator<KEY, T> extends Iterator<T>, Closeable {
       @Override
       public OUTPUT seek(K key) throws RocksDatabaseException, CodecException {
         return converter.apply(i.seek(key));
-      }
-
-      @Override
-      public void removeFromDB() throws RocksDatabaseException, CodecException {
-        i.removeFromDB();
       }
     };
   }

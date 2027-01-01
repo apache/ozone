@@ -33,6 +33,7 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
+import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
@@ -87,8 +88,8 @@ public class TestOMKeyRenameResponseWithFSO extends TestOMKeyRenameResponse {
     OmKeyInfo toKeyInfo = getOmKeyInfo(fromKeyInfo, "toKey");
 
     new OMObjectRenameResponseWithFSO(getOkRenameResponse(), dbFromKey, getDBKeyName(toKeyInfo), toKeyInfo,
-        omMetadataManager.getVolumeId(volumeName), Collections.emptyList(), null, null, getBucketLayout())
-        .addToDBBatch(omMetadataManager, batchOperation);
+        omMetadataManager.getVolumeId(volumeName), omBucketInfo.getObjectID(), Collections.emptyList(), null, null,
+        getBucketLayout()).addToDBBatch(omMetadataManager, batchOperation);
     omMetadataManager.getStore().commitBatchOperation(batchOperation);
 
     assertThat(omMetadataManager.getSnapshotRenamedTable().get(
@@ -122,14 +123,16 @@ public class TestOMKeyRenameResponseWithFSO extends TestOMKeyRenameResponse {
     String dbKeyC = getDBKeyName(keyAAtC);
 
     new OMObjectRenameResponseWithFSO(getOkRenameResponse(), dbKeyA, dbKeyB, keyAAtB, volumeId,
-        Collections.emptyList(), keyB, bucket, getBucketLayout()).addToDBBatch(omMetadataManager, batchOperation);
+        bucket.getObjectID(), Collections.emptyList(), keyB, bucket, getBucketLayout())
+        .addToDBBatch(omMetadataManager, batchOperation);
     if (!sameBatch) {
       omMetadataManager.getStore().commitBatchOperation(batchOperation);
       batchOperation.close();
       batchOperation = omMetadataManager.getStore().initBatchOperation();
     }
     new OMObjectRenameResponseWithFSO(getOkRenameResponse(), dbKeyB, dbKeyC, keyAAtC, volumeId,
-        Collections.emptyList(), null, null, getBucketLayout()).addToDBBatch(omMetadataManager, batchOperation);
+        bucket.getObjectID(), Collections.emptyList(), null, null, getBucketLayout())
+        .addToDBBatch(omMetadataManager, batchOperation);
     omMetadataManager.getStore().commitBatchOperation(batchOperation);
 
     String renameDbKey = omMetadataManager.getRenameKey(volumeName, bucketName, keyA.getObjectID());
@@ -160,7 +163,8 @@ public class TestOMKeyRenameResponseWithFSO extends TestOMKeyRenameResponse {
 
     OmKeyInfo renamed = overwritten.toBuilder().setKeyName("keyB").setUpdateID(101L).build();
     new OMObjectRenameResponseWithFSO(getOkRenameResponse(), dbKeyA, getDBKeyName(renamed), renamed, volumeId,
-        Collections.emptyList(), null, null, getBucketLayout()).addToDBBatch(omMetadataManager, batchOperation);
+        omBucketInfo.getObjectID(), Collections.emptyList(), null, null, getBucketLayout())
+        .addToDBBatch(omMetadataManager, batchOperation);
     omMetadataManager.getStore().commitBatchOperation(batchOperation);
 
     String renameDbKey = omMetadataManager.getRenameKey(volumeName, bucketName, original.getObjectID());
@@ -184,36 +188,67 @@ public class TestOMKeyRenameResponseWithFSO extends TestOMKeyRenameResponse {
   }
 
   /**
-   * Delayed double-buffer flushing can run after a later transaction tombstones the bucket in cache. Because object
-   * rename updates no parent directory mtimes, flushing it must not query the live bucket cache for volume/bucket IDs.
+   * An object rename must flush missing parents with the IDs captured at apply time, even after bucket deletion.
    */
   @Test
   public void testObjectRenameFlushSucceedsAfterBucketDeletedInCache() throws Exception {
+    long volumeId = omMetadataManager.getVolumeId(volumeName);
+    long bucketId = volumeId + 1;
+    String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
+    OmBucketInfo bucket = OmBucketInfo.newBuilder().setVolumeName(volumeName).setBucketName(bucketName)
+        .setBucketLayout(getBucketLayout()).setObjectID(bucketId).build();
+    omMetadataManager.getBucketTable().addCacheEntry(bucketKey, bucket, txnLogId);
     OmKeyInfo fromKeyInfo = getOmKeyInfo(UUID.randomUUID().toString());
     String dbFromKey = addKeyToTable(fromKeyInfo);
-    OmKeyInfo toKeyInfo = getOmKeyInfo(fromKeyInfo, "toKey");
+    OmDirectoryInfo parent = OMRequestTestUtils.createOmDirectoryInfo("dir", bucketId + 1, bucketId);
+    String dbParent = omMetadataManager.getOzonePathKey(volumeId, bucketId, bucketId, parent.getName());
+    OmKeyInfo toKeyInfo = fromKeyInfo.toBuilder().setKeyName("toKey").setParentObjectID(parent.getObjectID()).build();
     String dbToKey = getDBKeyName(toKeyInfo);
-    long volumeId = omMetadataManager.getVolumeId(volumeName);
-    String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
-    OmBucketInfo bucketInfo = omMetadataManager.getBucketTable().get(bucketKey);
 
     OMObjectRenameResponseWithFSO response = new OMObjectRenameResponseWithFSO(getOkRenameResponse(), dbFromKey,
-        dbToKey, toKeyInfo, volumeId, Collections.emptyList(), null, bucketInfo, getBucketLayout());
+        dbToKey, toKeyInfo, volumeId, bucketId, Collections.singletonList(parent), null, bucket, getBucketLayout());
 
     // Simulate a subsequent DeleteBucket transaction tombstoning the bucket before this response flushes.
     omMetadataManager.getBucketTable().addCacheEntry(new CacheKey<>(bucketKey), CacheValue.get(txnLogId + 1));
 
-    response.addToDBBatch(omMetadataManager, batchOperation);
+    response.checkAndUpdateDB(omMetadataManager, batchOperation);
     omMetadataManager.getStore().commitBatchOperation(batchOperation);
 
     assertThat(omMetadataManager.getKeyTable(getBucketLayout()).getSkipCache(dbFromKey)).isNull();
     assertThat(omMetadataManager.getKeyTable(getBucketLayout()).getSkipCache(dbToKey)).isNotNull();
+    assertThat(omMetadataManager.getDirectoryTable().getSkipCache(dbParent)).isEqualTo(parent);
+  }
+
+  /**
+   * Deletes the bucket after the rename is applied but before it is flushed. The flush must not look up the bucket.
+   */
+  @Test
+  public void testAddToDBBatchAfterBucketDeleted() throws Exception {
+    OmKeyInfo toKeyInfo = getOmKeyInfo(UUID.randomUUID().toString());
+    OmKeyInfo fromKeyInfo = getOmKeyInfo(toKeyInfo, keyName);
+    String dbFromKey = addKeyToTable(fromKeyInfo);
+    String dbToKey = getDBKeyName(toKeyInfo);
+    OMKeyRenameResponse response = getOMKeyRenameResponse(getOkRenameResponse(), fromKeyInfo, toKeyInfo);
+    String dbFromKeyParent = getDBKeyName(fromKeyParent);
+    String dbToKeyParent = getDBKeyName(toKeyParent);
+
+    omMetadataManager.getBucketTable().addCacheEntry(
+        new CacheKey<>(omMetadataManager.getBucketKey(volumeName, bucketName)), CacheValue.get(txnLogId));
+
+    response.checkAndUpdateDB(omMetadataManager, batchOperation);
+    omMetadataManager.getStore().commitBatchOperation(batchOperation);
+
+    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).isExist(dbFromKey)).isFalse();
+    assertThat(omMetadataManager.getKeyTable(getBucketLayout()).isExist(dbToKey)).isTrue();
+    assertThat(omMetadataManager.getDirectoryTable().isExist(dbFromKeyParent)).isTrue();
+    assertThat(omMetadataManager.getDirectoryTable().isExist(dbToKeyParent)).isTrue();
   }
 
   private OMKeyRenameResponseWithFSO getDirectoryRenameResponse(OmKeyInfo fromDirInfo, OmKeyInfo toDirInfo)
       throws IOException {
     return new OMKeyRenameResponseWithFSO(getOkRenameResponse(), getDBKeyName(fromDirInfo),
-        getDBKeyName(toDirInfo), null, null, toDirInfo, null, true, getBucketLayout());
+        getDBKeyName(toDirInfo), null, null, toDirInfo, null, true, getBucketLayout(),
+        omMetadataManager.getVolumeId(volumeName), omMetadataManager.getBucketId(volumeName, bucketName));
   }
 
   @Override
@@ -248,7 +283,8 @@ public class TestOMKeyRenameResponseWithFSO extends TestOMKeyRenameResponse {
     createParent();
     return new OMKeyRenameResponseWithFSO(response, getDBKeyName(fromKeyInfo),
         getDBKeyName(toKeyInfo), fromKeyParent, toKeyParent, toKeyInfo,
-        bucketInfo, false, getBucketLayout());
+        bucketInfo, false, getBucketLayout(), omMetadataManager.getVolumeId(volumeName),
+        omMetadataManager.getBucketId(volumeName, bucketName));
   }
 
   protected void createParent() {

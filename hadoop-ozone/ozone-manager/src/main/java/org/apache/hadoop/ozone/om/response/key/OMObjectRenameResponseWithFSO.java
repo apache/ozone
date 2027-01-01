@@ -35,10 +35,8 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRespo
  */
 public class OMObjectRenameResponseWithFSO extends OMKeyRenameResponseWithFSO {
 
-  private final long volumeId;
   private final List<OmDirectoryInfo> missingParentInfos;
   private final OmKeyInfo replacedKey;
-  private final OmBucketInfo bucketInfo;
 
   /**
    * @param missingParentInfos parent directories of the destination to create
@@ -48,13 +46,12 @@ public class OMObjectRenameResponseWithFSO extends OMKeyRenameResponseWithFSO {
    */
   @SuppressWarnings("checkstyle:ParameterNumber")
   public OMObjectRenameResponseWithFSO(@Nonnull OMResponse omResponse, String fromDBKey, String toDBKey,
-      @Nonnull OmKeyInfo renameKeyInfo, long volumeId, @Nonnull List<OmDirectoryInfo> missingParentInfos,
+      @Nonnull OmKeyInfo renameKeyInfo, long volumeId, long bucketId, @Nonnull List<OmDirectoryInfo> missingParentInfos,
       OmKeyInfo replacedKey, OmBucketInfo bucketInfo, BucketLayout bucketLayout) {
-    super(omResponse, fromDBKey, toDBKey, null, null, renameKeyInfo, bucketInfo, false, bucketLayout);
-    this.volumeId = volumeId;
+    super(omResponse, fromDBKey, toDBKey, null, null, renameKeyInfo, bucketInfo, false, bucketLayout,
+        volumeId, bucketId);
     this.missingParentInfos = missingParentInfos;
     this.replacedKey = replacedKey;
-    this.bucketInfo = bucketInfo;
   }
 
   @Override
@@ -62,8 +59,8 @@ public class OMObjectRenameResponseWithFSO extends OMKeyRenameResponseWithFSO {
     super.addToDBBatch(omMetadataManager, batchOperation);
 
     for (OmDirectoryInfo parentDirInfo : missingParentInfos) {
-      omMetadataManager.getDirectoryTable().putWithBatch(batchOperation, omMetadataManager.getOzonePathKey(volumeId,
-          bucketInfo.getObjectID(), parentDirInfo.getParentObjectID(), parentDirInfo.getName()), parentDirInfo);
+      omMetadataManager.getDirectoryTable().putWithBatch(batchOperation, omMetadataManager.getOzonePathKey(
+          getVolumeId(), getBucketId(), parentDirInfo.getParentObjectID(), parentDirInfo.getName()), parentDirInfo);
     }
     // An empty key has no blocks to reclaim. The entry is keyed by the transaction, as key commit does for the key it
     // overwrites: the object ID of the replaced file comes back to this name if an overwrite of it commits later.
@@ -73,7 +70,7 @@ public class OMObjectRenameResponseWithFSO extends OMKeyRenameResponseWithFSO {
           OmUtils.getObjectIdFromTxId(omMetadataManager.getOmEpoch(), updateId), omMetadataManager.getOzoneKey(
               replacedKey.getVolumeName(), replacedKey.getBucketName(), replacedKey.getKeyName()));
       omMetadataManager.getDeletedTable().putWithBatch(batchOperation, dbDeletedKey, OmUtils.prepareKeyForDelete(
-          bucketInfo.getObjectID(), replacedKey.withCommittedKeyDeletedFlag(true), updateId));
+          getBucketId(), replacedKey.withCommittedKeyDeletedFlag(true), updateId));
     }
   }
 }
