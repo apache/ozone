@@ -21,12 +21,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.apache.commons.io.IOUtils;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
@@ -35,8 +38,9 @@ import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientFactory;
 import org.apache.hadoop.ozone.client.io.OzoneDataStreamOutput;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -45,7 +49,7 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 
-/** Smoke tests, which are skipped when Docker is unavailable. */
+/** Tests for OzoneContainer. Only the smoke tests require Docker. */
 class TestOzoneContainer {
 
   private static final DockerImageName IMAGE = DockerImageName.parse("apache/ozone:2.2.1-all-in-one");
@@ -53,13 +57,43 @@ class TestOzoneContainer {
   private static final String KEY = "hello.txt";
   private static final String BODY = "hello ozone";
 
-  @BeforeEach
-  void requireDocker() {
+  private static void requireDocker() {
     assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "Docker is not available");
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "localhost, localhost:32774",
+      "127.0.0.1, 127.0.0.1:32774",
+      "::1, [::1]:32774",
+      "[::1], [::1]:32774"
+  })
+  void omEndpoint(String host, String expected) {
+    try (OzoneContainer ozone = spy(new OzoneContainer(IMAGE))) {
+      doReturn(host).when(ozone).getHost();
+      doReturn(32774).when(ozone).getMappedPort(OzoneContainer.OM_PORT);
+
+      assertEquals(expected, ozone.getOmEndpoint());
+      assertThat(ozone.getConfiguration())
+          .containsEntry("ozone.om.address", expected)
+          .containsEntry("ozone.om.nodes", "");
+    }
+  }
+
+  @Test
+  void repeatedClientAccessKeepsDatanodePorts() {
+    try (OzoneContainer ozone = new OzoneContainer(IMAGE).withOzoneClientAccess()) {
+      List<String> ports = ozone.getPortBindings();
+      assertThat(ports).hasSize(3);
+
+      ozone.withOzoneClientAccess();
+      assertThat(ozone.getPortBindings()).containsExactlyInAnyOrderElementsOf(ports);
+    }
   }
 
   @Test
   void putGetThroughS3Gateway() {
+    requireDocker();
     try (OzoneContainer ozone = new OzoneContainer(IMAGE)) {
       // Nothing in the image listens on this port, so it must not hold up readiness.
       ozone.addExposedPort(9999);
@@ -76,6 +110,7 @@ class TestOzoneContainer {
 
   @Test
   void clientAccessDoesNotSupportReuse() {
+    requireDocker();
     try (OzoneContainer ozone = new OzoneContainer(IMAGE).withOzoneClientAccess().withReuse(true)) {
       assertThatThrownBy(ozone::start).hasRootCauseMessage("This container does not support reuse");
     }
@@ -83,6 +118,7 @@ class TestOzoneContainer {
 
   @Test
   void writeReadThroughOzoneClientAndOfs() throws Exception {
+    requireDocker();
     try (OzoneContainer ozone = new OzoneContainer(IMAGE).withOzoneClientAccess()) {
       ozone.start();
       assertThat(ozone.execInContainer("cat", "/var/log/hadoop/om.log").getStdout()).contains("STARTUP_MSG");

@@ -76,8 +76,11 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
    * itself, not in another container.
    */
   public OzoneContainer withOzoneClientAccess() {
-    clientAccess = true;
+    if (clientAccess) {
+      return this;
+    }
     int[] datanodePorts = findFreePorts();
+    clientAccess = true;
     addExposedPort(OM_PORT);
     for (int port : datanodePorts) {
       addFixedExposedPort(port, port);
@@ -125,8 +128,9 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
   public Map<String, String> getConfiguration() {
     Map<String, String> configuration = new HashMap<>();
     configuration.put(OM_ADDRESS_KEY, getOmEndpoint());
-    // OzoneClient prefers a service ID from the application's own ozone-site.xml over the OM address.
+    // OzoneClient can prefer the application's OM service ID or node list over the container's address.
     configuration.put("ozone.om.service.ids", "");
+    configuration.put("ozone.om.nodes", "");
     configuration.put(OzoneConfigKeys.OZONE_REPLICATION_TYPE, "RATIS");
     configuration.put(OzoneConfigKeys.OZONE_REPLICATION, "1");
     return configuration;
@@ -138,7 +142,11 @@ public class OzoneContainer extends GenericContainer<OzoneContainer> {
    * @return OM RPC address reachable from the host, e.g. localhost:32774, to use in {@code ofs://localhost:32774/}
    */
   public String getOmEndpoint() {
-    return getHost() + ":" + getMappedPort(OM_PORT);
+    String host = getHost();
+    if (host.contains(":") && !host.startsWith("[")) {
+      host = "[" + host + "]";
+    }
+    return host + ":" + getMappedPort(OM_PORT);
   }
 
   /** @return S3 Gateway endpoint reachable from the host, e.g. http://localhost:32773 */
