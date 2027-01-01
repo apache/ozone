@@ -24,6 +24,7 @@ import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_DEFAULT;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLeaderNotReadyException;
+import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLocalLeaseReadException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getNotLeaderException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadIndexException;
@@ -44,6 +45,7 @@ import org.apache.hadoop.io_.retry.RetryProxy;
 import org.apache.hadoop.ipc_.RpcNoSuchProtocolException;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
@@ -355,6 +357,16 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
             }
 
             if (e instanceof ServiceException) {
+              OMLocalLeaseReadException localLeaseReadException = getLocalLeaseReadException(e);
+              if (localLeaseReadException != null) {
+                // The OM fails (or does not enable) the local lease check.
+                // Other reads can still use followers, so only this read goes to the leader.
+                LOG.debug("Encountered OMLocalLeaseReadException from {}: {} Retry OM leader directly.",
+                    current.proxyInfo, localLeaseReadException.getMessage());
+                changeFollowerReadNodeId(nodeId);
+                break;
+              }
+
               OMNotLeaderException notLeaderException = getNotLeaderException(e);
               if (notLeaderException != null) {
                 // We should disable follower read here since this means

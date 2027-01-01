@@ -20,6 +20,8 @@ package org.apache.hadoop.ozone.om.protocolPB.grpc;
 import java.io.IOException;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseLeaderUnknownException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMGrpcErrorProto;
 import org.apache.ratis.protocol.exceptions.ReadException;
@@ -37,7 +39,7 @@ public final class OMGrpcError {
 
   private final Kind kind;
   private final String message;
-  /** The OM node ID of the suggested leader, for {@link Kind#NOT_LEADER}. */
+  /** The OM node ID of the suggested leader, for {@link Kind#NOT_LEADER} and {@link Kind#LOCAL_LEASE_READ_FAILED}. */
   private final String suggestedLeaderNodeId;
 
   /** A kind for each error in {@link OMGrpcErrorProto}, and {@link #INTERNAL} for any other error. */
@@ -46,6 +48,8 @@ public final class OMGrpcError {
     LEADER_NOT_READY,
     READ_INDEX_FAILED,
     READ_FAILED,
+    LOCAL_LEASE_READ_FAILED,
+    LOCAL_LEASE_LEADER_UNKNOWN,
     INTERNAL
   }
 
@@ -66,6 +70,11 @@ public final class OMGrpcError {
       return new OMGrpcError(Kind.READ_INDEX_FAILED, omException.getMessage(), null);
     } else if (omException instanceof ReadException) {
       return new OMGrpcError(Kind.READ_FAILED, omException.getMessage(), null);
+    } else if (omException instanceof OMLocalLeaseReadException) {
+      return new OMGrpcError(Kind.LOCAL_LEASE_READ_FAILED, omException.getMessage(),
+          ((OMLocalLeaseReadException) omException).getSuggestedLeaderNodeId());
+    } else if (omException instanceof OMLocalLeaseLeaderUnknownException) {
+      return new OMGrpcError(Kind.LOCAL_LEASE_LEADER_UNKNOWN, omException.getMessage(), null);
     }
     return new OMGrpcError(Kind.INTERNAL, omException.toString(), null);
   }
@@ -87,6 +96,12 @@ public final class OMGrpcError {
     case READFAILED:
       final OMGrpcErrorProto.ReadFailed readFailed = proto.getReadFailed();
       return new OMGrpcError(Kind.READ_FAILED, readFailed.hasMessage() ? readFailed.getMessage() : null, null);
+    case LOCALLEASEREADFAILED:
+      final OMGrpcErrorProto.LocalLeaseReadFailed localLeaseReadFailed = proto.getLocalLeaseReadFailed();
+      return new OMGrpcError(Kind.LOCAL_LEASE_READ_FAILED, localLeaseReadFailed.getMessage(),
+          localLeaseReadFailed.getSuggestedLeaderNodeId());
+    case LOCALLEASELEADERUNKNOWN:
+      return new OMGrpcError(Kind.LOCAL_LEASE_LEADER_UNKNOWN, proto.getLocalLeaseLeaderUnknown().getMessage(), null);
     default:
       return new OMGrpcError(Kind.INTERNAL, null, null);
     }
@@ -151,6 +166,14 @@ public final class OMGrpcError {
       }
       proto.setReadFailed(readFailed);
       break;
+    case LOCAL_LEASE_READ_FAILED:
+      proto.setLocalLeaseReadFailed(OMGrpcErrorProto.LocalLeaseReadFailed.newBuilder()
+          .setMessage(message)
+          .setSuggestedLeaderNodeId(suggestedLeaderNodeId));
+      break;
+    case LOCAL_LEASE_LEADER_UNKNOWN:
+      proto.setLocalLeaseLeaderUnknown(OMGrpcErrorProto.LocalLeaseLeaderUnknown.newBuilder().setMessage(message));
+      break;
     default:
       break;
     }
@@ -168,6 +191,10 @@ public final class OMGrpcError {
       return new ReadIndexException(message);
     case READ_FAILED:
       return new ReadException(message);
+    case LOCAL_LEASE_READ_FAILED:
+      return new OMLocalLeaseReadException(message, suggestedLeaderNodeId);
+    case LOCAL_LEASE_LEADER_UNKNOWN:
+      return new OMLocalLeaseLeaderUnknownException(message);
     default:
       return new OMException(message, OMException.ResultCodes.INTERNAL_ERROR);
     }

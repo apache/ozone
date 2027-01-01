@@ -65,6 +65,8 @@ import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.ha.ConfUtils;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseLeaderUnknownException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
@@ -294,6 +296,54 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
     assertHandledBy(2);
 
     assertFalse(proxyProvider.isOmServiceSupportsFollowerRead());
+  }
+
+  @Test
+  void testLocalLeaseRejectionKeepsFollowerRead() throws Exception {
+    setupProxyProvider(3);
+    omNodeAnswers[2].isLeader = true;
+    // The followers fail the local lease check
+    omNodeAnswers[0].localLeaseRejection = OMLocalLeaseReadException.class.getName();
+    omNodeAnswers[1].localLeaseRejection = OMLocalLeaseReadException.class.getName();
+    doWrite();
+
+    doRead(ReadConsistency.LOCAL_LEASE);
+    // The read falls back to the leader, but follower read stays enabled
+    assertHandledBy(2);
+    assertTrue(proxyProvider.isOmServiceSupportsFollowerRead());
+
+    // A read without a hint is still sent to a follower with the follower read consistency
+    doRead();
+    assertHandledBy(1);
+    assertEquals(ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER.getHint(),
+        omNodeAnswers[1].lastRequest.getReadConsistencyHint());
+  }
+
+  @Test
+  void testLocalLeaseRejectionWithUnknownLeaderTriesNextNode() throws Exception {
+    setupProxyProvider(3);
+    omNodeAnswers[2].isLeader = true;
+    omNodeAnswers[0].localLeaseRejection = OMLocalLeaseLeaderUnknownException.class.getName();
+    doWrite();
+
+    doRead(ReadConsistency.LOCAL_LEASE);
+    // The next follower serves the read, and follower read stays enabled
+    assertHandledBy(1);
+    assertTrue(proxyProvider.isOmServiceSupportsFollowerRead());
+  }
+
+  /** A client older than the OM does not know the exception class of the rejection during a rolling upgrade. */
+  @Test
+  void testLocalLeaseRejectionUnknownToOldClientTriesNextNode() throws Exception {
+    setupProxyProvider(3);
+    omNodeAnswers[2].isLeader = true;
+    omNodeAnswers[0].localLeaseRejection = "org.apache.hadoop.ozone.om.exceptions.ExceptionUnknownToClient";
+    doWrite();
+
+    doRead(ReadConsistency.LOCAL_LEASE);
+    // The next follower serves the read, and follower read stays enabled
+    assertHandledBy(1);
+    assertTrue(proxyProvider.isOmServiceSupportsFollowerRead());
   }
 
   @Test
@@ -690,6 +740,8 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
     private volatile boolean isFollowerReadSupported = true;
     private volatile boolean isThrowReadIndexException = false;
     private volatile boolean isThrowReadException = false;
+    /** The class name of the exception that rejects a LOCAL_LEASE read, or null to serve the read. */
+    private volatile String localLeaseRejection = null;
     private OMRequest lastRequest;
 
     private OMProtocolAnswer clientAnswer = new OMProtocolAnswer();
@@ -743,6 +795,16 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
                   new RemoteException(
                       OMNotLeaderException.class.getCanonicalName(),
                       "OM follower read is not supported"
+                  )
+              );
+            }
+            if (localLeaseRejection != null && omRequest.hasReadConsistencyHint()
+                && ReadConsistency.fromProto(omRequest.getReadConsistencyHint().getReadConsistency())
+                    == ReadConsistency.LOCAL_LEASE) {
+              throw new ServiceException(
+                  new RemoteException(
+                      localLeaseRejection,
+                      "Local lease check failed"
                   )
               );
             }
