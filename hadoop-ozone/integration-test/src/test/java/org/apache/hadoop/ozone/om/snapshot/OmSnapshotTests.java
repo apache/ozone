@@ -283,6 +283,7 @@ public abstract class OmSnapshotTests {
     conf.set(OMConfigKeys.OZONE_OM_UPGRADE_FINALIZATION_CHECK_INTERVAL, "10ms");
     conf.setTimeDuration(OZONE_SNAPSHOT_DELETING_SERVICE_INTERVAL, 1, TimeUnit.SECONDS);
     conf.setInt(OZONE_SNAPSHOT_SST_FILTERING_SERVICE_INTERVAL, -1);
+    conf.setTimeDuration(OMConfigKeys.OZONE_OM_SNAPSHOT_DIFF_JOB_DEFAULT_WAIT_TIME, 100, TimeUnit.MILLISECONDS);
     conf.setTimeDuration(OZONE_OM_SNAPSHOT_CACHE_CLEANUP_SERVICE_RUN_INTERVAL, 100, TimeUnit.MILLISECONDS);
     if (!disableNativeDiff) {
       conf.setTimeDuration(OZONE_OM_SNAPSHOT_COMPACTION_DAG_PRUNE_DAEMON_RUN_INTERVAL, 0, TimeUnit.SECONDS);
@@ -1887,6 +1888,7 @@ public abstract class OmSnapshotTests {
     for (int i = 0; i < 5; i++) {
       createFileKeyWithPrefix(bucket2, keyPrefix);
     }
+    ozoneManager.awaitDoubleBufferFlush();
     flushKeyTable(); // 1.sst 2.sst
     assertEquals(2, (getKeyTableSstFiles().size() - keyTableSize));
     for (int i = 0; i < 5; i++) {
@@ -2066,7 +2068,7 @@ public abstract class OmSnapshotTests {
         OmSnapshotManager.getSnapshotPath(ozoneManager.getConfiguration(),
             snapshotInfo, 0) + OM_KEY_PREFIX + "CURRENT";
     GenericTestUtils
-        .waitFor(() -> new File(snapshotDirName).exists(), 1000, 120000);
+        .waitFor(() -> new File(snapshotDirName).exists(), 100, 120000);
     return snapshotKeyPrefix;
   }
 
