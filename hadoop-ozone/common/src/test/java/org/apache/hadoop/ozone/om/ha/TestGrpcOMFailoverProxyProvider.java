@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.om.ha;
 
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
@@ -83,6 +84,7 @@ public class TestGrpcOMFailoverProxyProvider {
 
   @BeforeEach
   void setUp() throws IOException {
+    conf.setBoolean(OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
     conf.set(ConfUtils.addKeySuffixes(OZONE_OM_NODES_KEY, OM_SERVICE_ID), "om1,om2,om3");
     for (int i = 1; i <= 3; i++) {
       conf.set(ConfUtils.addKeySuffixes(OZONE_OM_ADDRESS_KEY, OM_SERVICE_ID, "om" + i), "localhost");
@@ -98,8 +100,7 @@ public class TestGrpcOMFailoverProxyProvider {
     leaderNodeId = nodeIds.get(2);
     leaderProxy.setNextOmProxy(leaderNodeId);
     leaderProxy.performFailover(null);
-    provider = new OMFollowerReadFailoverProxyProvider(leaderProxy,
-        ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true);
+    provider = new OMFollowerReadFailoverProxyProvider(leaderProxy);
   }
 
   /**

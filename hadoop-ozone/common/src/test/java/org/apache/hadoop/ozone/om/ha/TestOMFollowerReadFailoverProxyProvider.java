@@ -17,6 +17,10 @@
 
 package org.apache.hadoop.ozone.om.ha;
 
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -47,6 +51,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 public class TestOMFollowerReadFailoverProxyProvider {
   private static final String OM_SERVICE_ID = "om-service-test1";
 
+  private final OzoneConfiguration conf = new OzoneConfiguration();
   private HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy;
   /** The OM nodes in the order used for follower read. */
   private List<String> nodeIds;
@@ -59,10 +64,30 @@ public class TestOMFollowerReadFailoverProxyProvider {
 
   @Test
   void testRejectInvalidReadConsistency() {
-    assertThrows(IllegalStateException.class, () -> new OMFollowerReadFailoverProxyProvider(leaderProxy,
-        ReadConsistency.LINEARIZABLE_LEADER_ONLY, ReadConsistency.DEFAULT, true));
-    assertThrows(IllegalStateException.class, () -> new OMFollowerReadFailoverProxyProvider(leaderProxy,
-        ReadConsistency.LOCAL_LEASE, ReadConsistency.LOCAL_LEASE, true));
+    conf.setEnum(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, ReadConsistency.LINEARIZABLE_LEADER_ONLY);
+    assertThrows(IllegalStateException.class, () -> newProvider(true));
+
+    conf.setEnum(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, ReadConsistency.LOCAL_LEASE);
+    conf.setEnum(OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY, ReadConsistency.LOCAL_LEASE);
+    assertThrows(IllegalStateException.class, () -> newProvider(true));
+  }
+
+  @Test
+  void testInitialNodeOnlyAffectsFollowerReads() {
+    conf.set(OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, nodeIds.get(2));
+    OMFollowerReadFailoverProxyProvider provider = newProvider(true);
+
+    assertEquals(nodeIds.get(2), provider.getCurrentFollowerReadNodeId());
+    assertEquals(nodeIds.get(0), leaderProxy.getCurrentProxyOMNodeId());
+    provider.changeFollowerReadNodeId(nodeIds.get(2));
+    assertEquals(nodeIds.get(0), provider.getCurrentFollowerReadNodeId());
+  }
+
+  @Test
+  void testRejectUnknownInitialNode() {
+    conf.set(OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, "unknown");
+    IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> newProvider(true));
+    assertTrue(error.getMessage().contains("unknown"));
   }
 
   @ParameterizedTest
@@ -129,9 +154,6 @@ public class TestOMFollowerReadFailoverProxyProvider {
     provider.changeFollowerReadNodeId(nodeIds.get(1));
     provider.changeFollowerReadNodeId(nodeIds.get(2));
     assertEquals(nodeIds.get(0), provider.getCurrentFollowerReadNodeId());
-
-    provider.changeInitialProxyForTest(nodeIds.get(2));
-    assertEquals(nodeIds.get(2), provider.getCurrentFollowerReadNodeId());
   }
 
   @Test
@@ -147,14 +169,13 @@ public class TestOMFollowerReadFailoverProxyProvider {
   @Test
   void testLocalLeaseReadWithoutFollower() throws Exception {
     final OMFollowerReadFailoverProxyProvider provider = new OMFollowerReadFailoverProxyProvider(
-        newLeaderProxy("om1"), ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true);
+        newLeaderProxy("om1"));
 
     assertNull(provider.selectFollowerReadNodeId(ReadConsistency.LOCAL_LEASE));
   }
 
-  private static HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> newLeaderProxy(String... omNodeIds)
+  private HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> newLeaderProxy(String... omNodeIds)
       throws IOException {
-    final OzoneConfiguration conf = new OzoneConfiguration();
     conf.set(ConfUtils.addKeySuffixes(OZONE_OM_NODES_KEY, OM_SERVICE_ID), String.join(",", omNodeIds));
     for (String nodeId : omNodeIds) {
       conf.set(ConfUtils.addKeySuffixes(OZONE_OM_ADDRESS_KEY, OM_SERVICE_ID, nodeId), "localhost:8080");
@@ -164,8 +185,8 @@ public class TestOMFollowerReadFailoverProxyProvider {
   }
 
   private OMFollowerReadFailoverProxyProvider newProvider(boolean defaultFollowerReadEnabled) {
-    return new OMFollowerReadFailoverProxyProvider(leaderProxy, ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER,
-        ReadConsistency.DEFAULT, defaultFollowerReadEnabled);
+    conf.setBoolean(OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, defaultFollowerReadEnabled);
+    return new OMFollowerReadFailoverProxyProvider(leaderProxy);
   }
 
   private void changeLeader(String nodeId) {

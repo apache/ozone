@@ -40,7 +40,6 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.ha.GrpcOMFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.OMFollowerReadFailoverProxyProvider;
-import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.ClientAddressClientInterceptor;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
@@ -76,7 +75,6 @@ public class GrpcOmTransport implements OmTransport {
   private final SecurityConfig secConfig;
 
   private final GrpcOMFailoverProxyProvider omFailoverProxyProvider;
-  private final OMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider;
   private final OzoneManagerProtocolPB rpcProxy;
 
   public static void setCaCerts(List<X509Certificate> x509Certificates) {
@@ -93,26 +91,11 @@ public class GrpcOmTransport implements OmTransport {
 
     omFailoverProxyProvider = new GrpcOMFailoverProxyProvider(conf, ugi, omServiceId, this::createChannel);
 
-    boolean defaultFollowerReadEnabled = conf.getBoolean(
-        OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY,
-        OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_DEFAULT);
-    String defaultFollowerReadConsistencyStr = conf.get(
-        OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY,
-        OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_DEFAULT
-    );
-    ReadConsistency defaultFollowerReadConsistency =
-        ReadConsistency.valueOf(defaultFollowerReadConsistencyStr);
-    String defaultLeaderReadConsistencyStr = conf.get(
-        OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY,
-        OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_DEFAULT);
-    ReadConsistency defaultLeaderReadConsistency =
-        ReadConsistency.valueOf(defaultLeaderReadConsistencyStr);
-    this.followerReadFailoverProxyProvider = new OMFollowerReadFailoverProxyProvider(omFailoverProxyProvider,
-        defaultFollowerReadConsistency, defaultLeaderReadConsistency, defaultFollowerReadEnabled);
     int maxFailovers = conf.getInt(
         OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY,
         OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_DEFAULT);
-    this.rpcProxy = OzoneManagerProtocolPB.newProxy(followerReadFailoverProxyProvider, maxFailovers);
+    this.rpcProxy = OzoneManagerProtocolPB.newProxy(
+        new OMFollowerReadFailoverProxyProvider(omFailoverProxyProvider), maxFailovers);
   }
 
   Channel createChannel(InetSocketAddress address) {
@@ -220,9 +203,5 @@ public class GrpcOmTransport implements OmTransport {
 
   public GrpcOMFailoverProxyProvider getOmFailoverProxyProvider() {
     return omFailoverProxyProvider;
-  }
-
-  public OMFollowerReadFailoverProxyProvider getOmFollowerReadFailoverProxyProvider() {
-    return followerReadFailoverProxyProvider;
   }
 }

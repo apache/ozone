@@ -21,7 +21,6 @@ import java.io.IOException;
 import org.apache.hadoop.ipc_.Client.ConnectionId;
 import org.apache.hadoop.ipc_.RPC;
 import org.apache.hadoop.ipc_.RpcProxy;
-import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 
 /**
@@ -34,11 +33,8 @@ public class HadoopRpcOMFollowerReadFailoverProxyProvider extends OMFollowerRead
   private final ProxyInfo<OzoneManagerProtocolPB> combinedProxy;
 
   public HadoopRpcOMFollowerReadFailoverProxyProvider(
-      HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy,
-      ReadConsistency followerReadConsistencyType,
-      ReadConsistency leaderReadConsistencyType,
-      boolean defaultFollowerReadEnabled) {
-    super(leaderProxy, followerReadConsistencyType, leaderReadConsistencyType, defaultFollowerReadEnabled);
+      HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> leaderProxy) {
+    super(leaderProxy);
     this.combinedProxy = new ProxyInfo<>(new HadoopRpcFollowerReadProxy(), super.getProxy().proxyInfo);
   }
 
