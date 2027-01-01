@@ -4085,7 +4085,7 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
           .putObjectRequest(p -> p.bucket(BUCKET_NAME).key(key)
               .overrideConfiguration(o -> o.putRawQueryParameter(S3Consts.IF_NONE_MATCH_HEADER, "*"))));
       assertThat(request.url().getQuery()).contains("If-None-Match=%2A");
-      assertConditionalPut(key, request);
+      assertConditionalPut(key, request, S3Consts.IF_NONE_MATCH_HEADER);
     }
 
     @Test
@@ -4096,7 +4096,7 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
           .putObjectRequest(p -> p.bucket(BUCKET_NAME).key(key)
               .overrideConfiguration(o -> o.putRawQueryParameter(S3Consts.IF_MATCH_HEADER, etag))));
       assertThat(request.url().getQuery()).contains("If-Match=%22");
-      assertConditionalPut(key, request);
+      assertConditionalPut(key, request, S3Consts.IF_MATCH_HEADER);
     }
 
     @Test
@@ -4105,10 +4105,11 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
       PresignedPutObjectRequest request = presigner.presignPutObject(b -> b.signatureDuration(duration)
           .putObjectRequest(p -> p.bucket(BUCKET_NAME).key(key).ifNoneMatch("*")));
       assertThat(request.httpRequest().firstMatchingHeader(S3Consts.IF_NONE_MATCH_HEADER)).contains("*");
-      assertConditionalPut(key, request);
+      assertConditionalPut(key, request, S3Consts.IF_NONE_MATCH_HEADER);
     }
 
-    private void assertConditionalPut(String key, PresignedPutObjectRequest request) throws IOException {
+    private void assertConditionalPut(String key, PresignedPutObjectRequest request, String condition)
+        throws IOException {
       HttpURLConnection first = S3SDKTestUtils.openHttpURLConnection(request.url(), "PUT", request.signedHeaders(),
           CONTENT.getBytes(StandardCharsets.UTF_8));
       try {
@@ -4122,7 +4123,8 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
       try {
         assertEquals(HttpURLConnection.HTTP_PRECON_FAILED, retry.getResponseCode());
         try (InputStream error = retry.getErrorStream()) {
-          assertThat(IoUtils.toUtf8String(error)).contains("<Code>PreconditionFailed</Code>");
+          assertThat(IoUtils.toUtf8String(error)).contains("<Code>PreconditionFailed</Code>",
+              "<Condition>" + condition + "</Condition>");
         }
       } finally {
         retry.disconnect();

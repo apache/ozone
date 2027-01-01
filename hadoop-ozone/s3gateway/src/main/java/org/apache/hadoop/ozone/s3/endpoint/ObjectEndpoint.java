@@ -184,7 +184,12 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         throw os3Exception;
       }
 
-      throw S3ConditionalRequest.withWriteCondition(newError(bucketName, keyPath, ex), getHeaders());
+      OS3Exception error = newError(bucketName, keyPath, ex);
+      if (PRECOND_FAILED.getCode().equals(error.getCode())
+          || S3ErrorTable.CONDITIONAL_REQUEST_CONFLICT.getCode().equals(error.getCode())) {
+        throw S3ConditionalRequest.withWriteCondition(error, parsePutConditions(keyPath));
+      }
+      throw error;
     }
   }
 
@@ -257,10 +262,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         return ServerSideEncryption.withHeaders(Response.ok().status(HttpStatus.SC_OK).build(), sseHeaders);
       }
 
-      // SigV4 query authentication signs the query parameters and leaves the payload unsigned.
-      boolean presigned = signatureInfo.getVersion() == SignatureInfo.Version.V4 && !signatureInfo.isSignPayload();
-      S3ConditionalRequest.WriteConditions writeConditions = S3ConditionalRequest.parseWriteConditions(
-          getHeaders(), keyPath, presigned ? getContext().getUriInfo().getQueryParameters() : Map.of());
+      S3ConditionalRequest.WriteConditions writeConditions = parsePutConditions(keyPath);
 
       // Normal put object
       S3ChunkInputStreamInfo chunkInputStreamInfo = getS3ChunkInputStreamInfo(body,
@@ -340,6 +342,13 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         multiDigestInputStream.resetDigests();
       }
     }
+  }
+
+  private S3ConditionalRequest.WriteConditions parsePutConditions(String keyPath) {
+    // SigV4 query authentication signs the query parameters and leaves the payload unsigned.
+    boolean presigned = signatureInfo.getVersion() == SignatureInfo.Version.V4 && !signatureInfo.isSignPayload();
+    return S3ConditionalRequest.parseWriteConditions(
+        getHeaders(), keyPath, presigned ? getContext().getUriInfo().getQueryParameters() : Map.of());
   }
 
   static boolean isECEnabled(OzoneBucket bucket, ReplicationConfig replicationConfig) {

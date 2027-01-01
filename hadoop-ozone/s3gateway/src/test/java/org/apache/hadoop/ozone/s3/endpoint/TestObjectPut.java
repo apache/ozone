@@ -1721,6 +1721,16 @@ class TestObjectPut {
 
   @ParameterizedTest
   @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
+  void testPresignedPutQueryConditionFailureXml(String condition) throws Exception {
+    assertSucceeds(() -> putObject(CONTENT));
+    setPresignedPutCondition(condition, S3Consts.IF_MATCH_HEADER.equals(condition) ? "wrong-etag" : "*");
+    OS3Exception error = assertErrorResponse(S3ErrorTable.PRECOND_FAILED, () -> putObject("replacement"));
+    assertThat(error.toXml()).contains("<Condition>" + condition + "</Condition>");
+    assertKeyContent(bucket, KEY_NAME, CONTENT);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
   void testPresignedPutRejectsConflictingHeader(String header) throws Exception {
     setPresignedPutCondition(S3Consts.IF_NONE_MATCH_HEADER, "*");
     when(headers.getHeaderString(header)).thenReturn("\"other\"");
@@ -1944,6 +1954,23 @@ class TestObjectPut {
     OS3Exception error = assertErrorResponse(S3ErrorTable.CONDITIONAL_REQUEST_CONFLICT,
         () -> objectEndpoint.put(BUCKET_NAME, KEY_NAME, body));
     assertThat(error.toXml()).contains("<Condition>" + header + "</Condition>", "<Key>" + KEY_NAME + "</Key>");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
+  void testPresignedPutQueryConflictNamesConditionAndKey(String condition) throws Exception {
+    if (S3Consts.IF_MATCH_HEADER.equals(condition)) {
+      assertSucceeds(() -> putObject(CONTENT));
+    }
+    setPresignedPutCondition(condition, "*");
+    setPutRequestLength(CONTENT.length());
+    InputStream body = mock(InputStream.class);
+    when(body.read(any(byte[].class), anyInt(), anyInt()))
+        .thenThrow(new OMException(OMException.ResultCodes.ATOMIC_WRITE_CONFLICT));
+
+    OS3Exception error = assertErrorResponse(S3ErrorTable.CONDITIONAL_REQUEST_CONFLICT,
+        () -> objectEndpoint.put(BUCKET_NAME, KEY_NAME, body));
+    assertThat(error.toXml()).contains("<Condition>" + condition + "</Condition>", "<Key>" + KEY_NAME + "</Key>");
   }
 
   @Test

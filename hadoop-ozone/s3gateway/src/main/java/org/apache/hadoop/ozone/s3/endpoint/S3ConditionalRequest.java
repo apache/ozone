@@ -142,11 +142,20 @@ final class S3ConditionalRequest {
   }
 
   static OS3Exception withWriteCondition(OS3Exception error, HttpHeaders headers) {
+    return withWriteCondition(error, headers.getHeaderString(S3Consts.IF_MATCH_HEADER) != null,
+        headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER) != null);
+  }
+
+  static OS3Exception withWriteCondition(OS3Exception error, WriteConditions conditions) {
+    return withWriteCondition(error, conditions.hasIfMatch(), conditions.hasIfNoneMatch());
+  }
+
+  private static OS3Exception withWriteCondition(OS3Exception error, boolean ifMatch, boolean ifNoneMatch) {
     if (PRECOND_FAILED.getCode().equals(error.getCode())
         || CONDITIONAL_REQUEST_CONFLICT.getCode().equals(error.getCode())) {
-      if (headers.getHeaderString(S3Consts.IF_MATCH_HEADER) != null) {
+      if (ifMatch) {
         error.withCondition(S3Consts.IF_MATCH_HEADER);
-      } else if (headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER) != null) {
+      } else if (ifNoneMatch) {
         error.withCondition(S3Consts.IF_NONE_MATCH_HEADER);
       }
     }
