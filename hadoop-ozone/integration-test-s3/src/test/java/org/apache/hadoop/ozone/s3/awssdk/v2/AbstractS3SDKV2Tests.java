@@ -2839,10 +2839,46 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     S3Exception error = assertThrows(S3Exception.class, () -> s3Client.putObject(
         b -> b.bucket(bucketName).key(keyName).ifMatch(" ")
         .overrideConfiguration(this::captureErrorXml), fromString("content")));
+    assertEmptyIfMatchError(error);
+  }
+
+  @Test
+  public void testCopyEmptyIfMatchXmlNamesArgument() {
+    String bucketName = getBucketName();
+    String sourceKey = getKeyName("source");
+    String destinationKey = getKeyName("destination");
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key(sourceKey), fromString("content"));
+    S3Exception error = assertThrows(S3Exception.class, () -> s3Client.copyObject(b -> b
+        .sourceBucket(bucketName).sourceKey(sourceKey).destinationBucket(bucketName).destinationKey(destinationKey)
+        .ifMatch(" ").overrideConfiguration(this::captureErrorXml)));
+    assertEmptyIfMatchError(error);
+  }
+
+  @Test
+  public void testCompleteMultipartUploadEmptyIfMatchXmlNamesArgument() {
+    String bucketName = getBucketName();
+    String keyName = getKeyName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    String uploadId = s3Client.createMultipartUpload(b -> b.bucket(bucketName).key(keyName)).uploadId();
+    try {
+      String eTag = s3Client.uploadPart(b -> b.bucket(bucketName).key(keyName).uploadId(uploadId).partNumber(1),
+          fromString("content")).eTag();
+      S3Exception error = assertThrows(S3Exception.class, () -> s3Client.completeMultipartUpload(b -> b
+          .bucket(bucketName).key(keyName).uploadId(uploadId).ifMatch(" ").overrideConfiguration(this::captureErrorXml)
+          .multipartUpload(m -> m.parts(CompletedPart.builder().partNumber(1).eTag(eTag).build()))));
+      assertEmptyIfMatchError(error);
+    } finally {
+      s3Client.abortMultipartUpload(b -> b.bucket(bucketName).key(keyName).uploadId(uploadId));
+    }
+  }
+
+  private static void assertEmptyIfMatchError(S3Exception error) {
     assertEquals(400, error.statusCode());
-    assertEquals("InvalidRequest", error.awsErrorDetails().errorCode());
     assertThat(error.awsErrorDetails().rawResponse().asUtf8String())
-        .contains("<ArgumentName>If-Match</ArgumentName>");
+        .contains("<Code>InvalidArgument</Code>",
+            "<Message>If-Match header cannot be empty.</Message>",
+            "<ArgumentName>If-Match</ArgumentName>");
   }
 
   @Test
@@ -3160,10 +3196,7 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     s3Client.createBucket(b -> b.bucket(bucketName));
     S3Exception error = assertThrows(S3Exception.class, () -> s3Client.deleteObject(b -> b
         .bucket(bucketName).key(keyName).ifMatch(" ").overrideConfiguration(this::captureErrorXml)));
-    assertEquals(400, error.statusCode());
-    assertEquals("InvalidRequest", error.awsErrorDetails().errorCode());
-    assertThat(error.awsErrorDetails().rawResponse().asUtf8String())
-        .contains("<ArgumentName>If-Match</ArgumentName>");
+    assertEmptyIfMatchError(error);
   }
 
   @ParameterizedTest

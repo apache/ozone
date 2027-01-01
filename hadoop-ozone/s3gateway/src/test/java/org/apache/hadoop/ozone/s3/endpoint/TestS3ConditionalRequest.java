@@ -178,6 +178,42 @@ class TestS3ConditionalRequest {
   }
 
   @ParameterizedTest
+  @CsvSource({
+      "If-None-Match, *",
+      "If-Modified-Since, 'Wed, 01 Jan 2020 00:00:00 GMT'",
+      "If-Unmodified-Since, 'Wed, 01 Jan 2020 00:00:00 GMT'"
+  })
+  void testEmptyWriteIfMatchWithAnotherCondition(String name, String value) {
+    HttpHeaders headers = mock(HttpHeaders.class);
+    when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn(" ");
+    when(headers.getHeaderString(name)).thenReturn(value);
+    OS3Exception error = assertThrows(OS3Exception.class,
+        () -> S3ConditionalRequest.parseWriteConditions(headers, "key"));
+    assertEmptyIfMatchWithAnotherCondition(error);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "If-None-Match, *",
+      "x-amz-if-match-size, 1",
+      "x-amz-if-match-last-modified-time, 'Wed, 01 Jan 2020 00:00:00 GMT'"
+  })
+  void testEmptyDeleteIfMatchWithAnotherCondition(String name, String value) {
+    HttpHeaders headers = mock(HttpHeaders.class);
+    when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn(" ");
+    when(headers.getHeaderString(name)).thenReturn(value);
+    OS3Exception error = assertThrows(OS3Exception.class,
+        () -> S3ConditionalRequest.parseDeleteCondition(headers, "key"));
+    assertEmptyIfMatchWithAnotherCondition(error);
+  }
+
+  private static void assertEmptyIfMatchWithAnotherCondition(OS3Exception error) {
+    assertEquals("InvalidRequest", error.getCode());
+    assertEquals("If-Match header cannot be empty.", error.getErrorMessage());
+    assertThat(error.toXml()).contains("<ArgumentName>If-Match</ArgumentName>");
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {"", " "})
   void testEmptyWriteIfMatchNamesArgument(String value) {
     HttpHeaders headers = mock(HttpHeaders.class);
@@ -185,7 +221,7 @@ class TestS3ConditionalRequest {
     OS3Exception error = assertThrows(OS3Exception.class,
         () -> S3ConditionalRequest.parseWriteConditions(headers, "key"));
     assertEquals(400, error.getHttpCode());
-    assertEquals("InvalidRequest", error.getCode());
+    assertEquals("InvalidArgument", error.getCode());
     assertThat(error.toXml()).contains("<ArgumentName>If-Match</ArgumentName>");
   }
 
@@ -197,7 +233,7 @@ class TestS3ConditionalRequest {
     OS3Exception error = assertThrows(OS3Exception.class,
         () -> S3ConditionalRequest.parseDeleteCondition(headers, "key"));
     assertEquals(400, error.getHttpCode());
-    assertEquals("InvalidRequest", error.getCode());
+    assertEquals("InvalidArgument", error.getCode());
     assertThat(error.toXml()).contains("<ArgumentName>If-Match</ArgumentName>");
   }
 

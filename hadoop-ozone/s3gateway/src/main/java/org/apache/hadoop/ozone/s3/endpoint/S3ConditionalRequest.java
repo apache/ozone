@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.s3.endpoint;
 
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.ACCESS_DENIED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.CONDITIONAL_REQUEST_CONFLICT;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
@@ -214,11 +215,10 @@ final class S3ConditionalRequest {
       String keyPath) throws OS3Exception {
     String header = headers.getHeaderString(name);
     if (header != null && StringUtils.isBlank(header)) {
-      OS3Exception error = newError(INVALID_REQUEST, keyPath).withMessage(name + " header cannot be empty.");
       if (S3Consts.IF_MATCH_HEADER.equals(name)) {
-        error.withArgumentName(name);
+        throw emptyIfMatchError(headers, signedQuery, keyPath);
       }
-      throw error;
+      throw newError(INVALID_REQUEST, keyPath).withMessage(name + " header cannot be empty.");
     }
     List<String> values = signedQuery.get(name);
     if (values == null) {
@@ -234,13 +234,24 @@ final class S3ConditionalRequest {
     return value;
   }
 
+  private static OS3Exception emptyIfMatchError(HttpHeaders headers, Map<String, List<String>> signedQuery,
+      String keyPath) {
+    boolean hasOtherCondition = headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER) != null
+        || headers.getHeaderString(S3Consts.IF_MODIFIED_SINCE_HEADER) != null
+        || headers.getHeaderString(S3Consts.IF_UNMODIFIED_SINCE_HEADER) != null
+        || headers.getHeaderString("x-amz-if-match-size") != null
+        || headers.getHeaderString("x-amz-if-match-last-modified-time") != null
+        || signedQuery.containsKey(S3Consts.IF_MATCH_HEADER)
+        || signedQuery.containsKey(S3Consts.IF_NONE_MATCH_HEADER);
+    return newError(hasOtherCondition ? INVALID_REQUEST : INVALID_ARGUMENT, keyPath)
+        .withArgumentName(S3Consts.IF_MATCH_HEADER).withMessage("If-Match header cannot be empty.");
+  }
+
   static DeleteCondition parseDeleteCondition(HttpHeaders headers, String keyPath)
       throws OS3Exception {
     String ifMatch = headers.getHeaderString(S3Consts.IF_MATCH_HEADER);
     if (ifMatch != null && StringUtils.isBlank(ifMatch)) {
-      OS3Exception ex = newError(INVALID_REQUEST, keyPath).withArgumentName(S3Consts.IF_MATCH_HEADER);
-      ex.setErrorMessage("If-Match header cannot be empty.");
-      throw ex;
+      throw emptyIfMatchError(headers, Map.of(), keyPath);
     }
     return new DeleteCondition(ifMatch);
   }

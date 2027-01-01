@@ -1731,6 +1731,17 @@ class TestObjectPut {
 
   @ParameterizedTest
   @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
+  void testPresignedPutWithEmptyIfMatchHeader(String condition) throws Exception {
+    setPresignedPutCondition(condition, S3Consts.IF_MATCH_HEADER.equals(condition) ? "etag" : "*");
+    when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn(" ");
+    OS3Exception error = assertErrorResponse(INVALID_REQUEST, () -> putObject(CONTENT));
+    assertEquals("If-Match header cannot be empty.", error.getErrorMessage());
+    assertThat(error.toXml()).contains("<ArgumentName>If-Match</ArgumentName>");
+    assertKeyWasNotCommitted();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
   void testPresignedPutRejectsConflictingHeader(String header) throws Exception {
     setPresignedPutCondition(S3Consts.IF_NONE_MATCH_HEADER, "*");
     when(headers.getHeaderString(header)).thenReturn("\"other\"");
@@ -1850,12 +1861,12 @@ class TestObjectPut {
   }
 
   @Test
-  void testBlankIfMatchInvalidRequest() throws Exception {
+  void testBlankIfMatchInvalidArgument() throws Exception {
     when(headers.getHeaderString("If-Match")).thenReturn(" ");
 
     OS3Exception ex = assertErrorResponse(
-        INVALID_REQUEST, () -> putObject(CONTENT));
-    assertThat(ex.getErrorMessage()).contains("If-Match header cannot be empty");
+        INVALID_ARGUMENT, () -> putObject(CONTENT));
+    assertThat(ex.getErrorMessage()).isEqualTo("If-Match header cannot be empty.");
     assertThat(ex.toXml()).contains("<ArgumentName>If-Match</ArgumentName>");
   }
 
