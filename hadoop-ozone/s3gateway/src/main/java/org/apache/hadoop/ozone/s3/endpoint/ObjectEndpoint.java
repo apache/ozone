@@ -929,6 +929,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       S3Owner.verifyBucketOwnerCondition(getHeaders(), bucket, ozoneBucket.getOwner());
 
       for (CompleteMultipartUploadRequest.Part part : partList) {
+        if (part.getETag() == null) {
+          throw newError(MALFORMED_XML, key);
+        }
         if (partsMap.put(part.getPartNumber(), stripQuotes(part.getETag())) != null) {
           throw newError(INVALID_PART_ORDER, key);
         }

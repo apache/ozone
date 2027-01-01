@@ -322,4 +322,15 @@ public class TestMultipartUploadComplete {
     assertErrorResponse(MALFORMED_XML,
         () -> rest.completeMultipartUpload(OzoneConsts.S3_BUCKET, key, request));
   }
+
+  @Test
+  public void testMultipartMissingETagError() throws Exception {
+    String key = UUID.randomUUID().toString();
+    String uploadID = initiateMultipartUpload(key);
+    Part part = uploadPart(rest, OzoneConsts.S3_BUCKET, key, 1, uploadID, "Multipart Upload 1");
+    part.setETag(null);
+
+    assertErrorResponse(MALFORMED_XML,
+        () -> completeMultipartUpload(rest, OzoneConsts.S3_BUCKET, key, uploadID, singletonList(part)));
+  }
 }
