@@ -54,6 +54,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -73,7 +75,11 @@ import org.apache.hadoop.hdds.client.ReplicationFactor;
 import org.apache.hadoop.hdds.client.ReplicationType;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.SafeModeRuleStatusProto;
+import org.apache.hadoop.hdds.scm.node.SCMNodeManager;
+import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.server.http.HttpConfig;
+import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.ozone.test.HddsWhiteboxTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -149,7 +155,7 @@ class TestLocalOzoneCluster {
         conf.get(OZONE_SERVER_DEFAULT_REPLICATION_TYPE_KEY));
     assertFalse(conf.getBoolean(HDDS_CONTAINER_RATIS_ENABLED_KEY, true));
     assertFalse(conf.getBoolean(HDDS_SCM_SAFEMODE_PIPELINE_CREATION, true));
-    assertEquals(2, conf.getInt(HDDS_SCM_SAFEMODE_MIN_DATANODE, 0));
+    assertEquals(1, conf.getInt(HDDS_SCM_SAFEMODE_MIN_DATANODE, 0));
     assertTrue(conf.get(OZONE_SCM_CLIENT_ADDRESS_KEY).endsWith(":9860"));
     assertTrue(conf.get(OZONE_OM_ADDRESS_KEY).endsWith(":9862"));
     assertTrue(conf.get(OZONE_S3G_HTTP_ADDRESS_KEY).endsWith(":9878"));
@@ -806,6 +812,34 @@ class TestLocalOzoneCluster {
   }
 
   @Test
+  void configuredMinimumOneDatanodeIsAcceptedWithMultipleDatanodes() throws Exception {
+    OzoneConfiguration seed = new OzoneConfiguration();
+    seed.set(HDDS_SCM_SAFEMODE_MIN_DATANODE, "1", "test-ozone-site.xml");
+    LocalOzoneClusterConfig config = LocalOzoneClusterConfig.builder(tempDir.resolve("local-ozone"))
+        .setDatanodes(3)
+        .build();
+
+    try (LocalOzoneCluster cluster = new LocalOzoneCluster(config, seed)) {
+      assertEquals(1, cluster.prepareConfiguration().getConfiguration().getInt(HDDS_SCM_SAFEMODE_MIN_DATANODE, 0));
+    }
+  }
+
+  @Test
+  void configuredMinimumDatanodesAboveOneIsRejectedEvenWhenMatchingDatanodeCount() {
+    OzoneConfiguration seed = new OzoneConfiguration();
+    seed.set(HDDS_SCM_SAFEMODE_MIN_DATANODE, "2", "test-ozone-site.xml");
+    LocalOzoneClusterConfig config = LocalOzoneClusterConfig.builder(tempDir.resolve("local-ozone"))
+        .setDatanodes(2)
+        .build();
+
+    IOException error = assertPrepareFails(config, seed);
+
+    assertMessageContains(error, "ozone local requires " + HDDS_SCM_SAFEMODE_MIN_DATANODE + "=1");
+    assertMessageContains(error, "but it is set to 2");
+    assertMessageContains(error, "test-ozone-site.xml");
+  }
+
+  @Test
   void conflictingDurationIsRejected() {
     OzoneConfiguration seed = new OzoneConfiguration();
     seed.set(HDDS_HEARTBEAT_INTERVAL, "30s", "test-ozone-site.xml");
@@ -877,6 +911,35 @@ class TestLocalOzoneCluster {
 
     assertMessageContains(error, "only 1 of 3 datanodes have registered");
     assertMessageContains(error, "Ozone cluster");
+  }
+
+  @Test
+  void readinessWaitsForAllDatanodesAfterScmLeavesSafeMode() throws Exception {
+    StorageContainerManager scm = mock(StorageContainerManager.class);
+    OzoneManager om = mock(OzoneManager.class);
+    SCMNodeManager nodeManager = mock(SCMNodeManager.class);
+    when(scm.checkLeader()).thenReturn(true);
+    when(om.isLeaderReady()).thenReturn(true);
+    when(scm.isInSafeMode()).thenReturn(false);
+    when(scm.getScmNodeManager()).thenReturn(nodeManager);
+    when(nodeManager.getAllNodeCount()).thenReturn(1);
+    LocalOzoneClusterConfig config = LocalOzoneClusterConfig.builder(tempDir.resolve("local-ozone"))
+        .setDatanodes(3)
+        .build();
+
+    try (LocalOzoneCluster cluster = newCluster(config)) {
+      HddsWhiteboxTestUtils.setInternalState(cluster, "scm", scm);
+      HddsWhiteboxTestUtils.setInternalState(cluster, "om", om);
+      TimeoutException error = assertThrows(TimeoutException.class,
+          () -> LocalOzoneCluster.waitForReadiness(() -> cluster.clusterReadinessBlocker(),
+              "Ozone cluster", Duration.ZERO));
+
+      assertMessageContains(error, "only 1 of 3 datanodes have registered");
+      when(nodeManager.getAllNodeCount()).thenReturn(3);
+      assertNull(cluster.clusterReadinessBlocker());
+      LocalOzoneCluster.waitForReadiness(() -> cluster.clusterReadinessBlocker(),
+          "Ozone cluster", Duration.ZERO);
+    }
   }
 
   @Test

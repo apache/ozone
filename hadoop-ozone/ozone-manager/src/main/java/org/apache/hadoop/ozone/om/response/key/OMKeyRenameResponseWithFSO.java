@@ -39,18 +39,22 @@ public class OMKeyRenameResponseWithFSO extends OMKeyRenameResponse {
   private OmKeyInfo fromKeyParent;
   private OmKeyInfo toKeyParent;
   private OmBucketInfo bucketInfo;
+  private long volumeId;
+  private long bucketId;
 
   @SuppressWarnings("checkstyle:ParameterNumber")
   public OMKeyRenameResponseWithFSO(@Nonnull OMResponse omResponse,
       String fromDBKey, String toDBKey, OmKeyInfo fromKeyParent,
       OmKeyInfo toKeyParent, @Nonnull OmKeyInfo renameKeyInfo,
       OmBucketInfo bucketInfo,
-      boolean isRenameDirectory, BucketLayout bucketLayout) {
+      boolean isRenameDirectory, BucketLayout bucketLayout, long volumeId, long bucketId) {
     super(omResponse, fromDBKey, toDBKey, renameKeyInfo, bucketLayout);
     this.isRenameDirectory = isRenameDirectory;
     this.fromKeyParent = fromKeyParent;
     this.toKeyParent = toKeyParent;
     this.bucketInfo = bucketInfo;
+    this.volumeId = volumeId;
+    this.bucketId = bucketId;
   }
 
   /**
@@ -65,10 +69,6 @@ public class OMKeyRenameResponseWithFSO extends OMKeyRenameResponse {
   @Override
   public void addToDBBatch(OMMetadataManager omMetadataManager,
                            BatchOperation batchOperation) throws IOException {
-    long volumeId = omMetadataManager.getVolumeId(
-        getRenameKeyInfo().getVolumeName());
-    long bucketId = omMetadataManager.getBucketId(
-        getRenameKeyInfo().getVolumeName(), getRenameKeyInfo().getBucketName());
     if (isRenameDirectory) {
       omMetadataManager.getDirectoryTable().deleteWithBatch(batchOperation,
               getFromKeyName());
@@ -90,12 +90,10 @@ public class OMKeyRenameResponseWithFSO extends OMKeyRenameResponse {
     addToSnapshotRenamedTable(omMetadataManager, batchOperation, getRenameKeyInfo(), fromTable, getFromKeyName());
 
     if (fromKeyParent != null) {
-      addDirToDBBatch(omMetadataManager, fromKeyParent,
-          volumeId, bucketId, batchOperation);
+      addDirToDBBatch(omMetadataManager, fromKeyParent, batchOperation);
     }
     if (toKeyParent != null) {
-      addDirToDBBatch(omMetadataManager, toKeyParent,
-          volumeId, bucketId, batchOperation);
+      addDirToDBBatch(omMetadataManager, toKeyParent, batchOperation);
     }
     if (bucketInfo != null) {
       String dbBucketKey =
@@ -112,7 +110,7 @@ public class OMKeyRenameResponseWithFSO extends OMKeyRenameResponse {
   }
 
   private void addDirToDBBatch(OMMetadataManager metadataManager,
-      OmKeyInfo keyInfo, long volumeId, long bucketId, BatchOperation batch)
+      OmKeyInfo keyInfo, BatchOperation batch)
       throws IOException {
     String dbKey = metadataManager.getOzonePathKey(volumeId, bucketId,
         keyInfo.getParentObjectID(), keyInfo.getFileName());
