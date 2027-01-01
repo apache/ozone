@@ -29,11 +29,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
-import io.opentelemetry.api.trace.Span;
-import io.opentelemetry.api.trace.SpanContext;
-import io.opentelemetry.api.trace.TraceFlags;
-import io.opentelemetry.api.trace.TraceState;
-import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -59,7 +54,11 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandResponseProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.XceiverClientProtocolServiceGrpc;
+import org.apache.hadoop.hdds.scm.PooledGrpcStreams.CallerRunsReplyFuture;
+import org.apache.hadoop.hdds.scm.PooledGrpcStreams.PooledStream;
 import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
+import org.apache.hadoop.hdds.tracing.InMemorySpanCollectorForTesting;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ozone.common.utils.BufferUtils;
 import org.apache.ozone.test.GenericTestUtils;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
@@ -230,7 +229,7 @@ class TestXceiverClientGrpcCallerRuns {
   void asyncCallCompletesWithoutWaiter() throws Exception {
     CompletableFuture<ContainerCommandResponseProto> future =
         client.sendCommandAsync(readContainer()).getResponse();
-    assertThat(future).isNotInstanceOf(XceiverClientGrpc.CallerRunsReplyFuture.class);
+    assertThat(future).isNotInstanceOf(CallerRunsReplyFuture.class);
     // a plain future's get runs no queued work: the reply arrives on gRPC's executor
     assertEquals(ContainerProtos.Result.SUCCESS, future.get(30, TimeUnit.SECONDS).getResult());
     // the call used a stream of its own, ended with the call and never pooled
@@ -241,7 +240,7 @@ class TestXceiverClientGrpcCallerRuns {
 
   @Test
   void callbacksRunDirectlyAfterWaiterLeft() throws Exception {
-    XceiverClientGrpc.CallerRunsReplyFuture future = new XceiverClientGrpc.CallerRunsReplyFuture();
+    CallerRunsReplyFuture future = new CallerRunsReplyFuture();
     AtomicReference<Thread> ranOn = new AtomicReference<>();
     future.execute(() -> ranOn.set(Thread.currentThread()));
     assertThrows(TimeoutException.class, () -> future.get(10, TimeUnit.MILLISECONDS));
@@ -262,7 +261,7 @@ class TestXceiverClientGrpcCallerRuns {
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void completionOnAnotherThreadWakesTheWaiter(boolean success) throws Exception {
-    XceiverClientGrpc.CallerRunsReplyFuture future = new XceiverClientGrpc.CallerRunsReplyFuture();
+    CallerRunsReplyFuture future = new CallerRunsReplyFuture();
     future.setDeadline(System.nanoTime() + TimeUnit.MINUTES.toNanos(10), () -> { });
     CompletableFuture<Object> result = new CompletableFuture<>();
     Thread waiter = new Thread(() -> {
@@ -430,15 +429,15 @@ class TestXceiverClientGrpcCallerRuns {
 
   @Test
   void abandonedRequestDoesNotCancelTheNextRequestOnTheStream() throws Exception {
-    XceiverClientGrpc.PooledStream stream = new XceiverClientGrpc.PooledStream(null);
+    PooledStream stream = new PooledStream(null);
     @SuppressWarnings("unchecked")
     ClientCallStreamObserver<ContainerCommandRequestProto> call = mock(ClientCallStreamObserver.class);
     stream.beforeStart(call);
-    XceiverClientGrpc.CallerRunsReplyFuture first = new XceiverClientGrpc.CallerRunsReplyFuture();
+    CallerRunsReplyFuture first = new CallerRunsReplyFuture();
     stream.send(readContainer(), client.new ReplyObserver(readContainer(), dn, first, 0), first, System.nanoTime());
     // the reply to the first request returned the stream to the pool and the next request leased it,
     // before the first request's future was completed
-    XceiverClientGrpc.CallerRunsReplyFuture next = new XceiverClientGrpc.CallerRunsReplyFuture();
+    CallerRunsReplyFuture next = new CallerRunsReplyFuture();
     stream.send(readContainer(), client.new ReplyObserver(readContainer(), dn, next, 0), next,
         System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
 
@@ -452,7 +451,7 @@ class TestXceiverClientGrpcCallerRuns {
 
   @Test
   void replyWithoutARequestDropsTheStream() {
-    XceiverClientGrpc.PooledStream stream = new XceiverClientGrpc.PooledStream(null);
+    PooledStream stream = new PooledStream(null);
     @SuppressWarnings("unchecked")
     ClientCallStreamObserver<ContainerCommandRequestProto> call = mock(ClientCallStreamObserver.class);
     stream.beforeStart(call);
@@ -560,9 +559,8 @@ class TestXceiverClientGrpcCallerRuns {
 
   @Test
   void tracedCommandsUseStreamPerCall() throws Exception {
-    SpanContext context = SpanContext.create("0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331",
-        TraceFlags.getSampled(), TraceState.getDefault());
-    try (Scope ignored = Span.wrap(context).makeCurrent()) {
+    try (InMemorySpanCollectorForTesting ignored = InMemorySpanCollectorForTesting.install("client");
+         TracingUtil.TraceCloseable span = TracingUtil.createActivatedSpan("test")) {
       for (int i = 0; i < 3; i++) {
         CountDownLatch reply = holdReply();
         CompletableFuture<ContainerCommandResponseProto> future =
@@ -601,13 +599,13 @@ class TestXceiverClientGrpcCallerRuns {
   @Test
   void requestOnAStreamThatEndedAfterTheLeaseFailsAtOnce() throws Exception {
     final int permits = client.getAvailablePermits();
-    XceiverClientGrpc.PooledStream stream = new XceiverClientGrpc.PooledStream(null);
+    PooledStream stream = new PooledStream(null);
     @SuppressWarnings("unchecked")
     ClientCallStreamObserver<ContainerCommandRequestProto> call = mock(ClientCallStreamObserver.class);
     stream.beforeStart(call);
     // the connection broke after the stream was leased, before the request was attached to it
     stream.onError(Status.UNAVAILABLE.withDescription("connection reset").asRuntimeException());
-    XceiverClientGrpc.CallerRunsReplyFuture future = new XceiverClientGrpc.CallerRunsReplyFuture();
+    CallerRunsReplyFuture future = new CallerRunsReplyFuture();
     XceiverClientGrpc.ReplyObserver reply = client.new ReplyObserver(readContainer(), dn, future, 0);
 
     stream.send(readContainer(), reply, future, System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
