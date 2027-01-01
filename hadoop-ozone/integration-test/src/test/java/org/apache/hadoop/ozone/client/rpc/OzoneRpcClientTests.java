@@ -110,7 +110,6 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.RandomUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.hdds.client.DefaultReplicationConfig;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
@@ -3509,10 +3508,9 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
       // Upload part
       byte[] data = generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte) 1);
-      Pair<String, String> partNameAndETag = uploadPart(bucket, keyName2,
-          uploadId, 1, data);
+      OmMultipartCommitUploadPartInfo partNameAndETag = uploadPart(bucket, keyName2, uploadId, 1, data);
       Map<Integer, String> eTagsMaps = new TreeMap<>();
-      eTagsMaps.put(1, partNameAndETag.getValue());
+      eTagsMaps.put(1, partNameAndETag.getETag());
 
       // Complete multipart upload request
       completeMultipartUpload(bucket2, keyName2, uploadId, eTagsMaps);
@@ -3677,13 +3675,11 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Upload Parts
     Map<Integer, String> eTagsMaps = new TreeMap<>();
     // Uploading part 1 with less than min size
-    Pair<String, String> partNameAndETag = uploadPart(bucket, keyName,
-        uploadID, 1, "data".getBytes(UTF_8));
-    eTagsMaps.put(1, partNameAndETag.getValue());
+    OmMultipartCommitUploadPartInfo partNameAndETag = uploadPart(bucket, keyName, uploadID, 1, "data".getBytes(UTF_8));
+    eTagsMaps.put(1, partNameAndETag.getETag());
 
-    partNameAndETag = uploadPart(bucket, keyName, uploadID, 2,
-        "data".getBytes(UTF_8));
-    eTagsMaps.put(2, partNameAndETag.getValue());
+    partNameAndETag = uploadPart(bucket, keyName, uploadID, 2, "data".getBytes(UTF_8));
+    eTagsMaps.put(2, partNameAndETag.getETag());
 
 
     // Complete multipart upload
@@ -3966,10 +3962,10 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Initiate and upload part
     String uploadID = initiateMultipartUpload(bucket, keyName, anyReplication());
     byte[] data = generateData(5 * 1024 * 1024, (byte) 97);
-    Pair<String, String> partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
+    OmMultipartCommitUploadPartInfo partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
-    partsMap.put(1, partInfo.getValue());
+    partsMap.put(1, partInfo.getETag());
 
     // Complete with If-None-Match semantics (key doesn't exist, should succeed)
     OmMultipartUploadCompleteInfo result = bucket.completeMultipartUpload(
@@ -4002,10 +3998,10 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Initiate and upload part for same key
     String uploadID = initiateMultipartUpload(bucket, keyName, anyReplication());
     byte[] data = generateData(5 * 1024 * 1024, (byte) 97);
-    Pair<String, String> partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
+    OmMultipartCommitUploadPartInfo partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
-    partsMap.put(1, partInfo.getValue());
+    partsMap.put(1, partInfo.getETag());
 
     // Complete with If-None-Match semantics (key exists, should fail)
     OMException omEx = assertThrows(OMException.class,
@@ -4034,10 +4030,10 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Initiate and upload part for same key
     String uploadID = initiateMultipartUpload(bucket, keyName, anyReplication());
     byte[] data = generateData(5 * 1024 * 1024, (byte) 97);
-    Pair<String, String> partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
+    OmMultipartCommitUploadPartInfo partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
-    partsMap.put(1, partInfo.getValue());
+    partsMap.put(1, partInfo.getETag());
 
     // Complete with If-Match semantics (ETag matches, should succeed)
     OmMultipartUploadCompleteInfo result = bucket.completeMultipartUpload(
@@ -4065,10 +4061,10 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Initiate and upload part for same key
     String uploadID = initiateMultipartUpload(bucket, keyName, anyReplication());
     byte[] data = generateData(5 * 1024 * 1024, (byte) 97);
-    Pair<String, String> partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
+    OmMultipartCommitUploadPartInfo partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
-    partsMap.put(1, partInfo.getValue());
+    partsMap.put(1, partInfo.getETag());
 
     // Complete with If-Match semantics (wrong ETag, should fail)
     OMException omEx = assertThrows(OMException.class,
@@ -4092,10 +4088,10 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // Initiate and upload part (key doesn't exist)
     String uploadID = initiateMultipartUpload(bucket, keyName, anyReplication());
     byte[] data = generateData(5 * 1024 * 1024, (byte) 97);
-    Pair<String, String> partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
+    OmMultipartCommitUploadPartInfo partInfo = uploadPart(bucket, keyName, uploadID, 1, data);
 
     Map<Integer, String> partsMap = new LinkedHashMap<>();
-    partsMap.put(1, partInfo.getValue());
+    partsMap.put(1, partInfo.getETag());
 
     // Complete with If-Match on non-existent key (should fail)
     OMException omEx = assertThrows(OMException.class,
@@ -4153,17 +4149,17 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
     Map<Integer, String> partsMap = new TreeMap<>();
     String uploadID = initiateMultipartUpload(bucket, keyName, replication);
-    Pair<String, String> partNameAndETag1 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag1 = uploadPart(bucket, keyName,
         uploadID, 1, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(1, partNameAndETag1.getKey());
+    partsMap.put(1, partNameAndETag1.getPartName());
 
-    Pair<String, String> partNameAndETag2 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag2 = uploadPart(bucket, keyName,
         uploadID, 2, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(2, partNameAndETag2.getKey());
+    partsMap.put(2, partNameAndETag2.getPartName());
 
-    Pair<String, String> partNameAndETag3 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag3 = uploadPart(bucket, keyName,
         uploadID, 3, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(3, partNameAndETag3.getKey());
+    partsMap.put(3, partNameAndETag3.getPartName());
 
     OzoneMultipartUploadPartListParts ozoneMultipartUploadPartListParts =
         bucket.listParts(keyName, uploadID, 0, 3);
@@ -4204,17 +4200,17 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
 
     Map<Integer, String> partsMap = new TreeMap<>();
     String uploadID = initiateMultipartUpload(bucket, keyName, replication);
-    Pair<String, String> partNameAndETag1 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag1 = uploadPart(bucket, keyName,
         uploadID, 1, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(1, partNameAndETag1.getKey());
+    partsMap.put(1, partNameAndETag1.getPartName());
 
-    Pair<String, String> partNameAndETag2 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag2 = uploadPart(bucket, keyName,
         uploadID, 2, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(2, partNameAndETag2.getKey());
+    partsMap.put(2, partNameAndETag2.getPartName());
 
-    Pair<String, String> partNameAndETag3 = uploadPart(bucket, keyName,
+    OmMultipartCommitUploadPartInfo partNameAndETag3 = uploadPart(bucket, keyName,
         uploadID, 3, generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, (byte)97));
-    partsMap.put(3, partNameAndETag3.getKey());
+    partsMap.put(3, partNameAndETag3.getPartName());
 
     OzoneMultipartUploadPartListParts ozoneMultipartUploadPartListParts =
         bucket.listParts(keyName, uploadID, 0, 2);
@@ -4643,20 +4639,18 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     // than 5mb
     int length = 0;
     byte[] data = generateData(OzoneConsts.OM_MULTIPART_MIN_SIZE, val);
-    Pair<String, String> partNameAndEtag = uploadPart(bucket, keyName, uploadID,
-        1, data);
-    partsMap.put(1, partNameAndEtag.getValue());
+    OmMultipartCommitUploadPartInfo partNameAndEtag = uploadPart(bucket, keyName, uploadID, 1, data);
+    partsMap.put(1, partNameAndEtag.getETag());
     length += data.length;
 
 
     partNameAndEtag = uploadPart(bucket, keyName, uploadID, 2, data);
-    partsMap.put(2, partNameAndEtag.getValue());
+    partsMap.put(2, partNameAndEtag.getETag());
     length += data.length;
 
     String part3 = UUID.randomUUID().toString();
-    partNameAndEtag = uploadPart(bucket, keyName, uploadID, 3, part3.getBytes(
-        UTF_8));
-    partsMap.put(3, partNameAndEtag.getValue());
+    partNameAndEtag = uploadPart(bucket, keyName, uploadID, 3, part3.getBytes(UTF_8));
+    partsMap.put(3, partNameAndEtag.getETag());
     length += part3.getBytes(UTF_8).length;
 
     // Complete multipart upload request
@@ -4730,7 +4724,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     return uploadID;
   }
 
-  private Pair<String, String> uploadPart(OzoneBucket bucket, String keyName,
+  private OmMultipartCommitUploadPartInfo uploadPart(OzoneBucket bucket, String keyName,
                                           String uploadID, int partNumber,
                                           byte[] data) throws Exception {
     OzoneOutputStream ozoneOutputStream = bucket.createMultipartKey(keyName,
@@ -4747,8 +4741,7 @@ abstract class OzoneRpcClientTests extends OzoneTestBase {
     assertNotNull(omMultipartCommitUploadPartInfo);
     assertNotNull(omMultipartCommitUploadPartInfo.getETag());
     assertNotNull(omMultipartCommitUploadPartInfo.getPartName());
-    return Pair.of(omMultipartCommitUploadPartInfo.getPartName(),
-        omMultipartCommitUploadPartInfo.getETag());
+    return omMultipartCommitUploadPartInfo;
 
   }
 

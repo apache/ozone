@@ -17,10 +17,9 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
-import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Sets;
 import java.io.InputStream;
 import java.util.Set;
+import java.util.stream.Collectors;
 import javax.ws.rs.core.Response;
 import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 
@@ -39,7 +38,7 @@ import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
  */
 class BucketOperationNotImplementedHandler extends BucketOperationHandler {
 
-  private static final Set<String> SUBRESOURCES = ImmutableSet.of(
+  private static final Set<String> SUBRESOURCES = Set.of(
       QueryParams.ABAC, QueryParams.ACCELERATE, QueryParams.ANALYTICS, QueryParams.CORS, QueryParams.DELETE,
       QueryParams.ENCRYPTION, QueryParams.INTELLIGENT_TIERING, QueryParams.INVENTORY, QueryParams.LOGGING,
       QueryParams.METADATA_ANNOTATION_TABLE, QueryParams.METADATA_CONFIGURATION, QueryParams.METADATA_INVENTORY_TABLE,
@@ -49,8 +48,9 @@ class BucketOperationNotImplementedHandler extends BucketOperationHandler {
       QueryParams.VERSIONING, QueryParams.VERSIONS, QueryParams.WEBSITE);
 
   // ListObjectVersions is implemented by BucketEndpoint
-  private static final Set<String> GET_SUBRESOURCES =
-      Sets.difference(SUBRESOURCES, ImmutableSet.of(QueryParams.VERSIONS)).immutableCopy();
+  private static final Set<String> GET_SUBRESOURCES = SUBRESOURCES.stream()
+      .filter(s -> !QueryParams.VERSIONS.equals(s))
+      .collect(Collectors.toUnmodifiableSet());
 
   @Override
   Response handleGetRequest(S3RequestContext context, String bucketName) {

@@ -99,7 +99,6 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   private volatile OzoneManagerDoubleBuffer ozoneManagerDoubleBuffer;
   private final ExecutorService executorService;
   private final ExecutorService installSnapshotExecutor;
-  private final boolean isTracingEnabled;
   private final AtomicInteger statePausedCount = new AtomicInteger(0);
   private final Object applyTransactionMonitor = new Object();
   private volatile boolean applyTransactionPaused = false;
@@ -121,9 +120,7 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
 
   private final NettyMetrics nettyMetrics;
 
-  public OzoneManagerStateMachine(OzoneManagerRatisServer ratisServer,
-      boolean isTracingEnabled) throws IOException {
-    this.isTracingEnabled = isTracingEnabled;
+  public OzoneManagerStateMachine(OzoneManagerRatisServer ratisServer) throws IOException {
     this.ozoneManager = ratisServer.getOzoneManager();
 
     loadSnapshotInfoFromDB();
@@ -150,7 +147,6 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       RequestHandler handler,
       ExecutorService executorService,
       NettyMetrics nettyMetrics) {
-    this.isTracingEnabled = false;
     this.ozoneManager = ozoneManager;
     this.threadPrefix = "";
     this.ozoneManagerDoubleBuffer = doubleBuffer;
@@ -600,7 +596,6 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
         .setMaxUnFlushedTransactionCount(maxUnFlushedTransactionCount)
         .setThreadPrefix(threadPrefix)
         .setS3SecretManager(ozoneManager.getS3SecretManager())
-        .enableTracing(isTracingEnabled)
         .build()
         .start();
   }

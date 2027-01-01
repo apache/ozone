@@ -33,7 +33,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
@@ -342,9 +341,9 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         // and local ID with omKeyInfo blocks'.
         // Otherwise, it causes data loss once those shared blocks are added
         // to deletedTable and processed by KeyDeletingService for deletion.
-        Pair<Map<OmKeyInfo, List<OmKeyLocationInfo>>, Integer> filteredUsedBlockCnt =
+        FilteredBlocks filteredBlocks =
             filterOutBlocksStillInUse(omKeyInfo, oldVerKeyInfo);
-        Map<OmKeyInfo, List<OmKeyLocationInfo>> blocks = filteredUsedBlockCnt.getLeft();
+        Map<OmKeyInfo, List<OmKeyLocationInfo>> blocks = filteredBlocks.blocks();
         correctedSpace -= blocks.entrySet().stream().mapToLong(filteredKeyBlocks ->
             filteredKeyBlocks.getValue().stream().mapToLong(block -> QuotaUtil.getReplicatedSize(
                 block.getLength(), filteredKeyBlocks.getKey().getReplicationConfig())).sum()).sum();
@@ -367,7 +366,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         // Subtract the size of blocks to be overwritten.
         omBucketInfo.decrUsedNamespace(totalNamespace, true);
         // Subtract the used namespace of empty overwritten keys.
-        omBucketInfo.decrUsedNamespace(filteredUsedBlockCnt.getRight(), false);
+        omBucketInfo.decrUsedNamespace(filteredBlocks.emptyKeysRemoved(), false);
         omBucketInfo.decrUsedBytes(totalSize, true);
         omBucketInfo.incrUsedNamespace(1L);
       } else {

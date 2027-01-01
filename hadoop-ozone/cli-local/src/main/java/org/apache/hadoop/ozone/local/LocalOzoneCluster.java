@@ -69,6 +69,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.OZONE_RATIS_SNAPSHOT_DIR;
 import static org.apache.hadoop.ozone.common.Storage.StorageState.INITIALIZED;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_DB_DIRS;
+import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_HTTPS_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_HTTPS_BIND_HOST_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_HTTP_ADDRESS_KEY;
@@ -180,6 +181,7 @@ public final class LocalOzoneCluster implements LocalOzoneRuntime {
   private static final String OM_HTTP_PORT_KEY = "om.http";
   private static final String OM_HTTPS_PORT_KEY = "om.https";
   private static final String OM_RATIS_PORT_KEY = "om.ratis";
+  private static final String OM_GRPC_PORT_KEY = "om.grpc";
   private static final String S3G_HTTP_PORT_KEY = "s3g.http";
   private static final String S3G_WEBADMIN_HTTP_PORT_KEY = "s3g.web.http";
   private static final String RECON_HTTP_PORT_KEY = "recon.http";
@@ -480,7 +482,9 @@ public final class LocalOzoneCluster implements LocalOzoneRuntime {
     // datanode registration and safe-mode exit.
     setLocalOverrideDuration(conf, HDDS_HEARTBEAT_INTERVAL, "1s");
     setLocalOverride(conf, HDDS_SCM_SAFEMODE_PIPELINE_CREATION, false);
-    setLocalOverride(conf, HDDS_SCM_SAFEMODE_MIN_DATANODE, config.getDatanodes());
+    // STAND_ALONE/ONE needs one datanode. A minimum of three or more also makes SCM require RATIS/THREE
+    // pipelines, which this runtime does not create. Readiness still waits for every configured datanode.
+    setLocalOverride(conf, HDDS_SCM_SAFEMODE_MIN_DATANODE, 1);
     setLocalOverrideDuration(conf, OZONE_OM_RATIS_MINIMUM_TIMEOUT_KEY,
         LOCAL_RATIS_RPC_TIMEOUT_SECONDS + "s");
     setLocalOverrideDuration(conf, HDDS_SCM_WAIT_TIME_AFTER_SAFE_MODE_EXIT, "3s");
@@ -684,6 +688,7 @@ public final class LocalOzoneCluster implements LocalOzoneRuntime {
         OM_HTTPS_PORT_KEY, 0);
     int omRatisPort = reservePort(portAllocator, persistedPorts,
         OM_RATIS_PORT_KEY, 0);
+    int omGrpcPort = reservePort(portAllocator, persistedPorts, OM_GRPC_PORT_KEY, 0);
 
     conf.set(OZONE_OM_ADDRESS_KEY, address(config.getHost(), omRpcPort));
     conf.set(OZONE_OM_HTTP_ADDRESS_KEY, address(config.getHost(), omHttpPort));
@@ -692,6 +697,7 @@ public final class LocalOzoneCluster implements LocalOzoneRuntime {
         address(config.getHost(), omHttpsPort));
     conf.set(OZONE_OM_HTTPS_BIND_HOST_KEY, config.getBindHost());
     conf.setInt(OZONE_OM_RATIS_PORT_KEY, omRatisPort);
+    conf.setInt(OZONE_OM_GRPC_PORT_KEY, omGrpcPort);
     configureOmStorage(conf);
     return omRpcPort;
   }
@@ -1006,7 +1012,7 @@ public final class LocalOzoneCluster implements LocalOzoneRuntime {
     }
   }
 
-  private String clusterReadinessBlocker() {
+  String clusterReadinessBlocker() {
     if (!scm.checkLeader()) {
       return "SCM has no Ratis leader yet";
     }

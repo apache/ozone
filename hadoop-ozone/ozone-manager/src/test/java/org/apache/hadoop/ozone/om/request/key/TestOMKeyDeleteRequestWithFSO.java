@@ -487,6 +487,29 @@ public class TestOMKeyDeleteRequestWithFSO extends TestOMKeyDeleteRequest {
     assertEquals(usedNamespaceBefore, omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace());
   }
 
+  /** A wildcard asks whether a file exists. A directory is not a file, so neither it nor its children are deleted. */
+  @Test
+  public void testDeleteDirectoryWithWildcardETagFails() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+
+    String dir = "dir";
+    OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, dir, omMetadataManager);
+    OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, dir + "/childDir", omMetadataManager);
+
+    long volumeId = omMetadataManager.getVolumeId(volumeName);
+    long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
+    String dirKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, bucketId, dir);
+    assertNotNull(omMetadataManager.getDirectoryTable().get(dirKey));
+
+    for (String keyPath : new String[] {dir, dir + "/"}) {
+      OMClientResponse response = getOmKeyDeleteRequest(doPreExecute(createDeleteKeyRequest(keyPath, "*")))
+          .validateAndUpdateCache(ozoneManager, 100L);
+
+      assertEquals(OzoneManagerProtocolProtos.Status.ETAG_NOT_AVAILABLE, response.getOMResponse().getStatus());
+      assertNotNull(omMetadataManager.getDirectoryTable().get(dirKey));
+    }
+  }
+
   /**
    * The recursive counterpart of {@link #testDeleteNonEmptyDirectoryNonRecursiveFails()}: with
    * recursive set, the emptiness check is skipped and the delete applies.

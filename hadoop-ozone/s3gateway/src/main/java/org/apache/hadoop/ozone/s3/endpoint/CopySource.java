@@ -15,28 +15,11 @@
  * limitations under the License.
  */
 
-import { defineConfig, devices } from '@playwright/test';
+package org.apache.hadoop.ozone.s3.endpoint;
 
-export default defineConfig({
-  testDir: './e2e',
-  fullyParallel: true,
-  forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 1 : undefined,
-  reporter: 'html',
-  use: {
-    baseURL: 'http://localhost:3000',
-    trace: 'on-first-retry',
-  },
-  projects: [
-    {
-      name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
-    },
-  ],
-  webServer: {
-    command: 'pnpm start',
-    url: 'http://localhost:3000',
-    reuseExistingServer: !process.env.CI,
-  },
-});
+/**
+ * The source bucket name paired with the source key name,
+ * used to tell which object a copy request should copy from.
+ */
+public record CopySource(String bucket, String key) {
+}

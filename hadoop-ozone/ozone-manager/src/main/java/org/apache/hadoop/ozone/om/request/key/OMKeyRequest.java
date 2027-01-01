@@ -54,7 +54,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.crypto.key.KeyProviderCryptoExtension.EncryptedKeyVersion;
 import org.apache.hadoop.fs.FileEncryptionInfo;
 import org.apache.hadoop.hdds.client.BlockID;
@@ -1299,7 +1298,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
    * @param referenceKey OmKeyInfo
    * @param keysToBeFiltered RepeatedOmKeyInfo
    */
-  protected Pair<Map<OmKeyInfo, List<OmKeyLocationInfo>>, Integer> filterOutBlocksStillInUse(OmKeyInfo referenceKey,
+  protected FilteredBlocks filterOutBlocksStillInUse(OmKeyInfo referenceKey,
       RepeatedOmKeyInfo keysToBeFiltered) {
 
     LOG.debug("Before block filtering, keysToBeFiltered = {}",
@@ -1396,7 +1395,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
     // Intentional extra space for alignment
     LOG.debug("After block filtering,  keysToBeFiltered = {}",
         keysToBeFiltered);
-    return Pair.of(filteredOutBlocks, emptyKeyRemovedCount);
+    return new FilteredBlocks(filteredOutBlocks, emptyKeyRemovedCount);
   }
 
   protected void validateEncryptionKeyInfo(OmBucketInfo bucketInfo, KeyArgs keyArgs) throws OMException {
@@ -1454,11 +1453,12 @@ public abstract class OMKeyRequest extends OMClientRequest {
    */
   protected void validateIfMatchETag(KeyArgs keyArgs, OmKeyInfo dbKeyInfo)
       throws OMException {
-    if (!keyArgs.hasExpectedETag()) {
-      return;
+    if (keyArgs.hasExpectedETag()) {
+      validateIfMatchETag(keyArgs.getExpectedETag(), dbKeyInfo);
     }
+  }
 
-    String expectedETag = keyArgs.getExpectedETag();
+  protected static void validateIfMatchETag(String expectedETag, OmKeyInfo dbKeyInfo) throws OMException {
     if (dbKeyInfo == null) {
       throw new OMException("Key not found for If-Match",
           OMException.ResultCodes.KEY_NOT_FOUND);
@@ -1471,6 +1471,16 @@ public abstract class OMKeyRequest extends OMClientRequest {
       throw new OMException("ETag mismatch",
           OMException.ResultCodes.ETAG_MISMATCH);
     }
+  }
+
+  /**
+   * If-Match {@code *} asks only whether a file exists, so an existing file without an ETag (e.g. written through ofs)
+   * matches it. A directory or a key ending with {@code /} does not.
+   */
+  protected static boolean matchesWildcardWithoutETag(String expectedETag, OmKeyInfo dbKeyInfo, String keyName,
+      boolean isDirectory) {
+    return "*".equals(expectedETag) && dbKeyInfo != null && !dbKeyInfo.hasEtag() && !isDirectory
+        && OzoneFSUtils.isFile(keyName);
   }
 
   protected void validateIfNoneMatchETag(KeyArgs keyArgs, OmKeyInfo dbKeyInfo) throws OMException {
@@ -1506,5 +1516,12 @@ public abstract class OMKeyRequest extends OMClientRequest {
         .clearExpectedETag()
         .clearExcludedETag()
         .build();
+  }
+
+  /**
+   * The blocks filtered out of each key paired with the number of keys removed because all their blocks were
+   * filtered out.
+   */
+  protected record FilteredBlocks(Map<OmKeyInfo, List<OmKeyLocationInfo>> blocks, int emptyKeysRemoved) {
   }
 }

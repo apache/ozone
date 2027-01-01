@@ -59,6 +59,7 @@ import org.apache.hadoop.ozone.om.OMStorage;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.upgrade.AbstractRatisBasedVersionManagerTest;
 import org.apache.hadoop.ozone.upgrade.ComponentUpgradeActionProvider;
+import org.apache.hadoop.ozone.upgrade.UpgradeAction;
 import org.apache.hadoop.ozone.upgrade.UpgradeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -105,6 +106,16 @@ class TestOMVersionManager extends AbstractRatisBasedVersionManagerTest {
     // By default create a version manager which does not have any upgrade actions to run. Production upgrade actions
     // may not be able to run in a test environment during finalization.
     return createManager(serializedApparentVersion, HashMap::new);
+  }
+
+  @Override
+  protected OMVersionManager createManagerWithUpgradeAction(int serializedApparentVersion,
+      UpgradeAction<ComponentVersion> action) throws IOException {
+    return createManager(serializedApparentVersion, () -> {
+      Map<ComponentVersion, OmUpgradeAction> m = new HashMap<>();
+      ALL_VERSIONS.forEach(v -> m.put(v, om -> action.execute(v)));
+      return m;
+    });
   }
 
   private OMVersionManager createManager(int serializedApparentVersion,
@@ -235,7 +246,7 @@ class TestOMVersionManager extends AbstractRatisBasedVersionManagerTest {
   public void testGetVersionForClientWhenPreZdu() throws Exception {
     // A pre-ZDU apparent version clamps to the last pre-ZDU client version.
     try (OMVersionManager versionManager = createManager(INITIAL_VERSION.serialize())) {
-      assertEquals(OzoneManagerVersion.CONDITIONAL_DELETE, versionManager.getVersionForClient());
+      assertEquals(OzoneManagerVersion.CONDITIONAL_DELETE_KEYS, versionManager.getVersionForClient());
     }
   }
 

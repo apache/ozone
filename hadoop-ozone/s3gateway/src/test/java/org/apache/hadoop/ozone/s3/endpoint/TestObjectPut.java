@@ -77,7 +77,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableMap;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -296,8 +295,8 @@ class TestObjectPut {
 
   static Stream<Arguments> onlyTagKeyCases() {
     return Stream.of(
-        Arguments.of("tag1", ImmutableMap.of("tag1", "")),
-        Arguments.of("foo=bar&bar", ImmutableMap.of("foo", "bar", "bar", ""))
+        Arguments.of("tag1", Map.of("tag1", "")),
+        Arguments.of("foo=bar&bar", Map.of("foo", "bar", "bar", ""))
     );
   }
 
@@ -701,7 +700,7 @@ class TestObjectPut {
     // Put object in to source bucket
 
     // Add some custom metadata
-    Map<String, String> customMetadata = ImmutableMap.of(
+    Map<String, String> customMetadata = Map.of(
         "custom-key-1", "custom-value-1",
         "custom-key-2", "custom-value-2");
     MultivaluedMap<String, String> metadataHeaders = new MultivaluedHashMap<>();
@@ -796,7 +795,7 @@ class TestObjectPut {
   @Test
   void testCopyObjectToSelfWithMetadataReplace() throws Exception {
     // Put the source object with some custom metadata.
-    Map<String, String> sourceMetadata = ImmutableMap.of(
+    Map<String, String> sourceMetadata = Map.of(
         "custom-key-1", "custom-value-1",
         "custom-key-2", "custom-value-2");
     MultivaluedMap<String, String> metadataHeaders = new MultivaluedHashMap<>();
@@ -1688,6 +1687,50 @@ class TestObjectPut {
 
   private void assertKeyWasNotCommitted() {
     assertThatThrownBy(() -> bucket.getKey(KEY_NAME)).isInstanceOf(IOException.class);
+  }
+
+  @Test
+  void testHeaderAuthIgnoresQueryConditions() throws Exception {
+    assertSucceeds(() -> putObject(CONTENT));
+    objectEndpoint.queryParamsForTest().set(S3Consts.IF_NONE_MATCH_HEADER, "*");
+    assertSucceeds(() -> putObject("replacement"));
+    assertKeyContent(bucket, KEY_NAME, "replacement");
+  }
+
+  private void setPresignedPutCondition(String name, String value) {
+    objectEndpoint.setSignatureInfo(signatureInfo(false));
+    objectEndpoint.init();
+    objectEndpoint.queryParamsForTest().set(name, value);
+  }
+
+  @Test
+  void testPresignedPutWithMatchingHeaderAndQueryCondition() throws Exception {
+    setPresignedPutCondition(S3Consts.IF_NONE_MATCH_HEADER, "*");
+    when(headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER)).thenReturn("*");
+    assertSucceeds(() -> putObject(CONTENT));
+    assertErrorResponse(S3ErrorTable.PRECOND_FAILED, () -> putObject("replacement"));
+    assertKeyContent(bucket, KEY_NAME, CONTENT);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
+  void testPresignedPutRejectsConflictingHeader(String header) throws Exception {
+    setPresignedPutCondition(S3Consts.IF_NONE_MATCH_HEADER, "*");
+    when(headers.getHeaderString(header)).thenReturn("\"other\"");
+    assertErrorResponse(INVALID_REQUEST, () -> putObject(CONTENT));
+    assertKeyWasNotCommitted();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
+  void testPresignedPutRejectsBlankOrRepeatedQueryCondition(String name) throws Exception {
+    setPresignedPutCondition(name, " ");
+    assertErrorResponse(INVALID_REQUEST, () -> putObject(CONTENT));
+
+    objectEndpoint.queryParamsForTest().set(name, "*");
+    objectEndpoint.getContext().getUriInfo().getQueryParameters().add(name, "\"other\"");
+    assertErrorResponse(INVALID_REQUEST, () -> putObject(CONTENT));
+    assertKeyWasNotCommitted();
   }
 
   @Test

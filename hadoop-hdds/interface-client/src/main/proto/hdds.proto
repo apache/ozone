@@ -321,6 +321,11 @@ enum ReplicationType {
     NONE = -1; // Invalid Type
 }
 
+// The information of a pipeline persisted in a datanode when the pipeline is created.
+message PipelineCreateInfoProto {
+    optional ReplicationType replicationType = 1;
+}
+
 enum ReplicationFactor {
     ONE = 1;
     THREE = 3;

@@ -54,7 +54,6 @@ import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.ratis.RatisHelper;
 import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.hdds.security.x509.certificate.client.CertificateClient;
-import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine.Server;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
@@ -95,6 +94,7 @@ import org.apache.ratis.protocol.exceptions.ReconfigurationInProgressException;
 import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.rpc.RpcType;
 import org.apache.ratis.rpc.SupportedRpcType;
+import org.apache.ratis.server.RaftConfiguration;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerConfigKeys.Read;
@@ -179,7 +179,7 @@ public final class OzoneManagerRatisServer {
       LOG.info("Instantiating OM Ratis server with groupID: {} and peers: {}",
           raftGroupIdStr, raftPeersStr.substring(2));
     }
-    this.omStateMachine = getStateMachine(conf);
+    this.omStateMachine = getStateMachine();
 
     this.readOption = RaftServerConfigKeys.Read.option(serverProperties);
 
@@ -324,37 +324,44 @@ public final class OzoneManagerRatisServer {
             " new OM peer {} to the Ratis group {}", ozoneManager.getOMNodeId(),
         newRaftPeer, raftGroup);
 
-    List<RaftPeer> newPeersList = new ArrayList<>(getPeers(RaftPeerRole.FOLLOWER));
-    List<RaftPeer> newListenerList = new ArrayList<>(getPeers(RaftPeerRole.LISTENER));
+    // Build the new configuration from the Raft configuration, which may be ahead of the local peer list.
+    final RaftConfiguration raftConf = getServerDivision().getRaftConf();
+    final List<RaftPeer> newPeers = new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.FOLLOWER));
+    final List<RaftPeer> newListeners = new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.LISTENER));
 
-    List<RaftPeer> targetPeers = newOMNode.isRatisListener() ? newListenerList : newPeersList;
-    boolean alreadyPresent = targetPeers.stream()
-        .anyMatch(peer -> peer.getId().equals(newRaftPeer.getId()));
-
-    if (!alreadyPresent) {
+    final List<RaftPeer> targetPeers = newOMNode.isRatisListener() ? newListeners : newPeers;
+    if (targetPeers.stream().noneMatch(peer -> peer.getId().equals(newRaftPeer.getId()))) {
       targetPeers.add(newRaftPeer);
     }
 
-    updateRatisConfiguration(newPeersList, newListenerList, "add", newOMNodeId);
+    updateRatisConfiguration(raftConf, newPeers, newListeners, "add", newOMNodeId);
   }
 
   /**
    * Remove decommissioned OM node from Ratis ring.
    */
-  public void removeOMFromRatisRing(OMNodeDetails removeOMNode)
+  public void removeOMFromRatisRing(String removeNodeId)
       throws IOException {
-    Objects.requireNonNull(removeOMNode, "removeOMNode == null");
+    Objects.requireNonNull(removeNodeId, "removeNodeId == null");
 
-    String removeNodeId = removeOMNode.getNodeId();
     LOG.info("{}: Submitting SetConfiguration request to Ratis server to " +
             "remove OM peer {} from Ratis group {}", ozoneManager.getOMNodeId(),
         removeNodeId, raftGroup);
 
-    final List<RaftPeer> newPeersList = getPeers(RaftPeerRole.FOLLOWER, removeNodeId);
+    final RaftConfiguration raftConf = getServerDivision().getRaftConf();
+    // Null for an empty node id, which is the protobuf default when the request does not set it.
+    final RaftPeerId removePeerId = RaftPeerId.getRaftPeerId(removeNodeId);
+    if (removePeerId == null || removePeerId.equals(raftPeerId)
+        || raftConf.getPeer(removePeerId, RaftPeerRole.FOLLOWER, RaftPeerRole.LISTENER) == null) {
+      throw new IOException("OM node not present in the OM peer list.");
+    }
 
-    final List<RaftPeer> newListenersList = getPeers(RaftPeerRole.LISTENER, removeNodeId);
+    final List<RaftPeer> newPeers = new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.FOLLOWER));
+    newPeers.removeIf(peer -> peer.getId().equals(removePeerId));
+    final List<RaftPeer> newListeners = new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.LISTENER));
+    newListeners.removeIf(peer -> peer.getId().equals(removePeerId));
 
-    updateRatisConfiguration(newPeersList, newListenersList, "remove", removeNodeId);
+    updateRatisConfiguration(raftConf, newPeers, newListeners, "remove", removeNodeId);
   }
 
   /**
@@ -375,38 +382,27 @@ public final class OzoneManagerRatisServer {
     return new ArrayList<>(raftPeerMap.values());
   }
 
-  public List<RaftPeer> getPeers(RaftPeerRole role) {
-    return raftPeerMap.values().stream()
-        .filter(raftPeer -> raftPeer.getStartupRole() == role)
-        .collect(Collectors.toList());
-  }
-
   /**
-   * Get peers by role, excluding a specific node ID.
-   * @param role the role to filter by
-   * @param excludeNodeId the node ID to exclude
-   * @return list of peers with the specified role, excluding the specified node
-   */
-  public List<RaftPeer> getPeers(RaftPeerRole role, String excludeNodeId) {
-    return raftPeerMap.entrySet().stream()
-        .filter(e -> !e.getKey().equals(excludeNodeId))
-        .map(Map.Entry::getValue)
-        .filter(peer -> peer.getStartupRole() == role)
-        .collect(Collectors.toList());
-  }
-
-  /**
-   * Helper method to update Ratis configuration with new peer lists.
+   * Helper method to update Ratis configuration with new peer lists. The update fails instead of overwriting
+   * if the configuration changed after the given Raft configuration was read.
+   * @param raftConf the Raft configuration the new peer lists were built from
    * @param followers list of follower peers
    * @param listeners list of listener peers
    * @param operation description of the operation for logging
    * @param nodeId the node ID being operated on
    * @throws IOException if the configuration update fails
    */
-  private void updateRatisConfiguration(List<RaftPeer> followers, List<RaftPeer> listeners,
-      String operation, String nodeId) throws IOException {
+  private void updateRatisConfiguration(RaftConfiguration raftConf, List<RaftPeer> followers,
+      List<RaftPeer> listeners, String operation, String nodeId) throws IOException {
+    SetConfigurationRequest.Arguments arguments = SetConfigurationRequest.Arguments.newBuilder()
+        .setMode(SetConfigurationRequest.Mode.COMPARE_AND_SET)
+        .setServersInCurrentConf(new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.FOLLOWER)))
+        .setListenersInCurrentConf(new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.LISTENER)))
+        .setServersInNewConf(followers)
+        .setListenersInNewConf(listeners)
+        .build();
     SetConfigurationRequest request = new SetConfigurationRequest(clientId,
-        server.getId(), raftGroupId, nextCallId(), followers, listeners);
+        server.getId(), raftGroupId, nextCallId(), arguments);
 
     try {
       RaftClientReply raftClientReply = server.setConfiguration(request);
@@ -690,10 +686,8 @@ public final class OzoneManagerRatisServer {
   /**
    * Initializes and returns OzoneManager StateMachine.
    */
-  private OzoneManagerStateMachine getStateMachine(ConfigurationSource conf)
-      throws IOException {
-    return new OzoneManagerStateMachine(this,
-        TracingUtil.isTracingEnabled(conf));
+  private OzoneManagerStateMachine getStateMachine() throws IOException {
+    return new OzoneManagerStateMachine(this);
   }
 
   @VisibleForTesting

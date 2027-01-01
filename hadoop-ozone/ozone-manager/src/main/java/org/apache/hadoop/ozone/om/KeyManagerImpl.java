@@ -81,6 +81,7 @@ import com.google.common.collect.Maps;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.context.Scope;
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.PrivilegedExceptionAction;
@@ -142,6 +143,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
 import org.apache.hadoop.ozone.om.helpers.BucketEncryptionKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.LifecycleAbortInfo;
 import org.apache.hadoop.ozone.om.helpers.ListKeysResult;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -640,15 +642,7 @@ public class KeyManagerImpl implements KeyManager {
     if (partNumberParam > 0) {
       OmKeyLocationInfoGroup latestLocationVersion = value.getLatestVersionLocations();
       if (latestLocationVersion != null && latestLocationVersion.isMultipartKey()) {
-        List<OmKeyLocationInfo> currentLocations = latestLocationVersion.getBlocksLatestVersionOnly()
-                .stream()
-                .filter(it -> it.getPartNumber() == partNumberParam)
-                .collect(Collectors.toList());
-
-        // A requested part number that has no blocks does not exist in this
-        // object, so it is out of range. Once MULTIPART_PART_RENUMBERING is
-        // finalized, parts are renumbered to 1..N at completion; keys completed
-        // before that may still carry non-contiguous part numbers.
+        List<OmKeyLocationInfo> currentLocations = latestLocationVersion.getBlocksForPart(partNumberParam);
         if (currentLocations.isEmpty()) {
           throw new OMException("Cannot read part " + partNumberParam
               + " of key " + keyName + " because it does not exist",
@@ -1139,6 +1133,7 @@ public class KeyManagerImpl implements KeyManager {
   }
 
   @Override
+  @SuppressWarnings("methodlength")
   public OmMultipartUploadListParts listParts(String volumeName,
       String bucketName, String keyName, String uploadID,
       int partNumberMarker, int maxParts)  throws IOException {
@@ -1169,6 +1164,8 @@ public class KeyManagerImpl implements KeyManager {
         throw new OMException("No Such Multipart upload exists for this key.",
             ResultCodes.NO_SUCH_MULTIPART_UPLOAD_ERROR);
       } else {
+        LifecycleAbortInfo lifecycleAbortInfo =
+            getLifecycleAbortInfo(volumeName, bucketName, keyName, uploadID, bucketLayout, multipartKeyInfo);
         if (multipartKeyInfo.getSchemaVersion()
             == OmMultipartKeyInfo.SPLIT_PARTS_TABLE_SCHEMA_VERSION) {
           SortedMap<Integer, OmMultipartPartInfo> parts =
@@ -1198,7 +1195,7 @@ public class KeyManagerImpl implements KeyManager {
           OmMultipartUploadListParts listParts =
               new OmMultipartUploadListParts(
                   multipartKeyInfo.getReplicationConfig(),
-                  nextPartNumberMarker, isTruncated);
+                  nextPartNumberMarker, isTruncated, lifecycleAbortInfo);
           listParts.addPartList(omPartInfoList);
           return listParts;
         }
@@ -1272,7 +1269,7 @@ public class KeyManagerImpl implements KeyManager {
         }
         OmMultipartUploadListParts omMultipartUploadListParts =
             new OmMultipartUploadListParts(replicationConfig,
-                nextPartNumberMarker, isTruncated);
+                nextPartNumberMarker, isTruncated, lifecycleAbortInfo);
         omMultipartUploadListParts.addPartList(omPartInfoList);
         return omMultipartUploadListParts;
       }
@@ -1289,6 +1286,20 @@ public class KeyManagerImpl implements KeyManager {
       metadataManager.getLock().releaseReadLock(BUCKET_LOCK, volumeName,
           bucketName);
     }
+  }
+
+  /**
+   * Returns when the multipart upload becomes eligible for abort under the bucket lifecycle configuration, for the
+   * S3 x-amz-abort-date and x-amz-abort-rule-id headers.
+   */
+  @Nullable
+  private LifecycleAbortInfo getLifecycleAbortInfo(String volumeName, String bucketName, String keyName,
+      String uploadID, BucketLayout bucketLayout, OmMultipartKeyInfo multipartKeyInfo) {
+    // The tags of a multipart upload are in its open key.
+    return OMMultipartUploadUtils.getLifecycleAbortInfo(ozoneManager, volumeName, bucketName, keyName,
+        multipartKeyInfo.getCreationTime(),
+        () -> metadataManager.getOpenKeyTable(bucketLayout).get(OMMultipartUploadUtils.getMultipartOpenKey(
+            volumeName, bucketName, keyName, uploadID, metadataManager, bucketLayout)), LOG);
   }
 
   private String getPartName(PartKeyInfo partKeyInfo, String volName,

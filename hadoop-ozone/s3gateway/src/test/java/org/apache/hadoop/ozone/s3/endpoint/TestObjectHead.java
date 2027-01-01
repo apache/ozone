@@ -44,6 +44,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_HEADER_PR
 import static org.apache.hadoop.ozone.s3.util.S3Consts.EXPIRATION_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MATCH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_NONE_MATCH_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_UNMODIFIED_SINCE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.RANGE_HEADER_SUPPORTED_UNIT;
@@ -176,7 +177,8 @@ public class TestObjectHead {
         uploadPart(keyEndpoint, bucketName, RANGE_KEY, 2, uploadId, RANGE_CONTENT);
     completeMultipartUpload(keyEndpoint, bucketName, RANGE_KEY, uploadId, singletonList(part));
     keyEndpoint.queryParamsForTest().unset(S3Consts.QueryParams.UPLOAD_ID);
-    keyEndpoint.queryParamsForTest().setInt(S3Consts.QueryParams.PART_NUMBER, 2);
+    // The only completed part was uploaded as part 2.
+    keyEndpoint.queryParamsForTest().setInt(S3Consts.QueryParams.PART_NUMBER, 1);
     assertSucceeds(() -> keyEndpoint.head(bucketName, RANGE_KEY));
 
     keyEndpoint.queryParamsForTest().set(S3Consts.QueryParams.PART_NUMBER, partNumber);
@@ -214,6 +216,22 @@ public class TestObjectHead {
 
     assertErrorResponse(INVALID_RANGE, () -> keyEndpoint.head(bucketName, RANGE_KEY));
     assertEquals(1L, keyEndpoint.getMetrics().getHeadKeyFailure() - failureBefore);
+  }
+
+  @Test
+  public void testHeadWithIfRange() throws Exception {
+    assertSucceeds(() -> put(keyEndpoint, bucketName, RANGE_KEY, RANGE_CONTENT));
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn("bytes=0-4");
+    when(headers.getHeaderString(IF_RANGE_HEADER)).thenReturn("\"mismatched-etag\"");
+
+    Response response = keyEndpoint.head(bucketName, RANGE_KEY);
+
+    assertEquals(HttpStatus.SC_OK, response.getStatus());
+    assertEquals(String.valueOf(RANGE_CONTENT.length()), response.getHeaderString(HttpHeaders.CONTENT_LENGTH));
+    assertNull(response.getHeaderString(CONTENT_RANGE_HEADER));
+
+    when(headers.getHeaderString(IF_RANGE_HEADER)).thenReturn(response.getHeaderString(HttpHeaders.ETAG));
+    assertEquals(HttpStatus.SC_PARTIAL_CONTENT, keyEndpoint.head(bucketName, RANGE_KEY).getStatus());
   }
 
   @Test

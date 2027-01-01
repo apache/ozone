@@ -33,6 +33,7 @@ public class ContainerReplicaOp {
   private final SCMCommand<?> command;
   private final long deadlineEpochMillis;
   private final long containerSize;
+  private boolean timeoutCounted;
 
   /**
    * Create a ContainerReplicaOp with all parameters.
@@ -77,6 +78,14 @@ public class ContainerReplicaOp {
 
   public long getContainerSize() {
     return containerSize;
+  }
+
+  boolean isTimeoutCounted() {
+    return timeoutCounted;
+  }
+
+  void markTimeoutCounted() {
+    timeoutCounted = true;
   }
 
   /**

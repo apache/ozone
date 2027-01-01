@@ -17,7 +17,7 @@
 
 package org.apache.hadoop.hdds.upgrade;
 
-import com.google.common.collect.ImmutableSet;
+import java.util.Set;
 import org.apache.hadoop.hdds.ComponentVersion;
 import org.apache.hadoop.ozone.upgrade.AbstractUpgradeActionProvider;
 import org.apache.hadoop.ozone.upgrade.ScmUpgradeActionForLayoutFeature;
@@ -32,7 +32,7 @@ public final class ScmUpgradeActionProvider extends AbstractUpgradeActionProvide
   public static final String SCM_UPGRADE_CLASS_PACKAGE = "org.apache.hadoop.hdds.scm.server";
 
   public ScmUpgradeActionProvider() {
-    super(ImmutableSet.of(ScmUpgradeActionForLayoutFeature.class, ScmUpgradeActionForVersion.class),
+    super(Set.of(ScmUpgradeActionForLayoutFeature.class, ScmUpgradeActionForVersion.class),
         ScmUpgradeAction.class, SCM_UPGRADE_CLASS_PACKAGE);
   }
 

@@ -3325,7 +3325,8 @@
     <name>ozone.client.follower.read.default.consistency</name>
     <value>LINEARIZABLE_ALLOW_FOLLOWER</value>
     <description>
-      The default consistency when client enables follower read.
+      Default consistency for follower reads without an explicit hint.
+      The client preserves the hint on retries and fallback to the OM leader.
       Currently, the supported follower read consistency are
       LINEARIZABLE_ALLOW_FOLLOWER and LOCAL_LEASE
       The default value is LINEARIZABLE_ALLOW_FOLLOWER to preserve the same strong
@@ -3336,7 +3337,7 @@
     <name>ozone.client.leader.read.default.consistency</name>
     <value>DEFAULT</value>
     <description>
-      The default consistency when client disables follower read.
+      Default consistency for new reads sent directly to the OM leader.
       Currently, the supported leader read consistency are
       DEFAULT and LINEARIZABLE_LEADER_ONLY.
       The default value is DEFAULT for backward compatibility reason
