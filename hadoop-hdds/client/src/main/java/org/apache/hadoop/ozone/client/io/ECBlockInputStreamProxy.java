@@ -273,6 +273,11 @@ public class ECBlockInputStreamProxy extends BlockExtendedInputStream {
   }
 
   @Override
+  public synchronized void releaseBlockData() {
+    blockReader.releaseBlockData();
+  }
+
+  @Override
   public synchronized long getPos() {
     return blockReader != null ? blockReader.getPos() : 0;
   }

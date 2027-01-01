@@ -100,6 +100,8 @@ public class MultipartInputStream extends ExtendedInputStream {
 
       if (current.getRemaining() <= 0 &&
           partIndex + 1 < partStreams.size()) {
+        // Otherwise a long sequential read keeps the chunk list of every block it has read until close().
+        current.releaseBlockData();
         partIndex += 1;
       }
     }

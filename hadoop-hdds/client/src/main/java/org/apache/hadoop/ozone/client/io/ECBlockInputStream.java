@@ -848,6 +848,17 @@ public class ECBlockInputStream extends BlockExtendedInputStream {
   }
 
   @Override
+  public synchronized void releaseBlockData() {
+    synchronized (streamLock) {
+      for (BlockExtendedInputStream stream : blockStreams) {
+        if (stream != null) {
+          stream.releaseBlockData();
+        }
+      }
+    }
+  }
+
+  @Override
   public synchronized void unbuffer() {
     LOG.trace("{}: unbuffer", this);
     for (BlockExtendedInputStream stream : blockStreams) {

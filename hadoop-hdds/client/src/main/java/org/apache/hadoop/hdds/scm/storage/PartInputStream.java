@@ -34,5 +34,12 @@ public interface PartInputStream
     return getLength() - getPos();
   }
 
+  /**
+   * Release the block metadata, e.g. the chunk list with its checksums, and the clients held by this part, once a
+   * sequential read has finished it. The position is kept, and a later read fetches the metadata again.
+   */
+  default void releaseBlockData() {
+  }
+
   void close() throws IOException;
 }
