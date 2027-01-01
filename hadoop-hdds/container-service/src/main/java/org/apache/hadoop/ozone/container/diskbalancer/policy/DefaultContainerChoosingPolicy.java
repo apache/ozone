@@ -24,6 +24,7 @@ import static org.apache.hadoop.ozone.container.diskbalancer.DiskBalancerVolumeC
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
@@ -45,10 +46,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * First chooses a source volume and destination volume pair based on ideal utilization and threshold,
- * then chooses a container from the source volume that can be moved to the destination without
- * exceeding the upper threshold. Space is reserved on the destination only when a container is
- * chosen, using the actual container size.
+ * Tries source volumes in descending order of utilization. For each source, prefers the least utilized
+ * destination that can accept a container, then the first container in scan order that fits.
+ * Space is reserved only for the selected move, using the actual container size.
  *
  * Which container states may move is determined by {@code DiskBalancerConfiguration#getMovableContainerStates()}.
  */
@@ -111,6 +111,20 @@ public class DefaultContainerChoosingPolicy implements ContainerChoosingPolicy {
         return null;
       }
 
+      // All fallback sources are at or above the upper threshold, so the same destinations apply to every source.
+      List<VolumeFixedUsage> destinations = new ArrayList<>();
+      for (VolumeFixedUsage dst : volumeUsages) {
+        if (dst.getUtilization() >= upperThreshold || dst.getUtilization() >= highestUsage.getUtilization()) {
+          break;
+        }
+        if (dst.computeUsableSpace() > 0) {
+          destinations.add(dst);
+        }
+      }
+      if (destinations.isEmpty()) {
+        return null;
+      }
+
       for (int sourceIndex = volumeUsages.size() - 1; sourceIndex > 0; sourceIndex--) {
         final VolumeFixedUsage srcUsage = volumeUsages.get(sourceIndex);
         // The highest volume may still need to fill an underutilized destination.
@@ -120,30 +134,23 @@ public class DefaultContainerChoosingPolicy implements ContainerChoosingPolicy {
         }
         final HddsVolume src = srcUsage.getVolume();
 
-        // Find destination volume and container: try each dest with lower utilization than source
-        for (int i = 0; i < sourceIndex; i++) {
-          final VolumeFixedUsage dstUsage = volumeUsages.get(i);
-          final HddsVolume dst = dstUsage.getVolume();
-
-          // Check if destination has lower utilization than source and some usable space
-          if (dstUsage.getUtilization() < srcUsage.getUtilization() &&
-              dstUsage.computeUsableSpace() > 0) {
-            ContainerData containerData = chooseContainer(ozoneContainer,
-                src, dst, dstUsage, inProgressContainerIDs, upperThreshold, movableContainerStates);
-            if (containerData != null) {
-              long containerSize = containerData.getBytesUsed();
-              dst.incCommittedBytes(containerSize);
-              LOG.debug("Chosen volume pair for disk balancing: source={} (utilization={}), "
-                      + "destination={} (utilization={})",
-                  src.getStorageDir().getPath(), srcUsage.getUtilization(),
-                  dst.getStorageDir().getPath(), dstUsage.getUtilization());
-              return new ContainerCandidate(containerData, src, dst);
-            }
-            LOG.debug("No container to move for destination {}, trying next volume.",
-                dst.getStorageDir().getPath());
-          } else {
-            LOG.debug("Destination volume {} does not have enough space, trying next volume.",
-                dst.getStorageDir().getPath());
+        List<VolumeFixedUsage> remaining = destinations;
+        Iterator<Container<?>> cached = CACHE.get().getIfPresent(src);
+        if (cached != null) {
+          // Resume for the first destination. Earlier containers may still fit the other destinations.
+          ContainerCandidate candidate = chooseContainer(ozoneContainer, srcUsage, cached, destinations.subList(0, 1),
+              inProgressContainerIDs, upperThreshold, movableContainerStates);
+          if (candidate != null) {
+            return candidate;
+          }
+          remaining = destinations.subList(1, destinations.size());
+        }
+        if (!remaining.isEmpty()) {
+          Iterator<Container<?>> containers = ozoneContainer.getController().getContainers(src);
+          ContainerCandidate candidate = chooseContainer(ozoneContainer, srcUsage, containers, remaining,
+              inProgressContainerIDs, upperThreshold, movableContainerStates);
+          if (candidate != null) {
+            return candidate;
           }
         }
       }
@@ -165,18 +172,17 @@ public class DefaultContainerChoosingPolicy implements ContainerChoosingPolicy {
   }
 
   /**
-   * Finds a container on {@code src} that can move to {@code dst}.
+   * Scan the source once, keeping the first container that fits the least utilized destination.
    */
-  private ContainerData chooseContainer(OzoneContainer ozoneContainer,
-      HddsVolume src, HddsVolume dst, VolumeFixedUsage dstUsage,
-      Set<ContainerID> inProgressContainerIDs, double upperThreshold, Set<State> movableContainerStates) {
-    final Iterator<Container<?>> itr = CACHE.get().get(src, v -> ozoneContainer.getController().getContainers(v));
-
-    final SpaceUsageSource.Fixed dstSpaceUsage = dstUsage.getUsage();
-    final long dstCommittedBytes = dst.getCommittedBytes();
-    final long usableSpace = dstUsage.computeUsableSpace();
-
-    while (itr.hasNext()) {
+  private ContainerCandidate chooseContainer(OzoneContainer ozoneContainer, VolumeFixedUsage srcUsage,
+      Iterator<Container<?>> itr, List<VolumeFixedUsage> destinations, Set<ContainerID> inProgressContainerIDs,
+      double upperThreshold, Set<State> movableContainerStates) {
+    HddsVolume src = srcUsage.getVolume();
+    ContainerData bestContainer = null;
+    // Prefer the least utilized destination, even if a later container is the first one that fits there.
+    // Stop as soon as we find a match for the first destination.
+    int bestDestinationIndex = destinations.size();
+    while (bestDestinationIndex > 0 && itr.hasNext()) {
       ContainerData containerData = itr.next().getContainerData();
       long containerId = containerData.getContainerID();
 
@@ -214,31 +220,61 @@ public class DefaultContainerChoosingPolicy implements ContainerChoosingPolicy {
         continue;
       }
 
-      if (containerSize >= usableSpace) {
-        if (LOG.isDebugEnabled()) {
-          LOG.debug("Skipping container {} ({}B) from volume {}: exceeds destination {} "
-                  + "usable space {}B", containerId, containerSize, src.getStorageDir().getPath(),
-              dst.getStorageDir().getPath(), usableSpace);
+      // Only a higher-priority destination can improve the current match.
+      for (int i = 0; i < bestDestinationIndex; i++) {
+        if (fits(containerData, containerSize, destinations.get(i), upperThreshold)) {
+          bestContainer = containerData;
+          bestDestinationIndex = i;
+          break;
         }
-        continue;
       }
-
-      double newUtilization = computeUtilization(dstSpaceUsage, dstCommittedBytes, containerSize);
-      if (newUtilization >= upperThreshold) {
-        if (LOG.isDebugEnabled()) {
-          LOG.debug("Skipping container {} ({}B) from volume {}: moving to {} would "
-                  + "result in utilization {} exceeding upper threshold {}",
-              containerId, containerSize, src.getStorageDir().getPath(), dst.getStorageDir().getPath(),
-              newUtilization, upperThreshold);
-        }
-        continue;
-      }
-
-      return containerData;
     }
 
-    CACHE.get().invalidate(src);
-    return null;
+    if (bestDestinationIndex == 0) {
+      CACHE.get().put(src, itr);
+    } else {
+      CACHE.get().invalidate(src);
+    }
+    if (bestContainer == null) {
+      return null;
+    }
+
+    VolumeFixedUsage dstUsage = destinations.get(bestDestinationIndex);
+    HddsVolume dst = dstUsage.getVolume();
+    dst.incCommittedBytes(bestContainer.getBytesUsed());
+    LOG.debug("Chosen volume pair for disk balancing: source={} (utilization={}), destination={} (utilization={})",
+        src.getStorageDir().getPath(), srcUsage.getUtilization(),
+        dst.getStorageDir().getPath(), dstUsage.getUtilization());
+    return new ContainerCandidate(bestContainer, src, dst);
+  }
+
+  private static boolean fits(ContainerData container, long containerSize, VolumeFixedUsage dstUsage,
+      double upperThreshold) {
+    HddsVolume src = container.getVolume();
+    HddsVolume dst = dstUsage.getVolume();
+    long containerId = container.getContainerID();
+    long usableSpace = dstUsage.computeUsableSpace();
+    if (containerSize >= usableSpace) {
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("Skipping container {} ({}B) from volume {}: exceeds destination {} "
+                + "usable space {}B", containerId, containerSize, src.getStorageDir().getPath(),
+            dst.getStorageDir().getPath(), usableSpace);
+      }
+      return false;
+    }
+
+    double newUtilization = computeUtilization(dstUsage.getUsage(), dst.getCommittedBytes(), containerSize);
+    if (newUtilization >= upperThreshold) {
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("Skipping container {} ({}B) from volume {}: moving to {} would "
+                + "result in utilization {} exceeding upper threshold {}",
+            containerId, containerSize, src.getStorageDir().getPath(), dst.getStorageDir().getPath(),
+            newUtilization, upperThreshold);
+      }
+      return false;
+    }
+
+    return true;
   }
 
   /**
