@@ -1419,6 +1419,14 @@ public class KeyManagerImpl implements KeyManager {
         }
       }
 
+      if (keyInfo != null && keyInfo.isDeleteMarker()
+          && context.getAclRights() == IAccessAuthorizer.ACLType.DELETE) {
+        // The key is already deleted, so there is no key whose ACLs could be checked.
+        throw new OMException(
+            "Key not found, checkAccess failed. Key:" + objectKey,
+            KEY_NOT_FOUND);
+      }
+
       if (keyInfo == null) {
         // the key does not exist, but it is a parent "dir" of some key
         // let access be determined based on volume/bucket/prefix ACL

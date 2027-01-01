@@ -1191,6 +1191,14 @@ message KeyArgs {
     // part is created, the part is encrypted with it instead of the IV in the
     // FileEncryptionInfo, which is still used to decrypt the EDEK.
     optional bytes partIv = 26;
+
+    // S3-compatible object versioning: the versionId proposed for the version
+    // this request creates. It is generated in preExecute, on the OM that
+    // received the request, so every OM applies the same value; the applying
+    // OM raises it to come after the key's current version if the proposal does
+    // not already. Set on every request that can create a version, and ignored
+    // unless the bucket has versioning enabled when the request is applied.
+    optional uint64 proposedVersionId = 27;
 }
 
 message KeyLocation {
@@ -1535,6 +1543,14 @@ message DeleteKeyArgs {
     required string bucketName = 2;
     repeated string keys = 3;
     repeated uint64 updateIDs = 4; // each key's update ID when key is identified for deletion
+    // S3-compatible object versioning: the versionId proposed for the delete
+    // markers this request creates. One is enough for the whole batch, because
+    // a versionId only has to increase within a single key; the applying OM
+    // raises it per key against that key's current version.
+    optional uint64 proposedVersionId = 5;
+    // Set in preExecute like KeyArgs.modificationTime, so every OM stamps the
+    // delete markers this request creates with the same time.
+    optional uint64 modificationTime = 6;
 }
 
 message DeleteKeyError {

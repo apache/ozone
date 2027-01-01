@@ -120,7 +120,12 @@ public class OMKeyCommitRequest extends OMKeyRequest {
 
     KeyArgs.Builder newKeyArgs =
         keyArgs.toBuilder().setModificationTime(Time.now())
-            .setKeyName(keyPath);
+            .setKeyName(keyPath)
+            // Proposed here so every OM applies the same id. The call is local
+            // and cheap, so it is made for every commit and simply goes unused
+            // when the bucket turns out not to be versioned.
+            .setProposedVersionId(
+                ozoneManager.getVersionIdAllocator().propose());
 
     KeyArgs resolvedKeyArgs =
         resolveBucketAndCheckOpenKeyAcls(newKeyArgs.build(), ozoneManager,
@@ -158,6 +163,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
     OmBucketInfo omBucketInfo = null;
     OMClientResponse omClientResponse = null;
     boolean bucketLockAcquired = false;
+    boolean newlyVisible = true;
     Result result;
 
     OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
@@ -261,6 +267,14 @@ public class OMKeyCommitRequest extends OMKeyRequest {
             KEY_NOT_FOUND);
       }
 
+      final boolean s3Versioning = omBucketInfo.isS3VersioningEnabled();
+      if (s3Versioning && !isSameHsyncKey && !commitKeyArgs.hasProposedVersionId()) {
+        // OpenKeyCleanupService commits an expired hsync key without preExecute, so without a proposed versionId. It
+        // only means to close the version the client hsynced, which was superseded after the service looked it up.
+        throw new OMException("Failed to commit key, as the version hsynced by " + dbOpenKey +
+            " is no longer the current version", KEY_NOT_FOUND);
+      }
+
       if (omKeyInfo.getMetadata().containsKey(OzoneConsts.LEASE_RECOVERY) &&
           omKeyInfo.getMetadata().containsKey(OzoneConsts.HSYNC_CLIENT_ID)) {
         if (!isRecovery) {
@@ -276,13 +290,20 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         dbOpenKeyToDeleteKey = omMetadataManager.getOpenKey(volumeName, bucketName,
             keyName, Long.parseLong(keyToDelete.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID)));
         openKeyToDelete = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenKeyToDeleteKey);
-        openKeyToDelete = openKeyToDelete.toBuilder()
-            .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
-            .setUpdateID(trxnLogIndex)
-            .build();
-        openKeyToDelete.setModificationTime(Time.now());
-        omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
-            dbOpenKeyToDeleteKey, openKeyToDelete, trxnLogIndex);
+        if (openKeyToDelete == null) {
+          LOG.warn("Potentially inconsistent DB state: open key not found with dbOpenKey '{}'", dbOpenKeyToDeleteKey);
+        } else {
+          if (omBucketInfo.isS3VersioningEnabled()) {
+            // The overwritten version is kept, so cleanup of its open key may only reclaim the blocks it does not
+            // reference.
+            openKeyToDelete = withoutBlocksOf(openKeyToDelete, keyToDelete);
+          }
+          openKeyToDelete = openKeyToDelete.toBuilder()
+              .addMetadata(OzoneConsts.OVERWRITTEN_HSYNC_KEY, "true")
+              .setUpdateID(trxnLogIndex)
+              .build();
+          openKeyToDelete.setModificationTime(Time.now());
+        }
       }
 
       omKeyInfo.setModificationTime(commitKeyArgs.getModificationTime());
@@ -298,15 +319,36 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         }
       }
 
-      validateAtomicRewrite(keyToDelete, omKeyInfo, auditMap);
+      validateAtomicRewrite(ignoreDeleteMarker(keyToDelete), omKeyInfo, auditMap);
       // Set the UpdateID to current transactionLogIndex
-      omKeyInfo = omKeyInfo.toBuilder()
+      OmKeyInfo.Builder committedKeyBuilder = omKeyInfo.toBuilder()
           .setExpectedDataGeneration(null)
           .addAllMetadata(KeyValueUtil.getFromProtobuf(
                 commitKeyArgs.getMetadataList()))
           .setUpdateID(trxnLogIndex)
           .setDataSize(commitKeyArgs.getDataSize())
-          .build();
+          // The open key is built from the current record, which can be a delete marker; data is never one.
+          .setDeleteMarker(false);
+      if (s3Versioning) {
+        // A new version of a visible key adds no key. An hsync is not counted, so the commit that closes it is.
+        newlyVisible = isSameHsyncKey || ignoreDeleteMarker(keyToDelete) == null;
+        // The version identity is frozen when the version is created: an hsync
+        // re-commit keeps updating the same version, so it keeps its versionId,
+        // which is null for a key first hsynced before versioning was enabled.
+        if (isSameHsyncKey) {
+          committedKeyBuilder.setVersionId(keyToDelete.getVersionId());
+        } else {
+          committedKeyBuilder.setVersionId(ozoneManager.getVersionIdAllocator().allocate(
+              commitKeyArgs.getProposedVersionId(), keyToDelete)).setNullVersion(false);
+        }
+      }
+      omKeyInfo = committedKeyBuilder.build();
+      if (omKeyInfo.getVersionId() != null) {
+        // The id as applied, which the floor can raise above the proposal
+        // that the key args carry.
+        auditMap.put(OzoneConsts.VERSION_ID,
+            String.valueOf(omKeyInfo.getVersionId()));
+      }
 
       // Update the block length for each block, return the allocated but
       // uncommitted blocks
@@ -320,7 +362,10 @@ public class OMKeyCommitRequest extends OMKeyRequest {
         correctedSpace -= keyToDelete.getReplicatedSize();
         checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
             correctedSpace);
-      } else if (keyToDelete != null && !omBucketInfo.getIsVersionEnabled()) {
+      } else if (keyToDelete != null && !omBucketInfo.getIsVersionEnabled()
+          && !s3Versioning) {
+        // Under S3 versioning the overwritten version is kept in the
+        // versionedKeyTable, so its blocks must not be reclaimed here.
         RepeatedOmKeyInfo oldVerKeyInfo = getOldVersionsToCleanUp(
             keyToDelete, omBucketInfo.getObjectID(), trxnLogIndex);
         // using pseudoObjId as objectId can be same in case of overwrite key
@@ -376,7 +421,12 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       oldKeyVersionsToDeleteMap = addKeyInfoToDeleteMap(ozoneManager, trxnLogIndex, dbOzoneKey,
           omBucketInfo.getObjectID(), pseudoKeyInfo, oldKeyVersionsToDeleteMap);
 
-      // Add to cache of open key table and key table.
+      // Add to cache of open key table and key table. This is after everything that can fail, so that a rejected
+      // commit does not leave the overwritten open key fenced in the cache.
+      if (openKeyToDelete != null) {
+        omMetadataManager.getOpenKeyTable(getBucketLayout()).addCacheEntry(
+            dbOpenKeyToDeleteKey, openKeyToDelete, trxnLogIndex);
+      }
       if (!isHSync) {
         // If !isHSync = true, put a tombstone in OpenKeyTable cache,
         // indicating the key is removed from OpenKeyTable.
@@ -397,6 +447,22 @@ public class OMKeyCommitRequest extends OMKeyRequest {
             dbOpenKey, newOpenKeyInfo, trxnLogIndex);
       }
 
+      // With S3-compatible versioning the overwritten current version is kept
+      // as a noncurrent version instead of being reclaimed. A record written
+      // before versioning was enabled carries no versionId and becomes the
+      // key's null version.
+      String dbVersionedKey = null;
+      OmKeyInfo versionedKeyInfo = null;
+      if (s3Versioning && keyToDelete != null && !isSameHsyncKey) {
+        versionedKeyInfo = toNoncurrentVersion(keyToDelete);
+        dbVersionedKey = omMetadataManager.getVersionedOzoneKey(
+            volumeName, bucketName, keyName, versionedKeyInfo.getVersionId());
+        omMetadataManager.getVersionedKeyTable().addCacheEntry(
+            dbVersionedKey, versionedKeyInfo, trxnLogIndex);
+        auditMap.put(OzoneConsts.SUPERSEDED_VERSION_ID,
+            String.valueOf(versionedKeyInfo.getVersionId()));
+      }
+
       omMetadataManager.getKeyTable(getBucketLayout()).addCacheEntry(
           dbOzoneKey, omKeyInfo, trxnLogIndex);
 
@@ -411,7 +477,8 @@ public class OMKeyCommitRequest extends OMKeyRequest {
 
       omClientResponse = new OMKeyCommitResponse(omResponse.build(),
           omKeyInfo, dbOzoneKey, dbOpenKey, omBucketInfo.copyObject(),
-          oldKeyVersionsToDeleteMap, isHSync, newOpenKeyInfo, dbOpenKeyToDeleteKey, openKeyToDelete);
+          oldKeyVersionsToDeleteMap, isHSync, newOpenKeyInfo, dbOpenKeyToDeleteKey, openKeyToDelete)
+          .withVersionedKey(dbVersionedKey, versionedKeyInfo);
 
       result = Result.SUCCESS;
     } catch (IOException | InvalidPathException ex) {
@@ -437,7 +504,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       markForAudit(auditLogger, buildAuditMessage(OMAction.COMMIT_KEY, auditMap,
               exception, getOmRequest().getUserInfo()));
       processResult(commitKeyRequest, volumeName, bucketName, keyName,
-          omMetrics, exception, omKeyInfo, result);
+          omMetrics, exception, omKeyInfo, newlyVisible, result);
     }
 
     return omClientResponse;
@@ -472,6 +539,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
    * @param omMetrics        om metrics
    * @param exception        exception trace
    * @param omKeyInfo        omKeyInfo
+   * @param newlyVisible     false if the commit added a version to a key that was already visible
    * @param result           stores the result of the execution
    */
   @SuppressWarnings("parameternumber")
@@ -479,7 +547,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
                                String volumeName, String bucketName,
                                String keyName, OMMetrics omMetrics,
                                Exception exception, OmKeyInfo omKeyInfo,
-                               Result result) {
+                               boolean newlyVisible, Result result) {
     switch (result) {
     case SUCCESS:
       // As when we commit the key, then it is visible in ozone, so we should
@@ -487,7 +555,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       // As key also can have multiple versions, we need to increment keys
       // only if version is 0. Currently we have not complete support of
       // versioning of keys. So, this can be revisited later.
-      if (omKeyInfo.getKeyLocationVersions().size() == 1) {
+      if (newlyVisible && omKeyInfo.getKeyLocationVersions().size() == 1) {
         omMetrics.incNumKeys();
       }
       if (commitKeyRequest.getKeyArgs().hasEcReplicationConfig()) {

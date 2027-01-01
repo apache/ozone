@@ -43,6 +43,8 @@ public class OMKeyCommitResponse extends OmKeyResponse {
   private OmKeyInfo newOpenKeyInfo;
   private OmKeyInfo openKeyToUpdate;
   private String openKeyNameToUpdate;
+  private String versionedKeyName;
+  private OmKeyInfo versionedKeyInfo;
 
   @SuppressWarnings("checkstyle:ParameterNumber")
   public OMKeyCommitResponse(
@@ -74,6 +76,17 @@ public class OMKeyCommitResponse extends OmKeyResponse {
     checkStatusNotOK();
   }
 
+  /**
+   * The version this commit overwrote, to be kept in the versionedKeyTable as
+   * a noncurrent version. Null for buckets without S3-compatible versioning.
+   */
+  public OMKeyCommitResponse withVersionedKey(String dbVersionedKey,
+      OmKeyInfo keyInfo) {
+    this.versionedKeyName = dbVersionedKey;
+    this.versionedKeyInfo = keyInfo;
+    return this;
+  }
+
   @Override
   public void addToDBBatch(OMMetadataManager omMetadataManager,
       BatchOperation batchOperation) throws IOException {
@@ -89,6 +102,11 @@ public class OMKeyCommitResponse extends OmKeyResponse {
 
     omMetadataManager.getKeyTable(getBucketLayout())
         .putWithBatch(batchOperation, ozoneKeyName, omKeyInfo);
+
+    if (versionedKeyInfo != null) {
+      omMetadataManager.getVersionedKeyTable()
+          .putWithBatch(batchOperation, versionedKeyName, versionedKeyInfo);
+    }
 
     updateDeletedTable(omMetadataManager, batchOperation);
     handleOpenKeyToUpdate(omMetadataManager, batchOperation);

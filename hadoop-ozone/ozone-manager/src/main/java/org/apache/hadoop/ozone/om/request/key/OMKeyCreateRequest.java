@@ -235,8 +235,9 @@ public class OMKeyCreateRequest extends OMKeyRequest {
       // Check if Key already exists
       String dbKeyName = omMetadataManager.getOzoneKey(volumeName, bucketName,
           keyName);
-      OmKeyInfo dbKeyInfo = omMetadataManager.getKeyTable(getBucketLayout())
-          .getIfExist(dbKeyName);
+      // A key created over a delete marker is a new key; the commit keeps the marker as a noncurrent version.
+      OmKeyInfo dbKeyInfo = ignoreDeleteMarker(omMetadataManager.getKeyTable(getBucketLayout())
+          .getIfExist(dbKeyName));
       validateAtomicRewrite(dbKeyInfo, keyArgs);
       keyArgs = validateAndRewriteETagConditionsAsExpectedGeneration(keyArgs, dbKeyInfo);
 

@@ -67,6 +67,7 @@ import org.apache.hadoop.ozone.om.request.validation.RequestFeatureValidator;
 import org.apache.hadoop.ozone.om.request.validation.ValidationCondition;
 import org.apache.hadoop.ozone.om.request.validation.ValidationContext;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
+import org.apache.hadoop.ozone.om.response.key.OMKeysDeleteMarkerResponse;
 import org.apache.hadoop.ozone.om.response.key.OMKeysDeleteResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
@@ -113,7 +114,17 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       }
     }
 
-    return omRequest;
+    // A delete on a versioned bucket creates a marker per key, and a marker is
+    // a version, so it needs an id proposed here on the OM that received the
+    // request. One covers the batch: versionIds only have to increase within a
+    // key, and each key's own current version raises it if needed.
+    return omRequest.toBuilder()
+        .setDeleteKeysRequest(deleteKeysRequest.toBuilder()
+            .setDeleteKeys(deleteKeysRequest.getDeleteKeys().toBuilder()
+                .setProposedVersionId(
+                    ozoneManager.getVersionIdAllocator().propose())
+                .setModificationTime(Time.now())))
+        .build();
   }
 
   @Override @SuppressWarnings("methodlength")
@@ -153,13 +164,16 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
 
     boolean acquiredLock = false;
 
-    int indexFailed = 0;
     int length = deleteKeys.size();
     OzoneManagerProtocolProtos.DeleteKeyArgs.Builder unDeletedKeys =
         OzoneManagerProtocolProtos.DeleteKeyArgs.newBuilder()
             .setVolumeName(volumeName).setBucketName(bucketName);
 
     boolean deleteStatus = true;
+    // Keys that stopped being visible to a plain read. A marker written
+    // over a key that was already a marker, or over one the bucket held no
+    // record of, hides nothing that was not hidden already.
+    int visibleKeysRemoved = 0;
     long startNanos = Time.monotonicNowNanos();
     try {
       long startNanosDeleteKeysResolveBucketLatency = Time.monotonicNowNanos();
@@ -186,16 +200,56 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       // Validate bucket and volume exists or not.
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
       String volumeOwner = getVolumeOwner(omMetadataManager, volumeName);
+      OmBucketInfo omBucketInfo =
+          getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
+      // Keys the bucket holds no record of. On a versioned bucket they still
+      // get a delete marker, so they are named rather than skipped.
+      List<String> markerOnlyKeys = new ArrayList<>();
       Set<String> resolvedKeys = new HashSet<>();
 
-      for (indexFailed = 0; indexFailed < length; indexFailed++) {
-        String keyName = deleteKeyArgs.getKeys(indexFailed);
+      for (int i = 0; i < length; i++) {
+        String keyName = deleteKeyArgs.getKeys(i);
         String objectKey =
             omMetadataManager.getOzoneKey(volumeName, bucketName, keyName);
         OmKeyInfo omKeyInfo = getOmKeyInfo(ozoneManager, omMetadataManager,
             volumeName, bucketName, keyName);
 
-        if (omKeyInfo == null) {
+        if (omBucketInfo.isS3VersioningEnabled() && keyName.isEmpty()) {
+          // The marker would land outside the bucket's key prefix.
+          deleteStatus = false;
+          deleteKeys.remove(keyName);
+          unDeletedKeys.addKeys(keyName);
+          keyToError.put(keyName, new ErrorInfo(OMException.ResultCodes.INVALID_KEY_NAME.name(), "Key name is empty"));
+          continue;
+        }
+
+        // A delete marker has no updateID a request could mean to match, so then it counts as a missing key.
+        if (omKeyInfo == null || (deleteKeyUpdateIDs != null && omKeyInfo.isDeleteMarker())) {
+          // S3 records the delete whether or not the key was there, so a key
+          // with no record takes a delete marker of its own rather than
+          // failing the batch. The single-key delete does the same. A request
+          // that asserts an updateID is excluded: a key with no record has no
+          // updateID that could match.
+          if (omBucketInfo.isS3VersioningEnabled()
+              && deleteKeyUpdateIDs == null) {
+            // A key named twice takes one marker.
+            if (resolvedKeys.contains(objectKey)) {
+              deleteKeys.remove(keyName);
+              continue;
+            }
+            // The marker is a write, so a missing key without DELETE permission is refused rather than recorded as
+            // deleted.
+            if (!checkDeleteAcl(ozoneManager, volumeName, bucketName, keyName, volumeOwner, perfMetrics)) {
+              deleteStatus = false;
+              deleteKeys.remove(keyName);
+              unDeletedKeys.addKeys(keyName);
+              keyToError.put(keyName, new ErrorInfo(OMException.ResultCodes.ACCESS_DENIED.name(), "ACL check failed"));
+              continue;
+            }
+            resolvedKeys.add(objectKey);
+            markerOnlyKeys.add(keyName);
+            continue;
+          }
           deleteStatus = false;
           LOG.error("Received a request to delete a Key does not exist {}",
               objectKey);
@@ -205,7 +259,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           continue;
         } else {
           if (deleteKeyUpdateIDs != null) {
-            Long updateID = deleteKeyUpdateIDs.get(indexFailed);
+            Long updateID = deleteKeyUpdateIDs.get(i);
             if (updateID == null || updateID != omKeyInfo.getUpdateID()) {
               deleteStatus = false;
               LOG.warn("Received a request to delete a Key {} whose updateID not match or null", objectKey);
@@ -218,13 +272,15 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           }
         }
 
+        if (!checkDeleteAcl(ozoneManager, volumeName, bucketName, keyName, volumeOwner, perfMetrics)) {
+          deleteStatus = false;
+          deleteKeys.remove(keyName);
+          unDeletedKeys.addKeys(keyName);
+          keyToError.put(keyName, new ErrorInfo(OMException.ResultCodes.ACCESS_DENIED.name(), "ACL check failed"));
+          continue;
+        }
+
         try {
-          // check Acl
-          long startNanosDeleteKeysAclCheckLatency = Time.monotonicNowNanos();
-          checkKeyAcls(ozoneManager, volumeName, bucketName, keyName,
-              IAccessAuthorizer.ACLType.DELETE, OzoneObj.ResourceType.KEY,
-              volumeOwner);
-          perfMetrics.setDeleteKeysAclCheckLatencyNs(Time.monotonicNowNanos() - startNanosDeleteKeysAclCheckLatency);
           OzoneFileStatus fileStatus = getOzoneKeyStatus(
               ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
           // Different FSO path spellings can resolve to the same entry. Release its quota only once.
@@ -237,26 +293,36 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
           deleteKeysInfo.add(omKeyInfo);
         } catch (Exception ex) {
           deleteStatus = false;
-          LOG.error("Acl check failed for Key: {}", objectKey, ex);
+          LOG.error("Failed to prepare Key for deletion: {}", objectKey, ex);
           deleteKeys.remove(keyName);
           unDeletedKeys.addKeys(keyName);
-          keyToError.put(keyName, new ErrorInfo(OMException.ResultCodes.ACCESS_DENIED.name(), "ACL check failed"));
+          keyToError.put(keyName, new ErrorInfo(
+              OMException.ResultCodes.INTERNAL_ERROR.name(), ex.getMessage()));
         }
       }
 
-      OmBucketInfo omBucketInfo =
-          getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
-
       Map<String, OmKeyInfo> openKeyInfoMap = new HashMap<>();
-      // Mark all keys which can be deleted, in cache as deleted.
-      Pair<Long, Integer> quotaReleasedEmptyKeys =
-          markKeysAsDeletedInCache(ozoneManager, trxnLogIndex, omKeyInfoList,
-              dirList, omMetadataManager, openKeyInfoMap);
-      omBucketInfo.decrUsedBytes(quotaReleasedEmptyKeys.getKey(), true);
-      // For empty keyInfos the quota should be released and not added to namespace.
-      omBucketInfo.decrUsedNamespace(omKeyInfoList.size() + dirList.size() -
-              quotaReleasedEmptyKeys.getValue(), true);
-      omBucketInfo.decrUsedNamespace(quotaReleasedEmptyKeys.getValue(), false);
+      // On a versioned bucket a delete removes no data: each key gets a delete
+      // marker as its current version, exactly as a single-key delete does.
+      List<DeleteMarkerInsertion> markerInsertions = null;
+      if (omBucketInfo.isS3VersioningEnabled()) {
+        markerInsertions = insertDeleteMarkers(ozoneManager, omMetadataManager,
+            omBucketInfo, omKeyInfoList, markerOnlyKeys,
+            deleteKeyArgs.getProposedVersionId(), deleteKeyArgs.getModificationTime(), trxnLogIndex);
+        visibleKeysRemoved = (int) omKeyInfoList.stream()
+            .filter(keyInfo -> !keyInfo.isDeleteMarker()).count();
+      } else {
+        // Mark all keys which can be deleted, in cache as deleted.
+        Pair<Long, Integer> quotaReleasedEmptyKeys =
+            markKeysAsDeletedInCache(ozoneManager, trxnLogIndex, omKeyInfoList,
+                dirList, omMetadataManager, openKeyInfoMap);
+        omBucketInfo.decrUsedBytes(quotaReleasedEmptyKeys.getKey(), true);
+        // For empty keyInfos the quota should be released and not added to namespace.
+        omBucketInfo.decrUsedNamespace(omKeyInfoList.size() + dirList.size() -
+                quotaReleasedEmptyKeys.getValue(), true);
+        omBucketInfo.decrUsedNamespace(quotaReleasedEmptyKeys.getValue(), false);
+        visibleKeysRemoved = deleteKeys.size();
+      }
 
       OmLifecycleScanState state = null;
       if (sourceType == RequestSource.LIFECYCLE && deleteKeyRequest.hasScanState()) {
@@ -278,9 +344,17 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       omMetadataManager.getBucketTable().addCacheEntry(
           omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);
 
-      omClientResponse =
-          getOmClientResponse(ozoneManager, omKeyInfoList, dirList, omResponse,
-              unDeletedKeys, keyToError, deleteStatus, omBucketInfo, volumeId, openKeyInfoMap, state);
+      if (markerInsertions != null) {
+        omResponse.setDeleteKeysResponse(DeleteKeysResponse.newBuilder()
+            .setStatus(deleteStatus).setUnDeletedKeys(unDeletedKeys).addAllErrors(toDeleteKeyErrors(keyToError)))
+            .setStatus(deleteStatus ? OK : PARTIAL_DELETE).setSuccess(deleteStatus);
+        omClientResponse = new OMKeysDeleteMarkerResponse(omResponse.build(),
+            markerInsertions, omBucketInfo.copyObject(), state);
+      } else {
+        omClientResponse =
+            getOmClientResponse(ozoneManager, omKeyInfoList, dirList, omResponse,
+                unDeletedKeys, keyToError, deleteStatus, omBucketInfo, volumeId, openKeyInfoMap, state);
+      }
 
       result = Result.SUCCESS;
       long endNanosDeleteKeySuccessLatencyNs = Time.monotonicNowNanos();
@@ -293,11 +367,12 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       // reset deleteKeys as request failed.
       deleteKeys = new ArrayList<>();
       deleteKeysInfo.clear();
-      // Add all keys which are failed due to any other exception .
-      for (int i = indexFailed; i < length; i++) {
-        unDeletedKeys.addKeys(deleteKeyArgs.getKeys(i));
-        keyToError.put(deleteKeyArgs.getKeys(i), new ErrorInfo(OMException.ResultCodes.INTERNAL_ERROR.name(),
-            ex.getMessage()));
+      // Nothing was deleted, so add every key that did not already fail on its own.
+      for (String key : deleteKeyArgs.getKeysList()) {
+        if (keyToError.putIfAbsent(key, new ErrorInfo(OMException.ResultCodes.INTERNAL_ERROR.name(),
+            ex.getMessage())) == null) {
+          unDeletedKeys.addKeys(key);
+        }
       }
 
       omResponse.setDeleteKeysResponse(
@@ -338,7 +413,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       }
       omMetrics.incNumKeyDeletes(deleteKeys.size());
       omMetrics.incNumKeyDeleteFails(unDeletedKeys.getKeysList().size());
-      omMetrics.decNumKeys(deleteKeys.size());
+      omMetrics.decNumKeys(visibleKeysRemoved);
       if (LOG.isDebugEnabled()) {
         LOG.debug("Keys delete success. Volume:{}, Bucket:{}, Keys:{}, sourceType:{}",
             volumeName, bucketName, auditMap.get(DELETED_KEYS_LIST), sourceType);
@@ -371,6 +446,29 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     return omClientResponse;
   }
 
+  /** Checks DELETE permission on the key, logging a refusal. */
+  private boolean checkDeleteAcl(OzoneManager ozoneManager, String volumeName, String bucketName, String keyName,
+      String volumeOwner, OMPerformanceMetrics perfMetrics) {
+    try {
+      long startNanos = Time.monotonicNowNanos();
+      try {
+        checkKeyAcls(ozoneManager, volumeName, bucketName, keyName,
+            IAccessAuthorizer.ACLType.DELETE, OzoneObj.ResourceType.KEY, volumeOwner);
+      } catch (OMException ex) {
+        if (!needsCreateCheckForMarker(ex, ozoneManager.getMetadataManager(), volumeName, bucketName)) {
+          throw ex;
+        }
+        checkKeyAcls(ozoneManager, volumeName, bucketName, keyName,
+            IAccessAuthorizer.ACLType.CREATE, OzoneObj.ResourceType.KEY, volumeOwner);
+      }
+      perfMetrics.setDeleteKeysAclCheckLatencyNs(Time.monotonicNowNanos() - startNanos);
+      return true;
+    } catch (Exception ex) {
+      LOG.error("Acl check failed for Key: {}/{}/{}", volumeName, bucketName, keyName, ex);
+      return false;
+    }
+  }
+
   protected OzoneFileStatus getOzoneKeyStatus(
       OzoneManager ozoneManager, OMMetadataManager omMetadataManager,
       String volumeName, String bucketName, String keyName) throws IOException {
@@ -388,19 +486,73 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       boolean deleteStatus, OmBucketInfo omBucketInfo, long volumeId, Map<String, OmKeyInfo> openKeyInfoMap,
       OmLifecycleScanState scanState) {
     OMClientResponse omClientResponse;
+    omClientResponse = new OMKeysDeleteResponse(omResponse
+        .setDeleteKeysResponse(
+            DeleteKeysResponse.newBuilder().setStatus(deleteStatus)
+                .setUnDeletedKeys(unDeletedKeys).addAllErrors(toDeleteKeyErrors(keyToErrors)))
+        .setStatus(deleteStatus ? OK : PARTIAL_DELETE).setSuccess(deleteStatus)
+        .build(), omKeyInfoList,
+        omBucketInfo.copyObject(), openKeyInfoMap, scanState);
+    return omClientResponse;
+  }
+
+  private static List<OzoneManagerProtocolProtos.DeleteKeyError> toDeleteKeyErrors(
+      Map<String, ErrorInfo> keyToErrors) {
     List<OzoneManagerProtocolProtos.DeleteKeyError> deleteKeyErrors = new ArrayList<>();
     for (Map.Entry<String, ErrorInfo>  key : keyToErrors.entrySet()) {
       deleteKeyErrors.add(OzoneManagerProtocolProtos.DeleteKeyError.newBuilder().setKey(key.getKey())
           .setErrorCode(key.getValue().getCode()).setErrorMsg(key.getValue().getMessage()).build());
     }
-    omClientResponse = new OMKeysDeleteResponse(omResponse
-        .setDeleteKeysResponse(
-            DeleteKeysResponse.newBuilder().setStatus(deleteStatus)
-                .setUnDeletedKeys(unDeletedKeys).addAllErrors(deleteKeyErrors))
-        .setStatus(deleteStatus ? OK : PARTIAL_DELETE).setSuccess(deleteStatus)
-        .build(), omKeyInfoList,
-        omBucketInfo.copyObject(), openKeyInfoMap, scanState);
-    return omClientResponse;
+    return deleteKeyErrors;
+  }
+
+  /**
+   * Inserts a delete marker for every key that survived validation, reusing
+   * the implementation a single-key delete uses so the two cannot drift.
+   *
+   * @return what each insertion changed, for the response to write out
+   */
+  @SuppressWarnings("parameternumber")
+  private List<DeleteMarkerInsertion> insertDeleteMarkers(
+      OzoneManager ozoneManager, OMMetadataManager omMetadataManager,
+      OmBucketInfo omBucketInfo, List<OmKeyInfo> omKeyInfoList,
+      List<String> markerOnlyKeys, long proposedVersionId, long modificationTime, long trxnLogIndex)
+      throws IOException {
+
+    // Each marker is one record. Check the whole batch before any marker is cached: a marker left in the cache by a
+    // batch that failed on a later key would be read by the next request on that key before the cache is cleaned up.
+    int markers = omKeyInfoList.size() + markerOnlyKeys.size();
+    if (markers > 0) {
+      checkBucketQuotaInNamespace(omBucketInfo, markers);
+    }
+
+    List<DeleteMarkerInsertion> insertions = new ArrayList<>();
+    // Applied to the bucket only once every marker is in.
+    long pendingNamespace = 0;
+    for (OmKeyInfo currentVersion : omKeyInfoList) {
+      String objectKey = omMetadataManager.getOzoneKey(
+          currentVersion.getVolumeName(), currentVersion.getBucketName(),
+          currentVersion.getKeyName());
+      DeleteMarkerInsertion insertion = insertDeleteMarker(ozoneManager,
+          omMetadataManager, omBucketInfo, currentVersion, objectKey,
+          currentVersion.getKeyName(), proposedVersionId,
+          modificationTime, trxnLogIndex, pendingNamespace);
+      pendingNamespace += insertion.getAddedNamespace();
+      insertions.add(insertion);
+    }
+    // A key the bucket holds no record of supersedes nothing, so the marker
+    // is built without a current version to inherit from.
+    for (String keyName : markerOnlyKeys) {
+      String objectKey = omMetadataManager.getOzoneKey(
+          omBucketInfo.getVolumeName(), omBucketInfo.getBucketName(), keyName);
+      DeleteMarkerInsertion insertion = insertDeleteMarker(ozoneManager,
+          omMetadataManager, omBucketInfo, null, objectKey, keyName,
+          proposedVersionId, modificationTime, trxnLogIndex, pendingNamespace);
+      pendingNamespace += insertion.getAddedNamespace();
+      insertions.add(insertion);
+    }
+    omBucketInfo.incrUsedNamespace(pendingNamespace);
+    return insertions;
   }
 
   protected Pair<Long, Integer> markKeysAsDeletedInCache(OzoneManager ozoneManager,

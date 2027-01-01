@@ -173,6 +173,7 @@ public class OMKeyRenameRequest extends OMKeyRequest {
 
       // Validate bucket and volume exists or not.
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      checkRenameSupported(omMetadataManager, volumeName, bucketName);
 
       // Check if toKey exists
       fromKey = omMetadataManager.getOzoneKey(volumeName, bucketName,
