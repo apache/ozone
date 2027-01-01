@@ -20,6 +20,7 @@ package org.apache.hadoop.ozone.om.request.key;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import static org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type.DeleteKeys;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -55,6 +56,7 @@ import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyEntry;
@@ -207,6 +209,27 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     } else {
       assertEquals(3, response.getDeleteKeysResponse().getErrorsCount());
       assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, "parent/dir/child"));
+    }
+  }
+
+  /** A wildcard asks whether a file exists. A directory is not a file, so neither it nor its children are deleted. */
+  @Test
+  void testWildcardETagDoesNotDeleteDirectory() throws Exception {
+    createPreRequisites();
+    OMRequest.Builder request = getOmRequest().toBuilder();
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("dir0").setExpectedETag("*"))
+        .addEntries(KeyEntry.newBuilder().setKey("dir1/").setExpectedETag("*"));
+    OMKeysDeleteRequest delete = getOmKeysDeleteRequest(request.build());
+
+    OzoneManagerProtocolProtos.OMResponse response = delete.validateAndUpdateCache(ozoneManager, 100L).getOMResponse();
+
+    assertEquals(Status.PARTIAL_DELETE, response.getStatus());
+    assertThat(response.getDeleteKeysResponse().getErrorsList())
+        .extracting(DeleteKeyError::getKey, DeleteKeyError::getErrorCode)
+        .containsExactlyInAnyOrder(tuple("dir0", "ETAG_NOT_AVAILABLE"), tuple("dir1/", "ETAG_NOT_AVAILABLE"));
+    for (String key : Arrays.asList("dir0/", "dir0/file0", "dir1/", "dir1/file1")) {
+      assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, key), key);
     }
   }
 

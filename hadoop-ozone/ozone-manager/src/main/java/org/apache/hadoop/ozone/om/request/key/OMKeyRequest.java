@@ -1473,6 +1473,16 @@ public abstract class OMKeyRequest extends OMClientRequest {
     }
   }
 
+  /**
+   * If-Match {@code *} asks only whether a file exists, so an existing file without an ETag (e.g. written through ofs)
+   * matches it. A directory or a key ending with {@code /} does not.
+   */
+  protected static boolean matchesWildcardWithoutETag(String expectedETag, OmKeyInfo dbKeyInfo, String keyName,
+      boolean isDirectory) {
+    return "*".equals(expectedETag) && dbKeyInfo != null && !dbKeyInfo.hasEtag() && !isDirectory
+        && OzoneFSUtils.isFile(keyName);
+  }
+
   protected void validateIfNoneMatchETag(KeyArgs keyArgs, OmKeyInfo dbKeyInfo) throws OMException {
     if (keyArgs.hasExcludedETag() && dbKeyInfo != null && dbKeyInfo.isEtagEquals(keyArgs.getExcludedETag())) {
       throw new OMException("ETag matches If-None-Match", OMException.ResultCodes.KEY_ALREADY_EXISTS);

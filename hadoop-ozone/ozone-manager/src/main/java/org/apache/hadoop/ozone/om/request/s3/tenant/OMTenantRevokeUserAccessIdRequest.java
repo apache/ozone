@@ -235,7 +235,7 @@ public class OMTenantRevokeUserAccessIdRequest extends OMClientRequest {
               .build());
       omClientResponse = new OMTenantRevokeUserAccessIdResponse(
           omResponse.build(), accessId, userPrincipal, principalInfo,
-          s3SecretManager, stsRevocationCutoff);
+          s3SecretManager, stsRevocationCutoff, transactionLogIndex);
 
     } catch (IOException | InvalidPathException ex) {
       exception = ex;

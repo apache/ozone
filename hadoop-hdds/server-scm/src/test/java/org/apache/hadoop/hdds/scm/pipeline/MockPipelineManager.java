@@ -17,7 +17,6 @@
 
 package org.apache.hadoop.hdds.scm.pipeline;
 
-import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -81,7 +80,7 @@ public class MockPipelineManager implements PipelineManager {
           replicationConfig, excludedNodes, favoredNodes);
     } else {
       pipeline = createPipeline(replicationConfig,
-          ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails(),
+          List.of(MockDatanodeDetails.randomDatanodeDetails(),
               MockDatanodeDetails.randomDatanodeDetails(),
               MockDatanodeDetails.randomDatanodeDetails()));
     }

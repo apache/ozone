@@ -19,9 +19,11 @@ package org.apache.hadoop.ozone.container.common.transport.server.ratis;
 
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.HDDS_CONTAINER_RATIS_STATEMACHINE_WRITE_WAIT_INTERVAL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -211,6 +213,26 @@ abstract class ContainerStateMachineTests {
     assertInstanceOf(StorageContainerException.class, catcher.getReceived().getCause());
     StorageContainerException sce = (StorageContainerException) catcher.getReceived().getCause();
     assertEquals(ContainerProtos.Result.CONTAINER_UNHEALTHY, sce.getResult());
+  }
+
+  @Test
+  public void testWriteFailsWhenDispatcherThrowsError() throws Exception {
+    RaftProtos.LogEntryProto entry = mock(RaftProtos.LogEntryProto.class);
+    when(entry.getTerm()).thenReturn(1L);
+    when(entry.getIndex()).thenReturn(1L);
+    TransactionContext trx = mock(TransactionContext.class);
+    ContainerStateMachine.Context context = mock(ContainerStateMachine.Context.class);
+    when(trx.getStateMachineContext()).thenReturn(context);
+    setUpMockRequestProtoReturn(context, 1, 1);
+    final OutOfMemoryError error = new OutOfMemoryError("injected");
+    when(dispatcher.dispatch(any(), any())).thenThrow(error);
+
+    final CompletableFuture<Message> write = stateMachine.write(entry, trx);
+
+    // The future must complete, otherwise Ratis keeps waiting for the write.
+    final ExecutionException e = assertThrows(ExecutionException.class, () -> write.get(10, TimeUnit.SECONDS));
+    assertSame(error, e.getCause());
+    assertFalse(stateMachine.isStateMachineHealthy());
   }
 
   @ParameterizedTest

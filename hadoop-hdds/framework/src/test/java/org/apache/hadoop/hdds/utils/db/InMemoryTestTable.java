@@ -235,11 +235,6 @@ public class InMemoryTestTable<KEY, VALUE> implements Table<KEY, VALUE> {
     }
 
     @Override
-    public void removeFromDB() {
-      throw new UnsupportedOperationException();
-    }
-
-    @Override
     public void close() {
     }
   }

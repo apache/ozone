@@ -1,0 +1,11 @@
+{
+  "name": "ozone-recon-e2e",
+  "private": true,
+  "packageManager": "pnpm@10.28.2",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.60.0"
+  }
+}

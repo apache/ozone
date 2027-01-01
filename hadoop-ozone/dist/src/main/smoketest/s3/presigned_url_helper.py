@@ -26,6 +26,7 @@ def generate_presigned_put_object_url(
     expiration=3600,
     content_type=None,
     endpoint_url=None,
+    query_params=None,
 ):
   """
   Generate a presigned URL for PUT Object. This function creates the S3 client internally.
@@ -54,6 +55,13 @@ def generate_presigned_put_object_url(
 
     if content_type:
       params['ContentType'] = content_type
+
+    if query_params:
+      # Boto3's IfMatch and IfNoneMatch parameters sign headers. Add query values before signing the URL.
+      def add_query_params(request, **kwargs):
+        request.params.update(query_params)
+
+      s3_client.meta.events.register('before-sign.s3.PutObject', add_query_params)
 
     presigned_url = s3_client.generate_presigned_url(
       ClientMethod='put_object',

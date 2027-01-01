@@ -719,8 +719,17 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
     clientConf.setBoolean(OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
     clientConf.set(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, "LOCAL_LEASE");
     try {
-      // All local lease reads should fail since the lease time is negative
+      // Local lease reads should be rejected when local lease is disabled
       OzoneConfiguration newConf = new OzoneConfiguration(oldConf);
+      newConf.setBoolean("ozone.om.follower.read.local.lease.enabled", false);
+      followerOM.setConfiguration(newConf);
+      long previousLocalLeaseDisabled = followerOM.getMetrics().getNumFollowerReadLocalLeaseDisabled();
+      listVolumesFromOM(clientConf, followerOM.getOMNodeId());
+      assertThat(followerOM.getMetrics().getNumFollowerReadLocalLeaseDisabled())
+          .isGreaterThan(previousLocalLeaseDisabled);
+
+      // All local lease reads should fail since the lease time is negative
+      newConf = new OzoneConfiguration(oldConf);
       newConf.setBoolean("ozone.om.follower.read.local.lease.enabled", true);
       newConf.setLong("ozone.om.follower.read.local.lease.time.ms", -1000);
       followerOM.setConfiguration(newConf);

@@ -70,6 +70,7 @@ import org.apache.ratis.thirdparty.com.google.protobuf.TextFormat;
 import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.netty.GrpcSslContexts;
+import org.apache.ratis.thirdparty.io.grpc.netty.InternalNettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.grpc.stub.ClientCallStreamObserver;
 import org.apache.ratis.thirdparty.io.grpc.stub.ClientResponseObserver;
@@ -227,6 +228,9 @@ public class XceiverClientGrpc extends XceiverClientSpi {
             .maxInboundMessageSize(OzoneConsts.OZONE_SCM_CHUNK_MAX_SIZE)
             .proxyDetector(uri -> null)
             .intercept(new GrpcClientInterceptor());
+    // grpc-census is not bundled in ratis-thirdparty, so the lookup in build() always fails and is not cached.
+    InternalNettyChannelBuilder.setStatsEnabled(channelBuilder, false);
+    InternalNettyChannelBuilder.setTracingEnabled(channelBuilder, false);
     if (secConfig.isSecurityEnabled() && secConfig.isGrpcTlsEnabled()) {
       SslContextBuilder sslContextBuilder = GrpcSslContexts.forClient();
       if (trustManager != null) {

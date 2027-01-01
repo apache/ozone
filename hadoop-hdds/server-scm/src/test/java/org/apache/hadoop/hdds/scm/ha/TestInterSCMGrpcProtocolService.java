@@ -31,7 +31,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableList;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -44,6 +43,7 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.ZonedDateTime;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -228,15 +228,15 @@ class TestInterSCMGrpcProtocolService {
     clientCert = clientIsScm ? createSelfSignedCert(clientKeys, "client") : createLeafCert(conf, clientKeys);
 
     ReloadingX509TrustManager toSpyServerTrustManager = new ReloadingX509TrustManager(KeyStore.getDefaultType(),
-        ImmutableList.of(clientCert));
+        List.of(clientCert));
     serverTrustManager = spy(toSpyServerTrustManager);
     ReloadingX509TrustManager toSpyClientTrustManager = new ReloadingX509TrustManager(KeyStore.getDefaultType(),
-        ImmutableList.of(serviceCert));
+        List.of(serviceCert));
     clientTrustManager = spy(toSpyClientTrustManager);
     ReloadingX509KeyManager toSpyServerKeyManager = new ReloadingX509KeyManager(KeyStore.getDefaultType(), "server",
-        serviceKeys.getPrivate(), ImmutableList.of(serviceCert));
+        serviceKeys.getPrivate(), List.of(serviceCert));
     ReloadingX509KeyManager toSpyClientKeyManager = new ReloadingX509KeyManager(KeyStore.getDefaultType(), "server",
-        clientKeys.getPrivate(), ImmutableList.of(clientCert));
+        clientKeys.getPrivate(), List.of(clientCert));
     clientKeyManager = spy(toSpyClientKeyManager);
     serverKeyManager = spy(toSpyServerKeyManager);
 
