@@ -36,6 +36,8 @@ import org.apache.hadoop.ozone.client.OzoneClientFactory;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Integration tests for {@link LocalOzoneCluster}.
@@ -47,13 +49,15 @@ class TestLocalOzoneClusterRuntime {
   @TempDir
   private Path tempDir;
 
-  @Test
-  void clusterStartsAndReusesExistingData() throws Exception {
+  @ParameterizedTest
+  @ValueSource(ints = {1, 2, 3, 4})
+  void clusterStartsAndReusesExistingData(int datanodes) throws Exception {
     String volumeName = uniqueName("vol");
     String bucketName = uniqueName("bucket");
     String keyName = uniqueName("key");
     Path dataDir = tempDir.resolve("local-ozone-runtime");
     LocalOzoneClusterConfig config = LocalOzoneClusterConfig.builder(dataDir)
+        .setDatanodes(datanodes)
         .setS3gEnabled(false)
         .setStartupTimeout(Duration.ofMinutes(2))
         .build();
