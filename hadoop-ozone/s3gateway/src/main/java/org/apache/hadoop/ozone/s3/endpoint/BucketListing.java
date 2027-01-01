@@ -58,12 +58,25 @@ final class BucketListing {
   private static final Logger LOG = LoggerFactory.getLogger(BucketListing.class);
 
   private final EndpointBase endpoint;
+  private final S3RequestContext context;
+  private final String bucketName;
   private final RequestParameters queryParams;
   private final boolean listKeysShallowEnabled;
   private final int maxKeysLimit;
+  private final String continueToken;
+  private final String delimiter;
+  private final String encodingType;
+  private final String marker;
+  private final String prefix;
+  private final String startAfter;
+  private final boolean includeOwner;
+  private final ContinueToken decodedToken;
+  private int maxKeys;
 
-  private BucketListing(EndpointBase endpoint) {
+  private BucketListing(EndpointBase endpoint, S3RequestContext context, String bucketName) throws OS3Exception {
     this.endpoint = endpoint;
+    this.context = context;
+    this.bucketName = bucketName;
     this.queryParams = endpoint.queryParams();
     this.listKeysShallowEnabled = endpoint.getOzoneConfiguration().getBoolean(
         OZONE_S3G_LIST_KEYS_SHALLOW_ENABLED,
@@ -71,62 +84,77 @@ final class BucketListing {
     this.maxKeysLimit = endpoint.getOzoneConfiguration().getInt(
         OZONE_S3G_LIST_MAX_KEYS_LIMIT,
         OZONE_S3G_LIST_MAX_KEYS_LIMIT_DEFAULT);
+
+    this.continueToken = isListObjectVersions() ? null : queryParams.get(QueryParams.CONTINUATION_TOKEN);
+    this.delimiter = queryParams.containsKey(QueryParams.DELIMITER) ? queryParams.get(QueryParams.DELIMITER) : null;
+    this.encodingType = queryParams.get(QueryParams.ENCODING_TYPE);
+    this.marker = getListMarker();
+    this.maxKeys = queryParams.getInt(QueryParams.MAX_KEYS, 1000);
+    this.prefix = queryParams.get(QueryParams.PREFIX, "");
+    final String requestedStartAfter = isListObjectVersions() ? null : queryParams.get(QueryParams.START_AFTER);
+    // Assign marker to startAfter. for the compatibility of aws api v1
+    this.startAfter = requestedStartAfter == null ? marker : requestedStartAfter;
+    this.includeOwner = shouldIncludeOwnerInListResponse();
+    // AWS S3 treats an empty continuation-token as no token: list from the
+    // start and echo the empty token back (see setContinueToken below).
+    this.decodedToken = (continueToken == null || continueToken.isEmpty())
+        ? null : ContinueToken.decodeFromString(continueToken);
   }
 
   static Response list(EndpointBase endpoint, S3RequestContext context, String bucketName)
       throws IOException, OS3Exception {
-    return new BucketListing(endpoint).list(context, bucketName);
-  }
-
-  private Response list(S3RequestContext context, String bucketName) throws IOException, OS3Exception {
-    if (isListObjectVersions()) {
+    // Set the action before parsing the request, so that invalid parameters are also audited as ListObjectVersions.
+    if (endpoint.queryParams().get(QueryParams.VERSIONS) != null) {
       context.setAction(S3GAction.LIST_OBJECT_VERSIONS);
     }
-    final String continueToken = isListObjectVersions() ? null : queryParams.get(QueryParams.CONTINUATION_TOKEN);
-    final String delimiter = queryParams.containsKey(QueryParams.DELIMITER) ?
-        queryParams.get(QueryParams.DELIMITER) : null;
-    final String encodingType = queryParams.get(QueryParams.ENCODING_TYPE);
-    final String marker = getListMarker();
-    int maxKeys = queryParams.getInt(QueryParams.MAX_KEYS, 1000);
-    String prefix = queryParams.get(QueryParams.PREFIX, "");
-    String startAfter = isListObjectVersions() ? null : queryParams.get(QueryParams.START_AFTER);
-    boolean includeOwner = shouldIncludeOwnerInListResponse();
-    Iterator<? extends OzoneKey> ozoneKeyIterator = null;
-    // AWS S3 treats an empty continuation-token as no token: list from the
-    // start and echo the empty token back (see setContinueToken below).
-    ContinueToken decodedToken = (continueToken == null || continueToken.isEmpty())
-        ? null : ContinueToken.decodeFromString(continueToken);
-    OzoneBucket bucket = null;
+    return new BucketListing(endpoint, context, bucketName).execute();
+  }
 
-    try {
-      maxKeys = validateMaxKeys(maxKeys);
-
-      // Assign marker to startAfter. for the compatibility of aws api v1
-      if (startAfter == null && marker != null) {
-        startAfter = marker;
-      }
-
-      // If continuation token and start after both are provided, then we
-      // ignore start After
-      String prevKey = decodedToken != null ? decodedToken.getLastKey() : startAfter;
-
-      bucket = context.getBucket(bucketName);
-      S3Owner.verifyBucketOwnerCondition(endpoint.getHeaders(), bucketName, bucket.getOwner());
-
-      boolean shallow = listKeysShallowEnabled && OZONE_URI_DELIMITER.equals(delimiter);
-      ozoneKeyIterator = bucket.listKeys(prefix, prevKey, shallow);
-    } catch (OMException ex) {
-      endpoint.getMetrics().updateGetBucketFailureStats(context.getStartNanos());
-      handleOMException(ex, bucketName, prefix);
-    } catch (Exception ex) {
-      endpoint.getMetrics().updateGetBucketFailureStats(context.getStartNanos());
-      throw ex;
-    }
+  private Response execute() throws IOException, OS3Exception {
+    final Iterator<? extends OzoneKey> ozoneKeyIterator = listKeys();
 
     // The valid encodingType Values is "url"
     if (encodingType != null && !encodingType.equals(ENCODING_TYPE)) {
       throw S3ErrorTable.newError(S3ErrorTable.INVALID_ARGUMENT, encodingType);
     }
+
+    final ListObjectResponse response = newListObjectResponse();
+    addEntries(response, ozoneKeyIterator);
+
+    int keyCount = response.getCommonPrefixes().size() + response.getContents().size();
+    long opLatencyNs = endpoint.getMetrics().updateGetBucketSuccessStats(context.getStartNanos());
+    endpoint.getMetrics().incListKeyCount(keyCount);
+    context.getPerf().appendCount(keyCount);
+    context.getPerf().appendOpLatencyNanos(opLatencyNs);
+    response.setKeyCount(keyCount);
+    return Response.ok(toListResult(response)).build();
+  }
+
+  /** Returns null if the result is empty because OM reported FILE_NOT_FOUND. */
+  private Iterator<? extends OzoneKey> listKeys() throws IOException, OS3Exception {
+    try {
+      validateMaxKeys();
+
+      // If continuation token and start after both are provided, then we
+      // ignore start After
+      String prevKey = decodedToken != null ? decodedToken.getLastKey() : startAfter;
+
+      OzoneBucket bucket = context.getBucket(bucketName);
+      S3Owner.verifyBucketOwnerCondition(endpoint.getHeaders(), bucketName, bucket.getOwner());
+
+      boolean shallow = listKeysShallowEnabled && OZONE_URI_DELIMITER.equals(delimiter);
+      return bucket.listKeys(prefix, prevKey, shallow);
+    } catch (OMException ex) {
+      endpoint.getMetrics().updateGetBucketFailureStats(context.getStartNanos());
+      handleOMException(ex);
+      return null;
+    } catch (Exception ex) {
+      endpoint.getMetrics().updateGetBucketFailureStats(context.getStartNanos());
+      throw ex;
+    }
+  }
+
+  private ListObjectResponse newListObjectResponse() {
     // If you specify the encoding-type request parameter,should return
     // encoded key name values in the following response elements: Delimiter, Prefix, Key, and StartAfter
     //
@@ -145,7 +173,11 @@ final class BucketListing {
     response.setTruncated(false);
     response.setContinueToken(continueToken);
     response.setStartAfter(EncodingTypeObject.createNullable(startAfter, encodingType));
+    return response;
+  }
 
+  private void addEntries(ListObjectResponse response, Iterator<? extends OzoneKey> ozoneKeyIterator)
+      throws OMException {
     String prevDir = getPreviousDirectory(decodedToken, prefix, delimiter);
     String lastKey = null;
     int count = 0;
@@ -182,13 +214,13 @@ final class BucketListing {
             } else {
               // means our key is matched with prefix if prefix is given and it
               // does not have any common prefix.
-              addKey(response, next, includeOwner);
+              addKey(response, next);
               count++;
             }
           } else {
             // means our key is matched with prefix if prefix is given and it
             // does not have any common prefix.
-            addKey(response, next, includeOwner);
+            addKey(response, next);
             count++;
           }
 
@@ -198,7 +230,7 @@ final class BucketListing {
           }
         }
       } catch (RuntimeException ex) {
-        handleRuntimeException(ex, context, bucketName, prefix);
+        handleRuntimeException(ex);
       }
     }
 
@@ -215,14 +247,6 @@ final class BucketListing {
     } else {
       response.setTruncated(false);
     }
-
-    int keyCount = response.getCommonPrefixes().size() + response.getContents().size();
-    long opLatencyNs = endpoint.getMetrics().updateGetBucketSuccessStats(context.getStartNanos());
-    endpoint.getMetrics().incListKeyCount(keyCount);
-    context.getPerf().appendCount(keyCount);
-    context.getPerf().appendOpLatencyNanos(opLatencyNs);
-    response.setKeyCount(keyCount);
-    return Response.ok(toListResult(response)).build();
   }
 
   private static String getPreviousDirectory(ContinueToken token, String prefix, String delimiter) {
@@ -264,15 +288,15 @@ final class BucketListing {
         ? ListVersionsResult.of(response, queryParams.get(QueryParams.VERSION_ID_MARKER)) : response;
   }
 
-  private int validateMaxKeys(int maxKeys) throws OS3Exception {
+  private void validateMaxKeys() throws OS3Exception {
     if (maxKeys < 0) {
       throw newError(S3ErrorTable.INVALID_ARGUMENT, "maxKeys must be >= 0");
     }
 
-    return Math.min(maxKeys, maxKeysLimit);
+    maxKeys = Math.min(maxKeys, maxKeysLimit);
   }
 
-  private void addKey(ListObjectResponse response, OzoneKey next, boolean includeOwner) {
+  private void addKey(ListObjectResponse response, OzoneKey next) {
     KeyMetadata keyMetadata = new KeyMetadata();
     keyMetadata.setKey(EncodingTypeObject.createNullable(next.getName(),
         response.getEncodingType()));
@@ -290,7 +314,7 @@ final class BucketListing {
     response.addKey(keyMetadata);
   }
 
-  private void handleOMException(OMException ex, String bucketName, String prefix) throws OMException {
+  private void handleOMException(OMException ex) throws OMException {
     if (endpoint.isExpiredToken(ex)) {
       throw newError(S3ErrorTable.EXPIRED_TOKEN, bucketName, ex);
     } else if (isAccessDenied(ex)) {
@@ -303,15 +327,14 @@ final class BucketListing {
     }
   }
 
-  private void handleRuntimeException(RuntimeException ex, S3RequestContext context, String bucketName, String prefix)
-      throws OMException {
+  private void handleRuntimeException(RuntimeException ex) throws OMException {
     endpoint.getMetrics().updateGetBucketFailureStats(context.getStartNanos());
     if (ex.getCause() instanceof OMException) {
       final OMException omException = (OMException) ex.getCause();
       if (omException.getResult() == ResultCodes.FILE_NOT_FOUND) {
         throw ex;
       }
-      handleOMException(omException, bucketName, prefix);
+      handleOMException(omException);
     } else {
       throw ex;
     }
