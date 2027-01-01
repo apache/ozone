@@ -37,7 +37,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableMap;
 import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -117,7 +116,7 @@ public class TestSCMBlockProtocolServer {
   private ScmBlockLocationProtocolServerSideTranslatorPB service;
   private static final int NODE_COUNT = 10;
 
-  private static final Map<String, String> EDGE_NODES = ImmutableMap.of(
+  private static final Map<String, String> EDGE_NODES = Map.of(
       "edge0", "/rack0",
       "edge1", "/rack1"
   );

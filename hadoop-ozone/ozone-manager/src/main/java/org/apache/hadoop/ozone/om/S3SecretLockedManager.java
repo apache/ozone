@@ -79,6 +79,16 @@ public class S3SecretLockedManager implements S3SecretManager {
   }
 
   @Override
+  public boolean isStoredAfter(String kerberosId, long transactionLogIndex) {
+    lock.acquireReadLock(S3_SECRET_LOCK, kerberosId);
+    try {
+      return secretManager.isStoredAfter(kerberosId, transactionLogIndex);
+    } finally {
+      lock.releaseReadLock(S3_SECRET_LOCK, kerberosId);
+    }
+  }
+
+  @Override
   public void clearS3Cache(List<Long> epochs) {
     lock.acquireWriteLock(S3_SECRET_LOCK, "cache");
     try {

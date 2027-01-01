@@ -44,7 +44,6 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.stripQuotes;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
-import com.google.common.collect.ImmutableMap;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -99,6 +98,7 @@ import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
+import org.apache.hadoop.ozone.s3.signature.SignatureInfo;
 import org.apache.hadoop.ozone.s3.util.RFC1123Util;
 import org.apache.hadoop.ozone.s3.util.RangeHeader;
 import org.apache.hadoop.ozone.s3.util.RangeHeaderParserUtil;
@@ -135,13 +135,12 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   private final Map<String, String> overrideQueryParameter;
 
   public ObjectEndpoint() {
-    overrideQueryParameter = ImmutableMap.<String, String>builder()
-        .put(HttpHeaders.CONTENT_LANGUAGE, "response-content-language")
-        .put(HttpHeaders.EXPIRES, "response-expires")
-        .put(HttpHeaders.CACHE_CONTROL, "response-cache-control")
-        .put(HttpHeaders.CONTENT_DISPOSITION, "response-content-disposition")
-        .put(HttpHeaders.CONTENT_ENCODING, "response-content-encoding")
-        .build();
+    overrideQueryParameter = Map.of(
+        HttpHeaders.CONTENT_LANGUAGE, "response-content-language",
+        HttpHeaders.EXPIRES, "response-expires",
+        HttpHeaders.CACHE_CONTROL, "response-cache-control",
+        HttpHeaders.CONTENT_DISPOSITION, "response-content-disposition",
+        HttpHeaders.CONTENT_ENCODING, "response-content-encoding");
   }
 
   @Override
@@ -258,8 +257,10 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         return ServerSideEncryption.withHeaders(Response.ok().status(HttpStatus.SC_OK).build(), sseHeaders);
       }
 
-      S3ConditionalRequest.WriteConditions writeConditions =
-          S3ConditionalRequest.parseWriteConditions(getHeaders(), keyPath);
+      // SigV4 query authentication signs the query parameters and leaves the payload unsigned.
+      boolean presigned = signatureInfo.getVersion() == SignatureInfo.Version.V4 && !signatureInfo.isSignPayload();
+      S3ConditionalRequest.WriteConditions writeConditions = S3ConditionalRequest.parseWriteConditions(
+          getHeaders(), keyPath, presigned ? getContext().getUriInfo().getQueryParameters() : Map.of());
 
       // Normal put object
       S3ChunkInputStreamInfo chunkInputStreamInfo = getS3ChunkInputStreamInfo(body,
@@ -412,7 +413,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       LOG.debug("range Header provided value: {}", rangeHeaderVal);
 
-      if (rangeHeaderVal != null) {
+      if (rangeHeaderVal != null && S3ConditionalRequest.evaluateIfRange(getHeaders(), signatureInfo, keyDetails)) {
         rangeHeader = RangeHeaderParserUtil.parseRangeHeader(rangeHeaderVal, length);
         LOG.debug("range Header provided: {}", rangeHeader);
         if (rangeHeader.isInValidRange()) {
@@ -422,7 +423,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
       ResponseBuilder responseBuilder;
 
-      if (rangeHeaderVal == null || rangeHeader.isReadFull()) {
+      if (rangeHeader == null || rangeHeader.isReadFull()) {
         StreamingOutput output = dest -> {
           try (OzoneInputStream key = keyDetails.getContent()) {
             long readLength = IOUtils.copy(key, dest, getIOBufferSize(keyDetails.getDataSize()));
@@ -511,12 +512,14 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   static void addLastModifiedDate(
       ResponseBuilder responseBuilder, OzoneKey key) {
 
+    responseBuilder.header(HttpHeaders.LAST_MODIFIED, formatLastModified(key));
+  }
+
+  static String formatLastModified(OzoneKey key) {
     ZonedDateTime lastModificationTime = key.getModificationTime()
         .atZone(ZoneId.of(OzoneConsts.OZONE_TIME_ZONE));
 
-    responseBuilder
-        .header(HttpHeaders.LAST_MODIFIED,
-            RFC1123Util.FORMAT.format(lastModificationTime));
+    return RFC1123Util.FORMAT.format(lastModificationTime);
   }
 
   /**
@@ -709,7 +712,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         return conditionalResponse;
       }
 
-      if (rangeHeaderVal != null) {
+      if (rangeHeaderVal != null && S3ConditionalRequest.evaluateIfRange(getHeaders(), signatureInfo, key)) {
         rangeHeader = RangeHeaderParserUtil.parseRangeHeader(rangeHeaderVal, key.getDataSize());
         if (rangeHeader.isInValidRange()) {
           throw newError(S3ErrorTable.INVALID_RANGE, rangeHeaderVal);
@@ -984,7 +987,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
 
   /**
    * Opens a key for put, applying conditional write logic based on
-   * If-None-Match and If-Match headers. Only signed multi-chunk uploads ask OM to piggyback
+   * If-None-Match and If-Match conditions. Only signed multi-chunk uploads ask OM to piggyback
    * the derived signing key (HDDS-15140); every other PUT passes false.
    */
   @SuppressWarnings("checkstyle:ParameterNumber")

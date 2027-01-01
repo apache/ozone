@@ -18,7 +18,6 @@
 package org.apache.hadoop.ozone.om.request.s3.multipart;
 
 import java.util.List;
-import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
@@ -50,7 +49,7 @@ public class S3MultipartUploadAbortRequestWithFSO
   }
 
   @Override
-  protected OMClientResponse getOmClientResponse(OzoneManager ozoneManager,
+  protected OMClientResponse getOmClientResponse(
       OmMultipartKeyInfo multipartKeyInfo, String multipartKey,
       String multipartOpenKey, OMResponse.Builder omResponse,
       OmBucketInfo omBucketInfo, List<OmKeyInfo> partsKeyInfoToDelete,

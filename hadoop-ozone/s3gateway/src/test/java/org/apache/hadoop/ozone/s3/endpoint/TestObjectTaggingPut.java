@@ -37,7 +37,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableMap;
 import java.util.Map;
 import javax.ws.rs.core.HttpHeaders;
 import org.apache.hadoop.ozone.client.ObjectStore;
@@ -62,7 +61,7 @@ public class TestObjectTaggingPut {
 
   private static final String BUCKET_NAME = "b1";
   private static final String KEY_NAME = "key=value/1";
-  private static final Map<String, String> TAGS = ImmutableMap.of("tag1", "val1", "tag2", "a@b");
+  private static final Map<String, String> TAGS = Map.of("tag1", "val1", "tag2", "a@b");
 
   @BeforeEach
   void setup() throws Exception {
@@ -102,10 +101,8 @@ public class TestObjectTaggingPut {
   @Test
   public void testPutValidObjectTagging() throws Exception {
     assertSucceeds(() -> putTagging(objectEndpoint, BUCKET_NAME, KEY_NAME, twoTags()));
-    OzoneKeyDetails keyDetails =
-        clientStub.getObjectStore().getS3Bucket(BUCKET_NAME).getKey(KEY_NAME);
-    assertThat(keyDetails.getTags())
-        .containsExactlyEntriesOf(TAGS);
+    OzoneKeyDetails keyDetails = clientStub.getObjectStore().getS3Bucket(BUCKET_NAME).getKey(KEY_NAME);
+    assertThat(keyDetails.getTags()).containsExactlyInAnyOrderEntriesOf(TAGS);
   }
 
   @Test
@@ -140,7 +137,7 @@ public class TestObjectTaggingPut {
 
     assertSucceeds(() -> putTagging(objectEndpoint, BUCKET_NAME, KEY_NAME, twoTags()));
     assertThat(clientStub.getObjectStore().getS3Bucket(BUCKET_NAME).getKey(KEY_NAME).getTags())
-        .containsExactlyEntriesOf(TAGS);
+        .containsExactlyInAnyOrderEntriesOf(TAGS);
   }
 
   @Test

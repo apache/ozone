@@ -786,12 +786,6 @@ public class KeyLifecycleService extends BackgroundService {
           continue;
         }
 
-        lastScannedDir = currentDirPath;
-        lastScannedDirKey = currentDirTableKey;
-        if (shouldSaveState()) {
-          flushAndSaveState(bucket, keyList, dirList, scanStateBuilder);
-        }
-
         // use current directory's object ID to iterate the keys and directories under it
         String prefix =
             OM_KEY_PREFIX + volumeObjId + OM_KEY_PREFIX + bucket.getObjectID() + OM_KEY_PREFIX + currentDirObjID;
@@ -870,6 +864,14 @@ public class KeyLifecycleService extends BackgroundService {
 
         if (newSubDirPushed) {
           continue;
+        }
+
+        // A directory is recorded only once its sub directories are finished and its keys are next. On the bucket
+        // root's first visit, an empty lastScannedDir would make canSkipDir skip every top-level directory on resume.
+        lastScannedDir = currentDirPath;
+        lastScannedDirKey = currentDirTableKey;
+        if (shouldSaveState()) {
+          flushAndSaveState(bucket, keyList, dirList, scanStateBuilder);
         }
 
         // evaluate direct files, first check cache, then check table

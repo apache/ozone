@@ -32,7 +32,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.util.Map;
 import javax.ws.rs.core.HttpHeaders;
@@ -77,8 +76,7 @@ public class TestBucketTaggingPut {
     assertSucceeds(() -> putBucketTagging(rest, BUCKET_NAME, twoTagsBody()));
     Map<String, String> tags =
         rest.getClient().getObjectStore().getS3Bucket(BUCKET_NAME).getBucketTagging();
-    assertThat(tags).containsExactlyInAnyOrderEntriesOf(
-        ImmutableMap.of("tag1", "value1", "tag2", "value2"));
+    assertThat(tags).containsExactlyInAnyOrderEntriesOf(Map.of("tag1", "value1", "tag2", "value2"));
   }
 
   @Test

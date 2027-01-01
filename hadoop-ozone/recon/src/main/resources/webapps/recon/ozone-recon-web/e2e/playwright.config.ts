@@ -18,7 +18,7 @@
 import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
-  testDir: './e2e',
+  testDir: '.',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
@@ -36,6 +36,7 @@ export default defineConfig({
   ],
   webServer: {
     command: 'pnpm start',
+    cwd: '..',
     url: 'http://localhost:3000',
     reuseExistingServer: !process.env.CI,
   },

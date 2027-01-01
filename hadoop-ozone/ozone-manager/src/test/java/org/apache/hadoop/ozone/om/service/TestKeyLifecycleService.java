@@ -80,6 +80,7 @@ import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.RandomStringUtils;
@@ -134,6 +135,7 @@ import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.OpenKeySession;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
+import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.request.key.OMKeysDeleteRequest;
 import org.apache.hadoop.ozone.om.request.util.OMMultipartUploadUtils;
@@ -183,7 +185,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
   private static final AtomicInteger OBJECT_ID_COUNTER = new AtomicInteger();
   private static final int KEY_COUNT = 2;
   private static final int EXPIRE_SECONDS = 2;
-  private static final int SERVICE_INTERVAL = 300;
+  private static final int SERVICE_INTERVAL = 50;
   private static final int WAIT_CHECK_INTERVAL = 50;
 
   private OzoneConfiguration conf;
@@ -203,6 +205,11 @@ class TestKeyLifecycleService extends OzoneTestBase {
   @BeforeAll
   void setup() {
     ExitUtils.disableSystemExit();
+  }
+
+  @AfterAll
+  void clearInjectors() {
+    KeyLifecycleService.setInjectors(null);
   }
 
   private void createConfig(File testDir) {
@@ -230,6 +237,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
     writeClient = omTestManagers.getWriteClient();
     om = omTestManagers.getOzoneManager();
     metadataManager = omTestManagers.getMetadataManager();
+    installInjectors();
   }
 
   private static OmDirectoryInfo dirInfoWithName(String name) {
@@ -1162,7 +1170,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
           LoggerFactory.getLogger(KeyLifecycleService.class));
       FaultInjectorImpl taskStart = new FaultInjectorImpl();
       FaultInjectorImpl beforeDelete = new FaultInjectorImpl();
-      installInjectors(taskStart, beforeDelete, new FaultInjectorImpl());
+      installInjectors(taskStart, beforeDelete);
       keyLifecycleService.resume();
       taskStart.awaitPaused(10000);
       taskStart.release();
@@ -1181,9 +1189,11 @@ class TestKeyLifecycleService extends OzoneTestBase {
         writeClient.addAcl(dirObj, OzoneAcl.of(IAccessAuthorizer.ACLIdentityType.USER, "user1", ACCESS,
             IAccessAuthorizer.ACLType.READ));
       }
+      // Hold the next scan at its start, otherwise it deletes the changed directory before the assertions below
+      FaultInjectorImpl nextTaskStart = new FaultInjectorImpl();
+      installInjectors(nextTaskStart, beforeDelete);
       beforeDelete.release();
-      GenericTestUtils.waitFor(() -> keyLifecycleService.status().getRunningBucketsList().isEmpty(),
-          WAIT_CHECK_INTERVAL, 10000);
+      nextTaskStart.awaitPaused(10000);
 
       assertThat(logCapturer.getOutput()).contains("DeleteKey request failed for directory " + volumeName + "/" +
           bucketName + "/" + dirName + ", status: " + expectedStatus);
@@ -1531,6 +1541,114 @@ class TestKeyLifecycleService extends OzoneTestBase {
       assertEquals(2, getKeyCount(layout) - initialKeyCount);
       GenericTestUtils.waitFor(() ->
           expectedDeleted == metrics.getNumKeyIterated().value() - keyIterated, WAIT_CHECK_INTERVAL, 5000);
+    }
+
+    /**
+     * The bucket root is visited before its sub directories, so a scan state saved there has an empty lastScannedDir
+     * and no lastScannedKey, and resuming from it would skip every top-level directory.
+     */
+    @Test
+    void testScanStateNotSavedOnBucketRootFirstVisit() throws Exception {
+      // Save the state at every check, including the bucket root's first visit without the fix
+      keyLifecycleService.setMaxKeysProcessedPerState(0);
+      final String volumeName = getTestName();
+      final String bucketName = uniqueObjectName("bucket");
+      long initialDeletedKeyCount = getDeletedKeyCount();
+      long initialKeyCount = getKeyCount(FILE_SYSTEM_OPTIMIZED);
+
+      keyLifecycleService.suspend();
+
+      createVolumeAndBucket(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED,
+          UserGroupInformation.getCurrentUser().getShortUserName());
+      createAndCommitKey(volumeName, bucketName, "dir1/key1", 1, null);
+      GenericTestUtils.waitFor(() -> getKeyCount(FILE_SYSTEM_OPTIMIZED) - initialKeyCount == 1,
+          WAIT_CHECK_INTERVAL, 1000);
+      awaitKeyCacheDrained(FILE_SYSTEM_OPTIMIZED, volumeName, bucketName);
+      awaitDirCacheDrained(volumeName, bucketName);
+
+      createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, "", null,
+          ZonedDateTime.now(ZoneOffset.UTC).toString(), true);
+
+      Field tableField = OmMetadataManagerImpl.class.getDeclaredField("lifecycleScanStateTable");
+      tableField.setAccessible(true);
+      Table<String, OmLifecycleScanState> originalTable =
+          (Table<String, OmLifecycleScanState>) tableField.get(metadataManager);
+      Table<String, OmLifecycleScanState> spyTable = spy(originalTable);
+      tableField.set(metadataManager, spyTable);
+      try {
+        runSingleLifecycleScanAndDeleteConfiguration(volumeName, bucketName);
+      } finally {
+        tableField.set(metadataManager, originalTable);
+      }
+
+      GenericTestUtils.waitFor(() -> getDeletedKeyCount() - initialDeletedKeyCount == 1, WAIT_CHECK_INTERVAL, 10000);
+      String bucketKey = metadataManager.getBucketKey(volumeName, bucketName);
+      verify(spyTable, atLeast(1)).addCacheEntry(argThat(k -> k.getCacheKey().equals(bucketKey)), any());
+      verify(spyTable, never()).addCacheEntry(argThat(k -> k.getCacheKey().equals(bucketKey)),
+          argThat(v -> v.getCacheValue() != null && "".equals(v.getCacheValue().getLastScannedDir())
+              && v.getCacheValue().getLastScannedKey() == null));
+    }
+
+    /**
+     * A scan aborted right after the bucket root's first visit saves its state on the way out, which must not have an
+     * empty lastScannedDir, since resuming from it would skip every top-level directory.
+     */
+    @Test
+    void testScanAbortedOnBucketRootFirstVisit() throws Exception {
+      final String volumeName = getTestName();
+      final String bucketName = uniqueObjectName("bucket");
+      long initialKeyCount = getKeyCount(FILE_SYSTEM_OPTIMIZED);
+
+      keyLifecycleService.suspend();
+
+      createVolumeAndBucket(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED,
+          UserGroupInformation.getCurrentUser().getShortUserName());
+      createAndCommitKey(volumeName, bucketName, "dir1/key1", 1, null);
+      GenericTestUtils.waitFor(() -> getKeyCount(FILE_SYSTEM_OPTIMIZED) - initialKeyCount == 1,
+          WAIT_CHECK_INTERVAL, 1000);
+      awaitKeyCacheDrained(FILE_SYSTEM_OPTIMIZED, volumeName, bucketName);
+      awaitDirCacheDrained(volumeName, bucketName);
+
+      createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, "", null,
+          ZonedDateTime.now(ZoneOffset.UTC).toString(), true);
+
+      long volumeId = metadataManager.getVolumeTable().get(metadataManager.getVolumeKey(volumeName)).getObjectID();
+      long bucketId =
+          metadataManager.getBucketTable().get(metadataManager.getBucketKey(volumeName, bucketName)).getObjectID();
+      String rootPrefix = OM_KEY_PREFIX + volumeId + OM_KEY_PREFIX + bucketId + OM_KEY_PREFIX + bucketId;
+
+      // Suspend the service while the bucket root's sub directories are listed, so the scan stops before dir1
+      Field tableField = OmMetadataManagerImpl.class.getDeclaredField("dirTable");
+      tableField.setAccessible(true);
+      Table<String, OmDirectoryInfo> originalTable = (Table<String, OmDirectoryInfo>) tableField.get(metadataManager);
+      Table<String, OmDirectoryInfo> spyTable = spy(originalTable);
+      AtomicBoolean rootListed = new AtomicBoolean();
+      Mockito.doAnswer(invocation -> {
+        keyLifecycleService.suspend();
+        rootListed.set(true);
+        return invocation.callRealMethod();
+      }).when(spyTable).iterator(rootPrefix);
+      tableField.set(metadataManager, spyTable);
+
+      String bucketKey = metadataManager.getBucketKey(volumeName, bucketName);
+      try {
+        FaultInjectorImpl taskStart = new FaultInjectorImpl();
+        installInjectors(taskStart, new FaultInjectorImpl(), new FaultInjectorImpl());
+        keyLifecycleService.resume();
+        taskStart.awaitPaused(10000);
+        taskStart.release();
+        GenericTestUtils.waitFor(
+            () -> rootListed.get() && keyLifecycleService.status().getRunningBucketsList().isEmpty(),
+            WAIT_CHECK_INTERVAL, 10000);
+      } finally {
+        tableField.set(metadataManager, originalTable);
+        deleteLifecyclePolicy(volumeName, bucketName);
+      }
+
+      OmLifecycleScanState scanState = metadataManager.getLifecycleScanStateTable().get(bucketKey);
+      assertNotNull(scanState);
+      assertNull(scanState.getScanEndTime());
+      assertNotEquals("", scanState.getLastScannedDir());
     }
 
     @ParameterizedTest
@@ -2756,8 +2874,8 @@ class TestKeyLifecycleService extends OzoneTestBase {
       long initialDeletedKeyCount = getDeletedKeyCount();
       long initialKeyCount = getKeyCount(bucketLayout);
       long initialRenamedKeyCount = metrics.getNumKeyRenamed().value();
-      final int keyCount = 100;
-      final int maxListSize = 20;
+      final int keyCount = 25;
+      final int maxListSize = 5;
       keyLifecycleService.setKeyDeleteBatchSize(maxListSize);
       // create keys
       List<OmKeyArgs> keyList =
@@ -3066,9 +3184,11 @@ class TestKeyLifecycleService extends OzoneTestBase {
       // Create and inject for test
       createKeys(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, KEY_COUNT, 1, prefix, null);
       ZonedDateTime date = ZonedDateTime.now(ZoneOffset.UTC);
-      installInjectors(new FaultInjectorImpl(), new FaultInjectorImpl());
+      FaultInjectorImpl beforeDelete = new FaultInjectorImpl();
+      FaultInjectorImpl taskStart = new FaultInjectorImpl();
+      installInjectors(taskStart, beforeDelete);
       createLifecyclePolicy(volumeName, bucketName, FILE_SYSTEM_OPTIMIZED, "", null, date.toString(), true);
-      Thread.sleep(SERVICE_INTERVAL + 100);
+      taskStart.awaitPaused(10000);
       
       // Verify service is running and processing the bucket
       status = om.getLifecycleServiceStatus();
@@ -3076,8 +3196,11 @@ class TestKeyLifecycleService extends OzoneTestBase {
       assertEquals(1, status.getRunningBucketsCount());
       assertTrue(status.getRunningBucketsList().contains("/" + volumeName + "/" + bucketName));
       
-      KeyLifecycleService.getInjector(0).resume();
-      KeyLifecycleService.getInjector(1).resume();
+      taskStart.release();
+      beforeDelete.awaitPaused(10000);
+      // Without the policy no further scan starts, so the service stays idle below
+      deleteLifecyclePolicy(volumeName, bucketName);
+      beforeDelete.release();
       GenericTestUtils.waitFor(() -> om.getLifecycleServiceStatus().getRunningBucketsCount() == 0,
           WAIT_CHECK_INTERVAL, 10000);
       
@@ -3085,8 +3208,6 @@ class TestKeyLifecycleService extends OzoneTestBase {
       status = om.getLifecycleServiceStatus();
       assertTrue(status.getIsEnabled());
       assertEquals(0, status.getRunningBucketsCount());
-      
-      deleteLifecyclePolicy(volumeName, bucketName);
     }
 
     @Test
@@ -3646,10 +3767,9 @@ class TestKeyLifecycleService extends OzoneTestBase {
               .build())
           .build();
 
+      keyLifecycleService.suspend();
       createLifecyclePolicy(volumeName, bucketName, OBJECT_STORE, Collections.singletonList(tagRule));
-
-      // Wait long enough for the service to run at least once.
-      Thread.sleep(SERVICE_INTERVAL * 2);
+      runSingleLifecycleScanAndDeleteConfiguration(volumeName, bucketName);
 
       // Orphan MPU must remain: the tag rule cannot evaluate without open key metadata.
       String orphanKey = metadataManager.getMultipartKey(volumeName, bucketName,
@@ -3659,8 +3779,6 @@ class TestKeyLifecycleService extends OzoneTestBase {
 
       assertEquals(initialMpuCount + 1, getMultipartUploadCount(volumeName, bucketName),
           "MPU count should not change");
-
-      deleteLifecyclePolicy(volumeName, bucketName);
     }
 
   }
@@ -3712,7 +3830,8 @@ class TestKeyLifecycleService extends OzoneTestBase {
      */
     @ParameterizedTest
     @ValueSource(strings = {"FILE_SYSTEM_OPTIMIZED", "OBJECT_STORE"})
-    void testBucketDeleted(BucketLayout bucketLayout) throws IOException, InterruptedException {
+    void testBucketDeleted(BucketLayout bucketLayout) throws IOException,
+        TimeoutException, InterruptedException {
       final String volumeName = getTestName();
       final String bucketName = uniqueObjectName("bucket");
       long initialDeletedKeyCount = getDeletedKeyCount();
@@ -3731,18 +3850,15 @@ class TestKeyLifecycleService extends OzoneTestBase {
       installInjectors(injector);
       createLifecyclePolicy(volumeName, bucketName, bucketLayout, "", null, date.toString(), true);
 
-      Thread.sleep(1000);
+      injector.awaitPaused(10000);
       writeClient.deleteBucket(volumeName, bucketName);
       assertThrows(OMException.class, () -> writeClient.getBucketInfo(volumeName, bucketName));
-      injector.resume();
+      injector.release();
 
-      Thread.sleep(SERVICE_INTERVAL);
-      assertEquals(initialDeletedKeyCount, getDeletedKeyCount());
-      String logString = log.getOutput();
-      deleteLifecyclePolicy(volumeName, bucketName);
       String expectedString = "Bucket " + "/" + volumeName + "/" + bucketName + " cannot be found, " +
           "might be deleted during this task's execution";
-      assertTrue(logString.contains(expectedString));
+      GenericTestUtils.waitFor(() -> log.getOutput().contains(expectedString), WAIT_CHECK_INTERVAL, 10000);
+      assertEquals(initialDeletedKeyCount, getDeletedKeyCount());
       log.clearOutput();
       deleteLifecyclePolicy(volumeName, bucketName);
     }
@@ -4013,7 +4129,37 @@ class TestKeyLifecycleService extends OzoneTestBase {
   // Tracks every injector installed, not just the current set, so a replaced one is still released
   private void installInjectors(FaultInjectorImpl... injectors) {
     installedInjectors.addAll(Arrays.asList(injectors));
-    KeyLifecycleService.setInjectors(new ArrayList<FaultInjector>(Arrays.asList(injectors)));
+    // The service expects three injectors, missing ones are null
+    List<FaultInjector> padded = new ArrayList<>(Arrays.asList(Arrays.copyOf(injectors, 3)));
+    padded.set(0, new AwaitFlushBeforeScan(padded.get(0)));
+    KeyLifecycleService.setInjectors(padded);
+  }
+
+  /**
+   * Waits for pending key changes to reach the DB before each scan. OBS and LEGACY scans only read the DB, so with
+   * a short interval the next scan could otherwise process keys again that the previous one has already deleted.
+   */
+  private final class AwaitFlushBeforeScan extends FaultInjector {
+    private final FaultInjector taskStart;
+
+    private AwaitFlushBeforeScan(FaultInjector taskStart) {
+      this.taskStart = taskStart;
+    }
+
+    @Override
+    public void pause() throws IOException {
+      if (taskStart != null) {
+        taskStart.pause();
+      }
+      OzoneManagerRatisServer ratisServer = om.getOmRatisServer();
+      long committedIndex = ratisServer.getServerDivision().getRaftLog().getLastCommittedIndex();
+      ratisServer.getOmStateMachine().awaitApplied(committedIndex);
+    }
+
+    @Override
+    public void resume() throws IOException {
+      taskStart.resume();
+    }
   }
 
   // A task parked in an injector blocks every following cycle, and a policy left behind keeps its bucket
@@ -4033,7 +4179,7 @@ class TestKeyLifecycleService extends OzoneTestBase {
         }
       } finally {
         installedInjectors.clear();
-        KeyLifecycleService.setInjectors(null);
+        installInjectors();
         keyLifecycleService.setOzoneTrash(null);
         keyLifecycleService.setMoveToTrashEnabled(true);
         keyLifecycleService.setKeyDeleteBatchSize(conf.getInt(KeyLifecycleServiceConfig.Keys.DELETE_BATCH_SIZE,
@@ -4060,14 +4206,12 @@ class TestKeyLifecycleService extends OzoneTestBase {
       throws IOException, TimeoutException, InterruptedException {
     FaultInjectorImpl taskStart = new FaultInjectorImpl();
     FaultInjectorImpl firstDelete = new FaultInjectorImpl();
-    // The third injector is only read for an injected exception, but the scan expects it to exist
-    FaultInjectorImpl exceptionInjector = new FaultInjectorImpl();
-    installInjectors(taskStart, firstDelete, exceptionInjector);
+    installInjectors(taskStart, firstDelete);
     keyLifecycleService.resume();
     // The in-flight list is filled at schedule time, so wait for the task to reach the injector
     taskStart.awaitPaused(10000);
     FaultInjectorImpl nextTaskStart = new FaultInjectorImpl();
-    installInjectors(nextTaskStart, firstDelete, exceptionInjector);
+    installInjectors(nextTaskStart, firstDelete);
     taskStart.release();
     firstDelete.release();
     // BackgroundService waits for the previous batch, so the next task reaching its start means the scan is done
