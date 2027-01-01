@@ -53,6 +53,7 @@ import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.BucketVersioningStatus;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
@@ -159,11 +160,13 @@ public class TestS3MultipartUploadCompleteRequest
     String volumeName = UUID.randomUUID().toString();
     String bucketName = UUID.randomUUID().toString();
     String keyName = getKeyName();
-    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager,
+        BucketLayout.OBJECT_STORE);
     String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
     omMetadataManager.getBucketTable().addCacheEntry(new CacheKey<>(bucketKey), CacheValue.get(1L,
         omMetadataManager.getBucketTable().get(bucketKey).toBuilder()
             .setVersioningStatus(BucketVersioningStatus.ENABLED).build()));
+    assertTrue(omMetadataManager.getBucketTable().get(bucketKey).isS3VersioningEnabled());
     OmKeyInfo marker = OMRequestTestUtils.createOmKeyInfo(
             volumeName, bucketName, keyName, RatisReplicationConfig.getInstance(ONE))
         .setOwnerName("marker-owner")

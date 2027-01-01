@@ -1244,6 +1244,76 @@ public class TestOMKeyVersioningRequests extends OMKeyRequestTests {
     assertEquals(OMException.ResultCodes.KEY_NOT_FOUND, notFound.getResult());
   }
 
+  /**
+   * Completing a multipart upload does not fence the hsync open key, so a cleanup commit that was already queued is
+   * applied over the completed key.
+   */
+  @Test
+  public void testQueuedCleanupCommitOfASupersededHsyncKeyIsRejected() throws Exception {
+    setupVersionedBucket();
+    String dbOpenKey = seedHsyncedCurrentVersion(clientID);
+    CommitKeyRequest.Builder queued = omMetadataManager
+        .getExpiredOpenKeys(Duration.ofDays(1), 10, getBucketLayout(), Duration.ZERO).getHsyncKeys().get(0);
+    seedCurrentVersion(200L);
+
+    OMRequest cleanup = OMRequest.newBuilder()
+        .setCmdType(OzoneManagerProtocolProtos.Type.CommitKey)
+        .setCommitKeyRequest(queued)
+        .setClientId(UUID.randomUUID().toString())
+        .build();
+    OMClientResponse response =
+        new OMKeyCommitRequest(cleanup, getBucketLayout()).validateAndUpdateCache(ozoneManager, 600L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.KEY_NOT_FOUND, response.getOMResponse().getStatus());
+    assertEquals(200L, currentVersion().getVersionId());
+    assertNull(noncurrentVersion(200L));
+    assertNotNull(omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenKey));
+  }
+
+  /** Cleanup can still close the version the client hsynced. */
+  @Test
+  public void testCleanupCommitOfTheCurrentHsyncKeyKeepsItsVersionId() throws Exception {
+    setupVersionedBucket();
+    seedHsyncedCurrentVersion(clientID);
+    CommitKeyRequest.Builder queued = omMetadataManager
+        .getExpiredOpenKeys(Duration.ofDays(1), 10, getBucketLayout(), Duration.ZERO).getHsyncKeys().get(0);
+
+    OMRequest cleanup = OMRequest.newBuilder()
+        .setCmdType(OzoneManagerProtocolProtos.Type.CommitKey)
+        .setCommitKeyRequest(queued)
+        .setClientId(UUID.randomUUID().toString())
+        .build();
+    OMClientResponse response =
+        new OMKeyCommitRequest(cleanup, getBucketLayout()).validateAndUpdateCache(ozoneManager, 600L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    assertEquals(100L, currentVersion().getVersionId());
+  }
+
+  @Test
+  public void testNumKeysCountsAKeyOnceHoweverManyVersionsItHas() throws Exception {
+    setupVersionedBucket();
+    long before = omMetrics.getNumKeys();
+
+    commitAt(500L, PROPOSED);
+    commitAt(501L, PROPOSED + 1, false, 0L, clientID + 1);
+    assertEquals(before + 1, omMetrics.getNumKeys());
+
+    deleteAt(502L, PROPOSED + 2);
+    assertEquals(before, omMetrics.getNumKeys());
+
+    // Writing over the delete marker makes the key visible again.
+    commitAt(503L, PROPOSED + 3, false, 0L, clientID + 2);
+    assertEquals(before + 1, omMetrics.getNumKeys());
+
+    // The commit that closes an hsynced key counts it, as its hsyncs do not.
+    deleteAt(504L, PROPOSED + 4);
+    commitAt(505L, PROPOSED + 5, true, 0L, clientID + 3);
+    assertEquals(before, omMetrics.getNumKeys());
+    commitAt(506L, PROPOSED + 6, false, 0L, clientID + 3);
+    assertEquals(before + 1, omMetrics.getNumKeys());
+  }
+
   private int expiredHsyncKeys() throws Exception {
     return omMetadataManager.getExpiredOpenKeys(Duration.ofDays(1), 10, getBucketLayout(), Duration.ZERO)
         .getHsyncKeys().size();

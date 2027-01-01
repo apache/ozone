@@ -1552,7 +1552,7 @@ public abstract class OMKeyRequest extends OMClientRequest {
     String hsyncClientId = currentVersion == null ? null
         : currentVersion.getMetadata().get(OzoneConsts.HSYNC_CLIENT_ID);
     if (hsyncClientId != null) {
-      String dbOpenKey = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, Long.parseLong(hsyncClientId));
+      String dbOpenKey = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, hsyncClientId);
       OmKeyInfo openKey = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(dbOpenKey);
       if (openKey != null) {
         fencedOpenKeyName = dbOpenKey;

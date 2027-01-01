@@ -163,6 +163,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
     OmBucketInfo omBucketInfo = null;
     OMClientResponse omClientResponse = null;
     boolean bucketLockAcquired = false;
+    boolean newlyVisible = true;
     Result result;
 
     OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
@@ -266,6 +267,14 @@ public class OMKeyCommitRequest extends OMKeyRequest {
             KEY_NOT_FOUND);
       }
 
+      final boolean s3Versioning = omBucketInfo.isS3VersioningEnabled();
+      if (s3Versioning && !isSameHsyncKey && !commitKeyArgs.hasProposedVersionId()) {
+        // OpenKeyCleanupService commits an expired hsync key without preExecute, so without a proposed versionId. It
+        // only means to close the version the client hsynced, which was superseded after the service looked it up.
+        throw new OMException("Failed to commit key, as the version hsynced by " + dbOpenKey +
+            " is no longer the current version", KEY_NOT_FOUND);
+      }
+
       if (omKeyInfo.getMetadata().containsKey(OzoneConsts.LEASE_RECOVERY) &&
           omKeyInfo.getMetadata().containsKey(OzoneConsts.HSYNC_CLIENT_ID)) {
         if (!isRecovery) {
@@ -311,7 +320,6 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       }
 
       validateAtomicRewrite(ignoreDeleteMarker(keyToDelete), omKeyInfo, auditMap);
-      final boolean s3Versioning = omBucketInfo.isS3VersioningEnabled();
       // Set the UpdateID to current transactionLogIndex
       OmKeyInfo.Builder committedKeyBuilder = omKeyInfo.toBuilder()
           .setExpectedDataGeneration(null)
@@ -322,6 +330,8 @@ public class OMKeyCommitRequest extends OMKeyRequest {
           // The open key is built from the current record, which can be a delete marker; data is never one.
           .setDeleteMarker(false);
       if (s3Versioning) {
+        // A new version of a visible key adds no key. An hsync is not counted, so the commit that closes it is.
+        newlyVisible = isSameHsyncKey || ignoreDeleteMarker(keyToDelete) == null;
         // The version identity is frozen when the version is created: an hsync
         // re-commit keeps updating the same version, so it keeps its versionId,
         // which is null for a key first hsynced before versioning was enabled.
@@ -494,7 +504,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       markForAudit(auditLogger, buildAuditMessage(OMAction.COMMIT_KEY, auditMap,
               exception, getOmRequest().getUserInfo()));
       processResult(commitKeyRequest, volumeName, bucketName, keyName,
-          omMetrics, exception, omKeyInfo, result);
+          omMetrics, exception, omKeyInfo, newlyVisible, result);
     }
 
     return omClientResponse;
@@ -529,6 +539,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
    * @param omMetrics        om metrics
    * @param exception        exception trace
    * @param omKeyInfo        omKeyInfo
+   * @param newlyVisible     false if the commit added a version to a key that was already visible
    * @param result           stores the result of the execution
    */
   @SuppressWarnings("parameternumber")
@@ -536,7 +547,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
                                String volumeName, String bucketName,
                                String keyName, OMMetrics omMetrics,
                                Exception exception, OmKeyInfo omKeyInfo,
-                               Result result) {
+                               boolean newlyVisible, Result result) {
     switch (result) {
     case SUCCESS:
       // As when we commit the key, then it is visible in ozone, so we should
@@ -544,7 +555,7 @@ public class OMKeyCommitRequest extends OMKeyRequest {
       // As key also can have multiple versions, we need to increment keys
       // only if version is 0. Currently we have not complete support of
       // versioning of keys. So, this can be revisited later.
-      if (omKeyInfo.getKeyLocationVersions().size() == 1) {
+      if (newlyVisible && omKeyInfo.getKeyLocationVersions().size() == 1) {
         omMetrics.incNumKeys();
       }
       if (commitKeyRequest.getKeyArgs().hasEcReplicationConfig()) {
