@@ -20,6 +20,8 @@ package org.apache.hadoop.ozone.om;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_BLOCK_DELETING_SERVICE_INTERVAL;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_DEFAULT;
+import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
+import static org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer.RaftServerStatus.LEADER_AND_NOT_READY;
 import static org.apache.ozone.test.OzoneTestBase.uniqueObjectName;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -66,6 +68,7 @@ import org.apache.hadoop.ozone.om.ha.OMHAMetrics;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
+import org.apache.hadoop.ozone.om.lock.IOzoneManagerLock;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
 import org.apache.hadoop.ozone.om.service.KeyDeletingService;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
@@ -239,13 +242,14 @@ public class TestOzoneManagerHAWithStoppedNodes extends OzoneManagerHATests {
     ObjectStore objectStore = getObjectStore();
     final HadoopRpcOMFailoverProxyProvider<OzoneManagerProtocolPB> omFailoverProxyProvider
         = OmTestUtil.getFailoverProxyProvider(objectStore);
-    String firstProxyNodeId = omFailoverProxyProvider.getCurrentProxyOMNodeId();
 
     createVolumeTest(true);
+    String firstProxyNodeId = omFailoverProxyProvider.getCurrentProxyOMNodeId();
 
     // On stopping the current OM Proxy, the next connection attempt should
     // failover to a another OM proxy.
     getCluster().stopOzoneManager(firstProxyNodeId);
+    waitForLeaderToBeReady();
 
     // Next request to the proxy provider should result in a failover
     createVolumeTest(true);
@@ -334,6 +338,10 @@ public class TestOzoneManagerHAWithStoppedNodes extends OzoneManagerHATests {
     for (int i = 0; i < 10; i++) {
       createKey(ozoneBucket);
     }
+
+    GenericTestUtils.waitFor(() -> followerOM1.getOmRatisServer()
+        .getLastAppliedTermIndex().getIndex() > leaderOMSnaphsotIndex,
+        100, 200000);
 
     final long followerOM1LastAppliedIndexNew =
         followerOM1.getOmRatisServer().getLastAppliedTermIndex().getIndex();
@@ -516,11 +524,6 @@ public class TestOzoneManagerHAWithStoppedNodes extends OzoneManagerHATests {
     getCluster().restartOzoneManager(leaderOM, true);
     waitForLeaderToBeReady();
 
-    // Do some writes so that the old leader can receive AppendEntries
-    // which will trigger notifyLeaderChanged, instead of relying on
-    // AppendEntries
-    setupBucket();
-
     // Get the new leader
     OzoneManager newLeaderOM = getCluster().getOMLeader();
     String newLeaderOMId = newLeaderOM.getOMNodeId();
@@ -675,6 +678,40 @@ public class TestOzoneManagerHAWithStoppedNodes extends OzoneManagerHATests {
     // Submit rename request to OM again. The request is cached so it will succeed.
     omResponse = newLeader.getOmServerProtocol().processRequest(omRequest);
     assertTrue(omResponse.getSuccess());
+  }
+
+  /** A new leader must not serve reads while entries of earlier terms are still queued for apply. */
+  @Test
+  void testNewLeaderNotReadyUntilPreviousTermApplied() throws Exception {
+    MiniOzoneHAClusterImpl cluster = getCluster();
+    OzoneManager omLeader = cluster.getOMLeader();
+    OzoneManager newLeader = cluster.getOzoneManagersList().stream()
+        .filter(om -> !om.getOMNodeId().equals(omLeader.getOMNodeId()))
+        .findFirst()
+        .get();
+    String volumeName = uniqueObjectName("volume");
+    getObjectStore().createVolume(volumeName);
+    OzoneVolume volume = getObjectStore().getVolume(volumeName);
+    volume.createBucket("bucket1");
+    OzoneBucket bucket1 = volume.getBucket("bucket1");
+
+    // Stall the next leader's apply executor at the bucket2 creation, so the key below is committed but not applied.
+    IOzoneManagerLock lock = newLeader.getMetadataManager().getLock();
+    lock.acquireWriteLock(BUCKET_LOCK, volumeName, "bucket2");
+    String keyName;
+    try {
+      volume.createBucket("bucket2");
+      keyName = createKey(bucket1);
+      transferLeader(omLeader, newLeader);
+      GenericTestUtils.waitFor(() -> newLeader.getOmRatisServer().getServerDivision().getInfo().isLeaderReady(),
+          100, 30_000);
+      assertThat(newLeader.getOmRatisServer().getLeaderStatus()).isEqualTo(LEADER_AND_NOT_READY);
+    } finally {
+      lock.releaseWriteLock(BUCKET_LOCK, volumeName, "bucket2");
+    }
+
+    GenericTestUtils.waitFor(newLeader::isLeaderReady, 100, 30_000);
+    assertThat(bucket1.getKey(keyName).getName()).isEqualTo(keyName);
   }
 
   private void transferLeader(OzoneManager omLeader, OzoneManager newLeader) throws IOException {

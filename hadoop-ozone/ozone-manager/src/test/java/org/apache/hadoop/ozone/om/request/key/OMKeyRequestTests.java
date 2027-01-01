@@ -18,25 +18,35 @@
 package org.apache.hadoop.ozone.om.request.key;
 
 import static org.apache.hadoop.ozone.OzoneConsts.TRANSACTION_INFO_KEY;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
 import static org.apache.hadoop.ozone.om.request.OMRequestTestUtils.setupReplicationConfigValidation;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.framework;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import jakarta.annotation.Nonnull;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.client.ContainerBlockID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -51,13 +61,14 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.ExcludeList;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.protocol.ScmBlockLocationProtocol;
-import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationProtocol;
+import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInterface;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenSecretManager;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditMessage;
+import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.DeletingServiceMetrics;
 import org.apache.hadoop.ozone.om.IOmMetadataReader;
 import org.apache.hadoop.ozone.om.KeyManager;
@@ -71,22 +82,29 @@ import org.apache.hadoop.ozone.om.OmMetadataManagerImpl;
 import org.apache.hadoop.ozone.om.OmMetadataReader;
 import org.apache.hadoop.ozone.om.OmSnapshotManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
-import org.apache.hadoop.ozone.om.OzoneManagerPrepareState;
 import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.ScmClient;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.OMAuditLogger;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.request.snapshot.OMSnapshotCreateRequest;
 import org.apache.hadoop.ozone.om.request.snapshot.TestOMSnapshotCreateRequest;
 import org.apache.hadoop.ozone.om.response.snapshot.OMSnapshotCreateResponse;
-import org.apache.hadoop.ozone.om.upgrade.OMLayoutVersionManager;
+import org.apache.hadoop.ozone.om.service.KeyLifecycleServiceConfig;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType;
 import org.apache.hadoop.ozone.security.acl.OzoneNativeAuthorizer;
+import org.apache.hadoop.ozone.security.acl.OzoneObj.ResourceType;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
 import org.apache.ozone.test.GenericTestUtils;
@@ -94,6 +112,7 @@ import org.apache.ratis.util.function.UncheckedAutoCloseableSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.slf4j.event.Level;
 
@@ -110,12 +129,11 @@ public class OMKeyRequestTests {
   protected OMMetrics omMetrics;
   protected OMMetadataManager omMetadataManager;
   protected AuditLogger auditLogger;
-  protected OzoneManagerPrepareState prepareState;
 
   protected ScmClient scmClient;
   protected OzoneBlockTokenSecretManager ozoneBlockTokenSecretManager;
   protected ScmBlockLocationProtocol scmBlockLocationProtocol;
-  protected StorageContainerLocationProtocol scmContainerLocationProtocol;
+  protected StorageContainerLocationInternalInterface scmContainerLocationProtocol;
   protected OMPerformanceMetrics perfMetrics;
   protected DeletingServiceMetrics delMetrics;
 
@@ -154,9 +172,9 @@ public class OMKeyRequestTests {
     when(ozoneManager.getMetadataManager()).thenReturn(omMetadataManager);
     when(ozoneManager.getConfiguration()).thenReturn(ozoneConfiguration);
     when(ozoneManager.getConfig()).thenReturn(ozoneConfiguration.getObject(OmConfig.class));
-    OMLayoutVersionManager lvm = mock(OMLayoutVersionManager.class);
-    when(lvm.isAllowed(anyString())).thenReturn(true);
-    when(ozoneManager.getVersionManager()).thenReturn(lvm);
+    when(ozoneManager.getKeyLifecycleServiceConfig()).thenReturn(mock(KeyLifecycleServiceConfig.class));
+    OMVersionManager versionManager = OMVersionManagerTestUtils.mockFinalizedOmVersionManager();
+    when(ozoneManager.getVersionManager()).thenReturn(versionManager);
     when(ozoneManager.isFilesystemSnapshotEnabled()).thenReturn(true);
     auditLogger = mock(AuditLogger.class);
     when(ozoneManager.getAuditLogger()).thenReturn(auditLogger);
@@ -189,7 +207,7 @@ public class OMKeyRequestTests {
     when(ozoneManager.getOMServiceId()).thenReturn(
         UUID.randomUUID().toString());
     when(scmClient.getBlockClient()).thenReturn(scmBlockLocationProtocol);
-    scmContainerLocationProtocol = Mockito.mock(StorageContainerLocationProtocol.class);
+    scmContainerLocationProtocol = Mockito.mock(StorageContainerLocationInternalInterface.class);
     when(scmClient.getContainerClient()).thenReturn(scmContainerLocationProtocol);
 
     when(ozoneManager.getKeyManager()).thenReturn(keyManager);
@@ -203,9 +221,6 @@ public class OMKeyRequestTests {
     OmMetadataReader omMetadataReader = mock(OmMetadataReader.class);
     when(omMetadataReader.isNativeAuthorizerEnabled()).thenReturn(true);
     when(rcOmMetadataReader.get()).thenReturn(omMetadataReader);
-
-    prepareState = new OzoneManagerPrepareState(ozoneConfiguration);
-    when(ozoneManager.getPrepareState()).thenReturn(prepareState);
 
     Pipeline pipeline = Pipeline.newBuilder()
         .setState(Pipeline.PipelineState.OPEN)
@@ -256,16 +271,17 @@ public class OMKeyRequestTests {
     when(ozoneManager.resolveBucketLink(any(KeyArgs.class),
         any(OMClientRequest.class)))
         .thenReturn(bucket);
-    when(ozoneManager.resolveBucketLink(any(Pair.class),
+    when(ozoneManager.resolveBucketLink(any(VolumeBucket.class),
         any(OMClientRequest.class)))
         .thenAnswer(i -> {
-          Pair<String, String> bucketLink = i.getArgument(0);
+          VolumeBucket bucketLink = i.getArgument(0);
           OmBucketInfo bucketInfo = omMetadataManager.getBucketTable().get(
-              omMetadataManager.getBucketKey(bucketLink.getKey(), bucketLink.getValue()));
-          return new ResolvedBucket(bucketLink.getKey(), bucketLink.getValue(),
-              bucketLink.getKey(), bucketLink.getValue(), bucketInfo.getOwner(), bucketInfo.getBucketLayout());
+              omMetadataManager.getBucketKey(bucketLink.getVolumeName(), bucketLink.getBucketName()));
+          return new ResolvedBucket(bucketLink.getVolumeName(), bucketLink.getBucketName(),
+              bucketLink.getVolumeName(), bucketLink.getBucketName(), bucketInfo.getOwner(),
+              bucketInfo.getBucketLayout());
         });
-    when(ozoneManager.resolveBucketLink(any(Pair.class)))
+    when(ozoneManager.resolveBucketLink(any(VolumeBucket.class)))
         .thenReturn(bucket);
     OmSnapshotManager omSnapshotManager = Mockito.spy(new OmSnapshotManager(ozoneManager));
     when(ozoneManager.getOmSnapshotManager())
@@ -307,6 +323,111 @@ public class OMKeyRequestTests {
 
   public BucketLayout getBucketLayout() {
     return BucketLayout.DEFAULT;
+  }
+
+  /**
+   * Deny the ACL check in preExecute of the given request and verify that the rejection is audited.
+   * @return the audit message of the rejection
+   */
+  protected AuditMessage assertPreExecuteAclDenialIsAudited(OMClientRequest request, OMAction action)
+      throws IOException {
+    when(ozoneManager.getAclsEnabled()).thenReturn(true);
+    OmMetadataReader omMetadataReader = (OmMetadataReader) ozoneManager.getOmMetadataReader().get();
+    when(omMetadataReader.checkAcls(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
+        .thenThrow(new OMException("denied", PERMISSION_DENIED));
+    request.setUGI(UserGroupInformation.getCurrentUser());
+
+    OMException e = assertThrows(OMException.class, () -> request.preExecute(ozoneManager));
+    assertEquals(PERMISSION_DENIED, e.getResult());
+
+    // OMExecutionFlow writes the audit builder of a request whose preExecute failed.
+    OMAuditLogger.log(request.getAuditBuilder());
+    ArgumentCaptor<AuditMessage> captor = ArgumentCaptor.forClass(AuditMessage.class);
+    verify(auditLogger).logWrite(captor.capture());
+    AuditMessage message = captor.getValue();
+    assertEquals(action.getAction(), message.getOp());
+    assertThat(message.getFormattedMessage()).contains("ret=FAILURE");
+    assertSame(e, message.getThrowable());
+    return message;
+  }
+
+  /**
+   * Verify that a request that is for a bucket link the user may not read fails in preExecute, and is audited.
+   */
+  protected void assertUnreadableLinkIsAudited(OMClientRequest request, OMAction action) throws IOException {
+    when(ozoneManager.resolveBucketLink(any(VolumeBucket.class), any(OMClientRequest.class)))
+        .thenThrow(new OMException("denied", PERMISSION_DENIED));
+    AuditMessage message = assertPreExecuteAclDenialIsAudited(request, action);
+    assertThat(message.getFormattedMessage()).contains(volumeName, bucketName);
+  }
+
+  /**
+   * Enable ACLs, and fail the checks for the keys in the given map with the mapped exception. The checks have to be for
+   * the test bucket, also if the request is for a link to it.
+   * @return the mock that the ACL checks go through
+   */
+  protected OmMetadataReader failAclChecks(Map<String, Exception> exceptionByKey) throws IOException {
+    when(ozoneManager.getAclsEnabled()).thenReturn(true);
+    OmMetadataReader omMetadataReader = (OmMetadataReader) ozoneManager.getOmMetadataReader().get();
+    when(omMetadataReader.checkAcls(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any()))
+        .thenAnswer(invocation -> {
+          assertEquals(volumeName, invocation.getArgument(3));
+          assertEquals(bucketName, invocation.getArgument(4));
+          Exception exception = exceptionByKey.get(invocation.<String>getArgument(5));
+          if (exception != null) {
+            throw exception;
+          }
+          return true;
+        });
+    return omMetadataReader;
+  }
+
+  /**
+   * Verify that the given ACL was checked once for the given key or prefix in the test bucket.
+   */
+  protected void verifyAclCheck(OmMetadataReader omMetadataReader, ResourceType resourceType, ACLType aclType,
+      String name) throws IOException {
+    verify(omMetadataReader).checkAcls(eq(resourceType), any(), eq(aclType), eq(volumeName), eq(bucketName), eq(name),
+        any(), any(), any(), anyBoolean(), any());
+  }
+
+  protected static void verifyNoAclChecks(OmMetadataReader omMetadataReader) throws IOException {
+    verify(omMetadataReader, never())
+        .checkAcls(any(), any(), any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any());
+  }
+
+  /**
+   * Run preExecute as the current user.
+   */
+  protected OMRequest preExecute(OMClientRequest request) throws IOException {
+    request.setUGI(UserGroupInformation.getCurrentUser());
+    return request.preExecute(ozoneManager);
+  }
+
+  /**
+   * Make linkVolume/linkBucket a link to the test bucket while the given request is in preExecute, and to a bucket that
+   * does not exist afterwards.
+   */
+  protected OMRequest preExecuteThenReplaceLink(OMClientRequest request, String linkVolume, String linkBucket)
+      throws IOException {
+    VolumeBucket link = new VolumeBucket(linkVolume, linkBucket);
+    when(ozoneManager.resolveBucketLink(eq(link), any(OMClientRequest.class))).thenReturn(new ResolvedBucket(
+        link, new VolumeBucket(volumeName, bucketName), "owner", getBucketLayout()));
+    OMRequest preExecuted = preExecute(request);
+    ResolvedBucket replaced = new ResolvedBucket(link, new VolumeBucket("other-volume", "other-bucket"), "owner",
+        getBucketLayout());
+    when(ozoneManager.resolveBucketLink(eq(link), any(OMClientRequest.class))).thenReturn(replaced);
+    when(ozoneManager.resolveBucketLink(eq(link))).thenReturn(replaced);
+    return preExecuted;
+  }
+
+  /**
+   * Make the requested volume and bucket a link to the given source volume and bucket.
+   */
+  protected void resolveRequestedBucketAsLinkTo(String sourceVolume, String sourceBucket) throws IOException {
+    when(ozoneManager.resolveBucketLink(any(KeyArgs.class), any(OMClientRequest.class)))
+        .thenReturn(new ResolvedBucket(volumeName, bucketName, sourceVolume, sourceBucket, "owner",
+            BucketLayout.OBJECT_STORE));
   }
 
   @AfterEach

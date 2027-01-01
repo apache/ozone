@@ -27,8 +27,8 @@ import org.apache.hadoop.metrics2.annotation.Metrics;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.MetricsRegistry;
 import org.apache.hadoop.metrics2.lib.MutableCounterLong;
-import org.apache.hadoop.metrics2.lib.MutableRate;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.util.ConcurrentMutableRate;
 import org.apache.hadoop.util.Time;
 
 /**
@@ -47,21 +47,28 @@ public final class SCMPerformanceMetrics implements MetricsSource {
   private MutableCounterLong deleteKeyFailure;
   @Metric(about = "Number of success deleteKeys")
   private MutableCounterLong deleteKeySuccess;
-  @Metric(about = "Latency for deleteKey failure in nanoseconds")
-  private MutableRate deleteKeyFailureLatencyNs;
-  @Metric(about = "Latency for deleteKey success in nanoseconds")
-  private MutableRate deleteKeySuccessLatencyNs;
-  @Metric(about = "Latency for a successful allocateBlock call in nanoseconds")
-  private MutableRate allocateBlockSuccessLatencyNs;
-  @Metric(about = "Latency for a failed allocateBlock call in nanoseconds")
-  private MutableRate allocateBlockFailureLatencyNs;
+  private final ConcurrentMutableRate deleteKeyFailureLatencyNs;
+  private final ConcurrentMutableRate deleteKeySuccessLatencyNs;
+  private final ConcurrentMutableRate allocateBlockSuccessLatencyNs;
+  private final ConcurrentMutableRate allocateBlockFailureLatencyNs;
   @Metric(about = "Total blocks taken in each key delete cycle.")
   private MutableCounterLong deleteKeyBlocksSuccess;
   @Metric(about = "Total blocks taken in each key delete cycle failure.")
   private MutableCounterLong deleteKeyBlocksFailure;
+  private final ConcurrentMutableRate flushTransactionBufferLatencyNs;
 
   public SCMPerformanceMetrics() {
     this.registry = new MetricsRegistry(SOURCE_NAME);
+    deleteKeyFailureLatencyNs = new ConcurrentMutableRate("DeleteKeyFailureLatencyNs",
+        "Latency for deleteKey failure in nanoseconds", false);
+    deleteKeySuccessLatencyNs = new ConcurrentMutableRate("DeleteKeySuccessLatencyNs",
+        "Latency for deleteKey success in nanoseconds", false);
+    allocateBlockSuccessLatencyNs = new ConcurrentMutableRate("AllocateBlockSuccessLatencyNs",
+        "Latency for a successful allocateBlock call in nanoseconds", false);
+    allocateBlockFailureLatencyNs = new ConcurrentMutableRate("AllocateBlockFailureLatencyNs",
+        "Latency for a failed allocateBlock call in nanoseconds", false);
+    flushTransactionBufferLatencyNs = new ConcurrentMutableRate("FlushTransactionBufferLatencyNs",
+        "Latency of flushing the SCM HA transaction buffer to the DB in nanoseconds", true);
   }
 
   public static SCMPerformanceMetrics create() {
@@ -90,6 +97,7 @@ public final class SCMPerformanceMetrics implements MetricsSource {
     allocateBlockFailureLatencyNs.snapshot(recordBuilder, true);
     deleteKeyBlocksSuccess.snapshot(recordBuilder, true);
     deleteKeyBlocksFailure.snapshot(recordBuilder, true);
+    flushTransactionBufferLatencyNs.snapshot(recordBuilder, true);
   }
 
   public void updateAllocateBlockSuccessLatencyNs(long startNanos) {
@@ -124,6 +132,10 @@ public final class SCMPerformanceMetrics implements MetricsSource {
 
   public long getDeleteKeyFailedBlocks() {
     return deleteKeyBlocksFailure.value();
+  }
+
+  public void updateFlushTransactionBufferLatencyNs(long startNanos) {
+    flushTransactionBufferLatencyNs.add(Time.monotonicNowNanos() - startNanos);
   }
 }
 

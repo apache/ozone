@@ -31,6 +31,7 @@ import org.apache.hadoop.metrics2.annotation.Metrics;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.MetricsRegistry;
 import org.apache.hadoop.metrics2.lib.MutableCounterLong;
+import org.apache.hadoop.metrics2.lib.MutableGaugeLong;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.s3.S3GatewayConfigKeys;
 import org.apache.hadoop.ozone.util.PerformanceMetrics;
@@ -71,6 +72,9 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   private @Metric MutableCounterLong listS3BucketsSuccess;
   private @Metric MutableCounterLong listS3BucketsFailure;
 
+  // Gateway-wide: S3 operations pending until the gateway finishes processing the response, including failures.
+  private @Metric MutableGaugeLong pendingOperations;
+
   // ObjectEndpoint
   private @Metric MutableCounterLong createMultipartKeySuccess;
   private @Metric MutableCounterLong createMultipartKeyFailure;
@@ -109,6 +113,8 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
   private @Metric MutableCounterLong deleteBucketTaggingFailure;
   private @Metric MutableCounterLong putObjectAclSuccess;
   private @Metric MutableCounterLong putObjectAclFailure;
+  private @Metric MutableCounterLong getObjectAttributesSuccess;
+  private @Metric MutableCounterLong getObjectAttributesFailure;
 
   // S3 Gateway Latency Metrics
   // BucketEndpoint
@@ -304,6 +310,12 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
       "in nanoseconds")
   private PerformanceMetrics putObjectAclFailureLatencyNs;
 
+  @Metric(about = "Latency for successfully getting S3 object attributes in nanoseconds")
+  private PerformanceMetrics getObjectAttributesSuccessLatencyNs;
+
+  @Metric(about = "Latency for failing to get S3 object attributes in nanoseconds")
+  private PerformanceMetrics getObjectAttributesFailureLatencyNs;
+
   private final Map<String, PerformanceMetrics> performanceMetrics;
 
   /**
@@ -391,6 +403,9 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     listS3BucketsFailure.snapshot(recordBuilder, true);
     listS3BucketsFailureLatencyNs.snapshot(recordBuilder, true);
 
+    // Gateway-wide
+    pendingOperations.snapshot(recordBuilder, true);
+
     // ObjectEndpoint
     createMultipartKeySuccess.snapshot(recordBuilder, true);
     createMultipartKeySuccessLatencyNs.snapshot(recordBuilder, true);
@@ -467,6 +482,10 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     putObjectAclSuccessLatencyNs.snapshot(recordBuilder, true);
     putObjectAclFailure.snapshot(recordBuilder, true);
     putObjectAclFailureLatencyNs.snapshot(recordBuilder, true);
+    getObjectAttributesSuccess.snapshot(recordBuilder, true);
+    getObjectAttributesSuccessLatencyNs.snapshot(recordBuilder, true);
+    getObjectAttributesFailure.snapshot(recordBuilder, true);
+    getObjectAttributesFailureLatencyNs.snapshot(recordBuilder, true);
   }
 
   // INC and UPDATE
@@ -758,6 +777,16 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
     this.putObjectAclFailureLatencyNs.add(Time.monotonicNowNanos() - startNanos);
   }
 
+  public void updateGetObjectAttributesSuccessStats(long startNanos) {
+    this.getObjectAttributesSuccess.incr();
+    this.getObjectAttributesSuccessLatencyNs.add(Time.monotonicNowNanos() - startNanos);
+  }
+
+  public void updateGetObjectAttributesFailureStats(long startNanos) {
+    this.getObjectAttributesFailure.incr();
+    this.getObjectAttributesFailureLatencyNs.add(Time.monotonicNowNanos() - startNanos);
+  }
+
   // GET
   public long getListS3BucketsSuccess() {
     return listS3BucketsSuccess.value();
@@ -765,6 +794,18 @@ public final class S3GatewayMetrics implements Closeable, MetricsSource {
 
   public long getHeadBucketSuccess() {
     return headBucketSuccess.value();
+  }
+
+  public void incrPendingOperations() {
+    pendingOperations.incr();
+  }
+
+  public void decrPendingOperations() {
+    pendingOperations.decr();
+  }
+
+  public long getPendingOperations() {
+    return pendingOperations.value();
   }
 
   public long getHeadKeySuccess() {

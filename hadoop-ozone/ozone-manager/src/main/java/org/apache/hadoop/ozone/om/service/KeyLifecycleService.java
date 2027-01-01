@@ -20,24 +20,9 @@ package org.apache.hadoop.ozone.om.service;
 import static org.apache.hadoop.fs.FileSystem.TRASH_PREFIX;
 import static org.apache.hadoop.fs.ozone.OzoneTrashPolicy.CURRENT;
 import static org.apache.hadoop.ozone.OzoneConsts.OM_KEY_PREFIX;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_DELETE_BATCH_SIZE;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_DELETE_BATCH_SIZE_DEFAULT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_DELETE_CACHED_DIRECTORY_MAX_COUNT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_DELETE_CACHED_DIRECTORY_MAX_COUNT_DEFAULT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_ENABLED;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_ENABLED_DEFAULT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_MOVE_TO_TRASH_ENABLED;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_MOVE_TO_TRASH_ENABLED_DEFAULT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_MPU_ABORT_LIMIT_PER_TASK;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_MPU_ABORT_LIMIT_PER_TASK_DEFAULT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_INTERVAL_MS;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_INTERVAL_MS_DEFAULT;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_KEYS_PROCESSED;
-import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_KEYS_PROCESSED_DEFAULT;
 import static org.apache.hadoop.ozone.om.helpers.BucketLayout.OBJECT_STORE;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Preconditions;
 import com.google.protobuf.ServiceException;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
@@ -58,6 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntPredicate;
 import java.util.stream.Collectors;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -85,6 +71,7 @@ import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmLCExpiration;
 import org.apache.hadoop.ozone.om.helpers.OmLCFilter;
 import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
@@ -99,6 +86,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateDirectoryRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyError;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeysRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.GetLifecycleServiceStatusResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
@@ -120,11 +108,12 @@ public class KeyLifecycleService extends BackgroundService {
       LoggerFactory.getLogger(KeyLifecycleService.class);
 
   private final OzoneManager ozoneManager;
-  private int keyDeleteBatchSize;
-  private int listMaxSize;
-  private int mpuAbortLimitPerTask;
-  private long cachedDirMaxCount;
+  private volatile int keyDeleteBatchSize;
+  private volatile int mpuAbortLimitPerTask;
+  private volatile long cachedDirMaxCount;
   private final AtomicBoolean suspended;
+  // Set while the service is being restarted to apply a new interval, so that running tasks stop early.
+  private final AtomicBoolean restarting = new AtomicBoolean(false);
   private final AtomicBoolean isServiceEnabled;
   private final AtomicBoolean moveToTrashEnabled;
   private KeyLifecycleServiceMetrics metrics;
@@ -132,8 +121,8 @@ public class KeyLifecycleService extends BackgroundService {
   private final ConcurrentHashMap<String, LifecycleActionTask> inFlight;
   private OMMetadataManager omMetadataManager;
   private int ratisByteLimit;
-  private long stateSaveIntervalMs;
-  private long maxKeysProcessedPerState;
+  private volatile long stateSaveIntervalMs;
+  private volatile long maxKeysProcessedPerState;
   private ClientId clientId = ClientId.randomId();
   private AtomicLong callId = new AtomicLong(0);
   private OzoneTrash ozoneTrash;
@@ -141,47 +130,28 @@ public class KeyLifecycleService extends BackgroundService {
   private static boolean test = false;
   private static List<RuleListWithDirectoryList> consolidatedRuleList;
 
-  public KeyLifecycleService(OzoneManager ozoneManager,
-                             KeyManager manager, long serviceInterval,
-                             long serviceTimeout, int poolSize,
-                             ConfigurationSource conf) {
-    super(KeyLifecycleService.class.getSimpleName(), serviceInterval, TimeUnit.MILLISECONDS,
-        poolSize, serviceTimeout, ozoneManager.getThreadNamePrefix());
+  public KeyLifecycleService(OzoneManager ozoneManager, KeyManager manager, KeyLifecycleServiceConfig lifecycleConfig,
+      ConfigurationSource conf) {
+    super(KeyLifecycleService.class.getSimpleName(), lifecycleConfig.getIntervalMs(), TimeUnit.MILLISECONDS,
+        lifecycleConfig.getWorkers(), lifecycleConfig.getTimeoutMs(), ozoneManager.getThreadNamePrefix());
     this.ozoneManager = ozoneManager;
-    this.keyDeleteBatchSize = conf.getInt(OZONE_KEY_LIFECYCLE_SERVICE_DELETE_BATCH_SIZE,
-        OZONE_KEY_LIFECYCLE_SERVICE_DELETE_BATCH_SIZE_DEFAULT);
-    Preconditions.checkArgument(keyDeleteBatchSize > 0,
-        OZONE_KEY_LIFECYCLE_SERVICE_DELETE_BATCH_SIZE + " should be a positive value.");
-    this.listMaxSize = keyDeleteBatchSize >= 10000 ? keyDeleteBatchSize : 10000;
-    this.mpuAbortLimitPerTask = conf.getInt(OZONE_KEY_LIFECYCLE_SERVICE_MPU_ABORT_LIMIT_PER_TASK,
-        OZONE_KEY_LIFECYCLE_SERVICE_MPU_ABORT_LIMIT_PER_TASK_DEFAULT);
-    Preconditions.checkArgument(mpuAbortLimitPerTask > 0,
-        OZONE_KEY_LIFECYCLE_SERVICE_MPU_ABORT_LIMIT_PER_TASK + " should be a positive value.");
-    this.cachedDirMaxCount = conf.getLong(OZONE_KEY_LIFECYCLE_SERVICE_DELETE_CACHED_DIRECTORY_MAX_COUNT,
-        OZONE_KEY_LIFECYCLE_SERVICE_DELETE_CACHED_DIRECTORY_MAX_COUNT_DEFAULT);
+    this.keyDeleteBatchSize = lifecycleConfig.getDeleteBatchSize();
+    this.mpuAbortLimitPerTask = lifecycleConfig.getMpuAbortLimitPerTask();
+    this.cachedDirMaxCount = lifecycleConfig.getCachedDirMaxCount();
     this.suspended = new AtomicBoolean(false);
     this.metrics = KeyLifecycleServiceMetrics.create();
-    this.isServiceEnabled = new AtomicBoolean(conf.getBoolean(OZONE_KEY_LIFECYCLE_SERVICE_ENABLED,
-        OZONE_KEY_LIFECYCLE_SERVICE_ENABLED_DEFAULT));
-    this.moveToTrashEnabled = new AtomicBoolean(conf.getBoolean(OZONE_KEY_LIFECYCLE_SERVICE_MOVE_TO_TRASH_ENABLED,
-        OZONE_KEY_LIFECYCLE_SERVICE_MOVE_TO_TRASH_ENABLED_DEFAULT));
-    this.stateSaveIntervalMs = conf.getLong(OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_INTERVAL_MS,
-        OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_INTERVAL_MS_DEFAULT);
-    if (!test && stateSaveIntervalMs <= 0) {
-      LOG.warn("Illegal value {} for Property {}. Set {} to {}", stateSaveIntervalMs,
-          OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_INTERVAL_MS, OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_INTERVAL_MS,
-          OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_INTERVAL_MS_DEFAULT);
-      stateSaveIntervalMs = OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_INTERVAL_MS_DEFAULT;
-    }
-    this.maxKeysProcessedPerState = conf.getLong(OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_KEYS_PROCESSED,
-        OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_KEYS_PROCESSED_DEFAULT);
-    if (!test && maxKeysProcessedPerState <= 0) {
-      LOG.warn("Illegal value {} for Property {}. Set {} to {}", maxKeysProcessedPerState,
-          OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_KEYS_PROCESSED, OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_KEYS_PROCESSED,
-          OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_KEYS_PROCESSED_DEFAULT);
-      maxKeysProcessedPerState = OZONE_KEY_LIFECYCLE_SERVICE_STATE_SAVE_KEYS_PROCESSED_DEFAULT;
-    }
+    this.isServiceEnabled = new AtomicBoolean(lifecycleConfig.isEnabled());
+    this.moveToTrashEnabled = new AtomicBoolean(lifecycleConfig.isMoveToTrashEnabled());
+    this.stateSaveIntervalMs = lifecycleConfig.getStateSaveIntervalMs();
+    this.maxKeysProcessedPerState = lifecycleConfig.getMaxKeysProcessedPerState();
     LOG.info("stateSaveIntervalMs = {}, maxKeysProcessedPerState = {}", stateSaveIntervalMs, maxKeysProcessedPerState);
+    // Lifecycle configuration is validated in both S3 Gateway and OM, so the test mode must be set on both.
+    boolean testEnabled = conf.getBoolean(OmLCExpiration.TEST_ENABLED_KEY, false);
+    if (testEnabled) {
+      LOG.warn("{} is enabled, lifecycle expiration validation is relaxed. This is for testing only " +
+          "and must not be enabled in production.", OmLCExpiration.TEST_ENABLED_KEY);
+    }
+    OmLCExpiration.setTest(testEnabled);
     this.inFlight = new ConcurrentHashMap();
     this.omMetadataManager = ozoneManager.getMetadataManager();
     int limit = (int) conf.getStorageSize(
@@ -190,7 +160,6 @@ public class KeyLifecycleService extends BackgroundService {
         StorageUnit.BYTES);
     // always go to 90% of max limit for request as other header will be added
     this.ratisByteLimit = (int) (limit * 0.9);
-    this.ozoneTrash = ozoneManager.getOzoneTrash();
   }
 
   @Override
@@ -203,7 +172,7 @@ public class KeyLifecycleService extends BackgroundService {
     List<OmLifecycleConfiguration> lifecycleConfigurationList = null;
     try {
       lifecycleConfigurationList = omMetadataManager.listLifecycleConfigurations();
-    } catch (OMException e) {
+    } catch (IOException e) {
       LOG.error("Failed to list lifecycle configurations", e);
       return queue;
     }
@@ -240,7 +209,54 @@ public class KeyLifecycleService extends BackgroundService {
       // OzoneManager can be null for testing
       return true;
     }
-    return isServiceEnabled.get() && !suspended.get() && getOzoneManager().isLeaderReady();
+    return isServiceEnabled.get() && !suspended.get() && !restarting.get() && getOzoneManager().isLeaderReady();
+  }
+
+  /**
+   * Apply the values of the given {@link KeyLifecycleServiceConfig} at once without restarting OM.
+   * All changes except the interval take effect immediately, running tasks pick them up on their next batch scan.
+   * A new interval, or enabling a disabled service, restarts the service, running tasks stop at their next
+   * checkpoint and resume from the saved scan state in the next run.
+   * @param lifecycleConfig validated configuration holding the new values
+   */
+  public void reconfigure(KeyLifecycleServiceConfig lifecycleConfig) {
+    keyDeleteBatchSize = lifecycleConfig.getDeleteBatchSize();
+    mpuAbortLimitPerTask = lifecycleConfig.getMpuAbortLimitPerTask();
+    cachedDirMaxCount = lifecycleConfig.getCachedDirMaxCount();
+    stateSaveIntervalMs = lifecycleConfig.getStateSaveIntervalMs();
+    maxKeysProcessedPerState = lifecycleConfig.getMaxKeysProcessedPerState();
+    moveToTrashEnabled.set(lifecycleConfig.isMoveToTrashEnabled());
+    setServiceTimeoutInNanos(TimeUnit.MILLISECONDS.toNanos(lifecycleConfig.getTimeoutMs()));
+    setPoolSize(lifecycleConfig.getWorkers());
+    boolean enabled = lifecycleConfig.isEnabled();
+    boolean wasEnabled = isServiceEnabled.getAndSet(enabled);
+    long intervalMs = lifecycleConfig.getIntervalMs();
+    LOG.info("Reconfigured KeyLifecycleService: enabled = {}, interval = {} ms, timeout = {} ms, workers = {}, " +
+            "deleteBatchSize = {}, mpuAbortLimitPerTask = {}, cachedDirMaxCount = {}, stateSaveIntervalMs = {}, " +
+            "maxKeysProcessedPerState = {}, moveToTrashEnabled = {}", enabled, intervalMs,
+        lifecycleConfig.getTimeoutMs(), lifecycleConfig.getWorkers(), keyDeleteBatchSize, mpuAbortLimitPerTask,
+        cachedDirMaxCount, stateSaveIntervalMs, maxKeysProcessedPerState, moveToTrashEnabled.get());
+    if (intervalMs != getIntervalMillis() || (enabled && !wasEnabled)) {
+      restart(intervalMs);
+    }
+  }
+
+  private void restart(long newIntervalMs) {
+    LOG.info("Restarting KeyLifecycleService with interval {} ms", newIntervalMs);
+    // Running and queued tasks check shouldRun() and stop early, which lets the executor drain
+    // instead of being force-terminated with tasks left in inFlight.
+    restarting.set(true);
+    try {
+      // shutdown() awaits the executor; do not hold this monitor (same object as
+      // BackgroundService.PeriodicalTask) or the pool thread can deadlock.
+      super.shutdown();
+    } finally {
+      restarting.set(false);
+    }
+    synchronized (this) {
+      setInterval(newIntervalMs, TimeUnit.MILLISECONDS);
+      start();
+    }
   }
 
   public KeyLifecycleServiceMetrics getMetrics() {
@@ -303,19 +319,57 @@ public class KeyLifecycleService extends BackgroundService {
     private long sizeKeyDeleted = 0;
     private long numKeyRenamed = 0;
     private long sizeKeyRenamed = 0;
-    private long numDirRenamed = 0;
     private long numMultipartUploadIterated = 0;
     private long numMultipartUploadAborted = 0;
     private String lastScannedKey;
     private String lastScannedDir;
     private String lastScannedDirKey;
+    private String lastScannedMpuKey;
 
     private long lastStateSaveTime = Time.monotonicNow();
     private long lastStateSaveKeyCount = 0;
+    private boolean scanAborted;
+    private long stackCapacitySkippedDirectories = 0;
+    private boolean policyChanged;
+
+    /**
+     * Checks whether the bucket's lifecycle configuration was deleted or updated after this task was scheduled.
+     * Stop the task if the bucket's lifecycle configuration is deleted or updated.
+     */
+    private boolean checkPolicyChange() {
+      if (!policyChanged) {
+        String bucketKey = omMetadataManager.getBucketKey(policy.getVolume(), policy.getBucket());
+        try {
+          OmLifecycleConfiguration current = omMetadataManager.getLifecycleConfigurationTable().get(bucketKey);
+          policyChanged = current == null || current.getUpdateID() != policy.getUpdateID();
+        } catch (IOException e) {
+          LOG.warn("Failed to get lifecycle configuration of bucket {}", bucketKey, e);
+          policyChanged = true;
+        }
+        if (policyChanged) {
+          LOG.info("Lifecycle configuration of bucket {} is deleted or updated, stopping task", bucketKey);
+        }
+      }
+      return policyChanged;
+    }
+
+    /**
+     * Returns false if the task should stop, either the service is suspended, disabled, not leader or about to
+     * restart, or the bucket's lifecycle configuration is deleted or updated.
+     */
+    private boolean shouldContinue(String bucketName) {
+      if (!shouldRun()) {
+        scanAborted = true;
+        LOG.info("KeyLifecycleService is suspended, disabled, leader not ready, or about to restart. " +
+            "Stopping task for bucket {}.", bucketName);
+        return false;
+      }
+      return !policyChanged;
+    }
 
     private boolean shouldSaveState() {
       if ((Time.monotonicNow() - lastStateSaveTime) > stateSaveIntervalMs ||
-          (numKeyIterated - lastStateSaveKeyCount) >= maxKeysProcessedPerState) {
+          (numKeyIterated + numMultipartUploadIterated - lastStateSaveKeyCount) >= maxKeysProcessedPerState) {
         return true;
       }
       return false;
@@ -331,6 +385,7 @@ public class KeyLifecycleService extends BackgroundService {
     }
 
     @Override
+    @SuppressWarnings("checkstyle:MethodLength")
     public BackgroundTaskResult call() {
       EmptyTaskResult result = EmptyTaskResult.newResult();
       String bucketKey = omMetadataManager.getBucketKey(policy.getVolume(), policy.getBucket());
@@ -359,6 +414,11 @@ public class KeyLifecycleService extends BackgroundService {
         } catch (IOException e) {
           LOG.warn("Failed to get Bucket {}", bucketKey, e);
           onFailure(bucketKey);
+          return result;
+        }
+
+        if (checkPolicyChange()) {
+          onSuccess(bucketKey);
           return result;
         }
 
@@ -398,8 +458,8 @@ public class KeyLifecycleService extends BackgroundService {
               .collect(Collectors.toList());
 
           if (!expirationRules.isEmpty()) {
-            LimitedExpiredObjectList expiredKeyList = new LimitedExpiredObjectList(listMaxSize);
-            LimitedExpiredObjectList expiredDirList = new LimitedExpiredObjectList(listMaxSize);
+            LimitedExpiredObjectList expiredKeyList = new LimitedExpiredObjectList(keyDeleteBatchSize);
+            LimitedExpiredObjectList expiredDirList = new LimitedExpiredObjectList(keyDeleteBatchSize);
             Table<String, OmKeyInfo> keyTable = omMetadataManager.getKeyTable(bucket.getBucketLayout());
             /**
              * Filter treatment.
@@ -437,9 +497,11 @@ public class KeyLifecycleService extends BackgroundService {
               evaluateBucket(bucket, keyTable, expirationRules, expiredKeyList, scanStateBuilder);
             }
 
+            // With multipart upload rules, the scan finishes after the multipart uploads are processed
+            boolean scanFinished = !scanAborted && mpuRules.isEmpty();
             if (expiredKeyList.isEmpty() && expiredDirList.isEmpty()) {
               LOG.info("No expired keys/dirs found/remained for bucket {}", bucketKey);
-              sendSaveScanStateRequest(scanStateBuilder, true);
+              sendSaveScanStateRequest(scanStateBuilder, scanFinished);
             } else {
               LOG.info("{} expired keys and {} expired dirs found and remained for bucket {}",
                   expiredKeyList.size(), expiredDirList.size(), bucketKey);
@@ -447,18 +509,19 @@ public class KeyLifecycleService extends BackgroundService {
               // If trash is enabled, move files to trash, instead of send delete requests.
               // OBS bucket doesn't support trash.
               if (bucket.getBucketLayout() == OBJECT_STORE) {
-                sendDeleteKeysRequestAndClearList(bucket.getVolumeName(), bucket.getBucketName(), expiredKeyList,
-                    false, scanStateBuilder, true);
+                sendDeleteKeysRequestAndClearList(bucket.getVolumeName(), bucket.getBucketName(),
+                    bucket.getOwner(), expiredKeyList, scanStateBuilder, scanFinished);
               } else {
                 // handle keys first, then directories
-                handleAndClearFullList(bucket, expiredKeyList, false, scanStateBuilder, true);
-                handleAndClearFullList(bucket, expiredDirList, true, scanStateBuilder, true);
+                handleAndClearFullList(bucket, expiredKeyList, false, scanStateBuilder, scanFinished);
+                handleAndClearFullList(bucket, expiredDirList, true, scanStateBuilder, scanFinished);
               }
             }
           }
 
           if (!mpuRules.isEmpty()) {
-            processMultipartUploads(bucket, mpuRules);
+            processMultipartUploads(bucket, mpuRules, scanStateBuilder);
+            sendSaveScanStateRequest(scanStateBuilder, !scanAborted);
           }
         } catch (Throwable e) {
           LOG.error("Failed to evaluate lifecycle configuration for bucket {}", bucketKey, e);
@@ -467,6 +530,11 @@ public class KeyLifecycleService extends BackgroundService {
         }
 
         onSuccess(bucketKey);
+      } else {
+        // The task was registered in inFlight when scheduled, but the service got suspended/disabled
+        // or lost leadership before the task ran. Clear the registration, otherwise this bucket is
+        // skipped as "already running" in every following getTasks() cycle.
+        inFlight.remove(bucketKey);
       }
 
       // By design, no one cares about the results of this call back.
@@ -480,7 +548,7 @@ public class KeyLifecycleService extends BackgroundService {
         OmLifecycleScanState.Builder scanStateBuilder) {
       List<OmLCRule> prefixRuleList =
           ruleList.stream().filter(r -> r.isPrefixEnable()).collect(Collectors.toList());
-      // r.isPrefixEnable() == false means empty filter
+      // Rules without a prefix can match keys anywhere in the bucket.
       List<OmLCRule> noPrefixRuleList =
           ruleList.stream().filter(r -> !r.isPrefixEnable()).collect(Collectors.toList());
 
@@ -666,17 +734,13 @@ public class KeyLifecycleService extends BackgroundService {
           stack.push(new PendingEvaluateDirectory(null, "", "", null));
         }
       } catch (CapacityFullException e) {
-        LOG.warn("Abort evaluate {}/{} at {}", volumeName, bucketName, directoryPath != null ? directoryPath : "", e);
+        stackCapacitySkippedDirectories++;
         return;
       }
 
       HashSet<Long> deletedDirSet = new HashSet<>();
       while (!stack.isEmpty()) {
-        if (!shouldRun()) {
-          LOG.info("LifecycleActionTask for bucket {} stopping. " +
-              "Service enabled: {}, suspended: {}, leader ready: {}",
-              bucketName, isServiceEnabled.get(), suspended.get(), 
-              getOzoneManager() != null ? getOzoneManager().isLeaderReady() : "N/A");
+        if (!shouldContinue(bucketName)) {
           return;
         }
 
@@ -722,12 +786,6 @@ public class KeyLifecycleService extends BackgroundService {
           continue;
         }
 
-        lastScannedDir = currentDirPath;
-        lastScannedDirKey = currentDirTableKey;
-        if (shouldSaveState()) {
-          flushAndSaveState(bucket, keyList, dirList, scanStateBuilder);
-        }
-
         // use current directory's object ID to iterate the keys and directories under it
         String prefix =
             OM_KEY_PREFIX + volumeObjId + OM_KEY_PREFIX + bucket.getObjectID() + OM_KEY_PREFIX + currentDirObjID;
@@ -757,37 +815,32 @@ public class KeyLifecycleService extends BackgroundService {
 
         if (item.isFirstEvaluate()) {
           // filter sub directory list
-          if (!subDirSummary.getSubDirList().isEmpty()) {
-            Iterator<OmDirectoryInfo> iterator = subDirSummary.getSubDirList().iterator();
-            while (iterator.hasNext()) {
-              OmDirectoryInfo subDir = iterator.next();
-              String subDirPath = currentDirPath.isEmpty() ? subDir.getName() :
-                  currentDirPath + OM_KEY_PREFIX + subDir.getName();
+          if (!subDirSummary.isEmpty()) {
+            subDirSummary.removeIf(i -> {
+              OmDirectoryInfo subDir = subDirSummary.getSubDirList().get(i);
+              String subDirPath = currentDirPath.isEmpty() ? subDir.getName()
+                  : currentDirPath + OM_KEY_PREFIX + subDir.getName();
               if (subDirPath.startsWith(TRASH_PREFIX)) {
-                iterator.remove();
-                continue;
+                return true;
               }
-              boolean matched = false;
               for (OmLCRule rule : ruleList) {
-                if (rule.getEffectivePrefix() != null && subDirPath.startsWith(rule.getEffectivePrefix())) {
-                  matched = true;
-                  break;
+                String rulePrefix = rule.getEffectivePrefix();
+                if (rulePrefix == null || subDirPath.startsWith(rulePrefix)) {
+                  return false;
                 }
               }
-              if (!matched) {
-                iterator.remove();
-              }
-            }
+              return true;
+            });
           }
 
-          if (!subDirSummary.getSubDirList().isEmpty()) {
+          if (!subDirSummary.isEmpty()) {
             item.setDirectoryList(subDirSummary);
             item.setFirstEvaluate(false);
             try {
               stack.push(item);
             } catch (CapacityFullException e) {
-              LOG.warn("Abort evaluate {}/{} at {}", volumeName, bucketName, currentDirPath, e);
-              return;
+              stackCapacitySkippedDirectories++;
+              continue;
             }
 
             // depth first evaluation, push subDirs into stack
@@ -799,8 +852,10 @@ public class KeyLifecycleService extends BackgroundService {
                 stack.push(new PendingEvaluateDirectory(subDir, subDirSummary.getSubDirKeyList().get(i),
                     subDirPath, null));
               } catch (CapacityFullException e) {
-                LOG.warn("Abort evaluate {}/{} at {}", volumeName, bucketName, subDirPath, e);
-                return;
+                // The stack stays full until an entry is popped, so the remaining siblings cannot be pushed either.
+                // Skipped sub directories are not expired, which also keeps their parent from being expired.
+                stackCapacitySkippedDirectories += subDirSummary.getSubDirCount() - i;
+                break;
               }
             }
             newSubDirPushed = true;
@@ -809,6 +864,14 @@ public class KeyLifecycleService extends BackgroundService {
 
         if (newSubDirPushed) {
           continue;
+        }
+
+        // A directory is recorded only once its sub directories are finished and its keys are next. On the bucket
+        // root's first visit, an empty lastScannedDir would make canSkipDir skip every top-level directory on resume.
+        lastScannedDir = currentDirPath;
+        lastScannedDirKey = currentDirTableKey;
+        if (shouldSaveState()) {
+          flushAndSaveState(bucket, keyList, dirList, scanStateBuilder);
         }
 
         // evaluate direct files, first check cache, then check table
@@ -822,6 +885,8 @@ public class KeyLifecycleService extends BackgroundService {
         long numKeysExpired = 0;
         HashSet<String> deletedKeySetInCache = new HashSet();
         HashSet<String> keySetInCache = new HashSet();
+        // The cache is scanned separately before the table, so a cache key cannot represent table scan progress.
+        // Only advance lastScannedKey during table iteration to avoid skipping unprocessed table keys on resume.
         Iterator<Map.Entry<CacheKey<String>, CacheValue<OmKeyInfo>>> cacheIter = keyTable.cacheIterator();
         while (cacheIter.hasNext()) {
           Map.Entry<CacheKey<String>, CacheValue<OmKeyInfo>> entry = cacheIter.next();
@@ -835,6 +900,10 @@ public class KeyLifecycleService extends BackgroundService {
             keySetInCache.add(entry.getKey().getCacheKey());
             String keyPath = currentDirPath.isEmpty() ? key.getKeyName() :
                 currentDirPath + OM_KEY_PREFIX + key.getKeyName();
+            // skip hsync'ed keys that are still open for write
+            if (key.isHsync()) {
+              continue;
+            }
             for (OmLCRule rule : ruleList) {
               if (rule.match(key, keyPath)) {
                 // mark key as expired, check next key
@@ -847,7 +916,6 @@ public class KeyLifecycleService extends BackgroundService {
                 break;
               }
             }
-            lastScannedKey = entry.getKey().getCacheKey();
           }
         }
 
@@ -878,8 +946,13 @@ public class KeyLifecycleService extends BackgroundService {
             }
             numKeyIterated++;
             numKeysUnderDir++;
+            // skip if not directory's child or a hsync object
+            if (key.getParentObjectID() != currentDirObjID || key.isHsync()) {
+              lastScannedKey = keyValue.getKey();
+              continue;
+            }
             for (OmLCRule rule : ruleList) {
-              if (key.getParentObjectID() == currentDirObjID && rule.match(key, keyPath)) {
+              if (rule.match(key, keyPath)) {
                 // mark key as expired, check next key
                 if (keyList.isFull()) {
                   // if keyList is full, send delete request for pending deletion keys
@@ -950,6 +1023,7 @@ public class KeyLifecycleService extends BackgroundService {
       Iterator<Map.Entry<CacheKey<String>, CacheValue<OmDirectoryInfo>>>
           cacheIter = dirTable.cacheIterator();
       HashSet<String> deletedDirSet = new HashSet();
+      HashSet<String> dirSet = new HashSet();
       while (cacheIter.hasNext()) {
         Map.Entry<CacheKey<String>, CacheValue<OmDirectoryInfo>> entry =
             cacheIter.next();
@@ -960,6 +1034,7 @@ public class KeyLifecycleService extends BackgroundService {
           continue;
         }
         if (cacheOmDirInfo.getParentObjectID() == dirObjID) {
+          dirSet.add(entry.getKey().getCacheKey());
           subDirList.addSubDir(entry.getKey().getCacheKey(), cacheOmDirInfo, cacheOmDirInfo.getName());
         }
       }
@@ -971,13 +1046,19 @@ public class KeyLifecycleService extends BackgroundService {
           numDirIterated++;
           Table.KeyValue<String, OmDirectoryInfo> entry = iterator.next();
           OmDirectoryInfo dir = entry.getValue();
-          if (deletedDirSet.contains(entry.getKey())) {
+          if (deletedDirSet.contains(entry.getKey()) || dirSet.contains(entry.getKey())) {
             continue;
           }
           if (dir.getParentObjectID() == dirObjID) {
             subDirList.addSubDir(entry.getKey(), dir, dir.getName());
           }
         }
+      }
+      // Cache children (hash order) and table children (ascending) are appended in that order; sort
+      // by name so the DFS stack pops siblings in strictly descending name order, which canSkipDir
+      // relies on to decide a resumed directory was already scanned.
+      if (!dirSet.isEmpty()) {
+        subDirList.sortByName();
       }
       return subDirList;
     }
@@ -987,8 +1068,8 @@ public class KeyLifecycleService extends BackgroundService {
       boolean saved = false;
       if (expiredKeyList != null && !expiredKeyList.isEmpty()) {
         if (bucket.getBucketLayout() == OBJECT_STORE) {
-          sendDeleteKeysRequestAndClearList(bucket.getVolumeName(), bucket.getBucketName(), expiredKeyList,
-              false, scanStateBuilder, false);
+          sendDeleteKeysRequestAndClearList(bucket.getVolumeName(), bucket.getBucketName(),
+              bucket.getOwner(), expiredKeyList, scanStateBuilder, false);
         } else {
           handleAndClearFullList(bucket, expiredKeyList, false, scanStateBuilder, false);
         }
@@ -1004,7 +1085,7 @@ public class KeyLifecycleService extends BackgroundService {
         sendSaveScanStateRequest(scanStateBuilder, false);
       }
       lastStateSaveTime = Time.monotonicNow();
-      lastStateSaveKeyCount = numKeyIterated;
+      lastStateSaveKeyCount = numKeyIterated + numMultipartUploadIterated;
     }
 
     private void evaluateBucket(OmBucketInfo bucketInfo,
@@ -1023,9 +1104,7 @@ public class KeyLifecycleService extends BackgroundService {
         }
 
         while (keyTblItr.hasNext()) {
-          if (!shouldRun()) {
-            LOG.info("KeyLifecycleService is suspended or disabled. " +
-                "Stopping LifecycleActionTask for bucket {}.", bucketName);
+          if (!shouldContinue(bucketName)) {
             return;
           }
           if (shouldSaveState()) {
@@ -1049,6 +1128,10 @@ public class KeyLifecycleService extends BackgroundService {
         LimitedExpiredObjectList expiredKeyList, OmLifecycleScanState.Builder scanStateBuilder) {
       if (bucketInfo.getBucketLayout() == BucketLayout.LEGACY &&
           key.getKeyName().startsWith(TRASH_PREFIX + OzoneConsts.OM_KEY_PREFIX)) {
+        return;
+      }
+      // skip hsync'ed keys that are still open for write
+      if (key.isHsync()) {
         return;
       }
       for (OmLCRule rule : ruleList) {
@@ -1076,8 +1159,10 @@ public class KeyLifecycleService extends BackgroundService {
      *
      * @param bucketInfo the bucket information
      * @param ruleList list of lifecycle rules with AbortIncompleteMultipartUpload action
+     * @param scanStateBuilder scan state to resume from and to save the scanned multipart upload pointer to
      */
-    private void processMultipartUploads(OmBucketInfo bucketInfo, List<OmLCRule> ruleList) {
+    private void processMultipartUploads(OmBucketInfo bucketInfo, List<OmLCRule> ruleList,
+        OmLifecycleScanState.Builder scanStateBuilder) {
       String volumeName = bucketInfo.getVolumeName();
       String bucketName = bucketInfo.getBucketName();
       String bucketPrefix = omMetadataManager.getBucketKeyPrefix(volumeName, bucketName);
@@ -1085,17 +1170,30 @@ public class KeyLifecycleService extends BackgroundService {
       LOG.debug("Processing AbortIncompleteMultipartUpload actions for bucket {}/{}", volumeName, bucketName);
 
       PartCountLimitedList expiredUploads = new PartCountLimitedList(mpuAbortLimitPerTask);
+      boolean seekPerformed = false;
       try (TableIterator<String, ? extends Table.KeyValue<String, OmMultipartKeyInfo>> mpuIterator =
                omMetadataManager.getMultipartInfoTable().iterator(bucketPrefix)) {
+        String resumeMpuKey = scanStateBuilder == null ? null : scanStateBuilder.getLastScannedMpuKey();
+        if (resumeMpuKey != null) {
+          mpuIterator.seek(resumeMpuKey);
+          seekPerformed = true;
+        }
         while (mpuIterator.hasNext()) {
-          if (!shouldRun()) {
-            LOG.info("KeyLifecycleService is suspended or disabled. " +
-                "Stopping multipart upload processing for bucket {}.", bucketName);
-            return;
+          if (!shouldContinue(bucketName)) {
+            break;
+          }
+          if (shouldSaveState()) {
+            // abort the pending uploads first, so the saved pointer never skips an upload that is not aborted
+            abortExpiredMultipartUploadsAndClear(bucketInfo, expiredUploads);
+            flushAndSaveState(bucketInfo, null, null, scanStateBuilder);
           }
           Table.KeyValue<String, OmMultipartKeyInfo> entry = mpuIterator.next();
+          if (seekPerformed && entry.getKey().equals(resumeMpuKey)) {
+            continue;
+          }
           OmMultipartKeyInfo mpuKeyInfo = entry.getValue();
           numMultipartUploadIterated++;
+          lastScannedMpuKey = entry.getKey();
 
           OmMultipartUpload upload;
           try {
@@ -1109,59 +1207,85 @@ public class KeyLifecycleService extends BackgroundService {
           upload.setCreationTime(Instant.ofEpochMilli(mpuKeyInfo.getCreationTime()));
           String keyName = upload.getKeyName();
 
-          String multipartOpenKey;
-          try {
-            multipartOpenKey = OMMultipartUploadUtils.getMultipartOpenKey(
-                volumeName, bucketName, keyName, upload.getUploadId(),
-                omMetadataManager, bucketInfo.getBucketLayout());
-          } catch (OMException e) {
-            LOG.warn("Failed to get multipart open key for {}/{}/{}, skipping",
-                volumeName, bucketName, keyName, e);
-            continue;
-          }
-
-          OmKeyInfo openKeyInfo = omMetadataManager.getOpenKeyTable(bucketInfo.getBucketLayout())
-              .get(multipartOpenKey);
-          if (openKeyInfo == null) {
-            LOG.warn("Open key not found for multipart upload {}/{}/{}, skipping",
-                volumeName, bucketName, keyName);
-            continue;
-          }
-
+          OmLCRule matchingRule = null;
+          OmKeyInfo openKeyInfo = null;
+          boolean openKeyFetchAttempted = false;
+          boolean skipUpload = false;
           for (OmLCRule rule : ruleList) {
-            if (shouldAbortUpload(openKeyInfo, upload, keyName, rule)) {
-              if (expiredUploads.isFull()) {
-                LOG.info("Multipart upload batch reached part count limit {}, aborting current batch " +
-                    "({} uploads, {} parts) for bucket {}/{}",
-                    mpuAbortLimitPerTask, expiredUploads.size(), expiredUploads.getPartCount(),
-                    volumeName, bucketName);
-                abortExpiredMultipartUploadsAndClear(bucketInfo, expiredUploads);
-              }
-
-              // Split-schema MPUs keep parts in multipartPartsTable (the embedded map
-              // is empty); legacy MPUs use the embedded map. An MPU with no uploaded
-              // parts is valid (S3 allows aborting it with an empty parts list).
-              int uploadedParts;
+            if (!passesAgeAndPrefix(upload, keyName, rule)) {
+              continue;
+            }
+            if (!rule.isTagEnable()) {
+              matchingRule = rule;
+              break;
+            }
+            if (!openKeyFetchAttempted) {
+              openKeyFetchAttempted = true;
               try {
-                uploadedParts = mpuKeyInfo.getSchemaVersion()
-                    == OmMultipartKeyInfo.SPLIT_PARTS_TABLE_SCHEMA_VERSION
-                    ? OMMultipartUploadUtils.countParts(omMetadataManager, upload.getUploadId())
-                    : mpuKeyInfo.getPartKeyInfoMap().size();
+                String multipartOpenKey = OMMultipartUploadUtils.getMultipartOpenKey(
+                    volumeName, bucketName, keyName, upload.getUploadId(),
+                    omMetadataManager, bucketInfo.getBucketLayout());
+                openKeyInfo = omMetadataManager.getOpenKeyTable(
+                    bucketInfo.getBucketLayout()).get(multipartOpenKey);
+              } catch (OMException e) {
+                LOG.warn("Failed to get multipart open key for {}/{}/{}, skipping",
+                    volumeName, bucketName, keyName, e);
+                skipUpload = true;
+                break;
               } catch (IOException e) {
-                LOG.warn("Failed to count parts for MPU {}/{}/{} uploadId {}, skipping",
-                    volumeName, bucketName, keyName, upload.getUploadId(), e);
+                LOG.warn("Failed to read open key table for {}/{}/{}, skipping",
+                    volumeName, bucketName, keyName, e);
+                skipUpload = true;
                 break;
               }
-              expiredUploads.add(upload, uploadedParts);
-              LOG.debug("Multipart upload {}/{}/{} with uploadId {} ({} parts) will be aborted",
-                  volumeName, bucketName, keyName, upload.getUploadId(), uploadedParts);
+              if (openKeyInfo == null) {
+                LOG.debug("Orphan multipart upload {}/{}/{} has no open key entry, skipping tag-requiring rules",
+                    volumeName, bucketName, keyName);
+              }
+            }
+            if (openKeyInfo == null) {
+              continue;
+            }
+            OmLCFilter filter = rule.getFilter();
+            if (filter == null || filter.match(openKeyInfo, keyName)) {
+              matchingRule = rule;
               break;
             }
           }
+
+          if (skipUpload || matchingRule == null) {
+            continue;
+          }
+
+          if (expiredUploads.isFull()) {
+            LOG.info("Multipart upload batch reached part count limit {}, aborting current batch " +
+                "({} uploads, {} parts) for bucket {}/{}",
+                mpuAbortLimitPerTask, expiredUploads.size(), expiredUploads.getPartCount(),
+                volumeName, bucketName);
+            abortExpiredMultipartUploadsAndClear(bucketInfo, expiredUploads);
+          }
+
+          // Split-schema MPUs keep parts in multipartPartsTable (the embedded map
+          // is empty); legacy MPUs use the embedded map. An MPU with no uploaded
+          // parts is valid (S3 allows aborting it with an empty parts list).
+          int uploadedParts;
+          try {
+            uploadedParts = mpuKeyInfo.getSchemaVersion()
+                == OmMultipartKeyInfo.SPLIT_PARTS_TABLE_SCHEMA_VERSION
+                ? OMMultipartUploadUtils.countParts(omMetadataManager, upload.getUploadId())
+                : mpuKeyInfo.getPartKeyInfoMap().size();
+          } catch (IOException e) {
+            LOG.warn("Failed to count parts for MPU {}/{}/{} uploadId {}, skipping",
+                volumeName, bucketName, keyName, upload.getUploadId(), e);
+            continue;
+          }
+          expiredUploads.add(upload, uploadedParts);
+          LOG.debug("Multipart upload {}/{}/{} with uploadId {} ({} parts) will be aborted",
+              volumeName, bucketName, keyName, upload.getUploadId(), uploadedParts);
         }
       } catch (IOException e) {
+        // log failure and continue the process to abort uploads already identified in this run
         LOG.warn("Failed to iterate multipartInfoTable for bucket {}/{}", volumeName, bucketName, e);
-        return;
       }
 
       if (!expiredUploads.isEmpty()) {
@@ -1172,33 +1296,16 @@ public class KeyLifecycleService extends BackgroundService {
     }
 
     /**
-     * Check if a multipart upload should be aborted based on the lifecycle rule.
-     *
-     * @param openKeyInfo the open key information with tags
-     * @param upload the multipart upload information
-     * @param keyName the key name of the upload
-     * @param rule the lifecycle rule to evaluate against
-     * @return true if the upload should be aborted, false otherwise
+     * Returns true if the upload passes the age and prefix checks for the given rule,
+     * without consulting the open key table (no tag evaluation).
      */
-    private boolean shouldAbortUpload(OmKeyInfo openKeyInfo, OmMultipartUpload upload,
-                                      String keyName, OmLCRule rule) {
-
+    private boolean passesAgeAndPrefix(OmMultipartUpload upload, String keyName, OmLCRule rule) {
       if (!rule.getAbortIncompleteMultipartUpload().shouldAbort(
           upload.getCreationTime().toEpochMilli())) {
         return false;
       }
-
       String effectivePrefix = rule.getEffectivePrefix();
-      if (effectivePrefix != null && !keyName.startsWith(effectivePrefix)) {
-        return false;
-      }
-
-      OmLCFilter filter = rule.getFilter();
-      if (filter != null && !filter.match(openKeyInfo, keyName)) {
-        return false;
-      }
-
-      return true;
+      return effectivePrefix == null || keyName.startsWith(effectivePrefix);
     }
 
     /**
@@ -1232,7 +1339,7 @@ public class KeyLifecycleService extends BackgroundService {
       OMRequest omRequest = OMRequest.newBuilder()
           .setCmdType(OzoneManagerProtocolProtos.Type.AbortExpiredMultiPartUploads)
           .setMultipartUploadsExpiredAbortRequest(abortRequest)
-          .setVersion(ClientVersion.CURRENT_VERSION)
+          .setVersion(ClientVersion.CURRENT.serialize())
           .setClientId(clientId.toString())
           .build();
 
@@ -1265,6 +1372,10 @@ public class KeyLifecycleService extends BackgroundService {
     private void abortExpiredMultipartUploadsAndClear(OmBucketInfo bucketInfo,
                                                       PartCountLimitedList expiredUploads) {
       if (expiredUploads.isEmpty()) {
+        return;
+      }
+      if (checkPolicyChange()) {
+        expiredUploads.clear();
         return;
       }
 
@@ -1324,10 +1435,14 @@ public class KeyLifecycleService extends BackgroundService {
       metrics.incNumMultipartUploadIterated(numMultipartUploadIterated);
       long timeSpent = Time.monotonicNow() - taskStartTime;
       LOG.info("Spent {} ms on bucket {} to iterate {} keys and {} dirs and {} multipart uploads, " +
-              "deleted {} keys with {} bytes, and {} dirs, renamed {} keys with {} bytes, and {} dirs to trash, " +
+              "deleted {} keys with {} bytes, and {} dirs, renamed {} keys with {} bytes to trash, " +
               "aborted {} multipart uploads", timeSpent, bucketName, numKeyIterated,
           numDirIterated, numMultipartUploadIterated, numKeyDeleted, sizeKeyDeleted, numDirDeleted,
-          numKeyRenamed, sizeKeyRenamed, numDirRenamed, numMultipartUploadAborted);
+          numKeyRenamed, sizeKeyRenamed, numMultipartUploadAborted);
+      if (stackCapacitySkippedDirectories > 0) {
+        LOG.info("Lifecycle evaluate for {} skipped {} directories because in-memory directory stack "
+            + "exceeded limit {}", bucketName, stackCapacitySkippedDirectories, cachedDirMaxCount);
+      }
     }
 
     private void onSuccess(String bucketName) {
@@ -1340,25 +1455,32 @@ public class KeyLifecycleService extends BackgroundService {
       metrics.incNumMultipartUploadIterated(numMultipartUploadIterated);
       metrics.incNumMultipartUploadAborted(numMultipartUploadAborted);
       LOG.info("Spent {} ms on bucket {} to iterate {} keys and {} dirs and {} multipart uploads, " +
-              "deleted {} keys with {} bytes, and {} dirs, renamed {} keys with {} bytes, and {} dirs to trash, " +
+              "deleted {} keys with {} bytes, and {} dirs, renamed {} keys with {} bytes to trash, " +
               "aborted {} multipart uploads", timeSpent, bucketName, numKeyIterated,
           numDirIterated, numMultipartUploadIterated, numKeyDeleted, sizeKeyDeleted, numDirDeleted,
-          numKeyRenamed, sizeKeyRenamed, numDirRenamed, numMultipartUploadAborted);
+          numKeyRenamed, sizeKeyRenamed, numMultipartUploadAborted);
+      if (stackCapacitySkippedDirectories > 0) {
+        LOG.info("Lifecycle evaluate for {} skipped {} directories because in-memory directory stack "
+            + "exceeded limit {}", bucketName, stackCapacitySkippedDirectories, cachedDirMaxCount);
+      }
     }
 
     private void handleAndClearFullList(OmBucketInfo bucket, LimitedExpiredObjectList keysList,
         boolean dir, OmLifecycleScanState.Builder scanStateBuilder, boolean scanFinished) {
-      if (moveToTrashEnabled.get() && bucket.getBucketLayout() != OBJECT_STORE && ozoneTrash != null) {
-        moveToTrash(bucket, keysList, dir);
+      if (dir) {
+        deleteDirsAndClearList(bucket, keysList, scanStateBuilder, scanFinished);
+      } else if (moveToTrashEnabled.get() && bucket.getBucketLayout() != OBJECT_STORE &&
+          getEffectiveOzoneTrash() != null) {
+        moveToTrash(bucket, keysList);
         sendSaveScanStateRequest(scanStateBuilder, scanFinished);
       } else {
-        sendDeleteKeysRequestAndClearList(bucket.getVolumeName(), bucket.getBucketName(), keysList, dir,
-            scanStateBuilder, scanFinished);
+        sendDeleteKeysRequestAndClearList(bucket.getVolumeName(), bucket.getBucketName(),
+            bucket.getOwner(), keysList, scanStateBuilder, scanFinished);
       }
     }
 
     private void sendSaveScanStateRequest(OmLifecycleScanState.Builder scanStateBuilder, boolean scanFinished) {
-      if (scanStateBuilder != null) {
+      if (scanStateBuilder != null && !checkPolicyChange()) {
         if (lastScannedDir != null) {
           scanStateBuilder.setLastScannedDir(lastScannedDir);
         }
@@ -1367,6 +1489,9 @@ public class KeyLifecycleService extends BackgroundService {
         }
         if (lastScannedKey != null) {
           scanStateBuilder.setLastScannedKey(lastScannedKey);
+        }
+        if (lastScannedMpuKey != null) {
+          scanStateBuilder.setLastScannedMpuKey(lastScannedMpuKey);
         }
         if (scanFinished) {
           scanStateBuilder.setScanEndTime(System.currentTimeMillis());
@@ -1379,7 +1504,7 @@ public class KeyLifecycleService extends BackgroundService {
 
         OMRequest omRequest = OMRequest.newBuilder()
             .setCmdType(OzoneManagerProtocolProtos.Type.SaveLifecycleScanState)
-            .setVersion(ClientVersion.CURRENT_VERSION)
+            .setVersion(ClientVersion.CURRENT.serialize())
             .setClientId(clientId.toString())
             .setSaveLifecycleScanStateRequest(saveRequest)
             .build();
@@ -1393,8 +1518,8 @@ public class KeyLifecycleService extends BackgroundService {
       }
     }
 
-    private void sendDeleteKeysRequestAndClearList(String volume, String bucket, LimitedExpiredObjectList keysList,
-        boolean dir, OmLifecycleScanState.Builder scanStateBuilder, boolean scanFinished) {
+    private void sendDeleteKeysRequestAndClearList(String volume, String bucket, String bucketOwner,
+        LimitedExpiredObjectList keysList, OmLifecycleScanState.Builder scanStateBuilder, boolean scanFinished) {
       try {
         if (getInjector(1) != null) {
           try {
@@ -1404,6 +1529,11 @@ public class KeyLifecycleService extends BackgroundService {
           }
         }
 
+        if (checkPolicyChange()) {
+          return;
+        }
+
+        UserGroupInformation ugi = UserGroupInformation.createRemoteUser(bucketOwner);
         int batchSize = keyDeleteBatchSize;
         int startIndex = 0;
         for (int i = 0; i < keysList.size();) {
@@ -1442,16 +1572,32 @@ public class KeyLifecycleService extends BackgroundService {
           LOG.debug("request size {} for {} keys", deleteKeysRequest.getSerializedSize(), keyCount);
 
           if (deleteKeysRequest.getSerializedSize() < ratisByteLimit) {
-            // send request out
-            OMRequest omRequest = OMRequest.newBuilder()
+            OMRequest omRequestRaw = OMRequest.newBuilder()
                 .setCmdType(OzoneManagerProtocolProtos.Type.DeleteKeys)
-                .setVersion(ClientVersion.CURRENT_VERSION)
+                .setVersion(ClientVersion.CURRENT.serialize())
                 .setClientId(clientId.toString())
                 .setDeleteKeysRequest(deleteKeysRequest)
                 .build();
             long startTime = System.nanoTime();
-            final OzoneManagerProtocolProtos.OMResponse response = OzoneManagerRatisUtils.submitRequest(
-                getOzoneManager(), omRequest, clientId, callId.getAndIncrement());
+            final OzoneManagerProtocolProtos.OMResponse response;
+            try {
+              final OMClientRequest omClientRequest = OzoneManagerRatisUtils.createClientRequest(
+                  omRequestRaw, getOzoneManager());
+              response = ugi.doAs(new PrivilegedExceptionAction<OzoneManagerProtocolProtos.OMResponse>() {
+                @Override
+                public OzoneManagerProtocolProtos.OMResponse run() throws Exception {
+                  // perform preExecute as ratis submit does not perform preExecute
+                  OMRequest omRequest = omClientRequest.preExecute(getOzoneManager());
+                  return OzoneManagerRatisUtils.submitRequest(
+                      getOzoneManager(), omRequest, clientId, callId.getAndIncrement());
+                }
+              });
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+              throw new ServiceException(e);
+            } catch (IOException e) {
+              throw new ServiceException(e);
+            }
             long endTime = System.nanoTime();
             LOG.debug("DeleteKeys request with {} keys cost {} ns", keyCount, endTime - startTime);
             long deletedCount = keyCount;
@@ -1488,15 +1634,10 @@ public class KeyLifecycleService extends BackgroundService {
                     response.getDeleteKeysResponse().getErrorsCount());
               }
             }
-            if (dir) {
-              numDirDeleted += deletedCount;
-              metrics.incrNumDirDeleted(deletedCount);
-            } else {
-              numKeyDeleted += deletedCount;
-              sizeKeyDeleted += deletedSize;
-              metrics.incrNumKeyDeleted(deletedCount);
-              metrics.incrSizeKeyDeleted(deletedSize);
-            }
+            numKeyDeleted += deletedCount;
+            sizeKeyDeleted += deletedSize;
+            metrics.incrNumKeyDeleted(deletedCount);
+            metrics.incrSizeKeyDeleted(deletedSize);
             i += keyCount;
             startIndex += keyCount;
           } else {
@@ -1510,8 +1651,71 @@ public class KeyLifecycleService extends BackgroundService {
       }
     }
 
-    private void moveToTrash(OmBucketInfo bucket, LimitedExpiredObjectList keysList, boolean isDir) {
+    /**
+     * Deletes expired directories one by one with a non-recursive DeleteKey request, so OM rejects a directory
+     * which is no longer empty or has changed since it was evaluated. Directories are not moved to trash, as
+     * moving an expired key to trash already recreates its parent directories there.
+     */
+    private void deleteDirsAndClearList(OmBucketInfo bucket, LimitedExpiredObjectList dirList,
+        OmLifecycleScanState.Builder scanStateBuilder, boolean scanFinished) {
+      if (dirList.isEmpty()) {
+        return;
+      }
+      if (getInjector(1) != null) {
+        try {
+          getInjector(1).pause();
+        } catch (IOException e) {
+          throw new RuntimeException(e);
+        }
+      }
+      UserGroupInformation ugi = UserGroupInformation.createRemoteUser(bucket.getOwner());
+      for (int i = 0; i < dirList.size(); i++) {
+        String dirName = dirList.getName(i);
+        KeyArgs keyArgs = KeyArgs.newBuilder().setVolumeName(bucket.getVolumeName())
+            .setBucketName(bucket.getBucketName()).setKeyName(dirName).setRecursive(false).build();
+        OMRequest omRequest = OMRequest.newBuilder()
+            .setCmdType(OzoneManagerProtocolProtos.Type.DeleteKey)
+            .setVersion(ClientVersion.CURRENT.serialize())
+            .setClientId(clientId.toString())
+            .setDeleteKeyRequest(DeleteKeyRequest.newBuilder().setKeyArgs(keyArgs).setUpdateID(dirList.getUpdateID(i)))
+            .build();
+        try {
+          // perform preExecute as ratis submit do no perform preExecute
+          OMClientRequest omClientRequest = OzoneManagerRatisUtils.createClientRequest(omRequest, ozoneManager);
+          OzoneManagerProtocolProtos.OMResponse omResponse =
+              ugi.doAs(new PrivilegedExceptionAction<OzoneManagerProtocolProtos.OMResponse>() {
+                @Override
+                public OzoneManagerProtocolProtos.OMResponse run() throws Exception {
+                  OMRequest request = omClientRequest.preExecute(ozoneManager);
+                  return OzoneManagerRatisUtils.submitRequest(getOzoneManager(),
+                      request, clientId, callId.getAndIncrement());
+                }
+              });
+          if (omResponse != null && !omResponse.getSuccess()) {
+            LOG.warn("DeleteKey request failed for directory {}/{}/{}, status: {}", bucket.getVolumeName(),
+                bucket.getBucketName(), dirName, omResponse.getStatus());
+            continue;
+          }
+          numDirDeleted += 1;
+          metrics.incrNumDirDeleted(1);
+        } catch (IOException | InterruptedException e) {
+          if (e instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+          }
+          LOG.error("Failed to send DeleteKey request for directory {}/{}/{}", bucket.getVolumeName(),
+              bucket.getBucketName(), dirName, e);
+        }
+      }
+      dirList.clear();
+      sendSaveScanStateRequest(scanStateBuilder, scanFinished);
+    }
+
+    private void moveToTrash(OmBucketInfo bucket, LimitedExpiredObjectList keysList) {
       if (keysList.isEmpty()) {
+        return;
+      }
+      if (checkPolicyChange()) {
+        keysList.clear();
         return;
       }
       String volumeName = bucket.getVolumeName();
@@ -1521,8 +1725,10 @@ public class KeyLifecycleService extends BackgroundService {
       try {
         checkAndCreateTrashDirIfNeeded(bucket, trashCurrent);
       } catch (IOException e) {
-        keysList.clear();
-        return;
+        String message =
+            "Failed to prepare trash root " + trashCurrent + " for bucket " + volumeName + "/" + bucketName;
+        LOG.error(message, e);
+        throw new IllegalStateException(message, e);
       }
 
       for (int i = 0; i < keysList.size(); i++) {
@@ -1554,7 +1760,7 @@ public class KeyLifecycleService extends BackgroundService {
         // send request out
         OMRequest omRequest = OMRequest.newBuilder()
             .setCmdType(OzoneManagerProtocolProtos.Type.RenameKey)
-            .setVersion(ClientVersion.CURRENT_VERSION)
+            .setVersion(ClientVersion.CURRENT.serialize())
             .setClientId(clientId.toString())
             .setRenameKeyRequest(renameKeyRequest)
             .build();
@@ -1573,23 +1779,23 @@ public class KeyLifecycleService extends BackgroundService {
               });
           if (omResponse != null) {
             if (!omResponse.getSuccess()) {
+              OzoneManagerProtocolProtos.Status status = omResponse.getStatus();
               // log the failure and continue the iterating
-              LOG.error("RenameKey request failed with source key: {}, dest key: {}", keyName, targetKeyName);
+              LOG.error("RenameKey request failed with source key: {}, dest key: {}, status: {}",
+                  keyName, targetKeyName, status);
               continue;
             }
           }
           LOG.info("RenameKey request succeed with source key: {}, dest key: {}", keyName, targetKeyName);
 
-          if (isDir) {
-            numDirRenamed += 1;
-            metrics.incrNumDirRenamed(1);
-          } else {
-            numKeyRenamed += 1;
-            sizeKeyRenamed += keysList.getReplicatedSize(i);
-            metrics.incrNumKeyRenamed(1);
-            metrics.incrSizeKeyRenamed(keysList.getReplicatedSize(i));
-          }
+          numKeyRenamed += 1;
+          sizeKeyRenamed += keysList.getReplicatedSize(i);
+          metrics.incrNumKeyRenamed(1);
+          metrics.incrSizeKeyRenamed(keysList.getReplicatedSize(i));
         } catch (IOException | InterruptedException e) {
+          if (e instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+          }
           LOG.error("Failed to send RenameKeysRequest", e);
         }
       }
@@ -1613,7 +1819,7 @@ public class KeyLifecycleService extends BackgroundService {
           OMRequest omRequest = OMRequest.newBuilder().setCreateDirectoryRequest(
                   CreateDirectoryRequest.newBuilder().setKeyArgs(keyArgs))
               .setCmdType(OzoneManagerProtocolProtos.Type.CreateDirectory)
-              .setVersion(ClientVersion.CURRENT_VERSION)
+              .setVersion(ClientVersion.CURRENT.serialize())
               .setClientId(clientId.toString())
               .build();
           try {
@@ -1666,13 +1872,26 @@ public class KeyLifecycleService extends BackgroundService {
   }
 
   @VisibleForTesting
-  public void setListMaxSize(int size) {
-    this.listMaxSize = size;
+  public void setKeyDeleteBatchSize(int size) {
+    this.keyDeleteBatchSize = size;
   }
 
   @VisibleForTesting
-  public void setMpuAbortLimitPerTask(int limit) {
-    this.mpuAbortLimitPerTask = limit;
+  public void setCachedDirMaxCount(long count) {
+    this.cachedDirMaxCount = count;
+  }
+
+  @VisibleForTesting
+  public void setMaxKeysProcessedPerState(long count) {
+    this.maxKeysProcessedPerState = count;
+  }
+
+  // Returns the test-injected OzoneTrash if set, otherwise the live instance
+  // from OzoneManager. This is needed because startTrashEmptier() runs after
+  // keyManager.start() in all OzoneManager startup paths, so the field cannot
+  // be populated eagerly in the constructor.
+  private OzoneTrash getEffectiveOzoneTrash() {
+    return ozoneTrash != null ? ozoneTrash : ozoneManager.getOzoneTrash();
   }
 
   @VisibleForTesting
@@ -1958,6 +2177,48 @@ public class KeyLifecycleService extends BackgroundService {
       subDirCount++;
     }
 
+    /** Removes the entry at {@code index} from all parallel lists. */
+    void removeAt(int index) {
+      subDirList.remove(index);
+      subDirKeyList.remove(index);
+      subDirKeyPathList.remove(index);
+      subDirCount--;
+    }
+
+    /** Removes the entry if shouldRemoveIndex returns true. */
+    void removeIf(IntPredicate shouldRemoveIndex) {
+      for (int i = subDirCount - 1; i >= 0; i--) {
+        if (shouldRemoveIndex.test(i)) {
+          removeAt(i);
+        }
+      }
+    }
+
+    public void sortByName() {
+      if (subDirCount <= 1) {
+        return;
+      }
+      List<Integer> order = new ArrayList<>(subDirCount);
+      for (int i = 0; i < subDirCount; i++) {
+        order.add(i);
+      }
+      order.sort(Comparator.comparing((Integer idx) -> subDirList.get(idx).getName()));
+      List<OmDirectoryInfo> sortedDirs = new ArrayList<>(subDirCount);
+      List<String> sortedKeys = new ArrayList<>(subDirCount);
+      List<String> sortedPaths = new ArrayList<>(subDirCount);
+      for (int idx : order) {
+        sortedDirs.add(subDirList.get(idx));
+        sortedKeys.add(subDirKeyList.get(idx));
+        sortedPaths.add(subDirKeyPathList.get(idx));
+      }
+      subDirList.clear();
+      subDirList.addAll(sortedDirs);
+      subDirKeyList.clear();
+      subDirKeyList.addAll(sortedKeys);
+      subDirKeyPathList.clear();
+      subDirKeyPathList.addAll(sortedPaths);
+    }
+
     public OmDirectoryInfo getLastSubDir() {
       return subDirCount > 0 ? subDirList.get(subDirCount - 1) : null;
     }
@@ -2079,7 +2340,7 @@ public class KeyLifecycleService extends BackgroundService {
         }
       }
       if (parent == null) {
-        // e.g,  dir1 and dir2, dir2 should ahead of dir2, given the depth-first and dir's RocksDB key order
+        // e.g, dir1 and dir2, dir2 should ahead of dir1, given the depth-first and dir's RocksDB key order
         return dirList2.get(0).getName().compareTo(dirList1.get(0).getName());
       } else {
         long parentID = parent.getObjectID();

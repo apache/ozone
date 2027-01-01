@@ -27,7 +27,6 @@ import static org.mockito.Mockito.when;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.om.BucketManager;
 import org.apache.hadoop.ozone.om.BucketManagerImpl;
@@ -36,6 +35,7 @@ import org.apache.hadoop.ozone.om.ResolvedBucket;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.KeyValueUtil;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.OMClientRequest;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.request.bucket.BucketRequestTests;
@@ -71,7 +71,7 @@ public class TestS3DeleteBucketTaggingRequest extends BucketRequestTests {
         invocation.getArgument(0), invocation.getArgument(0),
         "", BucketLayout.DEFAULT))
         .when(ozoneManager)
-        .resolveBucketLink(any(Pair.class), any(OMClientRequest.class));
+        .resolveBucketLink(any(VolumeBucket.class), any(OMClientRequest.class));
 
     BucketManager bucketManager =
         new BucketManagerImpl(ozoneManager, omMetadataManager);

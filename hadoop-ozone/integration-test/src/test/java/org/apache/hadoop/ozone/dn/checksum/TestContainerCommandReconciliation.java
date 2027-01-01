@@ -74,7 +74,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.apache.commons.io.IOUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -109,10 +108,10 @@ import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.interfaces.DBHandle;
 import org.apache.hadoop.ozone.container.common.statemachine.DatanodeStateMachine;
+import org.apache.hadoop.ozone.container.keyvalue.ContainerTestCorruptions;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainer;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueHandler;
-import org.apache.hadoop.ozone.container.keyvalue.TestContainerCorruptions;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.BlockUtils;
 import org.apache.hadoop.ozone.container.keyvalue.interfaces.BlockManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
@@ -379,9 +378,9 @@ public class TestContainerCommandReconciliation {
     // Read the key back and check its hash.
     String volume = UUID.randomUUID().toString();
     String bucket = UUID.randomUUID().toString();
-    Pair<Long, byte[]> containerAndData = getDataAndContainer(true, 20 * 1024 * 1024, volume, bucket);
-    long containerID = containerAndData.getLeft();
-    byte[] data = containerAndData.getRight();
+    ContainerAndData containerAndData = getDataAndContainer(true, 20 * 1024 * 1024, volume, bucket);
+    long containerID = containerAndData.containerID();
+    byte[] data = containerAndData.data();
     // Get the datanodes where the container replicas are stored.
     List<DatanodeDetails> dataNodeDetails = cluster.getStorageContainerManager().getContainerManager()
         .getContainerReplicas(ContainerID.valueOf(containerID))
@@ -438,9 +437,9 @@ public class TestContainerCommandReconciliation {
     // 1. Write data to a container.
     String volume = UUID.randomUUID().toString();
     String bucket = UUID.randomUUID().toString();
-    Pair<Long, byte[]> containerAndData = getDataAndContainer(true, 20 * 1024 * 1024, volume, bucket);
-    long containerID = containerAndData.getLeft();
-    byte[] data = containerAndData.getRight();
+    ContainerAndData containerAndData = getDataAndContainer(true, 20 * 1024 * 1024, volume, bucket);
+    long containerID = containerAndData.containerID();
+    byte[] data = containerAndData.data();
     // Get the datanodes where the container replicas are stored.
     List<DatanodeDetails> dataNodeDetails = cluster.getStorageContainerManager().getContainerManager()
         .getContainerReplicas(ContainerID.valueOf(containerID))
@@ -461,7 +460,7 @@ public class TestContainerCommandReconciliation {
     // 2. Corrupt every block in one replica.
     for (BlockData blockData : blockDatas) {
       long blockID = blockData.getLocalID();
-      TestContainerCorruptions.CORRUPT_BLOCK.applyTo(container, blockID);
+      ContainerTestCorruptions.CORRUPT_BLOCK.applyTo(container, blockID);
     }
 
     datanodeStateMachine.getContainer().getContainerSet().scanContainerWithoutGap(containerID, TEST_SCAN);
@@ -490,9 +489,9 @@ public class TestContainerCommandReconciliation {
     // Read the key back and check its hash.
     String volume = UUID.randomUUID().toString();
     String bucket = UUID.randomUUID().toString();
-    Pair<Long, byte[]> containerAndData = getDataAndContainer(true, 20 * 1024 * 1024, volume, bucket);
-    long containerID = containerAndData.getLeft();
-    byte[] data = containerAndData.getRight();
+    ContainerAndData containerAndData = getDataAndContainer(true, 20 * 1024 * 1024, volume, bucket);
+    long containerID = containerAndData.containerID();
+    byte[] data = containerAndData.data();
     // Get the datanodes where the container replicas are stored.
     List<DatanodeDetails> dataNodeDetails = cluster.getStorageContainerManager().getContainerManager()
         .getContainerReplicas(ContainerID.valueOf(containerID))
@@ -511,7 +510,7 @@ public class TestContainerCommandReconciliation {
     // Check non-zero checksum after container close
     StorageContainerLocationProtocolClientSideTranslatorPB scmClient = cluster.getStorageContainerLocationClient();
     List<HddsProtos.SCMContainerReplicaProto> containerReplicas = scmClient.getContainerReplicas(containerID,
-        ClientVersion.CURRENT_VERSION);
+        ClientVersion.CURRENT);
     assertEquals(3, containerReplicas.size());
     for (HddsProtos.SCMContainerReplicaProto containerReplica: containerReplicas) {
       assertNotEquals(0, containerReplica.getDataChecksum());
@@ -545,7 +544,7 @@ public class TestContainerCommandReconciliation {
     scmClient.reconcileContainer(containerID);
     waitForDataChecksumsAtSCM(containerID, 1);
     // Check non-zero checksum after container reconciliation
-    containerReplicas = scmClient.getContainerReplicas(containerID, ClientVersion.CURRENT_VERSION);
+    containerReplicas = scmClient.getContainerReplicas(containerID, ClientVersion.CURRENT);
     assertEquals(3, containerReplicas.size());
     for (HddsProtos.SCMContainerReplicaProto containerReplica: containerReplicas) {
       assertNotEquals(0, containerReplica.getDataChecksum());
@@ -559,7 +558,7 @@ public class TestContainerCommandReconciliation {
     }
     cluster.waitForClusterToBeReady();
     waitForDataChecksumsAtSCM(containerID, 1);
-    containerReplicas = scmClient.getContainerReplicas(containerID, ClientVersion.CURRENT_VERSION);
+    containerReplicas = scmClient.getContainerReplicas(containerID, ClientVersion.CURRENT);
     assertEquals(3, containerReplicas.size());
     for (HddsProtos.SCMContainerReplicaProto containerReplica: containerReplicas) {
       assertNotEquals(0, containerReplica.getDataChecksum());
@@ -571,7 +570,7 @@ public class TestContainerCommandReconciliation {
     GenericTestUtils.waitFor(() -> {
       try {
         Set<Long> dataChecksums = cluster.getStorageContainerLocationClient().getContainerReplicas(containerID,
-                ClientVersion.CURRENT_VERSION).stream()
+                ClientVersion.CURRENT).stream()
             .map(HddsProtos.SCMContainerReplicaProto::getDataChecksum)
             .collect(Collectors.toSet());
         LOG.info("Waiting for {} total unique checksums from container {} to be reported to SCM. Currently {} unique" +
@@ -583,7 +582,7 @@ public class TestContainerCommandReconciliation {
     }, 1000, 20000);
   }
 
-  private Pair<Long, byte[]> getDataAndContainer(boolean close, int dataLen, String volumeName, String bucketName)
+  private ContainerAndData getDataAndContainer(boolean close, int dataLen, String volumeName, String bucketName)
           throws Exception {
     store.createVolume(volumeName);
     OzoneVolume volume = store.getVolume(volumeName);
@@ -603,11 +602,11 @@ public class TestContainerCommandReconciliation {
       OzoneTestHelper.waitForContainerClose(cluster, containerID);
       OzoneTestHelper.waitForScmContainerState(cluster, containerID, HddsProtos.LifeCycleState.CLOSED);
     }
-    return Pair.of(containerID, data);
+    return new ContainerAndData(containerID, data);
   }
 
   private long writeDataAndGetContainer(boolean close, String volume, String bucket) throws Exception {
-    return getDataAndContainer(close, 5, volume, bucket).getLeft();
+    return getDataAndContainer(close, 5, volume, bucket).containerID();
   }
 
   public static void writeChecksumFileToDatanodes(long containerID, ContainerMerkleTreeWriter tree) throws Exception {
@@ -698,5 +697,12 @@ public class TestContainerCommandReconciliation {
     SecretKeyClient secretKeyClient =  cluster.getStorageContainerManager().getSecretKeyManager();
     CertificateClient certClient = cluster.getStorageContainerManager().getScmCertificateClient();
     dnClient = new DNContainerOperationClient(conf, certClient, secretKeyClient);
+  }
+
+  /**
+   * The ID of the container a test key was written to paired with the data of the key,
+   * used to check the container contents after reconciliation.
+   */
+  private record ContainerAndData(long containerID, byte[] data) {
   }
 }

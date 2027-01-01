@@ -73,7 +73,6 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.conf.StorageUnit;
 import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.FileSystem;
@@ -86,7 +85,6 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
 import org.apache.hadoop.hdds.scm.HddsTestUtils;
-import org.apache.hadoop.hdds.scm.HddsWhiteboxTestUtils;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.MockNodeManager;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline;
@@ -102,7 +100,7 @@ import org.apache.hadoop.hdds.scm.net.NodeSchemaManager;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.protocol.ScmBlockLocationProtocol;
-import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationProtocol;
+import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInterface;
 import org.apache.hadoop.hdds.scm.server.SCMConfigurator;
 import org.apache.hadoop.hdds.scm.server.StorageContainerManager;
 import org.apache.hadoop.hdds.utils.db.InMemoryTestTable;
@@ -135,6 +133,7 @@ import org.apache.hadoop.ozone.security.acl.OzoneObjInfo;
 import org.apache.hadoop.ozone.security.acl.RequestContext;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.util.Time;
+import org.apache.ozone.test.HddsWhiteboxTestUtils;
 import org.apache.ratis.util.ExitUtils;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -155,10 +154,10 @@ public class TestKeyManagerImpl {
   @TempDir
   private static File dir;
   private static PrefixManager prefixManager;
-  private static KeyManagerImpl keyManager;
+  private static KeyManager keyManager;
   private static StorageContainerManager scm;
   private static ScmBlockLocationProtocol mockScmBlockLocationProtocol;
-  private static StorageContainerLocationProtocol mockScmContainerClient;
+  private static StorageContainerLocationInternalInterface mockScmContainerClient;
   private static OzoneConfiguration conf;
   private static OMMetadataManager metadataManager;
   private static long scmBlockSize;
@@ -208,14 +207,14 @@ public class TestKeyManagerImpl {
     conf.setLong(OZONE_KEY_PREALLOCATION_BLOCKS_MAX, 10);
 
     mockScmContainerClient =
-        mock(StorageContainerLocationProtocol.class);
+        mock(StorageContainerLocationInternalInterface.class);
     
     OmTestManagers omTestManagers
         = new OmTestManagers(conf, scm.getBlockProtocolServer(),
         mockScmContainerClient);
     om = omTestManagers.getOzoneManager();
     metadataManager = omTestManagers.getMetadataManager();
-    keyManager = (KeyManagerImpl)omTestManagers.getKeyManager();
+    keyManager = omTestManagers.getKeyManager();
     prefixManager = omTestManagers.getPrefixManager();
     writeClient = omTestManagers.getWriteClient();
     rpcClient = omTestManagers.getRpcClient();
@@ -355,7 +354,7 @@ public class TestKeyManagerImpl {
     OpenKeySession keySession = writeClient.openKey(keyArgs);
     OmKeyInfo keyInfo = keySession.getKeyInfo();
     assertEquals(10,
-        keyInfo.getLatestVersionLocations().getLocationList().size());
+        keyInfo.getLatestVersionLocations().createLocationList().size());
   }
 
   @Test
@@ -390,7 +389,7 @@ public class TestKeyManagerImpl {
         .build();
     OpenKeySession keySession = writeClient.openKey(keyArgs);
     keyArgs.setLocationInfoList(
-        keySession.getKeyInfo().getLatestVersionLocations().getLocationList());
+        keySession.getKeyInfo().getLatestVersionLocations().createLocationList());
     writeClient.commitKey(keyArgs, keySession.getId());
     OMException e =
         assertThrows(OMException.class, () -> writeClient.createDirectory(keyArgs),
@@ -408,7 +407,7 @@ public class TestKeyManagerImpl {
     writeClient.createDirectory(keyArgs);
     OzoneFileStatus fileStatus = keyManager.getFileStatus(keyArgs);
     assertTrue(fileStatus.isDirectory());
-    assertThat(fileStatus.getKeyInfo().getKeyLocationVersions().get(0).getLocationList())
+    assertThat(fileStatus.getKeyInfo().getKeyLocationVersions().get(0).createLocationList())
         .isEmpty();
   }
 
@@ -421,7 +420,7 @@ public class TestKeyManagerImpl {
         .build();
     OpenKeySession keySession = writeClient.createFile(keyArgs, false, false);
     keyArgs.setLocationInfoList(
-        keySession.getKeyInfo().getLatestVersionLocations().getLocationList());
+        keySession.getKeyInfo().getLatestVersionLocations().createLocationList());
     writeClient.commitKey(keyArgs, keySession.getId());
 
     // try to open created key with overWrite flag set to false
@@ -455,7 +454,7 @@ public class TestKeyManagerImpl {
     // file create should pass when recursive flag is set to true
     OpenKeySession keySession = writeClient.createFile(keyArgs, false, true);
     keyArgs.setLocationInfoList(
-        keySession.getKeyInfo().getLatestVersionLocations().getLocationList());
+        keySession.getKeyInfo().getLatestVersionLocations().createLocationList());
     writeClient.commitKey(keyArgs, keySession.getId());
     assertTrue(keyManager
         .getFileStatus(keyArgs).isFile());
@@ -480,7 +479,7 @@ public class TestKeyManagerImpl {
         .build();
     OpenKeySession keySession = writeClient.createFile(keyArgs, false, true);
     keyArgs.setLocationInfoList(
-        keySession.getKeyInfo().getLatestVersionLocations().getLocationList());
+        keySession.getKeyInfo().getLatestVersionLocations().createLocationList());
     writeClient.commitKey(keyArgs, keySession.getId());
 
     reset(mockScmContainerClient);
@@ -740,7 +739,7 @@ public class TestKeyManagerImpl {
     // create a file
     OpenKeySession keySession = writeClient.createFile(keyArgs, false, false);
     keyArgs.setLocationInfoList(
-        keySession.getKeyInfo().getLatestVersionLocations().getLocationList());
+        keySession.getKeyInfo().getLatestVersionLocations().createLocationList());
     writeClient.commitKey(keyArgs, keySession.getId());
     assertEquals(keyManager.lookupFile(keyArgs, null).getKeyName(),
         keyName);
@@ -776,7 +775,7 @@ public class TestKeyManagerImpl {
     OmKeyInfo key = keyManager.lookupKey(keyArgs, RESOLVED_BUCKET, null);
     assertEquals(key.getKeyName(), keyName);
     Pipeline keyPipeline =
-        key.getLatestVersionLocations().getLocationList().get(0).getPipeline();
+        key.getLatestVersionLocations().createLocationList().get(0).getPipeline();
     DatanodeDetails leader = keyPipeline.getFirstNode();
     DatanodeDetails follower1 = keyPipeline.getNodes().get(1);
     DatanodeDetails follower2 = keyPipeline.getNodes().get(2);
@@ -787,26 +786,26 @@ public class TestKeyManagerImpl {
     OmKeyInfo key1 = keyManager.lookupKey(keyArgs, RESOLVED_BUCKET,
         leader.getIpAddress());
     assertEquals(leader, key1.getLatestVersionLocations()
-        .getLocationList().get(0).getPipeline().getClosestNode());
+        .createLocationList().get(0).getPipeline().getClosestNode());
 
     // lookup key, follower1 as client
     OmKeyInfo key2 = keyManager.lookupKey(keyArgs, RESOLVED_BUCKET,
         follower1.getIpAddress());
     assertEquals(follower1, key2.getLatestVersionLocations()
-        .getLocationList().get(0).getPipeline().getClosestNode());
+        .createLocationList().get(0).getPipeline().getClosestNode());
 
     // lookup key, follower2 as client
     OmKeyInfo key3 = keyManager.lookupKey(keyArgs, RESOLVED_BUCKET,
         follower2.getIpAddress());
     assertEquals(follower2, key3.getLatestVersionLocations()
-        .getLocationList().get(0).getPipeline().getClosestNode());
+        .createLocationList().get(0).getPipeline().getClosestNode());
 
     // lookup key, random node as client
     OmKeyInfo key4 = keyManager.lookupKey(keyArgs, RESOLVED_BUCKET,
         "/d=default-drack/127.0.0.1");
     assertThat(keyPipeline.getNodes())
         .containsAll(key4.getLatestVersionLocations()
-            .getLocationList().get(0).getPipeline().getNodesInOrder());
+            .createLocationList().get(0).getPipeline().getNodesInOrder());
   }
 
   private static void createKeyWithPipeline(OmKeyArgs keyArgs) throws IOException {
@@ -824,7 +823,7 @@ public class TestKeyManagerImpl {
         RatisReplicationConfig.getInstance(ReplicationFactor.THREE), nodeList);
     List<OmKeyLocationInfo> locationInfoList = new ArrayList<>();
     List<OmKeyLocationInfo> locationList =
-        keySession.getKeyInfo().getLatestVersionLocations().getLocationList();
+        keySession.getKeyInfo().getLatestVersionLocations().createLocationList();
     assertEquals(1, locationList.size());
     long containerID = locationList.get(0).getContainerID();
     locationInfoList.add(
@@ -1229,7 +1228,7 @@ public class TestKeyManagerImpl {
     writeClient.createFile(keyArgs, false, false);
     OpenKeySession keySession = writeClient.createFile(keyArgs, true, true);
     keyArgs.setLocationInfoList(
-        keySession.getKeyInfo().getLatestVersionLocations().getLocationList());
+        keySession.getKeyInfo().getLatestVersionLocations().createLocationList());
     writeClient.commitKey(keyArgs, keySession.getId());
     OzoneFileStatus ozoneFileStatus = keyManager.getFileStatus(keyArgs);
     assertEquals(keyName, ozoneFileStatus.getKeyInfo().getFileName());
@@ -1249,14 +1248,14 @@ public class TestKeyManagerImpl {
     OmKeyArgs keyArgs = createBuilder().setKeyName(keyName1).build();
     OpenKeySession keySession = writeClient.openKey(keyArgs);
     keyArgs.setLocationInfoList(
-        keySession.getKeyInfo().getLatestVersionLocations().getLocationList());
+        keySession.getKeyInfo().getLatestVersionLocations().createLocationList());
     writeClient.commitKey(keyArgs, keySession.getId());
 
     // create a key "dir1.key"
     keyArgs = createBuilder().setKeyName(keyName2).build();
     keySession = writeClient.createFile(keyArgs, true, true);
     keyArgs.setLocationInfoList(
-        keySession.getKeyInfo().getLatestVersionLocations().getLocationList());
+        keySession.getKeyInfo().getLatestVersionLocations().createLocationList());
     writeClient.commitKey(keyArgs, keySession.getId());
 
     // verify key "dir1/key1" and "dir1.key1" can be found in the bucket, and
@@ -1297,40 +1296,40 @@ public class TestKeyManagerImpl {
         Arguments.of(
             "false positive",
             Stream.of(
-                Pair.of(bucket1, "dir1/file1"),
-                Pair.of(bucket2, "dir2/file2")
+                new BucketKey(bucket1, "dir1/file1"),
+                new BucketKey(bucket2, "dir2/file2")
             ),
             // positives
             Stream.of(
-                Pair.of(bucket1, "dir1"),
-                Pair.of(bucket2, "dir2")
+                new BucketKey(bucket1, "dir1"),
+                new BucketKey(bucket2, "dir2")
             ),
             // negatives
             Stream.of(
-                Pair.of(bucket1, "dir0"),
+                new BucketKey(bucket1, "dir0"),
                 // RocksIterator#seek("volume1/bucket1/dir2/") will position
                 // at the 2nd dbKey "volume1/bucket2/dir2/file2", which is
                 // not belong to bucket1.
                 // This might be a false positive, see HDDS-7871.
-                Pair.of(bucket1, "dir2"),
-                Pair.of(bucket2, "dir0"),
-                Pair.of(bucket2, "dir1"),
-                Pair.of(bucket2, "dir3")
+                new BucketKey(bucket1, "dir2"),
+                new BucketKey(bucket2, "dir0"),
+                new BucketKey(bucket2, "dir1"),
+                new BucketKey(bucket2, "dir3")
             )
         ),
         Arguments.of(
             "false negative",
             Stream.of(
-                Pair.of(bucket1, "dir1/file1"),
-                Pair.of(bucket1, "dir1/file2"),
-                Pair.of(bucket1, "dir1/file3"),
-                Pair.of(bucket2, "dir1/file1"),
-                Pair.of(bucket2, "dir1/file2")
+                new BucketKey(bucket1, "dir1/file1"),
+                new BucketKey(bucket1, "dir1/file2"),
+                new BucketKey(bucket1, "dir1/file3"),
+                new BucketKey(bucket2, "dir1/file1"),
+                new BucketKey(bucket2, "dir1/file2")
             ),
             // positives
             Stream.of(
-                Pair.of(bucket1, "dir1"),
-                Pair.of(bucket2, "dir1")
+                new BucketKey(bucket1, "dir1"),
+                new BucketKey(bucket2, "dir1")
             ),
             // negatives
             Stream.empty()
@@ -1342,12 +1341,12 @@ public class TestKeyManagerImpl {
   @MethodSource("fakeDirScenarios")
   public void testGetFileStatusWithFakeDirs(
       String description,
-      Stream<Pair<String, String>> keys,
-      Stream<Pair<String, String>> positives,
-      Stream<Pair<String, String>> negatives) {
-    keys.forEach(f -> createFile(f.getLeft(), f.getRight()));
-    positives.forEach(f -> assertIsDirectory(f.getLeft(), f.getRight()));
-    negatives.forEach(f -> assertFileNotFound(f.getLeft(), f.getRight()));
+      Stream<BucketKey> keys,
+      Stream<BucketKey> positives,
+      Stream<BucketKey> negatives) {
+    keys.forEach(f -> createFile(f.bucket(), f.key()));
+    positives.forEach(f -> assertIsDirectory(f.bucket(), f.key()));
+    negatives.forEach(f -> assertFileNotFound(f.bucket(), f.key()));
   }
 
   @Test
@@ -1355,8 +1354,8 @@ public class TestKeyManagerImpl {
 
     OzoneManager ozoneManager = om;
 
-    StorageContainerLocationProtocol sclProtocolMock = mock(
-        StorageContainerLocationProtocol.class);
+    StorageContainerLocationInternalInterface sclProtocolMock = mock(
+        StorageContainerLocationInternalInterface.class);
     OMPerformanceMetrics metrics = mock(OMPerformanceMetrics.class);
 
     List<Long> containerIDs = new ArrayList<>();
@@ -1427,8 +1426,8 @@ public class TestKeyManagerImpl {
     OzoneManager ozoneManager = om;
 
     String errorMessage = "Cannot find container!!";
-    StorageContainerLocationProtocol sclProtocolMock = mock(
-        StorageContainerLocationProtocol.class);
+    StorageContainerLocationInternalInterface sclProtocolMock = mock(
+        StorageContainerLocationInternalInterface.class);
     doThrow(new IOException(errorMessage)).when(sclProtocolMock)
         .getContainerWithPipelineBatch(any());
 
@@ -1465,7 +1464,7 @@ public class TestKeyManagerImpl {
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1477,7 +1476,7 @@ public class TestKeyManagerImpl {
     assertEquals(keyName, omKeyInfo.getKeyName());
     assertNotNull(omKeyInfo.getLatestVersionLocations());
 
-    List<OmKeyLocationInfo> locationList = omKeyInfo.getLatestVersionLocations().getLocationList();
+    List<OmKeyLocationInfo> locationList = omKeyInfo.getLatestVersionLocations().createLocationList();
     assertNotNull(locationList);
     assertEquals(5, locationList.size());
     for (int i = 0; i < 5; i++) {
@@ -1491,7 +1490,7 @@ public class TestKeyManagerImpl {
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1503,10 +1502,35 @@ public class TestKeyManagerImpl {
     assertEquals(keyName, omKeyInfo.getKeyName());
     assertNotNull(omKeyInfo.getLatestVersionLocations());
 
-    List<OmKeyLocationInfo> locationList = omKeyInfo.getLatestVersionLocations().getLocationList();
+    List<OmKeyLocationInfo> locationList = omKeyInfo.getLatestVersionLocations().createLocationList();
     assertNotNull(locationList);
     assertEquals(1, locationList.size());
     assertEquals(3, locationList.get(0).getPartNumber());
+  }
+
+  @Test
+  void testReadNonContiguousMultipartPartsByPosition() throws IOException {
+    String keyName = RandomStringUtils.secure().nextAlphabetic(5);
+    initKeyTableForMultipartTest(keyName, VOLUME_NAME, 2, 2, 3, 5);
+    OmKeyArgs.Builder args = createBuilder().setKeyName(keyName);
+
+    OmKeyInfo first = keyManager.getKeyInfo(args.setMultipartUploadPartNumber(1).build(), RESOLVED_BUCKET, "test");
+    assertThat(first.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getContainerID).containsExactly(0L, 1L);
+
+    // Upload part 2 is the first part. A request for the second part must return upload part 3.
+    OmKeyInfo second = keyManager.getKeyInfo(args.setMultipartUploadPartNumber(2).build(), RESOLVED_BUCKET, "test");
+    assertThat(second.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getContainerID).containsExactly(2L);
+
+    OMException ex = assertThrows(OMException.class,
+        () -> keyManager.getKeyInfo(args.setMultipartUploadPartNumber(5).build(), RESOLVED_BUCKET, "test"));
+    assertEquals(OMException.ResultCodes.INVALID_PART, ex.getResult());
+
+    String dbKey = metadataManager.getOzoneKey(VOLUME_NAME, BUCKET_NAME, keyName);
+    OmKeyInfo stored = metadataManager.getKeyTable(BucketLayout.LEGACY).get(dbKey);
+    assertThat(stored.getLatestVersionLocations().getBlocksLatestVersionOnly())
+        .extracting(OmKeyLocationInfo::getPartNumber).containsExactly(2, 2, 3, 5);
   }
 
   @Test
@@ -1515,7 +1539,7 @@ public class TestKeyManagerImpl {
 
     String volume = VOLUME_NAME;
 
-    initKeyTableForMultipartTest(keyName, volume);
+    initKeyTableForMultipartTest(keyName, volume, 0, 1, 2, 3, 4);
 
     OmKeyArgs keyArgs = new OmKeyArgs.Builder()
             .setVolumeName(volume)
@@ -1660,13 +1684,13 @@ public class TestKeyManagerImpl {
     assertNull(km.getPreviousSnapshotOzoneDirInfo(volumeId, bucketInfo, currentKeyDir4).apply(prevKM));
   }
 
-  private void initKeyTableForMultipartTest(String keyName, String volume) throws IOException {
+  private void initKeyTableForMultipartTest(String keyName, String volume, int... partNumbers) throws IOException {
     List<OmKeyLocationInfoGroup> locationInfoGroups = new ArrayList<>();
     List<OmKeyLocationInfo> locationInfoList = new ArrayList<>();
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < partNumbers.length; i++) {
       OmKeyLocationInfo locationInfo1 = new OmKeyLocationInfo.Builder()
               .setBlockID(new BlockID(i, i))
-              .setPartNumber(i)
+              .setPartNumber(partNumbers[i])
               .build();
       locationInfoList.add(locationInfo1);
     }
@@ -1798,7 +1822,7 @@ public class TestKeyManagerImpl {
       OpenKeySession keySession = writeClient.createFile(keyArgs, false, false);
       keyArgs.setLocationInfoList(
           keySession.getKeyInfo().getLatestVersionLocations()
-              .getLocationList());
+              .createLocationList());
       writeClient.commitKey(keyArgs, keySession.getId());
       keyNames.add(keyName);
     }
@@ -1811,7 +1835,7 @@ public class TestKeyManagerImpl {
       OmKeyArgs keyArgs = createBuilder(bucketName).setKeyName(keyName).build();
       OpenKeySession keySession = writeClient.openKey(keyArgs);
       keyArgs.setLocationInfoList(keySession.getKeyInfo()
-          .getLatestVersionLocations().getLocationList());
+          .getLatestVersionLocations().createLocationList());
       writeClient.commitKey(keyArgs, keySession.getId());
 
       // verify key exist in table
@@ -1894,5 +1918,12 @@ public class TestKeyManagerImpl {
         .setFileEncryptionInfo(null).build();
     OMRequestTestUtils.addKeyToTable(false, false, omKeyInfo,
         1000L, 0L, metadataManager);
+  }
+
+  /**
+   * A bucket name paired with a key name in that bucket,
+   * used to describe files and directories in fake directory scenarios.
+   */
+  private record BucketKey(String bucket, String key) {
   }
 }

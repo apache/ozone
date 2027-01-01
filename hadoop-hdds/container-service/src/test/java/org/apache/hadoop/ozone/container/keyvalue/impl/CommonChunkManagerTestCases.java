@@ -26,6 +26,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
@@ -38,9 +42,12 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
+import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainer;
 import org.apache.hadoop.ozone.container.keyvalue.interfaces.ChunkManager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 /**
@@ -186,6 +193,47 @@ public abstract class CommonChunkManagerTestCases extends AbstractTestChunkManag
     } catch (StorageContainerException ex) {
       assertEquals(ContainerProtos.Result.UNABLE_TO_FIND_CHUNK, ex.getResult());
     }
+  }
+
+  @Test
+  public void testMissingChunksDirectoryAfterCachedRead() throws Exception {
+    ChunkManager chunkManager = createTestSubject();
+    KeyValueContainer container = getKeyValueContainer();
+    BlockID blockID = getBlockID();
+    ChunkInfo chunkInfo = getChunkInfo();
+
+    chunkManager.writeChunk(container, blockID, chunkInfo, getData(), COMBINED_STAGE);
+    chunkManager.finishWriteChunks(container, new BlockData(blockID));
+    // Caches the chunks directory for later reads.
+    chunkManager.readChunk(container, blockID, chunkInfo, null);
+    FileUtils.deleteDirectory(new File(getKeyValueContainerData().getChunksPath()));
+
+    assertMissingChunksDirectory(() -> chunkManager.readChunk(container, blockID, chunkInfo, null));
+    assertMissingChunksDirectory(
+        () -> chunkManager.writeChunk(container, blockID, chunkInfo, getData().rewind(), COMBINED_STAGE));
+  }
+
+  @Test
+  public void testCachedReadSkipsChunksDirectoryValidation() throws Exception {
+    ChunkManager chunkManager = createTestSubject();
+    KeyValueContainer container = getKeyValueContainer();
+    BlockID blockID = getBlockID();
+    ChunkInfo chunkInfo = getChunkInfo();
+
+    chunkManager.writeChunk(container, blockID, chunkInfo, getData(), COMBINED_STAGE);
+    chunkManager.finishWriteChunks(container, new BlockData(blockID));
+    // Caches the chunks directory for later reads.
+    chunkManager.readChunk(container, blockID, chunkInfo, null);
+
+    try (MockedStatic<ContainerUtils> containerUtils = mockStatic(ContainerUtils.class, CALLS_REAL_METHODS)) {
+      chunkManager.readChunk(container, blockID, chunkInfo, null);
+      containerUtils.verify(() -> ContainerUtils.getChunkDir(any()), never());
+    }
+  }
+
+  protected static void assertMissingChunksDirectory(Executable operation) {
+    StorageContainerException e = assertThrows(StorageContainerException.class, operation);
+    assertEquals(ContainerProtos.Result.UNABLE_TO_FIND_DATA_DIR, e.getResult());
   }
 
   @Test

@@ -23,7 +23,11 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
+import java.util.TreeMap;
+import java.util.function.ObjIntConsumer;
 import java.util.stream.Collectors;
+import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyLocationList;
 
@@ -96,6 +100,49 @@ public class OmKeyLocationInfoGroup {
     return new ArrayList<>(locationVersionMap.get(version));
   }
 
+  /**
+   * Returns all blocks for the one-based position of a part in the completed object.
+   */
+  public List<OmKeyLocationInfo> getBlocksForPart(int partNumber) {
+    List<OmKeyLocationInfo> blocks = new ArrayList<>();
+    forEachPartBlock(partNumber, (block, position) -> {
+      if (position == partNumber) {
+        blocks.add(block);
+      }
+    });
+    return blocks;
+  }
+
+  /** Returns part sizes by one-based position in the completed object. */
+  public NavigableMap<Integer, Long> getPartSizes() {
+    NavigableMap<Integer, Long> sizes = new TreeMap<>();
+    forEachPartBlock(Integer.MAX_VALUE, (block, position) -> sizes.merge(position, block.getLength(), Long::sum));
+    return sizes;
+  }
+
+  /**
+   * Completion appends each part's blocks together in ascending upload number order, possibly with gaps.
+   * Visit each block with its part's position, stopping after the requested part.
+   */
+  private void forEachPartBlock(int lastPart, ObjIntConsumer<OmKeyLocationInfo> action) {
+    int previousPartNumber = 0;
+    int position = 0;
+    for (OmKeyLocationInfo block : locationVersionMap.get(version)) {
+      int uploadPartNumber = block.getPartNumber();
+      if (uploadPartNumber <= 0) {
+        continue;
+      }
+      if (uploadPartNumber != previousPartNumber) {
+        previousPartNumber = uploadPartNumber;
+        position++;
+      }
+      if (position > lastPart) {
+        break;
+      }
+      action.accept(block, position);
+    }
+  }
+
   public long getVersion() {
     return version;
   }
@@ -106,7 +153,7 @@ public class OmKeyLocationInfoGroup {
    * Use getLocationLists() instead.
    * @return a list of OmKeyLocationInfo
    */
-  public List<OmKeyLocationInfo> getLocationList() {
+  public List<OmKeyLocationInfo> createLocationList() {
     return locationVersionMap.values().stream().flatMap(List::stream)
         .collect(Collectors.toList());
   }
@@ -125,7 +172,7 @@ public class OmKeyLocationInfoGroup {
   }
 
   public KeyLocationList getProtobuf(boolean ignorePipeline,
-      int clientVersion) {
+      ClientVersion clientVersion) {
     KeyLocationList.Builder builder = KeyLocationList.newBuilder()
         .setVersion(version).setIsMultipartKey(isMultipartKey);
     List<OzoneManagerProtocolProtos.KeyLocation> keyLocationList =

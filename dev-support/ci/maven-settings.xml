@@ -18,24 +18,10 @@
 <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0http://maven.apache.org/xsd/settings-1.0.0.xsd">
   <mirrors>
     <mirror>
-      <id>block-snapshots1</id>
-      <mirrorOf>apache.snapshots</mirrorOf>
-      <name>Block access to Apache Snapshots</name>
-      <url>https://repository.apache.org/snapshots</url>
-      <blocked>true</blocked>
-    </mirror>
-    <mirror>
-      <id>block-snapshots2</id>
-      <mirrorOf>apache.snapshots.https</mirrorOf>
-      <name>Block access to Apache Snapshots</name>
-      <url>https://repository.apache.org/content/repositories/snapshots</url>
-      <blocked>true</blocked>
-    </mirror>
-    <mirror>
-      <id>block-jboss</id>
-      <mirrorOf>repository.jboss.org</mirrorOf>
-      <name>Block access to JBoss</name>
-      <url>https://repository.jboss.org/nexus/content/groups/public</url>
+      <id>block-non-central</id>
+      <mirrorOf>external:*,!central</mirrorOf>
+      <name>Block access to repositories other than Maven Central</name>
+      <url>http://0.0.0.0/</url>
       <blocked>true</blocked>
     </mirror>
   </mirrors>

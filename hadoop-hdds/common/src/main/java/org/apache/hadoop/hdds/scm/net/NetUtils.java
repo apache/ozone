@@ -22,7 +22,6 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import org.apache.commons.collections4.CollectionUtils;
-import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -38,8 +37,8 @@ public final class NetUtils {
   }
 
   /**
-   * Normalize a path by stripping off any trailing.
-   * {@link NetConstants#PATH_SEPARATOR}
+   * Normalize a path by stripping off any trailing {@link NetConstants#PATH_SEPARATOR}s.
+   *
    * @param path path to normalize.
    * @return the normalised path
    * If <i>path</i>is empty or null, then {@link NetConstants#ROOT} is returned
@@ -60,9 +59,16 @@ public final class NetUtils {
               + NetConstants.PATH_SEPARATOR_STR + ": " + path);
     }
 
-    // Remove any trailing NetConstants.PATH_SEPARATOR
-    return len == 1 ? path : StringUtils.removeEnd(path,
-        NetConstants.PATH_SEPARATOR_STR);
+    if (len == 1) {
+      return path;
+    }
+
+    // len > 1, remove any trailing NetConstants.PATH_SEPARATOR
+    int i = len - 1;
+    while (i > 0 && path.charAt(i) == NetConstants.PATH_SEPARATOR) {
+      i--;
+    }
+    return i == len - 1 ? path : path.substring(0, i + 1);
   }
 
   /**
@@ -70,9 +76,41 @@ public final class NetUtils {
    *  depth, E.g. the depth of /dc1/rack1/ng1/node1 is 5.
    */
   public static int locationToDepth(String location) {
-    String newLocation = normalize(location);
-    return newLocation.equals(NetConstants.PATH_SEPARATOR_STR) ? 1 :
-        newLocation.split(NetConstants.PATH_SEPARATOR_STR).length;
+    final String normalized = normalize(location);
+    if (normalized.length() <= 1) {
+      return 1;  // ROOT: "" or "/"
+    }
+    int depth = 1;
+    for (int i = 0; i < normalized.length(); i++) {
+      if (normalized.charAt(i) == NetConstants.PATH_SEPARATOR) {
+        depth++;
+      }
+    }
+    return depth;
+  }
+
+  /**
+   *  Given two network topology location strings, return how many leading components they share,
+   *  E.g. 1 for /dc1/rack1 and /dc1/rack2, and 0 for /rack1 and /rack10.
+   */
+  public static int countCommonComponents(String location1, String location2) {
+    final String normalized1 = normalize(location1);
+    final String normalized2 = normalize(location2);
+    int count = 0;
+    int start = 1;
+    while (start < normalized1.length()) {
+      int end = normalized1.indexOf(NetConstants.PATH_SEPARATOR, start);
+      if (end < 0) {
+        end = normalized1.length();
+      }
+      if (!normalized2.regionMatches(start, normalized1, start, end - start)
+          || (end != normalized2.length() && normalized2.charAt(end) != NetConstants.PATH_SEPARATOR)) {
+        break;
+      }
+      count++;
+      start = end + 1;
+    }
+    return count;
   }
 
   /**

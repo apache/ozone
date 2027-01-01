@@ -92,6 +92,11 @@ public class SCMHADBTransactionBufferStub implements SCMHADBTransactionBuffer {
   }
 
   @Override
+  public FlushState getLatestFlushState() {
+    return new FlushState(0L, 0L);
+  }
+
+  @Override
   public void setLatestSnapshot(SnapshotInfo latestSnapshot) {
 
   }
@@ -107,11 +112,26 @@ public class SCMHADBTransactionBufferStub implements SCMHADBTransactionBuffer {
   }
 
   @Override
+  public boolean flushIfPendingLimitReached() {
+    return false;
+  }
+
+  @Override
   public void beginApplyingTransaction() {
   }
 
   @Override
   public void endApplyingTransaction() {
+  }
+
+  @Override
+  public void lock() {
+    rwLock.readLock().lock();
+  }
+
+  @Override
+  public void unlock() {
+    rwLock.readLock().unlock();
   }
 
   @Override

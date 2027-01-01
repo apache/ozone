@@ -226,6 +226,9 @@ public class MutableVolumeSet implements VolumeSet {
     if (!failedVolumes.isEmpty()) {
       LOG.error("checkAllVolumes got {} failed volumes - {}", failedVolumes.size(), failedVolumes);
       handleVolumeFailures(failedVolumes);
+    } else if (!hasEnoughVolumes()) {
+      // Volumes may have failed outside a volume check, for example while the volume set is loaded.
+      context.getParent().handleFatalVolumeFailures();
     } else {
       LOG.debug("checkAllVolumes encountered no failures");
     }
@@ -360,6 +363,14 @@ public class MutableVolumeSet implements VolumeSet {
       }
     }
     volumeMap.clear();
+
+    // Failed volumes keep VolumeInfoMetrics registered (HDDS-7086) while the datanode runs.
+    for (StorageVolume volume : failedVolumeMap.values()) {
+      if (volume instanceof HddsVolume && ((HddsVolume) volume).getVolumeInfoStats() != null) {
+        ((HddsVolume) volume).getVolumeInfoStats().unregister();
+      }
+    }
+    failedVolumeMap.clear();
 
     if (volumeHealthMetrics != null) {
       volumeHealthMetrics.unregister();

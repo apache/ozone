@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.hdds.scm.safemode;
 
+import static org.apache.hadoop.hdds.scm.upgrade.ScmUpgradeTestUtils.mockVersionManager;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,6 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
@@ -35,10 +39,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
@@ -47,6 +48,7 @@ import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos;
+import org.apache.hadoop.hdds.protocol.proto.StorageContainerLocationProtocolProtos.SafeModeRuleStatusProto;
 import org.apache.hadoop.hdds.scm.HddsTestUtils;
 import org.apache.hadoop.hdds.scm.ScmConfigKeys;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
@@ -59,6 +61,8 @@ import org.apache.hadoop.hdds.scm.ha.SCMContext;
 import org.apache.hadoop.hdds.scm.ha.SCMHAManager;
 import org.apache.hadoop.hdds.scm.ha.SCMHAManagerStub;
 import org.apache.hadoop.hdds.scm.ha.SCMRatisServer;
+import org.apache.hadoop.hdds.scm.ha.SCMService;
+import org.apache.hadoop.hdds.scm.ha.SCMService.Event;
 import org.apache.hadoop.hdds.scm.ha.SCMServiceManager;
 import org.apache.hadoop.hdds.scm.ha.SCMStateMachine;
 import org.apache.hadoop.hdds.scm.metadata.SCMMetadataStore;
@@ -86,7 +90,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-/** Test class for SCMSafeModeManager.
+/**
+ * Test class for SCMSafeModeManager.
  */
 public class TestSCMSafeModeManager {
 
@@ -170,6 +175,31 @@ public class TestSCMSafeModeManager {
     assertEquals(cutOff, scmSafeModeManager.getSafeModeMetrics()
         .getCurrentContainersWithOneReplicaReportedCount().value());
 
+  }
+
+  @Test
+  public void testContainerRulesValidatedEventFiredOnce() throws Exception {
+    containers = new ArrayList<>(HddsTestUtils.getContainerInfo(5));
+    for (ContainerInfo container : containers) {
+      container.setState(HddsProtos.LifeCycleState.CLOSED);
+      container.setNumberOfKeys(10);
+    }
+    ContainerManager containerManager = mock(ContainerManager.class);
+    when(containerManager.getContainers(ReplicationType.RATIS)).thenReturn(containers);
+    SCMService service = mock(SCMService.class);
+    serviceManager.register(service);
+    scmSafeModeManager = new SCMSafeModeManager(config, null, null, containerManager,
+        serviceManager, queue, scmContext);
+    scmSafeModeManager.start();
+    verify(service, never()).notifyEventTriggered(Event.CONTAINER_SAFE_MODE_RULES_VALIDATED);
+
+    SCMDatanodeProtocolServer.NodeRegistrationContainerReport nodeRegistrationContainerReport =
+        HddsTestUtils.createNodeRegistrationContainerReport(containers);
+    queue.fireEvent(SCMEvents.NODE_REGISTRATION_CONT_REPORT, nodeRegistrationContainerReport);
+    queue.fireEvent(SCMEvents.CONTAINER_REGISTRATION_REPORT, nodeRegistrationContainerReport);
+    GenericTestUtils.waitFor(() -> !scmSafeModeManager.getInSafeMode(), 100, 1000 * 5);
+
+    verify(service, times(1)).notifyEventTriggered(Event.CONTAINER_SAFE_MODE_RULES_VALIDATED);
   }
 
   @Test
@@ -332,7 +362,7 @@ public class TestSCMSafeModeManager {
         queue,
         scmContext,
         serviceManager,
-        Clock.system(ZoneOffset.UTC));
+        Clock.system(ZoneOffset.UTC), mockVersionManager());
     ContainerManager containerManager = mock(ContainerManager.class);
     when(containerManager.getContainers(ReplicationType.RATIS)).thenReturn(containers);
     IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
@@ -373,7 +403,7 @@ public class TestSCMSafeModeManager {
             queue,
             scmContext,
             serviceManager,
-            Clock.system(ZoneOffset.UTC));
+            Clock.system(ZoneOffset.UTC), mockVersionManager());
     PipelineProvider<RatisReplicationConfig> mockRatisProvider =
         new MockRatisPipelineProvider(mockNodeManager,
             pipelineManager.getStateManager(), config);
@@ -478,13 +508,11 @@ public class TestSCMSafeModeManager {
    * @param stringToMatch string to match in the rule status.
    */
   private void validateRuleStatus(String safeModeRule, String stringToMatch) {
-    Set<Map.Entry<String, Pair<Boolean, String>>> ruleStatuses =
-        scmSafeModeManager.getRuleStatus().entrySet();
-    for (Map.Entry<String, Pair<Boolean, String>> entry : ruleStatuses) {
-      if (entry.getKey().equals(safeModeRule)) {
-        Pair<Boolean, String> value = entry.getValue();
-        assertEquals(false, value.getLeft());
-        assertThat(value.getRight()).containsIgnoringCase(stringToMatch);
+    List<SafeModeRuleStatusProto> ruleStatuses = scmSafeModeManager.getRuleStatus();
+    for (SafeModeRuleStatusProto proto : ruleStatuses) {
+      if (proto.getRuleName().equals(safeModeRule)) {
+        assertFalse(proto.getValidate());
+        assertThat(proto.getStatusText()).containsIgnoringCase(stringToMatch);
       }
     }
   }
@@ -653,7 +681,7 @@ public class TestSCMSafeModeManager {
         eventQueue,
         scmContext,
         serviceManager,
-        Clock.system(ZoneOffset.UTC));
+        Clock.system(ZoneOffset.UTC), mockVersionManager());
 
     ContainerManager containerManager = new ContainerManagerImpl(config,
         SCMHAManagerStub.getInstance(true), null, pipelineManager,
@@ -785,7 +813,7 @@ public class TestSCMSafeModeManager {
             queue,
             scmContext,
             serviceManager,
-            Clock.system(ZoneOffset.UTC));
+            Clock.system(ZoneOffset.UTC), mockVersionManager());
 
     PipelineProvider<RatisReplicationConfig> mockRatisProvider =
         new MockRatisPipelineProvider(nodeManager,
@@ -853,8 +881,13 @@ public class TestSCMSafeModeManager {
         pipelineManager, containerManager, serviceManager, queue, scmContext);
     scmSafeModeManager.start();
 
-    assertThat(SafeModeRuleFactory.getInstance()
-        .getSafeModeRule(HealthyPipelineSafeModeRule.class)).isNull();
+    // The rule is still registered to check for pipelines with unregistered
+    // datanodes, but without the RATIS/THREE threshold.
+    HealthyPipelineSafeModeRule healthyPipelineRule = SafeModeRuleFactory.getInstance()
+        .getSafeModeRule(HealthyPipelineSafeModeRule.class);
+    assertThat(healthyPipelineRule).isNotNull();
+    assertFalse(healthyPipelineRule.isRatisThreeRuleEnabled());
+    assertTrue(healthyPipelineRule.validate());
     assertThat(SafeModeRuleFactory.getInstance()
         .getSafeModeRule(OneReplicaPipelineSafeModeRule.class)).isNull();
     ECMinDataNodeSafeModeRule ecMinDnRule = SafeModeRuleFactory.getInstance()
@@ -919,7 +952,7 @@ public class TestSCMSafeModeManager {
             queue,
             scmContext,
             serviceManager,
-            Clock.system(ZoneOffset.UTC));
+            Clock.system(ZoneOffset.UTC), mockVersionManager());
 
     PipelineProvider<RatisReplicationConfig> mockRatisProvider =
         new MockRatisPipelineProvider(nodeManager,
@@ -1051,7 +1084,7 @@ public class TestSCMSafeModeManager {
         queue,
         scmContext,
         serviceManager,
-        Clock.system(ZoneOffset.UTC));
+        Clock.system(ZoneOffset.UTC), mockVersionManager());
 
     PipelineProvider<RatisReplicationConfig> mockRatisProvider =
         new MockRatisPipelineProvider(mockNodeManager,
@@ -1108,7 +1141,7 @@ public class TestSCMSafeModeManager {
    */
   private void verifyPeriodicLoggingActive(GenericTestUtils.LogCapturer logCapturer)
       throws InterruptedException {
-    Map<String, Pair<Boolean, String>> ruleStatuses = scmSafeModeManager.getRuleStatus();
+    List<SafeModeRuleStatusProto> ruleStatuses = scmSafeModeManager.getRuleStatus();
     for (int i = 0; i < 2; i++) {
       logCapturer.clearOutput();
       // Wait for configured interval (500ms + small buffer) for next log message
@@ -1116,8 +1149,8 @@ public class TestSCMSafeModeManager {
       String logOutput = logCapturer.getOutput();
 
       assertThat(logOutput).contains("SCM SafeMode Status | state=");
-      for (String ruleName : ruleStatuses.keySet()) {
-        assertThat(logOutput).contains("SCM SafeMode Status | " + ruleName);
+      for (SafeModeRuleStatusProto proto: ruleStatuses) {
+        assertThat(logOutput).contains("SCM SafeMode Status | " + proto.getRuleName());
       }
     }
   }

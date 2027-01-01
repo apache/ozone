@@ -35,7 +35,6 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.pool2.BasePooledObjectFactory;
 import org.apache.commons.pool2.PooledObject;
 import org.apache.commons.pool2.impl.DefaultPooledObject;
@@ -59,7 +58,7 @@ public class PoolBasedHierarchicalResourceLockManager implements HierarchicalRes
 
   private final GenericObjectPool<ReadWriteLock> lockPool;
   private final ResourceLockTracker<DAGLeveledResource> resourceLockTracker;
-  private final Map<DAGLeveledResource, Pair<ReadWriteLock, Map<String, LockReferenceCountPair>>> lockMap;
+  private final Map<DAGLeveledResource, ResourceLocks> lockMap;
 
   public PoolBasedHierarchicalResourceLockManager(OzoneConfiguration conf) {
     int softLimit = conf.getInt(OZONE_OM_HIERARCHICAL_RESOURCE_LOCKS_SOFT_LIMIT,
@@ -73,7 +72,7 @@ public class PoolBasedHierarchicalResourceLockManager implements HierarchicalRes
     this.lockPool = new GenericObjectPool<>(new ReadWriteLockFactory(), config);
     this.lockMap = new EnumMap<>(DAGLeveledResource.class);
     for (DAGLeveledResource resource : DAGLeveledResource.values()) {
-      this.lockMap.put(resource, Pair.of(new ReentrantReadWriteLock(), new ConcurrentHashMap<>(0)));
+      this.lockMap.put(resource, new ResourceLocks(new ReentrantReadWriteLock(), new ConcurrentHashMap<>(0)));
     }
     this.resourceLockTracker = DAGResourceLockTracker.get();
   }
@@ -81,8 +80,7 @@ public class PoolBasedHierarchicalResourceLockManager implements HierarchicalRes
   private ReadWriteLock operateOnLock(DAGLeveledResource resource, String key,
       Consumer<LockReferenceCountPair> function) throws IOException {
     AtomicReference<IOException> exception = new AtomicReference<>();
-    Pair<ReadWriteLock, Map<String, LockReferenceCountPair>> resourceLockPair = this.lockMap.get(resource);
-    Map<String, LockReferenceCountPair> resourceLockMap = resourceLockPair.getValue();
+    Map<String, LockReferenceCountPair> resourceLockMap = this.lockMap.get(resource).keyLocks();
     LockReferenceCountPair lockRef = resourceLockMap.compute(key, (k, v) -> {
       if (v == null) {
         try {
@@ -173,7 +171,7 @@ public class PoolBasedHierarchicalResourceLockManager implements HierarchicalRes
 
     private PoolBasedHierarchicalResourceLock(DAGLeveledResource resource) {
       this.resource = resource;
-      this.resourceLock = lockMap.get(this.resource).getKey().writeLock();
+      this.resourceLock = lockMap.get(this.resource).resourceLock().writeLock();
       resourceLock.lock();
       resourceLockTracker.lockResource(this.resource);
       lockAcquired = true;
@@ -221,7 +219,7 @@ public class PoolBasedHierarchicalResourceLockManager implements HierarchicalRes
       this.keyLock = lock;
       this.resource = resource;
       this.key = key;
-      this.resourceLock = lockMap.get(resource).getKey().readLock();
+      this.resourceLock = lockMap.get(resource).resourceLock().readLock();
       this.resourceLock.lock();
       this.keyLock.lock();
       resourceLockTracker.lockResource(resource);
@@ -282,5 +280,12 @@ public class PoolBasedHierarchicalResourceLockManager implements HierarchicalRes
     public PooledObject<ReadWriteLock> wrap(ReadWriteLock obj) {
       return new DefaultPooledObject<>(obj);
     }
+  }
+
+  /**
+   * The lock on a whole resource type paired with the reference counted locks of its keys,
+   * used as the per-resource entry of the lock map.
+   */
+  private record ResourceLocks(ReadWriteLock resourceLock, Map<String, LockReferenceCountPair> keyLocks) {
   }
 }

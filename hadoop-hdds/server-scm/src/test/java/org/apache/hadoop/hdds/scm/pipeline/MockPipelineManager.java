@@ -17,7 +17,6 @@
 
 package org.apache.hadoop.hdds.scm.pipeline;
 
-import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -81,13 +80,13 @@ public class MockPipelineManager implements PipelineManager {
           replicationConfig, excludedNodes, favoredNodes);
     } else {
       pipeline = createPipeline(replicationConfig,
-          ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails(),
+          List.of(MockDatanodeDetails.randomDatanodeDetails(),
               MockDatanodeDetails.randomDatanodeDetails(),
               MockDatanodeDetails.randomDatanodeDetails()));
     }
 
     stateManager.addPipeline(pipeline.getProtobufMessage(
-        ClientVersion.CURRENT_VERSION));
+        ClientVersion.CURRENT));
     return pipeline;
   }
 
@@ -111,7 +110,7 @@ public class MockPipelineManager implements PipelineManager {
   public void addEcPipeline(Pipeline pipeline)
       throws IOException {
     stateManager.addPipeline(pipeline.getProtobufMessage(
-        ClientVersion.CURRENT_VERSION));
+        ClientVersion.CURRENT));
   }
 
   @Override
@@ -290,16 +289,6 @@ public class MockPipelineManager implements PipelineManager {
   }
 
   @Override
-  public void freezePipelineCreation() {
-
-  }
-
-  @Override
-  public void resumePipelineCreation() {
-
-  }
-
-  @Override
   public void close() {
   }
 
@@ -326,11 +315,6 @@ public class MockPipelineManager implements PipelineManager {
   @Override
   public void releaseWriteLock() {
 
-  }
-
-  @Override
-  public boolean isPipelineCreationFrozen() {
-    return false;
   }
 
   @Override

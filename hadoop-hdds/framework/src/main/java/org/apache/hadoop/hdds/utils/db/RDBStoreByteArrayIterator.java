@@ -31,7 +31,6 @@ class RDBStoreByteArrayIterator extends RDBStoreAbstractIterator<byte[]> {
   RDBStoreByteArrayIterator(ManagedRocksIterator iterator,
       RDBTable table, byte[] prefix, IteratorType type) {
     super(iterator, table, copyPrefix(prefix), type);
-    seekToFirst();
   }
 
   @Override
@@ -50,11 +49,6 @@ class RDBStoreByteArrayIterator extends RDBStoreAbstractIterator<byte[]> {
   @Override
   void seek0(byte[] key) {
     getRocksDBIterator().get().seek(key);
-  }
-
-  @Override
-  void delete(byte[] key) throws RocksDatabaseException {
-    getRocksDBTable().delete(key);
   }
 
   @Override

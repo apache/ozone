@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.container.keyvalue.impl;
 
+import static org.apache.hadoop.ozone.container.common.ContainerTestUtils.COMBINED_STAGE;
 import static org.apache.hadoop.ozone.container.common.ContainerTestUtils.COMMIT_STAGE;
 import static org.apache.hadoop.ozone.container.common.ContainerTestUtils.WRITE_STAGE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import org.apache.commons.io.FileUtils;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.common.ChunkBuffer;
@@ -34,6 +36,8 @@ import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainer;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.ChunkUtils;
 import org.apache.hadoop.ozone.container.keyvalue.interfaces.ChunkManager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Test for FilePerChunkStrategy.
@@ -43,6 +47,43 @@ public class TestFilePerChunkStrategy extends CommonChunkManagerTestCases {
   @Override
   protected ContainerLayoutTestInfo getStrategy() {
     return ContainerLayoutTestInfo.FILE_PER_CHUNK;
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 2})
+  public void testCombinedRetryDoesNotIncreaseBytesUsed(int chunkIndex) throws Exception {
+    ChunkManager chunkManager = createTestSubject();
+    long len = getChunkInfo().getLen();
+    ChunkInfo info = new ChunkInfo(getBlockID().getLocalID() + ".data." + chunkIndex, chunkIndex * len, len);
+
+    chunkManager.writeChunk(getKeyValueContainer(), getBlockID(), info, getData(), COMBINED_STAGE);
+    assertEquals(len, getKeyValueContainerData().getBytesUsed());
+    rewindBufferToDataStart();
+    chunkManager.writeChunk(getKeyValueContainer(), getBlockID(), info, getData(), COMBINED_STAGE);
+
+    checkChunkFileCount(1);
+    assertEquals(len, getKeyValueContainerData().getBytesUsed());
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 2})
+  public void testRepeatedCommitWithMissingTemporaryFile(int chunkIndex) throws Exception {
+    ChunkManager chunkManager = createTestSubject();
+    long len = getChunkInfo().getLen();
+    ChunkInfo info = new ChunkInfo(getBlockID().getLocalID() + ".data." + chunkIndex, chunkIndex * len, len);
+
+    chunkManager.writeChunk(getKeyValueContainer(), getBlockID(), info, getData(), WRITE_STAGE);
+    chunkManager.writeChunk(getKeyValueContainer(), getBlockID(), info, getData(), COMMIT_STAGE);
+    File chunkFile = ContainerLayoutVersion.FILE_PER_CHUNK.getChunkFile(
+        getKeyValueContainerData(), getBlockID(), info.getChunkName());
+    assertTrue(chunkFile.exists());
+    checkChunkFileCount(1);
+    assertEquals(len, getKeyValueContainerData().getBytesUsed());
+
+    chunkManager.writeChunk(getKeyValueContainer(), getBlockID(), info, getData(), COMMIT_STAGE);
+
+    checkChunkFileCount(1);
+    assertEquals(len, getKeyValueContainerData().getBytesUsed());
   }
 
   @Test
@@ -123,4 +164,19 @@ public class TestFilePerChunkStrategy extends CommonChunkManagerTestCases {
     assertFalse(file.exists());
   }
 
+  @Test
+  public void testReadChunkAtOffsetWithMissingChunksDirectory() throws Exception {
+    ChunkManager chunkManager = createTestSubject();
+    KeyValueContainer container = getKeyValueContainer();
+    BlockID blockID = getBlockID();
+    ChunkInfo chunkInfo = getChunkInfo();
+    chunkManager.writeChunk(container, blockID, chunkInfo, getData(), COMBINED_STAGE);
+    // Caches the chunks directory for later reads.
+    chunkManager.readChunk(container, blockID, chunkInfo, null);
+    FileUtils.deleteDirectory(new File(getKeyValueContainerData().getChunksPath()));
+
+    // A non-zero offset looks up the block first, which fails because the block was never put.
+    ChunkInfo nextChunk = new ChunkInfo(blockID.getLocalID() + ".data.1", chunkInfo.getLen(), chunkInfo.getLen());
+    assertMissingChunksDirectory(() -> chunkManager.readChunk(container, blockID, nextChunk, null));
+  }
 }

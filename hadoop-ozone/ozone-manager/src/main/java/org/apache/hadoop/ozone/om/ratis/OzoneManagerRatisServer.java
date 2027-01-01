@@ -54,7 +54,6 @@ import org.apache.hadoop.hdds.conf.StorageUnit;
 import org.apache.hadoop.hdds.ratis.RatisHelper;
 import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.hdds.security.x509.certificate.client.CertificateClient;
-import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.ipc_.ProtobufRpcEngine.Server;
 import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
@@ -70,7 +69,6 @@ import org.apache.hadoop.ozone.om.ratis.utils.OzoneManagerRatisUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Status;
 import org.apache.ratis.conf.Parameters;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.grpc.GrpcConfigKeys;
@@ -92,9 +90,11 @@ import org.apache.ratis.protocol.exceptions.LeaderSteppingDownException;
 import org.apache.ratis.protocol.exceptions.NotLeaderException;
 import org.apache.ratis.protocol.exceptions.ReadException;
 import org.apache.ratis.protocol.exceptions.ReadIndexException;
+import org.apache.ratis.protocol.exceptions.ReconfigurationInProgressException;
 import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.rpc.RpcType;
 import org.apache.ratis.rpc.SupportedRpcType;
+import org.apache.ratis.server.RaftConfiguration;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerConfigKeys.Read;
@@ -114,6 +114,9 @@ import org.slf4j.LoggerFactory;
  */
 public final class OzoneManagerRatisServer {
   private static final Logger LOG = LoggerFactory.getLogger(OzoneManagerRatisServer.class);
+
+  /** Superseded by {@code ozone.om.ha.raft.server.retrycache.expirytime}, still honoured if set. */
+  private static final String RETRY_CACHE_TIMEOUT_DEPRECATED_KEY = "ozone.om.ratis.server.retry.cache.timeout";
 
   private final int port;
   private final RaftServer server;
@@ -176,7 +179,7 @@ public final class OzoneManagerRatisServer {
       LOG.info("Instantiating OM Ratis server with groupID: {} and peers: {}",
           raftGroupIdStr, raftPeersStr.substring(2));
     }
-    this.omStateMachine = getStateMachine(conf);
+    this.omStateMachine = getStateMachine();
 
     this.readOption = RaftServerConfigKeys.Read.option(serverProperties);
 
@@ -247,27 +250,9 @@ public final class OzoneManagerRatisServer {
    * @throws ServiceException
    */
   public OMResponse submitRequest(OMRequest omRequest, boolean isWrite) throws ServiceException {
-    // In prepare mode, only prepare and cancel requests are allowed to go
-    // through.
-    if (ozoneManager.getPrepareState().requestAllowed(omRequest.getCmdType())) {
-      RaftClientRequest raftClientRequest = createRaftRequest(omRequest, isWrite);
-      RaftClientReply raftClientReply = submitRequestToRatis(raftClientRequest);
-      return createOmResponse(omRequest, raftClientReply);
-    } else {
-      LOG.info("Rejecting write request on OM {} because it is in prepare " +
-          "mode: {}", ozoneManager.getOMNodeId(),
-          omRequest.getCmdType().name());
-
-      String message = "Cannot apply write request " +
-          omRequest.getCmdType().name() + " when OM is in prepare mode.";
-      OMResponse.Builder omResponse = OMResponse.newBuilder()
-          .setMessage(message)
-          .setStatus(Status.NOT_SUPPORTED_OPERATION_WHEN_PREPARED)
-          .setCmdType(omRequest.getCmdType())
-          .setTraceID(omRequest.getTraceID())
-          .setSuccess(false);
-      return omResponse.build();
-    }
+    RaftClientRequest raftClientRequest = createRaftRequest(omRequest, isWrite);
+    RaftClientReply raftClientReply = submitRequestToRatis(raftClientRequest);
+    return createOmResponse(omRequest, raftClientReply);
   }
 
   private OMResponse createOmResponse(OMRequest omRequest,
@@ -339,35 +324,44 @@ public final class OzoneManagerRatisServer {
             " new OM peer {} to the Ratis group {}", ozoneManager.getOMNodeId(),
         newRaftPeer, raftGroup);
 
-    List<RaftPeer> newPeersList = new ArrayList<>(getPeers(RaftPeerRole.FOLLOWER));
-    List<RaftPeer> newListenerList = new ArrayList<>(getPeers(RaftPeerRole.LISTENER));
+    // Build the new configuration from the Raft configuration, which may be ahead of the local peer list.
+    final RaftConfiguration raftConf = getServerDivision().getRaftConf();
+    final List<RaftPeer> newPeers = new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.FOLLOWER));
+    final List<RaftPeer> newListeners = new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.LISTENER));
 
-    if (newOMNode.isRatisListener()) {
-      newListenerList.add(newRaftPeer);
-    } else {
-      newPeersList.add(newRaftPeer);
+    final List<RaftPeer> targetPeers = newOMNode.isRatisListener() ? newListeners : newPeers;
+    if (targetPeers.stream().noneMatch(peer -> peer.getId().equals(newRaftPeer.getId()))) {
+      targetPeers.add(newRaftPeer);
     }
 
-    updateRatisConfiguration(newPeersList, newListenerList, "add", newOMNodeId);
+    updateRatisConfiguration(raftConf, newPeers, newListeners, "add", newOMNodeId);
   }
 
   /**
    * Remove decommissioned OM node from Ratis ring.
    */
-  public void removeOMFromRatisRing(OMNodeDetails removeOMNode)
+  public void removeOMFromRatisRing(String removeNodeId)
       throws IOException {
-    Objects.requireNonNull(removeOMNode, "removeOMNode == null");
+    Objects.requireNonNull(removeNodeId, "removeNodeId == null");
 
-    String removeNodeId = removeOMNode.getNodeId();
     LOG.info("{}: Submitting SetConfiguration request to Ratis server to " +
             "remove OM peer {} from Ratis group {}", ozoneManager.getOMNodeId(),
         removeNodeId, raftGroup);
 
-    final List<RaftPeer> newPeersList = getPeers(RaftPeerRole.FOLLOWER, removeNodeId);
+    final RaftConfiguration raftConf = getServerDivision().getRaftConf();
+    // Null for an empty node id, which is the protobuf default when the request does not set it.
+    final RaftPeerId removePeerId = RaftPeerId.getRaftPeerId(removeNodeId);
+    if (removePeerId == null || removePeerId.equals(raftPeerId)
+        || raftConf.getPeer(removePeerId, RaftPeerRole.FOLLOWER, RaftPeerRole.LISTENER) == null) {
+      throw new IOException("OM node not present in the OM peer list.");
+    }
 
-    final List<RaftPeer> newListenersList = getPeers(RaftPeerRole.LISTENER, removeNodeId);
+    final List<RaftPeer> newPeers = new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.FOLLOWER));
+    newPeers.removeIf(peer -> peer.getId().equals(removePeerId));
+    final List<RaftPeer> newListeners = new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.LISTENER));
+    newListeners.removeIf(peer -> peer.getId().equals(removePeerId));
 
-    updateRatisConfiguration(newPeersList, newListenersList, "remove", removeNodeId);
+    updateRatisConfiguration(raftConf, newPeers, newListeners, "remove", removeNodeId);
   }
 
   /**
@@ -388,48 +382,53 @@ public final class OzoneManagerRatisServer {
     return new ArrayList<>(raftPeerMap.values());
   }
 
-  public List<RaftPeer> getPeers(RaftPeerRole role) {
-    return raftPeerMap.values().stream()
-        .filter(raftPeer -> raftPeer.getStartupRole() == role)
-        .collect(Collectors.toList());
-  }
-
   /**
-   * Get peers by role, excluding a specific node ID.
-   * @param role the role to filter by
-   * @param excludeNodeId the node ID to exclude
-   * @return list of peers with the specified role, excluding the specified node
-   */
-  public List<RaftPeer> getPeers(RaftPeerRole role, String excludeNodeId) {
-    return raftPeerMap.entrySet().stream()
-        .filter(e -> !e.getKey().equals(excludeNodeId))
-        .map(Map.Entry::getValue)
-        .filter(peer -> peer.getStartupRole() == role)
-        .collect(Collectors.toList());
-  }
-
-  /**
-   * Helper method to update Ratis configuration with new peer lists.
+   * Helper method to update Ratis configuration with new peer lists. The update fails instead of overwriting
+   * if the configuration changed after the given Raft configuration was read.
+   * @param raftConf the Raft configuration the new peer lists were built from
    * @param followers list of follower peers
    * @param listeners list of listener peers
    * @param operation description of the operation for logging
    * @param nodeId the node ID being operated on
    * @throws IOException if the configuration update fails
    */
-  private void updateRatisConfiguration(List<RaftPeer> followers, List<RaftPeer> listeners,
-      String operation, String nodeId) throws IOException {
+  private void updateRatisConfiguration(RaftConfiguration raftConf, List<RaftPeer> followers,
+      List<RaftPeer> listeners, String operation, String nodeId) throws IOException {
+    SetConfigurationRequest.Arguments arguments = SetConfigurationRequest.Arguments.newBuilder()
+        .setMode(SetConfigurationRequest.Mode.COMPARE_AND_SET)
+        .setServersInCurrentConf(new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.FOLLOWER)))
+        .setListenersInCurrentConf(new ArrayList<>(raftConf.getCurrentPeers(RaftPeerRole.LISTENER)))
+        .setServersInNewConf(followers)
+        .setListenersInNewConf(listeners)
+        .build();
     SetConfigurationRequest request = new SetConfigurationRequest(clientId,
-        server.getId(), raftGroupId, nextCallId(), followers, listeners);
+        server.getId(), raftGroupId, nextCallId(), arguments);
 
-    RaftClientReply raftClientReply = server.setConfiguration(request);
-    if (raftClientReply.isSuccess()) {
+    try {
+      RaftClientReply raftClientReply = server.setConfiguration(request);
+      if (!raftClientReply.isSuccess()) {
+        // Allow bootstrap to retry after leadership loss.
+        NotLeaderException ex = raftClientReply.getNotLeaderException();
+        if (ex != null) {
+          LOG.info("Failed to {} OM {} in Ratis group {}: {}",
+              operation.toLowerCase(), nodeId, raftGroupId, ex.getMessage());
+          throw OMNotLeaderException.convertToOMNotLeaderException(
+              ex, getRaftPeerId()
+          );
+        }
+
+        LOG.error("Failed to {} OM {} in Ratis group {}. Ratis " +
+                "SetConfiguration reply: {}", operation.toLowerCase(), nodeId, raftGroupId,
+            raftClientReply);
+        throw new IOException("Failed to " + operation.toLowerCase() + " OM " + nodeId + " in " +
+            "Ratis ring.");
+      }
+
       LOG.info("{} OM {} in Ratis group {}.", operation, nodeId, raftGroupId);
-    } else {
-      LOG.error("Failed to {} OM {} in Ratis group {}. Ratis " +
-              "SetConfiguration reply: {}", operation.toLowerCase(), nodeId, raftGroupId,
-          raftClientReply);
-      throw new IOException("Failed to " + operation.toLowerCase() + " OM " + nodeId + " in " +
-          "Ratis ring.");
+    }  catch (ReconfigurationInProgressException ex) {
+      LOG.info("Failed to {} OM {} in Ratis group {}: {}",
+          operation.toLowerCase(), nodeId, raftGroupId, ex.getMessage());
+      throw new OMLeaderNotReadyException(ex.getMessage());
     }
   }
 
@@ -687,10 +686,8 @@ public final class OzoneManagerRatisServer {
   /**
    * Initializes and returns OzoneManager StateMachine.
    */
-  private OzoneManagerStateMachine getStateMachine(ConfigurationSource conf)
-      throws IOException {
-    return new OzoneManagerStateMachine(this,
-        TracingUtil.isTracingEnabled(conf));
+  private OzoneManagerStateMachine getStateMachine() throws IOException {
+    return new OzoneManagerStateMachine(this);
   }
 
   @VisibleForTesting
@@ -752,13 +749,15 @@ public final class OzoneManagerRatisServer {
 
     setRaftRpcProperties(properties, conf);
 
-    setRaftRetryCacheProperties(properties, conf);
-
     setRaftSnapshotProperties(properties, conf);
 
     setRaftCloseThreshold(properties, conf);
 
     getOMHAConfigs(conf).forEach(properties::set);
+
+    // Must run after the ozone.om.ha.* copy above, which would otherwise override it.
+    setRaftRetryCacheProperties(properties, conf);
+
     return properties;
   }
 
@@ -812,6 +811,9 @@ public final class OzoneManagerRatisServer {
     // Set the number of maximum cached segments
     RaftServerConfigKeys.Log.setSegmentCacheNumMax(properties, 2);
 
+    RaftServerConfigKeys.Log.setAppendEntriesComposeEnabled(properties,
+        conf.getObject(OzoneManagerRatisServerConfig.class).isAppendEntriesComposeEnabled());
+
     RaftServerConfigKeys.Write.setElementLimit(properties, conf.getInt(
         OMConfigKeys.OZONE_OM_RATIS_PENDING_WRITE_ELEMENT_LIMIT,
         OMConfigKeys.OZONE_OM_RATIS_PENDING_WRITE_NUM_LIMIT_DEFAULT));
@@ -847,13 +849,20 @@ public final class OzoneManagerRatisServer {
   }
 
   private static void setRaftRetryCacheProperties(RaftProperties properties, ConfigurationSource conf) {
-    // Set timeout for server retry cache entry
-    TimeUnit retryCacheTimeoutUnit = OMConfigKeys.OZONE_OM_RATIS_SERVER_RETRY_CACHE_TIMEOUT_DEFAULT.getUnit();
-    final TimeDuration retryCacheTimeout = TimeDuration.valueOf(conf.getTimeDuration(
-        OMConfigKeys.OZONE_OM_RATIS_SERVER_RETRY_CACHE_TIMEOUT_KEY,
-        OMConfigKeys.OZONE_OM_RATIS_SERVER_RETRY_CACHE_TIMEOUT_DEFAULT.getDuration(), retryCacheTimeoutUnit),
-        retryCacheTimeoutUnit);
-    RaftServerConfigKeys.RetryCache.setExpiryTime(properties, retryCacheTimeout);
+    if (conf.get(RETRY_CACHE_TIMEOUT_DEPRECATED_KEY) == null) {
+      return;
+    }
+    final String currentKey = OZONE_OM_HA_PREFIX + "." + RaftServerConfigKeys.RetryCache.EXPIRY_TIME_KEY;
+    if (conf.isExplicitlySet(currentKey)) {
+      LOG.warn("{} is deprecated and ignored, because {} is set.", RETRY_CACHE_TIMEOUT_DEPRECATED_KEY, currentKey);
+      return;
+    }
+    // A value without a unit suffix is read as milliseconds, as the deprecated key always has been.
+    final TimeDuration timeout = TimeDuration.valueOf(
+        conf.getTimeDuration(RETRY_CACHE_TIMEOUT_DEPRECATED_KEY, 0, TimeUnit.MILLISECONDS), TimeUnit.MILLISECONDS);
+    // Spell out the resolved value, so it can be copied to the current key without changing meaning.
+    LOG.warn("{} is deprecated. Instead, use {} = {}.", RETRY_CACHE_TIMEOUT_DEPRECATED_KEY, currentKey, timeout);
+    RaftServerConfigKeys.RetryCache.setExpiryTime(properties, timeout);
   }
 
   private static void setRaftSnapshotProperties(RaftProperties properties, ConfigurationSource conf) {
@@ -924,7 +933,9 @@ public final class OzoneManagerRatisServer {
       return RaftServerStatus.NOT_LEADER;
     } else if (!division.getInfo().isLeader()) {
       return RaftServerStatus.NOT_LEADER;
-    } else if (division.getInfo().isLeaderReady()) {
+    } else if (division.getInfo().isLeaderReady()
+        // Ratis is ready once earlier entries are queued for apply; OM also has to apply and flush them.
+        && omStateMachine.getLastAppliedTermIndex().getTerm() == division.getInfo().getCurrentTerm()) {
       return RaftServerStatus.LEADER_AND_READY;
     } else {
       return RaftServerStatus.LEADER_AND_NOT_READY;

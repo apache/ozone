@@ -61,7 +61,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ message, onRegenerate }) 
             <div className="message-text">{message.text}</div>
           ) : (
             <div className="message-markdown">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={['img']}>
                 {message.text}
               </ReactMarkdown>
             </div>

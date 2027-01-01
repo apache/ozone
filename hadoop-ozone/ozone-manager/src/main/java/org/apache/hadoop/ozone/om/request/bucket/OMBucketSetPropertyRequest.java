@@ -34,6 +34,7 @@ import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.common.BekInfoUtils;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
+import org.apache.hadoop.ozone.om.OzoneConfigUtil;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
@@ -79,14 +80,30 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
   @Override
   public OMRequest preExecute(OzoneManager ozoneManager)
       throws IOException {
+    final OMRequest omRequest = super.preExecute(ozoneManager);
+
     long modificationTime = Time.now();
     OzoneManagerProtocolProtos.SetBucketPropertyRequest.Builder
-        setBucketPropertyRequestBuilder = getOmRequest()
+        setBucketPropertyRequestBuilder = omRequest
         .getSetBucketPropertyRequest().toBuilder()
         .setModificationTime(modificationTime);
 
     BucketArgs bucketArgs =
-        getOmRequest().getSetBucketPropertyRequest().getBucketArgs();
+        omRequest.getSetBucketPropertyRequest().getBucketArgs();
+
+    if (bucketArgs.hasDefaultReplicationConfig()) {
+      OzoneConfigUtil.toDefaultReplicationConfig(bucketArgs.getDefaultReplicationConfig());
+    }
+
+    if (ozoneManager.getAclsEnabled()) {
+      try {
+        checkAclPermission(ozoneManager, bucketArgs.getVolumeName(), bucketArgs.getBucketName());
+      } catch (IOException ex) {
+        markForAudit(ozoneManager.getAuditLogger(), buildAuditMessage(OMAction.UPDATE_BUCKET,
+            OmBucketArgs.getFromProtobuf(bucketArgs).toAuditMap(), ex, omRequest.getUserInfo()));
+        throw ex;
+      }
+    }
 
     if (bucketArgs.hasBekInfo()) {
       KeyProviderCryptoExtension kmsProvider = ozoneManager.getKmsProvider();
@@ -97,9 +114,8 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
       setBucketPropertyRequestBuilder.setBucketArgs(bucketArgsBuilder.build());
     }
 
-    return getOmRequest().toBuilder()
+    return omRequest.toBuilder()
         .setSetBucketPropertyRequest(setBucketPropertyRequestBuilder)
-        .setUserInfo(getUserInfo())
         .build();
   }
 
@@ -117,7 +133,7 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
     omMetrics.incNumBucketUpdates();
 
     BucketArgs bucketArgs = setBucketPropertyRequest.getBucketArgs();
-    OmBucketArgs omBucketArgs = OmBucketArgs.getFromProtobuf(bucketArgs);
+    OmBucketArgs omBucketArgs = null;
 
     String volumeName = bucketArgs.getVolumeName();
     String bucketName = bucketArgs.getBucketName();
@@ -132,10 +148,11 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
     boolean acquiredBucketLock = false, success = true;
     OMClientResponse omClientResponse = null;
     try {
-      // check Acl
-      if (ozoneManager.getAclsEnabled()) {
-        checkAclPermission(ozoneManager, volumeName, bucketName);
+      // Parse here, so that an invalid replication config fails the request
+      if (bucketArgs.hasDefaultReplicationConfig()) {
+        OzoneConfigUtil.toDefaultReplicationConfig(bucketArgs.getDefaultReplicationConfig());
       }
+      omBucketArgs = OmBucketArgs.getFromProtobuf(bucketArgs);
 
       // acquire lock.
       mergeOmLockDetails(omMetadataManager.getLock().acquireWriteLock(
@@ -233,7 +250,7 @@ public class OMBucketSetPropertyRequest extends OMClientRequest {
 
     // Performing audit logging outside of the lock.
     markForAudit(auditLogger, buildAuditMessage(OMAction.UPDATE_BUCKET,
-        omBucketArgs.toAuditMap(), exception, userInfo));
+        omBucketArgs == null ? null : omBucketArgs.toAuditMap(), exception, userInfo));
 
     // return response.
     if (success) {

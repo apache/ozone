@@ -20,12 +20,15 @@ package org.apache.hadoop.hdds.utils.db;
 import java.io.File;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
 import org.apache.hadoop.hdds.utils.MetadataKeyFilters.KeyPrefixFilter;
 import org.apache.hadoop.hdds.utils.db.RocksDatabase.ColumnFamily;
 import org.apache.hadoop.util.Time;
+import org.rocksdb.ByteBufferGetStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -122,8 +125,30 @@ class RDBTable implements Table<byte[], byte[]> {
     return db.get(family, key);
   }
 
+  @Override
+  public List<byte[]> multiGetSkipCache(List<byte[]> keys) throws RocksDatabaseException {
+    if (keys == null || keys.isEmpty()) {
+      return Collections.emptyList();
+    }
+    for (byte[] ignored : keys) {
+      rdbMetrics.incNumDBKeyGets();
+    }
+    return db.multiGet(family, keys);
+  }
+
   Integer get(ByteBuffer key, ByteBuffer outValue) throws RocksDatabaseException {
     return db.get(family, key, outValue);
+  }
+
+  List<ByteBufferGetStatus> multiGetSkipCache(List<ByteBuffer> keys, List<ByteBuffer> values)
+      throws RocksDatabaseException {
+    if (keys == null || keys.isEmpty()) {
+      return Collections.emptyList();
+    }
+    for (ByteBuffer ignored : keys) {
+      rdbMetrics.incNumDBKeyGets();
+    }
+    return db.multiGet(family, keys, values);
   }
 
   /**
@@ -220,14 +245,37 @@ class RDBTable implements Table<byte[], byte[]> {
   @Override
   public KeyValueIterator<byte[], byte[]> iterator(byte[] prefix, IteratorType type)
       throws RocksDatabaseException {
-    return new RDBStoreByteArrayIterator(db.newIterator(family, false), this,
-        prefix, type);
+    return new RDBStoreByteArrayIterator(db.newIterator(family, false, prefixUpperBound(prefix)), this, prefix, type);
   }
 
   KeyValueIterator<CodecBuffer, CodecBuffer> iterator(
       CodecBuffer prefix, IteratorType type) throws RocksDatabaseException {
-    return new RDBStoreCodecBufferIterator(db.newIterator(family, false),
-        this, prefix, type);
+    final byte[] upperBound = prefix == null ? null : prefixUpperBound(toArray(prefix.asReadOnlyByteBuffer()));
+    return new RDBStoreCodecBufferIterator(db.newIterator(family, false, upperBound), this, prefix, type);
+  }
+
+  /**
+   * @return the smallest key greater than every key starting with the given prefix,
+   *         or null if there is no such key (null, empty or all 0xFF prefix).
+   */
+  static byte[] prefixUpperBound(byte[] prefix) {
+    if (prefix == null) {
+      return null;
+    }
+    for (int i = prefix.length - 1; i >= 0; i--) {
+      if (prefix[i] != (byte) 0xFF) {
+        final byte[] upperBound = Arrays.copyOf(prefix, i + 1);
+        upperBound[i]++;
+        return upperBound;
+      }
+    }
+    return null;
+  }
+
+  private static byte[] toArray(ByteBuffer buffer) {
+    final byte[] array = new byte[buffer.remaining()];
+    buffer.get(array);
+    return array;
   }
 
   boolean isClosed() {
@@ -298,12 +346,16 @@ class RDBTable implements Table<byte[], byte[]> {
       if (startKey == null) {
         it.seekToFirst();
       } else {
+        // seek() positions the iterator and returns the landing entry without
+        // consuming it, so the loop below still starts from startKey. Comparing
+        // the landing key to startKey avoids a separate point-get just to check
+        // that startKey exists.
+        final KeyValue<byte[], byte[]> seeked = it.seek(startKey);
         if ((prefix == null || startKey.length > prefix.length)
-            && get(startKey) == null) {
-          // Key not found, return empty list
+            && (seeked == null || !Arrays.equals(seeked.getKey(), startKey))) {
+          // start key not found, return empty list
           return result;
         }
-        it.seek(startKey);
       }
 
       while (it.hasNext() && result.size() < count) {

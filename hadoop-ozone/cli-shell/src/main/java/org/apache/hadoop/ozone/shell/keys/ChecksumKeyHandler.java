@@ -21,6 +21,7 @@ import static org.apache.hadoop.ozone.client.OzoneClientUtils.getFileChecksumWit
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import java.io.IOException;
+import org.apache.commons.codec.binary.Hex;
 import org.apache.hadoop.fs.FileChecksum;
 import org.apache.hadoop.hdds.scm.OzoneClientConfig;
 import org.apache.hadoop.ozone.client.OzoneBucket;
@@ -59,8 +60,9 @@ public class ChecksumKeyHandler extends KeyHandler {
   protected FileChecksum getFileChecksum(OzoneVolume vol, OzoneBucket bucket,
       String keyName, long dataSize, ClientProtocol clientProxy)
       throws IOException {
-    return getFileChecksumWithCombineMode(vol, bucket, keyName, dataSize, mode,
-        clientProxy);
+    // LookupKey, not LookupFile: the CLI must keep working on OBJECT_STORE buckets.
+    return getFileChecksumWithCombineMode(vol.getName(), bucket.getName(), keyName, dataSize, mode,
+        clientProxy, false);
   }
 
   /**
@@ -91,8 +93,7 @@ public class ChecksumKeyHandler extends KeyHandler {
           name, dataSize, client.getObjectStore().getClientProxy());
 
       this.algorithm = fileChecksum.getAlgorithmName();
-      this.checksum = javax.xml.bind.DatatypeConverter.printHexBinary(
-          fileChecksum.getBytes());
+      this.checksum = Hex.encodeHexString(fileChecksum.getBytes(), false);
     }
   }
 }

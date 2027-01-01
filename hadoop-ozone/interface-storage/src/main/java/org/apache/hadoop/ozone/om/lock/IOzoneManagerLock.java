@@ -31,6 +31,8 @@ public interface IOzoneManagerLock {
 
   OMLockDetails acquireReadLock(Resource resource, String key1, String key2);
 
+  OMLockDetails acquireReadLock(Resource resource, String key1, String key2, String key3);
+
   OMLockDetails acquireReadLock(Resource resource, String... keys);
 
   OMLockDetails acquireReadLocks(Resource resource, Iterable<String[]> keys);
@@ -39,6 +41,8 @@ public interface IOzoneManagerLock {
   OMLockDetails acquireWriteLock(Resource resource, String key);
 
   OMLockDetails acquireWriteLock(Resource resource, String key1, String key2);
+
+  OMLockDetails acquireWriteLock(Resource resource, String key1, String key2, String key3);
 
   OMLockDetails acquireWriteLock(Resource resource, String... keys);
 
@@ -56,6 +60,8 @@ public interface IOzoneManagerLock {
 
   OMLockDetails releaseWriteLock(Resource resource, String key1, String key2);
 
+  OMLockDetails releaseWriteLock(Resource resource, String key1, String key2, String key3);
+
   OMLockDetails releaseWriteLock(Resource resource, String... keys);
 
   OMLockDetails releaseWriteLocks(Resource resource, Iterable<String[]> keys);
@@ -66,6 +72,8 @@ public interface IOzoneManagerLock {
   OMLockDetails releaseReadLock(Resource resource, String key);
 
   OMLockDetails releaseReadLock(Resource resource, String key1, String key2);
+
+  OMLockDetails releaseReadLock(Resource resource, String key1, String key2, String key3);
 
   OMLockDetails releaseReadLock(Resource resource, String... keys);
 

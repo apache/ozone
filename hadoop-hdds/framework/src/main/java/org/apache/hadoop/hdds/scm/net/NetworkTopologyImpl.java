@@ -796,7 +796,10 @@ public class NetworkTopologyImpl implements NetworkTopology {
     // Sort weights for the nodes array
     int[] costs = new int[activeLen];
     for (int i = 0; i < activeLen; i++) {
-      costs[i] = getDistanceCost(reader, nodes.get(i));
+      final N node = nodes.get(i);
+      costs[i] = reader.getParent() != null && node.getParent() != null
+          ? getDistanceCost(reader, node)
+          : getDistanceCostByLocation(reader, node);
     }
     // Add cost/node pairs to a TreeMap to sort
     NavigableMap<Integer, List<N>> tree = new TreeMap<>();
@@ -821,6 +824,39 @@ public class NetworkTopologyImpl implements NetworkTopology {
       LOG.debug("Sorted datanodes {} for client {}, result: {}", nodes, reader, ret);
     }
     return ret;
+  }
+
+  /**
+   * Distance cost for a node that is not linked into the tree, such as a datanode deserialized
+   * from RPC, computed from network locations and the schema's per-level costs, like HDFS
+   * {@code NetworkTopology#getWeightUsingNetworkLocation}. As in {@link #getDistanceCost(Node, Node)},
+   * the nodes may be at different levels: each adds the cost of its ancestors, from its parent up to
+   * the common ancestor. Inner nodes take their level's schema cost, so this equals
+   * {@link #getDistanceCost(Node, Node)} for linked nodes, without the lock.
+   */
+  private int getDistanceCostByLocation(Node reader, Node node) {
+    if (Objects.equals(node, reader)) {
+      return 0;
+    }
+    final String readerLocation = reader.getNetworkLocation();
+    final String nodeLocation = node.getNetworkLocation();
+    final int readerParentLevel = NetUtils.locationToDepth(readerLocation);
+    final int nodeParentLevel = NetUtils.locationToDepth(nodeLocation);
+    if (readerParentLevel >= maxLevel || nodeParentLevel >= maxLevel) {
+      LOG.debug("One of the locations {} and {} is outside of network topology", readerLocation, nodeLocation);
+      return Integer.MAX_VALUE;
+    }
+    final int commonLevel = NetConstants.ROOT_LEVEL + NetUtils.countCommonComponents(readerLocation, nodeLocation);
+    return getCostOfLevels(commonLevel, readerParentLevel) + getCostOfLevels(commonLevel, nodeParentLevel);
+  }
+
+  /** @return the sum of the schema costs of the levels from fromLevel to toLevel, inclusive. */
+  private int getCostOfLevels(int fromLevel, int toLevel) {
+    int cost = 0;
+    for (int level = fromLevel; level <= toLevel; level++) {
+      cost += schemaManager.getCost(level);
+    }
+    return cost;
   }
 
   /**

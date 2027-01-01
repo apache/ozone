@@ -24,8 +24,10 @@ import static org.apache.hadoop.hdds.protocol.MockDatanodeDetails.randomDatanode
 import static org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Type.ReadChunk;
 import static org.apache.hadoop.hdds.scm.protocolPB.ContainerCommandResponseBuilders.getReadChunkResponse;
 import static org.apache.hadoop.ozone.container.ContainerTestHelper.getDummyCommandRequestProto;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -43,6 +45,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.UUID;
 import org.apache.commons.lang3.RandomUtils;
+import org.apache.hadoop.hdds.HDDSVersion;
 import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.fs.SpaceUsageSource;
@@ -111,6 +114,10 @@ public class TestContainerUtils {
   public void testDatanodeIDPersistent(@TempDir File tempDir) throws Exception {
     // Generate IDs for testing
     DatanodeDetails id1 = randomDatanodeDetails();
+    // `randomDatanodeDetails()` populates the current version to SOFTWARE_VERSION by default.
+    // Datanodes do not populate this value when persisting the proto, only when sending it over the wire,
+    // so override the setter to the default value to match what Datanodes actually persist internally.
+    id1.setCurrentVersion(HDDSVersion.DEFAULT_VERSION);
     try (MockedStatic<InetAddress> mockedStaticInetAddress = mockStatic(InetAddress.class)) {
       InetAddress mockedInetAddress = mock(InetAddress.class);
       mockedStaticInetAddress.when(() -> InetAddress.getByName(id1.getHostName()))
@@ -152,7 +159,7 @@ public class TestContainerUtils {
       }
       assertDetailsEquals(id1, ContainerUtils.readDatanodeDetailsFrom(protoFile, conf));
 
-      id1.setInitialVersion(1);
+      id1.setInitialVersion(HDDSVersion.SEPARATE_RATIS_PORTS_AVAILABLE);
       assertWriteRead(tempDir, id1);
     }
   }
@@ -194,6 +201,23 @@ public class TestContainerUtils {
     assertEquals(datanodeUuid, finalDetails.getUuidString());
   }
 
+  @Test
+  public void failedRewriteKeepsDatanodeIdFile(@TempDir File tempDir) throws IOException {
+    DatanodeDetails details = randomDatanodeDetails();
+    details.setCurrentVersion(HDDSVersion.DEFAULT_VERSION);
+    details.setPersistedOpState(HddsProtos.NodeOperationalState.IN_MAINTENANCE);
+    File file = new File(tempDir, "datanode.id");
+    ContainerUtils.writeDatanodeDetailsTo(details, file, conf);
+
+    DatanodeDetails failing = mock(DatanodeDetails.class);
+    IllegalStateException failure = new IllegalStateException("injected");
+    when(failing.getUuidString()).thenThrow(failure);
+
+    assertSame(failure, assertThrows(IllegalStateException.class,
+        () -> ContainerUtils.writeDatanodeDetailsTo(failing, file, conf)));
+    assertDetailsEquals(details, ContainerUtils.readDatanodeDetailsFrom(file, conf));
+  }
+
   private void assertWriteRead(@TempDir File tempDir,
       DatanodeDetails details) throws IOException {
     // Write a single ID to the file and read it out
@@ -203,7 +227,20 @@ public class TestContainerUtils {
     DatanodeDetails read = ContainerUtils.readDatanodeDetailsFrom(file, conf);
 
     assertDetailsEquals(details, read);
-    assertEquals(details.getCurrentVersion(), read.getCurrentVersion());
+    // currentVersion is updated by SCM for clients to consume. When unset for cases like persisting to the datanode,
+    // it should return DEFAULT_VERSION. This is an in-memory placeholder which is not written to the file.
+    assertEquals(HDDSVersion.DEFAULT_VERSION, read.getCurrentVersion());
+  }
+
+  @Test
+  public void writtenYamlOmitsCurrentVersion(@TempDir File tempDir) throws IOException {
+    DatanodeDetails details = randomDatanodeDetails();
+    details.setCurrentVersion(HDDSVersion.SOFTWARE_VERSION);
+    File file = new File(tempDir, "no-current-version.id");
+    ContainerUtils.writeDatanodeDetailsTo(details, file, conf);
+
+    String yaml = new String(Files.readAllBytes(file.toPath()), UTF_8);
+    assertThat(yaml).doesNotContain("currentVersion");
   }
 
   private void assertWriteReadWithChangedIpAddress(@TempDir File tempDir,

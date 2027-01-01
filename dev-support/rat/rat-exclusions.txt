@@ -24,6 +24,7 @@ CONTRIBUTING.md
 README.md
 SECURITY.md
 THREAT_MODEL.md
+licenses/**
 
 # hadoop-hdds/interface-client
 src/main/resources/proto.lock
@@ -50,10 +51,6 @@ src/test/resources/additionalfields.container
 src/test/resources/incorrect.checksum.container
 src/test/resources/incorrect.container
 src/test/resources/test.db.ini
-
-# hadoop-hdds/docs
-**/themes/ozonedoc/**
-static/slides/*
 
 # hadoop-ozone/dist
 **/.ssh/id_rsa*

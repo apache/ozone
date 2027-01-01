@@ -30,10 +30,12 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.client.DefaultReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -53,6 +55,7 @@ import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
+import org.apache.hadoop.ozone.om.snapshot.diff.SnapshotDiffValueParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -155,6 +158,48 @@ public final class OMFileRequest {
   }
 
   /**
+   * Verify om directory result.
+   *
+   * @param keyName           key name
+   * @param isOverWrite       flag represents whether file can be overwritten
+   * @param omDirectoryResult directory result
+   * @throws OMException NOT_A_FILE if a directory exists at the key or a file exists in its parent path,
+   *     FILE_ALREADY_EXISTS if a file exists at the key and isOverWrite is false
+   */
+  public static void checkDirectoryResult(String keyName, boolean isOverWrite,
+      OMDirectoryResult omDirectoryResult) throws OMException {
+    if (omDirectoryResult == OMDirectoryResult.FILE_EXISTS) {
+      if (!isOverWrite) {
+        throw new OMException("File " + keyName + " already exists",
+            OMException.ResultCodes.FILE_ALREADY_EXISTS);
+      }
+    } else if (omDirectoryResult == OMDirectoryResult.DIRECTORY_EXISTS) {
+      throw new OMException("Can not write to directory: " + keyName,
+          OMException.ResultCodes.NOT_A_FILE);
+    } else if (omDirectoryResult == OMDirectoryResult.FILE_EXISTS_IN_GIVENPATH) {
+      throw new OMException(
+          "Can not create file: " + keyName + " as there " +
+              "is already file in the given path",
+          OMException.ResultCodes.NOT_A_FILE);
+    }
+  }
+
+  /**
+   * Reads only the objectID of the directory stored under the given directory table key, without
+   * materializing an {@link OmDirectoryInfo}. The path walks below need each parent directory's
+   * objectID, but a full read also decodes and rebuilds the ACL list, the metadata map and the
+   * timestamps, which they discard.
+   *
+   * @return the directory's objectID, or null if there is no directory under that key.
+   */
+  private static Long getDirObjectId(OMMetadataManager omMetadataManager, String dbNodeName)
+      throws IOException {
+    return omMetadataManager.getDirectoryTable().getProjected(dbNodeName,
+        OmDirectoryInfo::getObjectID,
+        SnapshotDiffValueParser::parseDirectoryInfoObjectId);
+  }
+
+  /**
    * Verify any dir/key exist in the given path in the specified
    * volume/bucket by iterating through directory table.
    *
@@ -190,6 +235,9 @@ public final class OMFileRequest {
     // Get parent all acls including ACCESS and DEFAULT acls
     // The logic of specific inherited acl should be when creating dir/file
     List<OzoneAcl> acls = omBucketInfo.getAcls();
+    // Directory table key of the deepest existing directory on the path, i.e. the one the ACLs above
+    // are replaced with below; null means the path has no such directory and the bucket ACLs apply.
+    String aclParentDbKey = null;
 
     long lastKnownParentId = omBucketInfo.getObjectID();
     StringBuilder dbDirName = new StringBuilder(); // absolute path for trace logs
@@ -216,14 +264,14 @@ public final class OMFileRequest {
       // 3. Add 'sub-dir' to missing parents list
       String dbNodeName = omMetadataManager.getOzonePathKey(volumeId, bucketId,
               lastKnownParentId, fileName);
-      OmDirectoryInfo omDirInfo = omMetadataManager.getDirectoryTable().
-              get(dbNodeName);
-      if (omDirInfo != null) {
-        dbDirName.append(omDirInfo.getName()).append(OzoneConsts.OZONE_URI_DELIMITER);
+      final Long dirObjectId = getDirObjectId(omMetadataManager, dbNodeName);
+      if (dirObjectId != null) {
+        // dbNodeName ends with the directory's name, so fileName is what the stored name field holds.
+        dbDirName.append(fileName).append(OzoneConsts.OZONE_URI_DELIMITER);
         if (elements.hasNext()) {
           result = OMDirectoryResult.DIRECTORY_EXISTS_IN_GIVENPATH;
-          lastKnownParentId = omDirInfo.getObjectID();
-          acls = omDirInfo.getAcls();
+          lastKnownParentId = dirObjectId;
+          aclParentDbKey = dbNodeName;
           continue;
         } else {
           // Checked all the sub-dirs till the leaf node.
@@ -256,6 +304,15 @@ public final class OMFileRequest {
 
     LOG.trace("verifyFiles/Directories in Path : /{}/{}/{} : {}",
         volumeName, bucketName, keyName, result);
+
+    // Inherited ACLs come from the deepest existing directory on the path, so they are read once here
+    // instead of on every segment of the walk above.
+    if (aclParentDbKey != null) {
+      OmDirectoryInfo aclParent = omMetadataManager.getDirectoryTable().get(aclParentDbKey);
+      if (aclParent != null) {
+        acls = aclParent.getAcls();
+      }
+    }
 
     if (result == OMDirectoryResult.FILE_EXISTS_IN_GIVENPATH || result ==
             OMDirectoryResult.FILE_EXISTS) {
@@ -676,24 +733,33 @@ public final class OMFileRequest {
       String dbNodeName = omMetadataMgr.getOzonePathKey(
               volumeId, omBucketInfo.getObjectID(),
               lastKnownParentId, fileName);
-      omDirInfo = omMetadataMgr.getDirectoryTable().get(dbNodeName);
 
-      if (omDirInfo != null) {
-        lastKnownParentId = omDirInfo.getObjectID();
-      } else if (!elements.hasNext() &&
-          (!keyName.endsWith(PATH_SEPARATOR_STR))) {
-        // If the requested keyName contains "/" at the end then we need to
-        // just check the directory table.
+      if (elements.hasNext()) {
+        // Intermediate path component: only its objectID is needed to resolve the next one.
+        final Long dirObjectId = getDirObjectId(omMetadataMgr, dbNodeName);
+        if (dirObjectId == null) {
+          // Missing intermediate directory and just return null;
+          // key not found in DB
+          return null;
+        }
+        lastKnownParentId = dirObjectId;
+        continue;
+      }
+
+      // Last path component: the whole directory is returned to the caller, so read it in full.
+      omDirInfo = omMetadataMgr.getDirectoryTable().get(dbNodeName);
+      if (omDirInfo == null) {
+        if (keyName.endsWith(PATH_SEPARATOR_STR)) {
+          // If the requested keyName contains "/" at the end then we need to
+          // just check the directory table.
+          return null;
+        }
         // reached last path component. Check file exists for the given path.
         OmKeyInfo omKeyInfo = OMFileRequest.getOmKeyInfoFromFileTable(false,
                 omMetadataMgr, dbNodeName, keyName);
         if (omKeyInfo != null) {
           return new OzoneFileStatus(omKeyInfo, scmBlockSize, false);
         }
-      } else {
-        // Missing intermediate directory and just return null;
-        // key not found in DB
-        return null;
       }
     }
 
@@ -855,12 +921,31 @@ public final class OMFileRequest {
   public static boolean hasChildren(OmKeyInfo omKeyInfo,
                                     OMMetadataManager metaMgr)
       throws IOException {
-    return checkSubDirectoryExists(omKeyInfo, metaMgr) ||
-        checkSubFileExists(omKeyInfo, metaMgr);
+    return hasChildren(omKeyInfo, metaMgr, Collections.emptySet());
   }
 
-  private static boolean checkSubDirectoryExists(OmKeyInfo omKeyInfo,
-      OMMetadataManager metaMgr) throws IOException {
+  /** Checks an FSO directory using the batch's cached children and the DB, ignoring deletedPaths in the DB. */
+  public static boolean hasChildren(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr, long volumeId, long bucketId,
+      Map<Long, Set<Long>> cachedChildren, Set<String> deletedPaths) throws IOException {
+    final long objectId = omKeyInfo.getObjectID();
+    final Set<Long> children = cachedChildren.get(objectId);
+    if (children != null && !children.isEmpty()) {
+      return true;
+    }
+    final String seekInDB = metaMgr.getOzonePathKey(volumeId, bucketId, objectId, "");
+    return hasSubDirectoryInDB(metaMgr.getDirectoryTable(), seekInDB, objectId, deletedPaths)
+        || hasSubFileInDB(metaMgr.getFileTable(), seekInDB, objectId, deletedPaths);
+  }
+
+  /** Ignore FSO paths already deleted by earlier entries in the batch but still visible in the cache and DB. */
+  public static boolean hasChildren(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr, Set<String> deletedPaths)
+      throws IOException {
+    return checkSubDirectoryExists(omKeyInfo, metaMgr, deletedPaths) ||
+        checkSubFileExists(omKeyInfo, metaMgr, deletedPaths);
+  }
+
+  private static boolean checkSubDirectoryExists(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr,
+      Set<String> deletedPaths) throws IOException {
     // Check all dirTable cache for any sub paths.
     Table dirTable = metaMgr.getDirectoryTable();
     Iterator<Map.Entry<CacheKey<String>, CacheValue<OmDirectoryInfo>>>
@@ -873,8 +958,8 @@ public final class OMFileRequest {
       if (cacheOmDirInfo == null) {
         continue;
       }
-      if (isImmediateChild(cacheOmDirInfo.getParentObjectID(),
-              omKeyInfo.getObjectID())) {
+      if (isImmediateChild(cacheOmDirInfo.getParentObjectID(), omKeyInfo.getObjectID()) &&
+          !deletedPaths.contains(cacheOmDirInfo.getPath())) {
         return true; // found a sub path directory
       }
     }
@@ -885,6 +970,11 @@ public final class OMFileRequest {
     // Check dirTable entries for any sub paths.
     String seekDirInDB = metaMgr.getOzonePathKey(volumeId, bucketId,
             omKeyInfo.getObjectID(), "");
+    return hasSubDirectoryInDB(metaMgr.getDirectoryTable(), seekDirInDB, omKeyInfo.getObjectID(), deletedPaths);
+  }
+
+  private static boolean hasSubDirectoryInDB(Table<String, OmDirectoryInfo> dirTable, String seekDirInDB,
+      long parentId, Set<String> deletedPaths) throws IOException {
     try (TableIterator<String, ? extends
         Table.KeyValue<String, OmDirectoryInfo>>
             iterator = dirTable.iterator(seekDirInDB)) {
@@ -893,17 +983,16 @@ public final class OMFileRequest {
         Table.KeyValue<String, OmDirectoryInfo> entry = iterator.next();
         String dbKey = entry.getKey();
         OmDirectoryInfo dirInfo = entry.getValue();
-        boolean isChild = isImmediateChild(dirInfo.getParentObjectID(),
-            omKeyInfo.getObjectID());
+        boolean isChild = isImmediateChild(dirInfo.getParentObjectID(), parentId);
 
         if (!isChild) {
           return false;
         }
 
-        // If child found in DB, check if it's marked as deleted in cache
-        CacheValue<OmDirectoryInfo> cacheValue = dirTable.getCacheValue(new CacheKey<>(dbKey));
-        if (cacheValue != null && cacheValue.getCacheValue() == null) {
-          // Entry is in DB but marked for deletion in cache, ignore it and check next entry
+        // The iterator is a point-in-time view of the DB, so the child may have been deleted since it was opened.
+        // isExist first looks in the cache, where an unflushed delete leaves a marker, and then reads the DB again,
+        // which covers a delete that the double buffer has flushed and evicted from the cache in the meantime.
+        if (deletedPaths.contains(dirInfo.getPath()) || !dirTable.isExist(dbKey)) {
           continue;
         }
 
@@ -914,8 +1003,7 @@ public final class OMFileRequest {
     return false; // no sub paths found
   }
 
-  private static boolean checkSubFileExists(OmKeyInfo omKeyInfo,
-                                            OMMetadataManager metaMgr)
+  private static boolean checkSubFileExists(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr, Set<String> deletedPaths)
       throws IOException {
     BucketLayout bucketLayout =
         getBucketLayout(metaMgr, omKeyInfo.getVolumeName(),
@@ -932,8 +1020,8 @@ public final class OMFileRequest {
       if (cacheOmFileInfo == null) {
         continue;
       }
-      if (isImmediateChild(cacheOmFileInfo.getParentObjectID(),
-              omKeyInfo.getObjectID())) {
+      if (isImmediateChild(cacheOmFileInfo.getParentObjectID(), omKeyInfo.getObjectID()) &&
+          !deletedPaths.contains(cacheOmFileInfo.getPath())) {
         return true; // found a sub path file
       }
     }
@@ -944,6 +1032,11 @@ public final class OMFileRequest {
     // Check fileTable entries for any sub paths.
     String seekFileInDB = metaMgr.getOzonePathKey(volumeId, bucketId,
             omKeyInfo.getObjectID(), "");
+    return hasSubFileInDB(metaMgr.getKeyTable(bucketLayout), seekFileInDB, omKeyInfo.getObjectID(), deletedPaths);
+  }
+
+  private static boolean hasSubFileInDB(Table<String, OmKeyInfo> fileTable, String seekFileInDB, long parentId,
+      Set<String> deletedPaths) throws IOException {
     try (TableIterator<String, Table.KeyValue<String, OmKeyInfo>>
             iterator = fileTable.iterator(seekFileInDB)) {
 
@@ -951,17 +1044,14 @@ public final class OMFileRequest {
         Table.KeyValue<String, OmKeyInfo> entry = iterator.next();
         String dbKey = entry.getKey();
         OmKeyInfo fileInfo = entry.getValue();
-        boolean isChild = isImmediateChild(fileInfo.getParentObjectID(),
-            omKeyInfo.getObjectID());
+        boolean isChild = isImmediateChild(fileInfo.getParentObjectID(), parentId);
 
         if (!isChild) {
           return false;
         }
 
-        // If child found in DB, check if it's marked as deleted in cache
-        CacheValue<OmKeyInfo> cacheValue = fileTable.getCacheValue(new CacheKey<>(dbKey));
-        if (cacheValue != null && cacheValue.getCacheValue() == null) {
-          // Entry is in DB but marked for deletion in cache, ignore it and check next entry
+        // Same as in hasSubDirectoryInDB: the child may have been deleted since the iterator was opened.
+        if (deletedPaths.contains(fileInfo.getPath()) || !fileTable.isExist(dbKey)) {
           continue;
         }
 
@@ -1016,7 +1106,6 @@ public final class OMFileRequest {
     if (StringUtils.isBlank(errMsg)) {
       errMsg = "Failed to find parent directory of " + keyName;
     }
-    OmDirectoryInfo omDirectoryInfo;
     while (pathComponents.hasNext()) {
       String nodeName = pathComponents.next().toString();
       boolean reachedLastPathComponent = !pathComponents.hasNext();
@@ -1025,15 +1114,14 @@ public final class OMFileRequest {
                       lastKnownParentId, nodeName);
 
 
-      omDirectoryInfo = omMetadataManager.
-              getDirectoryTable().get(dbNodeName);
-      if (omDirectoryInfo != null) {
+      final Long dirObjectId = getDirObjectId(omMetadataManager, dbNodeName);
+      if (dirObjectId != null) {
         if (reachedLastPathComponent) {
           throw new OMException("Can not create file: " + keyName +
                   " as there is already directory in the given path",
                   NOT_A_FILE);
         }
-        lastKnownParentId = omDirectoryInfo.getObjectID();
+        lastKnownParentId = dirObjectId;
       } else {
         // One of the sub-dir doesn't exists in DB. Immediate parent should
         // exists for committing the key, otherwise will fail the operation.

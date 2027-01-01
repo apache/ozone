@@ -341,7 +341,7 @@ class TestOzoneManagerHAWithAllRunning extends OzoneManagerHATests {
     OzoneManagerProtocolProtos.OMRequest readRequest =
         OzoneManagerProtocolProtos.OMRequest.newBuilder()
             .setCmdType(OzoneManagerProtocolProtos.Type.ListVolume)
-            .setVersion(ClientVersion.CURRENT_VERSION)
+            .setVersion(ClientVersion.CURRENT.serialize())
             .setClientId(randomUUID().toString())
             .build();
 
@@ -1134,7 +1134,7 @@ class TestOzoneManagerHAWithAllRunning extends OzoneManagerHATests {
       HadoopRpcOMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider =
           OmTestUtil.getFollowerReadFailoverProxyProvider(objectStore);
       assertNotNull(followerReadFailoverProxyProvider);
-      assertTrue(followerReadFailoverProxyProvider.isUseFollowerRead());
+      assertTrue(followerReadFailoverProxyProvider.isOmServiceSupportsFollowerRead());
 
 
       // Trigger write so that the leader failover proxy provider points to the leader
@@ -1142,6 +1142,7 @@ class TestOzoneManagerHAWithAllRunning extends OzoneManagerHATests {
 
       // Get the leader OM node ID
       String leaderOMNodeId = leaderFailoverProxyProvider.getCurrentProxyOMNodeId();
+      OzoneManager leaderOM = getCluster().getOzoneManager(leaderOMNodeId);
 
       // Pick a follower and tigger read so that read failover proxy provider fall back to the leader-only read
       // on encountering OMNotLeaderException
@@ -1154,15 +1155,13 @@ class TestOzoneManagerHAWithAllRunning extends OzoneManagerHATests {
       }
       assertNotNull(followerOMNodeId);
       followerReadFailoverProxyProvider.changeInitialProxyForTest(followerOMNodeId);
+      long previousVolumeInfos = leaderOM.getMetrics().getNumVolumeInfos();
       objectStore.getVolume(volumeName);
 
       // Client follower read is disabled since it detected that the cluster does not
       // support follower read
-      assertFalse(followerReadFailoverProxyProvider.isUseFollowerRead());
-      OMProxyInfo<OzoneManagerProtocolPB> lastProxy =
-          (OMProxyInfo<OzoneManagerProtocolPB>) followerReadFailoverProxyProvider.getLastProxy();
-      // The last read will be done on the leader
-      assertEquals(leaderFailoverProxyProvider.getCurrentProxyOMNodeId(), lastProxy.getNodeId());
+      assertFalse(followerReadFailoverProxyProvider.isOmServiceSupportsFollowerRead());
+      assertThat(leaderOM.getMetrics().getNumVolumeInfos()).isGreaterThan(previousVolumeInfos);
     } finally {
       IOUtils.closeQuietly(ozoneClient);
     }

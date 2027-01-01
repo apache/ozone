@@ -43,7 +43,6 @@ class RDBStoreCodecBufferIterator extends RDBStoreAbstractIterator<CodecBuffer> 
     this.valueBuffer = new Buffer(
         new CodecBuffer.Capacity(name + "-iterator-value", 4 << 10),
         getType().readValue() ? buffer -> getRocksDBIterator().get().value(buffer) : null);
-    seekToFirst();
   }
 
   void assertOpen() {
@@ -67,12 +66,6 @@ class RDBStoreCodecBufferIterator extends RDBStoreAbstractIterator<CodecBuffer> 
   void seek0(CodecBuffer key) {
     assertOpen();
     getRocksDBIterator().get().seek(key.asReadOnlyByteBuffer());
-  }
-
-  @Override
-  void delete(CodecBuffer key) throws RocksDatabaseException {
-    assertOpen();
-    getRocksDBTable().delete(key.asReadOnlyByteBuffer());
   }
 
   @Override

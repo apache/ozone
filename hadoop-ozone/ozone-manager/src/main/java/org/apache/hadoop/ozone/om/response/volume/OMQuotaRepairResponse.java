@@ -17,29 +17,24 @@
 
 package org.apache.hadoop.ozone.om.response.volume;
 
-import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.BUCKET_TABLE;
-import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.VOLUME_TABLE;
-
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
 import java.util.Map;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
+import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.request.volume.OMQuotaRepairRequest;
-import org.apache.hadoop.ozone.om.response.CleanupTableInfo;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
 
 /**
  * Response for {@link OMQuotaRepairRequest} request.
  */
-@CleanupTableInfo(cleanupTables = {VOLUME_TABLE, BUCKET_TABLE})
 public class OMQuotaRepairResponse extends OMClientResponse {
   private Map<String, OmVolumeArgs> volumeArgsMap;
-  private Map<Pair<String, String>, OmBucketInfo> volBucketInfoMap;
+  private Map<VolumeBucket, OmBucketInfo> volBucketInfoMap;
 
   /**
    * for quota failure response update.
@@ -50,7 +45,7 @@ public class OMQuotaRepairResponse extends OMClientResponse {
 
   public OMQuotaRepairResponse(
       @Nonnull OMResponse omResponse, Map<String, OmVolumeArgs> volumeArgsMap,
-      Map<Pair<String, String>, OmBucketInfo> volBucketInfoMap) {
+      Map<VolumeBucket, OmBucketInfo> volBucketInfoMap) {
     super(omResponse);
     this.volBucketInfoMap = volBucketInfoMap;
     this.volumeArgsMap = volumeArgsMap;
@@ -65,7 +60,8 @@ public class OMQuotaRepairResponse extends OMClientResponse {
               omBucketInfo.getBucketName()), omBucketInfo);
     }
     for (OmVolumeArgs volArgs : volumeArgsMap.values()) {
-      metadataManager.getVolumeTable().putWithBatch(batchOp, volArgs.getVolume(), volArgs);
+      metadataManager.getVolumeTable().putWithBatch(batchOp,
+          metadataManager.getVolumeKey(volArgs.getVolume()), volArgs);
     }
   }
 }

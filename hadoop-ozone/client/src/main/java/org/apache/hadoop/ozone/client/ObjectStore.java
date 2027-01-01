@@ -21,9 +21,12 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Strings;
 import java.io.IOException;
 import java.net.URI;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.crypto.key.KeyProvider;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -35,7 +38,9 @@ import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneFsServerDefaults;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
+import org.apache.hadoop.ozone.om.helpers.AssumeRoleResponseInfo;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.CallerIdentityInfo;
 import org.apache.hadoop.ozone.om.helpers.DeleteTenantState;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.S3SecretValue;
@@ -48,6 +53,7 @@ import org.apache.hadoop.ozone.security.acl.OzoneObj;
 import org.apache.hadoop.ozone.snapshot.CancelSnapshotDiffResponse;
 import org.apache.hadoop.ozone.snapshot.ListSnapshotDiffJobResponse;
 import org.apache.hadoop.ozone.snapshot.ListSnapshotResponse;
+import org.apache.hadoop.ozone.snapshot.SnapshotCountResponse;
 import org.apache.hadoop.ozone.snapshot.SnapshotDiffResponse;
 import org.apache.hadoop.ozone.snapshot.SubmitSnapshotDiffResponse;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -129,14 +135,23 @@ public class ObjectStore {
    * @throws IOException - On failure, throws an exception like Bucket exists.
    */
   public void createS3Bucket(String bucketName) throws IOException {
+    createS3Bucket(bucketName, Collections.emptyMap());
+  }
+
+  /**
+   * Creates an S3 bucket with the given tags.
+   * @param bucketName - S3 bucket Name.
+   * @param tags - S3 tags of the bucket.
+   * @throws IOException - On failure, throws an exception like Bucket exists.
+   */
+  public void createS3Bucket(String bucketName, Map<String, String> tags) throws IOException {
     OzoneVolume volume = getS3Volume();
     // Backwards compatibility:
     // When OM is pre-finalized for the bucket layout feature, it will block
     // the creation of all bucket types except legacy. If OBS bucket creation
     // fails for this reason, retry with legacy bucket layout.
     try {
-      volume.createBucket(bucketName,
-          BucketArgs.newBuilder().setBucketLayout(s3BucketLayout).build());
+      createS3Bucket(volume, bucketName, s3BucketLayout, tags);
     } catch (OMException ex) {
       if (ex.getResult() ==
           OMException.ResultCodes.NOT_SUPPORTED_OPERATION_PRIOR_FINALIZATION) {
@@ -145,12 +160,40 @@ public class ObjectStore {
                 "pre-finalized for bucket layouts. Retrying creation with a " +
                 "{} bucket.",
             s3BucketLayout, fallbackLayout);
-        volume.createBucket(bucketName, BucketArgs.newBuilder()
-            .setBucketLayout(fallbackLayout).build());
+        createS3Bucket(volume, bucketName, fallbackLayout, tags);
       } else {
         throw ex;
       }
     }
+  }
+
+  /**
+   * Creates an S3 bucket with the given layout. Unlike {@link #createS3Bucket(String)}, an explicit layout does not
+   * fall back to {@link BucketLayout#LEGACY} prior to finalization.
+   * @param bucketName - S3 bucket Name.
+   * @param bucketLayout - Layout of the bucket (must not be null).
+   * @throws IOException - On failure, throws an exception like Bucket exists.
+   */
+  public void createS3Bucket(String bucketName, BucketLayout bucketLayout) throws IOException {
+    createS3Bucket(bucketName, bucketLayout, Collections.emptyMap());
+  }
+
+  /**
+   * Creates an S3 bucket with the given layout and tags.
+   * @param bucketName - S3 bucket Name.
+   * @param bucketLayout - Layout of the bucket.
+   * @param tags - S3 tags of the bucket.
+   * @throws IOException - On failure, throws an exception like Bucket exists.
+   */
+  public void createS3Bucket(String bucketName, BucketLayout bucketLayout, Map<String, String> tags)
+      throws IOException {
+    Objects.requireNonNull(bucketLayout, "bucketLayout == null");
+    createS3Bucket(getS3Volume(), bucketName, bucketLayout, tags);
+  }
+
+  private static void createS3Bucket(OzoneVolume volume, String bucketName, BucketLayout bucketLayout,
+      Map<String, String> tags) throws IOException {
+    volume.createBucket(bucketName, BucketArgs.newBuilder().setBucketLayout(bucketLayout).addAllTags(tags).build());
   }
 
   public OzoneBucket getS3Bucket(String bucketName) throws IOException {
@@ -621,6 +664,16 @@ public class ObjectStore {
   }
 
   /**
+   * Get bucket-wise snapshot count distribution from snapshotInfo table.
+   * @param bucketFilter optional filter, accepts either bucket or volume/bucket
+   * @return snapshot counts aggregated by bucket
+   * @throws IOException
+   */
+  public SnapshotCountResponse snapshotCount(String bucketFilter) throws IOException {
+    return proxy.snapshotCount(bucketFilter);
+  }
+
+  /**
    * An Iterator to iterate over {@link OzoneSnapshot} list.
    */
   private final class SnapshotIterator implements Iterator<OzoneSnapshot> {
@@ -743,6 +796,7 @@ public class ObjectStore {
    * @param toSnapshot The name of the ending snapshot
    * @param forceFullDiff request to force full diff, skipping DAG optimization
    * @param disableNativeDiff request to force diff to perform diffs without native lib
+   * @param orderedReport when true, FSO diff reports apply dependency ordering
    * @return the result of submitting snapshot diff job.
    * @throws IOException in case of any exception while generating snapshot diff
    */
@@ -751,10 +805,11 @@ public class ObjectStore {
                                                        String fromSnapshot,
                                                        String toSnapshot,
                                                        boolean forceFullDiff,
-                                                       boolean disableNativeDiff)
+                                                       boolean disableNativeDiff,
+                                                       boolean orderedReport)
       throws IOException {
     return proxy.submitSnapshotDiff(volumeName, bucketName, fromSnapshot, toSnapshot,
-        forceFullDiff, disableNativeDiff);
+        forceFullDiff, disableNativeDiff, orderedReport);
   }
 
   /**
@@ -793,6 +848,40 @@ public class ObjectStore {
       String prevSnapshotDiffJob
   ) throws IOException {
     return new SnapshotDiffJobIterator(volumeName, bucketName, jobStatus, listAllStatus, prevSnapshotDiffJob);
+  }
+
+  /**
+   * Process the AssumeRole operation.
+   *
+   * @param roleArn                 The ARN of the role to assume
+   * @param roleSessionName         The session name (should be unique) for this operation
+   * @param durationSeconds         The duration in seconds for the token validity
+   * @param awsIamSessionPolicy     The AWS IAM JSON session policy
+   * @param requestId               The requestId from the STS endpoint
+   * @return AssumeRoleResponseInfo The AssumeRole response information containing temporary credentials
+   * @throws IOException            if an error occurs during the AssumeRole operation
+   */
+  public AssumeRoleResponseInfo assumeRole(String roleArn, String roleSessionName, int durationSeconds,
+      String awsIamSessionPolicy, String requestId) throws IOException {
+    return proxy.assumeRole(roleArn, roleSessionName, durationSeconds, awsIamSessionPolicy, requestId);
+  }
+
+  /**
+   * Returns the caller identity for the current S3-authenticated request.
+   * @return CallerIdentityInfo containing account, arn, and userId
+   * @throws IOException if an error occurs during the GetCallerIdentity operation
+   */
+  public CallerIdentityInfo getCallerIdentity() throws IOException {
+    return proxy.getCallerIdentity();
+  }
+
+  /**
+   * Revokes STS tokens for the given original access key ID.
+   * @param originalAccessKeyId     The original long-lived access key ID whose STS tokens to revoke
+   * @throws IOException            if an error occurs while revoking the STS token
+   */
+  public void revokeSTSToken(String originalAccessKeyId) throws IOException  {
+    proxy.revokeSTSToken(originalAccessKeyId);
   }
 
   /**

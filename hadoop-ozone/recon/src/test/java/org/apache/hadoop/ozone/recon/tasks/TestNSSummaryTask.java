@@ -19,10 +19,14 @@ package org.apache.hadoop.ozone.recon.tasks;
 
 import static org.apache.hadoop.ozone.OzoneConsts.OM_KEY_PREFIX;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.spy;
 
 import java.io.File;
 import java.io.IOException;
@@ -38,6 +42,8 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.recon.ReconConstants;
 import org.apache.hadoop.ozone.recon.api.types.NSSummary;
 import org.apache.hadoop.ozone.recon.recovery.ReconOMMetadataManager;
+import org.apache.hadoop.ozone.recon.spi.ReconNamespaceSummaryManager;
+import org.apache.hadoop.ozone.recon.tasks.NSSummaryTaskDbEventHandler.ProcessResult;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -380,14 +386,14 @@ public class TestNSSummaryTask extends AbstractNSSummaryTaskTest {
           nSSummaryTask.process(batch, legacySeekOnly);
 
       assertTrue(result.isTaskSuccess());
-      // Each sub-task reports its resume position independently. Legacy was
-      // told to skip the first three stream indices; FSO/OBS consumed from 0.
+      // Each sub-task reports its resume position independently. A sub-task
+      // that succeeds reports the end of the batch, wherever it started from.
       assertNotNull(result.getSubTaskSeekPositions());
-      assertEquals(0, result.getSubTaskSeekPositions()
+      assertEquals(5, result.getSubTaskSeekPositions()
           .get(NSSummaryTask.BucketType.FSO.name()).intValue());
-      assertEquals(3, result.getSubTaskSeekPositions()
+      assertEquals(5, result.getSubTaskSeekPositions()
           .get(NSSummaryTask.BucketType.LEGACY.name()).intValue());
-      assertEquals(0, result.getSubTaskSeekPositions()
+      assertEquals(5, result.getSubTaskSeekPositions()
           .get(NSSummaryTask.BucketType.OBS.name()).intValue());
 
       // FSO/OBS processed from the start; Legacy only picked up the update.
@@ -401,6 +407,46 @@ public class TestNSSummaryTask extends AbstractNSSummaryTaskTest {
           .getNSSummary(BUCKET_THREE_OBJECT_ID).getNumOfFiles());
       assertEquals(KEY_FOUR_SIZE, getReconNamespaceSummaryManager()
           .getNSSummary(BUCKET_THREE_OBJECT_ID).getSizeOfFiles());
+    }
+
+    @Test
+    public void testRetryWithReturnedSeekPositionsDoesNotReapply() throws IOException {
+      // A retry passes the seek positions of the failed attempt. Sub-tasks that
+      // succeeded must not apply their events a second time.
+      OMUpdateEventBatch batch = new OMUpdateEventBatch(Arrays.asList(
+          legacyPutEvent(KEY_FIVE, KEY_FIVE_OBJECT_ID, KEY_FIVE_SIZE),
+          obsPutEvent(KEY_FOUR, KEY_FOUR_OBJECT_ID, KEY_FOUR_SIZE)),
+          0L);
+
+      ReconOmTask.TaskResult result = nSSummaryTask.process(batch, Collections.emptyMap());
+      assertTrue(result.isTaskSuccess());
+      assertTrue(nSSummaryTask.process(batch, result.getSubTaskSeekPositions()).isTaskSuccess());
+
+      assertEquals(2, getReconNamespaceSummaryManager()
+          .getNSSummary(BUCKET_TWO_OBJECT_ID).getNumOfFiles());
+      assertEquals(2, getReconNamespaceSummaryManager()
+          .getNSSummary(BUCKET_THREE_OBJECT_ID).getNumOfFiles());
+    }
+
+    @Test
+    public void testRetryAfterFailedFinalFlushResumesAfterThresholdFlush() throws IOException {
+      // With a flush threshold of 1 the put is committed by a threshold flush, then the final flush fails
+      // before its commit. The failed attempt must report the committed position so the retry skips the put.
+      ReconNamespaceSummaryManager failingManager = spy(getReconNamespaceSummaryManager());
+      doCallRealMethod().doThrow(new IllegalStateException("injected")).when(failingManager)
+          .commitBatchOperation(any());
+      OMUpdateEventBatch batch = new OMUpdateEventBatch(Collections.singletonList(
+          obsPutEvent(KEY_FOUR, KEY_FOUR_OBJECT_ID, KEY_FOUR_SIZE)), 0L);
+
+      ProcessResult result = new NSSummaryTaskWithOBS(failingManager, getReconOMMetadataManager(),
+          1, 5, 20, 2000).processWithOBS(batch, 0);
+      assertFalse(result.success());
+      assertEquals(1, result.seekPosition());
+
+      assertTrue(new NSSummaryTaskWithOBS(getReconNamespaceSummaryManager(), getReconOMMetadataManager(),
+          1, 5, 20, 2000).processWithOBS(batch, result.seekPosition()).success());
+      assertEquals(2, getReconNamespaceSummaryManager()
+          .getNSSummary(BUCKET_THREE_OBJECT_ID).getNumOfFiles());
     }
 
     @Test
@@ -448,6 +494,65 @@ public class TestNSSummaryTask extends AbstractNSSummaryTaskTest {
           .getNSSummary(BUCKET_THREE_OBJECT_ID).getNumOfFiles());
       assertEquals(KEY_THREE_SIZE + KEY_FOUR_SIZE, getReconNamespaceSummaryManager()
           .getNSSummary(BUCKET_THREE_OBJECT_ID).getSizeOfFiles());
+    }
+
+    /**
+     * The Recon OM DB can be ahead of the events being processed, so the key events of a bucket that was emptied
+     * and deleted can be processed after the bucket row is gone.
+     */
+    @Test
+    public void testKeyEventOfDeletedBucketDoesNotFailBatch() throws IOException {
+      String deletedBucket = "deletedbucket";
+      OmKeyInfo keyInfo = buildOmKeyInfo(VOL, deletedBucket, KEY_SIX, KEY_SIX, KEY_SIX_OBJECT_ID, 0L, KEY_SIX_SIZE);
+      OMDBUpdateEvent keyDelete = new OMDBUpdateEvent.OMUpdateEventBuilder<String, OmKeyInfo>()
+          .setKey(getReconOMMetadataManager().getOzoneKey(VOL, deletedBucket, KEY_SIX))
+          .setValue(keyInfo)
+          .setTable(getOmMetadataManager().getKeyTable(getOBSBucketLayout()).getName())
+          .setAction(OMDBUpdateEvent.OMDBUpdateAction.DELETE)
+          .build();
+
+      OMDBUpdateEvent keyPut = obsPutEvent(KEY_FOUR, KEY_FOUR_OBJECT_ID, KEY_FOUR_SIZE);
+      ReconOmTask.TaskResult result =
+          nSSummaryTask.process(new OMUpdateEventBatch(Arrays.asList(keyDelete, keyPut), 0L), Collections.emptyMap());
+
+      assertTrue(result.isTaskSuccess());
+      assertEquals(2, getReconNamespaceSummaryManager().getNSSummary(BUCKET_THREE_OBJECT_ID).getNumOfFiles());
+    }
+
+    /**
+     * Within one OM flush the bucketTable delete reaches Recon before the keyTable delete of the bucket's last key,
+     * so the cached bucket is dropped before the key event looks it up.
+     */
+    @Test
+    public void testKeyEventOfDeletedCachedBucketDoesNotFailBatch() throws IOException {
+      String deletedBucket = "deletedcachedbucket";
+      long deletedBucketObjectId = 900L;
+      ReconOMMetadataManager reconOm = getReconOMMetadataManager();
+      String bucketKey = reconOm.getBucketKey(VOL, deletedBucket);
+      OmBucketInfo bucketInfo = OmBucketInfo.newBuilder().setVolumeName(VOL).setBucketName(deletedBucket)
+          .setObjectID(deletedBucketObjectId).setBucketLayout(getOBSBucketLayout()).build();
+      reconOm.getBucketTable().put(bucketKey, bucketInfo);
+      OmKeyInfo keyInfo =
+          buildOmKeyInfo(VOL, deletedBucket, KEY_SIX, KEY_SIX, KEY_SIX_OBJECT_ID, deletedBucketObjectId, KEY_SIX_SIZE);
+      OMDBUpdateEvent.OMUpdateEventBuilder<String, OmKeyInfo> keyEvent = new OMDBUpdateEvent
+          .OMUpdateEventBuilder<String, OmKeyInfo>()
+          .setKey(reconOm.getOzoneKey(VOL, deletedBucket, KEY_SIX))
+          .setValue(keyInfo)
+          .setTable(reconOm.getKeyTable(getOBSBucketLayout()).getName());
+      OMDBUpdateEvent keyPut = keyEvent.setAction(OMDBUpdateEvent.OMDBUpdateAction.PUT).build();
+      assertTrue(nSSummaryTask.process(new OMUpdateEventBatch(Collections.singletonList(keyPut), 0L),
+          Collections.emptyMap()).isTaskSuccess());
+
+      reconOm.getBucketTable().delete(bucketKey);
+      OMDBUpdateEvent bucketDelete = new OMDBUpdateEvent.OMUpdateEventBuilder<String, OmBucketInfo>()
+          .setKey(bucketKey)
+          .setValue(bucketInfo)
+          .setTable(reconOm.getBucketTable().getName())
+          .setAction(OMDBUpdateEvent.OMDBUpdateAction.DELETE)
+          .build();
+      OMDBUpdateEvent keyDelete = keyEvent.setAction(OMDBUpdateEvent.OMDBUpdateAction.DELETE).build();
+      assertTrue(nSSummaryTask.process(new OMUpdateEventBatch(Arrays.asList(bucketDelete, keyDelete), 0L),
+          Collections.emptyMap()).isTaskSuccess());
     }
 
     private OMDBUpdateEvent fsoDeleteEvent(String fileName, long objectId,
@@ -546,6 +651,10 @@ public class TestNSSummaryTask extends AbstractNSSummaryTaskTest {
     private static final long FIRST_KEY_OBJECT_ID = 101L;
     private static final long SECOND_KEY_OBJECT_ID = 201L;
     private static final long RECREATE_KEY_SIZE = 1024L;
+    private static final long ONE_FLUSH_OLD_BUCKET_OBJECT_ID = 400L;
+    private static final long ONE_FLUSH_NEW_BUCKET_OBJECT_ID = 500L;
+    private static final long REINIT_OLD_BUCKET_OBJECT_ID = 600L;
+    private static final long REINIT_NEW_BUCKET_OBJECT_ID = 700L;
 
     @Test
     public void testBucketCacheInvalidatedOnRecreate() throws IOException {
@@ -617,6 +726,70 @@ public class TestNSSummaryTask extends AbstractNSSummaryTaskTest {
           getReconNamespaceSummaryManager().getNSSummary(OLD_BUCKET_OBJECT_ID);
       assertEquals(1, staleBucketSummary.getNumOfFiles());
       assertEquals(RECREATE_KEY_SIZE, staleBucketSummary.getSizeOfFiles());
+    }
+
+    /**
+     * OM writes a whole double buffer flush in one batch that keeps only the last write per key, so a bucket
+     * deleted and recreated in one flush reaches Recon as a single bucketTable UPDATE.
+     */
+    @Test
+    public void testBucketCacheInvalidatedOnRecreateInOneFlush() throws IOException {
+      ReconOMMetadataManager reconMetadataMgr = getReconOMMetadataManager();
+      String bucketKey = reconMetadataMgr.getBucketKey(VOL, RECREATE_BUCKET);
+      NSSummaryTask task = warmBucketCache(bucketKey, ONE_FLUSH_OLD_BUCKET_OBJECT_ID);
+
+      reconMetadataMgr.getBucketTable().put(bucketKey, buildObsBucketInfo(ONE_FLUSH_NEW_BUCKET_OBJECT_ID));
+      OMDBUpdateEvent bucketUpdate = new OMDBUpdateEvent.OMUpdateEventBuilder<String, OmBucketInfo>()
+          .setKey(bucketKey)
+          .setValue(buildObsBucketInfo(ONE_FLUSH_NEW_BUCKET_OBJECT_ID))
+          .setOldValue(buildObsBucketInfo(ONE_FLUSH_OLD_BUCKET_OBJECT_ID))
+          .setTable(reconMetadataMgr.getBucketTable().getName())
+          .setAction(OMDBUpdateEvent.OMDBUpdateAction.UPDATE)
+          .build();
+      OMDBUpdateEvent keyPut = obsKeyPutEvent(bucketKey, KEY_TWO, ONE_FLUSH_NEW_BUCKET_OBJECT_ID + 1,
+          ONE_FLUSH_NEW_BUCKET_OBJECT_ID);
+      task.process(new OMUpdateEventBatch(Arrays.asList(bucketUpdate, keyPut), 0L), Collections.emptyMap());
+
+      assertSummary(ONE_FLUSH_NEW_BUCKET_OBJECT_ID, 1);
+      assertSummary(ONE_FLUSH_OLD_BUCKET_OBJECT_ID, 1);
+    }
+
+    /**
+     * A rebuild runs on a separate task instance and may cover a bucket delete and recreate whose events are
+     * never delivered, so init() after the rebuild must drop what the live task has cached.
+     */
+    @Test
+    public void testBucketCacheClearedOnInit() throws IOException {
+      ReconOMMetadataManager reconMetadataMgr = getReconOMMetadataManager();
+      String bucketKey = reconMetadataMgr.getBucketKey(VOL, RECREATE_BUCKET);
+      NSSummaryTask task = warmBucketCache(bucketKey, REINIT_OLD_BUCKET_OBJECT_ID);
+
+      reconMetadataMgr.getBucketTable().put(bucketKey, buildObsBucketInfo(REINIT_NEW_BUCKET_OBJECT_ID));
+      task.init();
+      OMDBUpdateEvent keyPut = obsKeyPutEvent(bucketKey, KEY_TWO, REINIT_NEW_BUCKET_OBJECT_ID + 1,
+          REINIT_NEW_BUCKET_OBJECT_ID);
+      task.process(new OMUpdateEventBatch(Collections.singletonList(keyPut), 0L), Collections.emptyMap());
+
+      assertSummary(REINIT_NEW_BUCKET_OBJECT_ID, 1);
+      assertSummary(REINIT_OLD_BUCKET_OBJECT_ID, 1);
+    }
+
+    /** Creates the bucket, then processes one key in it with a new task so that its bucket cache holds it. */
+    private NSSummaryTask warmBucketCache(String bucketKey, long bucketObjectId) throws IOException {
+      getReconOMMetadataManager().getBucketTable().put(bucketKey, buildObsBucketInfo(bucketObjectId));
+      NSSummaryTask task = new NSSummaryTask(getReconNamespaceSummaryManager(),
+          getReconOMMetadataManager(), getOmConfiguration());
+      OMDBUpdateEvent keyPut = obsKeyPutEvent(bucketKey, KEY_ONE, bucketObjectId + 1, bucketObjectId);
+      task.process(new OMUpdateEventBatch(Collections.singletonList(keyPut), 0L), Collections.emptyMap());
+      assertSummary(bucketObjectId, 1);
+      return task;
+    }
+
+    private void assertSummary(long bucketObjectId, int numOfFiles) throws IOException {
+      NSSummary summary = getReconNamespaceSummaryManager().getNSSummary(bucketObjectId);
+      assertNotNull(summary);
+      assertEquals(numOfFiles, summary.getNumOfFiles());
+      assertEquals(numOfFiles * RECREATE_KEY_SIZE, summary.getSizeOfFiles());
     }
 
     private OmBucketInfo buildObsBucketInfo(long objectId) {

@@ -17,28 +17,33 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.ACCESS_DENIED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.parseETag;
+import static org.apache.hadoop.ozone.s3.util.S3Utils.wrapInQuotes;
 
 import java.text.ParseException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.OptionalLong;
+import java.util.List;
+import java.util.Map;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.ResponseBuilder;
 import javax.ws.rs.core.Response.Status;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneKey;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
+import org.apache.hadoop.ozone.s3.signature.SignatureInfo;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.ozone.web.utils.OzoneUtils;
 
 /**
- * Shared parsing and evaluation for S3 conditional request headers.
+ * Shared parsing and evaluation for S3 conditional requests.
  */
 final class S3ConditionalRequest {
 
@@ -61,7 +66,7 @@ final class S3ConditionalRequest {
         S3Consts.IF_UNMODIFIED_SINCE_HEADER),
 
     /**
-     * For CopyObject source validation. Always throws 412 Precondition Failed
+     * For CopyObject and UploadPartCopy source validation. Always throws 412 Precondition Failed
      * when any condition is not met (no 304 responses).
      */
     COPY_SOURCE(
@@ -131,62 +136,72 @@ final class S3ConditionalRequest {
     return null;
   }
 
-  static boolean checkCopySourceModificationTime(Long lastModificationTime,
-      String copySourceIfModifiedSinceStr,
-      String copySourceIfUnmodifiedSinceStr) {
-    long copySourceIfModifiedSince = Long.MIN_VALUE;
-    long copySourceIfUnmodifiedSince = Long.MAX_VALUE;
-
-    OptionalLong modifiedDate =
-        parseAndValidatePastOrPresentDate(copySourceIfModifiedSinceStr);
-    if (modifiedDate.isPresent()) {
-      copySourceIfModifiedSince = modifiedDate.getAsLong();
+  /**
+   * Evaluates If-Range for a GET or HEAD request, see RFC 9110, section 13.1.5. The Range header applies only if
+   * If-Range is absent, or exactly the current ETag of the key, or exactly its Last-Modified if the key has no ETag.
+   *
+   * @return true if the Range header applies, false if it must be ignored
+   * @throws OS3Exception with 403 Access Denied if the request has a signed Range, but an unsigned If-Range
+   */
+  static boolean evaluateIfRange(HttpHeaders headers, SignatureInfo signatureInfo, OzoneKey key) throws OS3Exception {
+    String ifRange = headers.getHeaderString(S3Consts.IF_RANGE_HEADER);
+    if (ifRange == null) {
+      return true;
     }
 
-    OptionalLong unmodifiedDate =
-        parseAndValidatePastOrPresentDate(copySourceIfUnmodifiedSinceStr);
-    if (unmodifiedDate.isPresent()) {
-      copySourceIfUnmodifiedSince = unmodifiedDate.getAsLong();
+    // Like in S3, If-Range must be signed if Range is signed. Otherwise, a presigned URL for a part of an object could
+    // be used to get the full object.
+    String[] signedHeaders = StringUtils.split(signatureInfo.getSignedHeaders(), ';');
+    if (Strings.CI.equalsAny(S3Consts.RANGE_HEADER, signedHeaders)
+        && !Strings.CI.equalsAny(S3Consts.IF_RANGE_HEADER, signedHeaders)) {
+      throw newError(ACCESS_DENIED, key.getName())
+          .withMessage("There were headers present in the request which were not signed: " + S3Consts.IF_RANGE_HEADER);
     }
-    return (copySourceIfModifiedSince <= lastModificationTime)
-        && (lastModificationTime <= copySourceIfUnmodifiedSince);
+
+    // S3 also accepts a weak ETag or a date, but those do not guarantee the same bytes: two versions of a key can have
+    // the same Last-Modified. It counts only for keys without an ETag, e.g. written through ofs. Chrome can add it to
+    // range requests for them, and PDF.js can fail if it gets the whole file instead.
+    String eTag = key.getMetadata().get(OzoneConsts.ETAG);
+    return ifRange.equals(StringUtils.isEmpty(eTag) ? ObjectEndpoint.formatLastModified(key) : wrapInQuotes(eTag));
   }
 
   static WriteConditions parseWriteConditions(HttpHeaders headers,
       String keyPath) throws OS3Exception {
-    String ifNoneMatch = headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER);
-    if (ifNoneMatch != null && StringUtils.isBlank(ifNoneMatch)) {
-      OS3Exception ex = newError(INVALID_REQUEST, keyPath);
-      ex.setErrorMessage("If-None-Match header cannot be empty.");
-      throw ex;
-    }
+    return parseWriteConditions(headers, keyPath, Map.of());
+  }
 
-    String ifMatch = headers.getHeaderString(S3Consts.IF_MATCH_HEADER);
-    if (ifMatch != null && StringUtils.isBlank(ifMatch)) {
-      OS3Exception ex = newError(INVALID_REQUEST, keyPath);
-      ex.setErrorMessage("If-Match header cannot be empty.");
-      throw ex;
-    }
-
-    String trimmedIfNoneMatch = ifNoneMatch == null ? null : ifNoneMatch.trim();
-    String trimmedIfMatch = ifMatch == null ? null : ifMatch.trim();
-
-    if (trimmedIfNoneMatch != null && trimmedIfMatch != null) {
+  static WriteConditions parseWriteConditions(HttpHeaders headers, String keyPath,
+      Map<String, List<String>> signedQuery) throws OS3Exception {
+    String ifNoneMatch = writeCondition(headers, signedQuery, S3Consts.IF_NONE_MATCH_HEADER, keyPath);
+    String ifMatch = writeCondition(headers, signedQuery, S3Consts.IF_MATCH_HEADER, keyPath);
+    if (ifNoneMatch != null && ifMatch != null) {
       OS3Exception ex = newError(INVALID_REQUEST, keyPath);
       ex.setErrorMessage(
           "If-Match and If-None-Match cannot be specified together.");
       throw ex;
     }
 
-    if (trimmedIfNoneMatch != null
-        && !"*".equals(parseETag(trimmedIfNoneMatch))) {
-      OS3Exception ex = newError(INVALID_REQUEST, keyPath);
-      ex.setErrorMessage(
-          "Only If-None-Match: * is supported for conditional put.");
-      throw ex;
-    }
+    return new WriteConditions(ifNoneMatch, ifMatch);
+  }
 
-    return new WriteConditions(trimmedIfNoneMatch, trimmedIfMatch);
+  private static String writeCondition(HttpHeaders headers, Map<String, List<String>> signedQuery, String name,
+      String keyPath) throws OS3Exception {
+    String header = headers.getHeaderString(name);
+    if (header != null && StringUtils.isBlank(header)) {
+      throw newError(INVALID_REQUEST, keyPath).withMessage(name + " header cannot be empty.");
+    }
+    List<String> values = signedQuery.get(name);
+    if (values == null) {
+      return StringUtils.trim(header);
+    }
+    if (values.size() != 1 || StringUtils.isBlank(values.get(0))) {
+      throw newError(INVALID_REQUEST, keyPath).withMessage(name + " must have exactly one non-empty query value.");
+    }
+    String value = values.get(0).trim();
+    if (header != null && !header.trim().equals(value)) {
+      throw newError(INVALID_REQUEST, keyPath).withMessage(name + " header and query parameter must match.");
+    }
+    return value;
   }
 
   static DeleteCondition parseDeleteCondition(HttpHeaders headers, String keyPath)
@@ -200,6 +215,15 @@ final class S3ConditionalRequest {
     return new DeleteCondition(ifMatch);
   }
 
+  /**
+   * Creates the condition for one object of a DeleteObjects request.
+   *
+   * @param eTag the ETag given for the object, null to delete it unconditionally
+   */
+  static DeleteCondition parseDeleteCondition(String eTag) {
+    return new DeleteCondition(eTag);
+  }
+
   private static Response buildNotModifiedResponse(OzoneKey key) {
     ResponseBuilder responseBuilder = Response.status(Status.NOT_MODIFIED);
     ObjectEndpoint.addEntityTagHeader(responseBuilder, key);
@@ -211,6 +235,9 @@ final class S3ConditionalRequest {
     if (headerValue == null) {
       return false;
     }
+
+    // RFC 9110 define: "If the field value is a list of entity tags, the condition is true if any of the listed tags
+    // match the entity tag of the selected representation.". // Not sure if AWS S3 allow it, keep flexibility first.
     for (String candidate : headerValue.split(",")) {
       String parsedCandidate = parseETag(candidate);
       if ("*".equals(parsedCandidate)) {
@@ -224,8 +251,7 @@ final class S3ConditionalRequest {
     return false;
   }
 
-  private static boolean matchesIfModifiedSince(OzoneKey key,
-      String headerValue) {
+  private static boolean matchesIfModifiedSince(OzoneKey key, String headerValue) {
     Instant since = parseConditionalInstant(headerValue);
     if (since == null) {
       return true;
@@ -235,14 +261,12 @@ final class S3ConditionalRequest {
     return lastModified.isAfter(since);
   }
 
-  private static boolean matchesIfUnmodifiedSince(OzoneKey key,
-      String headerValue) {
+  private static boolean matchesIfUnmodifiedSince(OzoneKey key, String headerValue) {
     Instant since = parseConditionalInstant(headerValue);
     if (since == null) {
       return true;
     }
-    Instant lastModified = key.getModificationTime()
-        .truncatedTo(ChronoUnit.SECONDS);
+    Instant lastModified = key.getModificationTime().truncatedTo(ChronoUnit.SECONDS);
     return !lastModified.isAfter(since);
   }
 
@@ -251,31 +275,14 @@ final class S3ConditionalRequest {
       return null;
     }
     try {
-      return Instant.ofEpochMilli(OzoneUtils.formatDate(headerValue))
-          .truncatedTo(ChronoUnit.SECONDS);
+      Instant since = Instant.ofEpochMilli(OzoneUtils.formatDate(headerValue));
+      if (since.isAfter(Instant.now())) {
+        return null;
+      }
+      return since.truncatedTo(ChronoUnit.SECONDS);
     } catch (IllegalArgumentException | ParseException ex) {
       return null;
     }
-  }
-
-  private static OptionalLong parseAndValidatePastOrPresentDate(
-      String ozoneDateStr) {
-    if (ozoneDateStr == null) {
-      return OptionalLong.empty();
-    }
-
-    long ozoneDateInMs;
-    try {
-      ozoneDateInMs = OzoneUtils.formatDate(ozoneDateStr);
-    } catch (ParseException e) {
-      return OptionalLong.empty();
-    }
-
-    long currentDate = System.currentTimeMillis();
-    if (ozoneDateInMs <= currentDate) {
-      return OptionalLong.of(ozoneDateInMs);
-    }
-    return OptionalLong.empty();
   }
 
   static final class WriteConditions {
@@ -289,6 +296,14 @@ final class S3ConditionalRequest {
 
     boolean hasIfNoneMatch() {
       return ifNoneMatch != null;
+    }
+
+    boolean isCreateIfAbsent() {
+      return "*".equals(parseETag(ifNoneMatch));
+    }
+
+    String getExcludedETag() {
+      return isCreateIfAbsent() ? null : parseETag(ifNoneMatch);
     }
 
     boolean hasIfMatch() {

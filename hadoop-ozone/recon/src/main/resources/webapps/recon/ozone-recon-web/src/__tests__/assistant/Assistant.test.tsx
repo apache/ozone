@@ -33,7 +33,8 @@ import {
   mockModels,
   mockModelsError,
   mockChatSuccess,
-  mockChatDelayed
+  mockChatDelayed,
+  mockChatWithImage
 } from '@tests/mocks/assistantMocks/assistantServer';
 import Assistant from '@/v2/pages/assistant/assistant';
 import { vi } from 'vitest';
@@ -128,6 +129,24 @@ describe('Assistant Tests', () => {
       // Table should render
       expect(screen.getByRole('table')).toBeVisible();
     });
+  });
+
+  it('does not render images in markdown responses', async () => {
+    assistantServer.use(mockHealthEnabled, mockModels, mockChatWithImage);
+    render(<WrappedAssistantComponent />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Welcome to Recon AI')).toBeVisible();
+    });
+
+    const input = screen.getByPlaceholderText('Ask Recon AI about your cluster...');
+    await userEvent.type(input, 'Hello');
+    await userEvent.click(screen.getByRole('button', { name: /send/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Cluster summary/)).toBeVisible();
+    });
+    expect(document.querySelector('img[src^="http://example.com"]')).toBeNull();
   });
 
   it('shows error bubble on 503 busy', async () => {

@@ -17,25 +17,72 @@
 
 package org.apache.hadoop.ozone.client.io;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
+import java.lang.management.ThreadMXBean;
+import java.util.Collections;
 import java.util.Map.Entry;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.apache.hadoop.hdds.client.BlockID;
+import org.apache.hadoop.hdds.client.RatisReplicationConfig;
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ChecksumType;
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandResponseProto;
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.GetCommittedBlockLengthResponseProto;
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.PutBlockResponseProto;
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Result;
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Type;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor;
+import org.apache.hadoop.hdds.scm.ContainerClientMetrics;
+import org.apache.hadoop.hdds.scm.OzoneClientConfig;
+import org.apache.hadoop.hdds.scm.StreamBufferArgs;
+import org.apache.hadoop.hdds.scm.XceiverClientFactory;
+import org.apache.hadoop.hdds.scm.XceiverClientReply;
+import org.apache.hadoop.hdds.scm.XceiverClientSpi;
+import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
+import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
+import org.apache.hadoop.ozone.om.helpers.OpenKeySession;
+import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
 import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.event.Level;
 
 /**
@@ -122,4 +169,223 @@ public class TestKeyOutputStream {
     thread2.join();
     thread1.join();
   }
+
+  @Test
+  void testInterruptedCallDoesNotReleasePermit() throws Exception {
+    KeyOutputStreamSemaphore sema1 = new KeyOutputStreamSemaphore(1);
+    KeyOutputStream keyOutputStream = spy(KeyOutputStream.class);
+    when(keyOutputStream.getRequestSemaphore()).thenReturn(sema1);
+    final CountDownLatch inHandleWrite = new CountDownLatch(1);
+    final CountDownLatch finishWrite = new CountDownLatch(1);
+    doAnswer(invocation -> {
+      inHandleWrite.countDown();
+      finishWrite.await();
+      return null;
+    }).when(keyOutputStream).handleWrite(any(), anyInt(), anyLong(), anyBoolean());
+
+    final FutureTask<Void> write1 = newWriteTask(keyOutputStream);
+    final FutureTask<Void> write2 = newWriteTask(keyOutputStream);
+    final FutureTask<Void> write3 = newWriteTask(keyOutputStream);
+    final Thread thread1 = new Thread(write1);
+    final Thread thread2 = new Thread(write2);
+    final Thread thread3 = new Thread(write3);
+    try {
+      // thread1 holds the only permit
+      thread1.start();
+      assertTrue(inHandleWrite.await(5, TimeUnit.SECONDS));
+
+      // thread2 is interrupted while waiting for the permit
+      thread2.start();
+      GenericTestUtils.waitFor(() -> sema1.getQueueLength() == 1, 10, 5000);
+      thread2.interrupt();
+      ExecutionException e = assertThrows(ExecutionException.class, () -> write2.get(5, TimeUnit.SECONDS));
+      assertInstanceOf(InterruptedIOException.class, e.getCause());
+
+      // flush and hsync on an already interrupted thread
+      Thread.currentThread().interrupt();
+      assertThrows(InterruptedIOException.class, keyOutputStream::flush);
+      assertTrue(Thread.interrupted());
+      Thread.currentThread().interrupt();
+      assertThrows(InterruptedIOException.class, keyOutputStream::hsync);
+      assertTrue(Thread.interrupted());
+
+      // thread3 must still wait for the permit held by thread1
+      thread3.start();
+      GenericTestUtils.waitFor(() -> thread3.getState() == Thread.State.WAITING, 10, 5000);
+      assertEquals(1, sema1.getQueueLength(), "writes waiting for the permit");
+    } finally {
+      Thread.interrupted();
+      finishWrite.countDown();
+      thread1.join(5000);
+      thread3.join(5000);
+    }
+    write1.get(5, TimeUnit.SECONDS);
+    write3.get(5, TimeUnit.SECONDS);
+    verify(keyOutputStream, times(2)).handleWrite(any(), anyInt(), anyLong(), anyBoolean());
+  }
+
+  private static FutureTask<Void> newWriteTask(KeyOutputStream keyOutputStream) {
+    return new FutureTask<>(() -> {
+      keyOutputStream.write(new byte[4], 0, 4);
+      return null;
+    });
+  }
+  
+  @Test
+  void testGetCurrentStreamEntryDuringBlockAllocation() throws Exception {
+    CountDownLatch allocationStarted = new CountDownLatch(1);
+    CountDownLatch finishAllocation = new CountDownLatch(1);
+    OzoneManagerProtocol om = mock(OzoneManagerProtocol.class);
+    OmKeyLocationInfo next = new OmKeyLocationInfo.Builder()
+        .setBlockID(new BlockID(1, 2)).setLength(1024)
+        .setPipeline(mock(Pipeline.class)).build();
+    // Pause inside allocateBlock() to keep the pool in the intermediate state.
+    when(om.allocateBlock(any(), anyLong(), any())).thenAnswer(invocation -> {
+      allocationStarted.countDown();
+      assertTrue(finishAllocation.await(10, TimeUnit.SECONDS));
+      return next;
+    });
+    BlockOutputStreamEntryPool pool = new BlockOutputStreamEntryPool(new KeyOutputStream.Builder()
+        .setConfig(new OzoneClientConfig()).setOmClient(om)
+        .setReplicationConfig(RatisReplicationConfig.getInstance(ReplicationFactor.THREE))
+        .setHandler(new OpenKeySession(1, new OmKeyInfo.Builder()
+            .setVolumeName("v").setBucketName("b").setKeyName("k").build(), 0))
+        .setStreamBufferArgs(StreamBufferArgs.Builder.getNewBuilder()
+            .setBufferSize(1024).setBufferFlushSize(1024).setBufferMaxSize(2048).build()));
+    // Add a closed entry so allocateBlockIfNeeded() must advance the index and allocate.
+    BlockOutputStreamEntry closed = mock(BlockOutputStreamEntry.class);
+    when(closed.isClosed()).thenReturn(true);
+    pool.getStreamEntries().add(closed);
+
+    // writer allocates (holds the pool monitor) and the reader does the concurrent lookup (as hsync).
+    FutureTask<BlockOutputStreamEntry> allocation = new FutureTask<>(() -> pool.allocateBlockIfNeeded(false));
+    FutureTask<BlockOutputStreamEntry> read = new FutureTask<>(pool::getCurrentStreamEntry);
+    Thread writer = new Thread(allocation, "block-allocator");
+    Thread reader = new Thread(read, "entry-reader");
+    ThreadMXBean threads = ManagementFactory.getThreadMXBean();
+    writer.start();
+    try {
+      // Wait until the writer is paused inside allocateBlock().
+      assertTrue(allocationStarted.await(5, TimeUnit.SECONDS));
+      reader.start();
+      // Deterministic sync proceed once reader is done or BLOCKED on the pool monitor.
+      GenericTestUtils.waitFor(() -> {
+        ThreadInfo info = threads.getThreadInfo(reader.getId());
+        return read.isDone() || (info != null && info.getThreadState() == Thread.State.BLOCKED
+            && info.getLockOwnerId() == writer.getId()
+            && info.getLockInfo().getIdentityHashCode() == System.identityHashCode(pool));
+      }, 10, 5000);
+    } finally {
+      // Release allocation (appends the entry) and wait for both threads.
+      finishAllocation.countDown();
+      writer.join(5000);
+      reader.join(5000);
+    }
+    assertFalse(writer.isAlive(), "Allocation should complete");
+    assertFalse(reader.isAlive(), "Lookup should complete");
+    // Reader must see the allocated entry, not the intermediate null (fails without the fix).
+    assertSame(allocation.get(5, TimeUnit.SECONDS), read.get(5, TimeUnit.SECONDS),
+        "Reader must not observe the intermediate index before the new entry is added");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"write", "hsync", "close"})
+  void testInterruptedOperationFailsWithoutRetry(String operation) throws Exception {
+    Pipeline pipeline = MockPipeline.createRatisPipeline();
+    XceiverClientSpi client = mock(XceiverClientSpi.class);
+    when(client.getPipeline()).thenReturn(pipeline);
+    when(client.sendCommandAsync(any())).thenAnswer(invocation -> {
+      ContainerCommandRequestProto request = invocation.getArgument(0);
+      ContainerCommandResponseProto.Builder response = ContainerCommandResponseProto.newBuilder()
+          .setResult(Result.SUCCESS).setCmdType(request.getCmdType());
+      if (request.getCmdType() == Type.PutBlock) {
+        response.setPutBlock(PutBlockResponseProto.newBuilder().setCommittedBlockLength(
+            GetCommittedBlockLengthResponseProto.newBuilder()
+                .setBlockID(request.getPutBlock().getBlockData().getBlockID()).setBlockLength(0)));
+      }
+      return new XceiverClientReply(CompletableFuture.completedFuture(response.build()));
+    });
+    // The watch for commit never completes, so the operation blocks.
+    CountDownLatch watchStarted = new CountDownLatch(1);
+    when(client.watchForCommit(anyLong())).thenAnswer(invocation -> {
+      watchStarted.countDown();
+      return new CompletableFuture<>();
+    });
+    XceiverClientFactory clientFactory = mock(XceiverClientFactory.class);
+    when(clientFactory.acquireClient(any())).thenReturn(client);
+    OzoneManagerProtocol om = mock(OzoneManagerProtocol.class);
+
+    OzoneClientConfig config = new OzoneClientConfig();
+    config.setStreamBufferSize(1024);
+    config.setStreamBufferFlushSize(1024);
+    config.setStreamBufferMaxSize(1024);
+    config.setChecksumType(ChecksumType.NONE);
+    RatisReplicationConfig replication = RatisReplicationConfig.getInstance(ReplicationFactor.THREE);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    KeyOutputStream out = new KeyOutputStream.Builder()
+        .setHandler(new OpenKeySession(1, new OmKeyInfo.Builder()
+            .setVolumeName("v").setBucketName("b").setKeyName("k").setReplicationConfig(replication).build(), 0))
+        .setXceiverClientManager(clientFactory)
+        .setOmClient(om)
+        .setOmVersion(OzoneManagerVersion.HBASE_SUPPORT)
+        .setConfig(config)
+        .setReplicationConfig(replication)
+        .setClientMetrics(ContainerClientMetrics.acquire())
+        .setStreamBufferArgs(StreamBufferArgs.getDefaultStreamBufferArgs(replication, config))
+        .setExecutorServiceSupplier(() -> executor)
+        .build();
+    out.addPreallocateBlocks(new OmKeyLocationInfoGroup(0, Collections.singletonList(new OmKeyLocationInfo.Builder()
+        .setBlockID(new BlockID(1, 1)).setLength(4096).setPipeline(pipeline).build())), 0);
+
+    if (!operation.equals("write")) {
+      out.write(new byte[100]);
+    }
+
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    AtomicBoolean interrupted = new AtomicBoolean();
+    Thread writer = new Thread(() -> {
+      try {
+        switch (operation) {
+        case "write":
+          out.write(new byte[1024]);
+          break;
+        case "hsync":
+          out.hsync();
+          break;
+        case "close":
+          out.close();
+          break;
+        default:
+          throw new IllegalArgumentException(operation);
+        }
+      } catch (Throwable t) {
+        thrown.set(t);
+      }
+      interrupted.set(Thread.currentThread().isInterrupted());
+    });
+    writer.setDaemon(true);
+    try {
+      writer.start();
+      assertTrue(watchStarted.await(10, TimeUnit.SECONDS), "watch for commit should start");
+      GenericTestUtils.waitFor(() -> writer.getState() == Thread.State.WAITING, 10, 10_000);
+      writer.interrupt();
+      writer.join(10_000);
+
+      assertThat(writer.isAlive()).isFalse();
+      assertThat(thrown.get()).isInstanceOf(IOException.class);
+      assertThat(interrupted.get()).as("interrupt flag").isTrue();
+      // the data is not retried on a new block
+      verify(om, never()).allocateBlock(any(), anyLong(), any());
+      verify(om, never()).commitKey(any(), anyLong());
+      verify(om, never()).hsyncKey(any(), anyLong());
+    } finally {
+      if (writer.isAlive()) {
+        writer.interrupt();
+        writer.join(10_000);
+      }
+      executor.shutdownNow();
+      ContainerClientMetrics.release();
+    }
+  }
+
 }
