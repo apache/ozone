@@ -25,7 +25,6 @@ import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.DIRE
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.FILE_ALREADY_EXISTS;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.NOT_A_FILE;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PARTIAL_DELETE;
-import static org.apache.hadoop.ozone.om.ha.FollowerReadTestUtil.moveToNode;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLIdentityType.GROUP;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLIdentityType.USER;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.READ;
@@ -1155,7 +1154,7 @@ class TestOzoneManagerHAWithAllRunning extends OzoneManagerHATests {
         }
       }
       assertNotNull(followerOMNodeId);
-      moveToNode(followerReadFailoverProxyProvider, followerOMNodeId);
+      followerReadFailoverProxyProvider.setCurrentFollowerReadNodeId(followerOMNodeId);
       long previousVolumeInfos = leaderOM.getMetrics().getNumVolumeInfos();
       objectStore.getVolume(volumeName);
 

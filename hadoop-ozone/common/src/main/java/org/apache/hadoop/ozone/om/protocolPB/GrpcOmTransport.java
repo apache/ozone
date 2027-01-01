@@ -75,6 +75,7 @@ public class GrpcOmTransport implements OmTransport {
   private final SecurityConfig secConfig;
 
   private final GrpcOMFailoverProxyProvider omFailoverProxyProvider;
+  private final OMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider;
   private final OzoneManagerProtocolPB rpcProxy;
 
   public static void setCaCerts(List<X509Certificate> x509Certificates) {
@@ -91,11 +92,11 @@ public class GrpcOmTransport implements OmTransport {
 
     omFailoverProxyProvider = new GrpcOMFailoverProxyProvider(conf, ugi, omServiceId, this::createChannel);
 
+    this.followerReadFailoverProxyProvider = new OMFollowerReadFailoverProxyProvider(omFailoverProxyProvider);
     int maxFailovers = conf.getInt(
         OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY,
         OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_DEFAULT);
-    this.rpcProxy = OzoneManagerProtocolPB.newProxy(
-        new OMFollowerReadFailoverProxyProvider(omFailoverProxyProvider), maxFailovers);
+    this.rpcProxy = OzoneManagerProtocolPB.newProxy(followerReadFailoverProxyProvider, maxFailovers);
   }
 
   Channel createChannel(InetSocketAddress address) {
@@ -203,5 +204,9 @@ public class GrpcOmTransport implements OmTransport {
 
   public GrpcOMFailoverProxyProvider getOmFailoverProxyProvider() {
     return omFailoverProxyProvider;
+  }
+
+  public OMFollowerReadFailoverProxyProvider getOmFollowerReadFailoverProxyProvider() {
+    return followerReadFailoverProxyProvider;
   }
 }

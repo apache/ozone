@@ -19,7 +19,6 @@ package org.apache.hadoop.ozone.om.ha;
 
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY;
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
@@ -70,24 +69,6 @@ public class TestOMFollowerReadFailoverProxyProvider {
     conf.setEnum(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, ReadConsistency.LOCAL_LEASE);
     conf.setEnum(OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY, ReadConsistency.LOCAL_LEASE);
     assertThrows(IllegalStateException.class, () -> newProvider(true));
-  }
-
-  @Test
-  void testInitialNodeOnlyAffectsFollowerReads() {
-    conf.set(OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, nodeIds.get(2));
-    OMFollowerReadFailoverProxyProvider provider = newProvider(true);
-
-    assertEquals(nodeIds.get(2), provider.getCurrentFollowerReadNodeId());
-    assertEquals(nodeIds.get(0), leaderProxy.getCurrentProxyOMNodeId());
-    provider.changeFollowerReadNodeId(nodeIds.get(2));
-    assertEquals(nodeIds.get(0), provider.getCurrentFollowerReadNodeId());
-  }
-
-  @Test
-  void testRejectUnknownInitialNode() {
-    conf.set(OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, "unknown");
-    IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> newProvider(true));
-    assertTrue(error.getMessage().contains("unknown"));
   }
 
   @ParameterizedTest
@@ -153,6 +134,17 @@ public class TestOMFollowerReadFailoverProxyProvider {
     // The change goes back to the first node after the last node.
     provider.changeFollowerReadNodeId(nodeIds.get(1));
     provider.changeFollowerReadNodeId(nodeIds.get(2));
+    assertEquals(nodeIds.get(0), provider.getCurrentFollowerReadNodeId());
+
+    provider.setCurrentFollowerReadNodeId(nodeIds.get(2));
+    assertEquals(nodeIds.get(2), provider.getCurrentFollowerReadNodeId());
+    assertEquals(nodeIds.get(0), leaderProxy.getCurrentProxyOMNodeId());
+  }
+
+  @Test
+  void testUnknownFollowerReadNodeLeavesCurrentNodeUnchanged() {
+    OMFollowerReadFailoverProxyProvider provider = newProvider(true);
+    assertThrows(IllegalArgumentException.class, () -> provider.setCurrentFollowerReadNodeId("unknown"));
     assertEquals(nodeIds.get(0), provider.getCurrentFollowerReadNodeId());
   }
 

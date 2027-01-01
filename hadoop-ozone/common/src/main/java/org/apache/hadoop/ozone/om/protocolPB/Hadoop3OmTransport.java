@@ -92,9 +92,7 @@ public class Hadoop3OmTransport implements OmTransport {
     return omFailoverProxyProvider;
   }
 
-  @VisibleForTesting
-  public HadoopRpcOMFollowerReadFailoverProxyProvider
-      getOmFollowerReadFailoverProxyProvider() {
+  public HadoopRpcOMFollowerReadFailoverProxyProvider getOmFollowerReadFailoverProxyProvider() {
     return followerReadFailoverProxyProvider;
   }
 

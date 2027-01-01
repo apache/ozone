@@ -3322,16 +3322,6 @@
     </description>
   </property>
   <property>
-    <name>ozone.client.follower.read.initial.node.id</name>
-    <value/>
-    <description>
-      Optional OM node ID to try first for follower reads. By default the client
-      starts with the first OM in its shuffled list. The node ID must belong to
-      the configured OM service. Normal failover and read consistency rules
-      still apply, including skipping the known leader for LOCAL_LEASE reads.
-    </description>
-  </property>
-  <property>
     <name>ozone.client.follower.read.default.consistency</name>
     <value>LINEARIZABLE_ALLOW_FOLLOWER</value>
     <description>

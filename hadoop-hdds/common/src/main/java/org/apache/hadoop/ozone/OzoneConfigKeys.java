@@ -517,9 +517,6 @@ public final class OzoneConfigKeys {
       "ozone.client.follower.read.enabled";
   public static final boolean OZONE_CLIENT_FOLLOWER_READ_ENABLED_DEFAULT = false;
 
-  public static final String OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY =
-      "ozone.client.follower.read.initial.node.id";
-
   public static final String OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY =
       "ozone.client.follower.read.default.consistency";
   public static final String OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_DEFAULT =

@@ -20,7 +20,6 @@ package org.apache.hadoop.ozone.om.ha;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FAILOVER_MAX_ATTEMPTS_KEY;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY;
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
@@ -444,9 +443,9 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
     if (!explicitHint) {
       config.setEnum(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, consistency);
     }
-    config.set(OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, NODE_ID_BASE_STR + 3);
     setupProxyProvider(3, config);
     // The third OM rejects the follower read. The leader proxy tries the first OM before reaching the second.
+    proxyProvider.setCurrentFollowerReadNodeId(omNodeIds[2]);
     omNodeAnswers[2].isFollowerReadSupported = false;
     omNodeAnswers[0].isFollowerReadSupported = false;
     omNodeAnswers[1].isLeader = true;

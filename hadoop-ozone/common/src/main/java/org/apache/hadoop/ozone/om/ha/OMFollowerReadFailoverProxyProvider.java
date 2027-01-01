@@ -21,7 +21,6 @@ import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_DEFAULT;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY;
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_DEFAULT;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLeaderNotReadyException;
@@ -90,7 +89,7 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
    * The index of the OM node used for follower read, in the order of the leader proxy's OM nodes.
    * Should only be accessed in synchronized methods.
    */
-  private int currentIndex;
+  private int currentIndex = 0;
 
   public OMFollowerReadFailoverProxyProvider(OMFailoverProxyProviderBase<OzoneManagerProtocolPB> leaderProxy) {
     this.leaderProxy = leaderProxy;
@@ -99,7 +98,6 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
         OZONE_CLIENT_FOLLOWER_READ_ENABLED_DEFAULT);
     this.followerReadConsistency = getFollowerReadHint(conf);
     this.leaderReadConsistency = getLeaderReadHint(conf);
-    this.currentIndex = getInitialIndex(conf, leaderProxy.getOMProxyMap());
     // Assume support until an OM rejects a follower read with OMNotLeaderException.
     this.omServiceSupportsFollowerRead = true;
     final String combinedInfo = leaderProxy.getOMProxies().stream()
@@ -120,19 +118,6 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
         OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY, OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_DEFAULT));
     Preconditions.assertTrue(!consistency.allowFollowerRead(), "Invalid leader read consistency " + consistency);
     return consistency.getHint();
-  }
-
-  private static int getInitialIndex(ConfigurationSource conf, OMProxyInfo.OrderedMap<?> proxies) {
-    final String nodeId = conf.getTrimmed(OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY);
-    if (nodeId == null || nodeId.isEmpty()) {
-      return 0;
-    }
-    final Integer index = proxies.indexOf(nodeId);
-    if (index == null) {
-      throw new IllegalArgumentException("Unknown OM node ID for " + OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY
-          + ": " + nodeId);
-    }
-    return index;
   }
 
   /** @return the inner proxy provider used for leader-based failover. */
@@ -306,6 +291,15 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
       nodeId = getCurrentFollowerReadNodeId();
     }
     return null;
+  }
+
+  /** Select the OM to try for follower reads without changing the leader or the failover order. */
+  public synchronized void setCurrentFollowerReadNodeId(String nodeId) {
+    final Integer index = leaderProxy.getOMProxyMap().indexOf(nodeId);
+    if (index == null) {
+      throw new IllegalArgumentException("Unknown OM node ID: " + nodeId);
+    }
+    currentIndex = index;
   }
 
   /**

@@ -314,7 +314,6 @@ public class TestS3GrpcOmTransport {
   @Test
   public void testFollowerReadDoesNotFailoverFromKnownLeader() throws Exception {
     conf.setBoolean(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
-    conf.set(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, "om0");
     configureHaOmService("om0", "om1");
 
     AtomicInteger leaderRequestCount = new AtomicInteger();
@@ -325,6 +324,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", leaderRequestCount, leaderRequest),
         createNodeChannel("om1", followerRequestCount, new AtomicReference<>()));
     setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om0");
 
     OMRequest request = OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -343,7 +343,6 @@ public class TestS3GrpcOmTransport {
   @Test
   public void testFollowerReadDoesNotRouteWriteRequestToFollower() throws Exception {
     conf.setBoolean(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
-    conf.set(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, "om1");
     configureHaOmService("om0", "om1");
 
     AtomicInteger leaderRequestCount = new AtomicInteger();
@@ -354,6 +353,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", leaderRequestCount, leaderRequest),
         createNodeChannel("om1", followerRequestCount, new AtomicReference<>()));
     setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om1");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.CreateVolume)
@@ -370,7 +370,6 @@ public class TestS3GrpcOmTransport {
   @Test
   public void testFollowerReadKeepsExistingConsistencyHint() throws Exception {
     conf.setBoolean(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
-    conf.set(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, "om1");
     configureHaOmService("om0", "om1");
 
     AtomicInteger followerRequestCount = new AtomicInteger();
@@ -380,6 +379,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", new AtomicInteger(), new AtomicReference<>()),
         createNodeChannel("om1", followerRequestCount, followerRequest));
     setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om1");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -398,7 +398,6 @@ public class TestS3GrpcOmTransport {
   @Test
   public void testLeaderOnlyReadOverridesDefaultFollowerRead() throws Exception {
     conf.setBoolean(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
-    conf.set(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, "om1");
     configureHaOmService("om0", "om1");
 
     AtomicInteger leaderRequestCount = new AtomicInteger();
@@ -409,6 +408,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", leaderRequestCount, leaderRequest),
         createNodeChannel("om1", followerRequestCount, new AtomicReference<>()));
     setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om1");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -442,7 +442,6 @@ public class TestS3GrpcOmTransport {
   @ValueSource(booleans = {true, false})
   public void testLocalLeaseReadAvoidsKnownLeader(boolean explicitHint) throws Exception {
     conf.setBoolean(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
-    conf.set(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, "om0");
     if (!explicitHint) {
       conf.set(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, "LOCAL_LEASE");
     }
@@ -456,6 +455,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", leaderRequestCount, new AtomicReference<>()),
         createNodeChannel("om1", followerRequestCount, followerRequest));
     setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om0");
 
     OMRequest.Builder request = OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -480,7 +480,6 @@ public class TestS3GrpcOmTransport {
   @Test
   public void testExplicitFollowerReadWhenDisabledByDefault() throws Exception {
     conf.setBoolean(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, false);
-    conf.set(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, "om1");
     configureHaOmService("om0", "om1");
 
     AtomicInteger leaderRequestCount = new AtomicInteger();
@@ -492,6 +491,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", leaderRequestCount, leaderRequest),
         createNodeChannel("om1", followerRequestCount, followerRequest));
     setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om1");
 
     OMRequest request = OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -520,7 +520,6 @@ public class TestS3GrpcOmTransport {
   public void testFollowerReadFallsBackToLeaderOnNotLeaderException(ReadConsistency consistency, boolean explicitHint)
       throws Exception {
     conf.setBoolean(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
-    conf.set(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, "om1");
     conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10);
     if (!explicitHint) {
       conf.setEnum(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, consistency);
@@ -534,6 +533,7 @@ public class TestS3GrpcOmTransport {
         createNotReadyLeaderNodeChannel("om0", 1, leaderRequests),
         createNotLeaderNodeChannel(followerRequestCount, new OMNotLeaderException(RaftPeerId.valueOf("om1"))));
     setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om1");
 
     OMRequest request = OMRequest.newBuilder().setCmdType(Type.ListVolume).setVersion(CURRENT.serialize())
         .setClientId("test").build();
@@ -578,7 +578,6 @@ public class TestS3GrpcOmTransport {
   @Test
   public void testFollowerReadOnNotReadyLeaderIsRetried() throws Exception {
     conf.setBoolean(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
-    conf.set(OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, "om0");
     configureHaOmService("om0", "om1");
     conf.setLong(OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_KEY, 10);
 
@@ -589,6 +588,7 @@ public class TestS3GrpcOmTransport {
         createNotReadyLeaderNodeChannel("om0", 2, leaderRequests),
         createNodeChannel("om1", otherRequestCount, new AtomicReference<>()));
     setInitialLeader("om0");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om0");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)

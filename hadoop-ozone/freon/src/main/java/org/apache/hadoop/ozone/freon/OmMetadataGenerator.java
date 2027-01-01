@@ -19,7 +19,6 @@ package org.apache.hadoop.ozone.freon;
 
 import static java.util.Collections.emptyList;
 import static java.util.Collections.emptyMap;
-import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.ALL;
 
 import com.codahale.metrics.MetricFilter;
@@ -49,6 +48,7 @@ import org.apache.hadoop.hdds.conf.StorageSize;
 import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
+import org.apache.hadoop.ozone.om.ha.OMFollowerReadFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs.Builder;
@@ -57,6 +57,10 @@ import org.apache.hadoop.ozone.om.helpers.OzoneAclUtil;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
+import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransport;
+import org.apache.hadoop.ozone.om.protocolPB.Hadoop3OmTransport;
+import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
+import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolClientSideTranslatorPB;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRoleInfo;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.kohsuke.MetaInfServices;
@@ -195,14 +199,12 @@ public class OmMetadataGenerator extends BaseFreonGenerator
       ozoneClients = new OzoneClient[clientsNo];
       List<String> followerOMNodeIds = enableFollowerAffinity ? getOMFollowerNodeIds(ozClient) : emptyList();
       for (int i = 0; i < clientsNo; i++) {
-        OzoneConfiguration clientConf = conf;
+        ozoneClients[i] = createOzoneClient(omServiceID, conf);
         if (enableFollowerAffinity) {
           String followerNodeId = followerOMNodeIds.get(i % followerOMNodeIds.size());
-          clientConf = new OzoneConfiguration(conf);
-          clientConf.set(OZONE_CLIENT_FOLLOWER_READ_INITIAL_NODE_ID_KEY, followerNodeId);
-          LOG.info("Starting OzoneClient-{} on OM follower {}", i + 1, followerNodeId);
+          changeInitialProxyForFollowerRead(ozoneClients[i], followerNodeId);
+          LOG.info("Connected OzoneClient-{} to OM follower {}", i + 1, followerNodeId);
         }
-        ozoneClients[i] = createOzoneClient(omServiceID, clientConf);
       }
       runTests(this::applyOperation);
     } finally {
@@ -535,5 +537,23 @@ public class OmMetadataGenerator extends BaseFreonGenerator
       throw new IllegalArgumentException("There is no follower in the OM service, please retry again");
     }
     return followerOMNodeIds;
+  }
+
+  private void changeInitialProxyForFollowerRead(OzoneClient ozoneClient, String omNodeId) {
+    OzoneManagerProtocolClientSideTranslatorPB ozoneManagerClient =
+        (OzoneManagerProtocolClientSideTranslatorPB)
+            ozoneClient.getProxy().getOzoneManagerClient();
+
+    OmTransport transport = ozoneManagerClient.getTransport();
+
+    OMFollowerReadFailoverProxyProvider provider;
+    if (transport instanceof Hadoop3OmTransport) {
+      provider = ((Hadoop3OmTransport) transport).getOmFollowerReadFailoverProxyProvider();
+    } else if (transport instanceof GrpcOmTransport) {
+      provider = ((GrpcOmTransport) transport).getOmFollowerReadFailoverProxyProvider();
+    } else {
+      throw new IllegalStateException("Unsupported transport for follower read affinity: " + transport.getClass());
+    }
+    provider.setCurrentFollowerReadNodeId(omNodeId);
   }
 }
