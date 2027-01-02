@@ -271,6 +271,22 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
+  public OzoneOutputStream rewriteKey(String volumeName, String bucketName, String keyName, long size,
+      long existingKeyGeneration, ReplicationConfig replicationConfig, Map<String, String> metadata,
+      Map<String, String> tags) throws IOException {
+    return delegate.rewriteKey(volumeName, bucketName, keyName, size, existingKeyGeneration, replicationConfig,
+        metadata, tags);
+  }
+
+  @Override
+  public OzoneDataStreamOutput rewriteStreamKey(String volumeName, String bucketName, String keyName, long size,
+      long existingKeyGeneration, ReplicationConfig replicationConfig, Map<String, String> metadata,
+      Map<String, String> tags) throws IOException {
+    return delegate.rewriteStreamKey(volumeName, bucketName, keyName, size, existingKeyGeneration, replicationConfig,
+        metadata, tags);
+  }
+
+  @Override
   public OzoneOutputStream createKeyIfNotExists(String volumeName, String bucketName, String keyName, long size,
       ReplicationConfig replicationConfig, Map<String, String> metadata, Map<String, String> tags) throws IOException {
     return delegate.createKeyIfNotExists(volumeName, bucketName, keyName, size, replicationConfig, metadata, tags);

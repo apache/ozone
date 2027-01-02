@@ -167,6 +167,10 @@ final class ObjectEndpointStreaming {
       return bucket.rewriteStreamKeyIfMatch(keyPath, length, writeConditions.getExpectedETag(),
           replicationConfig, keyMetadata, tags, derivedKeyPiggyBacking);
     }
+    if (writeConditions.hasExpectedGeneration()) {
+      return bucket.rewriteStreamKey(keyPath, length, writeConditions.getExpectedGeneration(), replicationConfig,
+          keyMetadata, tags);
+    }
     return bucket.createStreamKey(keyPath, length, replicationConfig, keyMetadata, tags, derivedKeyPiggyBacking);
   }
 

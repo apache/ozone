@@ -532,6 +532,24 @@ public class OzoneBucket extends WithMetadata {
     return proxy.rewriteKey(volumeName, name, keyName, size, existingKeyGeneration, replicationConfig, metadata);
   }
 
+  /** Same as {@link #rewriteKey(String, long, long, ReplicationConfig, Map)}, but also sets tags. */
+  public OzoneOutputStream rewriteKey(String keyName, long size, long existingKeyGeneration,
+      ReplicationConfig replicationConfig, Map<String, String> metadata, Map<String, String> tags)
+      throws IOException {
+    return proxy.rewriteKey(volumeName, name, keyName, size, existingKeyGeneration, replicationConfig, metadata, tags);
+  }
+
+  /** Same as {@link #rewriteKey(String, long, long, ReplicationConfig, Map, Map)}, using datastream. */
+  public OzoneDataStreamOutput rewriteStreamKey(String keyName, long size, long existingKeyGeneration,
+      ReplicationConfig replicationConfig, Map<String, String> metadata, Map<String, String> tags)
+      throws IOException {
+    if (replicationConfig == null) {
+      replicationConfig = defaultReplication;
+    }
+    return proxy.rewriteStreamKey(volumeName, name, keyName, size, existingKeyGeneration, replicationConfig, metadata,
+        tags);
+  }
+
   /**
    * Creates a key only if it does not exist (S3 If-None-Match: * semantics).
    *

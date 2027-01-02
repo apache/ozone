@@ -20,11 +20,14 @@ package org.apache.hadoop.ozone.s3.endpoint;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationType.EC;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointBase.getMD5DigestInstance;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointBase.parseSourceHeader;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.CONDITIONAL_REQUEST_CONFLICT;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_COPY_DIRECTIVE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CopyDirective;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_MATCH_HEADER;
+import static org.apache.hadoop.ozone.s3.util.S3Consts.IF_NONE_MATCH_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.TAG_DIRECTIVE_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.stripQuotes;
@@ -53,11 +56,16 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
 import org.apache.hadoop.util.Time;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Handles whole-object S3 CopyObject PUT operations.
  */
 final class ObjectCopy {
+
+  private static final Logger LOG = LoggerFactory.getLogger(ObjectCopy.class);
+  private static final int MAX_SELF_COPY_ATTEMPTS = 3;
 
   private final ObjectEndpoint endpoint;
   private final OzoneBucket destinationBucket;
@@ -86,10 +94,29 @@ final class ObjectCopy {
 
   private CopyObjectResponse execute(String copyHeader, ReplicationConfig replicationConfig,
       Map<String, String> sseHeaders) throws OS3Exception, IOException {
+    final boolean conditional = endpoint.getHeaders().getHeaderString(IF_MATCH_HEADER) != null
+        || endpoint.getHeaders().getHeaderString(IF_NONE_MATCH_HEADER) != null;
+    for (int attempt = 1;; attempt++) {
+      try {
+        return executeOnce(copyHeader, replicationConfig, sseHeaders);
+      } catch (OS3Exception ex) {
+        if (conditional || attempt == MAX_SELF_COPY_ATTEMPTS
+            || !CONDITIONAL_REQUEST_CONFLICT.getCode().equals(ex.getCode())) {
+          throw ex;
+        }
+        // Without a destination condition, fetch the new version and re-evaluate any source conditions.
+        LOG.debug("Retrying self-copy of {}/{} after a conflict on attempt {}", destBucket, destKey, attempt);
+      }
+    }
+  }
+
+  private CopyObjectResponse executeOnce(String copyHeader, ReplicationConfig replicationConfig,
+      Map<String, String> sseHeaders) throws OS3Exception, IOException {
     final CopySource copySource = parseSourceHeader(copyHeader);
     final String sourceBucket = copySource.bucket();
     final String sourceKey = copySource.key();
     String keyForError = sourceKey;
+    final boolean selfCopy = sourceBucket.equals(destBucket) && sourceKey.equals(destKey);
     final MessageDigest md5Digest = getMD5DigestInstance();
 
     if (S3Owner.hasBucketOwnershipVerificationConditions(endpoint.getHeaders())) {
@@ -105,22 +132,34 @@ final class ObjectCopy {
       final String volumeName = destinationBucket.getVolumeName();
       final OzoneKeyDetails sourceKeyDetails = endpoint.runWithS3ActionString(
           "GetObject", () -> endpoint.getClientProtocol().getKeyDetails(volumeName, sourceBucket, sourceKey));
-      // Metadata directive is read up front: a self-copy is legal when metadata
-      // is being replaced (x-amz-metadata-directive: REPLACE).
+      // A self-copy is legal only when it replaces the metadata or specifies a storage class.
       final String metadataCopyDirective =
           endpoint.getHeaders().getHeaderString(CUSTOM_METADATA_COPY_DIRECTIVE_HEADER);
       final boolean replacingMetadata = CopyDirective.REPLACE.name().equals(metadataCopyDirective);
 
-      if (sourceBucket.equals(destBucket) && sourceKey.equals(destKey) && !replacingMetadata) {
-        return handleSelfCopy(sourceKeyDetails, copyHeader);
+      if (selfCopy && !replacingMetadata
+          && StringUtils.isEmpty(endpoint.getHeaders().getHeaderString(STORAGE_CLASS_HEADER))) {
+        OS3Exception ex = newError(S3ErrorTable.INVALID_REQUEST, copyHeader);
+        ex.setErrorMessage("This copy request is illegal because it is trying to copy an object to itself without " +
+            "changing the object's metadata, storage class, website redirect location or encryption attributes.");
+        throw ex;
+      }
+      if (selfCopy && !sourceKeyDetails.isFile()) {
+        // FSO checks the file generation before checking for a directory, which would look like a conflict.
+        OS3Exception ex = newError(S3ErrorTable.INVALID_REQUEST, destKey);
+        ex.setErrorMessage("Cannot copy a directory onto itself.");
+        throw ex;
       }
 
       String sourceKeyPath = sourceBucket + "/" + sourceKey;
       S3ConditionalRequest.evaluatePreconditions(endpoint.getHeaders(), sourceKeyPath,
           sourceKeyDetails, S3ConditionalRequest.PreconditionContext.COPY_SOURCE);
 
-      S3ConditionalRequest.WriteConditions writeConditions =
+      final S3ConditionalRequest.WriteConditions requestConditions =
           S3ConditionalRequest.parseWriteConditions(endpoint.getHeaders(), destKey);
+      // A self-copy must not overwrite a change made to the object after it was read above.
+      final S3ConditionalRequest.WriteConditions writeConditions =
+          selfCopy ? requestConditions.forRewriteOf(sourceKeyDetails) : requestConditions;
 
       long sourceKeyLen = sourceKeyDetails.getDataSize();
       Map<String, String> tags = resolveTags(sourceKeyDetails);
@@ -142,9 +181,19 @@ final class ObjectCopy {
           sourceDigestInputStream.on(false);
         }
         keyForError = destKey;
-        final CopyResult copyResult = endpoint.runWithS3ActionString("PutObject", () ->
-            copyKey(sourceDigestInputStream, reusedETag, sourceKeyLen,
-                replicationConfig, customMetadata, tags, writeConditions));
+        final CopyResult copyResult;
+        try {
+          copyResult = endpoint.runWithS3ActionString("PutObject", () ->
+              copyKey(sourceDigestInputStream, reusedETag, sourceKeyLen,
+                  replicationConfig, customMetadata, tags, writeConditions));
+        } catch (OMException ex) {
+          // OM reports a changed generation as KEY_NOT_FOUND at key open and as ATOMIC_WRITE_CONFLICT at commit.
+          if (selfCopy && (ex.getResult() == ResultCodes.KEY_NOT_FOUND
+              || ex.getResult() == ResultCodes.ATOMIC_WRITE_CONFLICT)) {
+            throw newError(CONDITIONAL_REQUEST_CONFLICT, destKey, ex);
+          }
+          throw ex;
+        }
 
         endpoint.getMetrics().updateCopyObjectSuccessStats(startNanos);
         CopyObjectResponse copyObjectResponse = new CopyObjectResponse();
@@ -159,28 +208,6 @@ final class ObjectCopy {
       // and MessageDigest#digest is never called.
       md5Digest.reset();
     }
-  }
-
-  private CopyObjectResponse handleSelfCopy(OzoneKeyDetails sourceKeyDetails, String copyHeader) {
-    String storageType = endpoint.getHeaders().getHeaderString(STORAGE_CLASS_HEADER);
-    boolean storageTypeDefault = StringUtils.isEmpty(storageType);
-    // Self-copy without a metadata replacement. AWS still allows it when a storage class is provided,
-    // so only the default-storage-type case is rejected.
-    if (storageTypeDefault) {
-      OS3Exception ex = newError(S3ErrorTable.INVALID_REQUEST, copyHeader);
-      ex.setErrorMessage("This copy request is illegal because it is " +
-          "trying to copy an object to it self itself without changing " +
-          "the object's metadata, storage class, website redirect " +
-          "location or encryption attributes.");
-      throw ex;
-    }
-    // TODO: Actually here we should change storage type, as ozone
-    // still does not support this just returning dummy response
-    // for now
-    CopyObjectResponse copyObjectResponse = new CopyObjectResponse();
-    copyObjectResponse.setETag(wrapInQuotes(sourceKeyDetails.getMetadata().get(OzoneConsts.ETAG)));
-    copyObjectResponse.setLastModified(Instant.ofEpochMilli(Time.now()));
-    return copyObjectResponse;
   }
 
   private Map<String, String> resolveTags(OzoneKeyDetails sourceKeyDetails) {
