@@ -39,21 +39,27 @@ public final class SaslMechanismFactory {
   private static volatile String mechanism;
 
   private static synchronized String getSynchronously() {
-    // env
-    final String envValue = System.getenv(SASL_MECHANISM_ENV);
+    final String value = mechanism;
+    if (value != null) {
+      return value;
+    }
+    mechanism = resolve(System.getenv(SASL_MECHANISM_ENV), new Configuration());
+    return mechanism;
+  }
+
+  /** The environment variable if set, else the configuration's value, else the default. */
+  static String resolve(String envValue, Configuration conf) {
     LOG.debug("{} = {} (env)", SASL_MECHANISM_ENV, envValue);
 
-    // conf
-    final Configuration conf = new Configuration();
     final String confValue = conf.get(HADOOP_SECURITY_SASL_MECHANISM_KEY,
         HADOOP_SECURITY_SASL_MECHANISM_DEFAULT);
     LOG.debug("{} = {} (conf)", HADOOP_SECURITY_SASL_MECHANISM_KEY, confValue);
 
-    mechanism = envValue != null ? envValue
+    final String effective = envValue != null ? envValue
         : confValue != null ? confValue
         : HADOOP_SECURITY_SASL_MECHANISM_DEFAULT;
-    LOG.debug("SASL_MECHANISM = {} (effective)", mechanism);
-    return mechanism;
+    LOG.debug("SASL_MECHANISM = {} (effective)", effective);
+    return effective;
   }
 
   public static String getMechanism() {
@@ -78,10 +84,20 @@ public final class SaslMechanismFactory {
   /** Helper to get actual mechanism name from config.  Required because {@code AuthMethod} is from Hadoop,
    * not forked (because it is used in UGI, etc.). */
   public static String getMechanismName(AuthMethod authMethod) {
+    return getMechanismName(authMethod, null);
+  }
+
+  /**
+   * Same as {@link #getMechanismName(AuthMethod)}, but reads the mechanism from the given configuration on every call,
+   * instead of from a new {@link Configuration} read once per JVM. The environment variable still takes precedence.
+   *
+   * @param conf the caller's configuration, or null for the value shared by the JVM
+   */
+  public static String getMechanismName(AuthMethod authMethod, Configuration conf) {
     switch (authMethod) {
     case DIGEST:
     case TOKEN:
-      return getMechanism();
+      return conf != null ? resolve(System.getenv(SASL_MECHANISM_ENV), conf) : getMechanism();
     default:
       return authMethod.getMechanismName();
 
