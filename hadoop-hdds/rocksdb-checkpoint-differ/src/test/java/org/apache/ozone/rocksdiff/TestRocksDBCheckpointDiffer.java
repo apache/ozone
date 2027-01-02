@@ -128,6 +128,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
@@ -543,6 +544,77 @@ public class TestRocksDBCheckpointDiffer {
     TreeMap<Integer, List<SstFileInfo>> sourceSstFileMap = new TreeMap<>();
     sourceSstFileMap.put(version, sstFiles);
     return new DifferSnapshotInfo(v -> Paths.get("src"), UUID.randomUUID(), 0, sourceSstFileMap);
+  }
+
+  private static Stream<Arguments> untrackedCompactionCases() {
+    return Stream.of(
+        Arguments.of("All outputs live", Arrays.asList("000003", "000004"), Collections.singletonList("000002")),
+        Arguments.of("Output compacted again in DAG", Arrays.asList("000004", "000007"),
+            Arrays.asList("000002", "000005")),
+        Arguments.of("Output rewritten outside DAG", Arrays.asList("000004", "000008"), null),
+        Arguments.of("Output fully deleted outside DAG", Collections.singletonList("000004"), null));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("untrackedCompactionCases")
+  public void testGetSSTDiffListWithUntrackedCompaction(String description, List<String> srcFiles,
+      List<String> expectedDiffFiles) {
+    rocksDBCheckpointDiffer.processCompactionLogLine("C 100 000001,000002:000003,000004");
+    if (srcFiles.contains("000007")) {
+      rocksDBCheckpointDiffer.processCompactionLogLine("C 200 000003,000005:000007");
+    }
+    rocksDBCheckpointDiffer.loadAllCompactionLogs();
+    Set<String> tables = Collections.singleton("cf1");
+    DifferSnapshotVersion src = new DifferSnapshotVersion(getDifferSnapshotInfoForVersion(srcFiles.stream()
+        .map(file -> new SstFileInfo(file, "", "", "cf1")).collect(Collectors.toList()), 0), 0, tables);
+    DifferSnapshotVersion dest = new DifferSnapshotVersion(getDifferSnapshotInfoForVersion(
+        Collections.singletonList(new SstFileInfo("000001", "", "", "cf1")), 0), 0, tables);
+
+    List<String> diffFiles = rocksDBCheckpointDiffer.getSSTDiffList(src, dest, null, tables, true)
+        .map(files -> files.stream().map(SstFileInfo::getFileName).sorted().collect(Collectors.toList()))
+        .orElse(null);
+    assertEquals(expectedDiffFiles, diffFiles);
+  }
+
+  /**
+   * The rewritten file 000003 only derives from files flushed after the dest snapshot.
+   */
+  @Test
+  public void testGetSSTDiffListWithUntrackedCompactionOfNewFiles() {
+    rocksDBCheckpointDiffer.processCompactionLogLine("C 100 000001,000002:000003,000004");
+    rocksDBCheckpointDiffer.loadAllCompactionLogs();
+
+    Set<String> tables = Collections.singleton("cf1");
+    SstFileInfo shared = new SstFileInfo("000000", "", "", "cf1");
+    DifferSnapshotVersion src = new DifferSnapshotVersion(getDifferSnapshotInfoForVersion(Arrays.asList(shared,
+        new SstFileInfo("000004", "", "", "cf1"), new SstFileInfo("000008", "", "", "cf1")), 0), 0, tables);
+    DifferSnapshotVersion dest = new DifferSnapshotVersion(
+        getDifferSnapshotInfoForVersion(Collections.singletonList(shared), 0), 0, tables);
+
+    assertEquals(Optional.empty(), rocksDBCheckpointDiffer.getSSTDiffList(src, dest, null, tables, true));
+  }
+
+  /**
+   * The rewritten file 000003 only has keys of bucket a, so only the diff of bucket a is affected.
+   */
+  @ParameterizedTest
+  @CsvSource({"/vol/a/, false", "/vol/b/, true"})
+  public void testGetSSTDiffListWithUntrackedCompactionOfOtherBucket(String prefix, boolean expectDagDiff) {
+    rocksDBCheckpointDiffer.addToCompactionLogTable(new CompactionLogEntry.Builder(100, System.currentTimeMillis(),
+        Arrays.asList(new CompactionFileInfo("000001", "/vol/a/1", "/vol/b/9", "cf1"),
+            new CompactionFileInfo("000002", "/vol/a/1", "/vol/b/9", "cf1")),
+        Arrays.asList(new CompactionFileInfo("000003", "/vol/a/1", "/vol/a/9", "cf1"),
+            new CompactionFileInfo("000004", "/vol/b/1", "/vol/b/9", "cf1"))).build());
+    rocksDBCheckpointDiffer.loadAllCompactionLogs();
+
+    Set<String> tables = Collections.singleton("cf1");
+    DifferSnapshotVersion src = new DifferSnapshotVersion(getDifferSnapshotInfoForVersion(
+        Collections.singletonList(new SstFileInfo("000004", "/vol/b/1", "/vol/b/9", "cf1")), 0), 0, tables);
+    DifferSnapshotVersion dest = new DifferSnapshotVersion(getDifferSnapshotInfoForVersion(
+        Collections.singletonList(new SstFileInfo("000001", "/vol/a/1", "/vol/b/9", "cf1")), 0), 0, tables);
+
+    assertEquals(expectDagDiff, rocksDBCheckpointDiffer.getSSTDiffList(src, dest,
+        new TablePrefixInfo(Collections.singletonMap("cf1", prefix)), tables, true).isPresent());
   }
 
   @ParameterizedTest

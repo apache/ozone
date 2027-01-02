@@ -130,7 +130,7 @@ public class DagDiffSequentialReader {
       try (LatestVersionedKWayMergeIterator iterator =
           LatestVersionedKWayMergeIterator.overRawSstFilesFromSequence(nativeSstFiles,
               exclusiveMinSequenceNumber, keyPrefix, prefixUpperBoundExclusive(keyPrefix))) {
-        processedKeys = scanFileDeltaEntries(iterator, fromFileTable, progress, processedKeys,
+        processedKeys = scanFileDeltaEntries(iterator, fromFileTable, toFileTable, progress, processedKeys,
             estimatedDeltaKeys, checkpoint);
       }
     }
@@ -204,7 +204,7 @@ public class DagDiffSequentialReader {
       scanFileTablesFromPrunedSsts(prunedEntries, fromFileTable, toFileTable, null, 1L, 0L,
           new SnapDiffProgressHelper.TenPercentCheckpoint());
     }
-    scanFileDeltaEntries(nativeEntries, fromFileTable, null, 0L, 1L,
+    scanFileDeltaEntries(nativeEntries, fromFileTable, toFileTable, null, 0L, 1L,
         new SnapDiffProgressHelper.TenPercentCheckpoint());
   }
 
@@ -223,12 +223,17 @@ public class DagDiffSequentialReader {
     scanToDirectoryTable(toDirectoryTable, keyPrefix, null, 1L);
   }
 
+  @SuppressWarnings("checkstyle:ParameterNumber")
   private long scanFileDeltaEntries(ClosableIterator<MergedKeyValue> entries,
-      Table<byte[], byte[]> fromFileTable, DoubleConsumer progress, long processedDeltaKeys,
-      long estimatedDeltaKeys, SnapDiffProgressHelper.TenPercentCheckpoint checkpoint) throws IOException {
+      Table<byte[], byte[]> fromFileTable, Table<byte[], byte[]> toFileTable, DoubleConsumer progress,
+      long processedDeltaKeys, long estimatedDeltaKeys, SnapDiffProgressHelper.TenPercentCheckpoint checkpoint)
+      throws IOException {
     store.flushWrites();
     int batchSize = store.getWriteBatchSize();
     List<byte[]> lookupBatch = new ArrayList<>(batchSize);
+    // Sequence 0 entries come from a bottommost compaction and may be shadowed by a newer version in an SST
+    // shared with the from-snapshot, so their to-side value is read from the to-snapshot table instead.
+    List<byte[]> toLookupBatch = new ArrayList<>(batchSize);
     try {
       while (entries.hasNext()) {
         MergedKeyValue entry = entries.next();
@@ -238,7 +243,9 @@ public class DagDiffSequentialReader {
         byte[] tableKey = entry.getUserKey();
         if (!store.isToLookupKey(tableKey)) {
           lookupBatch.add(tableKey);
-          if (!entry.isTombstone()) {
+          if (entry.getSequence() == 0) {
+            toLookupBatch.add(tableKey);
+          } else if (!entry.isTombstone()) {
             byte[] value = entry.getValue();
             SnapshotDiffValueParser.ParsedRequiredInfo info = parseRequired(value, false);
             byte[] signature = computeSignature(value, false);
@@ -246,6 +253,8 @@ public class DagDiffSequentialReader {
                 new EntryValue(info.getParentId(), info.getName(), false, signature).toBytes());
           }
           if (lookupBatch.size() >= batchSize) {
+            multiGetAndPutInFileList(toLookupBatch, toFileTable, false);
+            toLookupBatch.clear();
             multiGetAndPutInFileList(lookupBatch, fromFileTable, true);
             lookupBatch.clear();
           }
@@ -253,6 +262,9 @@ public class DagDiffSequentialReader {
       }
     } finally {
       entries.close();
+    }
+    if (!toLookupBatch.isEmpty()) {
+      multiGetAndPutInFileList(toLookupBatch, toFileTable, false);
     }
     if (!lookupBatch.isEmpty()) {
       multiGetAndPutInFileList(lookupBatch, fromFileTable, true);
@@ -306,7 +318,10 @@ public class DagDiffSequentialReader {
         byte[] tableKey = entry.getUserKey();
         if (!store.isToLookupKey(tableKey)) {
           store.addFromLookupKey(tableKey);
-          if (!entry.isTombstone()) {
+          if (entry.getSequence() == 0) {
+            // Possibly shadowed by a newer version in a shared SST: hydrate from the to-snapshot table scan.
+            store.addToLookupKey(tableKey);
+          } else if (!entry.isTombstone()) {
             byte[] value = entry.getValue();
             SnapshotDiffValueParser.ParsedRequiredInfo info = parseRequired(value, true);
             byte[] signature = computeSignature(value, true);
