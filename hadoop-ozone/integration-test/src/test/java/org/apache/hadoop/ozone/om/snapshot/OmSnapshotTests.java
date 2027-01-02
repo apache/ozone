@@ -1894,6 +1894,7 @@ public abstract class OmSnapshotTests {
     for (int i = 0; i < 5; i++) {
       createFileKeyWithPrefix(bucket2, keyPrefix);
     }
+    ozoneManager.awaitDoubleBufferFlush();
     flushKeyTable(); // 1.sst 2.sst 3.sst
     assertEquals(3, (getKeyTableSstFiles().size() - keyTableSize));
     // add a file to bucket1 and take second snapshot
