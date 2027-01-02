@@ -20,6 +20,7 @@ package org.apache.hadoop.hdds.scm;
 import static org.apache.hadoop.hdds.HddsUtils.processForDebug;
 
 import com.google.common.annotations.VisibleForTesting;
+import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -36,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -54,6 +56,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.XceiverClientProtocolServi
 import org.apache.hadoop.hdds.protocol.datanode.proto.XceiverClientProtocolServiceGrpc.XceiverClientProtocolServiceStub;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState;
+import org.apache.hadoop.hdds.scm.PooledGrpcStreams.CallerRunsReplyFuture;
 import org.apache.hadoop.hdds.scm.client.ClientTrustManager;
 import org.apache.hadoop.hdds.scm.client.HddsClientUtils;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
@@ -104,6 +107,8 @@ public class XceiverClientGrpc extends XceiverClientSpi {
   private final int maxConcurrentStreams;
   private long timeout;
   private final long streamReadTimeoutNanos;
+  private final boolean pooledStreamsEnabled;
+  private long idleStreamTimeoutNanos = PooledGrpcStreams.IDLE_STREAM_TIMEOUT_NANOS;
   private final SecurityConfig secConfig;
   private final boolean topologyAwareRead;
   private final ClientTrustManager trustManager;
@@ -131,6 +136,7 @@ public class XceiverClientGrpc extends XceiverClientSpi {
         OzoneConfigKeys.OZONE_CLIENT_READ_TIMEOUT_DEFAULT));
     final OzoneClientConfig clientConfig = config.getObject(OzoneClientConfig.class);
     this.streamReadTimeoutNanos = clientConfig.getStreamReadTimeout().toNanos();
+    this.pooledStreamsEnabled = clientConfig.isPooledStreamsEnabled();
     final int configuredMaxStreams = clientConfig.getStreamReadMaxConcurrentStreams();
     // Non-positive inherits the request limit, matching the capacity streams had when they shared its semaphore.
     this.maxConcurrentStreams = configuredMaxStreams > 0 ? configuredMaxStreams
@@ -213,7 +219,7 @@ public class XceiverClientGrpc extends XceiverClientSpi {
 
     ManagedChannel channel = createChannel(dn, port).build();
     XceiverClientProtocolServiceStub stub = XceiverClientProtocolServiceGrpc.newStub(channel);
-    return new ChannelInfo(channel, stub);
+    return new ChannelInfo(channel, stub, idleStreamTimeoutNanos);
   }
 
   protected NettyChannelBuilder createChannel(DatanodeDetails dn, int port)
@@ -347,7 +353,8 @@ public class XceiverClientGrpc extends XceiverClientSpi {
     for (DatanodeDetails dn : datanodeList) {
       try {
         request = reconstructRequestIfNeeded(request, dn);
-        futureHashMap.put(dn, sendCommandAsync(request, dn).getResponse());
+        // the caller waits for the replies one by one, so the requests to the other nodes must not wait for it
+        futureHashMap.put(dn, sendCommandAsync(request, dn, new CompletableFuture<>()).getResponse());
       } catch (InterruptedException e) {
         LOG.error("Command execution was interrupted.");
         // Re-interrupt the thread while catching InterruptedException
@@ -479,6 +486,10 @@ public class XceiverClientGrpc extends XceiverClientSpi {
   }
 
   List<DatanodeDetails> sortDatanodes(DatanodeBlockID blockID, ContainerProtos.Type cmdType) throws IOException {
+    if (pipeline.size() == 1) {
+      // nothing to order: every rule below yields the same single node
+      return pipeline.getNodes();
+    }
     List<DatanodeDetails> datanodeList = null;
 
     if (blockID != null) {
@@ -839,7 +850,7 @@ public class XceiverClientGrpc extends XceiverClientSpi {
         builder.setVersion(ClientVersion.CURRENT.serialize());
       }
       XceiverClientReply asyncReply =
-          sendCommandAsync(builder.build(), pipeline.getFirstNode());
+          sendCommandAsync(builder.build(), pipeline.getFirstNode(), new CompletableFuture<>());
       if (shouldBlockAndWaitAsyncReply(request)) {
         asyncReply.getResponse().get();
       }
@@ -862,9 +873,25 @@ public class XceiverClientGrpc extends XceiverClientSpi {
     return !HddsUtils.isReadOnly(request);
   }
 
+  /**
+   * Sends the request to the given datanode for a caller that waits for the
+   * reply with {@link CompletableFuture#get()}: the response is delivered on
+   * the waiting thread, see {@link CallerRunsReplyFuture}.
+   */
   @VisibleForTesting
   public XceiverClientReply sendCommandAsync(
       ContainerCommandRequestProto request, DatanodeDetails dn)
+      throws IOException, InterruptedException {
+    return sendCommandAsync(request, dn, new CallerRunsReplyFuture());
+  }
+
+  /**
+   * @param replyFuture completed with the reply; if it is an {@link Executor}
+   *        the call's callbacks run on it, otherwise on gRPC's default executor
+   */
+  private XceiverClientReply sendCommandAsync(
+      ContainerCommandRequestProto request, DatanodeDetails dn,
+      CompletableFuture<ContainerCommandResponseProto> replyFuture)
       throws IOException, InterruptedException {
     checkOpen(dn);
     DatanodeID dnId = dn.getID();
@@ -872,51 +899,92 @@ public class XceiverClientGrpc extends XceiverClientSpi {
       LOG.debug("Send command {} to datanode {}",
           request.getCmdType(), dn);
     }
-    final CompletableFuture<ContainerCommandResponseProto> replyFuture =
-        new CompletableFuture<>();
     semaphore.acquire();
     long requestTime = Time.monotonicNow();
     metrics.incrPendingContainerOpsMetrics(request.getCmdType());
 
+    final ChannelInfo channelInfo = dnChannelInfoMap.get(dnId);
+    final ReplyObserver reply = new ReplyObserver(request, dn, replyFuture, requestTime);
+    if (pooledStreamsEnabled && replyFuture instanceof CallerRunsReplyFuture
+        && !Span.current().getSpanContext().isValid()) {
+      // No trace context to send, so a pooled stream carries the same headers as a new one would.
+      channelInfo.getPooledStreams().leaseStream().send(request, reply, (CallerRunsReplyFuture) replyFuture,
+          System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout));
+      return new XceiverClientReply(replyFuture);
+    }
+
+    XceiverClientProtocolServiceStub stub = channelInfo.getStub().withDeadlineAfter(timeout, TimeUnit.MILLISECONDS);
+    if (replyFuture instanceof Executor) {
+      stub = stub.withExecutor((Executor) replyFuture);
+    }
     // create a new grpc message stream pair for each call.
-    final StreamObserver<ContainerCommandRequestProto> requestObserver =
-        dnChannelInfoMap.get(dnId).getStub().withDeadlineAfter(timeout, TimeUnit.MILLISECONDS)
-            .send(new StreamObserver<ContainerCommandResponseProto>() {
-              @Override
-              public void onNext(ContainerCommandResponseProto value) {
-                replyFuture.complete(value);
-                decreasePendingMetricsAndReleaseSemaphore();
-              }
-
-              @Override
-              public void onError(Throwable t) {
-                replyFuture.completeExceptionally(t);
-                decreasePendingMetricsAndReleaseSemaphore();
-              }
-
-              @Override
-              public void onCompleted() {
-                if (!replyFuture.isDone()) {
-                  replyFuture.completeExceptionally(new IOException(
-                      "Stream completed but no reply for request " +
-                          processForDebug(request)));
-                }
-              }
-
-              private void decreasePendingMetricsAndReleaseSemaphore() {
-                metrics.decrPendingContainerOpsMetrics(request.getCmdType());
-                long cost = Time.monotonicNow() - requestTime;
-                metrics.addContainerOpsLatency(request.getCmdType(), cost);
-                if (LOG.isDebugEnabled()) {
-                  LOG.debug("Executed command {} on datanode {}, cost = {}, cmdType = {}",
-                      processForDebug(request), dn, cost, request.getCmdType());
-                }
-                semaphore.release();
-              }
-            });
+    final ClientCallStreamObserver<ContainerCommandRequestProto> requestObserver =
+        (ClientCallStreamObserver<ContainerCommandRequestProto>) stub.send(reply);
+    if (replyFuture instanceof CallerRunsReplyFuture) {
+      // once its waiter gave up, a late reply would be parsed on the event loop: cancel the call instead
+      ((CallerRunsReplyFuture) replyFuture).setDeadline(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout),
+          () -> requestObserver.cancel("request abandoned by the client", null));
+    }
     requestObserver.onNext(request);
     requestObserver.onCompleted();
     return new XceiverClientReply(replyFuture);
+  }
+
+  /**
+   * Receives the reply to one request: completes its future, then releases
+   * its semaphore permit and updates the metrics.
+   */
+  @VisibleForTesting
+  final class ReplyObserver implements StreamObserver<ContainerCommandResponseProto> {
+    private final ContainerCommandRequestProto request;
+    private final DatanodeDetails dn;
+    private final CompletableFuture<ContainerCommandResponseProto> replyFuture;
+    private final long requestTime;
+    // a call cancelled after its reply arrived still ends with onError, which follows the reply's onNext
+    private final AtomicBoolean released = new AtomicBoolean();
+
+    ReplyObserver(ContainerCommandRequestProto request, DatanodeDetails dn,
+        CompletableFuture<ContainerCommandResponseProto> replyFuture, long requestTime) {
+      this.request = request;
+      this.dn = dn;
+      this.replyFuture = replyFuture;
+      this.requestTime = requestTime;
+    }
+
+    @Override
+    public void onNext(ContainerCommandResponseProto value) {
+      replyFuture.complete(value);
+      decreasePendingMetricsAndReleaseSemaphore();
+    }
+
+    @Override
+    public void onError(Throwable t) {
+      replyFuture.completeExceptionally(t);
+      decreasePendingMetricsAndReleaseSemaphore();
+    }
+
+    @Override
+    public void onCompleted() {
+      if (!replyFuture.isDone()) {
+        replyFuture.completeExceptionally(new IOException(
+            "Stream completed but no reply for request " +
+                processForDebug(request)));
+      }
+    }
+
+    private void decreasePendingMetricsAndReleaseSemaphore() {
+      if (!released.compareAndSet(false, true)) {
+        return;
+      }
+      metrics.decrPendingContainerOpsMetrics(request.getCmdType());
+      long cost = Time.monotonicNow() - requestTime;
+      metrics.addContainerOpsLatency(request.getCmdType(), cost);
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("Executed command {} on datanode {}, cost = {}, cmdType = {}",
+            processForDebug(request), dn, cost, request.getCmdType());
+      }
+      semaphore.release();
+    }
   }
 
   private void checkOpen(DatanodeDetails dn)
@@ -955,6 +1023,24 @@ public class XceiverClientGrpc extends XceiverClientSpi {
     return timeout;
   }
 
+  @VisibleForTesting
+  int getAvailablePermits() {
+    return semaphore.availablePermits();
+  }
+
+  /** Returns the number of idle pooled streams of the channel to {@code dn} that can still carry a request. */
+  @VisibleForTesting
+  int getIdleStreamCount(DatanodeDetails dn) {
+    final ChannelInfo channelInfo = dnChannelInfoMap.get(dn.getID());
+    return channelInfo == null ? 0 : channelInfo.getPooledStreams().getIdleStreamCount();
+  }
+
+  /** Sets how long a pooled stream stays idle before it is half-closed; applies to channels opened afterwards. */
+  @VisibleForTesting
+  void setIdleStreamTimeout(long millis) {
+    this.idleStreamTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(millis);
+  }
+
   /** Sets the deadline of each request in milliseconds. */
   public void setTimeout(long timeout) {
     this.timeout = timeout;
@@ -966,10 +1052,12 @@ public class XceiverClientGrpc extends XceiverClientSpi {
   private static class ChannelInfo {
     private final ManagedChannel channel;
     private final XceiverClientProtocolServiceStub stub;
+    private final PooledGrpcStreams pooledStreams;
 
-    ChannelInfo(ManagedChannel channel, XceiverClientProtocolServiceStub stub) {
+    ChannelInfo(ManagedChannel channel, XceiverClientProtocolServiceStub stub, long idleStreamTimeoutNanos) {
       this.channel = channel;
       this.stub = stub;
+      this.pooledStreams = new PooledGrpcStreams(channel, stub, idleStreamTimeoutNanos);
     }
 
     public ManagedChannel getChannel() {
@@ -978,6 +1066,10 @@ public class XceiverClientGrpc extends XceiverClientSpi {
 
     public XceiverClientProtocolServiceStub getStub() {
       return stub;
+    }
+
+    PooledGrpcStreams getPooledStreams() {
+      return pooledStreams;
     }
 
     public boolean isChannelInactive() {
