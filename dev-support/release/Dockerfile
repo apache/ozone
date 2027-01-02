@@ -20,6 +20,7 @@ FROM rockylinux/rockylinux:9
 RUN set -eux ; \
     dnf install -y \
       cmake \
+      diffutils \
       gcc-c++ \
       git \
       gnupg2 \
