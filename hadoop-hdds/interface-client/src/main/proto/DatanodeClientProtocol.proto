@@ -335,6 +335,8 @@ message BlockData {
   repeated KeyValue metadata = 3;
   repeated ChunkInfo chunks = 4;
   optional int64 size = 5;
+  // Set by the datanode for an under-construction CHAINED block: reads are bounded to this length.
+  optional int64 hsyncLength = 6;
 }
 
 // Block Messages.

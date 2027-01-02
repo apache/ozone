@@ -32,6 +32,7 @@ import org.apache.hadoop.hdds.utils.db.DelegatedCodec;
 import org.apache.hadoop.hdds.utils.db.Proto3Codec;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.ratis.thirdparty.com.google.protobuf.TextFormat;
+import org.apache.ratis.util.Preconditions;
 
 /**
  * Helper class to convert Protobuf to Java classes.
@@ -66,6 +67,9 @@ public class BlockData {
    * total size of the key.
    */
   private long size;
+
+  /** The hsync'd length of an under-construction CHAINED block, or 0 if there is none. */
+  private long hsyncLength;
 
   /**
    * Constructs a BlockData Object.
@@ -112,6 +116,11 @@ public class BlockData {
           + ") != sum of chunks (=" + blockData.getSize()
           + "), proto: " + TextFormat.shortDebugString(data));
     }
+    final long hsyncLength = data.getHsyncLength();
+    if (hsyncLength < 0) {
+      throw new CodecException("Negative hsyncLength " + hsyncLength + ", proto: " + TextFormat.shortDebugString(data));
+    }
+    blockData.setHsyncLength(hsyncLength);
     return blockData;
   }
 
@@ -138,6 +147,9 @@ public class BlockData {
     }
     builder.addAllChunks(getChunks());
     builder.setSize(size);
+    if (hsyncLength > 0) {
+      builder.setHsyncLength(hsyncLength);
+    }
     return builder.build();
   }
 
@@ -287,6 +299,16 @@ public class BlockData {
    */
   public long getSize() {
     return size;
+  }
+
+  public long getHsyncLength() {
+    return hsyncLength;
+  }
+
+  /** @param hsyncLength the hsync'd length, or 0 to clear it. */
+  public void setHsyncLength(long hsyncLength) {
+    Preconditions.assertTrue(hsyncLength >= 0, () -> "hsyncLength < 0");
+    this.hsyncLength = hsyncLength;
   }
 
   @Override

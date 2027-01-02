@@ -720,6 +720,10 @@ public class KeyValueHandler extends Handler {
       long bcsId =
           dispatcherContext == null ? 0 : dispatcherContext.getLogIndex();
       blockData.setBlockCommitSequenceId(bcsId);
+      // Reads of an under-construction CHAINED block are bounded to the hsync'd length, which is set by datanodes only.
+      final boolean hsync = !endOfBlock && request.getPutBlock().getSync()
+          && kvContainer.getContainerData().getReplicationType() == ReplicationType.CHAINED;
+      blockData.setHsyncLength(hsync ? blockData.getSize() : 0);
       blockManager.putBlock(kvContainer, blockData, endOfBlock);
       if (request.getPutBlock().getSync()) {
         kvContainer.flushAndSyncDB();
@@ -879,7 +883,7 @@ public class KeyValueHandler extends Handler {
       ContainerProtos.GetBlockRequestProto getBlock = request.getGetBlock();
       BlockID blockID = BlockID.getFromProtobuf(getBlock.getBlockID());
       BlockUtils.verifyReplicaIdx(kvContainer, blockID);
-      responseData = blockManager.getBlock(kvContainer, blockID).getProtoBufMessage();
+      responseData = boundToHsyncLength(kvContainer, blockManager.getBlock(kvContainer, blockID)).getProtoBufMessage();
       // only the domain socket path can pass the opened file on, other transports get the block data only
       if (getBlock.hasRequestShortCircuitAccess() && getBlock.getRequestShortCircuitAccess()
           && DispatcherContext.op(dispatcherContext) == DispatcherContext.Op.HANDLE_SHORT_CIRCUIT_READ) {
@@ -907,6 +911,41 @@ public class KeyValueHandler extends Handler {
     }
 
     return getBlockDataResponse(request, responseData, shortCircuitGranted);
+  }
+
+  /**
+   * For an under-construction CHAINED block, bound the given block data to the hsync'd length
+   * so that reads only see the data of a completed hsync.
+   *
+   * @return the given block data, with its chunk list truncated to the hsync'd length if there is one.
+   */
+  static BlockData boundToHsyncLength(Container<?> container, BlockData blockData) {
+    if (container.getContainerData().getReplicationType() != ReplicationType.CHAINED) {
+      return blockData;
+    }
+    final long hsyncLength = blockData.getHsyncLength();
+    if (hsyncLength == 0 || hsyncLength == blockData.getSize()) {
+      return blockData;
+    }
+    if (blockData.getSize() < hsyncLength) {
+      LOG.warn("hsyncLength {} > size {} for block {}", hsyncLength, blockData.getSize(), blockData.getBlockID());
+      return blockData;
+    }
+    final List<ContainerProtos.ChunkInfo> chunks = new ArrayList<>();
+    long length = 0;
+    for (ContainerProtos.ChunkInfo chunk : blockData.getChunks()) {
+      if (length + chunk.getLen() > hsyncLength) {
+        break;
+      }
+      chunks.add(chunk);
+      length += chunk.getLen();
+    }
+    if (length != hsyncLength) {
+      LOG.warn("hsyncLength {} is not at a chunk boundary for block {}; bounded to {}",
+          hsyncLength, blockData.getBlockID(), length);
+    }
+    blockData.setChunks(chunks);
+    return blockData;
   }
 
   /**
@@ -2392,7 +2431,7 @@ public class KeyValueHandler extends Handler {
     // Cached per stream; re-resolve when the range reaches the cached size, since the block may have grown.
     BlockData blockData = readBlockContext.getCachedBlockData(blockID);
     if (blockData == null || readBlock.getLength() >= blockData.getSize() - readBlock.getOffset()) {
-      blockData = getBlockManager().getBlock(kvContainer, blockID);
+      blockData = boundToHsyncLength(kvContainer, getBlockManager().getBlock(kvContainer, blockID));
       readBlockContext.cacheBlockData(blockData);
     }
     if (readBlock.getOffset() >= blockData.getSize()) {
