@@ -117,7 +117,7 @@ public class TestStreamBlockInputStream {
     OzoneClientConfig config = newStreamReadConfig();
     config.setMaxReadRetryCount(1);
     config.setReadRetryInterval(0);
-    Pipeline cached = MockPipeline.createPipeline(3);
+    Pipeline cached = MockPipeline.createRatisPipeline();
     List<DatanodeDetails> nodes = cached.getNodes();
     DatanodeDetails a = nodes.get(0);
     DatanodeDetails b = nodes.get(1);
@@ -128,7 +128,7 @@ public class TestStreamBlockInputStream {
     refreshed.setPipeline(cached.copyWithNodesInOrder(Arrays.asList(c, b, a)));
 
     List<DatanodeDetails> attempts = new ArrayList<>();
-    try (XceiverClientGrpc client = new XceiverClientGrpc(cached, conf) {
+    try (XceiverClientGrpc client = new XceiverClientGrpc(cached.copyForRead(), conf) {
       @Override
       protected NettyChannelBuilder createChannel(DatanodeDetails dn, int port) throws IOException {
         attempts.add(dn);
