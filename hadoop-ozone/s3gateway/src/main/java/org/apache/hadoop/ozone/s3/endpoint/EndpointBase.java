@@ -527,6 +527,11 @@ public abstract class EndpointBase {
               && !REBUILT_RESERVED_KEYS.containsKey(metadataKey))) {
         continue;
       }
+      // A copy through a gateway before 2.3 can store both the plain and the remapped name. The remapped value wins.
+      if (REBUILT_RESERVED_KEYS.containsValue(metadataKey.toLowerCase(Locale.ROOT))
+          && metadata.keySet().stream().anyMatch((RESERVED_USER_METADATA_KEY_PREFIX + metadataKey)::equalsIgnoreCase)) {
+        continue;
+      }
       // Rebuild a remapped user value (e.g. ozone-s3-internal-content-type -> content-type).
       metadataKey = REBUILT_RESERVED_KEYS.getOrDefault(metadataKey, metadataKey);
       responseBuilder

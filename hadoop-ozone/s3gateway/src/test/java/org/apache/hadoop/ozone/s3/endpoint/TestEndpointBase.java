@@ -42,6 +42,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -97,6 +98,25 @@ public class TestEndpointBase {
     assertEquals("user-etag", headers.getFirst(CUSTOM_METADATA_HEADER_PREFIX + "etag"));
     assertEquals("custom-value", headers.getFirst(CUSTOM_METADATA_HEADER_PREFIX + "custom-key"));
     assertEquals(2, headers.size());
+  }
+
+  @Test
+  void testRemappedMetadataWinsOverPlainNameOnRead() {
+    Map<String, String> metadata = new LinkedHashMap<>();
+    metadata.put("content-type", "system");
+    metadata.put("Ozone-S3-Internal-Content-Type", "user");
+    metadata.put("ozone-s3-internal-cache-control", "user-cache");
+    metadata.put("CaChe-ConTrol", "system-cache");
+    metadata.put("content-language", "legacy");
+    OzoneKey key = mock(OzoneKey.class);
+    when(key.getMetadata()).thenReturn(metadata);
+    Response.ResponseBuilder response = Response.ok();
+    new EndpointBase() { }.addCustomMetadataHeaders(response, key);
+
+    MultivaluedMap<String, Object> headers = response.build().getHeaders();
+    assertThat(headers.get(CUSTOM_METADATA_HEADER_PREFIX + "content-type")).containsExactly("user");
+    assertThat(headers.get(CUSTOM_METADATA_HEADER_PREFIX + "cache-control")).containsExactly("user-cache");
+    assertThat(headers.get(CUSTOM_METADATA_HEADER_PREFIX + "content-language")).containsExactly("legacy");
   }
 
   /**
