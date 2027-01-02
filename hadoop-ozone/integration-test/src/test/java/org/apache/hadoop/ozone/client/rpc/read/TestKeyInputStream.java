@@ -133,6 +133,7 @@ class TestKeyInputStream extends InputStreamTests {
       BucketForTesting bucket = BucketForTesting.newBuilder(client).build();
 
       testInputStreams(bucket);
+      testPositionedReadsBeforeSequentialRead(bucket);
       testSeekRandomly(bucket);
       testSeek(bucket);
       testReadChunkWithByteArray(bucket);
@@ -193,6 +194,30 @@ class TestKeyInputStream extends InputStreamTests {
     }
   }
 
+  private void testPositionedReadsBeforeSequentialRead(BucketForTesting bucket) throws Exception {
+    String key = getNewKeyName();
+    byte[] data = bucket.writeRandomBytes(key, BLOCK_SIZE + CHUNK_SIZE / 2);
+    byte[] buffer = new byte[4096];
+    try (KeyInputStream in = bucket.getKeyInputStream(key)) {
+      in.seek(17);
+      BlockInputStream first = (BlockInputStream) in.getPartStreams().get(0);
+      // Load only the last two chunks, then read before the start of that range.
+      int boundary = BLOCK_SIZE - CHUNK_SIZE;
+      in.readFully(boundary - 1, buffer);
+      bucket.validateData(data, boundary - 1, buffer);
+      assertEquals(2, first.getChunkStreams().size());
+      assertEquals(BLOCK_SIZE, first.getStreamBlockData().getSize());
+      for (int offset : new int[] {boundary, 0, BLOCK_SIZE - 1, data.length - buffer.length}) {
+        in.readFully(offset, buffer);
+        bucket.validateData(data, offset, buffer);
+        assertEquals(17, in.getPos());
+      }
+      assertEquals(BLOCK_SIZE / CHUNK_SIZE, first.getChunkStreams().size());
+      IOUtils.readFully(in, buffer);
+      bucket.validateData(data, 17, buffer);
+    }
+  }
+
   private void testSeekRandomly(BucketForTesting bucket) throws Exception {
     String keyName = getNewKeyName();
     int dataLength = (2 * BLOCK_SIZE) + (CHUNK_SIZE);
@@ -232,6 +257,17 @@ class TestKeyInputStream extends InputStreamTests {
     int dataLength = (9 * BLOCK_SIZE + ecChunkSize);
 
     byte[] inputData = bucket.writeRandomBytes(keyName, repConfig, dataLength);
+    try (KeyInputStream in = bucket.getKeyInputStream(keyName)) {
+      // A positioned read spanning several stripes should fetch metadata once per data index.
+      XceiverClientMetrics metrics = XceiverClientManager.getXceiverClientMetrics();
+      long before = metrics.getContainerOpCountMetrics(ContainerProtos.Type.GetBlock);
+      int offset = repConfig.getData() * ecChunkSize + 123;
+      byte[] buffer = new byte[8 * ecChunkSize];
+      in.readFully(offset, buffer);
+      bucket.validateData(inputData, offset, buffer);
+      assertEquals(repConfig.getData(), metrics.getContainerOpCountMetrics(ContainerProtos.Type.GetBlock) - before);
+      assertEquals(0, in.getPos());
+    }
     try (KeyInputStream keyInputStream = bucket.getKeyInputStream(keyName)) {
 
       validate(bucket, keyInputStream, inputData, 0, ecChunkSize + 1234);

@@ -109,8 +109,14 @@ public abstract class BlockExtendedInputStream extends ExtendedInputStream
 
   protected BlockData getBlockDataUsingGRPCClient(XceiverClientSpi client, Pipeline pipeline,
       Token<OzoneBlockTokenIdentifier> token) throws IOException {
+    return getBlockDataUsingGRPCClient(client, pipeline, token, 0, 0);
+  }
+
+  protected BlockData getBlockDataUsingGRPCClient(XceiverClientSpi client, Pipeline pipeline,
+      Token<OzoneBlockTokenIdentifier> token, long offset, long length) throws IOException {
     LOG.debug("Get block info for block {}", getBlockID());
-    return ContainerProtocolCalls.getBlock(client, VALIDATORS, getBlockID(), token, pipeline).getBlockData();
+    return ContainerProtocolCalls.getBlock(client, VALIDATORS, getBlockID(), token, pipeline, offset, length)
+        .getBlockData();
   }
 
   private static void validate(ContainerCommandResponseProto response) throws IOException {

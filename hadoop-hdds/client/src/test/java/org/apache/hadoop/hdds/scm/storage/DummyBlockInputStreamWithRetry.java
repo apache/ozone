@@ -74,7 +74,7 @@ final class DummyBlockInputStreamWithRetry
   }
 
   @Override
-  protected ContainerProtos.BlockData getBlockData() throws IOException {
+  protected ContainerProtos.BlockData getBlockData(long offset, long readLength) throws IOException {
     if (getChunkInfoCount == 0) {
       getChunkInfoCount++;
       if (ioException != null) {
@@ -83,7 +83,7 @@ final class DummyBlockInputStreamWithRetry
       throw new StorageContainerException("Exception encountered",
           CONTAINER_NOT_FOUND);
     } else {
-      return super.getBlockData();
+      return super.getBlockData(offset, readLength);
     }
   }
 }

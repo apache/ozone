@@ -38,6 +38,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedChannelException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.ExecutorService;
@@ -61,6 +62,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Type;
 import org.apache.hadoop.hdds.scm.OzoneClientConfig;
 import org.apache.hadoop.hdds.scm.XceiverClientFactory;
 import org.apache.hadoop.hdds.scm.XceiverClientShortCircuit;
+import org.apache.hadoop.hdds.scm.XceiverClientSpi;
 import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
@@ -251,6 +253,42 @@ class TestShortCircuitStreamCache {
   }
 
   @Test
+  void testPositionedRetryAfterPartialChunkListIsReplaced() throws Exception {
+    byte[] data = new byte[BLOCK_LEN];
+    data[CHUNK_LEN + 1] = 42;
+    BlockData full = blockDataWithChunks();
+    BlockData tail = full.toBuilder().removeChunks(0).build();
+    Pipeline pipeline = MockPipeline.createSingleNodePipeline();
+    XceiverClientSpi client = mock(XceiverClientSpi.class);
+    when(client.getDatanodesInOrder(any(), eq(Type.GetBlock))).thenReturn(pipeline.getNodes());
+    when(client.sendCommand(any(), any(), any())).thenReturn(ContainerCommandResponseProto.newBuilder()
+        .setCmdType(Type.GetBlock).setResult(Result.SUCCESS)
+        .setGetBlock(GetBlockResponseProto.newBuilder().setBlockData(tail)).build());
+    XceiverClientFactory factory = mock(XceiverClientFactory.class);
+    OzoneClientConfig config = new OzoneConfiguration().getObject(OzoneClientConfig.class);
+    config.setChecksumVerify(false);
+    config.setReadRetryInterval(0);
+
+    try (ShortCircuitStreamCache cache = new ShortCircuitStreamCache(10, EXPIRY_MS, closeExecutor, cleanupExecutor);
+         BlockInputStream stream = newBlockInputStream(factory, pipeline, config, BLOCK_LEN)) {
+      when(factory.getShortCircuitStreamCache()).thenReturn(cache);
+      when(factory.acquireClientForReadData(any())).thenReturn(client).thenAnswer(invocation -> {
+        // Another reader loads the full list from the cache while the tail read is in flight.
+        cache.release(cache.put(stream.getBlockID(), full, newStream(data)));
+        stream.initialize();
+        throw new ClosedChannelException();
+      });
+
+      byte[] buffer = new byte[1];
+      stream.readFully(CHUNK_LEN + 1, buffer);
+      assertEquals(data[CHUNK_LEN + 1], buffer[0]);
+      ShortCircuitStreamCache.Replica replica = cache.acquire(stream.getBlockID(), BLOCK_LEN);
+      assertNotNull(replica, "The failed range read must not invalidate the replacement replica");
+      cache.release(replica);
+    }
+  }
+
+  @Test
   void testInterruptedReaderDoesNotFailOtherSequentialReader() throws Exception {
     assertOtherReaderRecoversFromInterruptedReader((stream, buffer) -> { },
         (stream, buffer) -> assertEquals(BLOCK_LEN, stream.read(buffer, 0, BLOCK_LEN)));
@@ -304,13 +342,7 @@ class TestShortCircuitStreamCache {
     ThreadLocalRandom.current().nextBytes(data);
 
     try (ShortCircuitStreamCache cache = new ShortCircuitStreamCache(10, EXPIRY_MS, closeExecutor, cleanupExecutor)) {
-      BlockData.Builder blockDataBuilder = blockData(1, 5, len).toBuilder();
-      for (int offset = 0; offset < len; offset += CHUNK_LEN) {
-        blockDataBuilder.addChunks(ChunkInfo.newBuilder().setChunkName("chunk_" + offset).setOffset(offset)
-            .setLen(CHUNK_LEN)
-            .setChecksumData(ChecksumData.newBuilder().setType(ChecksumType.NONE).setBytesPerChecksum(CHUNK_LEN)));
-      }
-      BlockData blockData = blockDataBuilder.build();
+      BlockData blockData = blockDataWithChunks();
       ShortCircuitStreamCache.Replica replica = cache.put(blockID(1, 5), blockData, newStream(data));
       cache.release(replica);
 
@@ -364,6 +396,15 @@ class TestShortCircuitStreamCache {
         assertNotSame(replica.getStream(), other.getBlockFileInputStream());
       }
     }
+  }
+
+  private static BlockData blockDataWithChunks() {
+    BlockData.Builder builder = blockData(1, 5, BLOCK_LEN).toBuilder();
+    for (int offset = 0; offset < BLOCK_LEN; offset += CHUNK_LEN) {
+      builder.addChunks(ChunkInfo.newBuilder().setChunkName("chunk_" + offset).setOffset(offset).setLen(CHUNK_LEN)
+          .setChecksumData(ChecksumData.newBuilder().setType(ChecksumType.NONE).setBytesPerChecksum(CHUNK_LEN)));
+    }
+    return builder.build();
   }
 
   private static BlockInputStream newBlockInputStream(XceiverClientFactory clientFactory, Pipeline pipeline,

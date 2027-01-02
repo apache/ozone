@@ -878,8 +878,14 @@ public class KeyValueHandler extends Handler {
     try {
       ContainerProtos.GetBlockRequestProto getBlock = request.getGetBlock();
       BlockID blockID = BlockID.getFromProtobuf(getBlock.getBlockID());
+      if (getBlock.getOffset() < 0 || getBlock.getLength() < 0) {
+        throw new StorageContainerException("Negative GetBlock offset or length for " + blockID, INVALID_ARGUMENT);
+      }
       BlockUtils.verifyReplicaIdx(kvContainer, blockID);
       responseData = blockManager.getBlock(kvContainer, blockID).getProtoBufMessage();
+      if (getBlock.hasOffset() && getBlock.hasLength() && !getBlock.getRequestShortCircuitAccess()) {
+        responseData = getBlockRange(responseData, getBlock.getOffset(), getBlock.getLength());
+      }
       // only the domain socket path can pass the opened file on, other transports get the block data only
       if (getBlock.hasRequestShortCircuitAccess() && getBlock.getRequestShortCircuitAccess()
           && DispatcherContext.op(dispatcherContext) == DispatcherContext.Op.HANDLE_SHORT_CIRCUIT_READ) {
@@ -907,6 +913,29 @@ public class KeyValueHandler extends Handler {
     }
 
     return getBlockDataResponse(request, responseData, shortCircuitGranted);
+  }
+
+  private static ContainerProtos.BlockData getBlockRange(ContainerProtos.BlockData block, long offset, long length) {
+    ContainerProtos.BlockData.Builder result = block.toBuilder().clearChunks();
+    if (length == 0 || offset >= block.getSize()) {
+      return result.build();
+    }
+    long end = offset + Math.min(length, block.getSize() - offset);
+    long chunkOffset = 0;
+    for (ContainerProtos.ChunkInfo chunk : block.getChunksList()) {
+      // Older layouts can store offsets relative to each chunk file. A partial list needs block-relative offsets.
+      if (chunk.getOffset() != chunkOffset) {
+        return block;
+      }
+      chunkOffset += chunk.getLen();
+      if (chunkOffset > offset) {
+        result.addChunks(chunk);
+      }
+      if (chunkOffset >= end) {
+        break;
+      }
+    }
+    return result.build();
   }
 
   /**
