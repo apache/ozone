@@ -30,6 +30,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -38,6 +40,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -53,7 +56,9 @@ import org.apache.hadoop.ozone.client.ObjectStore;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneKey;
+import org.apache.hadoop.ozone.client.OzoneKeyDetails;
 import org.apache.hadoop.ozone.client.S3HeadObjectAttributes;
+import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
@@ -122,6 +127,20 @@ public class TestS3ActionOverrideForOwnerVerification {
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
+  public void testUploadPartCopyOpensSourceStreamWithGetObjectAction(boolean isStsEnabled) throws Exception {
+    final AtomicReference<String> actionAtSourceStreamOpen = new AtomicReference<>();
+    final AtomicReference<String> actionAtDestinationCreate = new AtomicReference<>();
+    final ObjectEndpoint endpoint = newEndpoint(
+        new AtomicReference<>(), isStsEnabled, actionAtSourceStreamOpen, actionAtDestinationCreate);
+
+    assertThrows(Exception.class, () -> put(endpoint, DEST_BUCKET, DEST_KEY, 1, "upload-id", ""));
+
+    assertEquals("GetObject", actionAtSourceStreamOpen.get());
+    assertEquals("PutObject", actionAtDestinationCreate.get());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
   public void testCopyObjectUsesGetObjectActionForSourceBucketOwnerLookup(boolean isStsEnabled) throws Exception {
     final AtomicReference<String> actionAtSourceBucketOwnerLookup = new AtomicReference<>();
     final ObjectEndpoint endpoint = newEndpoint(actionAtSourceBucketOwnerLookup, isStsEnabled);
@@ -175,6 +194,12 @@ public class TestS3ActionOverrideForOwnerVerification {
 
   private static ObjectEndpoint newEndpoint(AtomicReference<String> actionAtSourceBucketOwnerLookup,
       boolean isStsEnabled) throws Exception {
+    return newEndpoint(actionAtSourceBucketOwnerLookup, isStsEnabled, null, null);
+  }
+
+  private static ObjectEndpoint newEndpoint(AtomicReference<String> actionAtSourceBucketOwnerLookup,
+      boolean isStsEnabled, AtomicReference<String> actionAtSourceStreamOpen,
+      AtomicReference<String> actionAtDestinationCreate) throws Exception {
     final HttpHeaders headers = mock(HttpHeaders.class);
     when(headers.getHeaderString(X_AMZ_CONTENT_SHA256)).thenReturn(UNSIGNED_PAYLOAD);
     when(headers.getHeaderString(STORAGE_CLASS_HEADER)).thenReturn("STANDARD");
@@ -197,9 +222,11 @@ public class TestS3ActionOverrideForOwnerVerification {
 
     final AtomicReference<S3Auth> s3AuthRef = new AtomicReference<>();
     doAnswer(invocationOnMock -> {
-      s3AuthRef.set(invocationOnMock.getArgument(0));
+      final S3Auth auth = invocationOnMock.getArgument(0);
+      setDistinctThreadLocalAuth(s3AuthRef, auth);
       return null;
     }).when(clientProtocol).setThreadLocalS3Auth(any(S3Auth.class));
+    when(clientProtocol.getThreadLocalS3Auth()).thenAnswer(invocationOnMock -> s3AuthRef.get());
 
     when(client.getObjectStore()).thenReturn(objectStore);
     when(client.getProxy()).thenReturn(clientProtocol);
@@ -218,9 +245,29 @@ public class TestS3ActionOverrideForOwnerVerification {
     });
     when(clientProtocol.getBucketDetails("s3Volume", SOURCE_BUCKET)).thenReturn(sourceBucket);
 
-    // Stop the request after the source-bucket owner check, without needing to set up full copy behavior.
-    when(clientProtocol.getKeyDetails(anyString(), eq(SOURCE_BUCKET), eq(SOURCE_KEY)))
-        .thenThrow(new OMException("stop-after-owner-check", ResultCodes.KEY_NOT_FOUND));
+    if (actionAtSourceStreamOpen == null) {
+      // Stop the request after the source-bucket owner check, without needing to set up full copy behavior.
+      when(clientProtocol.getKeyDetails(anyString(), eq(SOURCE_BUCKET), eq(SOURCE_KEY)))
+          .thenThrow(new OMException("stop-after-owner-check", ResultCodes.KEY_NOT_FOUND));
+    } else {
+      final OzoneKeyDetails sourceKeyDetails = mock(OzoneKeyDetails.class);
+      when(sourceKeyDetails.getMetadata()).thenReturn(Collections.emptyMap());
+      when(sourceKeyDetails.getContent()).thenAnswer(invocationOnMock -> {
+        final S3Auth s3Auth = s3AuthRef.get();
+        assertNotNull(s3Auth, "S3Auth must be initialized before opening the source stream");
+        actionAtSourceStreamOpen.set(s3Auth.getS3Action());
+        return new OzoneInputStream(new ByteArrayInputStream(new byte[0]));
+      });
+      when(clientProtocol.getKeyDetails(anyString(), eq(SOURCE_BUCKET), eq(SOURCE_KEY)))
+          .thenReturn(sourceKeyDetails);
+      when(clientProtocol.createMultipartKey(anyString(), anyString(), anyString(), anyLong(), anyInt(), anyString()))
+          .thenAnswer(invocationOnMock -> {
+            final S3Auth s3Auth = s3AuthRef.get();
+            assertNotNull(s3Auth, "S3Auth must be initialized before creating the destination part");
+            actionAtDestinationCreate.set(s3Auth.getS3Action());
+            throw new OMException("stop-after-destination-create", ResultCodes.KEY_NOT_FOUND);
+          });
+    }
 
     final OzoneConfiguration conf = new OzoneConfiguration();
     conf.setBoolean(OzoneConfigKeys.OZONE_S3G_STS_HTTP_ENABLED_KEY, isStsEnabled);
@@ -245,9 +292,11 @@ public class TestS3ActionOverrideForOwnerVerification {
     final ObjectStore objectStore = mock(ObjectStore.class);
     final AtomicReference<S3Auth> s3AuthRef = new AtomicReference<>();
     doAnswer(invocationOnMock -> {
-      s3AuthRef.set(invocationOnMock.getArgument(0));
+      final S3Auth auth = invocationOnMock.getArgument(0);
+      setDistinctThreadLocalAuth(s3AuthRef, auth);
       return null;
     }).when(clientProtocol).setThreadLocalS3Auth(any(S3Auth.class));
+    when(clientProtocol.getThreadLocalS3Auth()).thenAnswer(invocationOnMock -> s3AuthRef.get());
 
     when(client.getObjectStore()).thenReturn(objectStore);
     when(client.getProxy()).thenReturn(clientProtocol);
@@ -303,9 +352,11 @@ public class TestS3ActionOverrideForOwnerVerification {
     final AtomicReference<S3Auth> s3AuthRef = new AtomicReference<>();
 
     doAnswer(invocationOnMock -> {
-      s3AuthRef.set(invocationOnMock.getArgument(0));
+      final S3Auth auth = invocationOnMock.getArgument(0);
+      setDistinctThreadLocalAuth(s3AuthRef, auth);
       return null;
     }).when(clientProtocol).setThreadLocalS3Auth(any(S3Auth.class));
+    when(clientProtocol.getThreadLocalS3Auth()).thenAnswer(invocationOnMock -> s3AuthRef.get());
 
     when(client.getObjectStore()).thenReturn(objectStore);
     when(client.getProxy()).thenReturn(clientProtocol);
@@ -341,6 +392,11 @@ public class TestS3ActionOverrideForOwnerVerification {
       throw new OMException("Permission denied", ResultCodes.PERMISSION_DENIED);
     }
     return result;
+  }
+
+  private static void setDistinctThreadLocalAuth(AtomicReference<S3Auth> s3AuthRef, S3Auth auth) {
+    // Keep the mock protocol context distinct from EndpointBase's S3Auth instance.
+    s3AuthRef.set(auth.withS3Action(auth.getS3Action()));
   }
 
   private static void recordS3Action(AtomicReference<S3Auth> s3AuthRef, List<String> actions) {

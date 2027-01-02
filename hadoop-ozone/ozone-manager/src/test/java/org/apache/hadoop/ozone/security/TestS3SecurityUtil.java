@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.security;
 
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INTERNAL_ERROR;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_TOKEN;
+import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.PERMISSION_DENIED;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.REVOKED_TOKEN;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -181,6 +182,63 @@ public class TestS3SecurityUtil {
   }
 
   @Test
+  public void testValidateS3CredentialRejectsMismatchedStsAction() throws Exception {
+    // CmdType defaults to Type.GetKeyInfo
+    validateS3CredentialHelper(
+        new TestConfig()
+            .setS3Action("PutObjectTagging")
+            .setExpectedResult(PERMISSION_DENIED));
+  }
+
+  @Test
+  public void testValidateS3CredentialRequiresStsAction() throws Exception {
+    // CmdType defaults to Type.GetKeyInfo
+    validateS3CredentialHelper(
+        new TestConfig()
+            .setS3Action(null)
+            .setExpectedResult(PERMISSION_DENIED));
+    validateS3CredentialHelper(
+        new TestConfig()
+            .setS3Action("")
+            .setExpectedResult(PERMISSION_DENIED));
+  }
+
+  @Test
+  public void testValidateS3CredentialAllowsStsGetCallerIdentityWithoutAction() throws Exception {
+    validateS3CredentialHelper(
+        new TestConfig()
+            .setCmdType(Type.GetCallerIdentity)
+            .setS3Action(null));
+  }
+
+  @Test
+  public void testValidateS3CredentialAllowsStsServiceListWithoutAction() throws Exception {
+    validateS3CredentialHelper(
+        new TestConfig()
+            .setCmdType(Type.ServiceList)
+            .setS3Action(null));
+  }
+
+  @Test
+  public void testValidateS3CredentialRejectsStsAssumeRoleWithoutAction() throws Exception {
+    validateS3CredentialHelper(
+        new TestConfig()
+            .setCmdType(Type.AssumeRole)
+            .setS3Action(null)
+            .setExpectedResult(PERMISSION_DENIED));
+  }
+
+  @Test
+  public void testValidateS3CredentialChecksRevocationBeforeS3Action() throws Exception {
+    validateS3CredentialHelper(
+        new TestConfig()
+            .setS3Action("PutObjectTagging")
+            .setRevocationCutoffOffsetMs(1)
+            .setExpectedResult(REVOKED_TOKEN)
+            .setExpectedMessage("STS token has been revoked"));
+  }
+
+  @Test
   public void testValidateS3CredentialFailsWhenNotLeader() throws Exception {
     try (OzoneManager ozoneManager = mock(OzoneManager.class)) {
       when(ozoneManager.isSecurityEnabled()).thenReturn(true);
@@ -188,7 +246,7 @@ public class TestS3SecurityUtil {
       doThrow(notLeaderException).when(ozoneManager).checkLeaderStatus();
 
       try (MockedStatic<STSSecurityUtil> stsSecurityUtilMock = mockStatic(STSSecurityUtil.class, CALLS_REAL_METHODS)) {
-        final OMRequest omRequest = createRequestWithSessionToken(TEMP_ACCESS_KEY_ID, true);
+        final OMRequest omRequest = createRequestWithSessionToken(new TestConfig());
 
         final ServiceException serviceException = assertThrows(
             ServiceException.class, () -> S3SecurityUtil.validateS3Credential(omRequest, ozoneManager));
@@ -226,6 +284,31 @@ public class TestS3SecurityUtil {
       // so validateS3Credential must not add a second one outside the session token branch.
       assertDoesNotThrow(() -> S3SecurityUtil.validateS3Credential(omRequest, ozoneManager));
       verify(ozoneManager, never()).checkLeaderStatus();
+      verify(delegationTokenMgr).retrievePassword(any(OzoneTokenIdentifier.class));
+    }
+  }
+
+  @Test
+  public void testValidateS3CredentialRejectsMismatchedPermanentS3Action() throws Exception {
+    try (OzoneManager ozoneManager = mock(OzoneManager.class)) {
+      when(ozoneManager.isSecurityEnabled()).thenReturn(true);
+      final OzoneDelegationTokenSecretManager delegationTokenMgr = mock(OzoneDelegationTokenSecretManager.class);
+      when(ozoneManager.getDelegationTokenMgr()).thenReturn(delegationTokenMgr);
+
+      final OMRequest omRequest = OMRequest.newBuilder()
+          .setClientId(UUID.randomUUID().toString())
+          .setCmdType(Type.CreateVolume)
+          .setS3Authentication(S3Authentication.newBuilder()
+              .setStringToSign("string-to-sign")
+              .setSignature("signature")
+              .setAccessId(TEMP_ACCESS_KEY_ID)
+              .setS3Action("GetObject")
+              .build())
+          .build();
+
+      final OMException exception = assertThrows(
+          OMException.class, () -> S3SecurityUtil.validateS3Credential(omRequest, ozoneManager));
+      assertEquals(PERMISSION_DENIED, exception.getResult());
       verify(delegationTokenMgr).retrievePassword(any(OzoneTokenIdentifier.class));
     }
   }
@@ -277,8 +360,7 @@ public class TestS3SecurityUtil {
         awsV4AuthValidatorMock.when(() -> AWSV4AuthValidator.validateRequest(anyString(), anyString(), anyString()))
             .thenReturn(true);
 
-        final OMRequest omRequest = createRequestWithSessionToken(
-            config.requestAccessId, config.includeAccessId);
+        final OMRequest omRequest = createRequestWithSessionToken(config);
 
         if (config.expectedResult != null) {
           final OMException omException = assertThrows(
@@ -322,19 +404,22 @@ public class TestS3SecurityUtil {
         new SecretKeySpec(keyBytes, "HmacSHA256"));
   }
 
-  private static OMRequest createRequestWithSessionToken(String accessId, boolean includeAccessId) {
+  private static OMRequest createRequestWithSessionToken(TestConfig config) {
     final S3Authentication.Builder s3AuthenticationBuilder = S3Authentication.newBuilder()
         .setStringToSign("string-to-sign")
         .setSignature("signature")
         .setSessionToken("session-token");
-    if (includeAccessId) {
-      s3AuthenticationBuilder.setAccessId(accessId);
+    if (config.includeAccessId) {
+      s3AuthenticationBuilder.setAccessId(config.requestAccessId);
+    }
+    if (config.s3Action != null) {
+      s3AuthenticationBuilder.setS3Action(config.s3Action);
     }
     final S3Authentication s3Authentication = s3AuthenticationBuilder.build();
 
     return OMRequest.newBuilder()
         .setClientId(UUID.randomUUID().toString())
-        .setCmdType(Type.CreateVolume)
+        .setCmdType(config.cmdType)
         .setS3Authentication(s3Authentication)
         .build();
   }
@@ -350,6 +435,8 @@ public class TestS3SecurityUtil {
     private boolean shouldOriginalAccessKeyIdCheckThrowError = false;
     private String requestAccessId = TEMP_ACCESS_KEY_ID;
     private boolean includeAccessId = true;
+    private Type cmdType = Type.GetKeyInfo;
+    private String s3Action = "GetObject";
     private OMException.ResultCodes expectedResult = null;
     private String expectedMessage = null;
 
@@ -389,6 +476,16 @@ public class TestS3SecurityUtil {
     @SuppressWarnings("SameParameterValue")
     TestConfig setIncludeAccessId(boolean includeAccessId) {
       this.includeAccessId = includeAccessId;
+      return this;
+    }
+
+    TestConfig setCmdType(Type cmdType) {
+      this.cmdType = cmdType;
+      return this;
+    }
+
+    TestConfig setS3Action(String s3Action) {
+      this.s3Action = s3Action;
       return this;
     }
 
