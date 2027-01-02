@@ -310,9 +310,17 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       acquiredLock = getOmLockDetails().isLockAcquired();
       // Validate bucket and volume exists or not.
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
+      final long volumeId = omMetadataManager.getVolumeId(volumeName);
+      final long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
       Set<String> resolvedKeys = new HashSet<>();
       Set<OmKeyInfo> nonEmptyDirs = new HashSet<>();
       boolean s3Markers = isS3DirectoryMarkerEnabled(ozoneManager);
+      OzoneFileStatus[] statuses = null;
+      Map<Long, Set<Long>> cachedChildren = null;
+      if (conditional && getBucketLayout().isFileSystemOptimized()) {
+        statuses = resolveEntries(ozoneManager, omMetadataManager, deleteKeyArgs, errors.keySet());
+        cachedChildren = getCachedChildrenForRepeatedChecks(omMetadataManager, deleteKeyArgs, statuses);
+      }
 
       for (indexFailed = 0; indexFailed < length; indexFailed++) {
         KeyEntry entry = useEntries ? deleteKeyArgs.getEntries(indexFailed) : null;
@@ -326,7 +334,8 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
         OzoneFileStatus fileStatus = null;
         OmKeyInfo omKeyInfo;
         if (getBucketLayout().isFileSystemOptimized()) {
-          fileStatus = getOzoneKeyStatus(ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
+          fileStatus = statuses != null ? statuses[indexFailed]
+              : getOzoneKeyStatus(ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
           omKeyInfo = fileStatus == null ? null : fileStatus.getKeyInfo();
         } else {
           omKeyInfo = getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, keyName);
@@ -363,15 +372,24 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
             validateIfMatchETag(entry.getExpectedETag(), omKeyInfo);
           }
           // Preserve non-recursive DeleteObject behavior even for entries without an ETag in a mixed batch.
-          if (conditional && isDirectory && OMFileRequest.hasChildren(omKeyInfo, omMetadataManager, resolvedKeys)) {
-            if (s3Markers && omKeyInfo.hasEtag()) {
-              // The marker is gone for later conditions, but its directory is still a child of its parent.
-              nonEmptyDirs.add(omKeyInfo);
-              continue;
+          if (conditional && isDirectory) {
+            boolean hasChildren = cachedChildren == null
+                ? OMFileRequest.hasChildren(omKeyInfo, omMetadataManager, resolvedKeys)
+                : OMFileRequest.hasChildren(omKeyInfo, omMetadataManager, volumeId, bucketId, cachedChildren,
+                    resolvedKeys);
+            if (hasChildren) {
+              if (s3Markers && omKeyInfo.hasEtag()) {
+                // The marker is gone for later conditions, but its directory is still a child of its parent.
+                nonEmptyDirs.add(omKeyInfo);
+                continue;
+              }
+              throw new OMException("Directory is not empty", ResultCodes.DIRECTORY_NOT_EMPTY);
             }
-            throw new OMException("Directory is not empty", ResultCodes.DIRECTORY_NOT_EMPTY);
           }
           resolvedKeys.add(resolvedKey);
+          if (cachedChildren != null) {
+            removeFromCachedChildren(cachedChildren, omKeyInfo);
+          }
           addKeyToAppropriateList(omKeyInfoList, omKeyInfo, dirList,
               fileStatus);
           deleteKeysInfo.add(omKeyInfo);
@@ -390,15 +408,14 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       Map<String, OmKeyInfo> openKeyInfoMap = new HashMap<>();
       DeletedKeysQuota deletedKeysQuota = markKeysAsDeletedInCache(conditional, trxnLogIndex, omKeyInfoList, dirList,
           nonEmptyDirs, omMetadataManager, openKeyInfoMap);
-      final long volumeId = omMetadataManager.getVolumeId(volumeName);
       Map<String, OmDirectoryInfo> retainedDirs = new HashMap<>();
       if (!nonEmptyDirs.isEmpty()) {
         dirList.removeAll(nonEmptyDirs);
         deleteKeysInfo.removeAll(nonEmptyDirs);
         for (OmKeyInfo dir : nonEmptyDirs) {
           if (s3Markers && dir.hasEtag()) {
-            String dbKey = omMetadataManager.getOzonePathKey(volumeId, omBucketInfo.getObjectID(),
-                dir.getParentObjectID(), dir.getFileName());
+            String dbKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, dir.getParentObjectID(),
+                dir.getFileName());
             OmDirectoryInfo updated = clearS3Marker(dir, trxnLogIndex);
             omMetadataManager.getDirectoryTable().addCacheEntry(dbKey, updated, trxnLogIndex);
             retainedDirs.put(dbKey, updated);
@@ -532,6 +549,48 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
     }
 
     return omClientResponse;
+  }
+
+  /** Resolves each entry's path once. The status is null if the key does not exist or the entry is already rejected. */
+  private OzoneFileStatus[] resolveEntries(OzoneManager ozoneManager, OMMetadataManager omMetadataManager,
+      DeleteKeyArgs deleteKeyArgs, Set<Integer> rejectedEntries) throws IOException {
+    OzoneFileStatus[] statuses = new OzoneFileStatus[deleteKeyArgs.getEntriesCount()];
+    for (int i = 0; i < statuses.length; i++) {
+      if (!rejectedEntries.contains(i)) {
+        statuses[i] = getOzoneKeyStatus(ozoneManager, omMetadataManager, deleteKeyArgs.getVolumeName(),
+            deleteKeyArgs.getBucketName(), deleteKeyArgs.getEntries(i).getKey());
+      }
+    }
+    return statuses;
+  }
+
+  /**
+   * Scans the table caches once if more than one entry needs a directory emptiness check.
+   * Returns null otherwise, because a single check can stop at the first child it finds in the caches.
+   */
+  private static Map<Long, Set<Long>> getCachedChildrenForRepeatedChecks(OMMetadataManager omMetadataManager,
+      DeleteKeyArgs deleteKeyArgs, OzoneFileStatus[] statuses) {
+    // Count entries rather than distinct directories, since a non-empty directory is checked each time it is listed.
+    int checks = 0;
+    Set<Long> dirIds = new HashSet<>();
+    for (int i = 0; i < statuses.length; i++) {
+      OzoneFileStatus status = statuses[i];
+      // A directory without an ETag fails its If-Match condition before the emptiness check.
+      if (status != null && status.isDirectory()
+          && (!deleteKeyArgs.getEntries(i).hasExpectedETag() || status.getKeyInfo().hasEtag())) {
+        checks++;
+        dirIds.add(status.getKeyInfo().getObjectID());
+      }
+    }
+    return checks > 1 ? omMetadataManager.getCachedChildren(dirIds) : null;
+  }
+
+  /** Later directory checks see this delete through the snapshot, which cache eviction cannot change. */
+  protected static void removeFromCachedChildren(Map<Long, Set<Long>> cachedChildren, OmKeyInfo deleted) {
+    Set<Long> siblings = cachedChildren.get(deleted.getParentObjectID());
+    if (siblings != null) {
+      siblings.remove(deleted.getObjectID());
+    }
   }
 
   protected OzoneFileStatus getOzoneKeyStatus(

@@ -42,6 +42,7 @@ import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.exceptions.OMNotLeaderException;
 import org.apache.hadoop.security.AccessControlException;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -234,11 +235,13 @@ public abstract class OMFailoverProxyProviderBase<T> implements
         if (exception instanceof ServiceException) {
           OMNotLeaderException notLeaderException =
               getNotLeaderException(exception);
-          if (notLeaderException != null) {
+          // An OM follower that rejects a LOCAL_LEASE read also suggests the leader.
+          OMLocalLeaseReadException localLeaseReadException = getLocalLeaseReadException(exception);
+          if (notLeaderException != null || localLeaseReadException != null) {
             // Prepare the next OM to be tried. This will help with calculation
             // of the wait times needed get creating the retryAction.
-            String suggestedNodeId =
-                notLeaderException.getSuggestedLeaderNodeId();
+            String suggestedNodeId = notLeaderException != null
+                ? notLeaderException.getSuggestedLeaderNodeId() : localLeaseReadException.getSuggestedLeaderNodeId();
             if (suggestedNodeId != null && omProxies.get(suggestedNodeId) != null
                 && !failedOMsOfRequest.contains(suggestedNodeId)) {
               setNextOmProxy(suggestedNodeId);
@@ -475,6 +478,17 @@ public abstract class OMFailoverProxyProviderBase<T> implements
   public static OMNotLeaderException getNotLeaderException(
       Exception exception) {
     return getCause(exception, OMNotLeaderException.class);
+  }
+
+  /**
+   * Unwrap the exception and return the wrapped OMLocalLeaseReadException if any.
+   *
+   * @param exception exception to unwrap.
+   * @return the unwrapped OMLocalLeaseReadException or null if the wrapped
+   *         exception is not OMLocalLeaseReadException.
+   */
+  public static OMLocalLeaseReadException getLocalLeaseReadException(Exception exception) {
+    return getCause(exception, OMLocalLeaseReadException.class);
   }
 
   /**

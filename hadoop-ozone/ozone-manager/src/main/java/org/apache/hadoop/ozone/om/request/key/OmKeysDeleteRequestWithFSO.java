@@ -21,6 +21,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.DELETED_HSYNC_KEY;
 
 import jakarta.annotation.Nonnull;
 import java.io.IOException;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -155,7 +156,8 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
     for (int i = 0; i < dirList.size(); i++) {
       final OmKeyInfo dirInfo = dirList.get(i);
       if (isUnconditionalS3Request &&
-          OMFileRequest.hasChildren(dirInfo, omMetadataManager, volumeId, bucketId, cachedChildren)) {
+          OMFileRequest.hasChildren(dirInfo, omMetadataManager, volumeId, bucketId, cachedChildren,
+              Collections.emptySet())) {
         nonEmptyDirs.add(dirInfo);
         continue;
       }
@@ -165,10 +167,7 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
       final String dbDirKey = omMetadataManager.getOzonePathKey(
           volumeId, bucketId, parentId, dirName);
       // Update the snapshot because the double buffer may have evicted this directory on some OMs since the scan.
-      final Set<Long> siblings = cachedChildren.get(parentId);
-      if (siblings != null) {
-        siblings.remove(dirInfo.getObjectID());
-      }
+      removeFromCachedChildren(cachedChildren, dirInfo);
       omMetadataManager.getDirectoryTable()
           .addCacheEntry(new CacheKey<>(dbDirKey),
             CacheValue.get(trxnLogIndex));
