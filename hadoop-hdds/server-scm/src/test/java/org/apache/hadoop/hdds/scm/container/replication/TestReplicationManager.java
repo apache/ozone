@@ -1149,8 +1149,6 @@ public class TestReplicationManager {
         .getEcDeletionCmdsSentTotal());
     assertEquals(1, replicationManager.getMetrics()
         .getDeletionCmdsSentTotal());
-    assertEquals(20, replicationManager.getMetrics()
-        .getDeletionBytesTotal());
   }
 
   @Test

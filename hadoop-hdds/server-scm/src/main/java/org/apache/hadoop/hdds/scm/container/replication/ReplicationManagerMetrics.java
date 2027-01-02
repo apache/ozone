@@ -37,7 +37,6 @@ import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.Interns;
 import org.apache.hadoop.metrics2.lib.MetricsRegistry;
 import org.apache.hadoop.metrics2.lib.MutableCounterLong;
-import org.apache.hadoop.metrics2.lib.MutableRate;
 import org.apache.hadoop.ozone.OzoneConsts;
 
 /**
@@ -137,24 +136,6 @@ public final class ReplicationManagerMetrics implements MetricsSource {
 
   @Metric("Number of container replicas which timed out before being deleted.")
   private MutableCounterLong replicaDeleteTimeoutTotal;
-
-  @Metric("Number of replication bytes total.")
-  private MutableCounterLong replicationBytesTotal;
-
-  @Metric("Number of replication bytes completed.")
-  private MutableCounterLong replicationBytesCompletedTotal;
-
-  @Metric("Number of deletion bytes total.")
-  private MutableCounterLong deletionBytesTotal;
-
-  @Metric("Number of deletion bytes completed.")
-  private MutableCounterLong deletionBytesCompletedTotal;
-
-  @Metric("Time elapsed for replication")
-  private MutableRate replicationTime;
-
-  @Metric("Time elapsed for deletion")
-  private MutableRate deletionTime;
 
   @Metric("Number of inflight replication skipped" +
       " due to the configured limit.")
@@ -358,30 +339,6 @@ public final class ReplicationManagerMetrics implements MetricsSource {
     this.replicaDeleteTimeoutTotal.incr();
   }
 
-  public void incrReplicationBytesTotal(long bytes) {
-    this.replicationBytesTotal.incr(bytes);
-  }
-
-  public void incrReplicationBytesCompletedTotal(long bytes) {
-    this.replicationBytesCompletedTotal.incr(bytes);
-  }
-
-  public void incrDeletionBytesTotal(long bytes) {
-    this.deletionBytesTotal.incr(bytes);
-  }
-
-  public void incrDeletionBytesCompletedTotal(long bytes) {
-    this.deletionBytesCompletedTotal.incr(bytes);
-  }
-
-  public void addReplicationTime(long millis) {
-    this.replicationTime.add(millis);
-  }
-
-  public void addDeletionTime(long millis) {
-    this.deletionTime.add(millis);
-  }
-
   public void incrInflightSkipped(InflightType type) {
     switch (type) {
     case REPLICATION:
@@ -437,22 +394,6 @@ public final class ReplicationManagerMetrics implements MetricsSource {
 
   public long getReplicaDeleteTimeoutTotal() {
     return this.replicaDeleteTimeoutTotal.value();
-  }
-
-  public long getDeletionBytesTotal() {
-    return this.deletionBytesTotal.value();
-  }
-
-  public long getDeletionBytesCompletedTotal() {
-    return this.deletionBytesCompletedTotal.value();
-  }
-
-  public long getReplicationBytesTotal() {
-    return this.replicationBytesTotal.value();
-  }
-
-  public long getReplicationBytesCompletedTotal() {
-    return this.replicationBytesCompletedTotal.value();
   }
 
   public void incrEcReplicationCmdsSentTotal() {
