@@ -479,12 +479,17 @@ public class XceiverClientGrpc extends XceiverClientSpi {
   }
 
   List<DatanodeDetails> sortDatanodes(DatanodeBlockID blockID, ContainerProtos.Type cmdType) throws IOException {
+    return sortDatanodes(blockID, cmdType, pipeline);
+  }
+
+  private List<DatanodeDetails> sortDatanodes(DatanodeBlockID blockID, ContainerProtos.Type cmdType,
+      Pipeline readPipeline) throws IOException {
     List<DatanodeDetails> datanodeList = null;
 
     if (blockID != null) {
       if (cmdType != ContainerProtos.Type.ReadChunk) {
-        datanodeList = pipeline.getNodes();
-        int getBlockDNLeaderIndex = datanodeList.indexOf(pipeline.getLeaderNode());
+        datanodeList = readPipeline.getNodes();
+        int getBlockDNLeaderIndex = datanodeList.indexOf(readPipeline.getLeaderNode());
         if (getBlockDNLeaderIndex > 0) {
           // Pull the leader DN to the top of the DN list
           Collections.swap(datanodeList, 0, getBlockDNLeaderIndex);
@@ -493,7 +498,7 @@ public class XceiverClientGrpc extends XceiverClientSpi {
       // Check if the DN to which the GetBlock command was sent has been cached.
       DatanodeDetails cachedDN = getBlockDNcache.get(toCacheKey(blockID));
       if (cachedDN != null && !topologyAwareRead) {
-        datanodeList = pipeline.getNodes();
+        datanodeList = readPipeline.getNodes();
         int getBlockDNCacheIndex = datanodeList.indexOf(cachedDN);
         if (getBlockDNCacheIndex > 0) {
           // Pull the Cached DN to the top of the DN list
@@ -503,9 +508,9 @@ public class XceiverClientGrpc extends XceiverClientSpi {
     }
     if (datanodeList == null) {
       if (topologyAwareRead) {
-        datanodeList = pipeline.getNodesInOrder();
+        datanodeList = readPipeline.getNodesInOrder();
       } else {
-        datanodeList = pipeline.getNodes();
+        datanodeList = readPipeline.getNodes();
         // Shuffle datanode list so that clients do not read in the same order
         // every time.
         Collections.shuffle(datanodeList);
@@ -678,9 +683,18 @@ public class XceiverClientGrpc extends XceiverClientSpi {
    */
   public void initStreamRead(BlockID blockID, StreamingReaderSpi streamObserver,
       Set<DatanodeID> excludedDatanodes) throws IOException {
+    initStreamRead(blockID, streamObserver, excludedDatanodes, pipeline);
+  }
+
+  /**
+   * The same cached client can serve blocks with different datanode orders for the same pipeline ID.
+   * Use the order supplied for this read without changing the shared client's pipeline.
+   */
+  public void initStreamRead(BlockID blockID, StreamingReaderSpi streamObserver, Set<DatanodeID> excludedDatanodes,
+      Pipeline readPipeline) throws IOException {
     // Select the candidates before waiting for a permit: an open that no datanode can serve must not queue for one.
     final List<DatanodeDetails> datanodeList = new ArrayList<>();
-    for (DatanodeDetails dn : sortDatanodes(null, ContainerProtos.Type.ReadBlock)) {
+    for (DatanodeDetails dn : sortDatanodes(null, ContainerProtos.Type.ReadBlock, readPipeline)) {
       if (excludedDatanodes.contains(dn.getID())) {
         LOG.debug("Skipping excluded datanode {} (uuid={}) for initStreamRead {}",
             dn, dn.getUuidString(), blockID.getContainerBlockID());

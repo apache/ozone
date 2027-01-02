@@ -63,6 +63,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.hadoop.hdds.client.BlockID;
+import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
 import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.protocol.MockDatanodeDetails;
@@ -80,8 +81,10 @@ import org.apache.hadoop.hdds.scm.XceiverClientFactory;
 import org.apache.hadoop.hdds.scm.XceiverClientGrpc;
 import org.apache.hadoop.hdds.scm.XceiverClientSpi;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
+import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenIdentifier;
+import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.common.Checksum;
 import org.apache.hadoop.ozone.common.OzoneChecksumException;
 import org.apache.hadoop.security.token.Token;
@@ -90,6 +93,7 @@ import org.apache.ratis.protocol.exceptions.TimeoutIOException;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
+import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.grpc.stub.ClientCallStreamObserver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -105,6 +109,44 @@ public class TestStreamBlockInputStream {
   private static final int KB = 1 << 10;
   private static final Function<BlockID, BlockLocationInfo> NO_REFRESH = b -> null;
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testStreamUsesCurrentPipelineOrderOnOpenAndRefresh(boolean positioned) throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.setBoolean(OzoneConfigKeys.OZONE_NETWORK_TOPOLOGY_AWARE_READ_KEY, true);
+    OzoneClientConfig config = newStreamReadConfig();
+    config.setMaxReadRetryCount(1);
+    config.setReadRetryInterval(0);
+    Pipeline cached = MockPipeline.createPipeline(3);
+    List<DatanodeDetails> nodes = cached.getNodes();
+    DatanodeDetails a = nodes.get(0);
+    DatanodeDetails b = nodes.get(1);
+    DatanodeDetails c = nodes.get(2);
+    Pipeline current = cached.copyWithNodesInOrder(Arrays.asList(b, a, c));
+    BlockLocationInfo block = newBlockInfo(new BlockID(1L, 1L), 1);
+    BlockLocationInfo refreshed = newBlockInfo(block.getBlockID(), 1);
+    refreshed.setPipeline(cached.copyWithNodesInOrder(Arrays.asList(c, b, a)));
+
+    List<DatanodeDetails> attempts = new ArrayList<>();
+    try (XceiverClientGrpc client = new XceiverClientGrpc(cached, conf) {
+      @Override
+      protected NettyChannelBuilder createChannel(DatanodeDetails dn, int port) throws IOException {
+        attempts.add(dn);
+        throw new TimeoutIOException("Fail before connecting to try every datanode");
+      }
+    }) {
+      XceiverClientFactory factory = mock(XceiverClientFactory.class);
+      when(factory.acquireClientForReadData(any(Pipeline.class))).thenReturn(client);
+      try (StreamBlockInputStream stream = new StreamBlockInputStream(block, current, null, factory,
+          id -> refreshed, config)) {
+        ByteBuffer buffer = ByteBuffer.allocate(1);
+        assertThrows(TimeoutIOException.class, positioned ? () -> stream.readPositioned(0, buffer) : stream::read);
+      }
+      assertThat(attempts).containsExactly(b, a, c, c, b, a);
+      assertThat(client.getPipeline().getNodesInOrder()).containsExactly(a, b, c);
+    }
+  }
+
   @Test
   public void testPositionedReadsOverlapWithoutMovingCursor() throws Exception {
     XceiverClientGrpc client = mock(XceiverClientGrpc.class);
@@ -118,7 +160,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(response);
       readers.put(response, reader);
       return null;
-    }).when(client).initStreamRead(any(), any(), any());
+    }).when(client).initStreamRead(any(), any(), any(), any(Pipeline.class));
     CountDownLatch started = new CountDownLatch(2);
     doAnswer(inv -> {
       ContainerCommandRequestProto request = inv.getArgument(0);
@@ -183,7 +225,8 @@ public class TestStreamBlockInputStream {
   @Test
   public void testFailedPositionedReadInitializationReleasesClient() throws Exception {
     XceiverClientGrpc client = mock(XceiverClientGrpc.class);
-    doThrow(new IOException("initialization failed")).when(client).initStreamRead(any(), any(), any());
+    doThrow(new IOException("initialization failed"))
+        .when(client).initStreamRead(any(), any(), any(), any(Pipeline.class));
     XceiverClientFactory factory = mock(XceiverClientFactory.class);
     when(factory.acquireClientForReadData(any())).thenReturn(client);
     try (StreamBlockInputStream stream = new StreamBlockInputStream(newBlockInfo(new BlockID(1, 24), 100),
@@ -278,7 +321,7 @@ public class TestStreamBlockInputStream {
     // Like XceiverClientGrpc, fail before the gRPC call starts: initStreamRead then releases its own permit.
     XceiverClientGrpc xceiverClient = mock(XceiverClientGrpc.class);
     doThrow(new IOException("initStreamRead failed"))
-        .when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+        .when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
     when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class)))
@@ -449,7 +492,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     // Simulate the race: when the client sends a ReadBlock request, the server
     // responds with data (onNext) and closes the stream (onCompleted) before
@@ -627,7 +670,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(response);
       readersByResponse.put(response, reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
     doAnswer(invocation -> {
       ContainerCommandRequestProto request = invocation.getArgument(0);
       StreamingReadResponse response = invocation.getArgument(1);
@@ -683,7 +726,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     doAnswer(inv -> {
       ContainerCommandRequestProto request = inv.getArgument(0);
@@ -860,7 +903,7 @@ public class TestStreamBlockInputStream {
             .build());
       }
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
     when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
@@ -1040,7 +1083,7 @@ public class TestStreamBlockInputStream {
           .setReadBlock(buildReadBlockResponse(data))
           .build());
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
     when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class))).thenReturn(xceiverClient);
@@ -1159,7 +1202,7 @@ public class TestStreamBlockInputStream {
       readerRef.set(reader);
       initCount.incrementAndGet();
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
     doAnswer(inv -> {
       ContainerCommandRequestProto request = inv.getArgument(0);
       final int offset = (int) request.getReadBlock().getOffset();
@@ -1226,7 +1269,7 @@ public class TestStreamBlockInputStream {
       readerRef.set(reader);
       initCount.incrementAndGet();
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
     doAnswer(inv -> {
       ContainerCommandRequestProto request = inv.getArgument(0);
       final int offset = (int) request.getReadBlock().getOffset();
@@ -1325,7 +1368,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
     // Serve exactly the requested range, like a real datanode.
     doAnswer(inv -> {
       ContainerCommandRequestProto request = inv.getArgument(0);
@@ -1407,7 +1450,7 @@ public class TestStreamBlockInputStream {
             .build());
       }
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     return xceiverClient;
   }
@@ -1431,7 +1474,7 @@ public class TestStreamBlockInputStream {
           .setReadBlock(readBlock)
           .build());
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     return xceiverClient;
   }
@@ -1471,7 +1514,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     // Server aligns to checksum boundary 0 and sends two 4-byte responses.
     // The first chunk (bytes 0–3) is entirely before seek position 4 and will be
@@ -1552,7 +1595,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
     doAnswer(inv -> {
       StreamingReaderSpi reader = readerRef.get();
       reader.onNext(buildResponseProto(new byte[]{(byte) 0x80, (byte) 0xFF}, 0));
@@ -1608,7 +1651,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     // Server only sends bytes 0–3 (before seek position 4) then completes —
     // simulating a protocol violation or a truncated/corrupt response.
@@ -1667,7 +1710,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     // Server delivers both 4-byte chunks plus onCompleted() in one synchronous
     // call. After streamRead() returns: queue=[chunk1, chunk2], isDone=true.
@@ -1717,7 +1760,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
     doAnswer(inv -> {
       Thread.sleep(450);
       Thread responseThread = new Thread(() -> {
@@ -1766,7 +1809,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
     doAnswer(inv -> {
       streamReads.incrementAndGet();
       readerRef.get().onNext(buildResponseProto(new byte[] {1}, 0));
@@ -1825,7 +1868,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     // The server closes the stream without delivering any of the requested data, so the
     // reader ends up polling a drained queue with the future already completed.
@@ -1873,7 +1916,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     // Deliver a payload shorter than 10 bytes whose checksum does not match the data.
     doAnswer(inv -> {
@@ -1920,7 +1963,7 @@ public class TestStreamBlockInputStream {
       reader.onNext(buildCorruptResponseProto(data, 0));
       reader.setStreamingReadResponse(streamingReadResponse);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     XceiverClientFactory xceiverClientFactory = mock(XceiverClientFactory.class);
     when(xceiverClientFactory.acquireClientForReadData(any(Pipeline.class)))
@@ -2079,7 +2122,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       lastReader.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
     doAnswer(inv -> {
       StreamingReaderSpi reader = lastReader.get();
       if (streamReads.getAndIncrement() % 2 == 0) {
@@ -2146,7 +2189,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       lastReader.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
     doAnswer(inv -> {
       slots.release();
       return null;
@@ -2197,7 +2240,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(response);
       readers.put(response, reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
     doAnswer(inv -> {
       StreamingReadResponse response = inv.getArgument(1);
       if (response.getRequestObserver() == observers.get(0)) {
@@ -2246,7 +2289,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(response);
       readers.put(response, reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
     AtomicInteger requests = new AtomicInteger();
     doAnswer(inv -> {
       StreamingReadResponse response = inv.getArgument(1);
@@ -2319,7 +2362,7 @@ public class TestStreamBlockInputStream {
       reader.setStreamingReadResponse(streamingReadResponse);
       readerRef.set(reader);
       return null;
-    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any());
+    }).when(xceiverClient).initStreamRead(any(BlockID.class), any(), any(), any(Pipeline.class));
 
     doAnswer(inv -> {
       onStreamRead.accept(readerRef.get());
