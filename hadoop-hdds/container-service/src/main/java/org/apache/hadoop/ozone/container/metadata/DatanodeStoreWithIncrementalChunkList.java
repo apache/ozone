@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
@@ -202,12 +203,7 @@ public class DatanodeStoreWithIncrementalChunkList extends AbstractDatanodeStore
       blockData = data;
     } else {
       // case 2.2 the block already has some full chunks
-      List<ContainerProtos.ChunkInfo> chunkInfoList = blockData.getChunks();
-      blockData.setChunks(new ArrayList<>(chunkInfoList));
-      for (ContainerProtos.ChunkInfo chunk : data.getChunks()) {
-        blockData.addChunk(chunk);
-      }
-      blockData.setBlockCommitSequenceId(data.getBlockCommitSequenceId());
+      blockData = appendChunks(blockData, data);
     }
     // delete the entry from last chunk info table
     getLastChunkInfoTable().deleteWithBatch(
@@ -215,6 +211,30 @@ public class DatanodeStoreWithIncrementalChunkList extends AbstractDatanodeStore
     // update block data table
     getBlockDataTable().putWithBatch(batch,
         containerData.getBlockKey(localID), blockData);
+  }
+
+  /**
+   * @return the stored block with the chunks of the request appended, and the metadata of the request, such as the
+   *     latest EC block group length, plus the stored entries that the request does not carry.
+   *     The request itself is not changed: its block data is the PutBlock response.
+   */
+  private static BlockData appendChunks(BlockData stored, BlockData data) throws IOException {
+    BlockData blockData = new BlockData(stored.getBlockID());
+    Map<String, String> metadata = data.getMetadata();
+    for (Map.Entry<String, String> entry : metadata.entrySet()) {
+      blockData.addMetadata(entry.getKey(), entry.getValue());
+    }
+    for (Map.Entry<String, String> entry : stored.getMetadata().entrySet()) {
+      if (!metadata.containsKey(entry.getKey())) {
+        blockData.addMetadata(entry.getKey(), entry.getValue());
+      }
+    }
+    List<ContainerProtos.ChunkInfo> chunks = new ArrayList<>(stored.getChunks().size() + data.getChunks().size());
+    chunks.addAll(stored.getChunks());
+    chunks.addAll(data.getChunks());
+    blockData.setChunks(chunks);
+    blockData.setBlockCommitSequenceId(data.getBlockCommitSequenceId());
+    return blockData;
   }
 
   private void putBlockWithPartialChunks(BatchOperation batch, long localID,

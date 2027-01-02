@@ -22,6 +22,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.INCREMENTAL_CHUNK_LIST;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -141,6 +142,15 @@ public class MockDatanodeStorage {
       } else {
         BlockData.Builder blockDataBuilder = pruneLastPartialChunks(existing);
         blockDataBuilder.addAllChunks(blockData.getChunksList());
+        // Like the datanode, keep the metadata of the request, with the stored entries that it does not carry.
+        Map<String, ContainerProtos.KeyValue> metadata = new LinkedHashMap<>();
+        for (ContainerProtos.KeyValue kv : existing.getMetadataList()) {
+          metadata.put(kv.getKey(), kv);
+        }
+        for (ContainerProtos.KeyValue kv : blockData.getMetadataList()) {
+          metadata.put(kv.getKey(), kv);
+        }
+        blockDataBuilder.clearMetadata().addAllMetadata(metadata.values());
         blocks.put(id, blockDataBuilder.build());
       }
       // TODO: verify the chunk list beginning/offset/len is sane
