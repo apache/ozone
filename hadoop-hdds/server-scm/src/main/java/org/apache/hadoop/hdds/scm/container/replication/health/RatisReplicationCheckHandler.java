@@ -119,6 +119,9 @@ public class RatisReplicationCheckHandler extends AbstractCheck {
         return true;
       }
       request.setSimplifiedHealthStateForReporting(SimplifiedContainerHealthStateForReporting.UNDER_REPLICATED);
+      if (underHealth.getRemainingRedundancy() == 0) {
+        request.getReport().incrementAtRisk();
+      }
 
       if (!underHealth.isReplicatedOkAfterPending() &&
           underHealth.hasHealthyReplicas()) {

@@ -21,6 +21,7 @@ import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalSt
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState.DECOMMISSIONING;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState.IN_MAINTENANCE;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.NodeOperationalState.IN_SERVICE;
+import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.ONE;
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.ReplicationFactor.THREE;
 import static org.apache.hadoop.hdds.scm.container.replication.ContainerReplicaOp.PendingOpType.ADD;
 import static org.apache.hadoop.hdds.scm.container.replication.ContainerReplicaOp.PendingOpType.DELETE;
@@ -348,6 +349,50 @@ public class TestRatisReplicationCheckHandler {
         SimplifiedContainerHealthStateForReporting.UNDER_REPLICATED));
     assertEquals(1, report.getStat(
         SimplifiedContainerHealthStateForReporting.MISSING));
+  }
+
+  @Test
+  public void testAtRiskWithOneHealthyReplica() {
+    assertAtRisk(1, State.CLOSED);
+    assertAtRisk(1, State.CLOSED, State.UNHEALTHY, State.UNHEALTHY);
+  }
+
+  @Test
+  public void testNotAtRisk() {
+    assertAtRisk(0, State.CLOSED, State.CLOSED, State.CLOSED);
+    assertAtRisk(0, State.CLOSED, State.CLOSED);
+    assertAtRisk(0, State.UNHEALTHY);
+    assertAtRisk(0);
+  }
+
+  @Test
+  public void testNotAtRiskWithReplicaOnDecommissioningNode() {
+    ContainerInfo container = createContainerInfo(repConfig);
+    healthCheck.handle(requestBuilder.setContainerInfo(container)
+        .setContainerReplicas(createReplicas(container.containerID(),
+            new NodeOperationalStateAndIndex(IN_SERVICE, 0), new NodeOperationalStateAndIndex(DECOMMISSIONING, 0)))
+        .build());
+    assertEquals(0, report.getAtRiskCount());
+  }
+
+  @Test
+  public void testNotAtRiskWithReplicationFactorOne() {
+    ContainerInfo container = createContainerInfo(RatisReplicationConfig.getInstance(ONE));
+    healthCheck.handle(requestBuilder.setContainerInfo(container)
+        .setContainerReplicas(createReplicas(container.containerID(), 0))
+        .build());
+    assertEquals(0, report.getAtRiskCount());
+  }
+
+  private void assertAtRisk(int expected, State... replicaStates) {
+    ContainerInfo container = createContainerInfo(repConfig);
+    Set<ContainerReplica> replicas = new HashSet<>();
+    for (State state : replicaStates) {
+      replicas.addAll(createReplicas(container.containerID(), state, 0));
+    }
+    long before = report.getAtRiskCount();
+    healthCheck.handle(requestBuilder.setContainerInfo(container).setContainerReplicas(replicas).build());
+    assertEquals(expected, report.getAtRiskCount() - before);
   }
 
   /**

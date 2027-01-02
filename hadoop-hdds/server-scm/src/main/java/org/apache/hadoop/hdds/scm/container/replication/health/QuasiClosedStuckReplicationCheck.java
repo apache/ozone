@@ -19,7 +19,11 @@ package org.apache.hadoop.hdds.scm.container.replication.health;
 
 import static org.apache.hadoop.hdds.protocol.proto.HddsProtos.LifeCycleState.QUASI_CLOSED;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
+import org.apache.hadoop.hdds.protocol.DatanodeID;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.ContainerReplicaProto.State;
 import org.apache.hadoop.hdds.scm.container.ContainerInfo;
 import org.apache.hadoop.hdds.scm.container.ContainerReplica;
@@ -103,6 +107,9 @@ public class QuasiClosedStuckReplicationCheck  extends AbstractCheck {
       // Container is both QUASI_CLOSED_STUCK and UNDER_REPLICATED
       request.setSimplifiedHealthStateForReporting(
           SimplifiedContainerHealthStateForReporting.QUASI_CLOSED_STUCK_UNDER_REPLICATED);
+      if (isAtRisk(request)) {
+        request.getReport().incrementAtRisk();
+      }
       if (pendingAdd == 0) {
         // Only queue if there are no pending adds, as that could correct the under replication.
         LOG.debug("Queueing under-replicated health result for container {}", request.getContainerInfo());
@@ -129,6 +136,22 @@ public class QuasiClosedStuckReplicationCheck  extends AbstractCheck {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Returns true if only one healthy replica has the newest data, i.e. the highest BCSID. A replica with a pending
+   * delete counts as already gone.
+   */
+  private static boolean isAtRisk(ContainerCheckRequest request) {
+    final Set<DatanodeID> pendingDeletes = request.getPendingOps().stream()
+        .filter(op -> op.getOpType() == ContainerReplicaOp.PendingOpType.DELETE)
+        .map(op -> op.getTarget().getID())
+        .collect(Collectors.toSet());
+    final List<Long> sequenceIds = request.getContainerReplicas().stream()
+        .filter(r -> r.getState() != State.UNHEALTHY && !pendingDeletes.contains(r.getDatanodeDetails().getID()))
+        .map(r -> r.getSequenceId() == null ? -1L : r.getSequenceId())
+        .collect(Collectors.toList());
+    return !sequenceIds.isEmpty() && Collections.frequency(sequenceIds, Collections.max(sequenceIds)) == 1;
   }
 
   private static boolean hasEnoughOriginsWithOpen(ContainerInfo containerInfo, Set<ContainerReplica> replicas) {

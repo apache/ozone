@@ -255,6 +255,29 @@ public class TestECReplicationCheckHandler {
   }
 
   @Test
+  public void testAtRiskWithOnlyAsManyIndexesAsDataBlocks() {
+    assertAtRisk(1, 1, 2, 5);
+    // A second copy of an index does not help, as the other two indexes still have one copy each.
+    assertAtRisk(1, 1, 1, 2, 5);
+  }
+
+  @Test
+  public void testNotAtRisk() {
+    assertAtRisk(0, 1, 2, 3, 4, 5);
+    assertAtRisk(0, 1, 2, 4, 5);
+    assertAtRisk(0, 1, 2);
+  }
+
+  private void assertAtRisk(int expected, int... replicaIndexes) {
+    ContainerInfo container = createContainerInfo(repConfig);
+    long before = report.getAtRiskCount();
+    healthCheck.handle(requestBuilder.setContainerInfo(container)
+        .setContainerReplicas(createReplicas(container.containerID(), replicaIndexes))
+        .build());
+    assertEquals(expected, report.getAtRiskCount() - before);
+  }
+
+  @Test
   public void testUnderReplicatedAndUnrecoverable() {
     ContainerInfo container = createContainerInfo(repConfig);
     Set<ContainerReplica> replicas = createReplicas(container.containerID(),
