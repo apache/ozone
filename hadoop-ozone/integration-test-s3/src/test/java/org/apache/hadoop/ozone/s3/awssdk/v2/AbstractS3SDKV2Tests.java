@@ -1245,6 +1245,29 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testIfRangeDateWithETag() {
+    String bucketName = getBucketName();
+    String keyName = getKeyName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key(keyName), RequestBody.fromString("0123456789"));
+    HeadObjectResponse head = s3Client.headObject(b -> b.bucket(bucketName).key(keyName));
+    assertThat(head.eTag()).isNotEmpty();
+    String date = head.sdkHttpResponse().firstMatchingHeader("Last-Modified").orElseThrow();
+
+    ResponseBytes<GetObjectResponse> get = s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)
+        .range("bytes=5-").overrideConfiguration(c -> c.putHeader(S3Consts.IF_RANGE_HEADER, date)));
+    assertEquals(SC_PARTIAL_CONTENT, get.response().sdkHttpResponse().statusCode());
+    assertEquals("bytes 5-9/10", get.response().contentRange());
+    assertEquals("56789", get.asUtf8String());
+
+    HeadObjectResponse partial = s3Client.headObject(b -> b.bucket(bucketName).key(keyName)
+        .range("bytes=5-").overrideConfiguration(c -> c.putHeader(S3Consts.IF_RANGE_HEADER, date)));
+    assertEquals(SC_PARTIAL_CONTENT, partial.sdkHttpResponse().statusCode());
+    assertEquals("bytes 5-9/10", partial.contentRange());
+    assertEquals(5L, partial.contentLength());
+  }
+
+  @Test
   public void testGetMultipartObjectRangeWithIfRange(@TempDir Path tempDir) throws Exception {
     final String bucketName = getBucketName();
     final String keyName = getKeyName();
