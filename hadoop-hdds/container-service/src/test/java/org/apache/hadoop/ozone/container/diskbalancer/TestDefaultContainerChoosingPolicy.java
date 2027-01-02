@@ -71,6 +71,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * This class tests for volume and container selection in DefaultContainerChoosingPolicy.
@@ -450,6 +451,77 @@ public class TestDefaultContainerChoosingPolicy {
         DEFAULT_MOVABLE_STATES);
 
     assertNull(result);
+  }
+
+  @ParameterizedTest
+  @ValueSource(doubles = {0.65, 0.80}) // 65% is exactly the upper threshold for these volumes.
+  public void testFallsBackToAnotherOverutilizedSource(double nextSourceUsage) throws IOException {
+    HddsVolume mostUsed = createVolume("most-used", 0.90, VOLUME_CAPACITY);
+    HddsVolume nextSource = createVolume("next-source", nextSourceUsage, VOLUME_CAPACITY);
+    HddsVolume destination = createVolume("destination", 0.10, VOLUME_CAPACITY);
+    volumeSet = createVolumeSetForUsages(Arrays.asList(mostUsed, nextSource, destination));
+    containerSet = newContainerSet();
+    createContainer(1L, DEFAULT_CONTAINER_SIZE, mostUsed, containerSet, State.OPEN);
+    createContainer(2L, DEFAULT_CONTAINER_SIZE, nextSource, containerSet, State.CLOSED);
+    mockContainerSet(containerSet);
+
+    ContainerCandidate result = policy.chooseVolumesAndContainer(ozoneContainer, volumeSet, deltaMap,
+        inProgressContainerIDs, THRESHOLD, DEFAULT_MOVABLE_STATES);
+
+    assertNotNull(result);
+    assertEquals(nextSource, result.getSourceVolume());
+    assertEquals(destination, result.getDestVolume());
+    assertEquals(2L, result.getContainerData().getContainerID());
+  }
+
+  @Test
+  public void testDoesNotUseBalancedVolumeAsFallbackSource() throws IOException {
+    HddsVolume mostUsed = createVolume("most-used", 0.90, VOLUME_CAPACITY);
+    HddsVolume balanced = createVolume("balanced", 0.60, VOLUME_CAPACITY);
+    HddsVolume destination = createVolume("destination", 0.10, VOLUME_CAPACITY);
+    volumeSet = createVolumeSetForUsages(Arrays.asList(mostUsed, balanced, destination));
+    containerSet = newContainerSet();
+    createContainer(1L, DEFAULT_CONTAINER_SIZE, mostUsed, containerSet, State.OPEN);
+    createContainer(2L, DEFAULT_CONTAINER_SIZE, balanced, containerSet, State.CLOSED);
+    mockContainerSet(containerSet);
+
+    ContainerCandidate result = policy.chooseVolumesAndContainer(ozoneContainer, volumeSet, deltaMap,
+        inProgressContainerIDs, THRESHOLD, DEFAULT_MOVABLE_STATES);
+
+    assertNull(result);
+    assertEquals(0L, destination.getCommittedBytes());
+  }
+
+  @Test
+  public void testPrefersLeastUsedDestinationAndResumesScan() throws IOException {
+    HddsVolume source = createVolume("source", 0.90, VOLUME_CAPACITY);
+    HddsVolume first = createVolume("first", 0.10, 100L * MB);
+    HddsVolume second = createVolume("second", 0.20, 10000L * MB);
+    volumeSet = createVolumeSetForUsages(Arrays.asList(source, first, second));
+    containerSet = newContainerSet();
+    createContainer(1L, 50L * MB, source); // Only fits the second destination.
+    createContainer(2L, MB, source);
+    createContainer(3L, MB, source);
+    mockContainerSet(containerSet);
+
+    ContainerCandidate move = policy.chooseVolumesAndContainer(ozoneContainer, volumeSet, deltaMap,
+        inProgressContainerIDs, THRESHOLD, DEFAULT_MOVABLE_STATES);
+    assertNotNull(move);
+    assertEquals(first, move.getDestVolume());
+    assertEquals(2L, move.getContainerData().getContainerID());
+    assertEquals(0L, second.getCommittedBytes());
+
+    move = policy.chooseVolumesAndContainer(ozoneContainer, volumeSet, deltaMap,
+        inProgressContainerIDs, THRESHOLD, DEFAULT_MOVABLE_STATES);
+    assertNotNull(move);
+    assertEquals(3L, move.getContainerData().getContainerID());
+
+    // Once the cached iterator is exhausted, the second destination must still see container 1.
+    move = policy.chooseVolumesAndContainer(ozoneContainer, volumeSet, deltaMap,
+        inProgressContainerIDs, THRESHOLD, DEFAULT_MOVABLE_STATES);
+    assertNotNull(move);
+    assertEquals(second, move.getDestVolume());
+    assertEquals(1L, move.getContainerData().getContainerID());
   }
 
   /**
