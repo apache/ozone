@@ -20,8 +20,10 @@ package org.apache.hadoop.ozone.s3.endpoint;
 import java.io.IOException;
 import java.io.InputStream;
 import javax.ws.rs.core.Response;
+import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.s3.endpoint.ObjectEndpoint.ObjectRequestContext;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
+import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 
 /** Performs audit logging for {@link ObjectOperationHandler}s. */
 class AuditingObjectOperationHandler extends ObjectOperationHandler {
@@ -88,6 +90,10 @@ class AuditingObjectOperationHandler extends ObjectOperationHandler {
 
   private void verifyBucketOwner(ObjectRequestContext context) throws IOException {
     if (S3Owner.hasBucketOwnershipVerificationConditions(getHeaders())) {
+      if (queryParams().get(QueryParams.RETENTION) != null && delegate.getAction() == S3GAction.PUT_OBJECT_RETENTION) {
+        // The retention handler checks the owner using its owner-only lookup.
+        return;
+      }
       S3Owner.verifyBucketOwnerCondition(getHeaders(), context.getBucketName(), context.getBucket().getOwner());
     }
   }

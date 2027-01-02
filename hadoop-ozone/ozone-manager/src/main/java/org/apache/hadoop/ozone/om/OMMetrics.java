@@ -118,6 +118,7 @@ public class OMMetrics implements OmMetadataReaderMetrics {
   private @Metric MutableCounterLong numPutObjectTagging;
   private @Metric MutableCounterLong numDeleteObjectTagging;
   private @Metric MutableCounterLong numGetObjectRetention;
+  private @Metric MutableCounterLong numPutObjectRetention;
   private @Metric MutableCounterLong numPutObjectLegalHold;
   private @Metric MutableCounterLong numGetObjectLegalHold;
 
@@ -213,6 +214,7 @@ public class OMMetrics implements OmMetadataReaderMetrics {
   private @Metric MutableCounterLong numPutObjectTaggingFails;
   private @Metric MutableCounterLong numDeleteObjectTaggingFails;
   private @Metric MutableCounterLong numGetObjectRetentionFails;
+  private @Metric MutableCounterLong numPutObjectRetentionFails;
   private @Metric MutableCounterLong numPutObjectLegalHoldFails;
   private @Metric MutableCounterLong numGetObjectLegalHoldFails;
 
@@ -1018,6 +1020,15 @@ public class OMMetrics implements OmMetadataReaderMetrics {
 
   public void incNumDeleteObjectTaggingFails() {
     numDeleteObjectTaggingFails.incr();
+  }
+
+  public void incNumPutObjectRetention() {
+    numPutObjectRetention.incr();
+    numKeyOps.incr();
+  }
+
+  public void incNumPutObjectRetentionFails() {
+    numPutObjectRetentionFails.incr();
   }
 
   public void incNumPutObjectLegalHold() {

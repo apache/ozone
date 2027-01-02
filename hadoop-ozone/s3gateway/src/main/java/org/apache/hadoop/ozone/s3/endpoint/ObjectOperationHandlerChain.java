@@ -21,7 +21,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Objects;
 import javax.ws.rs.core.Response;
+import org.apache.hadoop.ozone.audit.S3GAction;
 import org.apache.hadoop.ozone.s3.endpoint.ObjectEndpoint.ObjectRequestContext;
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 
@@ -32,6 +34,12 @@ final class ObjectOperationHandlerChain extends ObjectOperationHandler {
 
   private ObjectOperationHandlerChain(List<ObjectOperationHandler> handlers) {
     this.handlers = handlers;
+  }
+
+  @Override
+  S3GAction getAction() {
+    return handlers.stream().map(ObjectOperationHandler::getAction)
+        .filter(Objects::nonNull).findFirst().orElse(null);
   }
 
   @Override
