@@ -19,8 +19,10 @@ package org.apache.hadoop.ozone.container.common.states.datanode;
 
 import static org.apache.hadoop.ozone.container.common.statemachine.EndpointStateMachine.EndPointStates.SHUTDOWN;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -146,9 +148,12 @@ public class TestRunningDatanodeState {
       assertThat(initializing.getCount()).isZero();
       assertThat(context.getState()).isEqualTo(DatanodeStates.RUNNING);
       assertThat(endpoint.getState()).isEqualTo(EndPointStates.GETVERSION);
+      verify(datanode, never()).setNextHB(anyLong());
       release.countDown();
       // The endpoint executor is serial; this barrier waits for the startup task to finish.
       endpoint.getExecutorService().submit(() -> { }).get(5, TimeUnit.SECONDS);
+      // Neither REGISTER nor the shutdown after a failed startup should wait for the next heartbeat.
+      verify(datanode).setNextHB(anyLong());
       if (failureType == 0) {
         assertThat(endpoint.getState()).isEqualTo(EndPointStates.REGISTER);
         assertThat(context.getShutdownOnError()).isFalse();
@@ -195,6 +200,38 @@ public class TestRunningDatanodeState {
       assertThat(context.getState()).isEqualTo(DatanodeStates.RUNNING);
       assertThat(context.getShutdownOnError()).isFalse();
       verify(container, times(1)).start("cluster");
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testNextHeartbeatMovedUpOnlyAfterSuccessfulGetVersion(boolean passive) throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    OzoneContainer container = mock(OzoneContainer.class);
+    when(container.getStartupProgress()).thenReturn(new StartupProgress<>(DatanodeStartupPhase.class));
+    DatanodeStateMachine datanode = mock(DatanodeStateMachine.class);
+    SCMConnectionManager connections = mock(SCMConnectionManager.class);
+    when(datanode.getConnectionManager()).thenReturn(connections);
+    when(datanode.getContainer()).thenReturn(container);
+    StateContext context = new StateContext(conf, DatanodeStates.RUNNING, datanode, "");
+    StorageContainerDatanodeProtocolClientSideTranslatorPB server =
+        mock(StorageContainerDatanodeProtocolClientSideTranslatorPB.class);
+    when(server.getVersion(null)).thenThrow(new IOException("Connection refused"))
+        .thenReturn(versionResponse().getProtobufMessage());
+    ExecutorService executor = Executors.newCachedThreadPool();
+    try (EndpointStateMachine endpoint = new EndpointStateMachine(new HostAndPort("server", 9861), server, conf, "")) {
+      endpoint.setPassive(passive);
+      when(connections.getValues()).thenReturn(Collections.singletonList(endpoint));
+
+      context.execute(executor, 5, TimeUnit.SECONDS);
+      assertThat(endpoint.getState()).isEqualTo(EndPointStates.GETVERSION);
+      verify(datanode, never()).setNextHB(anyLong());
+
+      context.execute(executor, 5, TimeUnit.SECONDS);
+      assertThat(endpoint.getState()).isEqualTo(EndPointStates.REGISTER);
+      verify(datanode).setNextHB(anyLong());
     } finally {
       executor.shutdownNow();
     }
