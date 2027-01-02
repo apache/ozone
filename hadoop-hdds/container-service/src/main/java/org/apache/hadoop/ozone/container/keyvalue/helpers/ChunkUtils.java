@@ -212,7 +212,7 @@ public final class ChunkUtils {
 
     final ByteBuffer[] buffers = BufferUtils.assignByteBuffers(len,
         bufferCapacity);
-    readData(file, off, len, c -> c.position(off).read(buffers), volume);
+    readData(file, off, len, c -> BufferUtils.readFully(c.position(off), buffers), volume);
     Arrays.stream(buffers).forEach(ByteBuffer::flip);
     return ChunkBuffer.wrap(Arrays.asList(buffers));
   }
@@ -262,7 +262,7 @@ public final class ChunkUtils {
       // proceed with normal buffer
       final ByteBuffer[] buffers = BufferUtils.assignByteBuffers(length,
           chunkSize);
-      readData(file, offset, length, c -> c.position(offset).read(buffers), volume);
+      readData(file, offset, length, c -> BufferUtils.readFully(c.position(offset), buffers), volume);
       Arrays.stream(buffers).forEach(ByteBuffer::flip);
       return ChunkBuffer.wrap(Arrays.asList(buffers));
     } else {
