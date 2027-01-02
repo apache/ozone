@@ -233,15 +233,8 @@ public abstract class OMFailoverProxyProviderBase<T> implements
         }
 
         if (exception instanceof ServiceException) {
-          OMNotLeaderException notLeaderException =
-              getNotLeaderException(exception);
-          // An OM follower that rejects a LOCAL_LEASE read also suggests the leader.
-          OMLocalLeaseReadException localLeaseReadException = getLocalLeaseReadException(exception);
-          if (notLeaderException != null || localLeaseReadException != null) {
-            // Prepare the next OM to be tried. This will help with calculation
-            // of the wait times needed get creating the retryAction.
-            String suggestedNodeId = notLeaderException != null
-                ? notLeaderException.getSuggestedLeaderNodeId() : localLeaseReadException.getSuggestedLeaderNodeId();
+          if (hasCause(exception, OMNotLeaderException.class) || hasCause(exception, OMLocalLeaseReadException.class)) {
+            String suggestedNodeId = getSuggestedLeaderNodeId(exception.getCause());
             if (suggestedNodeId != null && omProxies.get(suggestedNodeId) != null
                 && !failedOMsOfRequest.contains(suggestedNodeId)) {
               setNextOmProxy(suggestedNodeId);
@@ -480,15 +473,22 @@ public abstract class OMFailoverProxyProviderBase<T> implements
     return getCause(exception, OMNotLeaderException.class);
   }
 
-  /**
-   * Unwrap the exception and return the wrapped OMLocalLeaseReadException if any.
-   *
-   * @param exception exception to unwrap.
-   * @return the unwrapped OMLocalLeaseReadException or null if the wrapped
-   *         exception is not OMLocalLeaseReadException.
-   */
-  public static OMLocalLeaseReadException getLocalLeaseReadException(Exception exception) {
-    return getCause(exception, OMLocalLeaseReadException.class);
+  /** Match Hadoop RPC errors by class name without requiring a String constructor. */
+  static boolean hasCause(Exception exception, Class<? extends IOException> type) {
+    Throwable cause = exception.getCause();
+    return cause instanceof RemoteException
+        ? type.getName().equals(((RemoteException) cause).getClassName()) : type.isInstance(cause);
+  }
+
+  /** Only gRPC carries the suggested leader ID. */
+  private static String getSuggestedLeaderNodeId(Throwable cause) {
+    if (cause instanceof OMNotLeaderException) {
+      return ((OMNotLeaderException) cause).getSuggestedLeaderNodeId();
+    }
+    if (cause instanceof OMLocalLeaseReadException) {
+      return ((OMLocalLeaseReadException) cause).getSuggestedLeaderNodeId();
+    }
+    return null;
   }
 
   /**

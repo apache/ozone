@@ -150,7 +150,7 @@ public class TestOMFailoverProxyProvider {
     assertEquals(suggestedLeader, provider.getNextProxyOMNodeId());
   }
 
-  /** Hadoop RPC recreates the exception from its message only, so the client does not get the suggested leader. */
+  /** Hadoop RPC identifies the rejection by class name but carries no suggested leader ID. */
   @Test
   public void testLocalLeaseReadFailureFallsBackToRoundRobin() throws Exception {
     final List<String> nodeIds = new ArrayList<>(provider.getOMProxyMap().getNodeIds());
@@ -158,9 +158,7 @@ public class TestOMFailoverProxyProvider {
     final ServiceException failure = new ServiceException(new RemoteException(
         OMLocalLeaseReadException.class.getName(), "local lease check failed"));
 
-    final OMLocalLeaseReadException unwrapped = OMFailoverProxyProviderBase.getLocalLeaseReadException(failure);
-    assertNotNull(unwrapped);
-    assertNull(unwrapped.getSuggestedLeaderNodeId());
+    assertTrue(OMFailoverProxyProviderBase.hasCause(failure, OMLocalLeaseReadException.class));
 
     final RetryPolicy.RetryAction action = provider.getRetryPolicy(10).shouldRetry(failure, 0, 0, true);
 

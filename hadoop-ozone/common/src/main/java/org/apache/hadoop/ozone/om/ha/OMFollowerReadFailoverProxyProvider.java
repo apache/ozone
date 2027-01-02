@@ -18,10 +18,10 @@
 package org.apache.hadoop.ozone.om.ha;
 
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLeaderNotReadyException;
-import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLocalLeaseReadException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getNotLeaderException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getReadIndexException;
+import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.hasCause;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.isSslConnectionFailure;
 
 import com.google.protobuf.RpcController;
@@ -339,12 +339,11 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
             }
 
             if (e instanceof ServiceException) {
-              OMLocalLeaseReadException localLeaseReadException = getLocalLeaseReadException(e);
-              if (localLeaseReadException != null) {
+              if (hasCause(e, OMLocalLeaseReadException.class)) {
                 // The OM fails (or does not enable) the local lease check.
                 // Other reads can still use followers, so only this read goes to the leader.
                 LOG.debug("Encountered OMLocalLeaseReadException from {}: {} Retry OM leader directly.",
-                    current.proxyInfo, localLeaseReadException.getMessage());
+                    current.proxyInfo, e.getCause().getMessage());
                 changeFollowerReadNodeId(nodeId);
                 break;
               }
