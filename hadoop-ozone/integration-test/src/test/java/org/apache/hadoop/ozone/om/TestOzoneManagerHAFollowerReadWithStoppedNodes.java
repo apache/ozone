@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.om;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_WAIT_BETWEEN_RETRIES_MILLIS_DEFAULT;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -26,17 +27,24 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.protobuf.ServiceException;
 import java.net.ConnectException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.hadoop.hdds.client.ReplicationFactor;
 import org.apache.hadoop.hdds.client.ReplicationType;
 import org.apache.hadoop.hdfs.LogVerificationAppender;
+import org.apache.hadoop.ipc_.RPC;
+import org.apache.hadoop.ipc_.Server;
+import org.apache.hadoop.ozone.ClientVersion;
 import org.apache.hadoop.ozone.MiniOzoneHAClusterImpl;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -44,13 +52,24 @@ import org.apache.hadoop.ozone.client.ObjectStore;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.io.OzoneInputStream;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
+import org.apache.hadoop.ozone.om.exceptions.OMLeaderNotReadyException;
 import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFollowerReadFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartInfo;
 import org.apache.hadoop.ozone.om.helpers.OmMultipartUploadCompleteInfo;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolPB;
+import org.apache.hadoop.ozone.om.ratis.OzoneManagerRatisServer.RaftServerStatus;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyHint;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ReadConsistencyProto;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.ServiceListRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.log4j.Logger;
 import org.apache.ozone.test.GenericTestUtils;
+import org.apache.ratis.protocol.ClientId;
+import org.apache.ratis.protocol.exceptions.ReadIndexException;
+import org.apache.ratis.util.CodeInjectionForTesting;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
@@ -64,6 +83,9 @@ import org.junit.jupiter.api.TestMethodOrder;
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 public class TestOzoneManagerHAFollowerReadWithStoppedNodes extends OzoneManagerHAFollowerReadTests {
+
+  // Ratis LeaderStateImpl.APPEND_PLACEHOLDER, run by a new leader before it appends its first entry
+  private static final String LEADER_APPEND_PLACEHOLDER = "LeaderState.placeholder";
 
   /**
    * After restarting OMs we need to wait
@@ -291,6 +313,106 @@ public class TestOzoneManagerHAFollowerReadWithStoppedNodes extends OzoneManager
 
     assertNotEquals(stoppedFollowerNodeId,
         followerReadFailoverProxyProvider.getCurrentProxy().getNodeId());
+  }
+
+  /**
+   * With local lease on and the server log limit at -1, an OM serves a read from its local DB without a Raft round
+   * trip only as a ready leader or as a follower of a known leader. The next leader is held after its election,
+   * before it appends its first entry, so it stays not ready, and the other OM, which voted for it, knows no leader
+   * (as a follower or as a candidate).
+   */
+  @Test
+  void testLocalLeaseReadRequiresKnownLeader() throws Exception {
+    List<OzoneManager> oms = getCluster().getOzoneManagersList();
+    OzoneManager oldLeader = getCluster().getOMLeader();
+    OzoneManager follower = oms.stream().filter(om -> om != oldLeader).findFirst().get();
+    GenericTestUtils.waitFor(
+        () -> follower.getOmRatisServer().getServerDivision().getInfo().getLeaderId() != null, 100, 10000);
+    List<Long> logLimits = new ArrayList<>();
+    for (OzoneManager om : oms) {
+      logLimits.add(om.getConfig().getFollowerReadLocalLeaseLogLimit());
+      om.getConfig().setFollowerReadLocalLeaseLogLimit(-1);
+    }
+
+    AtomicReference<String> newLeaderId = new AtomicReference<>();
+    CountDownLatch release = new CountDownLatch(1);
+    try {
+      assertServedFromLocalDb(oldLeader);
+      assertServedFromLocalDb(follower);
+
+      CodeInjectionForTesting.put(LEADER_APPEND_PLACEHOLDER, (localId, remoteId, args) -> {
+        String peerId = String.valueOf(localId);
+        // SCM and datanode Ratis servers in this JVM run the same injection point
+        if (oms.stream().anyMatch(om -> om.getOMNodeId().equals(peerId)) && newLeaderId.compareAndSet(null, peerId)) {
+          try {
+            release.await(60, TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        }
+        return true;
+      });
+      getCluster().stopOzoneManager(oldLeader.getOMNodeId());
+      GenericTestUtils.waitFor(() -> newLeaderId.get() != null, 100, 30000);
+      OzoneManager newLeader = getCluster().getOzoneManager(newLeaderId.get());
+      OzoneManager voter = oms.stream().filter(om -> om != oldLeader && om != newLeader).findFirst().get();
+      GenericTestUtils.waitFor(
+          () -> newLeader.getOmRatisServer().getLeaderStatus() == RaftServerStatus.LEADER_AND_NOT_READY, 100, 10000);
+      GenericTestUtils.waitFor(
+          () -> voter.getOmRatisServer().getServerDivision().getInfo().getLeaderId() == null, 100, 10000);
+
+      ServiceException notReady = assertThrows(ServiceException.class,
+          () -> submitServiceList(newLeader));
+      assertThat(notReady).hasCauseInstanceOf(OMLeaderNotReadyException.class);
+      // With the default log limit, it must not compare its applied index with its own commit index
+      ReadConsistencyHint localLease = ReadConsistencyHint.newBuilder()
+          .setReadConsistency(ReadConsistencyProto.LOCAL_LEASE)
+          .setLocalLeaseContext(ReadConsistencyHint.LocalLeaseContext.newBuilder()
+              .setLogLimit(logLimits.get(0)))
+          .build();
+      ServiceException localLeaseNotReady = assertThrows(ServiceException.class,
+          () -> submitServiceList(newLeader, localLease));
+      assertThat(localLeaseNotReady).hasCauseInstanceOf(OMLeaderNotReadyException.class);
+      // Not served locally, so it goes to the linearizable read, which needs a leader
+      ServiceException noLeader = assertThrows(ServiceException.class,
+          () -> submitServiceList(voter));
+      assertThat(noLeader).hasCauseInstanceOf(ReadIndexException.class);
+    } finally {
+      release.countDown();
+      CodeInjectionForTesting.remove(LEADER_APPEND_PLACEHOLDER);
+      for (int i = 0; i < oms.size(); i++) {
+        oms.get(i).getConfig().setFollowerReadLocalLeaseLogLimit(logLimits.get(i));
+      }
+    }
+  }
+
+  private static void assertServedFromLocalDb(OzoneManager om) throws Exception {
+    long served = om.getMetrics().getNumFollowerReadLocalLeaseSuccess();
+    assertThat(submitServiceList(om).getSuccess()).isTrue();
+    assertThat(om.getMetrics().getNumFollowerReadLocalLeaseSuccess()).isGreaterThan(served);
+  }
+
+  private static OMResponse submitServiceList(OzoneManager om) throws ServiceException {
+    return submitServiceList(om, null);
+  }
+
+  private static OMResponse submitServiceList(OzoneManager om, ReadConsistencyHint hint) throws ServiceException {
+    OMRequest.Builder request = OMRequest.newBuilder()
+        .setCmdType(Type.ServiceList)
+        .setServiceListRequest(ServiceListRequest.newBuilder())
+        .setClientId(ClientId.randomId().toString())
+        .setVersion(ClientVersion.CURRENT.serialize());
+    if (hint != null) {
+      request.setReadConsistencyHint(hint);
+    }
+    // A read through Raft takes the client and call IDs from the RPC call
+    Server.getCurCall().set(new Server.Call(1, 1, null, null, RPC.RpcKind.RPC_PROTOCOL_BUFFER,
+        ClientId.randomId().toByteString().toByteArray()));
+    try {
+      return om.getOmServerProtocol().submitRequest(null, request.build());
+    } finally {
+      Server.getCurCall().remove();
+    }
   }
 
   @Test
