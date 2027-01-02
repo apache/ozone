@@ -425,7 +425,8 @@ public class OMKeyCommitRequestWithFSO extends OMKeyCommitRequest {
     if (keyToDelete != null && prepared.isSameHsyncKey) {
       state.correctedSpace -= keyToDelete.getReplicatedSize();
       checkBucketQuotaInBytes(omBucketInfo, state.correctedSpace);
-    } else if (keyToDelete != null && !omBucketInfo.getIsVersionEnabled()) {
+    } else if (keyToDelete != null
+        && (!omBucketInfo.getIsVersionEnabled() || isReplacedWithoutInheritance(keyToDelete, prepared.omKeyInfo))) {
       // If bucket versioning is turned on during the update, between key
       // creation and key commit, old versions will be just overwritten and
       // not kept. Bucket versioning will be effective from the first key
