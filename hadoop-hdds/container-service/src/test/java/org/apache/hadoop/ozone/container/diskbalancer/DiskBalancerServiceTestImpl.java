@@ -44,14 +44,14 @@ public class DiskBalancerServiceTestImpl extends DiskBalancerService {
       int serviceInterval, ConfigurationSource conf, int threadCount)
       throws IOException {
     super(container, serviceInterval, SERVICE_TIMEOUT_IN_MILLISECONDS,
-        TimeUnit.MILLISECONDS, threadCount, conf);
+        TimeUnit.MILLISECONDS, threadCount, conf, "");
   }
 
   public DiskBalancerServiceTestImpl(OzoneContainer container,
       int serviceInterval, ConfigurationSource conf, int threadCount,
       Clock clock) throws IOException {
     super(container, serviceInterval, SERVICE_TIMEOUT_IN_MILLISECONDS,
-        TimeUnit.MILLISECONDS, threadCount, conf, clock);
+        TimeUnit.MILLISECONDS, threadCount, conf, "", clock);
   }
 
   public void runBalanceTasks() {

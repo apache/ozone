@@ -157,7 +157,7 @@ public class TestStaleRecoveringContainerScrubbingService {
         new StaleRecoveringContainerScrubbingService(
             50, TimeUnit.MILLISECONDS, 10,
             Duration.ofSeconds(300).toMillis(),
-            containerSet);
+            "", containerSet);
     testClock.fastForward(1000L);
     Map<Long, ContainerProtos.ContainerDataProto.State> containerStateMap =
         new HashMap<>();
@@ -205,7 +205,7 @@ public class TestStaleRecoveringContainerScrubbingService {
         new StaleRecoveringContainerScrubbingService(
             50, TimeUnit.MILLISECONDS, 10,
             Duration.ofSeconds(300).toMillis(),
-            containerSet);
+            "", containerSet);
     List<Long> ids = createTestContainers(containerSet, 1, RECOVERING);
     long containerId = ids.get(0);
     testClock.fastForward(800L);
@@ -227,7 +227,7 @@ public class TestStaleRecoveringContainerScrubbingService {
         new StaleRecoveringContainerScrubbingService(
             50, TimeUnit.MILLISECONDS, 10,
             Duration.ofSeconds(300).toMillis(),
-            containerSet);
+            "", containerSet);
     List<Long> ids = createTestContainers(containerSet, 1, RECOVERING);
     long containerId = ids.get(0);
     testClock.fastForward(1000L);
@@ -251,7 +251,7 @@ public class TestStaleRecoveringContainerScrubbingService {
         new StaleRecoveringContainerScrubbingService(
             50, TimeUnit.MILLISECONDS, 10,
             Duration.ofSeconds(300).toMillis(),
-            containerSet);
+            "", containerSet);
     List<Long> ids = createTestContainers(containerSet, 1, RECOVERING);
     long containerId = ids.get(0);
     Container<?> container = containerSet.getContainer(containerId);
@@ -277,7 +277,7 @@ public class TestStaleRecoveringContainerScrubbingService {
         new StaleRecoveringContainerScrubbingService(
             50, TimeUnit.MILLISECONDS, 10,
             Duration.ofSeconds(300).toMillis(),
-            containerSet);
+            "", containerSet);
     List<Long> ids = createTestContainers(containerSet, 1, RECOVERING);
     long containerId = ids.get(0);
     Container<?> container = containerSet.getContainer(containerId);
@@ -304,7 +304,7 @@ public class TestStaleRecoveringContainerScrubbingService {
         new StaleRecoveringContainerScrubbingService(
             50, TimeUnit.MILLISECONDS, 10,
             Duration.ofSeconds(300).toMillis(),
-            containerSet);
+            "", containerSet);
     List<Long> ids = createTestContainers(containerSet, 1, RECOVERING);
     long containerId = ids.get(0);
     Container<?> container = containerSet.getContainer(containerId);

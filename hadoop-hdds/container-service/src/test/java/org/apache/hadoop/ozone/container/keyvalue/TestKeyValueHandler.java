@@ -863,7 +863,7 @@ public class TestKeyValueHandler {
           new StaleRecoveringContainerScrubbingService(
               50, TimeUnit.MILLISECONDS, 10,
               Duration.ofSeconds(300).toMillis(),
-              containerSet);
+              "", containerSet);
       scrubbingService.runPeriodicalTaskNow();
       assertThat(container.getContainerState()).isEqualTo(UNHEALTHY);
     } finally {

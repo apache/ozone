@@ -308,7 +308,7 @@ public class OzoneContainer {
       diskBalancerService =
           new DiskBalancerService(this, diskBalancerSvcInterval.toMillis(),
               diskBalancerSvcTimeout.toMillis(), TimeUnit.MILLISECONDS, 1,
-              config);
+              config, datanodeDetails.threadNamePrefix());
     } else {
       diskBalancerService = null;
       LOG.info("Disk Balancer is not enabled. Please enable the " +
@@ -331,6 +331,7 @@ public class OzoneContainer {
             TimeUnit.MILLISECONDS,
             recoveringContainerScrubbingServiceWorkerSize,
             recoveringContainerScrubbingServiceTimeout,
+            datanodeDetails.threadNamePrefix(),
             containerSet);
 
     if (certClient != null && secConf.isGrpcTlsEnabled()) {

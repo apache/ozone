@@ -617,7 +617,7 @@ public class TestDiskBalancerService {
     // Use actual DiskBalancerService (not TestImpl) to test the real start() method
     OzoneContainer ozoneContainer = mockDependencies(containerSet, keyValueHandler, null);
     DiskBalancerService svc = new DiskBalancerService(ozoneContainer, 1000, 1000,
-        TimeUnit.MILLISECONDS, 1, conf);
+        TimeUnit.MILLISECONDS, 1, conf, "");
 
     // Start the service, which should clean up stale tmp directories via cleanupTmpDir()
     svc.start();
@@ -682,7 +682,7 @@ public class TestDiskBalancerService {
     when(ozoneContainer.getVolumeSet()).thenReturn(testVolumeSet);
 
     DiskBalancerService svc = new DiskBalancerService(ozoneContainer, 1000, 1000,
-        TimeUnit.MILLISECONDS, 1, conf);
+        TimeUnit.MILLISECONDS, 1, conf, "");
 
     // Start the service - cleanup should handle volumes with uninitialized tmpDir
     // and clean up stale directories even when tmpDir is null
