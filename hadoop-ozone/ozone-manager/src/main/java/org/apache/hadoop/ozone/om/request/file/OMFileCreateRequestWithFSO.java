@@ -270,8 +270,7 @@ public class OMFileCreateRequestWithFSO extends OMFileCreateRequest {
 
     OmBucketInfo omBucketInfo = getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
     // check bucket and volume quota
-    checkBucketQuotaInBytes(omMetadataManager, omBucketInfo,
-        prepared.preAllocatedSpace);
+    checkBucketQuotaInBytes(omBucketInfo, prepared.preAllocatedSpace);
     final int numKeysCreated = prepared.missingParentInfos.size();
     checkBucketQuotaInNamespace(omBucketInfo, numKeysCreated + 1L);
     omBucketInfo.incrUsedNamespace(numKeysCreated);
