@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.hadoop.ozone.om.request.bucket;
+package org.apache.hadoop.ozone.om.request.s3.objectlock;
 
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.BUCKET_NOT_FOUND;
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.INVALID_REQUEST;
@@ -126,7 +126,7 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
     if (ozoneManager.getAclsEnabled()) {
       checkBucketAccess(ozoneManager, bucket);
     }
-    validateBucketLayout(bucket);
+    requireOBSBucket(bucket);
 
     return omRequest.toBuilder()
         .setSetBucketObjectLockConfigRequest(request.toBuilder()
@@ -162,7 +162,6 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
       if (!request.hasBucketObjectId() || bucket.getObjectID() != request.getBucketObjectId()) {
         throw new OMException("Bucket was replaced after Object Lock configuration was validated", BUCKET_NOT_FOUND);
       }
-      validateBucketLayout(bucket);
 
       OmBucketInfo updated = bucket.toBuilder()
           .setObjectLockEnabled(true)
@@ -209,7 +208,7 @@ public class OMBucketSetObjectLockConfigRequest extends OMClientRequest {
     }
   }
 
-  private static void validateBucketLayout(OmBucketInfo bucket) throws OMException {
+  private static void requireOBSBucket(OmBucketInfo bucket) throws OMException {
     if (bucket.getBucketLayout() != BucketLayout.OBJECT_STORE) {
       throw new OMException("Object Lock is only supported on OBJECT_STORE buckets", INVALID_REQUEST);
     }
