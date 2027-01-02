@@ -40,7 +40,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableList;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -136,7 +135,7 @@ public class TestRatisUnderReplicationHandler {
       throws IOException {
     Set<ContainerReplica> replicas
         = createReplicas(container.containerID(), State.CLOSED, 0);
-    List<ContainerReplicaOp> pendingOps = ImmutableList.of(
+    List<ContainerReplicaOp> pendingOps = List.of(
         new ContainerReplicaOp(ContainerReplicaOp.PendingOpType.ADD,
             MockDatanodeDetails.randomDatanodeDetails(), 0, null, Long.MAX_VALUE, 0));
 
@@ -163,7 +162,7 @@ public class TestRatisUnderReplicationHandler {
   public void testUnderReplicatedFixedByPendingAdd() throws IOException {
     Set<ContainerReplica> replicas
         = createReplicas(container.containerID(), State.CLOSED, 0, 0);
-    List<ContainerReplicaOp> pendingOps = ImmutableList.of(
+    List<ContainerReplicaOp> pendingOps = List.of(
         new ContainerReplicaOp(ContainerReplicaOp.PendingOpType.ADD,
             MockDatanodeDetails.randomDatanodeDetails(), 0, null, Long.MAX_VALUE, 0));
 
@@ -386,7 +385,7 @@ public class TestRatisUnderReplicationHandler {
       throws IOException {
     Set<ContainerReplica> replicas
         = createReplicas(container.containerID(), State.UNHEALTHY, 0);
-    List<ContainerReplicaOp> pendingOps = ImmutableList.of(
+    List<ContainerReplicaOp> pendingOps = List.of(
         new ContainerReplicaOp(ContainerReplicaOp.PendingOpType.ADD,
             MockDatanodeDetails.randomDatanodeDetails(), 0, null, System.currentTimeMillis(), 0));
 

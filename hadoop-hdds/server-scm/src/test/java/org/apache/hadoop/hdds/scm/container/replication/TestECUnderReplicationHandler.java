@@ -55,7 +55,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableList;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -320,7 +319,7 @@ public class TestECUnderReplicationHandler {
   @Test
   public void testUnderReplicationWithMissingParityIndex5() throws IOException {
     Set<ContainerReplica> availableReplicas = createReplicas(4);
-    testUnderReplicationWithMissingIndexes(ImmutableList.of(5),
+    testUnderReplicationWithMissingIndexes(List.of(5),
         availableReplicas, 0, 0, policy);
   }
 
@@ -330,21 +329,21 @@ public class TestECUnderReplicationHandler {
         .createReplicas(new NodeOperationalStateAndIndex(IN_SERVICE, 1),
             new NodeOperationalStateAndIndex(IN_SERVICE, 2),
             new NodeOperationalStateAndIndex(IN_SERVICE, 5));
-    testUnderReplicationWithMissingIndexes(ImmutableList.of(3, 4),
+    testUnderReplicationWithMissingIndexes(List.of(3, 4),
         availableReplicas, 0, 0, policy);
   }
 
   @Test
   public void testUnderReplicationWithMissingIndex2345() throws IOException {
     Set<ContainerReplica> availableReplicas = createReplicas(1);
-    testUnderReplicationWithMissingIndexes(ImmutableList.of(2, 3, 4, 5),
+    testUnderReplicationWithMissingIndexes(List.of(2, 3, 4, 5),
         availableReplicas, 0, 0, policy);
   }
 
   @Test
   public void testUnderReplicationWithMissingIndex12345() throws IOException {
     Set<ContainerReplica> availableReplicas = new HashSet<>();
-    testUnderReplicationWithMissingIndexes(ImmutableList.of(1, 2, 3, 4, 5),
+    testUnderReplicationWithMissingIndexes(List.of(1, 2, 3, 4, 5),
         availableReplicas, 0, 0, policy);
   }
 
@@ -357,7 +356,7 @@ public class TestECUnderReplicationHandler {
             any(), any());
 
     assertThrows(CommandTargetOverloadedException.class, () ->
-        testUnderReplicationWithMissingIndexes(ImmutableList.of(5),
+        testUnderReplicationWithMissingIndexes(List.of(5),
             availableReplicas, 0, 0, policy));
   }
 
@@ -454,8 +453,7 @@ public class TestECUnderReplicationHandler {
     when(result.isUnrecoverable()).thenReturn(false);
     when(result.getContainerInfo()).thenReturn(container);
 
-    ecURH.processAndSendCommands(availableReplicas, ImmutableList.of(),
-        result, remainingMaintenanceRedundancy);
+    ecURH.processAndSendCommands(availableReplicas, List.of(), result, remainingMaintenanceRedundancy);
 
     // We expect 1 reconstruction command for index 1, and 0 replicate commands
     int replicateCommand = 0;
@@ -466,8 +464,7 @@ public class TestECUnderReplicationHandler {
       } else if (dnCommand.command() instanceof ReconstructECContainersCommand) {
         reconstructCommand++;
         ReconstructECContainersCommand reconCmd = (ReconstructECContainersCommand) dnCommand.command();
-        assertEquals(ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(1)),
-            reconCmd.getMissingContainerIndexes());
+        assertEquals(ECUnderReplicationHandler.integers2ByteString(List.of(1)), reconCmd.getMissingContainerIndexes());
 
         // verify source offloading: decomNode should NOT be in the source list
         // because we have 4 other IN_SERVICE nodes (DATA=3)
@@ -508,8 +505,7 @@ public class TestECUnderReplicationHandler {
     when(result.isUnrecoverable()).thenReturn(false);
     when(result.getContainerInfo()).thenReturn(container);
 
-    ecURH.processAndSendCommands(availableReplicas, ImmutableList.of(),
-        result, remainingMaintenanceRedundancy);
+    ecURH.processAndSendCommands(availableReplicas, List.of(), result, remainingMaintenanceRedundancy);
 
     assertTrue(commandsSent.stream()
         .anyMatch(c -> c.command() instanceof ReplicateContainerCommand));
@@ -541,8 +537,7 @@ public class TestECUnderReplicationHandler {
     when(result.isUnrecoverable()).thenReturn(false);
     when(result.getContainerInfo()).thenReturn(container);
 
-    ecURH.processAndSendCommands(availableReplicas, ImmutableList.of(),
-        result, remainingMaintenanceRedundancy);
+    ecURH.processAndSendCommands(availableReplicas, List.of(), result, remainingMaintenanceRedundancy);
 
     assertTrue(commandsSent.stream()
         .anyMatch(c -> c.command() instanceof ReplicateContainerCommand));
@@ -577,8 +572,7 @@ public class TestECUnderReplicationHandler {
     when(result.isUnrecoverable()).thenReturn(false);
     when(result.getContainerInfo()).thenReturn(container);
 
-    ecURH.processAndSendCommands(availableReplicas, ImmutableList.of(),
-        result, remainingMaintenanceRedundancy);
+    ecURH.processAndSendCommands(availableReplicas, List.of(), result, remainingMaintenanceRedundancy);
 
     assertEquals(2, spy.callCount());
     assertEquals(spy.usedNodes(0).size(), spy.usedNodes(1).size());
@@ -610,8 +604,7 @@ public class TestECUnderReplicationHandler {
     when(result.isUnrecoverable()).thenReturn(false);
     when(result.getContainerInfo()).thenReturn(container);
 
-    ecURH.processAndSendCommands(availableReplicas, ImmutableList.of(),
-        result, remainingMaintenanceRedundancy);
+    ecURH.processAndSendCommands(availableReplicas, List.of(), result, remainingMaintenanceRedundancy);
 
     assertTrue(commandsSent.stream()
         .anyMatch(c -> c.command() instanceof ReplicateContainerCommand));
@@ -655,8 +648,7 @@ public class TestECUnderReplicationHandler {
     when(result.isUnrecoverable()).thenReturn(false);
     when(result.getContainerInfo()).thenReturn(container);
 
-    ecURH.processAndSendCommands(availableReplicas, ImmutableList.of(),
-        result, remainingMaintenanceRedundancy);
+    ecURH.processAndSendCommands(availableReplicas, List.of(), result, remainingMaintenanceRedundancy);
 
     assertEquals(1, metrics.getEcDecommissionReconstructionFallbackNoOpTotal());
     assertEquals(0, metrics.getEcReconstructionDecommissionTriggeredTotal());
@@ -705,7 +697,7 @@ public class TestECUnderReplicationHandler {
     when(result.getContainerInfo()).thenReturn(container);
 
     assertThrows(InsufficientDatanodesException.class, () ->
-        ecURH.processAndSendCommands(availableReplicas, ImmutableList.of(),
+        ecURH.processAndSendCommands(availableReplicas, List.of(),
             result, remainingMaintenanceRedundancy));
 
     assertEquals(1, commandsSent.stream()
@@ -735,8 +727,7 @@ public class TestECUnderReplicationHandler {
         .createReplicas(new NodeOperationalStateAndIndex(DECOMMISSIONING, 1),
             new NodeOperationalStateAndIndex(DECOMMISSIONING, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
             new NodeOperationalStateAndIndex(IN_SERVICE, 4));
-    testUnderReplicationWithMissingIndexes(ImmutableList.of(5),
-        availableReplicas, 2, 0, policy);
+    testUnderReplicationWithMissingIndexes(List.of(5), availableReplicas, 2, 0, policy);
   }
 
   @Test
@@ -756,8 +747,7 @@ public class TestECUnderReplicationHandler {
         .createReplicas(new NodeOperationalStateAndIndex(IN_MAINTENANCE, 1),
             new NodeOperationalStateAndIndex(IN_MAINTENANCE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
             new NodeOperationalStateAndIndex(IN_SERVICE, 4));
-    testUnderReplicationWithMissingIndexes(ImmutableList.of(5),
-        availableReplicas, 0, 2, policy);
+    testUnderReplicationWithMissingIndexes(List.of(5), availableReplicas, 0, 2, policy);
   }
 
   @Test
@@ -767,8 +757,7 @@ public class TestECUnderReplicationHandler {
         .createReplicas(new NodeOperationalStateAndIndex(IN_MAINTENANCE, 1),
             new NodeOperationalStateAndIndex(IN_MAINTENANCE, 2), new NodeOperationalStateAndIndex(DECOMMISSIONING, 3),
             new NodeOperationalStateAndIndex(IN_SERVICE, 4));
-    testUnderReplicationWithMissingIndexes(ImmutableList.of(5),
-        availableReplicas, 1, 2, policy);
+    testUnderReplicationWithMissingIndexes(List.of(5), availableReplicas, 1, 2, policy);
   }
 
   /**
@@ -799,8 +788,7 @@ public class TestECUnderReplicationHandler {
               .allMatch(dns::contains));
           return mockedContainerPlacementStatus;
         });
-    testUnderReplicationWithMissingIndexes(ImmutableList.of(5),
-            availableReplicas, 2, 0, mockedPolicy);
+    testUnderReplicationWithMissingIndexes(List.of(5), availableReplicas, 2, 0, mockedPolicy);
   }
 
   @Test
@@ -812,8 +800,7 @@ public class TestECUnderReplicationHandler {
             new NodeOperationalStateAndIndex(DECOMMISSIONING, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
             new NodeOperationalStateAndIndex(IN_SERVICE, 4));
     assertThrows(SCMException.class, () ->
-        testUnderReplicationWithMissingIndexes(ImmutableList.of(5),
-            availableReplicas, 2, 0, noNodesPolicy));
+        testUnderReplicationWithMissingIndexes(List.of(5), availableReplicas, 2, 0, noNodesPolicy));
   }
 
   @Test
@@ -1251,8 +1238,7 @@ public class TestECUnderReplicationHandler {
             new NodeOperationalStateAndIndex(IN_SERVICE, 3), new NodeOperationalStateAndIndex(IN_SERVICE, 4));
     // Passing zero for decommIndexes, as we don't expect the decom command to
     // get created due to the placement policy returning an already used node
-    testUnderReplicationWithMissingIndexes(ImmutableList.of(5),
-        availableReplicas, 0, 0, sameNodePolicy);
+    testUnderReplicationWithMissingIndexes(List.of(5), availableReplicas, 0, 0, sameNodePolicy);
     commandsSent.clear();
 
     // Now add a decommissioning index - we will not get a replicate command
@@ -1265,8 +1251,7 @@ public class TestECUnderReplicationHandler {
             new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 4));
 
     assertThrows(SCMException.class, () ->
-        testUnderReplicationWithMissingIndexes(ImmutableList.of(5), replicas,
-            0, 0, sameNodePolicy));
+        testUnderReplicationWithMissingIndexes(List.of(5), replicas, 0, 0, sameNodePolicy));
   }
 
   @Test
@@ -1276,8 +1261,7 @@ public class TestECUnderReplicationHandler {
             new NodeOperationalStateAndIndex(IN_SERVICE, 1), new NodeOperationalStateAndIndex(IN_MAINTENANCE, 1),
             new NodeOperationalStateAndIndex(IN_MAINTENANCE, 1), new NodeOperationalStateAndIndex(IN_SERVICE, 4),
             new NodeOperationalStateAndIndex(IN_SERVICE, 5));
-    Set<DatanodeCommand> cmds = testUnderReplicationWithMissingIndexes(ImmutableList.of(2, 3),
-            availableReplicas, 0, 0, policy);
+    Set<DatanodeCommand> cmds = testUnderReplicationWithMissingIndexes(List.of(2, 3), availableReplicas, 0, 0, policy);
     assertEquals(1, cmds.size());
     ReconstructECContainersCommand cmd =
         (ReconstructECContainersCommand) cmds.iterator().next().command();
@@ -1336,7 +1320,7 @@ public class TestECUnderReplicationHandler {
       throws IOException {
     Set<ContainerReplica> availableReplicas = createReplicas(3);
     DatanodeDetails dn = MockDatanodeDetails.randomDatanodeDetails();
-    List<ContainerReplicaOp> pendingOps = ImmutableList.of(
+    List<ContainerReplicaOp> pendingOps = List.of(
         new ContainerReplicaOp(ContainerReplicaOp.PendingOpType.ADD, dn, 4, null, System.currentTimeMillis(), 0));
 
     /*
@@ -1421,8 +1405,7 @@ public class TestECUnderReplicationHandler {
     when(result.isUnrecoverable()).thenReturn(false);
     when(result.getContainerInfo()).thenReturn(container);
 
-    ecURH.processAndSendCommands(availableReplicas, ImmutableList.of(),
-        result, remainingMaintenanceRedundancy);
+    ecURH.processAndSendCommands(availableReplicas, List.of(), result, remainingMaintenanceRedundancy);
     int replicateCommand = 0;
     int reconstructCommand = 0;
     boolean shouldReconstructCommandExist =

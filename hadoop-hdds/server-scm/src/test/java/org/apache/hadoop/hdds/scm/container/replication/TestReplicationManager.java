@@ -49,7 +49,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Lists;
 import com.google.protobuf.UnsafeByteOperations;
 import java.io.IOException;
@@ -1927,8 +1926,8 @@ public class TestReplicationManager {
         repConfig, 1, HddsProtos.LifeCycleState.CLOSED, 10, 20);
     ReconstructECContainersCommand cmd = new ReconstructECContainersCommand(
         1L, Collections.emptyList(),
-        ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails()),
-        ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(1)),
+        List.of(MockDatanodeDetails.randomDatanodeDetails()),
+        ECUnderReplicationHandler.integers2ByteString(List.of(1)),
         (ECReplicationConfig) repConfig);
     rm.sendThrottledReconstructionCommand(container, cmd);
     assertEquals(1, rm.getInflightReconstructionCount());
@@ -1949,12 +1948,9 @@ public class TestReplicationManager {
         repConfig, 1, HddsProtos.LifeCycleState.CLOSED, 10, 20);
 
     // Send one reconstruction command with 2 fragments
-    ReconstructECContainersCommand cmd1 = new ReconstructECContainersCommand(
-        1L, Collections.emptyList(),
-        ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails(),
-            MockDatanodeDetails.randomDatanodeDetails()),
-        ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(1, 2)),
-        (ECReplicationConfig) repConfig);
+    ReconstructECContainersCommand cmd1 = new ReconstructECContainersCommand(1L, Collections.emptyList(),
+        List.of(MockDatanodeDetails.randomDatanodeDetails(), MockDatanodeDetails.randomDatanodeDetails()),
+        ECUnderReplicationHandler.integers2ByteString(List.of(1, 2)), (ECReplicationConfig) repConfig);
 
     rm.sendThrottledReconstructionCommand(container, cmd1);
     assertEquals(1, rm.getInflightReconstructionCount());
@@ -1963,8 +1959,8 @@ public class TestReplicationManager {
     // Send another reconstruction command with 1 fragment
     ReconstructECContainersCommand cmd2 = new ReconstructECContainersCommand(
         2L, Collections.emptyList(),
-        ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails()),
-        ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(3)),
+        List.of(MockDatanodeDetails.randomDatanodeDetails()),
+        ECUnderReplicationHandler.integers2ByteString(List.of(3)),
         (ECReplicationConfig) repConfig);
     rm.sendThrottledReconstructionCommand(container, cmd2);
     assertEquals(2, rm.getInflightReconstructionCount());
@@ -2007,18 +2003,18 @@ public class TestReplicationManager {
 
     ReconstructECContainersCommand cmd1 = new ReconstructECContainersCommand(
         1L, Collections.emptyList(),
-        ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails()),
-        ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(1)),
+        List.of(MockDatanodeDetails.randomDatanodeDetails()),
+        ECUnderReplicationHandler.integers2ByteString(List.of(1)),
         (ECReplicationConfig) repConfig);
     ReconstructECContainersCommand cmd2 = new ReconstructECContainersCommand(
         2L, Collections.emptyList(),
-        ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails()),
-        ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(2)),
+        List.of(MockDatanodeDetails.randomDatanodeDetails()),
+        ECUnderReplicationHandler.integers2ByteString(List.of(2)),
         (ECReplicationConfig) repConfig);
     ReconstructECContainersCommand cmd3 = new ReconstructECContainersCommand(
         3L, Collections.emptyList(),
-        ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails()),
-        ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(3)),
+        List.of(MockDatanodeDetails.randomDatanodeDetails()),
+        ECUnderReplicationHandler.integers2ByteString(List.of(3)),
         (ECReplicationConfig) repConfig);
 
     rm.sendThrottledReconstructionCommand(container, cmd1);
@@ -2042,8 +2038,8 @@ public class TestReplicationManager {
         repConfig, 1, HddsProtos.LifeCycleState.CLOSED, 10, 20);
     ReconstructECContainersCommand cmd = new ReconstructECContainersCommand(
         1L, Collections.emptyList(),
-        ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails()),
-        ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(1)),
+        List.of(MockDatanodeDetails.randomDatanodeDetails()),
+        ECUnderReplicationHandler.integers2ByteString(List.of(1)),
         (ECReplicationConfig) repConfig);
     rm.sendThrottledReconstructionCommand(container, cmd);
     assertEquals(1, rm.getInflightReconstructionCount());
@@ -2069,9 +2065,9 @@ public class TestReplicationManager {
         repConfig, 1, HddsProtos.LifeCycleState.CLOSED, 10, 20);
     ReconstructECContainersCommand cmd = new ReconstructECContainersCommand(
         1L, Collections.emptyList(),
-        ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails(),
+        List.of(MockDatanodeDetails.randomDatanodeDetails(),
             MockDatanodeDetails.randomDatanodeDetails()),
-        ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(1, 2)),
+        ECUnderReplicationHandler.integers2ByteString(List.of(1, 2)),
         (ECReplicationConfig) repConfig);
     rm.sendThrottledReconstructionCommand(container, cmd);
     assertEquals(1, rm.getInflightReconstructionCount());
@@ -2149,8 +2145,8 @@ public class TestReplicationManager {
           for (int i = 0; i < attemptsPerThread; i++) {
             ReconstructECContainersCommand cmd = new ReconstructECContainersCommand(
                 commandIdBase + i, Collections.emptyList(),
-                ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails()),
-                ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(1)),
+                List.of(MockDatanodeDetails.randomDatanodeDetails()),
+                ECUnderReplicationHandler.integers2ByteString(List.of(1)),
                 (ECReplicationConfig) repConfig);
             try {
               rm.sendThrottledReconstructionCommand(container, cmd);
@@ -2189,9 +2185,9 @@ public class TestReplicationManager {
         repConfig, 1, HddsProtos.LifeCycleState.CLOSED, 10, 20);
     ReconstructECContainersCommand cmd = new ReconstructECContainersCommand(
         1L, Collections.emptyList(),
-        ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails(),
+        List.of(MockDatanodeDetails.randomDatanodeDetails(),
             MockDatanodeDetails.randomDatanodeDetails()),
-        ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(1, 2)),
+        ECUnderReplicationHandler.integers2ByteString(List.of(1, 2)),
         (ECReplicationConfig) repConfig);
 
     rm.sendThrottledReconstructionCommand(container, cmd);
@@ -2217,9 +2213,9 @@ public class TestReplicationManager {
         repConfig, 1, HddsProtos.LifeCycleState.CLOSED, 10, 20);
     ReconstructECContainersCommand cmd = new ReconstructECContainersCommand(
         1L, Collections.emptyList(),
-        ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails(),
+        List.of(MockDatanodeDetails.randomDatanodeDetails(),
             MockDatanodeDetails.randomDatanodeDetails()),
-        ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(1, 2)),
+        ECUnderReplicationHandler.integers2ByteString(List.of(1, 2)),
         (ECReplicationConfig) repConfig);
 
     rm.sendThrottledReconstructionCommand(container, cmd);
@@ -2312,8 +2308,8 @@ public class TestReplicationManager {
         repConfig, 1, HddsProtos.LifeCycleState.CLOSED, 10, 20);
     ReconstructECContainersCommand cmd = new ReconstructECContainersCommand(
         1L, Collections.emptyList(),
-        ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails()),
-        ECUnderReplicationHandler.integers2ByteString(ImmutableList.of(1)),
+        List.of(MockDatanodeDetails.randomDatanodeDetails()),
+        ECUnderReplicationHandler.integers2ByteString(List.of(1)),
         (ECReplicationConfig) repConfig);
 
     Thread sender = new Thread(() -> {

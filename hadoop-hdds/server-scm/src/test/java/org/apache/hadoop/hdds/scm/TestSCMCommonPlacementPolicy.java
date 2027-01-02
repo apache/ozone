@@ -29,8 +29,6 @@ import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableList;
-import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Sets;
 import java.io.File;
 import java.util.ArrayList;
@@ -147,8 +145,7 @@ public class TestSCMCommonPlacementPolicy {
     List<ContainerReplica> replicas =
             HddsTestUtils.getReplicasWithReplicaIndex(ContainerID.valueOf(1),
                     CLOSED, 0, 0, 0, replicaDns);
-    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 1,
-            ImmutableMap.of(racks.get(0), 1));
+    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 1, Map.of(racks.get(0), 1));
   }
 
   @Test
@@ -156,11 +153,11 @@ public class TestSCMCommonPlacementPolicy {
     DummyPlacementPolicy dummyPlacementPolicy = new DummyPlacementPolicy(
             nodeManager, conf,
             GenericTestUtils.getReverseMap(
-                    ImmutableMap.of(0, ImmutableList.of(0, 1, 5),
-                            1, ImmutableList.of(6),
-                            2, ImmutableList.of(2, 7),
-                            3, ImmutableList.of(3, 8),
-                            4, ImmutableList.of(4, 9))), 5);
+                    Map.of(0, List.of(0, 1, 5),
+                            1, List.of(6),
+                            2, List.of(2, 7),
+                            3, List.of(3, 8),
+                            4, List.of(4, 9))), 5);
     List<Node> racks = dummyPlacementPolicy.racks;
     List<DatanodeDetails> list = getAllNodes(nodeManager);
     List<DatanodeDetails> replicaDns = Stream.of(0, 1, 2, 3, 5)
@@ -168,8 +165,7 @@ public class TestSCMCommonPlacementPolicy {
     List<ContainerReplica> replicas =
             HddsTestUtils.getReplicasWithReplicaIndex(ContainerID.valueOf(1),
                     CLOSED, 0, 0, 0, replicaDns);
-    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 2,
-            ImmutableMap.of(racks.get(0), 2));
+    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 2, Map.of(racks.get(0), 2));
   }
 
   @Test
@@ -177,11 +173,11 @@ public class TestSCMCommonPlacementPolicy {
     DummyPlacementPolicy dummyPlacementPolicy = new DummyPlacementPolicy(
             nodeManager, conf,
             GenericTestUtils.getReverseMap(
-                    ImmutableMap.of(0, ImmutableList.of(0, 1, 2, 5),
-                            1, ImmutableList.of(6),
-                            2, ImmutableList.of(7),
-                            3, ImmutableList.of(3, 8),
-                            4, ImmutableList.of(4, 9))), 5);
+                    Map.of(0, List.of(0, 1, 2, 5),
+                            1, List.of(6),
+                            2, List.of(7),
+                            3, List.of(3, 8),
+                            4, List.of(4, 9))), 5);
     List<Node> racks = dummyPlacementPolicy.racks;
     List<DatanodeDetails> list = getAllNodes(nodeManager);
     List<DatanodeDetails> replicaDns = Stream.of(0, 1, 2, 3, 5)
@@ -189,8 +185,7 @@ public class TestSCMCommonPlacementPolicy {
     List<ContainerReplica> replicas =
             HddsTestUtils.getReplicasWithReplicaIndex(ContainerID.valueOf(1),
                     CLOSED, 0, 0, 0, replicaDns);
-    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 3,
-            ImmutableMap.of(racks.get(0), 3));
+    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 3, Map.of(racks.get(0), 3));
   }
 
   @Test
@@ -199,11 +194,11 @@ public class TestSCMCommonPlacementPolicy {
     DummyPlacementPolicy dummyPlacementPolicy = new DummyPlacementPolicy(
             nodeManager, conf,
             GenericTestUtils.getReverseMap(
-                    ImmutableMap.of(0, ImmutableList.of(0, 1, 2, 5),
-                            1, ImmutableList.of(6),
-                            2, ImmutableList.of(7),
-                            3, ImmutableList.of(3, 4, 8),
-                            4, ImmutableList.of(9))), 5);
+                    Map.of(0, List.of(0, 1, 2, 5),
+                            1, List.of(6),
+                            2, List.of(7),
+                            3, List.of(3, 4, 8),
+                            4, List.of(9))), 5);
     List<Node> racks = dummyPlacementPolicy.racks;
     List<DatanodeDetails> list = getAllNodes(nodeManager);
     List<DatanodeDetails> replicaDns = Stream.of(0, 1, 2, 3, 4)
@@ -211,8 +206,7 @@ public class TestSCMCommonPlacementPolicy {
     //Creating Replicas without replica Index
     List<ContainerReplica> replicas = HddsTestUtils
             .getReplicas(ContainerID.valueOf(1), CLOSED, 0, replicaDns);
-    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 3,
-            ImmutableMap.of(racks.get(0), 2, racks.get(3), 1));
+    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 3, Map.of(racks.get(0), 2, racks.get(3), 1));
   }
 
   @Test
@@ -222,11 +216,11 @@ public class TestSCMCommonPlacementPolicy {
     DummyPlacementPolicy dummyPlacementPolicy = new DummyPlacementPolicy(
             nodeManager, conf,
             GenericTestUtils.getReverseMap(
-                    ImmutableMap.of(0, ImmutableList.of(0, 1, 5),
-                            1, ImmutableList.of(6),
-                            2, ImmutableList.of(2, 7),
-                            3, ImmutableList.of(3, 4, 8),
-                            4, ImmutableList.of(9))), 5);
+                    Map.of(0, List.of(0, 1, 5),
+                            1, List.of(6),
+                            2, List.of(2, 7),
+                            3, List.of(3, 4, 8),
+                            4, List.of(9))), 5);
     List<Node> racks = dummyPlacementPolicy.racks;
     List<DatanodeDetails> list = getAllNodes(nodeManager);
     List<DatanodeDetails> replicaDns = Stream.of(0, 1, 3, 4)
@@ -234,8 +228,7 @@ public class TestSCMCommonPlacementPolicy {
     //Creating Replicas without replica Index for replicas < number of racks
     List<ContainerReplica> replicas = HddsTestUtils
             .getReplicas(ContainerID.valueOf(1), CLOSED, 0, replicaDns);
-    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 2,
-            ImmutableMap.of(racks.get(0), 1, racks.get(3), 1));
+    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 2, Map.of(racks.get(0), 1, racks.get(3), 1));
   }
 
   @Test
@@ -245,11 +238,11 @@ public class TestSCMCommonPlacementPolicy {
     DummyPlacementPolicy dummyPlacementPolicy = new DummyPlacementPolicy(
             nodeManager, conf,
             GenericTestUtils.getReverseMap(
-                    ImmutableMap.of(0, ImmutableList.of(0, 1, 2, 5),
-                            1, ImmutableList.of(6),
-                            2, ImmutableList.of(7),
-                            3, ImmutableList.of(3, 4, 8),
-                            4, ImmutableList.of(9))), 5);
+                    Map.of(0, List.of(0, 1, 2, 5),
+                            1, List.of(6),
+                            2, List.of(7),
+                            3, List.of(3, 4, 8),
+                            4, List.of(9))), 5);
     List<Node> racks = dummyPlacementPolicy.racks;
     List<DatanodeDetails> list = getAllNodes(nodeManager);
     List<DatanodeDetails> replicaDns = Stream.of(0, 1, 2, 3, 4, 6)
@@ -257,8 +250,7 @@ public class TestSCMCommonPlacementPolicy {
     //Creating Replicas without replica Index for replicas >number of racks
     List<ContainerReplica> replicas = HddsTestUtils
             .getReplicas(ContainerID.valueOf(1), CLOSED, 0, replicaDns);
-    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 2,
-            ImmutableMap.of(racks.get(0), 1, racks.get(3), 1));
+    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 2, Map.of(racks.get(0), 1, racks.get(3), 1));
   }
 
   @Test
@@ -272,8 +264,7 @@ public class TestSCMCommonPlacementPolicy {
     List<ContainerReplica> replicas =
             HddsTestUtils.getReplicasWithReplicaIndex(ContainerID.valueOf(1),
                     CLOSED, 0, 0, 0, replicaDns);
-    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 2,
-            ImmutableMap.of(racks.get(0), 2));
+    testReplicasToFixMisreplication(replicas, dummyPlacementPolicy, 2, Map.of(racks.get(0), 2));
   }
 
   @Test
@@ -291,10 +282,8 @@ public class TestSCMCommonPlacementPolicy {
     Map<ContainerReplica, Boolean> replicaMap = replicas.stream().distinct()
             .collect(Collectors.toMap(Function.identity(), r -> false));
     replicaMap.put(replicas.get(0), true);
-    assertEquals(testReplicasToFixMisreplication(replicaMap,
-            dummyPlacementPolicy, 1,
-            ImmutableMap.of(racks.get(0), 1)),
-            Sets.newHashSet(replicas.get(0)));
+    assertEquals(testReplicasToFixMisreplication(replicaMap, dummyPlacementPolicy, 1, Map.of(racks.get(0), 1)),
+        Sets.newHashSet(replicas.get(0)));
   }
 
   @Test
@@ -518,7 +507,7 @@ public class TestSCMCommonPlacementPolicy {
   public void testValidatePlacementWithDeadMaintenanceNode() throws NodeNotFoundException {
     DatanodeDetails maintenanceDn = MockDatanodeDetails.randomDatanodeDetails();
     // create 4 Datanodes: 2 in-service healthy + 1 extra in-service healthy + 1 dead and in-maintenance
-    List<DatanodeDetails> allNodes = ImmutableList.of(MockDatanodeDetails.randomDatanodeDetails(),
+    List<DatanodeDetails> allNodes = List.of(MockDatanodeDetails.randomDatanodeDetails(),
         MockDatanodeDetails.randomDatanodeDetails(), MockDatanodeDetails.randomDatanodeDetails(), maintenanceDn);
     Map<Integer, Integer> datanodeRackMap = new HashMap<>();
     // dead, in-maintenance dn does not get any rack to simulate that it was removed from topology on dying
@@ -542,7 +531,7 @@ public class TestSCMCommonPlacementPolicy {
 
     DummyPlacementPolicy placementPolicy = new DummyPlacementPolicy(mockNodeManager, conf, datanodeRackMap, 2);
     ContainerPlacementStatus placementStatus = placementPolicy.validateContainerPlacement(
-        ImmutableList.of(allNodes.get(0), allNodes.get(1), allNodes.get(3)), 3);
+        List.of(allNodes.get(0), allNodes.get(1), allNodes.get(3)), 3);
     assertTrue(placementStatus.isPolicySatisfied());
   }
 
@@ -555,7 +544,7 @@ public class TestSCMCommonPlacementPolicy {
    */
   @Test
   public void testValidateContainerPlacementWithZeroRackTopology() {
-    List<DatanodeDetails> nodes = ImmutableList.of(
+    List<DatanodeDetails> nodes = List.of(
         MockDatanodeDetails.randomDatanodeDetails(),
         MockDatanodeDetails.randomDatanodeDetails(),
         MockDatanodeDetails.randomDatanodeDetails());

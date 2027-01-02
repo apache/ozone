@@ -34,9 +34,6 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableList;
-import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.ImmutableSet;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -121,8 +118,7 @@ public class TestECOverReplicationHandler {
         .createReplicas(new NodeOperationalStateAndIndex(IN_SERVICE, 1),
             new NodeOperationalStateAndIndex(IN_SERVICE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
             new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5));
-    testOverReplicationWithIndexes(availableReplicas, Collections.emptyMap(),
-        ImmutableList.of());
+    testOverReplicationWithIndexes(availableReplicas, Collections.emptyMap(), List.of());
   }
 
   @Test
@@ -151,8 +147,7 @@ public class TestECOverReplicationHandler {
             new NodeOperationalStateAndIndex(IN_SERVICE, 2), new NodeOperationalStateAndIndex(IN_SERVICE, 3),
             new NodeOperationalStateAndIndex(IN_SERVICE, 4), new NodeOperationalStateAndIndex(IN_SERVICE, 5),
             new NodeOperationalStateAndIndex(DECOMMISSIONING, 5));
-    testOverReplicationWithIndexes(availableReplicas, Collections.emptyMap(),
-        ImmutableList.of());
+    testOverReplicationWithIndexes(availableReplicas, Collections.emptyMap(), List.of());
   }
 
   @Test
@@ -169,8 +164,7 @@ public class TestECOverReplicationHandler {
     // By setting stale node, it makes the mocked nodeManager return a stale
     // start for it when checked.
     staleNode = stale.getDatanodeDetails();
-    testOverReplicationWithIndexes(availableReplicas, Collections.emptyMap(),
-        ImmutableList.of());
+    testOverReplicationWithIndexes(availableReplicas, Collections.emptyMap(), List.of());
   }
 
   @Test
@@ -184,8 +178,7 @@ public class TestECOverReplicationHandler {
         container.containerID(), 5, IN_SERVICE,
         ContainerReplicaProto.State.OPEN);
     availableReplicas.add(open);
-    testOverReplicationWithIndexes(availableReplicas, Collections.emptyMap(),
-        ImmutableList.of());
+    testOverReplicationWithIndexes(availableReplicas, Collections.emptyMap(), List.of());
   }
 
   /**
@@ -204,10 +197,8 @@ public class TestECOverReplicationHandler {
         container.containerID(), 1, IN_SERVICE,
         ContainerReplicaProto.State.CLOSED);
     policy = mock(PlacementPolicy.class);
-    when(policy.replicasToRemoveToFixOverreplication(any(), anyInt()))
-        .thenReturn(ImmutableSet.of(toReturn));
-    testOverReplicationWithIndexes(availableReplicas, Collections.emptyMap(),
-        ImmutableList.of());
+    when(policy.replicasToRemoveToFixOverreplication(any(), anyInt())).thenReturn(Set.of(toReturn));
+    testOverReplicationWithIndexes(availableReplicas, Collections.emptyMap(), List.of());
   }
 
   @Test
@@ -221,8 +212,8 @@ public class TestECOverReplicationHandler {
 
     testOverReplicationWithIndexes(availableReplicas,
         //num of index 1 is 3, but it should be 1, so 2 excess
-        new ImmutableMap.Builder<Integer, Integer>().put(1, 2).build(),
-            ImmutableList.of());
+        Map.of(1, 2),
+        List.of());
   }
 
   @Test
@@ -239,9 +230,7 @@ public class TestECOverReplicationHandler {
 
     testOverReplicationWithIndexes(availableReplicas,
         //num of index 1 is 3, but it should be 1, so 2 excess
-        new ImmutableMap.Builder<Integer, Integer>()
-            .put(1, 2).put(2, 2).put(3, 2).put(4, 1)
-            .put(5, 1).build(), ImmutableList.of());
+        Map.of(1, 2, 2, 2, 3, 2, 4, 1, 5, 1), List.of());
   }
 
   /**
@@ -265,8 +254,7 @@ public class TestECOverReplicationHandler {
     ECOverReplicationHandler ecORH =
         new ECOverReplicationHandler(policy, replicationManager);
 
-    ecORH.processAndSendCommands(availableReplicas, ImmutableList.of(),
-        health, 1);
+    ecORH.processAndSendCommands(availableReplicas, List.of(), health, 1);
 
     assertEquals(1, commandsSent.size());
     SCMCommand<?> cmd = commandsSent.iterator().next().command();
@@ -309,7 +297,7 @@ public class TestECOverReplicationHandler {
         new ECOverReplicationHandler(policy, replicationManager);
 
     assertThrows(CommandTargetOverloadedException.class,
-        () -> ecORH.processAndSendCommands(availableReplicas, ImmutableList.of(), health, 1));
+        () -> ecORH.processAndSendCommands(availableReplicas, List.of(), health, 1));
     assertEquals(1, commandsSent.size());
   }
 

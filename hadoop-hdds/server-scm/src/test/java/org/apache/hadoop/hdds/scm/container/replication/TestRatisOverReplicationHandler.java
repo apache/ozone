@@ -38,7 +38,6 @@ import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.Comparator;
@@ -111,7 +110,7 @@ public class TestRatisOverReplicationHandler {
   public void testOverReplicatedClosedContainer() throws IOException {
     Set<ContainerReplica> replicas = createReplicas(container.containerID(),
         ContainerReplicaProto.State.CLOSED, 0, 0, 0, 0, 0);
-    List<ContainerReplicaOp> pendingOps = ImmutableList.of(
+    List<ContainerReplicaOp> pendingOps = List.of(
         new ContainerReplicaOp(ContainerReplicaOp.PendingOpType.DELETE,
             MockDatanodeDetails.randomDatanodeDetails(), 0, null, Long.MAX_VALUE, 0));
 
@@ -218,7 +217,7 @@ public class TestRatisOverReplicationHandler {
       throws IOException {
     Set<ContainerReplica> replicas = createReplicas(container.containerID(),
         State.UNHEALTHY, 0, 0, 0, 0, 0);
-    List<ContainerReplicaOp> pendingOps = ImmutableList.of(
+    List<ContainerReplicaOp> pendingOps = List.of(
         new ContainerReplicaOp(ContainerReplicaOp.PendingOpType.DELETE,
             MockDatanodeDetails.randomDatanodeDetails(), 0, null, Long.MAX_VALUE, 0));
 
@@ -401,7 +400,7 @@ public class TestRatisOverReplicationHandler {
     // now test 4 replicas and 1 pending delete
     replicas = createReplicas(container.containerID(),
         ContainerReplicaProto.State.CLOSED, 0, 0, 0, 0);
-    List<ContainerReplicaOp> pendingOps = ImmutableList.of(
+    List<ContainerReplicaOp> pendingOps = List.of(
         new ContainerReplicaOp(ContainerReplicaOp.PendingOpType.DELETE,
             MockDatanodeDetails.randomDatanodeDetails(), 0, null, Long.MAX_VALUE, 0));
 

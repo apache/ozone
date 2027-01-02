@@ -27,7 +27,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
-import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashSet;
@@ -173,7 +172,7 @@ public class TestRatisUnhealthyReplicationCheckHandler {
         = createReplicas(container.containerID(),
         ContainerReplicaProto.State.UNHEALTHY, 0);
     List<ContainerReplicaOp> pendingOps =
-        ImmutableList.of(new ContainerReplicaOp(
+        List.of(new ContainerReplicaOp(
             ContainerReplicaOp.PendingOpType.ADD,
             MockDatanodeDetails.randomDatanodeDetails(), 0, null, Long.MAX_VALUE, 0));
     requestBuilder.setContainerReplicas(replicas)
@@ -206,7 +205,7 @@ public class TestRatisUnhealthyReplicationCheckHandler {
         = createReplicas(container.containerID(),
         ContainerReplicaProto.State.UNHEALTHY, 0, 0);
     List<ContainerReplicaOp> pendingOps =
-        ImmutableList.of(new ContainerReplicaOp(
+        List.of(new ContainerReplicaOp(
             ContainerReplicaOp.PendingOpType.ADD,
             MockDatanodeDetails.randomDatanodeDetails(), 0, null, Long.MAX_VALUE, 0));
     requestBuilder.setContainerReplicas(replicas)
@@ -239,7 +238,7 @@ public class TestRatisUnhealthyReplicationCheckHandler {
         = createReplicas(container.containerID(),
         ContainerReplicaProto.State.UNHEALTHY, 0, 0, 0);
     List<ContainerReplicaOp> pendingOps =
-        ImmutableList.of(new ContainerReplicaOp(
+        List.of(new ContainerReplicaOp(
             ContainerReplicaOp.PendingOpType.DELETE,
             replicas.stream().findFirst().get().getDatanodeDetails(), 0, null, Long.MAX_VALUE, 0));
     requestBuilder.setContainerReplicas(replicas)
@@ -317,7 +316,7 @@ public class TestRatisUnhealthyReplicationCheckHandler {
         = createReplicas(container.containerID(),
         ContainerReplicaProto.State.UNHEALTHY, 0, 0, 0, 0);
     List<ContainerReplicaOp> pendingOps =
-        ImmutableList.of(new ContainerReplicaOp(
+        List.of(new ContainerReplicaOp(
             ContainerReplicaOp.PendingOpType.DELETE,
             replicas.stream().findFirst().get().getDatanodeDetails(), 0, null, Long.MAX_VALUE, 0));
     requestBuilder.setContainerReplicas(replicas)
