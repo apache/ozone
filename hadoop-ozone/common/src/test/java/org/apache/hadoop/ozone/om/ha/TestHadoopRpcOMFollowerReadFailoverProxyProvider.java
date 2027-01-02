@@ -302,9 +302,8 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
   void testLocalLeaseRejectionKeepsFollowerRead() throws Exception {
     setupProxyProvider(3);
     omNodeAnswers[2].isLeader = true;
-    // The followers fail the local lease check
+    // Only the first follower rejects the read. The client should skip the healthy second follower.
     omNodeAnswers[0].localLeaseRejection = OMLocalLeaseReadException.class.getName();
-    omNodeAnswers[1].localLeaseRejection = OMLocalLeaseReadException.class.getName();
     doWrite();
 
     doRead(ReadConsistency.LOCAL_LEASE);

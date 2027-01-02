@@ -31,11 +31,6 @@ public class OMLocalLeaseReadException extends IOException {
 
   private final String suggestedLeaderNodeId;
 
-  /** Used by Hadoop RPC to recreate the exception on the client, which loses the suggested leader. */
-  public OMLocalLeaseReadException(String message) {
-    this(message, null);
-  }
-
   public OMLocalLeaseReadException(String message, String suggestedLeaderNodeId) {
     super(message);
     this.suggestedLeaderNodeId = suggestedLeaderNodeId;
