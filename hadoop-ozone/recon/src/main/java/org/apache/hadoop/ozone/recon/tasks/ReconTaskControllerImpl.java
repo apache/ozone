@@ -318,6 +318,7 @@ public class ReconTaskControllerImpl implements ReconTaskController {
         LOG.info("Re-initialization of tasks completed successfully.");
       } catch (Exception e) {
         LOG.error("Re-initialization of tasks failed.", e);
+        isRunSuccessful.set(false);
 
         // Track stage database failure
         controllerMetrics.incrReprocessStageDatabaseFailures();
@@ -330,7 +331,7 @@ public class ReconTaskControllerImpl implements ReconTaskController {
           reconGlobalStatsManager.reinitialize(reconDBProvider);
           reconFileMetadataManager.reinitialize(reconDBProvider);
         } catch (IOException ex) {
-          LOG.error("Re-initialization of task manager failed.", e);
+          LOG.error("Re-initialization of task manager failed.", ex);
         }
       }
     } else {
