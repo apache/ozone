@@ -41,7 +41,6 @@ import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.ozone.OzoneConsts;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.OzonePrefixPathImpl;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -52,6 +51,7 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
@@ -496,11 +496,11 @@ public class TestOMKeyDeleteRequestWithFSO extends TestOMKeyDeleteRequest {
     OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, "dir", omMetadataManager);
     OMRequest request = createDeleteKeyRequest("dir/").toBuilder()
         .setS3Authentication(OzoneManagerProtocolProtos.S3Authentication.getDefaultInstance()).build();
-    when(ozoneManager.getVersionManager().getApparentVersion()).thenReturn(OzoneManagerVersion.ZDU);
+    doReturn(OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager()).when(ozoneManager).getVersionManager();
     OMRequest logged = doPreExecute(request);
     assertEquals("dir", logged.getDeleteKeyRequest().getKeyArgs().getKeyName());
 
-    when(ozoneManager.getVersionManager().getApparentVersion()).thenReturn(OzoneManagerVersion.SOFTWARE_VERSION);
+    doReturn(OMVersionManagerTestUtils.mockFinalizedOmVersionManager()).when(ozoneManager).getVersionManager();
     OMClientResponse response = getOmKeyDeleteRequest(logged).validateAndUpdateCache(ozoneManager, 100L);
     assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
     long volumeId = omMetadataManager.getVolumeId(volumeName);
