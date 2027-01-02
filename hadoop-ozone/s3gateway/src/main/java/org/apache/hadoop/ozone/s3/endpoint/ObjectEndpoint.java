@@ -399,7 +399,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         perf.appendMetaLatencyNanos(metadataLatencyNs);
         long opLatencyNs = getMetrics().updateGetKeySuccessStats(startNanos);
         perf.appendOpLatencyNanos(opLatencyNs);
-        return addCacheControl(conditionalResponse, keyDetails);
+        return addCacheHeaders(conditionalResponse, keyDetails);
       }
 
       long length = keyDetails.getDataSize();
@@ -612,12 +612,16 @@ public class ObjectEndpoint extends ObjectOperationHandler {
   }
 
   /**
-   * Adds the Cache-Control that a 200 response to the same request would have, as required for a 304 by RFC 9110.
+   * Adds the Cache-Control and Expires that a 200 response to the same request would have, as RFC 9110 requires for a
+   * 304.
    */
-  private Response addCacheControl(Response notModified, OzoneKey key) {
+  private Response addCacheHeaders(Response notModified, OzoneKey key) {
     ResponseBuilder responseBuilder = Response.fromResponse(notModified);
-    addStoredObjectHeader(responseBuilder, key, getContext().getUriInfo().getQueryParameters(),
-        HttpHeaders.CACHE_CONTROL, overrideQueryParameter.get(HttpHeaders.CACHE_CONTROL));
+    MultivaluedMap<String, String> queryParams = getContext().getUriInfo().getQueryParameters();
+    addStoredObjectHeader(responseBuilder, key, queryParams, HttpHeaders.CACHE_CONTROL,
+        overrideQueryParameter.get(HttpHeaders.CACHE_CONTROL));
+    addStoredObjectHeader(responseBuilder, key, queryParams, HttpHeaders.EXPIRES,
+        overrideQueryParameter.get(HttpHeaders.EXPIRES));
     return responseBuilder.build();
   }
 
@@ -714,7 +718,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       if (conditionalResponse != null) {
         getMetrics().updateHeadKeySuccessStats(startNanos);
         auditReadSuccess(context.getAction());
-        return addCacheControl(conditionalResponse, key);
+        return addCacheHeaders(conditionalResponse, key);
       }
 
       if (rangeHeaderVal != null) {

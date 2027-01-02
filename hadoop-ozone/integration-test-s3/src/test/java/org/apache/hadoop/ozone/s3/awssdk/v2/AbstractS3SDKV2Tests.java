@@ -3576,7 +3576,10 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     public void testConditionalResponseCacheHeaders(String method, String stored, String override, String expected)
         throws Exception {
       final String keyName = getKeyName();
-      final String eTag = s3Client.putObject(b -> b.bucket(BUCKET_NAME).key(keyName).cacheControl(stored),
+      final Instant expires = stored == null ? null : Instant.parse("2038-01-15T00:00:00Z");
+      final String expectedExpires = stored == null ? null : "Fri, 15 Jan 2038 00:00:00 GMT";
+      final String eTag = s3Client.putObject(
+          b -> b.bucket(BUCKET_NAME).key(keyName).cacheControl(stored).expires(expires),
           RequestBody.fromString(CONTENT)).eTag();
       final URL presignedUrl = "GET".equals(method)
           ? presigner.presignGetObject(b -> b.signatureDuration(duration)
@@ -3584,18 +3587,18 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
           : presigner.presignHeadObject(b -> b.signatureDuration(duration)
               .headObjectRequest(r -> r.bucket(BUCKET_NAME).key(keyName).responseCacheControl(override))).url();
 
-      assertCacheHeaders(presignedUrl, method, "If-None-Match", eTag, 304, expected);
-      assertCacheHeaders(presignedUrl, method, "If-Match", "\"other\"", 412, null);
+      assertCacheHeaders(presignedUrl, method, "If-None-Match", eTag, 304, expected, expectedExpires);
+      assertCacheHeaders(presignedUrl, method, "If-Match", "\"other\"", 412, null, null);
     }
 
     private void assertCacheHeaders(URL url, String method, String conditionHeader, String conditionValue,
-        int expectedStatus, String expectedCacheControl) throws Exception {
+        int expectedStatus, String expectedCacheControl, String expectedExpires) throws Exception {
       final HttpURLConnection connection = S3SDKTestUtils.openHttpURLConnection(url, method,
           Collections.singletonMap(conditionHeader, Collections.singletonList(conditionValue)), null);
       try {
         assertEquals(expectedStatus, connection.getResponseCode());
         assertEquals(expectedCacheControl, connection.getHeaderField("Cache-Control"));
-        assertNull(connection.getHeaderField("Expires"));
+        assertEquals(expectedExpires, connection.getHeaderField("Expires"));
         assertNull(connection.getHeaderField("Pragma"));
       } finally {
         connection.disconnect();
