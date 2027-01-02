@@ -19,6 +19,7 @@ package org.apache.hadoop.ozone.om.request.key;
 
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.OPEN_FILE_TABLE;
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.OPEN_KEY_TABLE;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -38,14 +39,19 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.apache.hadoop.hdds.client.BlockID;
+import org.apache.hadoop.hdds.client.ContainerBlockID;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationFactor;
 import org.apache.hadoop.hdds.client.ReplicationType;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -54,7 +60,9 @@ import org.apache.hadoop.ozone.om.OMMetrics;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyLocationInfoGroup;
+import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
@@ -309,8 +317,15 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
 
     // the committed key of the first open key still refers to it
     addToKeyTableDB(hsyncedKeys.get(0).keyInfo());
-    // the second was overwritten, so its committed key carries another client's ID
-    addToKeyTableDB(hsync(hsyncedKeys.get(1).keyInfo(), hsyncedKeys.get(1).clientID() + 1));
+    // the second was overwritten by another writer with a different client ID and blocks
+    OmKeyInfo second = hsyncedKeys.get(1).keyInfo();
+    OmKeyInfo otherWriter = second.toBuilder()
+        .setOmKeyLocationInfos(Collections.singletonList(
+            new OmKeyLocationInfoGroup(0L,
+                Collections.singletonList(location(new ContainerBlockID(9001L, 1L))),
+                false)))
+        .build();
+    addToKeyTableDB(hsync(otherWriter, hsyncedKeys.get(1).clientID() + 1));
     // the third has no committed key at all
 
     final OMRequest omRequest = doPreExecute(createDeleteOpenKeyRequest(hsyncedKeys));
@@ -365,6 +380,64 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
     } else {
       OMRequestTestUtils.addKeyToTable(false, false, keyInfo, 0L, 0L, omMetadataManager);
     }
+  }
+
+  @ParameterizedTest
+  @MethodSource("bucketLayouts")
+  public void testReapMustNotEnqueueBlocksStillInKeyTable(BucketLayout buckLayout)
+      throws Exception {
+    this.bucketLayout = buckLayout;
+    final String volume = UUID.randomUUID().toString();
+    final String bucket = UUID.randomUUID().toString();
+    final String key = UUID.randomUUID().toString();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volume, bucket, omMetadataManager,
+        getBucketLayout());
+
+    ContainerBlockID liveBlock = new ContainerBlockID(5001L, 1L);
+    ContainerBlockID abandonedBlock = new ContainerBlockID(5002L, 1L);
+
+    OmKeyInfo committed = makeKeyWithBlocks(volume, bucket, key,
+        Collections.singletonList(liveBlock), 1L);
+    commitToKeyTable(committed);
+
+    OmKeyInfo openOverwrite = committed.copyObject();
+    openOverwrite.addNewVersion(
+        Collections.singletonList(location(abandonedBlock)), false, true);
+    assertEquals(2, openOverwrite.getKeyLocationVersions().size());
+    OpenKeyWithClientId openKey = new OpenKeyWithClientId(random.nextLong(), openOverwrite);
+    addToOpenKeyTableDB(Collections.singletonList(openKey));
+
+    reapOpenKeysToDeletedTable(Collections.singletonList(openKey));
+
+    Set<ContainerBlockID> deletedBlocks = blocksInDeletedTable();
+    assertThat(deletedBlocks)
+        .as("live keyTable block must not be enqueued for SCM delete")
+        .doesNotContain(liveBlock);
+    assertThat(deletedBlocks)
+        .as("abandoned open-key block must still be reclaimed")
+        .contains(abandonedBlock);
+  }
+
+  @ParameterizedTest
+  @MethodSource("bucketLayouts")
+  public void testReapWithoutInheritedVersionsOnlyEnqueuesOwnBlocks(
+      BucketLayout buckLayout) throws Exception {
+    this.bucketLayout = buckLayout;
+    final String volume = UUID.randomUUID().toString();
+    final String bucket = UUID.randomUUID().toString();
+    final String key = UUID.randomUUID().toString();
+    OMRequestTestUtils.addVolumeAndBucketToDB(volume, bucket, omMetadataManager,
+        getBucketLayout());
+
+    ContainerBlockID ownBlock = new ContainerBlockID(6002L, 1L);
+    OmKeyInfo openOnly = makeKeyWithBlocks(volume, bucket, key,
+        Collections.singletonList(ownBlock), 2L);
+    OpenKeyWithClientId openKey = new OpenKeyWithClientId(random.nextLong(), openOnly);
+    addToOpenKeyTableDB(Collections.singletonList(openKey));
+
+    reapOpenKeysToDeletedTable(Collections.singletonList(openKey));
+
+    assertThat(blocksInDeletedTable()).containsExactly(ownBlock);
   }
 
   /**
@@ -658,6 +731,88 @@ public class TestOMOpenKeysDeleteRequest extends OMKeyRequestTests {
         .setDeleteOpenKeysRequest(deleteOpenKeysRequest)
         .setCmdType(OzoneManagerProtocolProtos.Type.DeleteOpenKeys)
         .setClientId(UUID.randomUUID().toString()).build();
+  }
+
+  private void reapOpenKeysToDeletedTable(List<OpenKeyWithClientId> openKeys)
+      throws Exception {
+    OMRequest omRequest = doPreExecute(createDeleteOpenKeyRequest(openKeys));
+    OMClientResponse omClientResponse =
+        new OMOpenKeysDeleteRequest(omRequest, getBucketLayout())
+            .validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(Status.OK, omClientResponse.getOMResponse().getStatus());
+    try (BatchOperation batch = omMetadataManager.getStore().initBatchOperation()) {
+      omClientResponse.checkAndUpdateDB(omMetadataManager, batch);
+      omMetadataManager.getStore().commitBatchOperation(batch);
+    }
+    assertNotInOpenKeyTable(openKeys);
+  }
+
+  private OmKeyInfo makeKeyWithBlocks(String volume, String bucket, String key,
+      List<ContainerBlockID> blocks, long objectId) {
+    List<OmKeyLocationInfo> locations = new ArrayList<>();
+    for (ContainerBlockID block : blocks) {
+      locations.add(location(block));
+    }
+    OmKeyInfo.Builder builder = new OmKeyInfo.Builder()
+        .setVolumeName(volume)
+        .setBucketName(bucket)
+        .setKeyName(key)
+        .setObjectID(objectId)
+        .setUpdateID(objectId)
+        .setReplicationConfig(ReplicationConfig.fromTypeAndFactor(
+            ReplicationType.RATIS, ReplicationFactor.THREE))
+        .setOmKeyLocationInfos(Collections.singletonList(
+            new OmKeyLocationInfoGroup(0L, locations, false)));
+    if (getBucketLayout().isFileSystemOptimized()) {
+      builder.setParentObjectID(random.nextLong());
+    }
+    return builder.build();
+  }
+
+  private static OmKeyLocationInfo location(ContainerBlockID block) {
+    return new OmKeyLocationInfo.Builder()
+        .setBlockID(new BlockID(block))
+        .setOffset(0)
+        .setLength(1024)
+        .build();
+  }
+
+  private void commitToKeyTable(OmKeyInfo keyInfo) throws Exception {
+    OmKeyInfo committed = keyInfo.copyObject();
+    if (getBucketLayout().isFileSystemOptimized()) {
+      OMRequestTestUtils.addFileToKeyTable(false, false, committed.getFileName(),
+          committed, -1L, committed.getUpdateID(), omMetadataManager);
+    } else {
+      OMRequestTestUtils.addKeyToTable(false, false, committed, -1L,
+          committed.getUpdateID(), omMetadataManager);
+    }
+  }
+
+  private Set<ContainerBlockID> blocksInDeletedTable() throws Exception {
+    Set<ContainerBlockID> blocks = new HashSet<>();
+    List<Table.KeyValue<String, RepeatedOmKeyInfo>> range =
+        omMetadataManager.getDeletedTable().getRangeKVs(null, Integer.MAX_VALUE, null);
+    for (Table.KeyValue<String, RepeatedOmKeyInfo> kv : range) {
+      for (OmKeyInfo info : kv.getValue().getOmKeyInfoList()) {
+        blocks.addAll(blocksOf(info));
+      }
+    }
+    return blocks;
+  }
+
+  private static Set<ContainerBlockID> blocksOf(OmKeyInfo keyInfo) {
+    Set<ContainerBlockID> blocks = new HashSet<>();
+    if (keyInfo == null) {
+      return blocks;
+    }
+    for (OmKeyLocationInfoGroup group : keyInfo.getKeyLocationVersions()) {
+      for (List<OmKeyLocationInfo> locs : group.getLocationLists()) {
+        for (OmKeyLocationInfo loc : locs) {
+          blocks.add(loc.getBlockID().getContainerBlockID());
+        }
+      }
+    }
+    return blocks;
   }
 
   /**
