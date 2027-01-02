@@ -43,6 +43,8 @@ import org.apache.ratis.util.function.UncheckedAutoCloseableSupplier;
  * the snapshot chain.
  */
 public class ReclaimableKeyFilter extends ReclaimableFilter<OmKeyInfo> {
+  private static final int PREVIOUS_SNAPSHOTS = 2;
+
   private final Map<UUID, Long> exclusiveSizeMap;
   private final Map<UUID, Long> exclusiveReplicatedSizeMap;
 
@@ -56,9 +58,15 @@ public class ReclaimableKeyFilter extends ReclaimableFilter<OmKeyInfo> {
                               OmSnapshotManager omSnapshotManager, SnapshotChainManager snapshotChainManager,
                               SnapshotInfo currentSnapshotInfo, KeyManager keyManager,
                               IOzoneManagerLock lock) {
-    super(ozoneManager, omSnapshotManager, snapshotChainManager, currentSnapshotInfo, keyManager, lock, 2);
+    super(ozoneManager, omSnapshotManager, snapshotChainManager, currentSnapshotInfo, keyManager, lock,
+        PREVIOUS_SNAPSHOTS);
     this.exclusiveSizeMap = new HashMap<>();
     this.exclusiveReplicatedSizeMap = new HashMap<>();
+  }
+
+  public static SnapshotLocks lockSnapshotChain(OzoneManager om, SnapshotChainManager chain, SnapshotInfo current,
+      IOzoneManagerLock lock, String volume, String bucket) throws IOException {
+    return new SnapshotLocks(om, chain, current, lock, volume, bucket, PREVIOUS_SNAPSHOTS);
   }
 
   @Override

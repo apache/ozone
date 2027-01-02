@@ -82,6 +82,7 @@ import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.lock.IOzoneManagerLock;
 import org.apache.hadoop.ozone.om.snapshot.SnapshotUtils;
 import org.apache.hadoop.ozone.om.snapshot.filter.ReclaimableDirFilter;
+import org.apache.hadoop.ozone.om.snapshot.filter.ReclaimableFilter.SnapshotLocks;
 import org.apache.hadoop.ozone.om.snapshot.filter.ReclaimableKeyFilter;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.BucketNameInfo;
@@ -400,16 +401,23 @@ public class DirectoryDeletingService extends AbstractKeyDeletingService {
 
   private static final class DeletedDirSupplier implements Closeable {
     private final TableIterator<String, Table.KeyValue<String, OmKeyInfo>> deleteTableIterator;
+    private KeyValue<String, OmKeyInfo> next;
 
     private DeletedDirSupplier(TableIterator<String, Table.KeyValue<String, OmKeyInfo>> deleteTableIterator) {
       this.deleteTableIterator = deleteTableIterator;
     }
 
-    private synchronized Table.KeyValue<String, OmKeyInfo> get() {
-      if (deleteTableIterator.hasNext()) {
-        return deleteTableIterator.next();
+    private synchronized KeyValue<String, OmKeyInfo> get(OmKeyInfo bucket) {
+      if (next == null && deleteTableIterator.hasNext()) {
+        next = deleteTableIterator.next();
       }
-      return null;
+      if (next == null || (bucket != null && (!bucket.getVolumeName().equals(next.getValue().getVolumeName())
+          || !bucket.getBucketName().equals(next.getValue().getBucketName())))) {
+        return null;
+      }
+      KeyValue<String, OmKeyInfo> entry = next;
+      next = null;
+      return entry;
     }
 
     @Override
@@ -663,12 +671,9 @@ public class DirectoryDeletingService extends AbstractKeyDeletingService {
      * Must run on the store coordinator so another store cannot retain DB handles while waiting for workers.
      *
      * @param currentSnapshotInfo if null, deleted directories in AOS should be processed.
-     * @param keyManager KeyManager of the underlying store.
-     * @param currentSnapshot task-owned snapshot handle, or null for AOS; closed before workers submit requests.
      */
     @VisibleForTesting
-    void processDeletedDirsForStore(SnapshotInfo currentSnapshotInfo, KeyManager keyManager,
-        UncheckedAutoCloseableSupplier<OmSnapshot> currentSnapshot, long rnCnt, int remainNum)
+    void processDeletedDirsForStore(SnapshotInfo currentSnapshotInfo, long rnCnt, int remainNum)
         throws IOException, ExecutionException, InterruptedException {
       String volume, bucket; String snapshotTableKey;
       if (currentSnapshotInfo != null) {
@@ -681,16 +686,25 @@ public class DirectoryDeletingService extends AbstractKeyDeletingService {
 
       Map<UUID, ExclusiveSize> exclusiveSizeMap = Maps.newConcurrentMap();
       boolean processedAllDeletedDirs;
-      try (DeletedDirSupplier dirSupplier = new DeletedDirSupplier(currentSnapshotInfo == null ?
-          keyManager.getDeletedDirEntries() : keyManager.getDeletedDirEntries(volume, bucket))) {
-        // This is to avoid race condition b/w purge request and snapshot chain update. For AOS taking the global
-        // snapshotId since AOS could process multiple buckets in one iteration. While using path
-        // previous snapshotId for a snapshot since it would process only one bucket.
-        UUID expectedPreviousSnapshotId = currentSnapshotInfo == null ?
-            snapshotChainManager.getLatestGlobalSnapshotId() :
-            SnapshotUtils.getPreviousSnapshotId(currentSnapshotInfo, snapshotChainManager);
-        processedAllDeletedDirs = runDeletionWorkers(currentSnapshotInfo, keyManager, dirSupplier, currentSnapshot,
-            expectedPreviousSnapshotId, exclusiveSizeMap, rnCnt, remainNum);
+      OmSnapshotManager snapshotManager = getOzoneManager().getOmSnapshotManager();
+      // Take the GC locks once on the snapshot coordinator. A worker holding GC locks at the submission
+      // gate could otherwise keep a queued writer from letting a sibling worker acquire those same locks.
+      try (SnapshotLocks storeGcLocks = currentSnapshotInfo == null ? null
+          : lockSnapshotChain(currentSnapshotInfo, volume, bucket);
+           UncheckedAutoCloseableSupplier<OmSnapshot> currentSnapshot = currentSnapshotInfo == null ? null
+               : snapshotManager.getActiveSnapshot(volume, bucket, currentSnapshotInfo.getName())) {
+        KeyManager keyManager = currentSnapshot == null ? getOzoneManager().getKeyManager()
+            : currentSnapshot.get().getKeyManager();
+        try (DeletedDirSupplier dirSupplier = new DeletedDirSupplier(currentSnapshotInfo == null ?
+            keyManager.getDeletedDirEntries() : keyManager.getDeletedDirEntries(volume, bucket))) {
+          // Guard against chain changes before applying purge requests. AOS spans multiple buckets, so
+          // use the global snapshot ID. A snapshot belongs to one bucket, so use its path predecessor.
+          UUID expectedPreviousSnapshotId = currentSnapshotInfo == null ?
+              snapshotChainManager.getLatestGlobalSnapshotId() :
+              SnapshotUtils.getPreviousSnapshotId(currentSnapshotInfo, snapshotChainManager);
+          processedAllDeletedDirs = runDeletionWorkers(currentSnapshotInfo, keyManager, dirSupplier, currentSnapshot,
+              storeGcLocks, expectedPreviousSnapshotId, exclusiveSizeMap, rnCnt, remainNum);
+        }
       }
 
       // If AOS or all directories have been processed for snapshot, update snapshot size delta and deep clean flag
@@ -719,13 +733,14 @@ public class DirectoryDeletingService extends AbstractKeyDeletingService {
 
     /**
      * Waits for snapshot workers to close DB handles before opening the submission gate.
-     * The workers retain their GC locks through submission; the coordinator closes its own iterator and handle.
+     * The coordinator retains the snapshot GC locks through submission and closes its own iterator and handle.
      * AOS has no task-owned snapshot handle, so its workers can close their handles and submit independently.
      */
     @SuppressWarnings("checkstyle:ParameterNumber")
     private boolean runDeletionWorkers(SnapshotInfo currentSnapshotInfo, KeyManager keyManager,
         DeletedDirSupplier dirSupplier, UncheckedAutoCloseableSupplier<OmSnapshot> currentSnapshot,
-        UUID expectedPreviousSnapshotId, Map<UUID, ExclusiveSize> exclusiveSizeMap, long rnCnt, int remainNum)
+        SnapshotLocks storeGcLocks, UUID expectedPreviousSnapshotId, Map<UUID, ExclusiveSize> exclusiveSizeMap,
+        long rnCnt, int remainNum)
         throws ExecutionException, InterruptedException {
       int parallelThreads = numberOfParallelThreadsPerStore.get();
       CountDownLatch snapshotDbHandlesClosed = currentSnapshotInfo == null ? null : new CountDownLatch(parallelThreads);
@@ -737,7 +752,7 @@ public class DirectoryDeletingService extends AbstractKeyDeletingService {
           CompletableFuture<Boolean> future = CompletableFuture.supplyAsync(() -> {
             try {
               return processDeletedDirectories(currentSnapshotInfo, keyManager, dirSupplier,
-                  expectedPreviousSnapshotId, exclusiveSizeMap, rnCnt, remainNum, () -> {
+                  storeGcLocks, expectedPreviousSnapshotId, exclusiveSizeMap, rnCnt, remainNum, () -> {
                     if (snapshotDbHandlesClosed != null) {
                       signalWorkerReady(workerReady, snapshotDbHandlesClosed);
                       if (awaitUninterruptibly(submitRequests)) {
@@ -800,6 +815,7 @@ public class DirectoryDeletingService extends AbstractKeyDeletingService {
      * @param currentSnapshotInfo Information about the current snapshot whose deleted directories are being processed.
      * @param keyManager Key manager of the underlying storage system to handle key operations.
      * @param dirSupplier Supplier for fetching pending deleted directories to be processed.
+     * @param storeGcLocks Snapshot GC locks held by the coordinator, or null for AOS.
      * @param expectedPreviousSnapshotId The UUID of the previous snapshot expected in the chain.
      * @param totalExclusiveSizeMap A map for storing total exclusive size and exclusive replicated size
      *                              for each snapshot.
@@ -809,27 +825,63 @@ public class DirectoryDeletingService extends AbstractKeyDeletingService {
      */
     @SuppressWarnings("checkstyle:ParameterNumber")
     private boolean processDeletedDirectories(SnapshotInfo currentSnapshotInfo, KeyManager keyManager,
-        DeletedDirSupplier dirSupplier, UUID expectedPreviousSnapshotId,
+        DeletedDirSupplier dirSupplier, SnapshotLocks storeGcLocks, UUID expectedPreviousSnapshotId,
         Map<UUID, ExclusiveSize> totalExclusiveSizeMap, long runCount, int remaining,
         Runnable afterSnapshotDbHandlesClosed) {
+      AtomicInteger remainNum = new AtomicInteger(remaining);
+      boolean noPurges = true;
+      try {
+        KeyValue<String, OmKeyInfo> first = remaining > 0 ? dirSupplier.get(null) : null;
+        do {
+          noPurges &= processDeletedDirectoryBatch(currentSnapshotInfo, keyManager, dirSupplier, first,
+              storeGcLocks, expectedPreviousSnapshotId, totalExclusiveSizeMap, runCount, remainNum,
+              afterSnapshotDbHandlesClosed);
+          // A snapshot task only scans one bucket and enters the submission gate once per worker.
+          first = currentSnapshotInfo == null && remainNum.get() > 0 ? dirSupplier.get(null) : null;
+        } while (first != null);
+        return noPurges;
+      } catch (IOException e) {
+        LOG.error("Error while running delete directories for store : {} and files background task. "
+            + "Will retry at next run. ", currentSnapshotInfo == null ? null : currentSnapshotInfo.getTableKey(), e);
+        return false;
+      }
+    }
+
+    private SnapshotLocks lockSnapshotChain(SnapshotInfo current, String volume, String bucket) throws IOException {
+      OzoneManager om = getOzoneManager();
+      return ReclaimableKeyFilter.lockSnapshotChain(om, snapshotChainManager, current,
+          om.getMetadataManager().getLock(), volume, bucket);
+    }
+
+    @SuppressWarnings("checkstyle:ParameterNumber")
+    private boolean processDeletedDirectoryBatch(SnapshotInfo currentSnapshotInfo, KeyManager keyManager,
+        DeletedDirSupplier dirSupplier, KeyValue<String, OmKeyInfo> first, SnapshotLocks storeGcLocks,
+        UUID expectedPreviousSnapshotId,
+        Map<UUID, ExclusiveSize> totalExclusiveSizeMap, long runCount, AtomicInteger remainNum,
+        Runnable afterSnapshotDbHandlesClosed) throws IOException {
       OmSnapshotManager omSnapshotManager = getOzoneManager().getOmSnapshotManager();
       IOzoneManagerLock lock = getOzoneManager().getMetadataManager().getLock();
       String snapshotTableKey = currentSnapshotInfo == null ? null : currentSnapshotInfo.getTableKey();
-      try (ReclaimableDirFilter reclaimableDirFilter = new ReclaimableDirFilter(getOzoneManager(),
-          omSnapshotManager, snapshotChainManager, currentSnapshotInfo, keyManager, lock);
+      OmKeyInfo firstDir = first == null ? null : first.getValue();
+      // Take all GC stripes in one ordered acquisition. The filters must not acquire more stripes while scanning.
+      try (SnapshotLocks bucketGcLocks = storeGcLocks != null || firstDir == null ? null
+          : lockSnapshotChain(null, firstDir.getVolumeName(), firstDir.getBucketName());
+          ReclaimableDirFilter reclaimableDirFilter = new ReclaimableDirFilter(getOzoneManager(),
+              omSnapshotManager, snapshotChainManager, currentSnapshotInfo, keyManager, lock);
           ReclaimableKeyFilter reclaimableFileFilter = new ReclaimableKeyFilter(getOzoneManager(),
               omSnapshotManager, snapshotChainManager, currentSnapshotInfo, keyManager, lock)) {
         long startTime = Time.monotonicNow();
         List<PurgePathRequest> purgePathRequestList = new ArrayList<>();
         Map<VolumeBucketId, BucketNameInfo> bucketNameInfos = new HashMap<>();
-        AtomicInteger remainNum = new AtomicInteger(remaining);
+        SnapshotLocks gcLocks = storeGcLocks == null ? bucketGcLocks : storeGcLocks;
+        CheckedFunction<KeyValue<String, OmKeyInfo>, Boolean, IOException> dirFilter =
+            key -> reclaimableDirFilter.apply(key, gcLocks);
+        CheckedFunction<KeyValue<String, OmKeyInfo>, Boolean, IOException> fileFilter =
+            key -> reclaimableFileFilter.apply(key, gcLocks);
 
         List<PendingSubDir> allSubDirList = new ArrayList<>();
-        while (remainNum.get() > 0) {
-          KeyValue<String, OmKeyInfo> pendingDeletedDirInfo = dirSupplier.get();
-          if (pendingDeletedDirInfo == null) {
-            break;
-          }
+        KeyValue<String, OmKeyInfo> pendingDeletedDirInfo = first;
+        while (pendingDeletedDirInfo != null && remainNum.get() > 0) {
           OmKeyInfo deletedDirInfo = pendingDeletedDirInfo.getValue();
           VolumeBucketId volumeBucketId =
               keyManager.getMetadataManager().getVolumeBucketIdPairFSO(pendingDeletedDirInfo.getKey());
@@ -840,20 +892,16 @@ public class DirectoryDeletingService extends AbstractKeyDeletingService {
               .setBucketName(deletedDirInfo.getBucketName())
               .build());
 
-          boolean isDirReclaimable = reclaimableDirFilter.apply(pendingDeletedDirInfo);
-          Optional<PurgePathRequest> request = prepareDeleteDirRequest(
-              pendingDeletedDirInfo.getValue(),
+          boolean isDirReclaimable = dirFilter.apply(pendingDeletedDirInfo);
+          prepareDeleteDirRequest(deletedDirInfo,
               pendingDeletedDirInfo.getKey(), isDirReclaimable, allSubDirList,
-              getOzoneManager().getKeyManager(), reclaimableFileFilter, remainNum);
-          if (!request.isPresent()) {
-            continue;
-          }
-          purgePathRequestList.add(request.get());
+              getOzoneManager().getKeyManager(), fileFilter, remainNum).ifPresent(purgePathRequestList::add);
+          pendingDeletedDirInfo = remainNum.get() > 0 ? dirSupplier.get(firstDir) : null;
         }
 
         optimizeDirDeletesAndSubmitRequest(allSubDirList, purgePathRequestList, snapshotTableKey,
             startTime, getOzoneManager().getKeyManager(),
-            reclaimableDirFilter, reclaimableFileFilter, bucketNameInfos, expectedPreviousSnapshotId,
+            dirFilter, fileFilter, bucketNameInfos, expectedPreviousSnapshotId,
             runCount, remainNum, () -> {
               // Keep the snapshot GC locks until the purge requests complete, but release all snapshot DB read
               // locks first. Otherwise a synchronous request can wait for the double buffer while the double
@@ -880,10 +928,6 @@ public class DirectoryDeletingService extends AbstractKeyDeletingService {
         }
 
         return purgePathRequestList.isEmpty();
-      } catch (IOException e) {
-        LOG.error("Error while running delete directories for store : {} and files background task. " +
-                "Will retry at next run. ", snapshotTableKey, e);
-        return false;
       }
     }
 
@@ -922,7 +966,6 @@ public class DirectoryDeletingService extends AbstractKeyDeletingService {
         } else {
           LOG.debug("Running DirectoryDeletingService for snapshot : {}, {}", snapshotId, run);
         }
-        OmSnapshotManager omSnapshotManager = getOzoneManager().getOmSnapshotManager();
         SnapshotInfo snapInfo = null;
         try {
           snapInfo = snapshotId == null ? null :
@@ -941,13 +984,7 @@ public class DirectoryDeletingService extends AbstractKeyDeletingService {
           } else if (!isPreviousPurgeTransactionFlushed()) {
             return BackgroundTaskResult.EmptyTaskResult.newResult();
           }
-          try (UncheckedAutoCloseableSupplier<OmSnapshot> omSnapshot = snapInfo == null ? null :
-              omSnapshotManager.getActiveSnapshot(snapInfo.getVolumeName(), snapInfo.getBucketName(),
-                  snapInfo.getName())) {
-            KeyManager keyManager = snapInfo == null ? getOzoneManager().getKeyManager()
-                : omSnapshot.get().getKeyManager();
-            processDeletedDirsForStore(snapInfo, keyManager, omSnapshot, run, pathLimitPerTask);
-          }
+          processDeletedDirsForStore(snapInfo, run, pathLimitPerTask);
         } catch (IOException | ExecutionException e) {
           LOG.error("Error while running delete files background task for store {}. Will retry at next run.",
               snapInfo, e);

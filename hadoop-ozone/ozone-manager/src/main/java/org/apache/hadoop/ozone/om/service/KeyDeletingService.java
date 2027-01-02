@@ -59,10 +59,12 @@ import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.PendingKeysDeletion;
 import org.apache.hadoop.ozone.om.PendingKeysDeletion.PurgedKey;
 import org.apache.hadoop.ozone.om.SnapshotChainManager;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.lock.IOzoneManagerLock;
 import org.apache.hadoop.ozone.om.snapshot.SnapshotUtils;
+import org.apache.hadoop.ozone.om.snapshot.filter.ReclaimableFilter.SnapshotLocks;
 import org.apache.hadoop.ozone.om.snapshot.filter.ReclaimableKeyFilter;
 import org.apache.hadoop.ozone.om.snapshot.filter.ReclaimableRenameEntryFilter;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
@@ -557,6 +559,52 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
     }
 
     /**
+     * Shares one GC lock scope across rename and key filters and closes old bucket scopes before opening new ones.
+     */
+    private final class SnapshotGcLockScope implements AutoCloseable {
+      private final SnapshotInfo currentSnapshotInfo;
+      private final IOzoneManagerLock lock;
+      private SnapshotLocks current;
+      private String currentVolume;
+      private String currentBucket;
+
+      private SnapshotGcLockScope(SnapshotInfo currentSnapshotInfo, IOzoneManagerLock lock) {
+        this.currentSnapshotInfo = currentSnapshotInfo;
+        this.lock = lock;
+      }
+
+      private SnapshotLocks forDeletedKey(Table.KeyValue<String, OmKeyInfo> keyInfo) throws IOException {
+        return forBucket(keyInfo.getValue().getVolumeName(), keyInfo.getValue().getBucketName());
+      }
+
+      private SnapshotLocks forRenameEntry(Table.KeyValue<String, String> renameEntry, KeyManager keyManager)
+          throws IOException {
+        String[] split = keyManager.getMetadataManager().splitRenameKey(renameEntry.getKey());
+        return forBucket(split[0], split[1]);
+      }
+
+      private SnapshotLocks forBucket(String volumeName, String bucketName) throws IOException {
+        if (current != null && volumeName.equals(currentVolume) && bucketName.equals(currentBucket)) {
+          return current;
+        }
+        close();
+        current = ReclaimableKeyFilter.lockSnapshotChain(getOzoneManager(), snapshotChainManager, currentSnapshotInfo,
+            lock, volumeName, bucketName);
+        currentVolume = volumeName;
+        currentBucket = bucketName;
+        return current;
+      }
+
+      @Override
+      public void close() {
+        if (current != null) {
+          current.close();
+          current = null;
+        }
+      }
+    }
+
+    /**
      * @param currentSnapshotInfo if null, deleted directories in AOS should be processed.
      * @param keyManager KeyManager of the underlying store.
      */
@@ -589,21 +637,25 @@ public class KeyDeletingService extends AbstractKeyDeletingService {
 
         // Purge deleted Keys in the deletedTable && rename entries in the snapshotRenamedTable which doesn't have a
         // reference in the previous snapshot.
-        try (ReclaimableKeyFilter reclaimableKeyFilter = new ReclaimableKeyFilter(getOzoneManager(),
-            omSnapshotManager, snapshotChainManager, currentSnapshotInfo, keyManager, lock);
+        try (SnapshotGcLockScope gcLockScope = new SnapshotGcLockScope(currentSnapshotInfo, lock);
+             ReclaimableKeyFilter reclaimableKeyFilter = new ReclaimableKeyFilter(getOzoneManager(),
+                omSnapshotManager, snapshotChainManager, currentSnapshotInfo, keyManager, lock);
              ReclaimableRenameEntryFilter renameEntryFilter = new ReclaimableRenameEntryFilter(
                  getOzoneManager(), omSnapshotManager, snapshotChainManager, currentSnapshotInfo,
                  keyManager, lock)) {
           List<String> renamedTableEntries =
-              keyManager.getRenamesKeyEntries(volume, bucket, null, renameEntryFilter, remainNum).stream()
+              keyManager.getRenamesKeyEntries(volume, bucket, null,
+                  key -> renameEntryFilter.apply(key, gcLockScope.forRenameEntry(key, keyManager)), remainNum).stream()
                   .map(Table.KeyValue::getKey)
                   .collect(Collectors.toList());
           remainNum -= renamedTableEntries.size();
 
           // Get pending keys that can be deleted
           PendingKeysDeletion pendingKeysDeletion = currentSnapshotInfo == null
-              ? keyManager.getPendingDeletionKeys(reclaimableKeyFilter, remainNum)
-              : keyManager.getPendingDeletionKeys(volume, bucket, null, reclaimableKeyFilter, remainNum);
+              ? keyManager.getPendingDeletionKeys(
+                  key -> reclaimableKeyFilter.apply(key, gcLockScope.forDeletedKey(key)), remainNum)
+              : keyManager.getPendingDeletionKeys(volume, bucket, null,
+                  key -> reclaimableKeyFilter.apply(key, gcLockScope.forDeletedKey(key)), remainNum);
           Map<String, PurgedKey> purgedKeys = pendingKeysDeletion.getPurgedKeys();
 
           // Keep the snapshot GC locks until the OM requests below complete, but release all snapshot DB read locks

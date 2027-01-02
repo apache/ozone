@@ -32,12 +32,14 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.when;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -77,13 +79,10 @@ import org.apache.hadoop.ozone.om.helpers.SnapshotInfo;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerDoubleBuffer;
 import org.apache.hadoop.ozone.om.ratis.OzoneManagerStateMachine;
 import org.apache.hadoop.ozone.om.request.file.OMFileRequest;
-import org.apache.hadoop.ozone.om.snapshot.filter.ReclaimableDirFilter;
-import org.apache.hadoop.ozone.om.snapshot.filter.ReclaimableKeyFilter;
-import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.PurgePathRequest;
 import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
@@ -669,14 +668,13 @@ public class TestDirectoryDeletingServiceWithFSO {
 
     assertTableRowCount(deletedDirTable, initialDeletedCount + 1);
     assertTableRowCount(renameTable, initialRenameCount + 1);
+    ConcurrentLinkedQueue<List<PurgePathRequest>> aosPurgeBatches = new ConcurrentLinkedQueue<>();
     Mockito.doAnswer(i -> {
-      List<OzoneManagerProtocolProtos.PurgePathRequest> purgePathRequestList = i.getArgument(1);
-      for (OzoneManagerProtocolProtos.PurgePathRequest purgeRequest : purgePathRequestList) {
-        Assertions.assertNotEquals(deletePathKey, purgeRequest.getDeletedDir());
-      }
+      List<PurgePathRequest> requests = i.getArgument(1);
+      aosPurgeBatches.add(List.copyOf(requests));
       return null;
     }).when(service).optimizeDirDeletesAndSubmitRequest(anyList(), anyList(), eq(null), anyLong(), any(),
-        any(ReclaimableDirFilter.class), any(ReclaimableKeyFilter.class), anyMap(), any(),
+        notNull(), notNull(), anyMap(), any(),
         anyLong(), any(AtomicInteger.class), any());
 
     Mockito.doAnswer(i -> {
@@ -706,8 +704,12 @@ public class TestDirectoryDeletingServiceWithFSO {
     service.runPeriodicalTaskNow();
     service.runPeriodicalTaskNow();
     assertTableRowCount(snapshotInfoTable, initialSnapshotCount + 2);
+    assertThat(aosPurgeBatches).as("AOS purge batches captured during snapshot creation").isNotEmpty();
     store.deleteSnapshot(testVolumeName, testBucketName, snap2);
     service.runPeriodicalTaskNow();
+    // Assert on the test thread because DDS catches failures from its workers.
+    aosPurgeBatches.forEach(requests ->
+        assertThat(requests).extracting(PurgePathRequest::getDeletedDir).doesNotContain(deletePathKey));
     store.deleteSnapshot(testVolumeName, testBucketName, snap1);
     cluster.getOzoneManager().awaitDoubleBufferFlush();
   }
