@@ -165,7 +165,7 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
     if (Hadoop3OmTransportFactory.class.equals(omTransportClass)) {
       HadoopRpcOMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider =
           OmTestUtil.getFollowerReadFailoverProxyProvider(objectStore);
-      followerReadFailoverProxyProvider.changeInitialProxyForTest(followerOMNodeId);
+      followerReadFailoverProxyProvider.setCurrentFollowerReadNodeId(followerOMNodeId);
       return;
     }
 
@@ -174,7 +174,7 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
       GrpcOMFailoverProxyProvider provider = grpcOmTransport.getOmFailoverProxyProvider();
       provider.setNextOmProxy(leaderOMNodeId);
       provider.performFailover(null);
-      grpcOmTransport.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest(followerOMNodeId);
+      grpcOmTransport.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId(followerOMNodeId);
       return;
     }
 
@@ -558,7 +558,7 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
 
     OmTransport omTransport = ((OzoneManagerProtocolClientSideTranslatorPB)
         getObjectStore().getClientProxy().getOzoneManagerClient()).getTransport();
-    followerReadFailoverProxyProvider.changeInitialProxyForTest(followerOM.getOMNodeId());
+    followerReadFailoverProxyProvider.setCurrentFollowerReadNodeId(followerOM.getOMNodeId());
     OMResponse omResponse = omTransport.submitRequest(readRequest);
 
     // The returned OM response should be the same as the actual leader OM node ID
@@ -684,7 +684,7 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
       newConf.setBoolean("ozone.om.allow.leader.skip.linearizable.read", true);
       leaderOM.setConfiguration(newConf);
       long previousLeaderSkip = leaderOM.getMetrics().getNumLeaderSkipLinearizableRead();
-      followerReadFailoverProxyProvider.changeInitialProxyForTest(leaderOM.getOMNodeId());
+      followerReadFailoverProxyProvider.setCurrentFollowerReadNodeId(leaderOM.getOMNodeId());
       objectStore.listVolumes("");
       long currentLeaderSkip = leaderOM.getMetrics().getNumLeaderSkipLinearizableRead();
       assertThat(currentLeaderSkip).isGreaterThan(previousLeaderSkip);
@@ -693,7 +693,7 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
       newConf.setBoolean("ozone.om.allow.leader.skip.linearizable.read", false);
       leaderOM.setConfiguration(newConf);
       long previousLinearizableRead = leaderOM.getMetrics().getNumLinearizableRead();
-      followerReadFailoverProxyProvider.changeInitialProxyForTest(leaderOM.getOMNodeId());
+      followerReadFailoverProxyProvider.setCurrentFollowerReadNodeId(leaderOM.getOMNodeId());
       objectStore.listVolumes("");
       assertEquals(currentLeaderSkip, leaderOM.getMetrics().getNumLeaderSkipLinearizableRead());
       assertThat(leaderOM.getMetrics().getNumLinearizableRead()).isGreaterThan(previousLinearizableRead);
@@ -765,7 +765,7 @@ public class TestOzoneManagerHAFollowerReadWithAllRunning extends OzoneManagerHA
       ObjectStore objectStore = ozoneClient.getObjectStore();
       HadoopRpcOMFollowerReadFailoverProxyProvider proxyProvider =
           OmTestUtil.getFollowerReadFailoverProxyProvider(objectStore);
-      proxyProvider.changeInitialProxyForTest(omNodeId);
+      proxyProvider.setCurrentFollowerReadNodeId(omNodeId);
       objectStore.listVolumes("");
       return proxyProvider.isOmServiceSupportsFollowerRead();
     }

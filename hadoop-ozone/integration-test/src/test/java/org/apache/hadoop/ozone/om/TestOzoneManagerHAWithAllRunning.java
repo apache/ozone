@@ -1154,7 +1154,7 @@ class TestOzoneManagerHAWithAllRunning extends OzoneManagerHATests {
         }
       }
       assertNotNull(followerOMNodeId);
-      followerReadFailoverProxyProvider.changeInitialProxyForTest(followerOMNodeId);
+      followerReadFailoverProxyProvider.setCurrentFollowerReadNodeId(followerOMNodeId);
       long previousVolumeInfos = leaderOM.getMetrics().getNumVolumeInfos();
       objectStore.getVolume(volumeName);
 

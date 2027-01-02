@@ -17,6 +17,12 @@
 
 package org.apache.hadoop.ozone.om.ha;
 
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_DEFAULT;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_DEFAULT;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_DEFAULT;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLeaderNotReadyException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getLocalLeaseReadException;
 import static org.apache.hadoop.ozone.om.ha.OMFailoverProxyProviderBase.getNotLeaderException;
@@ -86,27 +92,38 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
    */
   private int currentIndex = 0;
 
-  public OMFollowerReadFailoverProxyProvider(
-      OMFailoverProxyProviderBase<OzoneManagerProtocolPB> leaderProxy,
-      ReadConsistency followerReadConsistencyType,
-      ReadConsistency leaderReadConsistencyType,
-      boolean defaultFollowerReadEnabled) {
-    Preconditions.assertTrue(followerReadConsistencyType.allowFollowerRead(),
-        "Invalid follower read consistency " + followerReadConsistencyType);
-    Preconditions.assertTrue(!leaderReadConsistencyType.allowFollowerRead(),
-        "Invalid leader read consistency " + leaderReadConsistencyType);
+  public OMFollowerReadFailoverProxyProvider(OMFailoverProxyProviderBase<OzoneManagerProtocolPB> leaderProxy) {
     this.leaderProxy = leaderProxy;
     // At the start, we don't know whether OM service supports follower read. Therefore, if the client
     // is configured to use follower read, we should assume that OM service supports follower read and
     // only sets this to false if there is an evidence otherwise (i.e. OM throws OMNotLeaderException).
     this.omServiceSupportsFollowerRead = true;
-    this.defaultFollowerReadEnabled = defaultFollowerReadEnabled;
-    this.followerReadConsistency = followerReadConsistencyType.getHint();
-    this.leaderReadConsistency = leaderReadConsistencyType.getHint();
+    // TODO: In the future, we might support more FollowerReadProxyProvider strategies depending on factors
+    //  like latency, applied index, etc.
+    //  So instead of enabling using follower read configuration, we can simply let user to configure the
+    //  failover proxy provider instead (similar to dfs.client.failover.proxy.provider.<nameservice>)
+    this.defaultFollowerReadEnabled = leaderProxy.getConf().getBoolean(OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY,
+        OZONE_CLIENT_FOLLOWER_READ_ENABLED_DEFAULT);
+    this.followerReadConsistency = getFollowerReadHint();
+    this.leaderReadConsistency = getLeaderReadHint();
     final String combinedInfo = leaderProxy.getOMProxies().stream()
         .map(p -> p.proxyInfo)
         .collect(Collectors.joining(", ", "[", "]"));
     this.combinedProxy = new ProxyInfo<>(new FollowerReadProxy(), combinedInfo);
+  }
+
+  private ReadConsistencyHint getFollowerReadHint() {
+    final ReadConsistency value = leaderProxy.getConf().getEnum(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY,
+        ReadConsistency.valueOf(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_DEFAULT));
+    Preconditions.assertTrue(value.allowFollowerRead(), "Invalid follower read consistency " + value);
+    return value.getHint();
+  }
+
+  private ReadConsistencyHint getLeaderReadHint() {
+    final ReadConsistency value = leaderProxy.getConf().getEnum(OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_KEY,
+        ReadConsistency.valueOf(OZONE_CLIENT_LEADER_READ_DEFAULT_CONSISTENCY_DEFAULT));
+    Preconditions.assertTrue(!value.allowFollowerRead(), "Invalid leader read consistency " + value);
+    return value.getHint();
   }
 
   /** @return the inner proxy provider used for leader-based failover. */
@@ -282,8 +299,12 @@ public class OMFollowerReadFailoverProxyProvider implements FailoverProxyProvide
     return null;
   }
 
-  public synchronized void changeInitialProxyForTest(String initialOmNodeId) {
-    currentIndex = leaderProxy.getOMProxyMap().indexOf(initialOmNodeId);
+  public synchronized void setCurrentFollowerReadNodeId(String nodeId) {
+    final Integer index = leaderProxy.getOMProxyMap().indexOf(nodeId);
+    if (index == null) {
+      throw new IllegalArgumentException("OM node " + nodeId + " is missing from the client's proxy list");
+    }
+    currentIndex = index;
   }
 
   /**

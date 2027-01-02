@@ -324,7 +324,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", leaderRequestCount, leaderRequest),
         createNodeChannel("om1", followerRequestCount, new AtomicReference<>()));
     setInitialLeader("om0");
-    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om0");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om0");
 
     OMRequest request = OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -353,7 +353,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", leaderRequestCount, leaderRequest),
         createNodeChannel("om1", followerRequestCount, new AtomicReference<>()));
     setInitialLeader("om0");
-    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om1");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om1");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.CreateVolume)
@@ -379,7 +379,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", new AtomicInteger(), new AtomicReference<>()),
         createNodeChannel("om1", followerRequestCount, followerRequest));
     setInitialLeader("om0");
-    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om1");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om1");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -408,7 +408,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", leaderRequestCount, leaderRequest),
         createNodeChannel("om1", followerRequestCount, new AtomicReference<>()));
     setInitialLeader("om0");
-    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om1");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om1");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -455,7 +455,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", leaderRequestCount, new AtomicReference<>()),
         createNodeChannel("om1", followerRequestCount, followerRequest));
     setInitialLeader("om0");
-    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om0");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om0");
 
     OMRequest.Builder request = OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -491,7 +491,7 @@ public class TestS3GrpcOmTransport {
         createNodeChannel("om0", leaderRequestCount, leaderRequest),
         createNodeChannel("om1", followerRequestCount, followerRequest));
     setInitialLeader("om0");
-    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om1");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om1");
 
     OMRequest request = OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)
@@ -533,7 +533,7 @@ public class TestS3GrpcOmTransport {
         createNotReadyLeaderNodeChannel("om0", 1, leaderRequests),
         createNotLeaderNodeChannel(followerRequestCount, new OMNotLeaderException(RaftPeerId.valueOf("om1"))));
     setInitialLeader("om0");
-    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om1");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om1");
 
     OMRequest request = OMRequest.newBuilder().setCmdType(Type.ListVolume).setVersion(CURRENT.serialize())
         .setClientId("test").build();
@@ -588,7 +588,7 @@ public class TestS3GrpcOmTransport {
         createNotReadyLeaderNodeChannel("om0", 2, leaderRequests),
         createNodeChannel("om1", otherRequestCount, new AtomicReference<>()));
     setInitialLeader("om0");
-    client.getOmFollowerReadFailoverProxyProvider().changeInitialProxyForTest("om0");
+    client.getOmFollowerReadFailoverProxyProvider().setCurrentFollowerReadNodeId("om0");
 
     client.submitRequest(OMRequest.newBuilder()
         .setCmdType(Type.ListVolume)

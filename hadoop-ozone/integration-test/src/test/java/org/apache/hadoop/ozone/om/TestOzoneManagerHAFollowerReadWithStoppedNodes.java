@@ -286,7 +286,7 @@ public class TestOzoneManagerHAFollowerReadWithStoppedNodes extends OzoneManager
     String stoppedFollowerNodeId = followerOmNodeIds.get(0);
     getCluster().stopOzoneManager(stoppedFollowerNodeId);
 
-    followerReadFailoverProxyProvider.changeInitialProxyForTest(stoppedFollowerNodeId);
+    followerReadFailoverProxyProvider.setCurrentFollowerReadNodeId(stoppedFollowerNodeId);
     objectStore.getClientProxy().listVolumes(null, null, 10);
 
     assertNotEquals(stoppedFollowerNodeId,
@@ -345,13 +345,13 @@ public class TestOzoneManagerHAFollowerReadWithStoppedNodes extends OzoneManager
     // Change the initial proxy to the OM to be stopped to test follower read failover
     HadoopRpcOMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider =
         OmTestUtil.getFollowerReadFailoverProxyProvider(getObjectStore());
-    followerReadFailoverProxyProvider.changeInitialProxyForTest(getCluster().getOzoneManager(omIndex).getOMNodeId());
+    followerReadFailoverProxyProvider.setCurrentFollowerReadNodeId(getCluster().getOzoneManager(omIndex).getOMNodeId());
   }
 
   private void changeFollowerReadInitialProxy(String omNodeId) {
     HadoopRpcOMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider =
         OmTestUtil.getFollowerReadFailoverProxyProvider(getObjectStore());
-    followerReadFailoverProxyProvider.changeInitialProxyForTest(omNodeId);
+    followerReadFailoverProxyProvider.setCurrentFollowerReadNodeId(omNodeId);
   }
 
 }

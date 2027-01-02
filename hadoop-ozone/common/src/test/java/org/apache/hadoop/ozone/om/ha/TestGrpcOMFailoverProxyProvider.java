@@ -17,6 +17,8 @@
 
 package org.apache.hadoop.ozone.om.ha;
 
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY;
+import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_ADDRESS_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_GRPC_PORT_KEY;
 import static org.apache.hadoop.ozone.om.OMConfigKeys.OZONE_OM_NODES_KEY;
@@ -92,6 +94,7 @@ public class TestGrpcOMFailoverProxyProvider {
 
   @BeforeEach
   void setUp() throws IOException {
+    conf.setBoolean(OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
     conf.set(ConfUtils.addKeySuffixes(OZONE_OM_NODES_KEY, OM_SERVICE_ID), "om1,om2,om3");
     for (int i = 1; i <= 3; i++) {
       conf.set(ConfUtils.addKeySuffixes(OZONE_OM_ADDRESS_KEY, OM_SERVICE_ID, "om" + i), "localhost");
@@ -107,8 +110,7 @@ public class TestGrpcOMFailoverProxyProvider {
     leaderNodeId = nodeIds.get(2);
     leaderProxy.setNextOmProxy(leaderNodeId);
     leaderProxy.performFailover(null);
-    provider = new OMFollowerReadFailoverProxyProvider(leaderProxy,
-        ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER, ReadConsistency.DEFAULT, true);
+    provider = new OMFollowerReadFailoverProxyProvider(leaderProxy);
   }
 
   /**
@@ -300,8 +302,8 @@ public class TestGrpcOMFailoverProxyProvider {
 
   @Test
   void testLocalLeaseRejectionWithLocalLeaseDefault() throws Exception {
-    provider = new OMFollowerReadFailoverProxyProvider(provider.getLeaderProxy(),
-        ReadConsistency.LOCAL_LEASE, ReadConsistency.DEFAULT, true);
+    conf.setEnum(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY, ReadConsistency.LOCAL_LEASE);
+    provider = new OMFollowerReadFailoverProxyProvider(provider.getLeaderProxy());
     failures.put(nodeIds.get(0), toServerError(LOCAL_LEASE_REJECTION));
 
     // A read without a hint is sent with the LOCAL_LEASE default.

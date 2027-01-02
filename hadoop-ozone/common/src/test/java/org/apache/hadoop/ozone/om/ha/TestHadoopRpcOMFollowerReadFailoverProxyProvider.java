@@ -495,7 +495,7 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
     }
     setupProxyProvider(3, config);
     // The third OM rejects the follower read. The leader proxy tries the first OM before reaching the second.
-    proxyProvider.changeInitialProxyForTest(omNodeIds[2]);
+    proxyProvider.setCurrentFollowerReadNodeId(omNodeIds[2]);
     omNodeAnswers[2].isFollowerReadSupported = false;
     omNodeAnswers[0].isFollowerReadSupported = false;
     omNodeAnswers[1].isLeader = true;
@@ -662,11 +662,7 @@ public class TestHadoopRpcOMFollowerReadFailoverProxyProvider {
         };
 
     // Wrap the leader-based failover proxy provider with follower read proxy provider
-    boolean defaultFollowerReadEnabled = config.getBoolean(OZONE_CLIENT_FOLLOWER_READ_ENABLED_KEY, true);
-    ReadConsistency followerConsistency = config.getEnum(OZONE_CLIENT_FOLLOWER_READ_DEFAULT_CONSISTENCY_KEY,
-        ReadConsistency.LINEARIZABLE_ALLOW_FOLLOWER);
-    proxyProvider = new HadoopRpcOMFollowerReadFailoverProxyProvider(underlyingProxyProvider, followerConsistency,
-        ReadConsistency.DEFAULT, defaultFollowerReadEnabled);
+    proxyProvider = new HadoopRpcOMFollowerReadFailoverProxyProvider(underlyingProxyProvider);
     assertTrue(proxyProvider.isOmServiceSupportsFollowerRead());
     // Wrap the follower read proxy provider in retry proxy to allow automatic failover
     retryProxy = OzoneManagerProtocolPB.newProxy(proxyProvider, 2 * omNodeCount);

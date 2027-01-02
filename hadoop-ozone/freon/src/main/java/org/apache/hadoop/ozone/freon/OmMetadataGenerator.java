@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.freon;
 
+import static java.util.Collections.emptyList;
 import static java.util.Collections.emptyMap;
 import static org.apache.hadoop.ozone.security.acl.IAccessAuthorizer.ACLType.ALL;
 
@@ -47,7 +48,7 @@ import org.apache.hadoop.hdds.conf.StorageSize;
 import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
-import org.apache.hadoop.ozone.om.ha.HadoopRpcOMFollowerReadFailoverProxyProvider;
+import org.apache.hadoop.ozone.om.ha.OMFollowerReadFailoverProxyProvider;
 import org.apache.hadoop.ozone.om.helpers.BasicOmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OmKeyArgs.Builder;
@@ -56,6 +57,7 @@ import org.apache.hadoop.ozone.om.helpers.OzoneAclUtil;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.apache.hadoop.ozone.om.protocol.OzoneManagerProtocol;
+import org.apache.hadoop.ozone.om.protocolPB.GrpcOmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.Hadoop3OmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OmTransport;
 import org.apache.hadoop.ozone.om.protocolPB.OzoneManagerProtocolClientSideTranslatorPB;
@@ -195,22 +197,14 @@ public class OmMetadataGenerator extends BaseFreonGenerator
       ensureVolumeAndBucketExist(ozClient, volumeName, bucketName);
 
       ozoneClients = new OzoneClient[clientsNo];
-      List<String> followerOMNodeIds = null;
-      int currentFollowerAffinityIndex = 0;
-      if (enableFollowerAffinity) {
-        followerOMNodeIds = getOMFollowerNodeIds(ozClient);
-      }
+      List<String> followerOMNodeIds = enableFollowerAffinity ? getOMFollowerNodeIds(ozClient) : emptyList();
       for (int i = 0; i < clientsNo; i++) {
-        OzoneClient ozoneClient = createOzoneClient(omServiceID, conf);
+        ozoneClients[i] = createOzoneClient(omServiceID, conf);
         if (enableFollowerAffinity) {
-          // Point the client proxy to the followers in a round-robin fashion
-          // This balances the read loads on the OM followers
-          String followerNodeId = followerOMNodeIds.get(currentFollowerAffinityIndex);
-          changeInitialProxyForFollowerRead(ozoneClient, followerNodeId);
-          currentFollowerAffinityIndex = (currentFollowerAffinityIndex + 1) % followerOMNodeIds.size();
+          String followerNodeId = followerOMNodeIds.get(i % followerOMNodeIds.size());
+          changeInitialProxyForFollowerRead(ozoneClients[i], followerNodeId);
           LOG.info("Connected OzoneClient-{} to OM follower {}", i + 1, followerNodeId);
         }
-        ozoneClients[i] = ozoneClient;
       }
       runTests(this::applyOperation);
     } finally {
@@ -552,17 +546,14 @@ public class OmMetadataGenerator extends BaseFreonGenerator
 
     OmTransport transport = ozoneManagerClient.getTransport();
 
+    OMFollowerReadFailoverProxyProvider provider;
     if (transport instanceof Hadoop3OmTransport) {
-      Hadoop3OmTransport hadoop3OmTransport = (Hadoop3OmTransport) transport;
-      HadoopRpcOMFollowerReadFailoverProxyProvider followerReadFailoverProxyProvider =
-          hadoop3OmTransport.getOmFollowerReadFailoverProxyProvider();
-
-      if (followerReadFailoverProxyProvider != null) {
-        followerReadFailoverProxyProvider.changeInitialProxyForTest(omNodeId);
-      }
+      provider = ((Hadoop3OmTransport) transport).getOmFollowerReadFailoverProxyProvider();
+    } else if (transport instanceof GrpcOmTransport) {
+      provider = ((GrpcOmTransport) transport).getOmFollowerReadFailoverProxyProvider();
     } else {
-      throw new IllegalStateException("The current transport " + transport.getClass().getName() +
-          " does not support follower read, only Hadoop3OmTransport is supported");
+      throw new IllegalStateException("Unsupported transport for follower read affinity: " + transport.getClass());
     }
+    provider.setCurrentFollowerReadNodeId(omNodeId);
   }
 }
