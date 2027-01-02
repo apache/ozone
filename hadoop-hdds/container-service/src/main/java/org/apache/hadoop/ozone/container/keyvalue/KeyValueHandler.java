@@ -147,6 +147,7 @@ import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerMetrics;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
 import org.apache.hadoop.ozone.container.common.helpers.ReadBlockContext;
+import org.apache.hadoop.ozone.container.common.helpers.SerializedBlockData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.impl.ContainerSet;
@@ -2390,9 +2391,9 @@ public class KeyValueHandler extends Handler {
     }
 
     // Cached per stream; re-resolve when the range reaches the cached size, since the block may have grown.
-    BlockData blockData = readBlockContext.getCachedBlockData(blockID);
+    SerializedBlockData blockData = readBlockContext.getCachedBlockData(blockID);
     if (blockData == null || readBlock.getLength() >= blockData.getSize() - readBlock.getOffset()) {
-      blockData = getBlockManager().getBlock(kvContainer, blockID);
+      blockData = getBlockManager().getSerializedBlock(kvContainer, blockID);
       readBlockContext.cacheBlockData(blockData);
     }
     if (readBlock.getOffset() >= blockData.getSize()) {
@@ -2401,7 +2402,8 @@ public class KeyValueHandler extends Handler {
               + blockData.getSize()));
     }
     final BlockReadCursor cursor = new BlockReadCursor(readBlock.getOffset(), readBlock.getLength(),
-        responseDataSize, blockData.getChunks(), readBlock.getIncludeChecksums() || validateChunkChecksumData);
+        responseDataSize, blockData.getChunks(readBlock.getOffset(), readBlock.getLength()),
+        readBlock.getIncludeChecksums() || validateChunkChecksumData);
     long bytesRead = 0;
     while (cursor.hasNext()) {
       final BlockReadCursor.ReadRange range = cursor.next();

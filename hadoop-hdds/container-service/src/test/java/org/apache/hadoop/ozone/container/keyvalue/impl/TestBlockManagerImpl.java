@@ -43,6 +43,7 @@ import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerExcep
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
 import org.apache.hadoop.ozone.container.common.helpers.ChunkInfo;
+import org.apache.hadoop.ozone.container.common.helpers.SerializedBlockData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.interfaces.DBHandle;
 import org.apache.hadoop.ozone.container.common.utils.StorageVolumeUtil;
@@ -194,6 +195,66 @@ public class TestBlockManagerImpl {
     assertEquals(blockData.getMetadata().size(), fromGetBlockData.getMetadata()
         .size());
 
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testGetSerializedBlock(ContainerTestVersionInfo versionInfo) throws Exception {
+    initTest(versionInfo);
+    // blockData1 has local ID 2 and BCSID 1
+    blockManager.putBlock(keyValueContainer, blockData1);
+    assertSameBlock(blockData1.getBlockID());
+
+    // The same failures as getBlock
+    StorageContainerException e = assertThrows(StorageContainerException.class,
+        () -> blockManager.getSerializedBlock(keyValueContainer, new BlockID(1L, 4L)));
+    assertEquals(ContainerProtos.Result.NO_SUCH_BLOCK, e.getResult());
+    blockData.setBlockCommitSequenceId(5);
+    blockManager.putBlock(keyValueContainer, blockData);
+    final BlockID newerBcsId = new BlockID(1L, 2L);
+    newerBcsId.setBlockCommitSequenceId(3);
+    e = assertThrows(StorageContainerException.class,
+        () -> blockManager.getSerializedBlock(keyValueContainer, newerBcsId));
+    assertEquals(ContainerProtos.Result.BCSID_MISMATCH, e.getResult());
+    newerBcsId.setBlockCommitSequenceId(6);
+    e = assertThrows(StorageContainerException.class,
+        () -> blockManager.getSerializedBlock(keyValueContainer, newerBcsId));
+    assertEquals(ContainerProtos.Result.UNKNOWN_BCSID, e.getResult());
+  }
+
+  @ContainerTestVersionInfo.ContainerTest
+  public void testGetSerializedBlockWithIncrementalChunkList(ContainerTestVersionInfo versionInfo) throws Exception {
+    initTest(versionInfo);
+    Assumptions.assumeFalse(isSameSchemaVersion(schemaVersion, OzoneConsts.SCHEMA_V1));
+    final BlockID blockID = new BlockID(1, 2);
+    final long chunkLimit = 4 * 1024 * 1024;
+    // only a partial chunk, hsync
+    blockManager.putBlock(keyValueContainer, createBlockData(1, 2, 1, 0, 1024, 1), false);
+    assertEquals(1024, assertSameBlock(blockID).getSize());
+    // a full chunk and 1024 bytes, hsync
+    blockManager.putBlock(keyValueContainer, createBlockDataWithOneFullChunk(1, 2, 2, chunkLimit, 1024, 2), false);
+    assertEquals(chunkLimit + 1024, assertSameBlock(blockID).getSize());
+    // the last chunk is also in the block data table, as container reconciliation in old versions left it
+    final KeyValueContainerData containerData = keyValueContainer.getContainerData();
+    try (DBHandle db = BlockUtils.getDB(containerData, config)) {
+      final String blockKey = containerData.getBlockKey(2);
+      final BlockData partial = db.getStore().getBlockDataTable().get(blockKey);
+      db.getStore().getBlockDataTable().put(blockKey, blockManager.getBlock(keyValueContainer, blockID));
+      assertEquals(chunkLimit + 1024, assertSameBlock(blockID).getSize());
+      db.getStore().getBlockDataTable().put(blockKey, partial);
+    }
+    // end of block
+    blockManager.putBlock(keyValueContainer, createBlockData(1, 2, 2, chunkLimit, 2048, 3), true);
+    assertEquals(chunkLimit + 2048, assertSameBlock(blockID).getSize());
+  }
+
+  private SerializedBlockData assertSameBlock(BlockID blockID) throws IOException {
+    final BlockData expected = blockManager.getBlock(keyValueContainer, blockID);
+    final SerializedBlockData actual = blockManager.getSerializedBlock(keyValueContainer, blockID);
+    assertEquals(expected.getBlockID(), actual.getBlockID());
+    assertEquals(expected.getBlockCommitSequenceId(), actual.getBlockCommitSequenceId());
+    assertEquals(expected.getSize(), actual.getSize());
+    assertEquals(expected.getChunks(), actual.getChunks(0, Long.MAX_VALUE));
+    return actual;
   }
 
   @ContainerTestVersionInfo.ContainerTest

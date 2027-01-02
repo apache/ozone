@@ -34,6 +34,7 @@ import org.apache.hadoop.hdds.upgrade.HDDSLayoutFeature;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
+import org.apache.hadoop.ozone.container.common.helpers.SerializedBlockData;
 import org.apache.hadoop.ozone.container.common.impl.ContainerData;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.interfaces.DBHandle;
@@ -365,19 +366,37 @@ public class BlockManagerImpl implements BlockManager {
     BlockUtils.verifyBCSId(container, blockID);
     KeyValueContainerData containerData = (KeyValueContainerData) container
         .getContainerData();
-    long bcsId = blockID.getBlockCommitSequenceId();
     try (DBHandle db = BlockUtils.getDB(containerData, config)) {
       // This is a post condition that acts as a hint to the user.
       // Should never fail.
       Objects.requireNonNull(db, "db == null");
       BlockData blockData = getBlockByID(db, blockID, containerData);
-      long id = blockData.getBlockID().getBlockCommitSequenceId();
-      if (id < bcsId) {
-        throw new StorageContainerException(
-            "bcsId " + bcsId + " mismatches with existing block Id "
-                + id + " for block " + blockID + ".", BCSID_MISMATCH);
-      }
+      verifyBlockBCSId(blockID, blockData.getBlockCommitSequenceId());
       return blockData;
+    }
+  }
+
+  @Override
+  public SerializedBlockData getSerializedBlock(Container container, BlockID blockID) throws IOException {
+    BlockUtils.verifyBCSId(container, blockID);
+    final KeyValueContainerData containerData = (KeyValueContainerData) container.getContainerData();
+    try (DBHandle db = BlockUtils.getDB(containerData, config)) {
+      // This is a post condition that acts as a hint to the user.
+      // Should never fail.
+      Objects.requireNonNull(db, "db == null");
+      final SerializedBlockData block = db.getStore().getSerializedBlockByID(blockID,
+          containerData.getBlockKey(blockID.getLocalID()));
+      verifyBlockBCSId(blockID, block.getBlockCommitSequenceId());
+      return block;
+    }
+  }
+
+  private static void verifyBlockBCSId(BlockID blockID, long existing) throws StorageContainerException {
+    final long bcsId = blockID.getBlockCommitSequenceId();
+    if (existing < bcsId) {
+      throw new StorageContainerException(
+          "bcsId " + bcsId + " mismatches with existing block Id "
+              + existing + " for block " + blockID + ".", BCSID_MISMATCH);
     }
   }
 

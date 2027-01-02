@@ -1974,7 +1974,7 @@ public class TestKeyValueHandler {
       fixture.appendChunk("chunk1", 0, chunkSize);
       assertResponses(fixture.read(0, BYTES_PER_CHECKSUM), 0, BYTES_PER_CHECKSUM);
       assertResponses(fixture.read(BYTES_PER_CHECKSUM, BYTES_PER_CHECKSUM), BYTES_PER_CHECKSUM, BYTES_PER_CHECKSUM);
-      verify(fixture.blockManager, times(1)).getBlock(any(), any());
+      verify(fixture.blockManager, times(1)).getSerializedBlock(any(), any());
     }
   }
 
@@ -2416,6 +2416,34 @@ public class TestKeyValueHandler {
       ContainerMetrics.remove();
     }
 
+  }
+
+  /** Read from the middle and the end of a block, for which ReadBlock gets only the chunks that cover the range. */
+  @Test
+  public void testReadBlockFromChunksInRange() throws Exception {
+    int[] chunkLens = {4096, 1000, 4096, 1500};
+    Path testDir = Files.createTempDirectory("testReadBlock");
+    try {
+      HandlerWithVolumeSet handlerWithVolume = createKeyValueHandlerWithVolumeSet(testDir);
+      long containerID = ContainerTestHelper.getTestContainerID();
+      KeyValueContainerData containerData = new KeyValueContainerData(
+          containerID, ContainerLayoutVersion.FILE_PER_BLOCK,
+          (long) StorageUnit.GB.toBytes(1), UUID.randomUUID().toString(),
+          DATANODE_UUID);
+      KeyValueContainer container = new KeyValueContainer(containerData, conf);
+      BlockID blockID = ContainerTestHelper.getTestBlockID(container.getContainerData().getContainerID());
+      byte[] rawData = new byte[10692];
+      new java.util.Random(16727).nextBytes(rawData);
+      writeBlock(handlerWithVolume, container, blockID, chunkLens, rawData);
+      // In the second chunk, across three chunks, in the last chunk, and beyond the end of the block
+      readBlockAndVerify(handlerWithVolume, container, blockID, rawData, 4500, 100, 4096, 1000);
+      readBlockAndVerify(handlerWithVolume, container, blockID, rawData, 4000, 2000, 3072, 3048);
+      readBlockAndVerify(handlerWithVolume, container, blockID, rawData, 10000, 100, 9192, 1024);
+      readBlockAndVerify(handlerWithVolume, container, blockID, rawData, 6000, 100000, 5096, 5596);
+    } finally {
+      FileUtils.deleteDirectory(testDir.toFile());
+      ContainerMetrics.remove();
+    }
   }
 
   /**

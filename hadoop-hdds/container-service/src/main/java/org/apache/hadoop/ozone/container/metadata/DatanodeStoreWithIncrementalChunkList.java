@@ -32,6 +32,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.ozone.container.common.helpers.BlockData;
+import org.apache.hadoop.ozone.container.common.helpers.SerializedBlockData;
 import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData;
 
 /**
@@ -51,6 +52,16 @@ public class DatanodeStoreWithIncrementalChunkList extends AbstractDatanodeStore
   public DatanodeStoreWithIncrementalChunkList(ConfigurationSource config,
       AbstractDatanodeDBDefinition dbDef, boolean openReadOnly) throws IOException {
     super(config, dbDef, openReadOnly);
+  }
+
+  @Override
+  public SerializedBlockData getSerializedBlockByID(BlockID blockID, String blockKey) throws IOException {
+    final SerializedBlockData block = getSerializedBlockDataTable().get(blockKey);
+    if (block == null) {
+      return SerializedBlockData.valueOf(getBlockByID(blockID, blockKey));
+    }
+    final BlockData lastChunk = block.hasIncrementalChunkList() ? getLastChunkInfoTable().get(blockKey) : null;
+    return lastChunk != null ? block.withLastChunk(lastChunk) : block;
   }
 
   @Override
