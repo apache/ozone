@@ -24,10 +24,12 @@ import java.nio.channels.AsynchronousCloseException;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.apache.commons.io.IOUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -38,7 +40,6 @@ import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.scm.storage.DomainPeer;
 import org.apache.hadoop.hdds.scm.storage.DomainSocketFactory;
 import org.apache.hadoop.hdds.utils.FaultInjector;
-import org.apache.hadoop.hdds.utils.HddsServerUtil;
 import org.apache.hadoop.net.unix.DomainSocket;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerMetrics;
@@ -53,6 +54,8 @@ import org.slf4j.LoggerFactory;
  */
 public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnable {
   public static final Logger LOG = LoggerFactory.getLogger(XceiverServerDomainSocket.class);
+  // Slot wait warnings of all connections are logged at most once per interval; the others are counted.
+  private static final long SLOT_WAIT_WARNING_INTERVAL_NS = TimeUnit.SECONDS.toNanos(10);
   private int port;
   private Daemon server;
   private ContainerDispatcher dispatcher;
@@ -74,6 +77,15 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
   private int readTimeoutMs;
   private int writeTimeoutMs;
   private final ThreadPoolExecutor readExecutors;
+  // Requests of all connections that are dispatched and not yet answered. One connection may take up to
+  // maxInFlightPerConnection of them.
+  private final Semaphore responseSlots;
+  private final int maxResponseSlots;
+  private final int maxInFlightPerConnection;
+  private final long slotWaitWarningThresholdNs;
+  private final AtomicLong lastSlotWaitWarningNs = new AtomicLong(System.nanoTime() - SLOT_WAIT_WARNING_INTERVAL_NS);
+  private final AtomicLong suppressedSlotWaitWarnings = new AtomicLong();
+  private final AtomicLong longestSuppressedSlotWaitNs = new AtomicLong();
   private FaultInjector injector;
 
   /**
@@ -90,15 +102,18 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
       this.port = 0;
     }
     this.config = conf;
-    final int threadCountPerDisk =
-        conf.getObject(DatanodeConfiguration.class).getNumReadThreadPerVolume();
-    final int numberOfDisks = HddsServerUtil.getDatanodeStorageDirs(conf).size();
-    this.maxXceiverCount = threadCountPerDisk * numberOfDisks * 5;
+    final DatanodeConfiguration dnConf = conf.getObject(DatanodeConfiguration.class);
+    this.maxXceiverCount = executor.getMaximumPoolSize() * dnConf.getDomainSocketMaxConnectionsFactor();
     this.xceiverCount = new AtomicInteger(0);
     this.dispatcher = dispatcher;
     this.readExecutors = executor;
+    this.maxResponseSlots = maxXceiverCount * dnConf.getDomainSocketResponseSlotsFactor();
+    this.responseSlots = new Semaphore(maxResponseSlots);
+    this.maxInFlightPerConnection = dnConf.getDomainSocketInFlightRequestsPerConnection();
+    this.slotWaitWarningThresholdNs = dnConf.getDomainSocketSlotWaitWarningThreshold().toNanos();
     this.metrics = metrics;
-    LOG.info("Max allowed {} xceiver", maxXceiverCount);
+    LOG.info("Max allowed {} xceiver, {} response slots, {} in-flight requests per connection", maxXceiverCount,
+        maxResponseSlots, maxInFlightPerConnection);
     this.threadPrefix = datanodeDetails.threadNamePrefix() + XceiverServerDomainSocket.class.getSimpleName();
 
     if (domainSocketFactory.isServiceEnabled() && domainSocketFactory.isServiceReady()) {
@@ -210,9 +225,11 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
 
         // Make sure the xceiver count is not exceeded
         if (xceiverCount.get() > maxXceiverCount) {
+          metrics.incLocalConnectionRejected();
           throw new IOException("Xceiver count exceeds the limit " + maxXceiverCount);
         }
-        Daemon daemon = new Daemon(Receiver.create(peer, config, this, dispatcher, readExecutors, metrics));
+        Daemon daemon = new Daemon(
+            Receiver.create(peer, config, this, dispatcher, readExecutors, responseSlots, metrics));
         daemon.setName(threadPrefix + "@" + peer.getDomainSocket().toString());
         daemon.start();
         // the Receiver releases the count in closePeer
@@ -324,6 +341,30 @@ public final class XceiverServerDomainSocket implements XceiverServerSpi, Runnab
   @VisibleForTesting
   public void setContainerDispatcher(ContainerDispatcher containerDispatcher) {
     this.dispatcher = containerDispatcher;
+  }
+
+  int getMaxInFlightPerConnection() {
+    return maxInFlightPerConnection;
+  }
+
+  /** Logs a rate limited warning if a connection waited longer than the threshold for the given slot. */
+  void warnIfSlowSlotWait(String slot, DomainPeer peer, long waitNs) {
+    if (waitNs < slotWaitWarningThresholdNs) {
+      return;
+    }
+    final long nowNs = System.nanoTime();
+    final long lastNs = lastSlotWaitWarningNs.get();
+    if (nowNs - lastNs < SLOT_WAIT_WARNING_INTERVAL_NS || !lastSlotWaitWarningNs.compareAndSet(lastNs, nowNs)) {
+      suppressedSlotWaitWarnings.incrementAndGet();
+      longestSuppressedSlotWaitNs.accumulateAndGet(waitNs, Math::max);
+      return;
+    }
+    LOG.warn("{} waited {} ms (threshold {} ms) for {}, {} of {} response slots are free, at most {} in-flight "
+            + "requests per connection. Suppressed {} slot wait warnings, the longest waited {} ms.",
+        peer, TimeUnit.NANOSECONDS.toMillis(waitNs), TimeUnit.NANOSECONDS.toMillis(slotWaitWarningThresholdNs), slot,
+        responseSlots.availablePermits(), maxResponseSlots, maxInFlightPerConnection,
+        suppressedSlotWaitWarnings.getAndSet(0),
+        TimeUnit.NANOSECONDS.toMillis(longestSuppressedSlotWaitNs.getAndSet(0)));
   }
 
   @VisibleForTesting
