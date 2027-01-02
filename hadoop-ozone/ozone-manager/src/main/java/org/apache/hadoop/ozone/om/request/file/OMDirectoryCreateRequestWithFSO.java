@@ -30,7 +30,6 @@ import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
 import org.apache.hadoop.ozone.OzoneConsts;
-import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
@@ -187,8 +186,7 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
         omPathInfo.getDirectoryResult();
 
     // S3 Gateway calls CreateDirectory only for a zero-byte PUT of a key ending in '/'.
-    final boolean isS3Marker = getOmRequest().hasS3Authentication()
-        && ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_DIRECTORY_MARKER);
+    final boolean isS3Marker = isS3DirectoryMarkerEnabled();
     if ((keyArgs.hasExpectedETag() || keyArgs.hasExcludedETag()) && !isS3Marker) {
       throw new OMException("Conditional mkdir is unsupported", OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
     }
