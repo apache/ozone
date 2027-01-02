@@ -107,6 +107,7 @@ class ObjectTaggingHandler extends ObjectOperationHandler {
       return null;
     }
     try {
+      rejectVersionId(keyName);
       Map<String, String> tagMap = getClientProtocol().getObjectTagging(null,
           context.getBucketName(), keyName);
       getMetrics().updateGetObjectTaggingSuccessStats(context.getStartNanos());
@@ -114,13 +115,6 @@ class ObjectTaggingHandler extends ObjectOperationHandler {
     } catch (Exception e) {
       getMetrics().updateGetObjectTaggingFailureStats(context.getStartNanos());
       throw e;
-    }
-  }
-
-  // Tagging a specific version is not implemented; ignoring versionId would modify the tags of the current object.
-  private void rejectVersionId(String keyName) {
-    if (isUnsupportedVersionId(queryParams().get(S3Consts.QueryParams.VERSION_ID))) {
-      throw S3ErrorTable.newError(S3ErrorTable.NOT_IMPLEMENTED, keyName);
     }
   }
 

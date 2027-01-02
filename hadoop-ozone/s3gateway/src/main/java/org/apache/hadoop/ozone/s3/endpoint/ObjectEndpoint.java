@@ -383,6 +383,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       final String bucketName = context.getBucketName();
 
       context.setAction(S3GAction.GET_KEY);
+      rejectVersionId(keyPath);
 
       String rangeHeaderVal = getHeaders().getHeaderString(RANGE_HEADER);
       final int partNumber = parsePartNumber(rangeHeaderVal, keyPath);
@@ -689,6 +690,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
     OzoneKey key;
     RangeHeader rangeHeader = null;
     try {
+      rejectVersionId(keyPath);
       if (S3Owner.hasBucketOwnershipVerificationConditions(getHeaders())) {
         OzoneBucket bucket = context.getBucket();
         S3Owner.verifyBucketOwnerCondition(getHeaders(), bucketName, bucket.getOwner());
