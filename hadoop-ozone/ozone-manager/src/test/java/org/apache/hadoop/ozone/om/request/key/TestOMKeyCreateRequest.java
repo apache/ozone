@@ -266,6 +266,27 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({"LEGACY, true", "LEGACY, false", "OBJECT_STORE, true", "OBJECT_STORE, false"})
+  public void testOpenKeyRecordsBucketId(BucketLayout layout, boolean versionAllowed) throws Exception {
+    assumeTrue(getBucketLayout() != BucketLayout.FILE_SYSTEM_OPTIMIZED);
+    when(ozoneManager.getOzoneLockProvider()).thenReturn(new OzoneLockProvider(false, false));
+    when(ozoneManager.getVersionManager().getApparentVersion()).thenReturn(versionAllowed
+        ? OzoneManagerVersion.OPEN_KEY_BUCKET_ID : OzoneManagerVersion.RENAME_KEY_REJECTS_NON_FSO);
+    OMRequest request = getOMKeyCreateRequest(createKeyRequest(false, 0), layout).preExecute(ozoneManager);
+    OmBucketInfo bucket = addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, layout);
+    OMClientResponse response = getOMKeyCreateRequest(request, layout).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OK, response.getOMResponse().getStatus());
+    long id = request.getCreateKeyRequest().getClientID();
+    String openKey = omMetadataManager.getOpenKey(volumeName, bucketName, keyName, id);
+    OmKeyInfo openKeyInfo = omMetadataManager.getOpenKeyTable(layout).get(openKey);
+    if (versionAllowed) {
+      assertEquals(bucket.getObjectID(), openKeyInfo.getOpenBucketObjectID());
+    } else {
+      assertNull(openKeyInfo.getOpenBucketObjectID());
+    }
+  }
+
   @Test
   public void testPreExecuteWithKmsToleratesMissingBucket() throws Exception {
     when(ozoneManager.getKmsProvider()).thenReturn(mock(KeyProviderCryptoExtension.class));

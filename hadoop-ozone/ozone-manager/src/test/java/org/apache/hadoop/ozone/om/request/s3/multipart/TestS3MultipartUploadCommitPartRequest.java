@@ -173,6 +173,38 @@ public class TestS3MultipartUploadCommitPartRequest
   }
 
   @Test
+  public void testValidateAndUpdateCacheClearsOpenBucketObjectID() throws Exception {
+    String volumeName = UUID.randomUUID().toString();
+    String bucketName = UUID.randomUUID().toString();
+    String keyName = getKeyName();
+
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    createParentPath(volumeName, bucketName);
+
+    OMClientResponse omClientResponse = getS3InitiateMultipartUploadReq(
+        doPreExecuteInitiateMPU(volumeName, bucketName, keyName)).validateAndUpdateCache(ozoneManager, 1L);
+    long clientID = Time.now();
+    String multipartUploadID = omClientResponse.getOMResponse()
+        .getInitiateMultiPartUploadResponse().getMultipartUploadID();
+
+    S3MultipartUploadCommitPartRequest s3MultipartUploadCommitPartRequest = getS3MultipartUploadCommitReq(
+        doPreExecuteCommitMPU(volumeName, bucketName, keyName, clientID, multipartUploadID, 1));
+
+    addKeyToOpenKeyTable(volumeName, bucketName, keyName, clientID);
+    String partKey = getOpenKey(volumeName, bucketName, keyName, clientID);
+    OmKeyInfo openKey = omMetadataManager.getOpenKeyTable(getBucketLayout()).get(partKey);
+    omMetadataManager.getOpenKeyTable(getBucketLayout()).put(partKey,
+        openKey.toBuilder().setOpenBucketObjectID(1L).build());
+
+    omClientResponse = s3MultipartUploadCommitPartRequest.validateAndUpdateCache(ozoneManager, 2L);
+    assertEquals(OK, omClientResponse.getOMResponse().getStatus());
+
+    String multipartKey = omMetadataManager.getMultipartKey(volumeName, bucketName, keyName, multipartUploadID);
+    PartKeyInfo partKeyInfo = omMetadataManager.getMultipartInfoTable().get(multipartKey).getPartKeyInfo(1);
+    assertFalse(partKeyInfo.getPartKeyInfo().hasOpenBucketObjectID());
+  }
+
+  @Test
   public void testValidateAndUpdateCacheUsesSchemaVersionOneBeforeFinalization()
       throws Exception {
     String volumeName = UUID.randomUUID().toString();

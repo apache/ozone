@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -71,6 +72,17 @@ public class TestOmKeyInfo {
         metadata -> metadata.put(OzoneConsts.HSYNC_CLIENT_ID, "clientid"));
     assertTrue(key.isHsync());
     assertEquals(5678L, key.getExpectedDataGeneration());
+  }
+
+  @Test
+  public void testOpenBucketObjectIdCodec() throws IOException {
+    OmKeyInfo key = createOmKeyInfo(RatisReplicationConfig.getInstance(ReplicationFactor.THREE))
+        .toBuilder().setOpenBucketObjectID(42L).build();
+    byte[] openBytes = OmKeyInfo.getOpenKeyTableCodec().toPersistedFormat(key);
+    assertEquals(42L, OmKeyInfo.getOpenKeyTableCodec().fromPersistedFormat(openBytes).getOpenBucketObjectID());
+    byte[] committedBytes = OmKeyInfo.getKeyTableCodec().toPersistedFormat(key);
+    assertNull(OmKeyInfo.getKeyTableCodec().fromPersistedFormat(committedBytes).getOpenBucketObjectID());
+    assertEquals(42L, key.copyObject().getOpenBucketObjectID());
   }
 
   @Test
