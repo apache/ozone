@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
@@ -33,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -44,10 +46,14 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
+import org.apache.hadoop.hdds.protocol.proto.HddsProtos.ContainerBalancerConfigurationProto;
 import org.apache.hadoop.hdds.scm.container.ContainerID;
 import org.apache.hadoop.hdds.scm.container.ContainerManager;
 import org.apache.hadoop.hdds.scm.container.ContainerNotFoundException;
@@ -76,6 +82,7 @@ public class TestContainerBalancer {
       LoggerFactory.getLogger(TestContainerBalancer.class);
 
   private ContainerBalancer containerBalancer;
+  private StatefulServiceStateManager serviceStateManager;
   private StorageContainerManager scm;
   private NodeManager nodeManager;
   private ContainerBalancerConfiguration balancerConfiguration;
@@ -93,7 +100,7 @@ public class TestContainerBalancer {
         5, TimeUnit.SECONDS);
     conf.setTimeDuration(HDDS_NODE_REPORT_INTERVAL, 2, TimeUnit.SECONDS);
     scm = mock(StorageContainerManager.class);
-    StatefulServiceStateManager serviceStateManager = mock(StatefulServiceStateManagerImpl.class);
+    serviceStateManager = mock(StatefulServiceStateManagerImpl.class);
     balancerConfiguration =
         conf.getObject(ContainerBalancerConfiguration.class);
     balancerConfiguration.setThreshold(10);
@@ -165,6 +172,71 @@ public class TestContainerBalancer {
     // If the balancer is already stopped, the stop command should do nothing
     // and return successfully as stopBalancer is idempotent
     assertDoesNotThrow(() -> containerBalancer.stopBalancer());
+  }
+
+  /**
+   * The task's progress save after a completed iteration must not overwrite the shouldRun=false that
+   * stopBalancer persists, otherwise the next failover or restart starts the stopped balancer again.
+   */
+  @Test
+  public void testStopBalancerNotUndoneByProgressSave() throws Exception {
+    MockedSCM mockedScm = new MockedSCM(new MockCluster(20, OzoneConsts.GB));
+    ContainerBalancerConfiguration config = new ContainerBalancerConfigBuilder(mockedScm.getNodeCount()).build();
+    config.setIterations(10);
+    config.setTriggerDuEnable(false);
+    mockedScm.init(config, new OzoneConfiguration());
+    StorageContainerManager mockedScmServer = mockedScm.getStorageContainerManager();
+
+    AtomicReference<Exception> stopFailure = new AtomicReference<>();
+    Thread stopper = new Thread(() -> {
+      try {
+        containerBalancer.stopBalancer();
+      } catch (Exception e) {
+        stopFailure.set(e);
+      }
+    });
+    
+    // Hold the task's first progress save until the stop has saved shouldRun=false or waits for the task.
+    CountDownLatch progressSaveStarted = new CountDownLatch(1);
+    AtomicBoolean stopSaved = new AtomicBoolean();
+    StatefulServiceStateManager stateManager = mock(StatefulServiceStateManagerImpl.class);
+    doAnswer(i -> {
+      ByteString value = i.getArgument(1, ByteString.class);
+      if (ContainerBalancerConfigurationProto.parseFrom(value).getNextIterationIndex() == 1) {
+        progressSaveStarted.countDown();
+        GenericTestUtils.waitFor(() -> stopSaved.get() || stopper.getState() == Thread.State.BLOCKED, 1, 10_000);
+      }
+      serviceToConfigMap.put(i.getArgument(0, String.class), value);
+      if (Thread.currentThread() == stopper) {
+        stopSaved.set(true);
+      }
+      return null;
+    }).when(stateManager).saveConfiguration(anyString(), any(ByteString.class));
+    when(stateManager.readConfiguration(anyString())).thenAnswer(
+        i -> serviceToConfigMap.get(i.getArgument(0, String.class)));
+    when(mockedScmServer.getStatefulServiceStateManager()).thenReturn(stateManager);
+    containerBalancer = new ContainerBalancer(mockedScmServer);
+
+    containerBalancer.startBalancer(config);
+    assertThat(progressSaveStarted.await(60, TimeUnit.SECONDS)).isTrue();
+    stopper.start();
+    stopper.join(60_000);
+
+    assertThat(stopFailure.get()).isNull();
+    assertSame(ContainerBalancerTask.Status.STOPPED, containerBalancer.getBalancerStatus());
+    assertThat(containerBalancer.shouldRun()).as("persisted shouldRun after stopBalancer").isFalse();
+  }
+
+  @Test
+  public void testStopBalancerStopsTaskWhenSaveFails() throws Exception {
+    startBalancer(balancerConfiguration);
+    assertSame(ContainerBalancerTask.Status.RUNNING, containerBalancer.getBalancerStatus());
+    doThrow(new IOException("injected")).when(serviceStateManager)
+        .saveConfiguration(anyString(), any(ByteString.class));
+
+    IOException e = assertThrows(IOException.class, () -> containerBalancer.stopBalancer());
+    assertThat(e).hasMessage("injected");
+    assertNotSame(ContainerBalancerTask.Status.RUNNING, containerBalancer.getBalancerStatus());
   }
 
   @Test
