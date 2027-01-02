@@ -37,6 +37,8 @@ public abstract class SCMCommand<T extends Message> implements
 
   private String encodedToken = "";
 
+  private String traceID = "";
+
   private long deadlineMsSinceEpoch = 0;
 
   SCMCommand() {
@@ -89,6 +91,14 @@ public abstract class SCMCommand<T extends Message> implements
 
   public void setEncodedToken(String encodedToken) {
     this.encodedToken = encodedToken;
+  }
+
+  public String getTraceID() {
+    return traceID;
+  }
+
+  public void setTraceID(String traceID) {
+    this.traceID = traceID != null ? traceID : "";
   }
 
   /**

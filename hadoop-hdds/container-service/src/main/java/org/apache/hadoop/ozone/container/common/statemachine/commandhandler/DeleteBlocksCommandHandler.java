@@ -24,6 +24,8 @@ import static org.apache.hadoop.ozone.OzoneConsts.SCHEMA_V3;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -45,6 +47,7 @@ import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolPro
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.DeletedBlocksTransaction;
 import org.apache.hadoop.hdds.protocol.proto.StorageContainerDatanodeProtocolProtos.SCMCommandProto;
 import org.apache.hadoop.hdds.scm.container.common.helpers.StorageContainerException;
+import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.upgrade.HDDSLayoutFeature;
 import org.apache.hadoop.hdds.utils.HddsServerUtil;
 import org.apache.hadoop.hdds.utils.db.BatchOperation;
@@ -363,6 +366,25 @@ public class DeleteBlocksCommandHandler implements CommandHandler {
   }
 
   private void processCmd(DeleteCmdInfo cmd) {
+    String traceID = cmd.getCmd().getTraceID();
+    if (traceID == null || traceID.isEmpty()) {
+      processCmdInternal(cmd);
+      return;
+    }
+    Span span = TracingUtil.importAndCreateSpan("DeleteBlocksCommandHandler.processCmd", traceID);
+    if (!span.getSpanContext().isValid()) {
+      processCmdInternal(cmd);
+      return;
+    }
+    try (Scope ignored = span.makeCurrent()) {
+      span.setAttribute("cmdId", cmd.getCmd().getId());
+      processCmdInternal(cmd);
+    } finally {
+      span.end();
+    }
+  }
+
+  private void processCmdInternal(DeleteCmdInfo cmd) {
     LOG.debug("Processing block deletion command.");
     ContainerBlocksDeletionACKProto blockDeletionACK = null;
     long startTime = Time.monotonicNow();
@@ -374,6 +396,7 @@ public class DeleteBlocksCommandHandler implements CommandHandler {
       // recycling thread.
       List<DeletedBlocksTransaction> containerBlocks =
           cmd.getCmd().blocksTobeDeleted();
+      Span.current().setAttribute("txCount", containerBlocks.size());
       blockDeleteMetrics.incrReceivedTransactionCount(containerBlocks.size());
 
       DeletedContainerBlocksSummary summary =
@@ -437,6 +460,11 @@ public class DeleteBlocksCommandHandler implements CommandHandler {
         ((DeleteBlockCommandStatus)cmdStatus).setBlocksDeletionAck(deleteAck);
       };
       updateCommandStatus(cmd.getContext(), cmd.getCmd(), statusUpdater, LOG);
+      Span span = Span.current();
+      if (span.getSpanContext().isValid()) {
+        span.setAttribute("successCount", successCount);
+        span.setAttribute("failedCount", failedCount);
+      }
       long endTime = Time.monotonicNow();
       long elapsed = endTime - startTime;
       this.opsLatencyMs.add(elapsed);
