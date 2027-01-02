@@ -109,6 +109,14 @@ public class OMKeyRenameResponseWithFSO extends OMKeyRenameResponse {
     return BucketLayout.FILE_SYSTEM_OPTIMIZED;
   }
 
+  protected long getVolumeId() {
+    return volumeId;
+  }
+
+  protected long getBucketId() {
+    return bucketId;
+  }
+
   private void addDirToDBBatch(OMMetadataManager metadataManager,
       OmKeyInfo keyInfo, BatchOperation batch)
       throws IOException {

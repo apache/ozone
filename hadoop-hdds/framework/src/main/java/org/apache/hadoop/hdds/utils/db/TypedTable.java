@@ -194,6 +194,39 @@ public class TypedTable<KEY, VALUE> implements Table<KEY, VALUE> {
     }
   }
 
+  @Override
+  public boolean isExistWithBatch(BatchOperation batch, KEY key) throws RocksDatabaseException, CodecException {
+    if (batch instanceof RDBBatchOperation) {
+      Boolean pending;
+      if (key instanceof CodecBuffer) {
+        pending = rawTable.isPutPendingInBatch(batch, (CodecBuffer) key);
+      } else if (keyCodec.supportCodecBuffer()) {
+        try (CodecBuffer keyBuffer = keyCodec.toDirectCodecBuffer(key)) {
+          pending = rawTable.isPutPendingInBatch(batch, keyBuffer);
+        }
+      } else {
+        pending = rawTable.isPutPendingInBatch(batch, encodeKey(key));
+      }
+      if (pending != null) {
+        return pending;
+      }
+    }
+    if (key instanceof CodecBuffer) {
+      // Preserve caller-owned CodecBuffer without closing or advancing its reader index.
+      CacheResult<VALUE> cacheResult = cache.lookup(new CacheKey<>(key));
+      if (cacheResult.getCacheStatus() == EXISTS) {
+        return true;
+      } else if (cacheResult.getCacheStatus() == NOT_EXIST) {
+        return false;
+      }
+      ByteBuffer readOnly = ((CodecBuffer) key).asReadOnlyByteBuffer();
+      byte[] keyBytes = new byte[readOnly.remaining()];
+      readOnly.get(keyBytes);
+      return rawTable.isExist(keyBytes);
+    }
+    return isExist(key);
+  }
+
   /**
    * Get the value mapped to the given key.
    * <p>
