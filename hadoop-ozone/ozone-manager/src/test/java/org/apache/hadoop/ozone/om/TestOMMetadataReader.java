@@ -76,6 +76,7 @@ import org.apache.hadoop.ozone.om.helpers.OmLCRule;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleConfiguration;
 import org.apache.hadoop.ozone.om.helpers.OmVolumeArgs;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
+import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
 import org.apache.hadoop.ozone.om.helpers.S3VolumeContext;
 import org.apache.hadoop.ozone.om.helpers.VolumeBucket;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.GrpcClientConstants;
@@ -362,13 +363,42 @@ public class TestOMMetadataReader {
     final List<OzoneFileStatus> statuses = omMetadataReader.listStatus(args, false, "", MAX_KEYS, false);
     assertTrue(statuses.isEmpty());
 
-    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 2);
+    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 4);
 
     // For STS S3 requests, listStatus() performs these checks:
-    // 1. Volume READ (for volume access)
-    // 2) Key READ (for the specific prefix being listed)
+    // 1. Volume READ and bucket LIST
+    // 2. Volume READ and key READ (for the requested key path)
     assertContainsVolumeReadCheck(checks);
+    assertContainsBucketListCheck(checks);
     assertContainsKeyReadCheckWithName(checks, KEY_PREFIX);
+  }
+
+  @Test
+  public void testListStatusIgnoresListPrefixForPagingAndFiltering() throws Exception {
+    setupStsS3Request();
+
+    final String listPrefix = "user/foo";
+    final String startKey = "user/a";
+    final List<OzoneFileStatus> expectedStatuses = List.of(
+        createStatus("user/foo/file", false),
+        createStatus("user/bar/file", false));
+    final KeyManager keyManager = mock(KeyManager.class);
+    when(keyManager.listStatus(any(OmKeyArgs.class), eq(false), anyString(), eq(MAX_KEYS), any(), eq(false)))
+        .thenReturn(expectedStatuses);
+    final OmMetadataReader omMetadataReader = createMetadataReader(
+        createMockIAccessAuthorizerReturningTrue(), keyManager);
+    final OmKeyArgs args = new OmKeyArgs.Builder()
+        .setVolumeName(VOLUME_NAME)
+        .setBucketName(BUCKET_NAME)
+        .setKeyName("")
+        .setListPrefix(listPrefix)
+        .build();
+
+    // Exercise the reader directly; the ListStatus RPC does not forward listPrefix.
+    final List<OzoneFileStatus> statuses = omMetadataReader.listStatus(args, false, startKey, MAX_KEYS, false);
+
+    assertEquals(expectedStatuses, statuses);
+    verify(keyManager).listStatus(any(OmKeyArgs.class), eq(false), eq(startKey), eq(MAX_KEYS), any(), eq(false));
   }
 
   @Test
@@ -434,7 +464,7 @@ public class TestOMMetadataReader {
   }
 
   @Test
-  public void testListStatusUsesListPrefixForAclWhenKeyNameEmptyAndListPrefixSet() throws Exception {
+  public void testListStatusLightUsesListPrefixForAclWhenKeyNameEmptyAndListPrefixSet() throws Exception {
     setupStsS3Request();
 
     final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
@@ -448,16 +478,17 @@ public class TestOMMetadataReader {
         .setListPrefix("userA/")
         .build();
 
-    final List<OzoneFileStatus> statuses = omMetadataReader.listStatus(args, false, "", MAX_KEYS, false);
+    final List<OzoneFileStatusLight> statuses = omMetadataReader.listStatusLight(args, false, "", MAX_KEYS, false);
     assertTrue(statuses.isEmpty());
 
-    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 2);
+    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 4);
     assertContainsVolumeReadCheck(checks);
+    assertContainsBucketListCheck(checks);
     assertContainsKeyReadCheckWithName(checks, "userA/");
   }
 
   @Test
-  public void testListStatusUsesWildcardForAclWhenKeyNameAndListPrefixEmpty() throws Exception {
+  public void testListStatusUsesWildcardForAclWhenKeyNameEmpty() throws Exception {
     setupStsS3Request();
 
     final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
@@ -473,13 +504,14 @@ public class TestOMMetadataReader {
     final List<OzoneFileStatus> statuses = omMetadataReader.listStatus(args, false, "", MAX_KEYS, false);
     assertTrue(statuses.isEmpty());
 
-    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 2);
+    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 4);
     assertContainsVolumeReadCheck(checks);
+    assertContainsBucketListCheck(checks);
     assertContainsKeyReadCheckWithName(checks, "*");
   }
 
   @Test
-  public void testListStatusUsesListPrefixForAclWhenKeyNameIsDescendantOfListPrefix() throws Exception {
+  public void testListStatusLightUsesListPrefixForAclWhenKeyNameIsDescendantOfListPrefix() throws Exception {
     setupStsS3Request();
 
     final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
@@ -493,55 +525,13 @@ public class TestOMMetadataReader {
         .setListPrefix("user")
         .build();
 
-    final List<OzoneFileStatus> statuses = omMetadataReader.listStatus(args, false, "", MAX_KEYS, false);
+    final List<OzoneFileStatusLight> statuses = omMetadataReader.listStatusLight(args, false, "", MAX_KEYS, false);
     assertTrue(statuses.isEmpty());
 
-    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 2);
+    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 4);
     assertContainsVolumeReadCheck(checks);
+    assertContainsBucketListCheck(checks);
     assertContainsKeyReadCheckWithName(checks, "user");
-  }
-
-  @Test
-  public void testListStatusUsesListPrefixForAclWhenKeyNameIsAncestorOfListPrefix() throws Exception {
-    setupStsS3Request();
-
-    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
-    final KeyManager keyManager = createListStatusKeyManagerReturningEmpty();
-
-    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
-    final OmKeyArgs args = new OmKeyArgs.Builder()
-        .setVolumeName(VOLUME_NAME)
-        .setBucketName(BUCKET_NAME)
-        .setKeyName("user")
-        .setListPrefix("user/foo")
-        .build();
-
-    final List<OzoneFileStatus> statuses = omMetadataReader.listStatus(args, false, "", MAX_KEYS, false);
-    assertTrue(statuses.isEmpty());
-
-    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 2);
-    assertContainsVolumeReadCheck(checks);
-    assertContainsKeyReadCheckWithName(checks, "user/foo");
-  }
-
-  @Test
-  public void testListStatusThrowsWhenStsKeyNameNotUnderListPrefix() throws Exception {
-    setupStsS3Request();
-
-    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
-    final KeyManager keyManager = createListStatusKeyManagerReturningEmpty();
-
-    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
-    final OmKeyArgs args = new OmKeyArgs.Builder()
-        .setVolumeName(VOLUME_NAME)
-        .setBucketName(BUCKET_NAME)
-        .setKeyName(KEY_PREFIX)
-        .setListPrefix("other/")
-        .build();
-
-    final OMException ex = assertThrows(
-        OMException.class, () -> omMetadataReader.listStatus(args, false, "", MAX_KEYS, false));
-    assertEquals(ResultCodes.PERMISSION_DENIED, ex.getResult());
   }
 
   @ParameterizedTest
@@ -563,8 +553,9 @@ public class TestOMMetadataReader {
 
     omMetadataReader.listStatusLight(args, false, "", MAX_KEYS, false);
 
-    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 2);
+    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 4);
     assertContainsVolumeReadCheck(checks);
+    assertContainsBucketListCheck(checks);
     assertContainsKeyReadCheckWithName(checks, "user/foo");
   }
 
@@ -586,6 +577,244 @@ public class TestOMMetadataReader {
     final OMException ex = assertThrows(
         OMException.class, () -> omMetadataReader.listStatusLight(args, false, "", MAX_KEYS, false));
     assertEquals(ResultCodes.PERMISSION_DENIED, ex.getResult());
+  }
+
+  @Test
+  public void testListStatusLightConfinesResultsToStsListPrefix() throws Exception {
+    setupStsS3Request();
+
+    final String listPrefix = "user/foo/";
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    final KeyManager keyManager = mock(KeyManager.class);
+    when(keyManager.listStatus(any(OmKeyArgs.class), eq(false), eq(listPrefix), eq(MAX_KEYS), any(),
+        eq(false), eq(false)))
+        .thenReturn(List.of(
+            createStatus("user/foo", true),
+            createStatus("user/foo/file", false),
+            createStatus("user/foobar", false)));
+
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    final OmKeyArgs args = new OmKeyArgs.Builder()
+        .setVolumeName(VOLUME_NAME)
+        .setBucketName(BUCKET_NAME)
+        .setKeyName("user")
+        .setListPrefix(listPrefix)
+        .build();
+
+    final List<OzoneFileStatusLight> statuses = omMetadataReader.listStatusLight(args, false, "", MAX_KEYS, false);
+
+    assertEquals(2, statuses.size());
+    assertTrue(statuses.get(0).isDirectory());
+    // Note that user/foo below is a directory, that's why it's returned with listPrefix user/foo/
+    assertEquals("user/foo", statuses.get(0).getKeyInfo().getKeyName());
+    assertEquals("user/foo/file", statuses.get(1).getKeyInfo().getKeyName());
+    final ArgumentCaptor<OmKeyArgs> argsCaptor = ArgumentCaptor.forClass(OmKeyArgs.class);
+    verify(keyManager).listStatus(argsCaptor.capture(), eq(false), eq(listPrefix), eq(MAX_KEYS), any(),
+        eq(false), eq(false));
+    assertEquals("user", argsCaptor.getValue().getKeyName());
+
+    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 4);
+    assertContainsBucketListCheck(checks);
+    assertContainsKeyReadCheckWithName(checks, listPrefix);
+  }
+
+  @Test
+  public void testListStatusLightFiltersNestedPrefixForEmptyKeyName() throws Exception {
+    setupStsS3Request();
+
+    final String listPrefix = "user/foo";
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    final KeyManager keyManager = mock(KeyManager.class);
+    when(keyManager.listStatus(any(OmKeyArgs.class), eq(false), eq(""), eq(MAX_KEYS), any(),
+        eq(false), eq(false)))
+        .thenReturn(List.of(
+            createStatus("user/foo/file", false),
+            createStatus("user/bar/file", false)));
+
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    final OmKeyArgs args = new OmKeyArgs.Builder()
+        .setVolumeName(VOLUME_NAME)
+        .setBucketName(BUCKET_NAME)
+        .setKeyName("")
+        .setListPrefix(listPrefix)
+        .build();
+
+    final List<OzoneFileStatusLight> statuses = omMetadataReader.listStatusLight(args, false, "", MAX_KEYS, false);
+
+    assertEquals(1, statuses.size());
+    assertEquals("user/foo/file", statuses.get(0).getKeyInfo().getKeyName());
+    final ArgumentCaptor<OmKeyArgs> argsCaptor = ArgumentCaptor.forClass(OmKeyArgs.class);
+    verify(keyManager).listStatus(argsCaptor.capture(), eq(false), eq(""), eq(MAX_KEYS), any(),
+        eq(false), eq(false));
+    assertEquals("", argsCaptor.getValue().getKeyName());
+  }
+
+  @Test
+  public void testListStatusLightAdvancesCursorWithinInferredFsoDirectory() throws Exception {
+    setupStsS3Request();
+
+    final String listPrefix = "user/foo";
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    final KeyManager keyManager = createListStatusKeyManagerReturningEmpty();
+
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    final OmKeyArgs args = new OmKeyArgs.Builder()
+        .setVolumeName(VOLUME_NAME)
+        .setBucketName(BUCKET_NAME)
+        .setKeyName("")
+        .setListPrefix(listPrefix)
+        .build();
+
+    omMetadataReader.listStatusLight(args, false, "user/a", MAX_KEYS, false);
+
+    final ArgumentCaptor<OmKeyArgs> listStatusLightArgsCaptor = ArgumentCaptor.forClass(OmKeyArgs.class);
+    verify(keyManager).listStatus(listStatusLightArgsCaptor.capture(), eq(false), eq(listPrefix), eq(MAX_KEYS), any(),
+        eq(false), eq(false));
+    assertEquals("", listStatusLightArgsCaptor.getValue().getKeyName());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "a", "user/foo2"})
+  public void testListStatusLightUsesLaterOfStartKeyAndStsListPrefix(String startKey) throws Exception {
+    setupStsS3Request();
+
+    final String listPrefix = "user/foo";
+    final String expectedStartKey = startKey.isEmpty() || "a".equals(startKey) ? listPrefix : startKey;
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    final KeyManager keyManager = createListStatusKeyManagerReturningEmpty();
+
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    final OmKeyArgs args = new OmKeyArgs.Builder()
+        .setVolumeName(VOLUME_NAME)
+        .setBucketName(BUCKET_NAME)
+        .setKeyName("user")
+        .setListPrefix(listPrefix)
+        .build();
+
+    omMetadataReader.listStatusLight(args, false, startKey, MAX_KEYS, false);
+
+    verify(keyManager).listStatus(any(OmKeyArgs.class), eq(false), eq(expectedStartKey), eq(MAX_KEYS), any(),
+        eq(false), eq(false));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "user"})
+  public void testListStatusLightRejectsRecursiveStsListingOutsidePrefix(String keyName) throws Exception {
+    setupStsS3Request();
+
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    final KeyManager keyManager = mock(KeyManager.class);
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    final OmKeyArgs args = new OmKeyArgs.Builder()
+        .setVolumeName(VOLUME_NAME)
+        .setBucketName(BUCKET_NAME)
+        .setKeyName(keyName)
+        .setListPrefix("user/foo")
+        .build();
+
+    final OMException ex = assertThrows(
+        OMException.class, () -> omMetadataReader.listStatusLight(args, true, "", MAX_KEYS, false));
+
+    assertEquals(ResultCodes.PERMISSION_DENIED, ex.getResult());
+    verify(keyManager, never()).listStatus(any(OmKeyArgs.class), anyBoolean(), any(), anyLong(), any(),
+        anyBoolean(), anyBoolean());
+  }
+
+  @Test
+  public void testListStatusLightAllowsRecursiveStsListingWithinPrefix() throws Exception {
+    setupStsS3Request();
+
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    final KeyManager keyManager = mock(KeyManager.class);
+    final String keyName = "user/foo/file";
+    final String startKey = "user/foo/file/child";
+    when(keyManager.listStatus(any(OmKeyArgs.class), eq(true), eq(startKey), eq(MAX_KEYS), any(),
+        eq(false), eq(false)))
+        .thenReturn(List.of(createStatus(startKey, false)));
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    final OmKeyArgs args = new OmKeyArgs.Builder()
+        .setVolumeName(VOLUME_NAME)
+        .setBucketName(BUCKET_NAME)
+        .setKeyName(keyName)
+        .setListPrefix("user/foo")
+        .build();
+
+    final List<OzoneFileStatusLight> statuses =
+        omMetadataReader.listStatusLight(args, true, startKey, MAX_KEYS, false);
+
+    assertEquals(1, statuses.size());
+    assertEquals(startKey, statuses.get(0).getKeyInfo().getKeyName());
+    final ArgumentCaptor<OmKeyArgs> argsCaptor = ArgumentCaptor.forClass(OmKeyArgs.class);
+    verify(keyManager).listStatus(argsCaptor.capture(), eq(true), eq(startKey), eq(MAX_KEYS), any(),
+        eq(false), eq(false));
+    assertEquals(keyName, argsCaptor.getValue().getKeyName());
+    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 4);
+    assertContainsBucketListCheck(checks);
+    assertContainsKeyReadCheckWithName(checks, "user/foo");
+  }
+
+  @Test
+  public void testListStatusLightAllowsRecursiveListingForDirectoryPrefixWithTrailingSlash() throws Exception {
+    setupStsS3Request();
+
+    final String keyName = "user/foo";
+    final String listPrefix = "user/foo/";
+    final String startKey = "";
+    final IAccessAuthorizer accessAuthorizer = createMockIAccessAuthorizerReturningTrue();
+    final KeyManager keyManager = mock(KeyManager.class);
+    when(
+        keyManager.listStatus(
+            any(OmKeyArgs.class), eq(true), eq(startKey), eq(MAX_KEYS), any(), eq(false), eq(false)))
+        .thenReturn(
+            List.of(
+                createStatus(keyName, true),
+                createStatus(keyName, false),
+                createStatus(keyName + "/child", false),
+                createStatus("user/foobar", false)));
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    final OmKeyArgs args = new OmKeyArgs.Builder()
+        .setVolumeName(VOLUME_NAME)
+        .setBucketName(BUCKET_NAME)
+        .setKeyName(keyName)
+        .setListPrefix(listPrefix)
+        .build();
+
+    final List<OzoneFileStatusLight> statuses = omMetadataReader.listStatusLight(
+        args, true, startKey, MAX_KEYS, false);
+
+    assertEquals(2, statuses.size());
+    assertTrue(statuses.get(0).isDirectory());
+    assertEquals(keyName, statuses.get(0).getKeyInfo().getKeyName());
+    assertEquals(keyName + "/child", statuses.get(1).getKeyInfo().getKeyName());
+    verify(keyManager).listStatus(
+        any(OmKeyArgs.class), eq(true), eq(startKey), eq(MAX_KEYS), any(), eq(false), eq(false));
+    final List<AclCheck> checks = captureAclChecks(accessAuthorizer, 4);
+    assertContainsBucketListCheck(checks);
+    assertContainsKeyReadCheckWithName(checks, listPrefix);
+  }
+
+  @Test
+  public void testListStatusLightRequiresBucketListForStsRequest() throws Exception {
+    setupStsS3Request();
+
+    final IAccessAuthorizer accessAuthorizer = mock(IAccessAuthorizer.class);
+    when(accessAuthorizer.checkAccess(any(OzoneObj.class), any(RequestContext.class)))
+        .thenAnswer(invocation -> invocation.getArgument(1, RequestContext.class).getAclRights() != LIST);
+    final KeyManager keyManager = mock(KeyManager.class);
+    final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer, keyManager);
+    final OmKeyArgs args = new OmKeyArgs.Builder()
+        .setVolumeName(VOLUME_NAME)
+        .setBucketName(BUCKET_NAME)
+        .setKeyName("user")
+        .setListPrefix("user/foo")
+        .build();
+
+    final OMException ex = assertThrows(
+        OMException.class, () -> omMetadataReader.listStatusLight(args, false, "", MAX_KEYS, false));
+
+    assertEquals(ResultCodes.PERMISSION_DENIED, ex.getResult());
+    verify(keyManager, never()).listStatus(any(OmKeyArgs.class), anyBoolean(), any(), anyLong(), any(),
+        anyBoolean(), anyBoolean());
   }
 
   @Test
@@ -758,9 +987,20 @@ public class TestOMMetadataReader {
 
   private KeyManager createListStatusKeyManagerReturningEmpty() throws IOException {
     final KeyManager keyManager = mock(KeyManager.class);
-    when(keyManager.listStatus(any(OmKeyArgs.class), eq(false), eq(""), eq(MAX_KEYS), any(), eq(false)))
+    when(keyManager.listStatus(any(OmKeyArgs.class), eq(false), any(), eq(MAX_KEYS), any(), eq(false)))
+        .thenReturn(Collections.emptyList());
+    when(keyManager.listStatus(any(OmKeyArgs.class), eq(false), any(), eq(MAX_KEYS), any(), eq(false), eq(false)))
         .thenReturn(Collections.emptyList());
     return keyManager;
+  }
+
+  private OzoneFileStatus createStatus(String keyName, boolean isDirectory) {
+    final OmKeyInfo keyInfo = new OmKeyInfo.Builder()
+        .setVolumeName(VOLUME_NAME)
+        .setBucketName(BUCKET_NAME)
+        .setKeyName(keyName)
+        .build();
+    return new OzoneFileStatus(keyInfo, 0, isDirectory);
   }
 
   private KeyManager createGetFileStatusKeyManagerReturningStatus() throws IOException {

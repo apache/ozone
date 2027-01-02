@@ -21,6 +21,11 @@ import static org.apache.hadoop.ozone.OzoneConfigKeys.OZONE_FS_ITERATE_BATCH_SIZ
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.util.List;
@@ -30,15 +35,24 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.ozone.DataTestUtil;
+import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.client.OzoneBucket;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientFactory;
 import org.apache.hadoop.ozone.client.io.OzoneOutputStream;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
+import org.apache.hadoop.ozone.om.helpers.OmKeyArgs;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
+import org.apache.hadoop.ozone.om.helpers.OzoneFileStatusLight;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
+import org.apache.hadoop.ozone.security.STSTokenIdentifier;
+import org.apache.hadoop.ozone.security.acl.IAccessAuthorizer;
+import org.apache.hadoop.ozone.security.acl.OzoneObj;
+import org.apache.hadoop.ozone.security.acl.RequestContext;
 import org.apache.ozone.test.ClusterForTests;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -81,6 +95,70 @@ public abstract class TestListStatus implements ClusterForTests.TestCase {
   public void testSortedListStatus(String keyPrefix, String startKey, int numEntries, int expectedNumKeys,
                                    boolean isPartialPrefix, String testName) throws Exception {
     checkKeyList(keyPrefix, startKey, numEntries, expectedNumKeys, isPartialPrefix);
+  }
+
+  @Test
+  public void testStsListPrefixFsoCursorAndContinuation() throws Exception {
+    final OzoneBucket testBucket = fsoOzoneBucket;
+    final String directory = "stsCursorDirectory";
+    final String prefix = directory + "/foo";
+    final String otherDirectory = "stsCursorOther";
+    try {
+      testBucket.createDirectory("/" + directory);
+      for (String name : List.of("a", "b", "foo1", "foo2", "foo3")) {
+        createFile(testBucket, "/" + directory + "/" + name);
+      }
+      testBucket.createDirectory("/" + otherDirectory);
+      createFile(testBucket, "/" + otherDirectory + "/entry");
+      createFile(testBucket, "/stsCursorRoot1");
+
+      final OzoneManager ozoneManager = spy(cluster().getOzoneManager());
+      doReturn(true).when(ozoneManager).getAclsEnabled();
+      final IAccessAuthorizer accessAuthorizer = mock(IAccessAuthorizer.class);
+      when(accessAuthorizer.checkAccess(any(OzoneObj.class), any(RequestContext.class)))
+          .thenReturn(true);
+      final OmMetadataReader reader = new OmMetadataReader(
+          ozoneManager.getKeyManager(), ozoneManager.getPrefixManager(), ozoneManager,
+          LOG, mock(AuditLogger.class), mock(OmMetadataReaderMetrics.class), accessAuthorizer);
+
+      try {
+        OzoneManager.setStsTokenIdentifier(mock(STSTokenIdentifier.class));
+        OzoneManager.setS3Auth(S3Authentication.newBuilder().setAccessId("test-access-id").build());
+
+        final OmKeyArgs args = new OmKeyArgs.Builder()
+            .setVolumeName(testBucket.getVolumeName())
+            .setBucketName(testBucket.getName())
+            .setKeyName("")
+            .setListPrefix(prefix)
+            .build();
+        // The FSO helper infers the listing directory from the cursor. Clamp an earlier cursor
+        // to the prefix only because both resolve to the same parent directory.
+        final List<OzoneFileStatusLight> firstPage = reader.listStatusLight(
+            args, false, directory + "/a", 2, false);
+        assertEquals(2, firstPage.size());
+        assertEquals(directory + "/foo1", firstPage.get(0).getKeyInfo().getKeyName());
+        assertEquals(directory + "/foo2", firstPage.get(1).getKeyInfo().getKeyName());
+
+        final List<OzoneFileStatusLight> secondPage = reader.listStatusLight(args, false,
+            firstPage.get(1).getKeyInfo().getKeyName(), 2, false);
+        assertEquals(2, secondPage.size());
+        assertEquals(directory + "/foo2", secondPage.get(0).getKeyInfo().getKeyName());
+        assertEquals(directory + "/foo3", secondPage.get(1).getKeyInfo().getKeyName());
+
+        final OmKeyArgs rootPrefixArgs = args.toBuilder()
+            .setListPrefix("stsCursorRoot")
+            .build();
+        // This cursor resolves inside otherDirectory, so it must not be clamped to the bucket root.
+        assertThat(reader.listStatusLight(rootPrefixArgs, false, otherDirectory + "/entry", 2, false)).isEmpty();
+      } finally {
+        OzoneManager.setStsTokenIdentifier(null);
+        OzoneManager.setS3Auth(null);
+      }
+    } finally {
+      testBucket.deleteDirectory("/" + directory, true);
+      testBucket.deleteDirectory("/" + otherDirectory, true);
+      testBucket.deleteKey("/stsCursorRoot1");
+    }
   }
 
   private static Stream<Arguments> sortedListStatusParametersSource() {
