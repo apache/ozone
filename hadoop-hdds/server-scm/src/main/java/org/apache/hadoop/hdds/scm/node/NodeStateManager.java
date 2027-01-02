@@ -28,6 +28,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import java.io.Closeable;
+import java.time.Clock;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -60,9 +61,9 @@ import org.apache.hadoop.hdds.scm.pipeline.PipelineID;
 import org.apache.hadoop.hdds.server.events.Event;
 import org.apache.hadoop.hdds.server.events.EventPublisher;
 import org.apache.hadoop.hdds.utils.HddsServerUtil;
+import org.apache.hadoop.hdds.utils.SlidingWindow;
 import org.apache.hadoop.ozone.common.statemachine.InvalidStateTransitionException;
 import org.apache.hadoop.ozone.common.statemachine.StateMachine;
-import org.apache.hadoop.util.Time;
 import org.apache.hadoop.util.concurrent.HadoopScheduledThreadPoolExecutor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -130,6 +131,11 @@ public class NodeStateManager implements Runnable, Closeable {
   private final long containerRollIntervalMs;
 
   /**
+   * Source of heartbeat and health check timestamps.
+   */
+  private final Clock clock;
+
+  /**
    * A gap between two health checks of at least this long is handled as an SCM pause.
    */
   private final long pauseThresholdMs;
@@ -175,6 +181,18 @@ public class NodeStateManager implements Runnable, Closeable {
                           EventPublisher eventPublisher,
                           NetworkTopology clusterMap,
                           SCMContext scmContext) {
+    this(conf, eventPublisher, clusterMap, scmContext, new SlidingWindow.MonotonicClock());
+  }
+
+  /**
+   * Constructs a NodeStateManager which reads heartbeat and health check timestamps from the given clock.
+   */
+  public NodeStateManager(ConfigurationSource conf,
+                          EventPublisher eventPublisher,
+                          NetworkTopology clusterMap,
+                          SCMContext scmContext,
+                          Clock clock) {
+    this.clock = clock;
     this.nodeStateMap = new NodeStateMap();
     this.node2PipelineMap = new Node2PipelineMap();
     this.eventPublisher = eventPublisher;
@@ -210,7 +228,7 @@ public class NodeStateManager implements Runnable, Closeable {
     executorService = executor;
 
     skippedHealthChecks = 0;
-    lastHealthCheck = Time.monotonicNow();
+    lastHealthCheck = clock.millis();
     skipHealthChecksUntil = lastHealthCheck;
     checkPaused = false; // accessed only from test functions
 
@@ -282,7 +300,7 @@ public class NodeStateManager implements Runnable, Closeable {
 
   private DatanodeInfo newDatanodeInfo(DatanodeDetails datanode, DatanodeVersionProto versionInfo) {
     final NodeStatus status = newNodeStatus(datanode);
-    return new DatanodeInfo(datanode, status, versionInfo, containerRollIntervalMs);
+    return new DatanodeInfo(datanode, status, versionInfo, containerRollIntervalMs, clock);
   }
 
   /**
@@ -693,7 +711,7 @@ public class NodeStateManager implements Runnable, Closeable {
   public void run() {
 
     // One clock reading for the pause check and the health deadlines, so that a pause between them is not missed.
-    final long now = Time.monotonicNow();
+    final long now = clock.millis();
     if (shouldSkipCheck(now)) {
       skippedHealthChecks++;
     } else {
@@ -730,7 +748,7 @@ public class NodeStateManager implements Runnable, Closeable {
 
   @VisibleForTesting
   public void checkNodesHealth() {
-    checkNodesHealth(Time.monotonicNow());
+    checkNodesHealth(clock.millis());
   }
 
   private void checkNodesHealth(long processingStartTime) {
@@ -809,7 +827,7 @@ public class NodeStateManager implements Runnable, Closeable {
       // the node entry after we got the list of UUIDs.
       LOG.error("Inconsistent NodeStateMap! {}", nodeStateMap);
     }
-    long processingEndTime = Time.monotonicNow();
+    long processingEndTime = clock.millis();
     //If we have taken too much time for HB processing, log that information.
     if ((processingEndTime - processingStartTime) >
         heartbeatCheckerIntervalMs) {

@@ -23,6 +23,7 @@ import static org.apache.hadoop.hdds.protocol.DatanodeDetails.Port.Name.RATIS_DA
 import java.io.IOException;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Supplier;
 import org.apache.hadoop.hdds.client.ChainedReplicationConfig;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.protocol.DatanodeDetails;
@@ -52,8 +53,9 @@ public class ChainedPipelineProvider extends NCopyPipelineProvider<ChainedReplic
                                  ConfigurationSource conf,
                                  EventPublisher eventPublisher,
                                  SCMContext scmContext,
-                                 ScmVersionManager versionManager) {
-    super(ReplicationType.CHAINED, nodeManager, stateManager, conf, eventPublisher, scmContext);
+                                 ScmVersionManager versionManager,
+                                 Supplier<PipelineID> pipelineIdGenerator) {
+    super(ReplicationType.CHAINED, nodeManager, stateManager, conf, eventPublisher, scmContext, pipelineIdGenerator);
     this.versionManager = Objects.requireNonNull(versionManager, "versionManager == null");
   }
 
