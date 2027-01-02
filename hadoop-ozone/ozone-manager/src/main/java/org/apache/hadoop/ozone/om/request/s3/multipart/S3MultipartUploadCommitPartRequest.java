@@ -342,7 +342,7 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
           omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);
 
       omClientResponse =
-          getOmClientResponse(ozoneManager, keyVersionsToDeleteMap, openKey,
+          getOmClientResponse(keyVersionsToDeleteMap, openKey,
               omKeyInfo, multipartKey, multipartKeyInfo, multipartPartKey,
               multipartPartInfo, omResponse.build(),
               omBucketInfo.copyObject(), bucketId);
@@ -352,7 +352,7 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
       result = Result.FAILURE;
       exception = ex;
       omClientResponse =
-          getOmClientResponse(ozoneManager, null, openKey,
+          getOmClientResponse(null, openKey,
               omKeyInfo, multipartKey, multipartKeyInfo, null,
               null,
               createErrorOMResponse(omResponse, exception), copyBucketInfo, bucketId);
@@ -381,7 +381,7 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
 
   @SuppressWarnings("checkstyle:ParameterNumber")
   protected S3MultipartUploadCommitPartResponse getOmClientResponse(
-      OzoneManager ozoneManager, Map<String, RepeatedOmKeyInfo> keyToDeleteMap,
+      Map<String, RepeatedOmKeyInfo> keyToDeleteMap,
       String openKey, OmKeyInfo omKeyInfo, String multipartKey,
       OmMultipartKeyInfo multipartKeyInfo, OmMultipartPartKey multipartPartKey,
       OmMultipartPartInfo multipartPartInfo, OMResponse build,

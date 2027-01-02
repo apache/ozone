@@ -225,7 +225,7 @@ public class S3MultipartUploadAbortRequest extends OMKeyRequest {
       omMetadataManager.getBucketTable().addCacheEntry(
           omMetadataManager.getBucketKey(volumeName, bucketName), omBucketInfo, trxnLogIndex);
 
-      omClientResponse = getOmClientResponse(ozoneManager, multipartKeyInfo,
+      omClientResponse = getOmClientResponse(multipartKeyInfo,
           multipartKey, multipartOpenKey, omResponse, omBucketInfo,
           partsKeyInfoToDelete, partsTableKeysToDelete);
 
@@ -276,8 +276,7 @@ public class S3MultipartUploadAbortRequest extends OMKeyRequest {
             exception), getBucketLayout());
   }
 
-  @SuppressWarnings("checkstyle:ParameterNumber")
-  protected OMClientResponse getOmClientResponse(OzoneManager ozoneManager,
+  protected OMClientResponse getOmClientResponse(
       OmMultipartKeyInfo multipartKeyInfo, String multipartKey,
       String multipartOpenKey, OMResponse.Builder omResponse,
       OmBucketInfo omBucketInfo, List<OmKeyInfo> partsKeyInfoToDelete,

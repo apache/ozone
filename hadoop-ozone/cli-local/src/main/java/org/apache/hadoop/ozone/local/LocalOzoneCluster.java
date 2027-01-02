@@ -482,7 +482,9 @@ public final class LocalOzoneCluster implements LocalOzoneRuntime {
     // datanode registration and safe-mode exit.
     setLocalOverrideDuration(conf, HDDS_HEARTBEAT_INTERVAL, "1s");
     setLocalOverride(conf, HDDS_SCM_SAFEMODE_PIPELINE_CREATION, false);
-    setLocalOverride(conf, HDDS_SCM_SAFEMODE_MIN_DATANODE, config.getDatanodes());
+    // STAND_ALONE/ONE needs one datanode. A minimum of three or more also makes SCM require RATIS/THREE
+    // pipelines, which this runtime does not create. Readiness still waits for every configured datanode.
+    setLocalOverride(conf, HDDS_SCM_SAFEMODE_MIN_DATANODE, 1);
     setLocalOverrideDuration(conf, OZONE_OM_RATIS_MINIMUM_TIMEOUT_KEY,
         LOCAL_RATIS_RPC_TIMEOUT_SECONDS + "s");
     setLocalOverrideDuration(conf, HDDS_SCM_WAIT_TIME_AFTER_SAFE_MODE_EXIT, "3s");
@@ -1010,7 +1012,7 @@ public final class LocalOzoneCluster implements LocalOzoneRuntime {
     }
   }
 
-  private String clusterReadinessBlocker() {
+  String clusterReadinessBlocker() {
     if (!scm.checkLeader()) {
       return "SCM has no Ratis leader yet";
     }

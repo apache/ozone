@@ -25,6 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.hadoop.ipc_.ProtobufHelper;
 import org.apache.hadoop.ipc_.RPC;
 import org.apache.hadoop.ipc_.Server;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseLeaderUnknownException;
+import org.apache.hadoop.ozone.om.exceptions.OMLocalLeaseReadException;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OMGrpcError;
 import org.apache.hadoop.ozone.om.protocolPB.grpc.OzoneManagerServiceGrpcBinding;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
@@ -114,9 +116,15 @@ public class OzoneManagerServiceGrpc implements BindableService {
           submitRequest(NULL_RPC_CONTROLLER, request);
       responseObserver.onNext(omResponse);
     } catch (Throwable e) {
-      LOG.error("Failed to submit request", e);
       Throwable omException =
           e instanceof ServiceException ? ProtobufHelper.getRemoteException((ServiceException) e) : e;
+      if (omException instanceof OMLocalLeaseReadException
+          || omException instanceof OMLocalLeaseLeaderUnknownException) {
+        // A follower is expected to reject LOCAL_LEASE reads, e.g. while it lags behind the leader.
+        LOG.debug("Rejected LOCAL_LEASE read", e);
+      } else {
+        LOG.error("Failed to submit request", e);
+      }
       responseObserver.onError(OMGrpcError.toStatusRuntimeException(omException));
       return;
     }

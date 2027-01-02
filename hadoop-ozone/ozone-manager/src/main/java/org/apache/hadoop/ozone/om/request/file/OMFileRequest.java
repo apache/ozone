@@ -924,17 +924,17 @@ public final class OMFileRequest {
     return hasChildren(omKeyInfo, metaMgr, Collections.emptySet());
   }
 
-  /** Checks an FSO directory using the batch's cached children and the DB. */
+  /** Checks an FSO directory using the batch's cached children and the DB, ignoring deletedPaths in the DB. */
   public static boolean hasChildren(OmKeyInfo omKeyInfo, OMMetadataManager metaMgr, long volumeId, long bucketId,
-      Map<Long, Set<Long>> cachedChildren) throws IOException {
+      Map<Long, Set<Long>> cachedChildren, Set<String> deletedPaths) throws IOException {
     final long objectId = omKeyInfo.getObjectID();
     final Set<Long> children = cachedChildren.get(objectId);
     if (children != null && !children.isEmpty()) {
       return true;
     }
     final String seekInDB = metaMgr.getOzonePathKey(volumeId, bucketId, objectId, "");
-    return hasSubDirectoryInDB(metaMgr.getDirectoryTable(), seekInDB, objectId, Collections.emptySet())
-        || hasSubFileInDB(metaMgr.getFileTable(), seekInDB, objectId, Collections.emptySet());
+    return hasSubDirectoryInDB(metaMgr.getDirectoryTable(), seekInDB, objectId, deletedPaths)
+        || hasSubFileInDB(metaMgr.getFileTable(), seekInDB, objectId, deletedPaths);
   }
 
   /** Ignore FSO paths already deleted by earlier entries in the batch but still visible in the cache and DB. */
