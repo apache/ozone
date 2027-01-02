@@ -105,6 +105,7 @@ final class ObjectCopy {
       final String volumeName = destinationBucket.getVolumeName();
       final OzoneKeyDetails sourceKeyDetails = endpoint.runWithS3ActionString(
           "GetObject", () -> endpoint.getClientProtocol().getKeyDetails(volumeName, sourceBucket, sourceKey));
+      endpoint.validateFileKey(sourceKey, sourceKeyDetails);
       // Metadata directive is read up front: a self-copy is legal when metadata
       // is being replaced (x-amz-metadata-directive: REPLACE).
       final String metadataCopyDirective =

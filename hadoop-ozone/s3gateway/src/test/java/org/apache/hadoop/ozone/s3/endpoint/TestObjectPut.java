@@ -1129,6 +1129,21 @@ class TestObjectPut {
   }
 
   @Test
+  void testCopySourceWithoutSlashCannotMatchDirectoryMarker() throws Exception {
+    fsoBucket.createDirectory("dir/");
+    OzoneKeyDetails marker = fsoBucket.getKey("dir/");
+    String etag = OzoneConsts.EMPTY_OBJECT_ETAG;
+    marker.getMetadata().put(OzoneConsts.ETAG, etag);
+    ClientProtocol protocol = spy(objectEndpoint.getClientProtocol());
+    doReturn(marker).when(protocol).getKeyDetails(fsoBucket.getVolumeName(), FSO_BUCKET_NAME, "dir");
+    doReturn(protocol).when(objectEndpoint).getClientProtocol();
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(FSO_BUCKET_NAME + "/dir");
+    when(headers.getHeaderString(S3Consts.COPY_SOURCE_IF_MATCH)).thenReturn("\"" + etag + "\"");
+
+    assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
+  }
+
+  @Test
   void testCopyObjectWithSourceIfMatchSuccess() throws Exception {
     assertSucceeds(() -> putObject(CONTENT));
     OzoneKeyDetails sourceKey = bucket.getKey(KEY_NAME);
@@ -1283,13 +1298,22 @@ class TestObjectPut {
         bucket.getKey(KEY_NAME).getReplicationConfig());
   }
 
-  @Test
-  void testDirectoryCreation() throws Exception {
+  @ParameterizedTest
+  @CsvSource({"RENAME_KEY_REJECTS_NON_FSO, false", "S3_DIRECTORY_MARKER, true"})
+  void testDirectoryCreation(OzoneManagerVersion version, boolean expectETag) throws Exception {
     // GIVEN
     final String path = "dir/";
+    ClientProtocol protocol = spy(objectEndpoint.getClientProtocol());
+    when(protocol.getOmVersion()).thenReturn(version);
+    doReturn(protocol).when(objectEndpoint).getClientProtocol();
+    objectEndpoint.init();
 
     // WHEN
-    assertSucceeds(() -> putDir(objectEndpoint, fsoBucket.getName(), path));
+    try (Response response = putDir(objectEndpoint, fsoBucket.getName(), path)) {
+      assertEquals(HttpStatus.SC_OK, response.getStatus());
+      String expected = expectETag ? "\"d41d8cd98f00b204e9800998ecf8427e\"" : null;
+      assertEquals(expected, response.getHeaderString(HttpHeaders.ETAG));
+    }
 
     // THEN
     OzoneKeyDetails key = fsoBucket.getKey(path);

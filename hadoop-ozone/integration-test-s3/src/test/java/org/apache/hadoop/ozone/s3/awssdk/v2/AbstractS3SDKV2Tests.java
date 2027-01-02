@@ -584,6 +584,33 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
+  public void testFsoDirectoryMarkerPut() throws Exception {
+    String bucketName = getBucketName();
+    String implicitDir = "parent/implicit/";
+    String fileKey = implicitDir + "file";
+    String emptyETag = "d41d8cd98f00b204e9800998ecf8427e";
+    createFsoBucket(bucketName);
+    s3Client.putObject(b -> b.bucket(bucketName).key(fileKey), RequestBody.fromString("data"));
+
+    try (OzoneClient client = cluster.newClient()) {
+      OzoneBucket bucket = client.getObjectStore().getS3Bucket(bucketName);
+      bucket.createDirectory("mkdir/");
+      assertThat(bucket.getFileStatus("mkdir").getKeyInfo().getMetadata()).doesNotContainKey(OzoneConsts.ETAG);
+      assertThat(bucket.getFileStatus(implicitDir).getKeyInfo().getMetadata()).doesNotContainKey(OzoneConsts.ETAG);
+
+      // Create a new marker, mark existing directories and repeat a PUT on an already marked directory.
+      for (String key : Arrays.asList("new/marker/", "mkdir/", implicitDir, implicitDir)) {
+        PutObjectResponse response = s3Client.putObject(b -> b.bucket(bucketName).key(key), RequestBody.empty());
+        assertEquals("\"" + emptyETag + "\"", response.eTag());
+        assertThat(bucket.getFileStatus(key).getKeyInfo().getMetadata()).containsEntry(OzoneConsts.ETAG, emptyETag);
+      }
+      assertThat(bucket.getFileStatus("new").getKeyInfo().getMetadata()).doesNotContainKey(OzoneConsts.ETAG);
+      assertThat(bucket.getFileStatus("parent").getKeyInfo().getMetadata()).doesNotContainKey(OzoneConsts.ETAG);
+      assertEquals("data", s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(fileKey)).asUtf8String());
+    }
+  }
+
+  @Test
   public void testFsoDirectoryContentType() throws Exception {
     final String bucketName = getBucketName();
     final String fileKey = "implicit/file";
@@ -1127,6 +1154,71 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertEquals("NoSuchUpload", exception.awsErrorDetails().errorCode());
     HeadObjectResponse headObjectResponse = s3Client.headObject(b -> b.bucket(bucketName).key(keyName));
     assertEquals(putResponse.eTag(), headObjectResponse.eTag());
+  }
+
+  @Test
+  public void testFsoDirectoryMarkerReads() throws Exception {
+    String bucket = getBucketName();
+    createFsoBucket(bucket);
+    String key = "parent/dir/";
+    String etag = s3Client.putObject(b -> b.bucket(bucket).key(key), RequestBody.empty()).eTag();
+    HeadObjectResponse head = s3Client.headObject(b -> b.bucket(bucket).key(key).ifMatch(etag));
+    GetObjectResponse get = s3Client.getObjectAsBytes(b -> b.bucket(bucket).key(key).ifMatch(etag)).response();
+    assertEquals(etag, head.eTag());
+    assertEquals(etag, get.eTag());
+    assertNull(s3Client.headObject(b -> b.bucket(bucket).key("parent/")).eTag());
+    assertNull(s3Client.getObjectAsBytes(b -> b.bucket(bucket).key("parent/")).response().eTag());
+    assertEquals(304, assertThrows(S3Exception.class, () ->
+        s3Client.headObject(b -> b.bucket(bucket).key(key).ifNoneMatch(etag))).statusCode());
+    assertEquals(304, assertThrows(S3Exception.class, () ->
+        s3Client.getObjectAsBytes(b -> b.bucket(bucket).key(key).ifNoneMatch(etag))).statusCode());
+  }
+
+  @Test
+  public void testFsoDirectoryMarkerListings() throws Exception {
+    String bucket = getBucketName();
+    createFsoBucket(bucket);
+    String key = "parent/dir/";
+    String etag = s3Client.putObject(b -> b.bucket(bucket).key(key), RequestBody.empty()).eTag();
+    assertThat(s3Client.listObjectsV2(b -> b.bucket(bucket)).contents()).extracting(S3Object::key, S3Object::eTag)
+        .containsExactly(tuple("parent/", null), tuple(key, etag));
+    assertThat(s3Client.listObjectsV2(b -> b.bucket(bucket).prefix(key)).contents())
+        .extracting(S3Object::key, S3Object::eTag).containsExactly(tuple(key, etag));
+  }
+
+  @Test
+  public void testCopyFsoDirectoryMarker() throws Exception {
+    String bucket = getBucketName();
+    createFsoBucket(bucket);
+    String etag = s3Client.putObject(b -> b.bucket(bucket).key("dir/"), RequestBody.empty()).eTag();
+    CopyObjectRequest request = CopyObjectRequest.builder().sourceBucket(bucket).sourceKey("dir/")
+        .destinationBucket(bucket).destinationKey("copy").build();
+    assertEquals(412, assertThrows(S3Exception.class, () ->
+        s3Client.copyObject(request.toBuilder().copySourceIfNoneMatch(etag).build())).statusCode());
+    assertEquals(404, assertThrows(S3Exception.class, () ->
+        s3Client.copyObject(request.toBuilder().sourceKey("dir").copySourceIfMatch(etag).build())).statusCode());
+    CopyObjectResponse copy = s3Client.copyObject(request.toBuilder().copySourceIfMatch(etag).build());
+    assertEquals(etag, copy.copyObjectResult().eTag());
+  }
+
+  @Test
+  public void testUploadPartCopyFsoDirectoryMarker() throws Exception {
+    String bucket = getBucketName();
+    createFsoBucket(bucket);
+    String etag = s3Client.putObject(b -> b.bucket(bucket).key("dir/"), RequestBody.empty()).eTag();
+    String uploadId = s3Client.createMultipartUpload(b -> b.bucket(bucket).key("copy")).uploadId();
+    try {
+      UploadPartCopyRequest request = UploadPartCopyRequest.builder().sourceBucket(bucket).sourceKey("dir/")
+          .destinationBucket(bucket).destinationKey("copy").uploadId(uploadId).partNumber(1).build();
+      assertEquals(412, assertThrows(S3Exception.class, () ->
+          s3Client.uploadPartCopy(request.toBuilder().copySourceIfNoneMatch(etag).build())).statusCode());
+      assertEquals(404, assertThrows(S3Exception.class, () ->
+          s3Client.uploadPartCopy(request.toBuilder().sourceKey("dir").copySourceIfMatch(etag).build())).statusCode());
+      UploadPartCopyResponse copy = s3Client.uploadPartCopy(request.toBuilder().copySourceIfMatch(etag).build());
+      assertEquals(etag, copy.copyPartResult().eTag());
+    } finally {
+      s3Client.abortMultipartUpload(b -> b.bucket(bucket).key("copy").uploadId(uploadId));
+    }
   }
 
   @Test
