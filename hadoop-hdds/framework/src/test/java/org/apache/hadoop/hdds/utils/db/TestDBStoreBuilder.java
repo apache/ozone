@@ -30,17 +30,21 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Collectors;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedColumnFamilyOptions;
+import org.apache.hadoop.hdds.utils.db.managed.ManagedCompactRangeOptions;
 import org.apache.ozone.test.GenericTestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.rocksdb.TableProperties;
@@ -150,6 +154,74 @@ public class TestDBStoreBuilder {
     IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
         () -> DBStoreBuilder.newBuilder(conf).setName("deletions.db").setPath(tempDir).build());
     assertThat(exception).hasMessageContaining("hadoop.hdds.db.rocksdb.compaction.deletion.ratio");
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+      "'', '', Snappy, Snappy",
+      "NONE, '', NoCompression, NoCompression",
+      "SNAPPY, LZ4, Snappy, LZ4",
+      "LZ4, ZSTD:3, LZ4, ZSTD",
+      "ZSTD:1, NONE, ZSTD, NoCompression"})
+  public void testCompression(String compression, String bottommost, String expected, String expectedBottommost,
+      @TempDir Path tempDir) throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    if (!compression.isEmpty()) {
+      conf.set("hadoop.hdds.db.rocksdb.compression", compression);
+      conf.set("hadoop.hdds.db.rocksdb.bottommost.compression", bottommost);
+    }
+    try (RDBStore store = DBStoreBuilder.newBuilder(conf).setName("compression.db")
+        .setPath(tempDir).addTable("test").addTable("ingested").build()) {
+      Table<byte[], byte[]> table = store.getTable("test");
+      byte[] key = StringCodec.get().toPersistedFormat("key");
+      table.put(key, new byte[1000]);
+      store.flushDB();
+      assertThat(compressionNames(store, "test")).containsExactly(expected);
+      try (ManagedCompactRangeOptions options = new ManagedCompactRangeOptions()) {
+        options.setBottommostLevelCompaction(ManagedCompactRangeOptions.BottommostLevelCompaction.kForce);
+        store.compactTable("test", options);
+      }
+      assertThat(compressionNames(store, "test")).containsExactly(expectedBottommost);
+
+      File exported = tempDir.resolve("exported.sst").toFile();
+      table.dumpToFileWithPrefix(exported, null);
+      store.getTable("ingested").loadFromFile(exported);
+      assertThat(compressionNames(store, "ingested")).containsExactly(expectedBottommost);
+      assertArrayEquals(new byte[1000], store.getTable("ingested").get(key));
+    }
+  }
+
+  @Test
+  public void testCompressionLevel(@TempDir Path tempDir) throws Exception {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set("hadoop.hdds.db.rocksdb.compression", "ZSTD:1");
+    conf.set("hadoop.hdds.db.rocksdb.bottommost.compression", "ZSTD:19");
+    try (RDBStore store = DBStoreBuilder.newBuilder(conf).setName("compression.db")
+        .setPath(tempDir).addTable("test").build()) {
+      File[] files = store.getDbLocation().listFiles((dir, name) -> name.startsWith("OPTIONS-"));
+      assertThat(files).isNotEmpty();
+      assertThat(files[0]).content()
+          .containsPattern("\\n  compression_opts=\\{[^}]*\\blevel=1;")
+          .containsPattern("\\n  bottommost_compression_opts=\\{[^}]*\\blevel=19;")
+          .containsPattern("\\n  bottommost_compression_opts=\\{[^}]*\\benabled=true;");
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "GZIP", "snappy", "LZ4:3", "ZSTD:", "ZSTD:0", "ZSTD:23"})
+  public void testInvalidCompression(String compression, @TempDir Path tempDir) {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set("hadoop.hdds.db.rocksdb.compression", compression);
+    IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+        () -> DBStoreBuilder.newBuilder(conf).setName("compression.db").setPath(tempDir).build());
+    assertThat(exception).hasMessageContaining("hadoop.hdds.db.rocksdb.compression")
+        .hasMessageContaining("'" + compression + "'");
+  }
+
+  private static List<String> compressionNames(RDBStore store, String table) throws Exception {
+    return store.getDb().getManagedRocksDb().get()
+        .getPropertiesOfAllTables(store.getDb().getColumnFamily(table).getHandle()).values().stream()
+        .map(TableProperties::getCompressionName).collect(Collectors.toList());
   }
 
   private static void writeThenDelete(RDBStore store, Table<byte[], byte[]> table) throws Exception {

@@ -88,6 +88,7 @@ import org.apache.hadoop.hdds.utils.db.CodecRegistry;
 import org.apache.hadoop.hdds.utils.db.DBCheckpoint;
 import org.apache.hadoop.hdds.utils.db.RDBStore;
 import org.apache.hadoop.hdds.utils.db.RocksDBCheckpoint;
+import org.apache.hadoop.hdds.utils.db.RocksDBConfiguration;
 import org.apache.hadoop.hdds.utils.db.RocksDatabase;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.TableIterator;
@@ -185,6 +186,8 @@ public final class OmSnapshotManager implements AutoCloseable {
     // Pin format_version like DBProfile does, so db.snapdiff stays readable after a downgrade.
     this.columnFamilyOptions.setTableFormatConfig(
         new ManagedBlockBasedTableConfig().setFormatVersion(ManagedBlockBasedTableConfig.FORMAT_VERSION));
+    ozoneManager.getConfiguration().getObject(RocksDBConfiguration.class).getCompression()
+        .applyTo(columnFamilyOptions);
     this.columnFamilyDescriptors = new ArrayList<>();
     this.columnFamilyHandles = new ArrayList<>();
     CodecRegistry codecRegistry = createCodecRegistryForSnapDiff();

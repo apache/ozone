@@ -49,6 +49,7 @@ import org.apache.hadoop.hdds.utils.db.managed.ManagedDBOptions;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedStatistics;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedTransactionLogIterator;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedWriteOptions;
+import org.apache.hadoop.hdds.utils.db.managed.RocksDBCompression;
 import org.apache.ozone.rocksdiff.RocksDBCheckpointDiffer;
 import org.apache.ozone.rocksdiff.RocksDBCheckpointDiffer.RocksDBCheckpointDifferHolder;
 import org.apache.ratis.util.UncheckedAutoCloseable;
@@ -78,6 +79,7 @@ public class RDBStore implements DBStore {
   private final ManagedDBOptions dbOptions;
   private final ManagedStatistics statistics;
   private final boolean readOnly;
+  private final RocksDBCompression compression;
 
   @SuppressWarnings("parameternumber")
   RDBStore(File dbFile, ManagedDBOptions dbOptions, ManagedStatistics statistics,
@@ -88,7 +90,8 @@ public class RDBStore implements DBStore {
                   long maxDbUpdatesSizeThreshold,
                   boolean createCheckpointDirs,
                   ConfigurationSource configuration,
-                  boolean enableRocksDBMetrics)
+                  boolean enableRocksDBMetrics,
+                  RocksDBCompression compression)
       throws RocksDatabaseException {
     Objects.requireNonNull(dbFile, "DB file location cannot be null");
     Objects.requireNonNull(families, "families == null");
@@ -97,6 +100,7 @@ public class RDBStore implements DBStore {
     dbLocation = dbFile;
     this.dbOptions = dbOptions;
     this.statistics = statistics;
+    this.compression = compression;
 
     try {
       if (enableCompactionDag) {
@@ -288,7 +292,7 @@ public class RDBStore implements DBStore {
     if (handle == null) {
       throw new RocksDatabaseException("No such table in this DB. TableName : " + name);
     }
-    return new RDBTable(this.db, handle, rdbMetrics);
+    return new RDBTable(this.db, handle, rdbMetrics, compression);
   }
 
   @Override
@@ -302,7 +306,7 @@ public class RDBStore implements DBStore {
   public List<Table<?, ?>> listTables() {
     final List<Table<?, ?>> returnList = new ArrayList<>();
     for (ColumnFamily family : getColumnFamilies()) {
-      returnList.add(new RDBTable(db, family, rdbMetrics));
+      returnList.add(new RDBTable(db, family, rdbMetrics, compression));
     }
     return returnList;
   }

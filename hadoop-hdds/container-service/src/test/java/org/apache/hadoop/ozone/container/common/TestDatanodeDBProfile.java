@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.container.common;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -34,7 +35,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-/** Tests deletion-triggered compaction in datanode container DB profiles. */
+/** Tests deletion-triggered compaction and compression in datanode container DB profiles. */
 public class TestDatanodeDBProfile {
 
   @ParameterizedTest
@@ -43,6 +44,7 @@ public class TestDatanodeDBProfile {
     OzoneConfiguration conf = new OzoneConfiguration();
     conf.setEnum(HddsConfigKeys.HDDS_DB_PROFILE, profile);
     conf.setDouble("hadoop.hdds.db.rocksdb.compaction.deletion.ratio", 0.5);
+    conf.set("hadoop.hdds.db.rocksdb.compression", "LZ4");
     DatanodeStore datanodeStore = schema == 2
         ? new DatanodeStoreSchemaTwoImpl(conf, tempDir.resolve("container.db").toString(), false)
         : new DatanodeStoreSchemaThreeImpl(conf, tempDir.resolve("container.db").toString(), false);
@@ -66,6 +68,9 @@ public class TestDatanodeDBProfile {
           throw new IllegalStateException(e);
         }
       }, 100, 10000);
+      assertThat(store.getDb().getManagedRocksDb().get()
+          .getPropertiesOfAllTables(store.getDb().getColumnFamily(table.getName()).getHandle()).values())
+          .isNotEmpty().allMatch(properties -> "LZ4".equals(properties.getCompressionName()));
       for (int i = 0; i < 750; i++) {
         assertNull(table.get(String.format("%020d", i)));
       }

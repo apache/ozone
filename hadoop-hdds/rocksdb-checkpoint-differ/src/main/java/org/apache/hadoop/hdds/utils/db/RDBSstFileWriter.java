@@ -25,6 +25,7 @@ import org.apache.hadoop.hdds.utils.db.managed.ManagedDirectSlice;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedEnvOptions;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedOptions;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedSstFileWriter;
+import org.apache.hadoop.hdds.utils.db.managed.RocksDBCompression;
 import org.rocksdb.RocksDBException;
 
 /**
@@ -40,10 +41,15 @@ public class RDBSstFileWriter implements Closeable {
   private final ManagedBlockBasedTableConfig tableConfig = new ManagedBlockBasedTableConfig();
 
   public RDBSstFileWriter(File externalFile) throws RocksDatabaseException {
+    this(externalFile, RocksDBCompression.SNAPPY);
+  }
+
+  public RDBSstFileWriter(File externalFile, RocksDBCompression compression) throws RocksDatabaseException {
     // Pin the SST format version so files written here (e.g. snapshot defrag
     // ingest) stay readable if Ozone is downgraded before finalization.
     tableConfig.setFormatVersion(ManagedBlockBasedTableConfig.FORMAT_VERSION);
     emptyOption.setTableFormatConfig(tableConfig);
+    compression.applyTo(emptyOption);
     this.sstFileWriter = new ManagedSstFileWriter(emptyEnvOptions, emptyOption);
     this.keyCounter = new AtomicLong(0);
     this.sstFile = externalFile;

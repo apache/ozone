@@ -53,6 +53,7 @@ import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedColumnFamilyOptions;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedDBOptions;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedWriteOptions;
+import org.apache.hadoop.hdds.utils.db.managed.RocksDBCompression;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -100,7 +101,7 @@ public class TestRDBStore {
       throws IOException {
     return new RDBStore(dbFile, options, null, new ManagedWriteOptions(), families,
         false, null, false, null,
-        maxDbUpdatesSizeThreshold, true, null, true);
+        maxDbUpdatesSizeThreshold, true, null, true, RocksDBCompression.SNAPPY);
   }
 
   @BeforeEach
@@ -393,7 +394,7 @@ public class TestRDBStore {
     tableConfigs.add(new TableConfig(families.get(0), new ManagedColumnFamilyOptions()));
 
     try (RDBStore store = new RDBStore(tempDir, dbOptions, null, writeOptions, tableConfigs, false, null, false, null,
-        MAX_DB_UPDATES_SIZE_THRESHOLD, true, null, false)) {
+        MAX_DB_UPDATES_SIZE_THRESHOLD, true, null, false, RocksDBCompression.SNAPPY)) {
       final RDBTable table = store.getTable(families.get(0));
       final byte[] key = getBytesUtf16("Key1");
       final byte[] endKey = getBytesUtf16("Key2");

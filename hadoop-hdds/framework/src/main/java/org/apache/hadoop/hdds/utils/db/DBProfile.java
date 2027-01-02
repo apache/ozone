@@ -44,12 +44,13 @@ public enum DBProfile {
     }
 
     @Override
-    public ManagedColumnFamilyOptions getColumnFamilyOptions(double deletionRatio) {
+    public ManagedColumnFamilyOptions getColumnFamilyOptions(RocksDBConfiguration conf) {
       // Write Buffer Size -- set to 128 MB
       final long writeBufferSize = toLong(StorageUnit.MB.toBytes(128));
 
       ManagedColumnFamilyOptions managedColumnFamilyOptions =
-          ManagedColumnFamilyOptions.withDeletionRatio(deletionRatio);
+          ManagedColumnFamilyOptions.withDeletionRatio(conf.getCompactionDeletionRatio());
+      conf.getCompression().applyTo(managedColumnFamilyOptions);
 
       managedColumnFamilyOptions.setLevelCompactionDynamicLevelBytes(true)
           .setWriteBufferSize(writeBufferSize)
@@ -109,8 +110,8 @@ public enum DBProfile {
     }
 
     @Override
-    public ManagedColumnFamilyOptions getColumnFamilyOptions(double deletionRatio) {
-      ManagedColumnFamilyOptions cfOptions = SSD.getColumnFamilyOptions(deletionRatio);
+    public ManagedColumnFamilyOptions getColumnFamilyOptions(RocksDBConfiguration conf) {
+      ManagedColumnFamilyOptions cfOptions = SSD.getColumnFamilyOptions(conf);
       cfOptions.setCompactionStyle(CompactionStyle.LEVEL);
       return cfOptions;
     }
@@ -133,8 +134,8 @@ public enum DBProfile {
     }
 
     @Override
-    public ManagedColumnFamilyOptions getColumnFamilyOptions(double deletionRatio) {
-      ManagedColumnFamilyOptions cfOptions = SSD.getColumnFamilyOptions(deletionRatio);
+    public ManagedColumnFamilyOptions getColumnFamilyOptions(RocksDBConfiguration conf) {
+      ManagedColumnFamilyOptions cfOptions = SSD.getColumnFamilyOptions(conf);
       cfOptions.setCompactionStyle(CompactionStyle.LEVEL);
       cfOptions.setDisableAutoCompactions(true);
       return cfOptions;
@@ -154,10 +155,10 @@ public enum DBProfile {
   public abstract ManagedDBOptions getDBOptions();
 
   public ManagedColumnFamilyOptions getColumnFamilyOptions() {
-    return getColumnFamilyOptions(0);
+    return getColumnFamilyOptions(new RocksDBConfiguration());
   }
 
-  public abstract ManagedColumnFamilyOptions getColumnFamilyOptions(double deletionRatio);
+  public abstract ManagedColumnFamilyOptions getColumnFamilyOptions(RocksDBConfiguration conf);
 
   public abstract ManagedBlockBasedTableConfig getBlockBasedTableConfig();
 }

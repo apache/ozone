@@ -43,6 +43,7 @@ import org.apache.hadoop.hdds.utils.db.managed.ManagedEnvOptions;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedOptions;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedSlice;
 import org.apache.hadoop.hdds.utils.db.managed.ManagedSstFileWriter;
+import org.apache.hadoop.hdds.utils.db.managed.RocksDBCompression;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -50,6 +51,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Test for ManagedRawSSTFileReaderIterator.
@@ -60,11 +62,11 @@ class TestManagedRawSSTFileIterator {
   @TempDir
   private Path tempDir;
 
-  private File createSSTFileWithKeys(TreeMap<KeyType, String> keys) throws Exception {
+  private File createSSTFileWithKeys(TreeMap<KeyType, String> keys, RocksDBCompression compression) throws Exception {
     File file = Files.createFile(tempDir.resolve("tmp_sst_file.sst")).toFile();
     try (ManagedEnvOptions envOptions = new ManagedEnvOptions();
          ManagedOptions managedOptions = new ManagedOptions();
-         ManagedSstFileWriter sstFileWriter = new ManagedSstFileWriter(envOptions, managedOptions)) {
+         ManagedSstFileWriter sstFileWriter = newWriter(envOptions, managedOptions, compression)) {
       sstFileWriter.open(file.getAbsolutePath());
       for (Map.Entry<KeyType, String> entry : keys.entrySet()) {
         if (entry.getKey().type() == 0) {
@@ -77,6 +79,12 @@ class TestManagedRawSSTFileIterator {
       sstFileWriter.finish();
     }
     return file;
+  }
+
+  private static ManagedSstFileWriter newWriter(ManagedEnvOptions envOptions, ManagedOptions options,
+      RocksDBCompression compression) {
+    compression.applyTo(options);
+    return new ManagedSstFileWriter(envOptions, options);
   }
 
   private static Stream<Arguments> keyValueFormatArgs() {
@@ -115,7 +123,7 @@ class TestManagedRawSSTFileIterator {
         i -> new KeyType(String.format(keyFormat, i), i % 2),
         i -> i % 2 == 0 ? "" : String.format(valueFormat, i),
         (v1, v2) -> v2, TreeMap::new));
-    File file = createSSTFileWithKeys(keys);
+    File file = createSSTFileWithKeys(keys, RocksDBCompression.SNAPPY);
     try (ManagedOptions options = new ManagedOptions();
          ManagedRawSSTFileReader reader = new ManagedRawSSTFileReader(
              options, file.getAbsolutePath(), 2 * 1024 * 1024)) {
@@ -151,6 +159,27 @@ class TestManagedRawSSTFileIterator {
         }
       }
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"NONE", "SNAPPY", "LZ4", "ZSTD"})
+  public void testCompression(String compression) throws Exception {
+    TreeMap<KeyType, String> keys = IntStream.range(0, 1000).boxed().collect(Collectors.toMap(
+        i -> new KeyType(String.format("key%04d", i), 1), i -> String.format("%0100d", i),
+        (v1, v2) -> v2, TreeMap::new));
+    File file = createSSTFileWithKeys(keys, RocksDBCompression.parse(compression, ""));
+    TreeMap<KeyType, String> actual = new TreeMap<>();
+    try (ManagedOptions options = new ManagedOptions();
+         ManagedRawSSTFileReader reader = new ManagedRawSSTFileReader(options, file.getAbsolutePath(), 2 * 1024 * 1024);
+         ManagedRawSSTFileIterator<ManagedRawSSTFileIterator.KeyValue> iterator =
+             reader.newIterator(Function.identity(), null, null, IteratorType.KEY_AND_VALUE)) {
+      while (iterator.hasNext()) {
+        ManagedRawSSTFileIterator.KeyValue entry = iterator.next();
+        actual.put(new KeyType(StringCodec.get().fromCodecBuffer(entry.getKey()), entry.getType()),
+            StringCodec.get().fromCodecBuffer(entry.getValue()));
+      }
+    }
+    assertEquals(keys, actual);
   }
 
   /**
