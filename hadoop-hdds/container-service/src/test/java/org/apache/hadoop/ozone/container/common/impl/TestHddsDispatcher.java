@@ -33,7 +33,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyLong;
+import static org.mockito.Mockito.argThat;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -86,6 +88,7 @@ import org.apache.hadoop.ozone.container.ContainerTestHelper;
 import org.apache.hadoop.ozone.container.checksum.ContainerChecksumTreeManager;
 import org.apache.hadoop.ozone.container.common.ContainerTestUtils;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerMetrics;
+import org.apache.hadoop.ozone.container.common.helpers.ReadBlockContext;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
 import org.apache.hadoop.ozone.container.common.interfaces.Handler;
 import org.apache.hadoop.ozone.container.common.interfaces.VolumeChoosingPolicy;
@@ -108,6 +111,7 @@ import org.apache.hadoop.ozone.container.keyvalue.KeyValueContainerData;
 import org.apache.hadoop.ozone.container.keyvalue.helpers.KeyValueContainerLocationUtil;
 import org.apache.hadoop.ozone.container.metadata.ContainerCreateInfo;
 import org.apache.hadoop.ozone.container.metadata.WitnessedContainerMetadataStore;
+import org.apache.hadoop.ozone.container.ozoneimpl.OnDemandContainerScanner;
 import org.apache.hadoop.security.token.Token;
 import org.apache.ozone.test.GenericTestUtils.LogCapturer;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
@@ -118,6 +122,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -654,6 +659,47 @@ public class TestHddsDispatcher {
             .getLen(), blockData.getSize());
         assertEquals(1, blockData.getChunksCount());
       }
+    } finally {
+      ContainerMetrics.remove();
+    }
+  }
+
+  /**
+   * A ReadBlock whose stream is cancelled, for example because the client went away, is not a container problem, so
+   * the datanode must not scan the container. Any other failure while reading still makes it scan.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testReadBlockScansContainerOnlyIfTheStreamIsNotCancelled(boolean cancelled) throws Exception {
+    try {
+      WitnessedDatanode dn = new WitnessedDatanode(testDir.getPath());
+      OnDemandContainerScanner scanner = mock(OnDemandContainerScanner.class);
+      dn.containerSet.registerOnDemandScanner(scanner);
+      ContainerCommandRequestProto writeChunkRequest = getWriteChunkRequest(dn.dd.getUuidString(), 1L, 1L);
+      assertEquals(ContainerProtos.Result.SUCCESS, dn.dispatcher.dispatch(writeChunkRequest, null).getResult());
+      assertEquals(ContainerProtos.Result.SUCCESS,
+          dn.dispatcher.dispatch(ContainerTestHelper.getPutBlockRequest(writeChunkRequest), null).getResult());
+      ContainerCommandRequestProto readBlockRequest = ContainerCommandRequestProto.newBuilder()
+          .setCmdType(ContainerProtos.Type.ReadBlock)
+          .setContainerID(writeChunkRequest.getContainerID())
+          .setDatanodeUuid(dn.dd.getUuidString())
+          .setReadBlock(ContainerProtos.ReadBlockRequestProto.newBuilder()
+              .setBlockID(writeChunkRequest.getWriteChunk().getBlockID())
+              .setOffset(0)
+              .setLength(writeChunkRequest.getWriteChunk().getChunkData().getLen()))
+          .build();
+
+      @SuppressWarnings("unchecked")
+      StreamObserver<ContainerCommandResponseProto> stream = mock(StreamObserver.class);
+      RuntimeException failure = cancelled ? Status.CANCELLED.asRuntimeException() : new IllegalStateException();
+      doThrow(failure).when(stream).onNext(argThat(ContainerCommandResponseProto::hasReadBlock));
+      try (ReadBlockContext readBlockContext = new ReadBlockContext()) {
+        dn.dispatcher.streamDataReadOnly(readBlockRequest, stream, readBlockContext, null);
+      }
+
+      verify(stream).onNext(argThat(ContainerCommandResponseProto::hasReadBlock));
+      verify(stream, times(cancelled ? 0 : 1)).onNext(argThat(response -> !response.hasReadBlock()));
+      verify(scanner, times(cancelled ? 0 : 1)).scanContainer(any(), any());
     } finally {
       ContainerMetrics.remove();
     }
