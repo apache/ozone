@@ -147,6 +147,13 @@ public abstract class OMKeyRequest extends OMClientRequest {
     return bucketLayout;
   }
 
+  /** Use the leader's version because the local VERSION file can be ahead of RocksDB during Ratis replay. */
+  protected boolean isS3DirectoryMarkerEnabled() {
+    long layoutVersion = getOmRequest().getLayoutVersion().getVersion();
+    return getBucketLayout().isFileSystemOptimized() && getOmRequest().hasS3Authentication()
+        && OzoneManagerVersion.S3_DIRECTORY_MARKER.isSupportedBy(Math.toIntExact(layoutVersion));
+  }
+
   protected KeyArgs resolveBucketLink(
       OzoneManager ozoneManager, KeyArgs keyArgs,
       Map<String, String> auditMap) throws IOException {
