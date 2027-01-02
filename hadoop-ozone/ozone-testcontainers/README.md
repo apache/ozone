@@ -41,12 +41,26 @@ try (OzoneContainer ozone = new OzoneContainer(DockerImageName.parse("apache/ozo
 
 Choose an explicit version of the all-in-one quickstart image ([HDDS-14452](https://issues.apache.org/jira/browse/HDDS-14452)). The image version is independent of the `ozone-testcontainers` dependency version. The image must run a non-secure Ozone cluster with S3 Gateway on port 9878 and provide the `ozone admin safemode wait` command. See the `OzoneContainer` javadoc for credentials and readiness behavior.
 
+To use OzoneClient or `ofs://` as well, call `withOzoneClientAccess()` before `start()`:
+
+```java
+OzoneConfiguration conf = new OzoneConfiguration();
+ozone.getConfiguration().forEach(conf::set);
+try (OzoneClient client = OzoneClientFactory.getRpcClient(conf);
+     FileSystem fs = FileSystem.newInstance(URI.create("ofs://" + ozone.getOmEndpoint() + "/"), conf)) {
+  // ...
+}
+```
+
+`getConfiguration()` sets the OM address and a single replica, because the container runs one datanode and `ofs://` writes otherwise ask for three. The datanode uses free host ports, so several containers can run at once, but the client must run on the Docker host itself, not in another container.
+
 ## Known limitations
 
 - Use path-style requests (`forcePathStyle(true)` in AWS SDK v2). S3 Gateway in the image is not configured for virtual-hosted-style requests and reads them as path-style, so they fail (CreateBucket returns a bare 405 Method Not Allowed) or act on the wrong bucket.
 - `OZONE-SITE.XML_*` environment variables make the container exit on startup, because the image's entrypoint cannot overwrite the bundled `/etc/hadoop/ozone-site.xml`.
 - The container runs all Ozone services, so give it 4-6 GB of memory ([HDDS-14452](https://issues.apache.org/jira/browse/HDDS-14452)).
 - The first write after `start()` can be slow, about 10-15 seconds with `2.2.1-all-in-one`, while the first Ratis pipeline elects its leader ([HDDS-17334](https://issues.apache.org/jira/browse/HDDS-17334)). Later writes are fast.
+- With images older than 2.3, `withOzoneClientAccess()` makes OM stop listening on `localhost`. Inside the container, HttpFS then cannot reach OM, and `ozone fs` needs `ofs://omservice/` instead of the default `ofs://localhost/`. `ozone sh` still works.
 
 ## Run
 
@@ -54,7 +68,7 @@ Choose an explicit version of the all-in-one quickstart image ([HDDS-14452](http
 mvn -pl :ozone-testcontainers test
 ```
 
-The S3 smoke test needs a running Docker daemon and is skipped without one.
+The smoke tests need a running Docker daemon and are skipped without one.
 
 ## Notes
 
