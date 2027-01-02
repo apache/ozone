@@ -242,6 +242,25 @@ public class MultipartInputStream extends ExtendedInputStream {
     initialized = true;
   }
 
+  /**
+   * Delay pre-read until the given key offset, then start with at least the requested window.
+   * Leave the stream unchanged if any block does not support streaming or has a lower configured maximum.
+   */
+  public synchronized boolean setPreReadWindow(long start, int size) {
+    if (start < 0 || size <= 0 || partStreams.isEmpty()) {
+      return false;
+    }
+    for (PartInputStream part : partStreams) {
+      if (!(part instanceof StreamBlockInputStream) || ((StreamBlockInputStream) part).getMaxPreReadSize() < size) {
+        return false;
+      }
+    }
+    for (int i = 0; i < partStreams.size(); i++) {
+      ((StreamBlockInputStream) partStreams.get(i)).setPreReadWindow(Math.max(0, start - partOffsets[i]), size);
+    }
+    return true;
+  }
+
   @Override
   public synchronized long getPos() throws IOException {
     return length == 0 ? 0 :

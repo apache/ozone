@@ -27,6 +27,7 @@ import org.apache.hadoop.fs.Seekable;
 import org.apache.hadoop.fs.StreamCapabilities;
 import org.apache.hadoop.hdds.scm.storage.ByteReaderStrategy;
 import org.apache.hadoop.hdds.scm.storage.ExtendedInputStream;
+import org.apache.hadoop.hdds.scm.storage.MultipartInputStream;
 
 /**
  * OzoneInputStream is used to read data from Ozone.
@@ -114,6 +115,12 @@ public class OzoneInputStream extends ExtendedInputStream {
   @Override
   public long skip(long n) throws IOException {
     return inputStream.skip(n);
+  }
+
+  /** Delay streaming pre-read until the given key offset, if all blocks support the requested window. */
+  public boolean setPreReadWindow(long start, int size) {
+    return inputStream instanceof MultipartInputStream
+        && ((MultipartInputStream) inputStream).setPreReadWindow(start, size);
   }
 
   public InputStream getInputStream() {
