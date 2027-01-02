@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -317,13 +316,9 @@ public class TestOMKeyDeleteRequest extends OMKeyRequestTests {
     assertNull(omMetadataManager.getKeyTable(getBucketLayout()).get(ozoneKey));
   }
 
-  /**
-   * A key ending with {@code /} is a directory marker. A wildcard does not match it without an ETag; directory markers
-   * are left to HDDS-18188.
-   */
+  /** A wildcard does not match a key ending in {@code /} without an ETag. */
   @Test
   public void testValidateAndUpdateCacheWithExpectedWildcardETagOnDirectoryMarker() throws Exception {
-    assumeFalse(getBucketLayout().isFileSystemOptimized(), "FSO resolves the marker to a directory");
     OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
 
     String marker = "dir/";

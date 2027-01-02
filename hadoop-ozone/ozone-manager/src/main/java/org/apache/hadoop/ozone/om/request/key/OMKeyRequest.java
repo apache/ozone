@@ -147,6 +147,13 @@ public abstract class OMKeyRequest extends OMClientRequest {
     return bucketLayout;
   }
 
+  /** Use the leader's version because the local VERSION file can be ahead of RocksDB during Ratis replay. */
+  protected boolean isS3DirectoryMarkerEnabled() {
+    long layoutVersion = getOmRequest().getLayoutVersion().getVersion();
+    return getBucketLayout().isFileSystemOptimized() && getOmRequest().hasS3Authentication()
+        && OzoneManagerVersion.S3_DIRECTORY_MARKER.isSupportedBy(Math.toIntExact(layoutVersion));
+  }
+
   protected KeyArgs resolveBucketLink(
       OzoneManager ozoneManager, KeyArgs keyArgs,
       Map<String, String> auditMap) throws IOException {
@@ -1492,6 +1499,18 @@ public abstract class OMKeyRequest extends OMClientRequest {
       boolean isDirectory) {
     return "*".equals(expectedETag) && dbKeyInfo != null && !dbKeyInfo.hasEtag() && !isDirectory
         && OzoneFSUtils.isFile(keyName);
+  }
+
+  /** A slashless key never names a marker. An unconditional delete can still clean up an empty implicit directory. */
+  protected static boolean isMissingS3Marker(String keyName, OmKeyInfo directory, boolean conditional) {
+    return OzoneFSUtils.isFile(keyName) || (conditional && !directory.hasEtag());
+  }
+
+  protected static OmDirectoryInfo clearS3Marker(OmKeyInfo directory, long trxnLogIndex) {
+    OmDirectoryInfo.Builder builder = directory.toDirectoryInfoBuilder()
+        .setOwner(directory.getOwnerName()).setUpdateID(trxnLogIndex);
+    builder.metadata().remove(OzoneConsts.ETAG);
+    return builder.build();
   }
 
   protected void validateIfNoneMatchETag(KeyArgs keyArgs, OmKeyInfo dbKeyInfo) throws OMException {

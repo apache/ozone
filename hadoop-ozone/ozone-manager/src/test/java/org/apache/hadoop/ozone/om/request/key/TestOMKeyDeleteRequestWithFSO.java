@@ -33,9 +33,11 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.Iterator;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.UUID;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
+import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -49,6 +51,7 @@ import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
 import org.apache.hadoop.ozone.om.request.OMRequestTestUtils;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManagerTestUtils;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.DeleteKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
@@ -485,6 +488,61 @@ public class TestOMKeyDeleteRequestWithFSO extends TestOMKeyDeleteRequest {
     assertEquals(OzoneManagerProtocolProtos.Status.DIRECTORY_NOT_EMPTY, response.getOMResponse().getStatus());
     assertNotNull(omMetadataManager.getDirectoryTable().get(dirKey));
     assertEquals(usedNamespaceBefore, omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace());
+  }
+
+  @Test
+  public void testReplayS3DirectoryDeleteLoggedBeforeFinalization() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, "dir", omMetadataManager);
+    OMRequest request = createDeleteKeyRequest("dir/").toBuilder()
+        .setS3Authentication(OzoneManagerProtocolProtos.S3Authentication.getDefaultInstance()).build();
+    doReturn(OMVersionManagerTestUtils.mockPreFinalizedOmVersionManager()).when(ozoneManager).getVersionManager();
+    OMRequest logged = doPreExecute(request);
+    assertEquals("dir", logged.getDeleteKeyRequest().getKeyArgs().getKeyName());
+
+    doReturn(OMVersionManagerTestUtils.mockFinalizedOmVersionManager()).when(ozoneManager).getVersionManager();
+    OMClientResponse response = getOmKeyDeleteRequest(logged).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    long volumeId = omMetadataManager.getVolumeId(volumeName);
+    long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
+    String dbKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, bucketId, "dir");
+    assertNull(omMetadataManager.getDirectoryTable().get(dbKey));
+  }
+
+  @Test
+  @Override
+  public void testValidateAndUpdateCacheWithExpectedWildcardETagOnDirectoryMarker() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, "dir/child", omMetadataManager);
+    long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
+    long volumeId = omMetadataManager.getVolumeId(volumeName);
+    String dbKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, bucketId, "dir");
+    String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
+    long namespace = omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace();
+    OmDirectoryInfo dir = omMetadataManager.getDirectoryTable().get(dbKey).toBuilder()
+        .setOwner("owner").addAllMetadata(Map.of("custom", "keep")).build();
+    OmDirectoryInfo marker = dir.toBuilder().addAllMetadata(Map.of(OzoneConsts.ETAG, OzoneConsts.EMPTY_OBJECT_ETAG))
+        .build();
+    OMRequestTestUtils.addDirKeyToDirTable(true, marker, volumeName, bucketName, 60L, omMetadataManager);
+
+    OMRequest fsDelete = doPreExecute(createDeleteKeyRequest("dir", false));
+    OMClientResponse response = getOmKeyDeleteRequest(fsDelete).validateAndUpdateCache(ozoneManager, 99L);
+    assertEquals(OzoneManagerProtocolProtos.Status.DIRECTORY_NOT_EMPTY, response.getOMResponse().getStatus());
+    assertEquals(marker, omMetadataManager.getDirectoryTable().get(dbKey));
+
+    OMRequest request = createDeleteKeyRequest("dir/", "*").toBuilder()
+        .setS3Authentication(OzoneManagerProtocolProtos.S3Authentication.getDefaultInstance()).build();
+    response = getOmKeyDeleteRequest(doPreExecute(request)).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    OmDirectoryInfo expected = dir.toBuilder().setUpdateID(100L).build();
+    assertEquals(expected, omMetadataManager.getDirectoryTable().get(dbKey));
+    try (BatchOperation batch = omMetadataManager.getStore().initBatchOperation()) {
+      response.checkAndUpdateDB(omMetadataManager, batch);
+      omMetadataManager.getStore().commitBatchOperation(batch);
+    }
+    assertEquals(expected, omMetadataManager.getDirectoryTable().getSkipCache(dbKey));
+    assertEquals(namespace, omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace());
+    assertEquals(0, omMetrics.getNumKeys());
   }
 
   /** A wildcard asks whether a file exists. A directory is not a file, so neither it nor its children are deleted. */

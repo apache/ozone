@@ -46,6 +46,7 @@ import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -241,6 +242,23 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     }
   }
 
+  @ParameterizedTest
+  @CsvSource({"ZDU, ETAG_NOT_AVAILABLE", "S3_DIRECTORY_MARKER, KEY_NOT_FOUND"})
+  void testReplayS3BatchDeleteOfImplicitDirectory(OzoneManagerVersion loggedVersion, String expectedError)
+      throws Exception {
+    createPreRequisites();
+    OMRequest.Builder request = getOmRequest().toBuilder().setS3Authentication(S3Authentication.getDefaultInstance());
+    request.getLayoutVersionBuilder().setVersion(loggedVersion.serialize());
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("dir0/").setExpectedETag("*"));
+
+    OMResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L)
+        .getOMResponse();
+    assertThat(response.getDeleteKeysResponse().getErrorsList()).extracting(DeleteKeyError::getErrorCode)
+        .containsExactly(expectedError);
+    assertNotNull(getFileStatus("dir0/file0"));
+  }
+
   @Test
   void testConditionalDeleteScansCachesOnce() throws Exception {
     addChild(addParents("a/b/c"), false, 50L);
@@ -374,6 +392,26 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
   }
 
   @Test
+  public void testS3BatchRetainsMarkedChildDirectory() throws Exception {
+    addFile("a/b", "file");
+    OmDirectoryInfo dir = getFileStatus("a/b/").getKeyInfo().toDirectoryInfoBuilder().setOwner("owner").build();
+    OmDirectoryInfo marker = dir.toBuilder().addAllMetadata(Map.of(OzoneConsts.ETAG, OzoneConsts.EMPTY_OBJECT_ETAG))
+        .build();
+    String dbKey = OMRequestTestUtils.addDirKeyToDirTable(true, marker, volumeName, bucketName, 60L, omMetadataManager);
+    String bucketKey = omMetadataManager.getBucketKey(volumeName, bucketName);
+    long namespace = omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace();
+
+    assertEquals(Status.OK, deleteKeys(true, "a/", "a/b/").getStatus());
+
+    OmDirectoryInfo expected = dir.toBuilder().setUpdateID(100L).build();
+    assertEquals(expected, omMetadataManager.getDirectoryTable().get(dbKey));
+    assertEquals(expected, omMetadataManager.getDirectoryTable().getSkipCache(dbKey));
+    assertEquals(namespace, omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace());
+    assertEquals(0, omMetrics.getNumKeys());
+    assertNotNull(getFileStatus("a/b/file"));
+  }
+
+  @Test
   public void testNonS3RequestDeletesDirectoryRecursively() throws Exception {
     addFile("a/b", "file");
 
@@ -494,6 +532,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
                 .setVolumeName(volumeName).setBucketName(bucketName).addAllKeys(Arrays.asList(keys))));
     if (s3) {
       request.setS3Authentication(S3Authentication.getDefaultInstance());
+      request.getLayoutVersionBuilder().setVersion(OzoneManagerVersion.S3_DIRECTORY_MARKER.serialize());
     }
     OMClientResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
     try (BatchOperation batchOperation = omMetadataManager.getStore().initBatchOperation()) {

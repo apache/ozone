@@ -39,6 +39,7 @@ import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
+import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
 import org.apache.hadoop.ozone.om.helpers.OzoneFileStatus;
@@ -108,6 +109,9 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
       omClientResponse = applyKeyDelete(omMetadataManager, keyArgs, prepared,
           trxnLogIndex, omResponse);
 
+      if (prepared.retainedDirectory == null) {
+        omMetrics.decNumKeys();
+      }
       result = Result.SUCCESS;
       long endNanosDeleteKeySuccessLatencyNs = Time.monotonicNowNanos();
       perfMetrics.setDeleteKeySuccessLatencyNs(endNanosDeleteKeySuccessLatencyNs - startNanos);
@@ -169,7 +173,9 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
         omMetadataManager, volumeName, bucketName, keyName, 0,
         ozoneManager.getDefaultReplicationConfig());
 
-    if (keyStatus == null) {
+    boolean s3Directory = keyStatus != null && keyStatus.isDirectory() && isS3DirectoryMarkerEnabled();
+    if (keyStatus == null ||
+        (s3Directory && isMissingS3Marker(keyName, keyStatus.getKeyInfo(), keyArgs.hasExpectedETag()))) {
       throw new OMException("Key not found. Key:" + keyName, KEY_NOT_FOUND);
     }
 
@@ -201,11 +207,13 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
             bucketId, omKeyInfo.getParentObjectID(),
             omKeyInfo.getFileName());
 
+    OmDirectoryInfo retainedDirectory = null;
     if (keyStatus.isDirectory() && !keyArgs.getRecursive()
         && OMFileRequest.hasChildren(omKeyInfo, omMetadataManager)) {
-      // Check if there are any sub path exists under the user requested path
-      throw new OMException("Directory is not empty. Key:" + keyName,
-              DIRECTORY_NOT_EMPTY);
+      if (!s3Directory || !omKeyInfo.hasEtag()) {
+        throw new OMException("Directory is not empty. Key:" + keyName, DIRECTORY_NOT_EMPTY);
+      }
+      retainedDirectory = clearS3Marker(omKeyInfo, trxnLogIndex);
     }
 
     // If omKeyInfo has hsync metadata, delete its corresponding open key as well. Only the cache
@@ -231,7 +239,7 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
     }
 
     return new PreparedKeyDelete(keyStatus.isDirectory(), omKeyInfo, volumeId, ozonePathKey,
-        sumBlockLengths(omKeyInfo), dbOpenKey, deletedOpenKeyInfo);
+        sumBlockLengths(omKeyInfo), dbOpenKey, deletedOpenKeyInfo, retainedDirectory);
   }
 
   /**
@@ -258,6 +266,13 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
       throw new OMException("Key not found. Key:" + keyName, KEY_NOT_FOUND);
     }
 
+    if (prepared.retainedDirectory != null) {
+      omMetadataManager.getDirectoryTable().addCacheEntry(
+          prepared.ozonePathKey, prepared.retainedDirectory, trxnLogIndex);
+      return new OMKeyDeleteResponseWithFSO(omResponse.setDeleteKeyResponse(DeleteKeyResponse.newBuilder()).build(),
+          prepared.omKeyInfo, getBucketInfo(omMetadataManager, volumeName, bucketName), prepared.volumeId,
+          prepared.retainedDirectory);
+    }
     if (prepared.isDirectory) {
       // Update dir cache.
       omMetadataManager.getDirectoryTable().addCacheEntry(
@@ -306,9 +321,11 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
     private final long quotaReleased;
     private final String dbOpenKey;
     private final OmKeyInfo deletedOpenKeyInfo;
+    private final OmDirectoryInfo retainedDirectory;
 
+    @SuppressWarnings("parameternumber")
     PreparedKeyDelete(boolean isDirectory, OmKeyInfo omKeyInfo, long volumeId, String ozonePathKey,
-        long quotaReleased, String dbOpenKey, OmKeyInfo deletedOpenKeyInfo) {
+        long quotaReleased, String dbOpenKey, OmKeyInfo deletedOpenKeyInfo, OmDirectoryInfo retainedDirectory) {
       this.isDirectory = isDirectory;
       this.omKeyInfo = omKeyInfo;
       this.volumeId = volumeId;
@@ -316,6 +333,7 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
       this.quotaReleased = quotaReleased;
       this.dbOpenKey = dbOpenKey;
       this.deletedOpenKeyInfo = deletedOpenKeyInfo;
+      this.retainedDirectory = retainedDirectory;
     }
   }
 
@@ -346,7 +364,6 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
 
     switch (result) {
     case SUCCESS:
-      omMetrics.decNumKeys();
       LOG.debug("Key deleted. Volume:{}, Bucket:{}, Key:{}", volumeName,
           bucketName, keyName);
       break;

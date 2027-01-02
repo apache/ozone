@@ -35,6 +35,7 @@ import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
+import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.OmLifecycleScanState;
 import org.apache.hadoop.ozone.om.helpers.OzoneFSUtils;
@@ -183,8 +184,8 @@ public class OmKeysDeleteRequestWithFSO extends OMKeysDeleteRequest {
   @Nonnull @Override
   protected OMClientResponse getOmClientResponse(List<OmKeyInfo> omKeyInfoList, List<OmKeyInfo> dirList,
       OzoneManagerProtocolProtos.OMResponse omResponse, OmBucketInfo omBucketInfo, long volumeId,
-      Map<String, OmKeyInfo> openKeyInfoMap, OmLifecycleScanState state) {
+      Map<String, OmKeyInfo> openKeyInfoMap, OmLifecycleScanState state, Map<String, OmDirectoryInfo> retainedDirs) {
     return new OMKeysDeleteResponseWithFSO(omResponse, omKeyInfoList, dirList, omBucketInfo.copyObject(), volumeId,
-        openKeyInfoMap, state);
+        openKeyInfoMap, state, retainedDirs);
   }
 }
