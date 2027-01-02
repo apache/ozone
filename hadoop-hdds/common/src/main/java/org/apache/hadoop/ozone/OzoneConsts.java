@@ -565,6 +565,9 @@ public final class OzoneConsts {
    */
   public static final String ETAG = "ETag";
 
+  /** Unquoted ETag of a zero-byte S3 object, including an explicit FSO directory marker. */
+  public static final String EMPTY_OBJECT_ETAG = "d41d8cd98f00b204e9800998ecf8427e";
+
   /**
    * A constant string used as a separator in various contexts within
    * the OMDBCheckpoint functions.

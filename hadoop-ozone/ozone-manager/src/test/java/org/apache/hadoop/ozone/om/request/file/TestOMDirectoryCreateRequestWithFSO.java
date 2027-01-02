@@ -39,15 +39,18 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
+import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
 import org.apache.hadoop.ozone.OzoneAcl;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditMessage;
 import org.apache.hadoop.ozone.om.OMConfigKeys;
@@ -401,6 +404,82 @@ public class TestOMDirectoryCreateRequestWithFSO {
 
     // Key should exist in DB and cache.
     verifyDirectoriesInDB(dirs, volumeId, bucketId);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testReplayS3DirectoryPutLoggedBeforeFinalization(boolean hasLayoutVersion) throws Exception {
+    String volume = "vol1";
+    String bucket = "bucket1";
+    OMRequestTestUtils.addVolumeAndBucketToDB(volume, bucket, omMetadataManager, getBucketLayout());
+    OMRequest.Builder builder = createDirectoryRequest(volume, bucket, "dir").toBuilder()
+        .setS3Authentication(OzoneManagerProtocolProtos.S3Authentication.getDefaultInstance());
+    // The local OM is finalized, but this request was logged before marker support.
+    if (hasLayoutVersion) {
+      builder.getLayoutVersionBuilder().setVersion(OzoneManagerVersion.ZDU.serialize());
+    }
+    OMRequest request = builder.build();
+    OMDirectoryCreateRequestWithFSO create = new OMDirectoryCreateRequestWithFSO(request, getBucketLayout());
+    create.setUGI(UserGroupInformation.getCurrentUser());
+    OMClientResponse response = create.validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+
+    long bucketId = omMetadataManager.getBucketId(volume, bucket);
+    String dbKey = omMetadataManager.getOzonePathKey(omMetadataManager.getVolumeId(volume), bucketId, bucketId, "dir");
+    OmDirectoryInfo dir = omMetadataManager.getDirectoryTable().get(dbKey);
+    assertThat(dir.getMetadata()).doesNotContainKey(OzoneConsts.ETAG);
+
+    response = new OMDirectoryCreateRequestWithFSO(request, getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 101L);
+    assertEquals(OzoneManagerProtocolProtos.Status.DIRECTORY_ALREADY_EXISTS, response.getOMResponse().getStatus());
+    OMRequest.Builder conditional = request.toBuilder();
+    conditional.getCreateDirectoryRequestBuilder().getKeyArgsBuilder().setExcludedETag("*");
+    response = new OMDirectoryCreateRequestWithFSO(conditional.build(), getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 102L);
+    assertEquals(OzoneManagerProtocolProtos.Status.NOT_SUPPORTED_OPERATION, response.getOMResponse().getStatus());
+    assertEquals(dir, omMetadataManager.getDirectoryTable().get(dbKey));
+  }
+
+  @Test
+  public void testS3MarkerUpdatesExistingDirectoryAtNamespaceQuota() throws Exception {
+    String volume = "vol1";
+    String bucket = "bucket1";
+    OMRequestTestUtils.addVolumeAndBucketToDB(volume, omMetadataManager, OmBucketInfo.newBuilder()
+        .setVolumeName(volume).setBucketName(bucket).setBucketLayout(getBucketLayout())
+        .setQuotaInNamespace(1).setUsedNamespace(1));
+    long volumeId = omMetadataManager.getVolumeId(volume);
+    long bucketId = omMetadataManager.getBucketId(volume, bucket);
+    String dbKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, bucketId, "dir");
+    OmDirectoryInfo existing = OMRequestTestUtils.createOmDirectoryInfo("dir", 42, bucketId).toBuilder()
+        .setOwner("owner").setAcls(List.of(OzoneAcl.parseAcl("user:reader:r")))
+        .addAllMetadata(Map.of("custom", "keep")).build();
+    omMetadataManager.getDirectoryTable().put(dbKey, existing);
+
+    OMRequest.Builder request = createDirectoryRequest(volume, bucket, "dir").toBuilder();
+    request.setS3Authentication(OzoneManagerProtocolProtos.S3Authentication.getDefaultInstance());
+    request.getLayoutVersionBuilder().setVersion(OzoneManagerVersion.S3_DIRECTORY_MARKER.serialize());
+    request.getCreateDirectoryRequestBuilder().getKeyArgsBuilder().setModificationTime(1234L).setExcludedETag("*");
+    OMClientResponse response = new OMDirectoryCreateRequestWithFSO(request.build(), getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    OmDirectoryInfo expected = existing.toBuilder().setModificationTime(1234L).setUpdateID(100L)
+        .addAllMetadata(Map.of(OzoneConsts.ETAG, OzoneConsts.EMPTY_OBJECT_ETAG)).build();
+    assertEquals(expected, omMetadataManager.getDirectoryTable().get(dbKey));
+    assertEquals(0, omMetrics.getNumKeys());
+    String bucketKey = omMetadataManager.getBucketKey(volume, bucket);
+    assertEquals(1, omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace());
+    try (BatchOperation batch = omMetadataManager.getStore().initBatchOperation()) {
+      response.checkAndUpdateDB(omMetadataManager, batch);
+      omMetadataManager.getStore().commitBatchOperation(batch);
+    }
+    assertEquals(expected, omMetadataManager.getDirectoryTable().getSkipCache(dbKey));
+    assertEquals(1, omMetadataManager.getBucketTable().getSkipCache(bucketKey).getUsedNamespace());
+
+    response = new OMDirectoryCreateRequestWithFSO(request.build(), getBucketLayout())
+        .validateAndUpdateCache(ozoneManager, 101L);
+    assertEquals(OzoneManagerProtocolProtos.Status.KEY_ALREADY_EXISTS, response.getOMResponse().getStatus());
+    assertEquals(expected, omMetadataManager.getDirectoryTable().get(dbKey));
   }
 
   @Test

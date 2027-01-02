@@ -2523,6 +2523,12 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         .setBucketName(args.getBucketName())
         .setKeyName(args.getKeyName())
         .setOwnerName(args.getOwner());
+    if (args.getExpectedETag() != null) {
+      keyArgsBuilder.setExpectedETag(args.getExpectedETag());
+    }
+    if (args.getExcludedETag() != null) {
+      keyArgsBuilder.setExcludedETag(args.getExcludedETag());
+    }
     if (args.getAcls() != null) {
       keyArgsBuilder.addAllAcls(args.getAcls().stream().map(a ->
           OzoneAcl.toProtobuf(a)).collect(Collectors.toList()));
@@ -2536,7 +2542,8 @@ public final class OzoneManagerProtocolClientSideTranslatorPB
         .build();
 
     OMResponse omResponse = submitRequest(omRequest);
-    if (!omResponse.getStatus().equals(DIRECTORY_ALREADY_EXISTS)) {
+    if (!omResponse.getStatus().equals(DIRECTORY_ALREADY_EXISTS)
+        || args.getExpectedETag() != null || args.getExcludedETag() != null) {
       // TODO: If the directory already exists, we should return false to
       //  client. For this, the client createDirectory API needs to be
       //  changed to return a boolean.

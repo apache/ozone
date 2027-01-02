@@ -19,10 +19,9 @@ package org.apache.hadoop.ozone.om.request.file;
 
 import static org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes.FILE_ALREADY_EXISTS;
 import static org.apache.hadoop.ozone.om.lock.OzoneManagerLock.LeveledResource.BUCKET_LOCK;
-import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.DIRECTORY_EXISTS_IN_GIVENPATH;
+import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.DIRECTORY_EXISTS;
 import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.FILE_EXISTS;
 import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.FILE_EXISTS_IN_GIVENPATH;
-import static org.apache.hadoop.ozone.om.request.file.OMFileRequest.OMDirectoryResult.NONE;
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
@@ -30,6 +29,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
+import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OMMetrics;
@@ -39,6 +39,7 @@ import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.request.util.OmResponseUtil;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.om.response.file.OMDirectoryCreateResponseWithFSO;
@@ -54,11 +55,16 @@ import org.slf4j.LoggerFactory;
 /**
  * Handle create directory request. It will add path components to the directory
  * table and maintains file system semantics.
+ *
+ * <p>Existing directories without an ETag remain unmarked until an explicit S3 marker PUT after finalization.
+ * A client using a pre-upgrade marker as a lock could therefore reacquire it.
  */
 public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
 
   private static final Logger LOG =
       LoggerFactory.getLogger(OMDirectoryCreateRequestWithFSO.class);
+
+  private static final Map<String, String> MARKER_METADATA = Map.of(OzoneConsts.ETAG, OzoneConsts.EMPTY_OBJECT_ETAG);
 
   public OMDirectoryCreateRequestWithFSO(OMRequest omRequest,
                                          BucketLayout bucketLayout) {
@@ -156,7 +162,7 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
    * enough and every read here needs re-validating under the lock, the walked ancestors and the
    * missing-parent set as well as the leaf.
    *
-   * @return the prepared directory, or {@code null} when the directory already exists, in which case
+   * @return the prepared directory, or {@code null} for a regular mkdir on an existing directory, in which case
    *         the caller reports DIRECTORY_ALREADY_EXISTS without taking the lock
    */
   private PreparedDirCreate prepareDirectoryCreate(OzoneManager ozoneManager,
@@ -179,6 +185,14 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
     OMFileRequest.OMDirectoryResult omDirectoryResult =
         omPathInfo.getDirectoryResult();
 
+    // S3 Gateway calls CreateDirectory only for a zero-byte PUT of a key ending in '/'.
+    final boolean isS3Marker = isS3DirectoryMarkerEnabled();
+    if ((keyArgs.hasExpectedETag() || keyArgs.hasExcludedETag()) && !isS3Marker) {
+      throw new OMException("Conditional mkdir is unsupported", OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
+    if (omDirectoryResult != DIRECTORY_EXISTS) {
+      validateIfMatchETag(keyArgs, null);
+    }
     if (omDirectoryResult == FILE_EXISTS ||
         omDirectoryResult == FILE_EXISTS_IN_GIVENPATH) {
       throw new OMException("Unable to create directory: " + keyName
@@ -186,14 +200,18 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
               "file:" + omPathInfo.getFileExistsInPath() + " already exists",
           FILE_ALREADY_EXISTS);
     }
-    if (omDirectoryResult != DIRECTORY_EXISTS_IN_GIVENPATH &&
-        omDirectoryResult != NONE) {
+    if (omDirectoryResult == DIRECTORY_EXISTS && !isS3Marker) {
       return null;
     }
 
     final long volumeId = omMetadataManager.getVolumeId(volumeName);
     final long bucketId = omMetadataManager
             .getBucketId(volumeName, bucketName);
+
+    if (omDirectoryResult == DIRECTORY_EXISTS) {
+      // Re-read the existing directory under the bucket lock. No namespace charge is needed.
+      return new PreparedDirCreate(volumeId, bucketId, omPathInfo, List.of(), null, 0);
+    }
 
     // Read-only copy, used here only to inherit ACLs. The quota read-modify-publish in Phase 2 takes
     // its own getBucketInfoForUpdate copy under the lock.
@@ -211,6 +229,9 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
         keyArgs, omPathInfo.getLeafNodeObjectId(),
         omPathInfo.getLastKnownParentId(), trxnLogIndex,
         bucketInfo, omPathInfo, ozoneManager.getConfig());
+    if (isS3Marker) {
+      dirInfo = dirInfo.toBuilder().addAllMetadata(MARKER_METADATA).build();
+    }
 
     // total number of keys created.
     return new PreparedDirCreate(volumeId, bucketId, omPathInfo, missingParentInfos, dirInfo,
@@ -235,6 +256,24 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
     final String dbLeafKey = omMetadataManager.getOzonePathKey(prepared.volumeId,
         prepared.bucketId, prepared.omPathInfo.getLastKnownParentId(),
         prepared.omPathInfo.getLeafNodeName());
+    OmBucketInfo omBucketInfo = getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
+    if (prepared.omPathInfo.getDirectoryResult() == DIRECTORY_EXISTS) {
+      OmDirectoryInfo existing = omMetadataManager.getDirectoryTable().get(dbLeafKey);
+      if (existing == null) {
+        throw new OMException("Directory not found: " + keyName, OMException.ResultCodes.DIRECTORY_NOT_FOUND);
+      }
+      if (keyArgs.hasExpectedETag() || keyArgs.hasExcludedETag()) {
+        OmKeyInfo markerInfo = existing.getMetadata().containsKey(OzoneConsts.ETAG)
+            ? OMFileRequest.getOmKeyInfo(volumeName, bucketName, existing, keyName) : null;
+        validateIfMatchETag(keyArgs, markerInfo);
+        validateIfNoneMatchETag(keyArgs, markerInfo);
+      }
+      OmDirectoryInfo marker = existing.toBuilder().addAllMetadata(MARKER_METADATA)
+          .setModificationTime(keyArgs.getModificationTime()).setUpdateID(trxnLogIndex).build();
+      omMetadataManager.getDirectoryTable().addCacheEntry(dbLeafKey, marker, trxnLogIndex);
+      return new OMDirectoryCreateResponseWithFSO(omResponse.build(), prepared.volumeId, prepared.bucketId, marker,
+          prepared.missingParentInfos, getBucketLayout(), omBucketInfo);
+    }
     if (omMetadataManager.getDirectoryTable().isExist(dbLeafKey)) {
       throw new OMException("Unable to create directory: " + keyName
           + " in volume/bucket: " + volumeName + "/" + bucketName + " as it already exists",
@@ -246,8 +285,6 @@ public class OMDirectoryCreateRequestWithFSO extends OMDirectoryCreateRequest {
           + " as a file already exists at that path", FILE_ALREADY_EXISTS);
     }
 
-    OmBucketInfo omBucketInfo =
-        getBucketInfoForUpdate(omMetadataManager, volumeName, bucketName);
     checkBucketQuotaInNamespace(omBucketInfo, prepared.numKeysCreated);
     omBucketInfo.incrUsedNamespace(prepared.numKeysCreated);
 

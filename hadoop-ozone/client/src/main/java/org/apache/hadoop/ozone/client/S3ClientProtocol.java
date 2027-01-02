@@ -658,6 +658,12 @@ final class S3ClientProtocol implements ClientProtocol {
   }
 
   @Override
+  public void createDirectory(String volumeName, String bucketName, String keyName, String expectedETag,
+      String excludedETag) throws IOException {
+    delegate.createDirectory(volumeName, bucketName, keyName, expectedETag, excludedETag);
+  }
+
+  @Override
   public OzoneInputStream readFile(String volumeName, String bucketName, String keyName) throws IOException {
     return delegate.readFile(volumeName, bucketName, keyName);
   }

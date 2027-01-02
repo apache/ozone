@@ -1232,6 +1232,15 @@ public interface ClientProtocol {
   void createDirectory(String volumeName, String bucketName, String keyName)
       throws IOException;
 
+  /** Creates an S3 directory marker subject to If-Match or If-None-Match. */
+  default void createDirectory(String volumeName, String bucketName, String keyName, String expectedETag,
+      String excludedETag) throws IOException {
+    if (expectedETag != null || excludedETag != null) {
+      throw new OMException("Conditional mkdir is unsupported", OMException.ResultCodes.NOT_SUPPORTED_OPERATION);
+    }
+    createDirectory(volumeName, bucketName, keyName);
+  }
+
   /**
    * Creates an input stream for reading file contents.
    *
