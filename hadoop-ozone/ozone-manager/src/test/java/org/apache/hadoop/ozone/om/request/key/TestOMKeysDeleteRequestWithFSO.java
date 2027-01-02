@@ -46,6 +46,7 @@ import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.OmDirectoryInfo;
@@ -239,6 +240,23 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
     for (String key : Arrays.asList("dir0/", "dir0/file0", "dir1/", "dir1/file1")) {
       assertNotNull(delete.getOmKeyInfo(ozoneManager, omMetadataManager, volumeName, bucketName, key), key);
     }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"ZDU, ETAG_NOT_AVAILABLE", "S3_DIRECTORY_MARKER, KEY_NOT_FOUND"})
+  void testReplayS3BatchDeleteOfImplicitDirectory(OzoneManagerVersion loggedVersion, String expectedError)
+      throws Exception {
+    createPreRequisites();
+    OMRequest.Builder request = getOmRequest().toBuilder().setS3Authentication(S3Authentication.getDefaultInstance());
+    request.getLayoutVersionBuilder().setVersion(loggedVersion.serialize());
+    request.getDeleteKeysRequestBuilder().getDeleteKeysBuilder().clearKeys()
+        .addEntries(KeyEntry.newBuilder().setKey("dir0/").setExpectedETag("*"));
+
+    OMResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L)
+        .getOMResponse();
+    assertThat(response.getDeleteKeysResponse().getErrorsList()).extracting(DeleteKeyError::getErrorCode)
+        .containsExactly(expectedError);
+    assertNotNull(getFileStatus("dir0/file0"));
   }
 
   @Test
@@ -514,6 +532,7 @@ public class TestOMKeysDeleteRequestWithFSO extends TestOMKeysDeleteRequest {
                 .setVolumeName(volumeName).setBucketName(bucketName).addAllKeys(Arrays.asList(keys))));
     if (s3) {
       request.setS3Authentication(S3Authentication.getDefaultInstance());
+      request.getLayoutVersionBuilder().setVersion(OzoneManagerVersion.S3_DIRECTORY_MARKER.serialize());
     }
     OMClientResponse response = getOmKeysDeleteRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
     try (BatchOperation batchOperation = omMetadataManager.getStore().initBatchOperation()) {

@@ -83,7 +83,7 @@ public class OMKeyDeleteRequest extends OMKeyRequest {
     String keyPath = keyArgs.getKeyName();
 
     OmUtils.verifyKeyNameWithSnapshotReservedWordForDeletion(keyPath);
-    keyPath = isS3DirectoryMarkerEnabled(ozoneManager) ? OmUtils.normalizeKey(keyPath, true)
+    keyPath = isS3DirectoryMarkerEnabled() ? OmUtils.normalizeKey(keyPath, true)
         : normalizeKeyPath(ozoneManager.getEnableFileSystemPaths(), keyPath, getBucketLayout());
 
     OzoneManagerProtocolProtos.KeyArgs.Builder newKeyArgs =

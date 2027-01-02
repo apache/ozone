@@ -314,7 +314,7 @@ public class OMKeysDeleteRequest extends OMKeyRequest {
       final long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
       Set<String> resolvedKeys = new HashSet<>();
       Set<OmKeyInfo> nonEmptyDirs = new HashSet<>();
-      boolean s3Markers = isS3DirectoryMarkerEnabled(ozoneManager);
+      boolean s3Markers = isS3DirectoryMarkerEnabled();
       OzoneFileStatus[] statuses = null;
       Map<Long, Set<Long>> cachedChildren = null;
       if (conditional && getBucketLayout().isFileSystemOptimized()) {

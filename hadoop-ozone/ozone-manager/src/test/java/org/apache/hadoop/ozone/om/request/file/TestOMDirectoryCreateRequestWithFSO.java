@@ -406,14 +406,19 @@ public class TestOMDirectoryCreateRequestWithFSO {
     verifyDirectoriesInDB(dirs, volumeId, bucketId);
   }
 
-  @Test
-  public void testS3DirectoryBeforeMarkerFinalization() throws Exception {
-    when(ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_DIRECTORY_MARKER)).thenReturn(false);
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testReplayS3DirectoryPutLoggedBeforeFinalization(boolean hasLayoutVersion) throws Exception {
     String volume = "vol1";
     String bucket = "bucket1";
     OMRequestTestUtils.addVolumeAndBucketToDB(volume, bucket, omMetadataManager, getBucketLayout());
-    OMRequest request = createDirectoryRequest(volume, bucket, "dir").toBuilder()
-        .setS3Authentication(OzoneManagerProtocolProtos.S3Authentication.getDefaultInstance()).build();
+    OMRequest.Builder builder = createDirectoryRequest(volume, bucket, "dir").toBuilder()
+        .setS3Authentication(OzoneManagerProtocolProtos.S3Authentication.getDefaultInstance());
+    // The local OM is finalized, but this request was logged before marker support.
+    if (hasLayoutVersion) {
+      builder.getLayoutVersionBuilder().setVersion(OzoneManagerVersion.ZDU.serialize());
+    }
+    OMRequest request = builder.build();
     OMDirectoryCreateRequestWithFSO create = new OMDirectoryCreateRequestWithFSO(request, getBucketLayout());
     create.setUGI(UserGroupInformation.getCurrentUser());
     OMClientResponse response = create.validateAndUpdateCache(ozoneManager, 100L);
@@ -447,6 +452,7 @@ public class TestOMDirectoryCreateRequestWithFSO {
 
     OMRequest.Builder request = createDirectoryRequest(volume, bucket, "dir").toBuilder();
     request.setS3Authentication(OzoneManagerProtocolProtos.S3Authentication.getDefaultInstance());
+    request.getLayoutVersionBuilder().setVersion(OzoneManagerVersion.S3_DIRECTORY_MARKER.serialize());
     request.getCreateDirectoryRequestBuilder().getKeyArgsBuilder().setModificationTime(1234L);
     OMClientResponse response = new OMDirectoryCreateRequestWithFSO(request.build(), getBucketLayout())
         .validateAndUpdateCache(ozoneManager, 100L);

@@ -41,6 +41,7 @@ import org.apache.hadoop.hdds.utils.db.BatchOperation;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.ozone.OzoneConsts;
+import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.OzonePrefixPathImpl;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -487,6 +488,25 @@ public class TestOMKeyDeleteRequestWithFSO extends TestOMKeyDeleteRequest {
     assertEquals(OzoneManagerProtocolProtos.Status.DIRECTORY_NOT_EMPTY, response.getOMResponse().getStatus());
     assertNotNull(omMetadataManager.getDirectoryTable().get(dirKey));
     assertEquals(usedNamespaceBefore, omMetadataManager.getBucketTable().get(bucketKey).getUsedNamespace());
+  }
+
+  @Test
+  public void testReplayS3DirectoryDeleteLoggedBeforeFinalization() throws Exception {
+    OMRequestTestUtils.addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    OMRequestTestUtils.addParentsToDirTable(volumeName, bucketName, "dir", omMetadataManager);
+    OMRequest request = createDeleteKeyRequest("dir/").toBuilder()
+        .setS3Authentication(OzoneManagerProtocolProtos.S3Authentication.getDefaultInstance()).build();
+    when(ozoneManager.getVersionManager().getApparentVersion()).thenReturn(OzoneManagerVersion.ZDU);
+    OMRequest logged = doPreExecute(request);
+    assertEquals("dir", logged.getDeleteKeyRequest().getKeyArgs().getKeyName());
+
+    when(ozoneManager.getVersionManager().getApparentVersion()).thenReturn(OzoneManagerVersion.SOFTWARE_VERSION);
+    OMClientResponse response = getOmKeyDeleteRequest(logged).validateAndUpdateCache(ozoneManager, 100L);
+    assertEquals(OzoneManagerProtocolProtos.Status.OK, response.getOMResponse().getStatus());
+    long volumeId = omMetadataManager.getVolumeId(volumeName);
+    long bucketId = omMetadataManager.getBucketId(volumeName, bucketName);
+    String dbKey = omMetadataManager.getOzonePathKey(volumeId, bucketId, bucketId, "dir");
+    assertNull(omMetadataManager.getDirectoryTable().get(dbKey));
   }
 
   @Test

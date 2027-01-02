@@ -173,7 +173,7 @@ public class OMKeyDeleteRequestWithFSO extends OMKeyDeleteRequest {
         omMetadataManager, volumeName, bucketName, keyName, 0,
         ozoneManager.getDefaultReplicationConfig());
 
-    boolean s3Directory = keyStatus != null && keyStatus.isDirectory() && isS3DirectoryMarkerEnabled(ozoneManager);
+    boolean s3Directory = keyStatus != null && keyStatus.isDirectory() && isS3DirectoryMarkerEnabled();
     if (keyStatus == null ||
         (s3Directory && isMissingS3Marker(keyName, keyStatus.getKeyInfo(), keyArgs.hasExpectedETag()))) {
       throw new OMException("Key not found. Key:" + keyName, KEY_NOT_FOUND);

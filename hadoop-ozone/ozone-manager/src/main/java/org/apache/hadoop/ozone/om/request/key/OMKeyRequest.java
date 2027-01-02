@@ -147,6 +147,13 @@ public abstract class OMKeyRequest extends OMClientRequest {
     return bucketLayout;
   }
 
+  /** Use the leader's version because the local VERSION file can be ahead of RocksDB during Ratis replay. */
+  protected boolean isS3DirectoryMarkerEnabled() {
+    long layoutVersion = getOmRequest().getLayoutVersion().getVersion();
+    return getBucketLayout().isFileSystemOptimized() && getOmRequest().hasS3Authentication()
+        && OzoneManagerVersion.S3_DIRECTORY_MARKER.isSupportedBy(Math.toIntExact(layoutVersion));
+  }
+
   protected KeyArgs resolveBucketLink(
       OzoneManager ozoneManager, KeyArgs keyArgs,
       Map<String, String> auditMap) throws IOException {
@@ -1492,11 +1499,6 @@ public abstract class OMKeyRequest extends OMClientRequest {
       boolean isDirectory) {
     return "*".equals(expectedETag) && dbKeyInfo != null && !dbKeyInfo.hasEtag() && !isDirectory
         && OzoneFSUtils.isFile(keyName);
-  }
-
-  protected boolean isS3DirectoryMarkerEnabled(OzoneManager ozoneManager) {
-    return getBucketLayout().isFileSystemOptimized() && getOmRequest().hasS3Authentication()
-        && ozoneManager.getVersionManager().isAllowed(OzoneManagerVersion.S3_DIRECTORY_MARKER);
   }
 
   /** A slashless key never names a marker. An unconditional delete can still clean up an empty implicit directory. */
