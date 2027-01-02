@@ -51,11 +51,6 @@ public abstract class BackgroundService {
   private CompletableFuture<Void> future;
 
   public BackgroundService(String serviceName, long interval,
-      TimeUnit unit, int threadPoolSize, long serviceTimeout) {
-    this(serviceName, interval, unit, threadPoolSize, serviceTimeout, "");
-  }
-
-  public BackgroundService(String serviceName, long interval,
       TimeUnit unit, int threadPoolSize, long serviceTimeout,
       String threadNamePrefix) {
     this.interval = interval;

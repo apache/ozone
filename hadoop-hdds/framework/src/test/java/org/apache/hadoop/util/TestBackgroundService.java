@@ -93,7 +93,7 @@ public class TestBackgroundService {
 
   private BackgroundService createBackgroundService(String name, int interval,
       TimeUnit unit, int workerThreads, int serviceTimeout) {
-    return new BackgroundService(name, interval, unit, workerThreads, serviceTimeout) {
+    return new BackgroundService(name, interval, unit, workerThreads, serviceTimeout, "") {
       @Override
       public BackgroundTaskQueue getTasks() {
         return queue;
@@ -174,7 +174,7 @@ public class TestBackgroundService {
     Map<Integer, Integer> map = new HashMap<>();
     queue.add(new TestTask(0, map, new HashMap<>()));
     backgroundService = new BackgroundService("testGetTasksThrows", interval, TimeUnit.MILLISECONDS, 1,
-        serviceTimeout) {
+        serviceTimeout, "") {
       @Override
       public BackgroundTaskQueue getTasks() {
         if (getTasksCalls.incrementAndGet() == 1) {
