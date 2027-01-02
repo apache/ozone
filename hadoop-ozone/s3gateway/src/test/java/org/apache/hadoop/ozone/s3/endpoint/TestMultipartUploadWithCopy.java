@@ -31,6 +31,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_IF_PREFIX;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.COPY_SOURCE_IF_UNMODIFIED_SINCE;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -369,6 +370,21 @@ public class TestMultipartUploadWithCopy {
   }
 
   @Test
+  public void testMultipartCopyMissingSourceKey() throws Exception {
+    String key = "copy-destination";
+    setHeaders();
+    String uploadID = initiateMultipartUpload(endpoint, OzoneConsts.S3_BUCKET, key);
+    setHeaders(Map.of(COPY_SOURCE_HEADER, OzoneConsts.S3_BUCKET + "/missing-source"));
+
+    OS3Exception error = assertThrows(OS3Exception.class,
+        () -> put(endpoint, OzoneConsts.S3_BUCKET, key, 1, uploadID, ""));
+    assertEquals(404, error.getHttpCode());
+    assertEquals("NoSuchKey", error.getCode());
+    assertEquals(key, error.getResource());
+    assertThat(error.toXml()).contains("<Key>missing-source</Key>");
+  }
+
+  @Test
   public void testMultipartCopyWithStaleETag() throws Exception {
     setHeaders();
     String sourceKey = "overwritten-source";
@@ -391,6 +407,7 @@ public class TestMultipartUploadWithCopy {
         () -> put(endpoint, OzoneConsts.S3_BUCKET, key, 1, uploadID, ""));
     assertEquals(ERROR_CODE, ex.getCode());
     assertEquals(412, ex.getHttpCode());
+    assertThat(ex.toXml()).contains("<Condition>x-amz-copy-source-If-Match</Condition>");
     OzoneMultipartUploadPartListParts parts = bucket.listParts(key, uploadID, 0, 100);
     assertEquals(1, parts.getPartInfoList().size());
     assertEquals(partETag, parts.getPartInfoList().get(0).getETag());

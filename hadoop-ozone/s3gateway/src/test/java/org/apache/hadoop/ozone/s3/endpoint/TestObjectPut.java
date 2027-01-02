@@ -102,6 +102,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.RatisReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
+import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.protocol.proto.HddsProtos;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -113,6 +114,7 @@ import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneKeyDetails;
 import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
+import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
 import org.apache.hadoop.ozone.om.helpers.LifecycleExpirationInfo;
 import org.apache.hadoop.ozone.s3.HeaderPreprocessor;
@@ -1150,8 +1152,9 @@ class TestObjectPut {
         BUCKET_NAME + "/" + urlEncode(KEY_NAME));
     when(headers.getHeaderString(S3Consts.COPY_SOURCE_IF_MATCH)).thenReturn("\"wrong-etag\"");
 
-    assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
+    OS3Exception ex = assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
         () -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
+    assertThat(ex.toXml()).contains("<Condition>x-amz-copy-source-If-Match</Condition>");
   }
 
   @Test
@@ -1176,8 +1179,9 @@ class TestObjectPut {
         BUCKET_NAME + "/" + urlEncode(KEY_NAME));
     when(headers.getHeaderString(S3Consts.COPY_SOURCE_IF_NONE_MATCH)).thenReturn("\"" + sourceETag + "\"");
 
-    assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
+    OS3Exception ex = assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
         () -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
+    assertThat(ex.toXml()).contains("<Condition>x-amz-copy-source-If-None-Match</Condition>");
   }
 
   @Test
@@ -1201,8 +1205,9 @@ class TestObjectPut {
     assertSucceeds(() -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
 
     when(headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER)).thenReturn("*");
-    assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
+    OS3Exception ex = assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
         () -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
+    assertThat(ex.toXml()).contains("<Condition>If-None-Match</Condition>");
   }
 
   @Test
@@ -1245,8 +1250,9 @@ class TestObjectPut {
 
     when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn("\"wrong-etag\"");
 
-    assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
+    OS3Exception ex = assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
         () -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
+    assertThat(ex.toXml()).contains("<Condition>If-Match</Condition>");
   }
 
   @ParameterizedTest
@@ -1261,6 +1267,7 @@ class TestObjectPut {
     OS3Exception ex = assertErrorResponse(S3ErrorTable.NO_SUCH_KEY,
         () -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
     assertEquals(DEST_KEY, ex.getResource());
+    assertThat(ex.toXml()).contains("<Key>" + DEST_KEY + "</Key>");
   }
 
   @Test
@@ -1714,6 +1721,27 @@ class TestObjectPut {
 
   @ParameterizedTest
   @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
+  void testPresignedPutQueryConditionFailureXml(String condition) throws Exception {
+    assertSucceeds(() -> putObject(CONTENT));
+    setPresignedPutCondition(condition, S3Consts.IF_MATCH_HEADER.equals(condition) ? "wrong-etag" : "*");
+    OS3Exception error = assertErrorResponse(S3ErrorTable.PRECOND_FAILED, () -> putObject("replacement"));
+    assertThat(error.toXml()).contains("<Condition>" + condition + "</Condition>");
+    assertKeyContent(bucket, KEY_NAME, CONTENT);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
+  void testPresignedPutWithEmptyIfMatchHeader(String condition) throws Exception {
+    setPresignedPutCondition(condition, S3Consts.IF_MATCH_HEADER.equals(condition) ? "etag" : "*");
+    when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn(" ");
+    OS3Exception error = assertErrorResponse(INVALID_REQUEST, () -> putObject(CONTENT));
+    assertEquals("If-Match header cannot be empty.", error.getErrorMessage());
+    assertThat(error.toXml()).contains("<ArgumentName>If-Match</ArgumentName>");
+    assertKeyWasNotCommitted();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
   void testPresignedPutRejectsConflictingHeader(String header) throws Exception {
     setPresignedPutCondition(S3Consts.IF_NONE_MATCH_HEADER, "*");
     when(headers.getHeaderString(header)).thenReturn("\"other\"");
@@ -1741,8 +1769,10 @@ class TestObjectPut {
     assertKeyContent(bucket, KEY_NAME, CONTENT);
   }
 
-  @Test
-  void testIfNoneMatchKeyExistsPreconditionFailed() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testIfNoneMatchKeyExistsPreconditionFailed(boolean datastream) throws Exception {
+    objectEndpoint = endpointWithDatastream(datastream);
     // First create the key
     assertSucceeds(() -> putObject(CONTENT));
 
@@ -1752,6 +1782,7 @@ class TestObjectPut {
     OS3Exception ex = assertErrorResponse(
         S3ErrorTable.PRECOND_FAILED, () -> putObject(CONTENT));
     assertNotNull(ex);
+    assertThat(ex.toXml()).contains("<Condition>If-None-Match</Condition>");
   }
 
   @Test
@@ -1768,8 +1799,10 @@ class TestObjectPut {
     assertKeyContent(bucket, KEY_NAME, "new-content");
   }
 
-  @Test
-  void testIfMatchETagMismatchPreconditionFailed() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testIfMatchETagMismatchPreconditionFailed(boolean datastream) throws Exception {
+    objectEndpoint = endpointWithDatastream(datastream);
     // First create the key
     assertSucceeds(() -> putObject(CONTENT));
 
@@ -1779,6 +1812,7 @@ class TestObjectPut {
     OS3Exception ex = assertErrorResponse(
         S3ErrorTable.PRECOND_FAILED, () -> putObject("new-content"));
     assertNotNull(ex);
+    assertThat(ex.toXml()).contains("<Condition>If-Match</Condition>");
   }
 
   @ParameterizedTest
@@ -1789,6 +1823,7 @@ class TestObjectPut {
     OS3Exception ex = assertErrorResponse(S3ErrorTable.NO_SUCH_KEY, () -> putObject(CONTENT));
     assertEquals(KEY_NAME, ex.getResource());
     assertKeyWasNotCommitted();
+    assertThat(ex.toXml()).contains("<Key>" + KEY_NAME + "</Key>");
   }
 
   @ParameterizedTest
@@ -1800,6 +1835,7 @@ class TestObjectPut {
     OS3Exception ex = assertErrorResponse(S3ErrorTable.NO_SUCH_KEY,
         () -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
     assertEquals(KEY_NAME, ex.getResource());
+    assertThat(ex.toXml()).contains("<Key>" + KEY_NAME + "</Key>");
   }
 
   @Test
@@ -1825,12 +1861,13 @@ class TestObjectPut {
   }
 
   @Test
-  void testBlankIfMatchInvalidRequest() throws Exception {
+  void testBlankIfMatchInvalidArgument() throws Exception {
     when(headers.getHeaderString("If-Match")).thenReturn(" ");
 
     OS3Exception ex = assertErrorResponse(
-        INVALID_REQUEST, () -> putObject(CONTENT));
-    assertThat(ex.getErrorMessage()).contains("If-Match header cannot be empty");
+        INVALID_ARGUMENT, () -> putObject(CONTENT));
+    assertThat(ex.getErrorMessage()).isEqualTo("If-Match header cannot be empty.");
+    assertThat(ex.toXml()).contains("<ArgumentName>If-Match</ArgumentName>");
   }
 
   @ParameterizedTest
@@ -1912,4 +1949,66 @@ class TestObjectPut {
     when(headers.getHeaderString(HttpHeaders.CONTENT_LENGTH))
         .thenReturn(String.valueOf(length));
   }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"If-Match", "If-None-Match"})
+  void testPutConflictNamesConditionAndKey(String header) throws Exception {
+    if ("If-Match".equals(header)) {
+      assertSucceeds(() -> putObject(CONTENT));
+    }
+    when(headers.getHeaderString(header)).thenReturn("*");
+    setPutRequestLength(CONTENT.length());
+    InputStream body = mock(InputStream.class);
+    when(body.read(any(byte[].class), anyInt(), anyInt()))
+        .thenThrow(new OMException(OMException.ResultCodes.ATOMIC_WRITE_CONFLICT));
+
+    OS3Exception error = assertErrorResponse(S3ErrorTable.CONDITIONAL_REQUEST_CONFLICT,
+        () -> objectEndpoint.put(BUCKET_NAME, KEY_NAME, body));
+    assertThat(error.toXml()).contains("<Condition>" + header + "</Condition>", "<Key>" + KEY_NAME + "</Key>");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {S3Consts.IF_MATCH_HEADER, S3Consts.IF_NONE_MATCH_HEADER})
+  void testPresignedPutQueryConflictNamesConditionAndKey(String condition) throws Exception {
+    if (S3Consts.IF_MATCH_HEADER.equals(condition)) {
+      assertSucceeds(() -> putObject(CONTENT));
+    }
+    setPresignedPutCondition(condition, "*");
+    setPutRequestLength(CONTENT.length());
+    InputStream body = mock(InputStream.class);
+    when(body.read(any(byte[].class), anyInt(), anyInt()))
+        .thenThrow(new OMException(OMException.ResultCodes.ATOMIC_WRITE_CONFLICT));
+
+    OS3Exception error = assertErrorResponse(S3ErrorTable.CONDITIONAL_REQUEST_CONFLICT,
+        () -> objectEndpoint.put(BUCKET_NAME, KEY_NAME, body));
+    assertThat(error.toXml()).contains("<Condition>" + condition + "</Condition>", "<Key>" + KEY_NAME + "</Key>");
+  }
+
+  @Test
+  void testCopyObjectAtomicWriteConflictPreservesPreconditionFailed() throws Exception {
+    assertSucceeds(() -> putObject(CONTENT));
+    when(headers.getHeaderString(COPY_SOURCE_HEADER)).thenReturn(BUCKET_NAME + "/" + urlEncode(KEY_NAME));
+    when(headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER)).thenReturn("*");
+    objectEndpoint = endpointWithDatastream(true);
+    try (MockedStatic<ObjectEndpointStreaming> streaming = mockStatic(ObjectEndpointStreaming.class)) {
+      streaming.when(() -> ObjectEndpointStreaming.copyKeyWithStream(any(), anyString(), anyLong(), anyInt(),
+          any(), anyMap(), any(), any(), any(), anyLong(), anyMap(), any()))
+          .thenThrow(new OMException(OMException.ResultCodes.ATOMIC_WRITE_CONFLICT));
+      OS3Exception error = assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
+          () -> put(objectEndpoint, DEST_BUCKET_NAME, DEST_KEY, CONTENT));
+      assertEquals("At least one of the pre-conditions you specified did not hold", error.getErrorMessage());
+      assertThat(error.toXml()).contains("<Condition>If-None-Match</Condition>");
+      streaming.verify(() -> ObjectEndpointStreaming.copyKeyWithStream(any(), anyString(), anyLong(), anyInt(),
+          any(), anyMap(), any(), any(), any(), anyLong(), anyMap(), any()));
+    }
+  }
+
+  private ObjectEndpoint endpointWithDatastream(boolean enabled) {
+    OzoneConfiguration config = new OzoneConfiguration(objectEndpoint.getOzoneConfiguration());
+    config.setBoolean(OzoneConfigKeys.HDDS_CONTAINER_RATIS_DATASTREAM_ENABLED, enabled);
+    config.set(OzoneConfigKeys.OZONE_FS_DATASTREAM_AUTO_THRESHOLD, "0MB");
+    return EndpointBuilder.newObjectEndpointBuilder().setClient(objectEndpoint.getClient()).setConfig(config)
+        .setHeaders(headers).setSignatureInfo(signatureInfo()).build();
+  }
+
 }

@@ -184,7 +184,12 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         throw os3Exception;
       }
 
-      throw newError(bucketName, keyPath, ex);
+      OS3Exception error = newError(bucketName, keyPath, ex);
+      if (PRECOND_FAILED.getCode().equals(error.getCode())
+          || S3ErrorTable.CONDITIONAL_REQUEST_CONFLICT.getCode().equals(error.getCode())) {
+        throw S3ConditionalRequest.withWriteCondition(error, parsePutConditions(keyPath));
+      }
+      throw error;
     }
   }
 
@@ -257,10 +262,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         return ServerSideEncryption.withHeaders(Response.ok().status(HttpStatus.SC_OK).build(), sseHeaders);
       }
 
-      // SigV4 query authentication signs the query parameters and leaves the payload unsigned.
-      boolean presigned = signatureInfo.getVersion() == SignatureInfo.Version.V4 && !signatureInfo.isSignPayload();
-      S3ConditionalRequest.WriteConditions writeConditions = S3ConditionalRequest.parseWriteConditions(
-          getHeaders(), keyPath, presigned ? getContext().getUriInfo().getQueryParameters() : Map.of());
+      S3ConditionalRequest.WriteConditions writeConditions = parsePutConditions(keyPath);
 
       // Normal put object
       S3ChunkInputStreamInfo chunkInputStreamInfo = getS3ChunkInputStreamInfo(body,
@@ -340,6 +342,13 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         multiDigestInputStream.resetDigests();
       }
     }
+  }
+
+  private S3ConditionalRequest.WriteConditions parsePutConditions(String keyPath) {
+    // SigV4 query authentication signs the query parameters and leaves the payload unsigned.
+    boolean presigned = signatureInfo.getVersion() == SignatureInfo.Version.V4 && !signatureInfo.isSignPayload();
+    return S3ConditionalRequest.parseWriteConditions(
+        getHeaders(), keyPath, presigned ? getContext().getUriInfo().getQueryParameters() : Map.of());
   }
 
   static boolean isECEnabled(OzoneBucket bucket, ReplicationConfig replicationConfig) {
@@ -817,7 +826,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         // keys. Just return 204
         return Response.status(Status.NO_CONTENT).build();
       } else if (ex.getResult() == ResultCodes.ETAG_MISMATCH || ex.getResult() == ResultCodes.ETAG_NOT_AVAILABLE) {
-        throw newError(PRECOND_FAILED, keyPath, ex);
+        throw S3ConditionalRequest.withWriteCondition(newError(PRECOND_FAILED, keyPath, ex), getHeaders());
       } else if (ex.getResult() == ResultCodes.DIRECTORY_NOT_EMPTY) {
         // With PREFIX metadata layout, a dir deletion without recursive flag
         // to true will throw DIRECTORY_NOT_EMPTY error for a non-empty dir.
@@ -825,7 +834,7 @@ public class ObjectEndpoint extends ObjectOperationHandler {
         // keys. Just return 204
         return Response.status(Status.NO_CONTENT).build();
       }
-      throw newError(context.getBucketName(), keyPath, ex);
+      throw S3ConditionalRequest.withWriteCondition(newError(context.getBucketName(), keyPath, ex), getHeaders());
     } catch (Exception ex) {
       getMetrics().updateDeleteKeyFailureStats(startNanos);
       throw ex;
@@ -975,9 +984,9 @@ public class ObjectEndpoint extends ObjectOperationHandler {
       } else if (ex.getResult() == ResultCodes.KEY_ALREADY_EXISTS
           || ex.getResult() == ResultCodes.ETAG_MISMATCH
           || ex.getResult() == ResultCodes.ETAG_NOT_AVAILABLE) {
-        throw newError(PRECOND_FAILED, key, ex);
+        throw S3ConditionalRequest.withWriteCondition(newError(PRECOND_FAILED, key, ex), getHeaders());
       }
-      throw newError(bucket, key, ex);
+      throw S3ConditionalRequest.withWriteCondition(newError(bucket, key, ex), getHeaders());
     } catch (Exception ex) {
       auditWriteFailure(context.getAction(), ex);
       getMetrics().updateCompleteMultipartUploadFailureStats(startNanos);

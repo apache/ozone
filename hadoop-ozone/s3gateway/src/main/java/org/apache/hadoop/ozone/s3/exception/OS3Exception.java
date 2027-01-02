@@ -69,6 +69,18 @@ public class OS3Exception extends RuntimeException {
   @XmlElement(name = "Token-0")
   private String token0;
 
+  @JsonInclude(JsonInclude.Include.NON_EMPTY)
+  @XmlElement(name = "Condition")
+  private String condition;
+
+  @JsonInclude(JsonInclude.Include.NON_EMPTY)
+  @XmlElement(name = "Key")
+  private String key;
+
+  @JsonInclude(JsonInclude.Include.NON_EMPTY)
+  @XmlElement(name = "ArgumentName")
+  private String argumentName;
+
   @XmlTransient
   private int httpCode;
 
@@ -83,6 +95,9 @@ public class OS3Exception extends RuntimeException {
     errorMessage = error.getErrorMessage();
     httpCode = error.getHttpCode();
     this.resource = resource;
+    if (error == S3ErrorTable.NO_SUCH_KEY || error == S3ErrorTable.CONDITIONAL_REQUEST_CONFLICT) {
+      key = resource;
+    }
 
     // logging in S3ErrorTable to respect any existing log level setting
     S3ErrorTable.log(this);
@@ -157,20 +172,45 @@ public class OS3Exception extends RuntimeException {
 
     //When we get exception log it, and return exception as xml from actual
     // exception data. So, falling back to construct from exception.
-    final StringBuilder builder = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-        .append("<Error>")
-        .append("<Code>").append(this.getCode()).append("</Code>")
-        .append("<Message>").append(this.getErrorMessage()).append("</Message>")
-        .append("<Resource>").append(this.getResource()).append("</Resource>")
-        .append("<RequestId>").append(this.getRequestId()).append("</RequestId>");
-    if (!Strings.isNullOrEmpty(this.getHostId())) {
-      builder.append("<HostId>").append(this.getHostId()).append("</HostId>");
-    }
-    if (!Strings.isNullOrEmpty(this.getToken0())) {
-      builder.append("<Token-0>").append(this.getToken0()).append("</Token-0>");
-    }
+    final StringBuilder builder = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error>");
+    appendDetail(builder, "Code", getCode());
+    appendDetail(builder, "Message", getErrorMessage());
+    appendDetail(builder, "Resource", getResource());
+    appendDetail(builder, "RequestId", getRequestId());
+    appendDetailIfNotEmpty(builder, "HostId", getHostId());
+    appendDetailIfNotEmpty(builder, "Token-0", getToken0());
+    appendDetailIfNotEmpty(builder, "Condition", condition);
+    appendDetailIfNotEmpty(builder, "Key", key);
+    appendDetailIfNotEmpty(builder, "ArgumentName", argumentName);
     builder.append("</Error>");
     return builder.toString();
+  }
+
+  private void appendDetailIfNotEmpty(StringBuilder builder, String name, String value) {
+    if (!Strings.isNullOrEmpty(value)) {
+      appendDetail(builder, name, value);
+    }
+  }
+
+  private void appendDetail(StringBuilder builder, String name, String value) {
+    builder.append('<').append(name).append('>')
+        .append(String.valueOf(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+        .append("</").append(name).append('>');
+  }
+
+  public OS3Exception withKey(String value) {
+    key = value;
+    return this;
+  }
+
+  public OS3Exception withCondition(String value) {
+    condition = value;
+    return this;
+  }
+
+  public OS3Exception withArgumentName(String value) {
+    argumentName = value;
+    return this;
   }
 
   public OS3Exception withMessage(String message) {

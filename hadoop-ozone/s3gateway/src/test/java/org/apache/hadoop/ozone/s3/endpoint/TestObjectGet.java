@@ -249,7 +249,8 @@ public class TestObjectGet {
   public void testGetIfMatchFailure() throws IOException {
     when(headers.getHeaderString(IF_MATCH_HEADER)).thenReturn("\"wrong-etag\"");
 
-    assertErrorResponse(PRECOND_FAILED, () -> get(rest, BUCKET_NAME, KEY_NAME));
+    OS3Exception ex = assertErrorResponse(PRECOND_FAILED, () -> get(rest, BUCKET_NAME, KEY_NAME));
+    assertThat(ex.toXml()).contains("<Condition>If-Match</Condition>");
   }
 
   @Test

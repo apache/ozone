@@ -18,11 +18,13 @@
 package org.apache.hadoop.ozone.s3.exception;
 
 import static java.net.HttpURLConnection.HTTP_BAD_REQUEST;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.when;
 
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
+import javax.xml.bind.annotation.XmlElement;
 import org.apache.hadoop.ozone.s3.RequestIdentifier;
 import org.apache.hadoop.ozone.web.utils.OzoneUtils;
 import org.junit.jupiter.api.Test;
@@ -59,6 +61,7 @@ public class TestOS3Exceptions {
         ex.getErrorMessage(), ex.getResource(),
         ex.getRequestId());
     assertEquals(expected, val);
+    assertThat(val).doesNotContain("<Condition", "<Header", "<ArgumentName", "<Key", "<additionalMessage");
   }
 
   @Test
@@ -103,4 +106,43 @@ public class TestOS3Exceptions {
         ex.getRequestId(), ex.getHostId(), ex.getToken0());
     assertEquals(expected, val);
   }
+
+  @Test
+  public void testFallbackXmlWithDetails() {
+    OS3Exception error = fallbackError(S3ErrorTable.NO_SUCH_KEY, "a&b");
+    error.withMessage("message & detail").withCondition("If-Match").withArgumentName("If-Match");
+    error.setRequestId("request");
+    error.setHostId("host");
+    error.setToken0("token");
+
+    String expected = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error>"
+        + "<Code>NoSuchKey</Code><Message>message &amp; detail</Message>"
+        + "<Resource>a&amp;b</Resource><RequestId>request</RequestId>"
+        + "<HostId>host</HostId><Token-0>token</Token-0><Condition>If-Match</Condition>"
+        + "<Key>a&amp;b</Key><ArgumentName>If-Match</ArgumentName></Error>";
+    assertEquals(expected, error.toXml());
+  }
+
+  @Test
+  public void testFallbackXmlWithoutDetails() {
+    OS3Exception error = fallbackError(S3ErrorTable.ACCESS_DENIED, "");
+    error.setHostId("");
+    error.setToken0("");
+    error.withKey("").withCondition("");
+
+    String expected = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error>"
+        + "<Code>AccessDenied</Code><Message>" + error.getErrorMessage() + "</Message>"
+        + "<Resource></Resource><RequestId>null</RequestId></Error>";
+    assertEquals(expected, error.toXml());
+  }
+
+  private OS3Exception fallbackError(S3ErrorTable code, String resource) {
+    return new OS3Exception(code, null, resource) {
+      @XmlElement(name = "Broken")
+      public String getBroken() {
+        throw new IllegalStateException("Force XML serialization fallback");
+      }
+    };
+  }
+
 }

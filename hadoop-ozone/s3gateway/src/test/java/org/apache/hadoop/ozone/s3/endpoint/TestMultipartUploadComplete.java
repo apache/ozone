@@ -26,6 +26,7 @@ import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.CUSTOM_METADATA_HEADER_PREFIX;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.STORAGE_CLASS_HEADER;
 import static org.apache.hadoop.ozone.s3.util.S3Consts.X_AMZ_CONTENT_SHA256;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -139,6 +140,7 @@ public class TestMultipartUploadComplete {
     when(headers.getHeaderString(S3Consts.IF_MATCH_HEADER)).thenReturn(null);
     completeMultipartUpload(rest, OzoneConsts.S3_BUCKET, key, uploadID, singletonList(part));
     assertKeyContent(client.getObjectStore().getS3Bucket(OzoneConsts.S3_BUCKET), key, content);
+    assertThat(ex.toXml()).contains("<Key>" + key + "</Key>");
   }
 
   @Test
@@ -154,7 +156,7 @@ public class TestMultipartUploadComplete {
     String replacementUploadID = initiateMultipartUpload(key);
     Part replacementPart = uploadPart(rest, OzoneConsts.S3_BUCKET, key, 1, replacementUploadID, "new-content");
     when(headers.getHeaderString("If-None-Match")).thenReturn("\"" + etag + "\"");
-    assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
+    OS3Exception ex = assertErrorResponse(S3ErrorTable.PRECOND_FAILED,
         () -> completeMultipartUpload(rest, OzoneConsts.S3_BUCKET, key, replacementUploadID,
             singletonList(replacementPart)));
     assertKeyContent(client.getObjectStore().getS3Bucket(OzoneConsts.S3_BUCKET), key, "original-content");
@@ -162,6 +164,7 @@ public class TestMultipartUploadComplete {
     when(headers.getHeaderString("If-None-Match")).thenReturn("\"different-etag\"");
     completeMultipartUpload(rest, OzoneConsts.S3_BUCKET, key, replacementUploadID, singletonList(replacementPart));
     assertKeyContent(client.getObjectStore().getS3Bucket(OzoneConsts.S3_BUCKET), key, "new-content");
+    assertThat(ex.toXml()).contains("<Condition>If-None-Match</Condition>");
   }
 
   @Test

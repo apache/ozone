@@ -18,6 +18,8 @@
 package org.apache.hadoop.ozone.s3.endpoint;
 
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.ACCESS_DENIED;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.CONDITIONAL_REQUEST_CONFLICT;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.PRECOND_FAILED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.newError;
@@ -87,6 +89,10 @@ final class S3ConditionalRequest {
       this.ifModifiedSinceHeader = ifModifiedSinceHeader;
       this.ifUnmodifiedSinceHeader = ifUnmodifiedSinceHeader;
     }
+
+    String conditionName(String header) {
+      return this == COPY_SOURCE ? S3Consts.COPY_SOURCE_HEADER + "-" + header : header;
+    }
   }
 
   /**
@@ -105,20 +111,20 @@ final class S3ConditionalRequest {
 
     String ifMatch = headers.getHeaderString(context.ifMatchHeader);
     if (ifMatch != null && !eTagMatches(ifMatch, currentETag)) {
-      throw newError(PRECOND_FAILED, keyPath);
+      throw newError(PRECOND_FAILED, keyPath).withCondition(context.conditionName(S3Consts.IF_MATCH_HEADER));
     }
 
     String ifUnmodifiedSince = headers.getHeaderString(context.ifUnmodifiedSinceHeader);
     if (ifMatch == null && ifUnmodifiedSince != null
         && !matchesIfUnmodifiedSince(key, ifUnmodifiedSince)) {
-      throw newError(PRECOND_FAILED, keyPath);
+      throw newError(PRECOND_FAILED, keyPath).withCondition(context.conditionName(S3Consts.IF_UNMODIFIED_SINCE_HEADER));
     }
 
     String ifNoneMatch = headers.getHeaderString(context.ifNoneMatchHeader);
     if (ifNoneMatch != null) {
       if (eTagMatches(ifNoneMatch, currentETag)) {
         if (context == PreconditionContext.COPY_SOURCE) {
-          throw newError(PRECOND_FAILED, keyPath);
+          throw newError(PRECOND_FAILED, keyPath).withCondition(context.conditionName(S3Consts.IF_NONE_MATCH_HEADER));
         }
         return buildNotModifiedResponse(key);
       }
@@ -128,12 +134,33 @@ final class S3ConditionalRequest {
     String ifModifiedSince = headers.getHeaderString(context.ifModifiedSinceHeader);
     if (ifModifiedSince != null && !matchesIfModifiedSince(key, ifModifiedSince)) {
       if (context == PreconditionContext.COPY_SOURCE) {
-        throw newError(PRECOND_FAILED, keyPath);
+        throw newError(PRECOND_FAILED, keyPath).withCondition(context.conditionName(S3Consts.IF_MODIFIED_SINCE_HEADER));
       }
       return buildNotModifiedResponse(key);
     }
 
     return null;
+  }
+
+  static OS3Exception withWriteCondition(OS3Exception error, HttpHeaders headers) {
+    return withWriteCondition(error, headers.getHeaderString(S3Consts.IF_MATCH_HEADER) != null,
+        headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER) != null);
+  }
+
+  static OS3Exception withWriteCondition(OS3Exception error, WriteConditions conditions) {
+    return withWriteCondition(error, conditions.hasIfMatch(), conditions.hasIfNoneMatch());
+  }
+
+  private static OS3Exception withWriteCondition(OS3Exception error, boolean ifMatch, boolean ifNoneMatch) {
+    if (PRECOND_FAILED.getCode().equals(error.getCode())
+        || CONDITIONAL_REQUEST_CONFLICT.getCode().equals(error.getCode())) {
+      if (ifMatch) {
+        error.withCondition(S3Consts.IF_MATCH_HEADER);
+      } else if (ifNoneMatch) {
+        error.withCondition(S3Consts.IF_NONE_MATCH_HEADER);
+      }
+    }
+    return error;
   }
 
   /**
@@ -188,6 +215,9 @@ final class S3ConditionalRequest {
       String keyPath) throws OS3Exception {
     String header = headers.getHeaderString(name);
     if (header != null && StringUtils.isBlank(header)) {
+      if (S3Consts.IF_MATCH_HEADER.equals(name)) {
+        throw emptyIfMatchError(headers, signedQuery, keyPath);
+      }
       throw newError(INVALID_REQUEST, keyPath).withMessage(name + " header cannot be empty.");
     }
     List<String> values = signedQuery.get(name);
@@ -204,13 +234,24 @@ final class S3ConditionalRequest {
     return value;
   }
 
+  private static OS3Exception emptyIfMatchError(HttpHeaders headers, Map<String, List<String>> signedQuery,
+      String keyPath) {
+    boolean hasOtherCondition = headers.getHeaderString(S3Consts.IF_NONE_MATCH_HEADER) != null
+        || headers.getHeaderString(S3Consts.IF_MODIFIED_SINCE_HEADER) != null
+        || headers.getHeaderString(S3Consts.IF_UNMODIFIED_SINCE_HEADER) != null
+        || headers.getHeaderString("x-amz-if-match-size") != null
+        || headers.getHeaderString("x-amz-if-match-last-modified-time") != null
+        || signedQuery.containsKey(S3Consts.IF_MATCH_HEADER)
+        || signedQuery.containsKey(S3Consts.IF_NONE_MATCH_HEADER);
+    return newError(hasOtherCondition ? INVALID_REQUEST : INVALID_ARGUMENT, keyPath)
+        .withArgumentName(S3Consts.IF_MATCH_HEADER).withMessage("If-Match header cannot be empty.");
+  }
+
   static DeleteCondition parseDeleteCondition(HttpHeaders headers, String keyPath)
       throws OS3Exception {
     String ifMatch = headers.getHeaderString(S3Consts.IF_MATCH_HEADER);
     if (ifMatch != null && StringUtils.isBlank(ifMatch)) {
-      OS3Exception ex = newError(INVALID_REQUEST, keyPath);
-      ex.setErrorMessage("If-Match header cannot be empty.");
-      throw ex;
+      throw emptyIfMatchError(headers, Map.of(), keyPath);
     }
     return new DeleteCondition(ifMatch);
   }
