@@ -1769,6 +1769,17 @@ class TestObjectPut {
   }
 
   @Test
+  void testIfMatchWeakETagPreconditionFailed() throws Exception {
+    String etag = putObject(CONTENT).getHeaderString(HttpHeaders.ETAG);
+    assertNotNull(etag);
+
+    when(headers.getHeaderString("If-Match")).thenReturn("W/" + etag);
+
+    assertErrorResponse(S3ErrorTable.PRECOND_FAILED, () -> putObject("new-content"));
+    assertKeyContent(bucket, KEY_NAME, CONTENT);
+  }
+
+  @Test
   void testIfMatchETagMismatchPreconditionFailed() throws Exception {
     // First create the key
     assertSucceeds(() -> putObject(CONTENT));

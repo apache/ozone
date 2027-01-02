@@ -207,6 +207,29 @@ public class TestObjectDelete {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"W/", "\"other\", "})
+  void testDeleteIfMatchWithWeakOrListedETag(String prefix) throws IOException, OS3Exception {
+    OzoneClient client = new OzoneClientStub();
+    client.getObjectStore().createS3Bucket("b1");
+    HttpHeaders headers = mock(HttpHeaders.class);
+    when(headers.getHeaderString(X_AMZ_CONTENT_SHA256))
+        .thenReturn("UNSIGNED-PAYLOAD");
+
+    ObjectEndpoint rest = EndpointBuilder.newObjectEndpointBuilder()
+        .setClient(client)
+        .setHeaders(headers)
+        .build();
+
+    String eTag = put(rest, "b1", "key1", "content").getHeaderString(HttpHeaders.ETAG);
+    assertNotNull(eTag);
+
+    when(headers.getHeaderString(IF_MATCH_HEADER)).thenReturn(prefix + eTag);
+    assertErrorResponse(PRECOND_FAILED, () -> delete(rest, "b1", "key1"));
+
+    assertNotNull(client.getObjectStore().getS3Bucket("b1").getKey("key1"));
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {"*", "\"some-etag\""})
   void testDeleteIfMatchForMissingKey(String ifMatch) throws IOException {
     OzoneClient client = new OzoneClientStub();

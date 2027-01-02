@@ -238,13 +238,13 @@ final class S3ConditionalRequest {
 
     // RFC 9110 define: "If the field value is a list of entity tags, the condition is true if any of the listed tags
     // match the entity tag of the selected representation.". // Not sure if AWS S3 allow it, keep flexibility first.
-    for (String candidate : headerValue.split(",")) {
-      String parsedCandidate = parseETag(candidate);
-      if ("*".equals(parsedCandidate)) {
+    // Splitting at quotes also separates the W/ prefix of a weak ETag, while unquoted W/etag and W/* do not match.
+    for (String candidate : StringUtils.split(headerValue, ", \t\"")) {
+      if ("*".equals(candidate)) {
         return true;
       }
       if (currentETag != null
-          && currentETag.equals(parsedCandidate)) {
+          && currentETag.equals(candidate)) {
         return true;
       }
     }

@@ -27,6 +27,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.util.Collections;
+import java.util.stream.Stream;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.Response;
 import org.apache.hadoop.ozone.OzoneConsts;
@@ -39,13 +40,92 @@ import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.ozone.web.utils.OzoneUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 /**
  * Tests shared conditional request handling.
  */
 class TestS3ConditionalRequest {
+
+  private static Stream<Arguments> eTagHeaders() {
+    return Stream.of(PreconditionContext.values()).flatMap(context -> Stream.of(
+        Arguments.of(context, "etag", true),
+        Arguments.of(context, "\"etag\"", true),
+        Arguments.of(context, "  \"etag\"  ", true),
+        Arguments.of(context, "W/\"etag\"", true),
+        Arguments.of(context, "  W/\"etag\"  ", true),
+        Arguments.of(context, "\"other\", \"etag\"", true),
+        Arguments.of(context, "\"other\",W/\"etag\"", true),
+        Arguments.of(context, "W/\"other\" W/\"etag\"", true),
+        Arguments.of(context, "\"other\"\tW/\"etag\"", true),
+        Arguments.of(context, "*", true),
+        Arguments.of(context, "\"*\"", true),
+        Arguments.of(context, "W/\"*\"", true),
+        Arguments.of(context, "", false),
+        Arguments.of(context, "\"other\"", false),
+        Arguments.of(context, "W/\"other\"", false),
+        Arguments.of(context, "W/\"other\", \"another\"", false),
+        Arguments.of(context, "W/etag", false),
+        Arguments.of(context, "W/*", false)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("eTagHeaders")
+  void testETagMatching(PreconditionContext context, String headerValue, boolean matches) throws Exception {
+    boolean read = context == PreconditionContext.READ;
+    OzoneKey key = mock(OzoneKey.class);
+    when(key.getMetadata()).thenReturn(Collections.singletonMap(OzoneConsts.ETAG, "etag"));
+    when(key.getModificationTime()).thenReturn(Instant.parse("2020-01-01T00:00:00Z"));
+
+    HttpHeaders ifMatch = mock(HttpHeaders.class);
+    when(ifMatch.getHeaderString(read ? S3Consts.IF_MATCH_HEADER : S3Consts.COPY_SOURCE_IF_MATCH))
+        .thenReturn(headerValue);
+    if (matches) {
+      assertNull(S3ConditionalRequest.evaluatePreconditions(ifMatch, "key", key, context));
+    } else {
+      assertPreconditionFailed(ifMatch, key, context);
+    }
+
+    HttpHeaders ifNoneMatch = mock(HttpHeaders.class);
+    when(ifNoneMatch.getHeaderString(read ? S3Consts.IF_NONE_MATCH_HEADER : S3Consts.COPY_SOURCE_IF_NONE_MATCH))
+        .thenReturn(headerValue);
+    if (!matches) {
+      assertNull(S3ConditionalRequest.evaluatePreconditions(ifNoneMatch, "key", key, context));
+    } else if (read) {
+      try (Response response = S3ConditionalRequest.evaluatePreconditions(ifNoneMatch, "key", key, context)) {
+        assertEquals(304, response.getStatus());
+      }
+    } else {
+      assertPreconditionFailed(ifNoneMatch, key, context);
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(PreconditionContext.class)
+  void testBlankStoredETagDoesNotMatch(PreconditionContext context) throws Exception {
+    boolean read = context == PreconditionContext.READ;
+    OzoneKey key = mock(OzoneKey.class);
+    when(key.getMetadata()).thenReturn(Collections.singletonMap(OzoneConsts.ETAG, ""));
+
+    HttpHeaders ifMatch = mock(HttpHeaders.class);
+    when(ifMatch.getHeaderString(read ? S3Consts.IF_MATCH_HEADER : S3Consts.COPY_SOURCE_IF_MATCH))
+        .thenReturn("\"other\"");
+    assertPreconditionFailed(ifMatch, key, context);
+
+    HttpHeaders ifNoneMatch = mock(HttpHeaders.class);
+    when(ifNoneMatch.getHeaderString(read ? S3Consts.IF_NONE_MATCH_HEADER : S3Consts.COPY_SOURCE_IF_NONE_MATCH))
+        .thenReturn("\"other\"");
+    assertNull(S3ConditionalRequest.evaluatePreconditions(ifNoneMatch, "key", key, context));
+  }
+
+  private static void assertPreconditionFailed(HttpHeaders headers, OzoneKey key, PreconditionContext context) {
+    OS3Exception ex = assertThrows(OS3Exception.class,
+        () -> S3ConditionalRequest.evaluatePreconditions(headers, "key", key, context));
+    assertEquals(412, ex.getHttpCode());
+  }
 
   @ParameterizedTest
   @EnumSource(PreconditionContext.class)
