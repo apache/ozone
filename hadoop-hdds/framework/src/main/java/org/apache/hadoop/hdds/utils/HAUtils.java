@@ -17,8 +17,6 @@
 
 package org.apache.hadoop.hdds.utils;
 
-import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CA_LIST_RETRY_INTERVAL;
-import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_CA_LIST_RETRY_INTERVAL_DEFAULT;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_INFO_WAIT_DURATION;
 import static org.apache.hadoop.hdds.scm.ScmConfigKeys.OZONE_SCM_INFO_WAIT_DURATION_DEFAULT;
 import static org.apache.hadoop.hdds.server.ServerUtils.getOzoneMetaDirPath;
@@ -34,20 +32,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
-import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.hadoop.fs.FileUtil;
 import org.apache.hadoop.hdds.HddsConfigKeys;
-import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
-import org.apache.hadoop.hdds.protocolPB.SCMSecurityProtocolClientSideTranslatorPB;
 import org.apache.hadoop.hdds.scm.AddSCMRequest;
 import org.apache.hadoop.hdds.scm.ScmInfo;
+import org.apache.hadoop.hdds.scm.client.ClientTrustManager;
 import org.apache.hadoop.hdds.scm.ha.SCMHAUtils;
 import org.apache.hadoop.hdds.scm.protocol.ScmBlockLocationProtocol;
 import org.apache.hadoop.hdds.scm.protocol.StorageContainerLocationInternalInterface;
@@ -57,20 +52,15 @@ import org.apache.hadoop.hdds.scm.protocolPB.StorageContainerLocationProtocolCli
 import org.apache.hadoop.hdds.scm.proxy.SCMBlockLocationFailoverProxyProvider;
 import org.apache.hadoop.hdds.scm.proxy.SCMClientConfig;
 import org.apache.hadoop.hdds.scm.proxy.SCMContainerLocationFailoverProxyProvider;
-import org.apache.hadoop.hdds.security.exception.SCMSecurityException;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.db.DBDefinition;
 import org.apache.hadoop.hdds.utils.db.DBStore;
 import org.apache.hadoop.hdds.utils.db.DBStoreBuilder;
 import org.apache.hadoop.hdds.utils.db.Table;
-import org.apache.hadoop.io.retry.RetryPolicy;
-import org.apache.hadoop.io_.retry.RetryPolicies;
 import org.apache.hadoop.ozone.OzoneSecurityUtil;
-import org.apache.hadoop.security.AccessControlException;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.ratis.util.ExitUtils;
 import org.apache.ratis.util.FileUtils;
-import org.apache.ratis.util.function.CheckedSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -412,93 +402,14 @@ public final class HAUtils {
   }
 
   /**
-   * Retry forever until CA list matches expected count.
-   * Fails fast on authentication exceptions.
-   * @param task - task to get CA list.
-   * @return CA list.
-   */
-  private static List<String> getCAListWithRetry(Callable<List<String>> task,
-      long waitDuration) throws IOException {
-    RetryPolicy retryPolicy = new RetryPolicy() {
-      private final RetryPolicy defaultPolicy = RetryPolicies.retryForeverWithFixedSleep(
-          waitDuration, TimeUnit.SECONDS);
-
-      @Override
-      public RetryAction shouldRetry(Exception e, int retries, int failovers, boolean isIdempotent) throws Exception {
-        if (containsAccessControlException(e)) {
-          LOG.warn("AccessControlException encountered during getCAList; failing fast without retry.");
-          return new RetryAction(RetryAction.RetryDecision.FAIL);
-        }
-        return defaultPolicy.shouldRetry(e, retries, failovers, isIdempotent);
-      }
-    };
-
-    RetriableTask<List<String>> retriableTask = new RetriableTask<>(retryPolicy, "getCAList", task);
-    try {
-      return retriableTask.call();
-    } catch (Exception ex) {
-      AccessControlException ace = accessControlExceptionInCauseChain(ex);
-      if (ace != null) {
-        throw new IOException(ace.getMessage(), ex);
-      }
-      throw new SCMSecurityException("Unable to obtain complete CA list", ex);
-    }
-  }
-
-  private static AccessControlException accessControlExceptionInCauseChain(Throwable e) {
-    while (e != null) {
-      if (e instanceof AccessControlException) {
-        return (AccessControlException) e;
-      }
-      e = e.getCause();
-    }
-    return null;
-  }
-
-  private static boolean containsAccessControlException(Throwable e) {
-    return accessControlExceptionInCauseChain(e) != null;
-  }
-
-  private static List<String> waitForCACerts(
-      final CheckedSupplier<List<String>, IOException> caCertListSupplier,
-      int expectedCount) throws IOException {
-    // TODO: If SCMs are bootstrapped later, then listCA need to be
-    //  refetched if listCA size is less than scm ha config node list size.
-    // For now when Client of SCM's are started we compare their node list
-    // size and ca list size if it is as expected, we return the ca list.
-    List<String> caCertPemList = caCertListSupplier.get();
-    boolean caListUpToDate = caCertPemList.size() >= expectedCount;
-    if (!caListUpToDate) {
-      LOG.info("Expected CA list size {}, where as received CA List size " +
-          "{}.", expectedCount, caCertPemList.size());
-      throw new SCMSecurityException("Expected CA list size " + expectedCount
-          + " is not matching actual count " + caCertPemList.size());
-    }
-    return caCertPemList;
-  }
-
-  /**
-   * Build CA List in the format of X509Certificate.
-   * If certificate client is null, obtain the list of CA using SCM
-   * security client, else it uses certificate client.
+   * Get the CA certificates known to SCM, using the SCM security client.
+   * The list is fetched only once, and may be shorter than the number of configured SCM nodes, e.g. if one of them was
+   * never bootstrapped. {@link ClientTrustManager} fetches it again if it cannot verify a certificate.
    *
    * @return list of CA X509Certificates.
    */
   public static List<X509Certificate> buildCAX509List(ConfigurationSource conf) throws IOException {
-    long waitDuration =
-        conf.getTimeDuration(OZONE_SCM_CA_LIST_RETRY_INTERVAL,
-            OZONE_SCM_CA_LIST_RETRY_INTERVAL_DEFAULT, TimeUnit.SECONDS);
-    Collection<String> scmNodes = HddsUtils.getSCMNodeIds(conf);
-    SCMSecurityProtocolClientSideTranslatorPB scmSecurityProtocolClient =
-        HddsServerUtil.getScmSecurityClient(conf);
-    int expectedCount = scmNodes.size() + 1;
-    if (scmNodes.size() > 1) {
-      return OzoneSecurityUtil.convertToX509(getCAListWithRetry(() -> waitForCACerts(
-          scmSecurityProtocolClient::listCACertificate,
-          expectedCount), waitDuration));
-    } else {
-      return OzoneSecurityUtil.convertToX509(scmSecurityProtocolClient.listCACertificate());
-    }
+    return OzoneSecurityUtil.convertToX509(HddsServerUtil.getScmSecurityClient(conf).listCACertificate());
   }
 
 }
