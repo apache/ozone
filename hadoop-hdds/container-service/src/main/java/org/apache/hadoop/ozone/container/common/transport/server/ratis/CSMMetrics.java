@@ -21,21 +21,29 @@ import java.util.EnumMap;
 import org.apache.hadoop.hdds.annotation.InterfaceAudience;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Type;
+import org.apache.hadoop.metrics2.MetricsCollector;
+import org.apache.hadoop.metrics2.MetricsRecordBuilder;
+import org.apache.hadoop.metrics2.MetricsSource;
 import org.apache.hadoop.metrics2.MetricsSystem;
 import org.apache.hadoop.metrics2.annotation.Metric;
 import org.apache.hadoop.metrics2.annotation.Metrics;
 import org.apache.hadoop.metrics2.lib.DefaultMetricsSystem;
 import org.apache.hadoop.metrics2.lib.MetricsRegistry;
 import org.apache.hadoop.metrics2.lib.MutableCounterLong;
-import org.apache.hadoop.metrics2.lib.MutableRate;
+import org.apache.hadoop.ozone.util.ConcurrentMutableRate;
 import org.apache.ratis.protocol.RaftGroupId;
 
 /**
  * This class is for maintaining Container State Machine statistics.
+ *
+ * <p>Latency rates are held outside the {@link MetricsRegistry} as lock-free
+ * {@link ConcurrentMutableRate}s, because they are updated on every pipeline op
+ * and {@code MutableStat.add} is synchronized. {@link #getMetrics} snapshots them
+ * next to the registry, keeping the emitted metric names unchanged.
  */
 @InterfaceAudience.Private
 @Metrics(about = "Container State Machine Metrics", context = "dfs")
-public class CSMMetrics {
+public class CSMMetrics implements MetricsSource {
   public static final String SOURCE_NAME =
       CSMMetrics.class.getSimpleName();
   private RaftGroupId gid;
@@ -48,9 +56,10 @@ public class CSMMetrics {
   private @Metric MutableCounterLong numBytesWrittenCount;
   private @Metric MutableCounterLong numBytesCommittedCount;
 
-  private @Metric MutableRate transactionLatencyMs;
-  private final EnumMap<Type, MutableRate> opsLatencyMs;
-  private final EnumMap<Type, MutableRate> opsQueueingDelay;
+  private final ConcurrentMutableRate transactionLatencyMs =
+      new ConcurrentMutableRate("TransactionLatencyMs", "Transaction latency in ms", false);
+  private final EnumMap<Type, ConcurrentMutableRate> opsLatencyMs;
+  private final EnumMap<Type, ConcurrentMutableRate> opsQueueingDelay;
 
   // TODO: https://issues.apache.org/jira/browse/HDDS-13555
   @SuppressWarnings("PMD.SingularField")
@@ -70,11 +79,20 @@ public class CSMMetrics {
   private @Metric MutableCounterLong numEvictedCacheCount;
   private @Metric MutableCounterLong pendingApplyTransactions;
 
-  private @Metric MutableRate applyTransactionNs;
-  private @Metric MutableRate writeStateMachineDataNs;
-  private @Metric MutableRate writeStateMachineQueueingLatencyNs;
-  private @Metric MutableRate untilApplyTransactionNs;
-  private @Metric MutableRate startTransactionCompleteNs;
+  private final ConcurrentMutableRate applyTransactionNs =
+      new ConcurrentMutableRate("ApplyTransactionNs", "Apply transaction latency in ns", false);
+  private final ConcurrentMutableRate writeStateMachineDataNs =
+      new ConcurrentMutableRate("WriteStateMachineDataNs",
+          "Write state machine data latency in ns", false);
+  private final ConcurrentMutableRate writeStateMachineQueueingLatencyNs =
+      new ConcurrentMutableRate("WriteStateMachineQueueingLatencyNs",
+          "Write state machine queueing latency in ns", false);
+  private final ConcurrentMutableRate untilApplyTransactionNs =
+      new ConcurrentMutableRate("UntilApplyTransactionNs",
+          "Latency until apply transaction in ns", false);
+  private final ConcurrentMutableRate startTransactionCompleteNs =
+      new ConcurrentMutableRate("StartTransactionCompleteNs",
+          "Start transaction complete latency in ns", false);
 
   public CSMMetrics(RaftGroupId gid) {
     this.gid = gid;
@@ -82,8 +100,11 @@ public class CSMMetrics {
     this.opsQueueingDelay = new EnumMap<>(ContainerProtos.Type.class);
     this.registry = new MetricsRegistry(CSMMetrics.class.getSimpleName());
     for (ContainerProtos.Type type : ContainerProtos.Type.values()) {
-      opsLatencyMs.put(type, registry.newRate(type.toString() + "Ms", type + " op"));
-      opsQueueingDelay.put(type, registry.newRate("queueingDelay" + type.toString() + "Ns", type + " op"));
+      opsLatencyMs.put(type,
+          new ConcurrentMutableRate(type.toString() + "Ms", type + " op", false));
+      opsQueueingDelay.put(type,
+          new ConcurrentMutableRate("queueingDelay" + type.toString() + "Ns",
+              type + " op", false));
     }
   }
 
@@ -92,6 +113,24 @@ public class CSMMetrics {
     return ms.register(SOURCE_NAME + gid.toString(),
         "Container State Machine",
         new CSMMetrics(gid));
+  }
+
+  @Override
+  public void getMetrics(MetricsCollector collector, boolean all) {
+    MetricsRecordBuilder builder = collector.addRecord(registry.info());
+    registry.snapshot(builder, all);
+    transactionLatencyMs.snapshot(builder, all);
+    for (ConcurrentMutableRate rate : opsLatencyMs.values()) {
+      rate.snapshot(builder, all);
+    }
+    for (ConcurrentMutableRate rate : opsQueueingDelay.values()) {
+      rate.snapshot(builder, all);
+    }
+    applyTransactionNs.snapshot(builder, all);
+    writeStateMachineDataNs.snapshot(builder, all);
+    writeStateMachineQueueingLatencyNs.snapshot(builder, all);
+    untilApplyTransactionNs.snapshot(builder, all);
+    startTransactionCompleteNs.snapshot(builder, all);
   }
 
   @Metric
@@ -195,7 +234,7 @@ public class CSMMetrics {
     return numBytesCommittedCount.value();
   }
 
-  MutableRate getApplyTransactionLatencyNs() {
+  ConcurrentMutableRate getApplyTransactionLatencyNs() {
     return applyTransactionNs;
   }
 
