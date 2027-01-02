@@ -31,7 +31,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.channels.WritableByteChannel;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -55,6 +57,8 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.apache.hadoop.hdds.HddsUtils;
 import org.apache.hadoop.hdds.conf.ConfigurationSource;
@@ -63,6 +67,7 @@ import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Container2BCSIDMapProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandResponseProto;
+import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ReadBlockResponseProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ReadChunkRequestProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ReadChunkResponseProto;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.Type;
@@ -79,7 +84,9 @@ import org.apache.hadoop.ozone.HddsDatanodeService;
 import org.apache.hadoop.ozone.OzoneConfigKeys;
 import org.apache.hadoop.ozone.common.utils.BufferUtils;
 import org.apache.hadoop.ozone.container.common.helpers.ContainerUtils;
+import org.apache.hadoop.ozone.container.common.helpers.ReadBlockContext;
 import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher;
+import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher.ReadBlockObserver;
 import org.apache.hadoop.ozone.container.common.statemachine.DatanodeConfiguration;
 import org.apache.hadoop.ozone.container.keyvalue.impl.KeyValueStreamDataChannel;
 import org.apache.hadoop.ozone.container.ozoneimpl.ContainerController;
@@ -109,9 +116,13 @@ import org.apache.ratis.statemachine.impl.BaseStateMachine;
 import org.apache.ratis.statemachine.impl.SimpleStateMachineStorage;
 import org.apache.ratis.statemachine.impl.SingleFileSnapshotInfo;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
+import org.apache.ratis.thirdparty.com.google.protobuf.CodedOutputStream;
 import org.apache.ratis.thirdparty.com.google.protobuf.InvalidProtocolBufferException;
 import org.apache.ratis.thirdparty.com.google.protobuf.TextFormat;
 import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
+import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
+import org.apache.ratis.thirdparty.io.netty.buffer.ByteBuf;
+import org.apache.ratis.thirdparty.io.netty.buffer.PooledByteBufAllocator;
 import org.apache.ratis.util.FileUtils;
 import org.apache.ratis.util.JavaUtils;
 import org.apache.ratis.util.LifeCycle;
@@ -146,6 +157,8 @@ import org.slf4j.LoggerFactory;
  */
 public class ContainerStateMachine extends BaseStateMachine {
   static final Logger LOG = LoggerFactory.getLogger(ContainerStateMachine.class);
+  private static final int RATIS_READ_BLOCK_STREAM_HEADER_BYTES =
+      Integer.BYTES;
 
   private final SimpleStateMachineStorage storage = new SimpleStateMachineStorage();
   private final ContainerDispatcher dispatcher;
@@ -951,12 +964,281 @@ public class ContainerStateMachine extends BaseStateMachine {
       metrics.incNumQueryStateMachineOps();
       final ContainerCommandRequestProto requestProto =
           message2ContainerCommandRequestProto(request);
+      if (requestProto.getCmdType() == Type.ReadBlock) {
+        return CompletableFuture.completedFuture(
+            queryReadBlock(requestProto)::toByteString);
+      }
       return CompletableFuture.completedFuture(
           dispatchCommand(requestProto, null)::toByteString);
     } catch (IOException e) {
       metrics.incNumQueryStateMachineFails();
       return completeExceptionally(e);
     }
+  }
+
+  @Override
+  public long transferTo(Message request, WritableByteChannel stream)
+      throws IOException {
+    try {
+      metrics.incNumQueryStateMachineOps();
+      final ContainerCommandRequestProto requestProto =
+          message2ContainerCommandRequestProto(request);
+      if (requestProto.getCmdType() == Type.ReadBlock) {
+        return streamReadBlock(dispatcher, requestProto, stream);
+      } else {
+        return writeAndClose(stream, dispatchCommand(requestProto, null));
+      }
+    } catch (IOException e) {
+      metrics.incNumQueryStateMachineFails();
+      throw e;
+    }
+  }
+
+  static long streamReadBlock(
+      ContainerDispatcher dispatcher,
+      ContainerCommandRequestProto requestProto,
+      WritableByteChannel stream) throws IOException {
+    final AtomicReference<Throwable> error = new AtomicReference<>();
+    final AtomicBoolean responseSeen = new AtomicBoolean(false);
+    final AtomicLong bytesTransferred = new AtomicLong();
+    // The reply that allocate returned the data buffer of, until its data comes back in onNext
+    final AtomicReference<ByteBuf> allocated = new AtomicReference<>();
+    final ReadBlockObserver observer =
+        new ReadBlockObserver() {
+          @Override
+          public ByteBuffer allocate(ContainerCommandResponseProto response, int length) {
+            final ByteBuf reply = newReadBlockStreamReply(response, length);
+            release(allocated.getAndSet(reply));
+            return reply.nioBuffer(reply.writerIndex(), length);
+          }
+
+          @Override
+          public void onNext(ContainerCommandResponseProto response) {
+            responseSeen.set(true);
+            final ByteBuf reply = allocated.getAndSet(null);
+            try {
+              // The stream sends a direct buffer without copying it, and its write returns once the buffer is sent
+              long writtenLength = reply != null && response.getResult() == ContainerProtos.Result.SUCCESS
+                  ? writeFully(stream, reply.nioBuffer(0, reply.capacity()))
+                  : writeFully(stream, encodeReadBlockStreamResponse(response));
+              bytesTransferred.addAndGet(writtenLength);
+            } catch (IOException e) {
+              error.compareAndSet(null, e);
+              throw new CompletionException(e);
+            } catch (RuntimeException e) {
+              error.compareAndSet(null, e);
+              throw e;
+            } finally {
+              release(reply);
+            }
+          }
+
+          @Override
+          public void onError(Throwable throwable) {
+            error.set(throwable);
+          }
+
+          @Override
+          public void onCompleted() {
+          }
+
+        };
+
+    try {
+      // Each range has its own Ratis stream. The handler manages the context after validating the request.
+      dispatcher.streamDataReadOnly(requestProto, observer, null, null);
+    } catch (CompletionException e) {
+      if (e.getCause() instanceof IOException) {
+        throw (IOException) e.getCause();
+      }
+      throw new IOException("Failed to stream ReadBlock " + requestProto,
+          e.getCause() != null ? e.getCause() : e);
+    } finally {
+      // Left when reading the data failed and no response followed
+      release(allocated.getAndSet(null));
+    }
+
+    if (error.get() != null) {
+      throw new IOException("Failed to stream ReadBlock " + requestProto,
+          error.get());
+    }
+    if (!responseSeen.get()) {
+      throw new IOException("ReadBlock stream returned no responses: "
+          + requestProto);
+    }
+
+    stream.close();
+    return bytesTransferred.get();
+  }
+
+  private static long writeAndClose(
+      WritableByteChannel stream, ContainerCommandResponseProto response)
+      throws IOException {
+    try {
+      return writeFully(stream, response.toByteString().asReadOnlyByteBuffer());
+    } finally {
+      stream.close();
+    }
+  }
+
+  private static long writeFully(WritableByteChannel stream, ByteBuffer buffer)
+      throws IOException {
+    final int bytes = buffer.remaining();
+    while (buffer.hasRemaining()) {
+      final int position = buffer.position();
+      final int remaining = buffer.remaining();
+      final int written = stream.write(buffer);
+      if (written < 0) {
+        throw new IOException("EOF reached while writing ReadBlock stream response");
+      }
+      if (written == 0) {
+        throw new IOException("Zero bytes written to ReadBlock stream response channel");
+      }
+      final int advanced = buffer.position() - position;
+      if (advanced == 0) {
+        if (written > remaining) {
+          throw new IOException("ReadBlock stream response write exceeded remaining bytes: written="
+              + written + ", remaining=" + remaining);
+        }
+        buffer.position(position + written);
+      } else if (advanced != written) {
+        throw new IOException("Inconsistent ReadBlock stream response write: written="
+            + written + ", advanced=" + advanced);
+      }
+    }
+    return bytes;
+  }
+
+  private static ByteBuffer encodeReadBlockStreamResponse(ContainerCommandResponseProto response) {
+    final ByteBuffer data;
+    final ContainerCommandResponseProto metadata;
+    if (response.hasReadBlock()) {
+      final ReadBlockResponseProto readBlock = response.getReadBlock();
+      data = readBlock.getData().asReadOnlyByteBuffer();
+      metadata = response.toBuilder()
+          .setReadBlock(readBlock.toBuilder().setData(ByteString.EMPTY))
+          .build();
+    } else {
+      data = ByteBuffer.allocate(0);
+      metadata = response;
+    }
+
+    final ByteBuffer metadataBuffer =
+        metadata.toByteString().asReadOnlyByteBuffer();
+    final ByteBuffer header =
+        ByteBuffer.allocate(RATIS_READ_BLOCK_STREAM_HEADER_BYTES);
+    header.putInt(metadataBuffer.remaining());
+    header.flip();
+    final ByteBuffer frame = ByteBuffer.allocate(
+        header.remaining() + metadataBuffer.remaining() + data.remaining());
+    frame.put(header);
+    frame.put(metadataBuffer);
+    frame.put(data);
+    frame.flip();
+    return frame.asReadOnlyBuffer();
+  }
+
+  /**
+   * @return a pooled direct buffer for a reply in the format of {@link #encodeReadBlockStreamResponse}: the header and
+   *     {@code response}, which carries no data, then room for the {@code dataLength} bytes of data
+   */
+  private static ByteBuf newReadBlockStreamReply(ContainerCommandResponseProto response, int dataLength) {
+    final int metadataLength = response.getSerializedSize();
+    final int dataOffset = RATIS_READ_BLOCK_STREAM_HEADER_BYTES + metadataLength;
+    final ByteBuf reply = PooledByteBufAllocator.DEFAULT.directBuffer(dataOffset + dataLength, dataOffset + dataLength);
+    try {
+      final ByteBuffer headerAndMetadata = reply.nioBuffer(0, dataOffset);
+      headerAndMetadata.putInt(metadataLength);
+      final CodedOutputStream out = CodedOutputStream.newInstance(headerAndMetadata);
+      response.writeTo(out);
+      out.flush();
+      out.checkNoSpaceLeft();
+    } catch (IOException | RuntimeException e) {
+      reply.release();
+      throw new IllegalStateException("Failed to encode the metadata of a ReadBlock reply", e);
+    }
+    return reply.writerIndex(dataOffset);
+  }
+
+  private static void release(ByteBuf buf) {
+    if (buf != null) {
+      buf.release();
+    }
+  }
+
+  private ContainerCommandResponseProto queryReadBlock(
+      ContainerCommandRequestProto requestProto) throws IOException {
+    final List<ContainerCommandResponseProto> responses = new ArrayList<>();
+    final AtomicReference<Throwable> error = new AtomicReference<>();
+    final StreamObserver<ContainerCommandResponseProto> observer =
+        new StreamObserver<ContainerCommandResponseProto>() {
+          @Override
+          public void onNext(ContainerCommandResponseProto response) {
+            // The next response can reuse the read buffer, so keep a copy for the merged reply.
+            responses.add(!response.hasReadBlock() ? response : response.toBuilder()
+                .setReadBlock(response.getReadBlock().toBuilder()
+                    .setData(ByteString.copyFrom(response.getReadBlock().getData().asReadOnlyByteBuffer())))
+                .build());
+          }
+
+          @Override
+          public void onError(Throwable throwable) {
+            error.set(throwable);
+          }
+
+          @Override
+          public void onCompleted() {
+          }
+        };
+
+    try (ReadBlockContext readBlockContext = new ReadBlockContext()) {
+      dispatcher.streamDataReadOnly(requestProto, observer, readBlockContext, null);
+    }
+
+    if (error.get() != null) {
+      throw new IOException("Failed to query ReadBlock " + requestProto,
+          error.get());
+    }
+    if (responses.isEmpty()) {
+      throw new IOException("ReadBlock query returned no responses: "
+          + requestProto);
+    }
+    return mergeReadBlockResponses(responses);
+  }
+
+  private static ContainerCommandResponseProto mergeReadBlockResponses(
+      List<ContainerCommandResponseProto> responses) {
+    final ContainerCommandResponseProto first = responses.get(0);
+    if (responses.size() == 1
+        || first.getResult() != ContainerProtos.Result.SUCCESS
+        || !first.hasReadBlock()) {
+      return first;
+    }
+
+    ByteString data = ByteString.EMPTY;
+    final ReadBlockResponseProto firstReadBlock = first.getReadBlock();
+    final List<ContainerProtos.ChunkInfo> chunks = new ArrayList<>();
+    for (ContainerCommandResponseProto response : responses) {
+      if (response.getResult() != ContainerProtos.Result.SUCCESS
+          || !response.hasReadBlock()) {
+        return response;
+      }
+      final ReadBlockResponseProto readBlock = response.getReadBlock();
+      data = data.concat(readBlock.getData());
+      for (ContainerProtos.ChunkInfo chunk : readBlock.getChunkInfoListList()) {
+        // A chunk spanning two consecutive responses is listed by both.
+        if (chunks.isEmpty() || chunks.get(chunks.size() - 1).getOffset() != chunk.getOffset()) {
+          chunks.add(chunk);
+        }
+      }
+    }
+
+    return first.toBuilder()
+        .setReadBlock(firstReadBlock.toBuilder()
+            .setData(data)
+            .clearChunkInfoList()
+            .addAllChunkInfoList(chunks))
+        .build();
   }
 
   private ByteString readStateMachineData(

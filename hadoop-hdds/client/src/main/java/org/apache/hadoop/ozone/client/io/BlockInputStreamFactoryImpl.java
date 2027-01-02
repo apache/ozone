@@ -17,6 +17,7 @@
 
 package org.apache.hadoop.ozone.client.io;
 
+import static org.apache.hadoop.hdds.HDDSVersion.RATIS_DATASTREAM_READ_BLOCK_SUPPORT;
 import static org.apache.hadoop.hdds.HDDSVersion.STREAM_BLOCK_SUPPORT;
 
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
@@ -27,6 +28,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.apache.hadoop.hdds.HDDSVersion;
 import org.apache.hadoop.hdds.client.BlockID;
 import org.apache.hadoop.hdds.client.ECReplicationConfig;
 import org.apache.hadoop.hdds.client.ReplicationConfig;
@@ -38,6 +40,7 @@ import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.hadoop.hdds.scm.storage.BlockExtendedInputStream;
 import org.apache.hadoop.hdds.scm.storage.BlockInputStream;
 import org.apache.hadoop.hdds.scm.storage.BlockLocationInfo;
+import org.apache.hadoop.hdds.scm.storage.RatisDataStreamBlockInputStream;
 import org.apache.hadoop.hdds.scm.storage.StreamBlockInputStream;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenIdentifier;
 import org.apache.hadoop.io.ByteBufferPool;
@@ -113,7 +116,13 @@ public class BlockInputStreamFactoryImpl implements BlockInputStreamFactory {
       return new ECBlockInputStreamProxy((ECReplicationConfig)repConfig,
           blockInfo, xceiverFactory, refreshFunction,
           ecBlockStreamFactory, config);
-    } else if (config.isStreamReadBlock() && allDataNodesSupportStreamBlock(pipeline)) {
+    } else if (config.isRatisStreamReadBlock()
+        && repConfig.getReplicationType().equals(HddsProtos.ReplicationType.RATIS)
+        && pipeline.getType().equals(HddsProtos.ReplicationType.RATIS)
+        && allDataNodesSupport(pipeline, RATIS_DATASTREAM_READ_BLOCK_SUPPORT)
+        && pipeline.getNodes().stream().allMatch(dn -> dn.hasPort(DatanodeDetails.Port.Name.RATIS_DATASTREAM))) {
+      return new RatisDataStreamBlockInputStream(blockInfo, pipeline, token, xceiverFactory, refreshFunction, config);
+    } else if (config.isStreamReadBlock() && allDataNodesSupport(pipeline, STREAM_BLOCK_SUPPORT)) {
       return new StreamBlockInputStream(blockInfo, pipeline, token, xceiverFactory, refreshFunction, config);
     } else {
       return new BlockInputStream(blockInfo,
@@ -122,11 +131,12 @@ public class BlockInputStreamFactoryImpl implements BlockInputStreamFactory {
     }
   }
 
-  private boolean allDataNodesSupportStreamBlock(Pipeline pipeline) {
+  private boolean allDataNodesSupport(Pipeline pipeline,
+      HDDSVersion requiredVersion) {
     // return true only if all DataNodes in the pipeline are on a version
-    // that supports for reading a block by streaming chunks..
+    // that supports the requested read path.
     for (DatanodeDetails dn : pipeline.getNodes()) {
-      if (!STREAM_BLOCK_SUPPORT.isSupportedBy(dn.getCurrentVersion())) {
+      if (!requiredVersion.isSupportedBy(dn.getCurrentVersion())) {
         return false;
       }
     }

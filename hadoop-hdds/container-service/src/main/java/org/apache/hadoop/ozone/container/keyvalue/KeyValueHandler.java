@@ -152,6 +152,7 @@ import org.apache.hadoop.ozone.container.common.impl.ContainerLayoutVersion;
 import org.apache.hadoop.ozone.container.common.impl.ContainerSet;
 import org.apache.hadoop.ozone.container.common.interfaces.BlockIterator;
 import org.apache.hadoop.ozone.container.common.interfaces.Container;
+import org.apache.hadoop.ozone.container.common.interfaces.ContainerDispatcher.ReadBlockObserver;
 import org.apache.hadoop.ozone.container.common.interfaces.DBHandle;
 import org.apache.hadoop.ozone.container.common.interfaces.Handler;
 import org.apache.hadoop.ozone.container.common.interfaces.ScanResult;
@@ -199,8 +200,10 @@ public class KeyValueHandler extends Handler {
    * at most 32 bytes per 8 KiB of data, so 1 MiB of headroom is enough.
    */
   static final int MAX_READ_BLOCK_RESPONSE_DATA_SIZE = OzoneConsts.OZONE_SCM_CHUNK_MAX_SIZE - (1 << 20);
+  private static final int MAX_IDLE_RATIS_READ_FILES = 256;
 
   private final BlockManager blockManager;
+  private final RatisReadBlockContexts ratisReadContexts;
   private final ChunkManager chunkManager;
   private final VolumeChoosingPolicy volumeChoosingPolicy;
   private final long maxContainerSize;
@@ -255,6 +258,7 @@ public class KeyValueHandler extends Handler {
         ScmConfigKeys.OZONE_SCM_CONTAINER_SIZE_DEFAULT, StorageUnit.BYTES);
 
     DatanodeConfiguration dnConf = conf.getObject(DatanodeConfiguration.class);
+    ratisReadContexts = new RatisReadBlockContexts(MAX_IDLE_RATIS_READ_FILES, dnConf.getStreamReadFileIdleTimeout());
     maxDeleteLockWaitMs = dnConf.getDeleteContainerTimeoutMs();
     // this striped handler lock is used for synchronizing createContainer
     // Requests.
@@ -311,6 +315,7 @@ public class KeyValueHandler extends Handler {
 
   @Override
   public void stop() {
+    ratisReadContexts.close();
     chunkManager.shutdown();
     blockManager.shutdown();
   }
@@ -1239,6 +1244,7 @@ public class KeyValueHandler extends Handler {
     // The block data is persisted with whatever BCSID it carries; the flag passed down only gates the
     // container-wide BCSID update.
     blockManager.putBlockForClosedContainer(kvContainer, blockData, overwriteBscId && updateContainerBcsId);
+    kvContainer.getContainerData().recordBlockRepair();
     ContainerProtos.BlockData blockDataProto = blockData.getProtoBufMessage();
     final long numBytes = blockDataProto.getSerializedSize();
     // Increment write stats for PutBlock after write.
@@ -2342,7 +2348,10 @@ public class KeyValueHandler extends Handler {
     }
     try {
       final long startTime = Time.monotonicNow();
-      final long bytesRead = readBlockImpl(request, readBlockContext, kvContainer, streamObserver);
+      final long bytesRead = readBlockContext != null
+          ? readBlockImpl(request, readBlockContext, kvContainer, streamObserver)
+          : ratisReadContexts.read(kvContainer, request.getReadBlock().getBlockID(),
+              context -> readBlockImpl(request, context, kvContainer, streamObserver));
       KeyValueContainerData containerData = (KeyValueContainerData) kvContainer
           .getContainerData();
       HddsVolume volume = containerData.getVolume();
@@ -2389,7 +2398,7 @@ public class KeyValueHandler extends Handler {
           "Negative offset " + readBlock.getOffset() + " or length " + readBlock.getLength() + " for " + blockID));
     }
 
-    // Cached per stream; re-resolve when the range reaches the cached size, since the block may have grown.
+    // Re-resolve when the range reaches the cached size, since the block may have grown.
     BlockData blockData = readBlockContext.getCachedBlockData(blockID);
     if (blockData == null || readBlock.getLength() >= blockData.getSize() - readBlock.getOffset()) {
       blockData = getBlockManager().getBlock(kvContainer, blockID);
@@ -2405,8 +2414,16 @@ public class KeyValueHandler extends Handler {
     long bytesRead = 0;
     while (cursor.hasNext()) {
       final BlockReadCursor.ReadRange range = cursor.next();
-      // Reused across the stream's requests: gRPC serializes the response inside onNext, before the buffer is refilled.
-      final ByteBuffer buffer = readBlockContext.getReadBuffer(range.length());
+      final ContainerCommandResponseProto metadata;
+      final ByteBuffer buffer;
+      if (streamObserver instanceof ReadBlockObserver observer) {
+        metadata = getReadBlockResponse(request, range.chunks(), ByteString.EMPTY, range.offset());
+        buffer = observer.allocate(metadata, range.length());
+      } else {
+        // gRPC serializes the response inside onNext, before the buffer is refilled.
+        metadata = null;
+        buffer = readBlockContext.getReadBuffer(range.length());
+      }
       blockFile.position(range.offset());
       buffer.limit(range.length());
       blockFile.read(buffer);
@@ -2418,8 +2435,8 @@ public class KeyValueHandler extends Handler {
       if (validateChunkChecksumData) {
         Checksum.validateChecksums(buffer, range.offset(), 0, range.chunks());
       }
-      streamObserver.onNext(
-          getReadBlockResponse(request, range.chunks(), buffer, range.offset(), byteBufferToByteString));
+      streamObserver.onNext(metadata != null ? metadata
+          : getReadBlockResponse(request, range.chunks(), buffer, range.offset(), byteBufferToByteString));
     }
     return bytesRead;
   }

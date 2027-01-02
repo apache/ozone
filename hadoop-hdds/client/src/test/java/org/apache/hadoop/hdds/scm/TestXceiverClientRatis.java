@@ -19,6 +19,8 @@ package org.apache.hadoop.hdds.scm;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -32,7 +34,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -43,6 +47,7 @@ import org.apache.hadoop.hdds.scm.pipeline.MockPipeline;
 import org.apache.hadoop.hdds.scm.pipeline.Pipeline;
 import org.apache.ratis.client.RaftClient;
 import org.apache.ratis.client.api.AsyncApi;
+import org.apache.ratis.client.api.DataStreamApi;
 import org.apache.ratis.proto.RaftProtos.ReplicationLevel;
 import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.protocol.exceptions.AlreadyClosedException;
@@ -55,8 +60,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
 /**
- * Tests for {@link XceiverClientRatis#watchForCommit}: the returned future must complete even when the client is
- * closed while the watch is pending (HDDS-17648).
+ * Tests for {@link XceiverClientRatis}.
  */
 class TestXceiverClientRatis {
 
@@ -149,5 +153,37 @@ class TestXceiverClientRatis {
     allCommitted.completeExceptionally(new IOException("watch timed out"));
 
     assertEquals(INDEX, reply.get(10, TimeUnit.SECONDS).getLogIndex());
+  }
+
+  /**
+   * Read-only data streams take turns on as many clients, and so connections, as configured, starting with the main
+   * client; other data streams keep using the main client.
+   */
+  @Test
+  void readStreamsTakeTurnsOnTheConfiguredConnections() throws Exception {
+    final OzoneConfiguration conf = new OzoneConfiguration();
+    final OzoneClientConfig clientConfig = conf.getObject(OzoneClientConfig.class);
+    clientConfig.setRatisStreamReadConnections(3);
+    conf.setFromObject(clientConfig);
+
+    final XceiverClientRatis readClient =
+        XceiverClientRatis.newXceiverClientRatis(MockPipeline.createRatisPipeline(), conf);
+    readClient.connect();
+    try {
+      final DataStreamApi main = readClient.getDataStreamApi();
+      final List<DataStreamApi> apis = new ArrayList<>();
+      for (int i = 0; i < 6; i++) {
+        apis.add(readClient.getReadStreamApi());
+      }
+
+      assertSame(main, apis.get(0));
+      assertNotSame(apis.get(0), apis.get(1));
+      assertNotSame(apis.get(0), apis.get(2));
+      assertNotSame(apis.get(1), apis.get(2));
+      assertEquals(apis.subList(0, 3), apis.subList(3, 6));
+      assertSame(main, readClient.getDataStreamApi());
+    } finally {
+      readClient.close();
+    }
   }
 }

@@ -44,6 +44,9 @@ public enum HDDSVersion implements ComponentVersion {
 
   STREAM_PUTBLOCK_WITHOUT_RAFT(101, "PutBlock can be committed through a Ratis data stream without the Raft log."),
 
+  RATIS_DATASTREAM_READ_BLOCK_SUPPORT(102,
+      "This version supports Ratis DataStream ReadBlock, including group-independent reads for closed containers."),
+
   UNKNOWN_VERSION(-1, "Used when a version cannot be deserialized to any version recognized by this" +
       " component, which may indicate it came from a component in a newer version");
 

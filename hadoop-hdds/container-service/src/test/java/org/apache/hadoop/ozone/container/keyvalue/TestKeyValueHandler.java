@@ -1978,6 +1978,99 @@ public class TestKeyValueHandler {
     }
   }
 
+  @Test
+  void testRatisReadBlockReusesOnlyTheSameClosedBlockFile() throws Exception {
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, 4 * (int) BYTES_PER_CHECKSUM);
+      final ContainerProtos.ReadBlockRequestProto.Builder range = ContainerProtos.ReadBlockRequestProto.newBuilder()
+          .setOffset(0).setLength(BYTES_PER_CHECKSUM);
+      assertResponses(fixture.read(range, null), 0, BYTES_PER_CHECKSUM);
+      assertResponses(fixture.read(range, null), 0, BYTES_PER_CHECKSUM);
+      verify(fixture.blockManager, times(2)).getBlock(any(), any());
+
+      fixture.closeContainer();
+      try {
+        assertResponses(fixture.read(range, null), 0, BYTES_PER_CHECKSUM);
+        range.setOffset(BYTES_PER_CHECKSUM);
+        assertResponses(fixture.read(range, null), BYTES_PER_CHECKSUM, BYTES_PER_CHECKSUM);
+        verify(fixture.blockManager, times(3)).getBlock(any(), any());
+
+        final Path file = fixture.blockFile().toPath();
+        final Path oldFile = Files.move(file, file.resolveSibling("removed"));
+        assertEquals(ContainerProtos.Result.IO_EXCEPTION, fixture.read(range, null).getResponse().getResult());
+        Files.copy(oldFile, file);
+        assertResponses(fixture.read(range, null), BYTES_PER_CHECKSUM, BYTES_PER_CHECKSUM);
+        verify(fixture.blockManager, times(4)).getBlock(any(), any());
+
+        // Reconciliation can commit metadata after the file was repaired, without changing the BCSID.
+        fixture.kvHandler.putBlockForClosedContainer(fixture.container, fixture.blockData, 0, false, false);
+        assertResponses(fixture.read(range, null), BYTES_PER_CHECKSUM, BYTES_PER_CHECKSUM);
+        verify(fixture.blockManager, times(5)).getBlock(any(), any());
+      } finally {
+        fixture.kvHandler.stop();
+      }
+    }
+  }
+
+  @Test
+  void testRatisReadBlockDoesNotShareActiveContextsOrKeepFailedReads() throws Exception {
+    try (StreamFixture fixture = new StreamFixture();
+         RatisReadBlockContexts contexts = new RatisReadBlockContexts(1, Duration.ofMinutes(1))) {
+      fixture.appendChunk("chunk1", 0, 4 * (int) BYTES_PER_CHECKSUM);
+      fixture.closeContainer();
+      final ContainerProtos.DatanodeBlockID block = fixture.blockID.getDatanodeBlockIDProtobuf();
+      final File file = fixture.blockFile();
+      final List<ReadBlockContext> reads = new ArrayList<>();
+      contexts.read(fixture.container, block, first -> {
+        reads.add(first);
+        first.getBlockFile().open(file);
+        return contexts.read(fixture.container, block, second -> {
+          assertThat(second).isNotSameAs(first);
+          reads.add(second);
+          second.getBlockFile().open(file);
+          return 1L;
+        });
+      });
+      assertFalse(reads.get(0).getBlockFile().isOpen());
+      assertTrue(reads.get(1).getBlockFile().isOpen());
+      assertThrows(IOException.class, () -> contexts.read(fixture.container, block, context -> {
+        assertSame(reads.get(1), context);
+        throw new IOException("read failed");
+      }));
+      assertFalse(reads.get(1).getBlockFile().isOpen());
+      contexts.read(fixture.container, block, context -> {
+        reads.add(context);
+        context.getBlockFile().open(file);
+        contexts.close();
+        assertTrue(context.getBlockFile().isOpen());
+        return 1L;
+      });
+      assertFalse(reads.get(2).getBlockFile().isOpen());
+    }
+  }
+
+  @Test
+  void testRatisReadBlockClosesIdleFilesOnEvictionAndShutdown() throws Exception {
+    try (StreamFixture fixture = new StreamFixture()) {
+      fixture.appendChunk("chunk1", 0, (int) BYTES_PER_CHECKSUM);
+      fixture.closeContainer();
+      final ContainerProtos.DatanodeBlockID block = fixture.blockID.getDatanodeBlockIDProtobuf();
+      final List<ReadBlockContext> reads = new ArrayList<>();
+      try (RatisReadBlockContexts contexts = new RatisReadBlockContexts(1, Duration.ofMinutes(1))) {
+        for (long bcsId = 1; bcsId <= 2; bcsId++) {
+          contexts.read(fixture.container, block.toBuilder().setBlockCommitSequenceId(bcsId).build(), context -> {
+            reads.add(context);
+            context.getBlockFile().open(fixture.blockFile());
+            return 1L;
+          });
+        }
+        assertThat(reads).doesNotHaveDuplicates();
+        assertEquals(1, reads.stream().filter(context -> context.getBlockFile().isOpen()).count());
+      }
+      assertThat(reads).noneMatch(context -> context.getBlockFile().isOpen());
+    }
+  }
+
   /** A request reaching the end of the cached BlockData must see a block that grew under the open stream. */
   @Test
   public void testReadBlockCachedBlockDataIsRefreshedWhenTheBlockGrows() throws Exception {
@@ -2200,6 +2293,15 @@ public class TestKeyValueHandler {
       kvHandler.getBlockManager().putBlock(container, blockData);
     }
 
+    void closeContainer() throws IOException {
+      kvHandler.markContainerForClose(container);
+      kvHandler.closeContainer(container);
+    }
+
+    File blockFile() throws IOException {
+      return ContainerLayoutVersion.FILE_PER_BLOCK.getChunkFile(container.getContainerData(), blockID, "unused");
+    }
+
     /** Read with one checksum unit per response. */
     ReadBlockResult read(long offset, long length) {
       return read(offset, length, (int) BYTES_PER_CHECKSUM);
@@ -2211,6 +2313,10 @@ public class TestKeyValueHandler {
     }
 
     ReadBlockResult read(ContainerProtos.ReadBlockRequestProto.Builder readBlock) {
+      return read(readBlock, readBlockContext);
+    }
+
+    ReadBlockResult read(ContainerProtos.ReadBlockRequestProto.Builder readBlock, ReadBlockContext context) {
       ContainerCommandRequestProto request = ContainerCommandRequestProto.newBuilder()
           .setCmdType(ContainerProtos.Type.ReadBlock)
           .setContainerID(container.getContainerData().getContainerID())
@@ -2218,7 +2324,7 @@ public class TestKeyValueHandler {
           .setReadBlock(readBlock.setBlockID(blockID.getDatanodeBlockIDProtobuf()))
           .build();
       ReadBlockResult result = new ReadBlockResult(blockID);
-      result.setResponse(kvHandler.readBlock(request, container, readBlockContext, result));
+      result.setResponse(kvHandler.readBlock(request, container, context, result));
       return result;
     }
 

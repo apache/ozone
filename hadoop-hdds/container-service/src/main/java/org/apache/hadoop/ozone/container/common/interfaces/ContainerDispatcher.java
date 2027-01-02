@@ -18,6 +18,7 @@
 package org.apache.hadoop.ozone.container.common.interfaces;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.Map;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos;
 import org.apache.hadoop.hdds.protocol.datanode.proto.ContainerProtos.ContainerCommandRequestProto;
@@ -38,6 +39,12 @@ import org.apache.ratis.util.function.CheckedConsumer;
  * The reply from the request is dispatched to the client.
  */
 public interface ContainerDispatcher {
+  /** A stream that reads the payload directly into its outgoing reply, after the protobuf metadata. */
+  interface ReadBlockObserver extends StreamObserver<ContainerCommandResponseProto> {
+    /** Return a buffer for the payload. Once filled, the metadata is passed to {@link #onNext}. */
+    ByteBuffer allocate(ContainerCommandResponseProto metadata, int length);
+  }
+
   /**
    * Dispatches commands to container layer.
    * @param msg - Command Request
@@ -97,7 +104,7 @@ public interface ContainerDispatcher {
   }
 
   /**
-   * When reading data form client by streaming chunks.
+   * Stream a read using the caller's context, or null for a Ratis range whose context the handler manages.
    */
   default void streamDataReadOnly(
        ContainerCommandRequestProto msg,
