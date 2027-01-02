@@ -214,7 +214,7 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
       final StreamingReader reader = new StreamingReader(client);
       try {
         // On failure initStreamRead releases its own permit, so the reader is closed only after it succeeds.
-        client.initStreamRead(blockID, reader, failedStreamingDatanodes);
+        client.initStreamRead(blockID, reader, failedStreamingDatanodes, pipeline);
         try {
           return preadOnce(client, reader, pipeline, blockOffset, length, dst);
         } catch (IOException | RuntimeException e) {
@@ -440,9 +440,13 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
   }
 
   protected synchronized void acquireClient() throws IOException {
+    acquireClient(pipelineRef.get());
+  }
+
+  private void acquireClient(Pipeline pipeline) throws IOException {
     checkOpen();
     if (xceiverClient == null) {
-      xceiverClient = acquireGrpcClientForReadData(xceiverClientFactory, pipelineRef.get());
+      xceiverClient = acquireGrpcClientForReadData(xceiverClientFactory, pipeline);
     }
   }
 
@@ -490,10 +494,11 @@ public class StreamBlockInputStream extends BlockExtendedInputStream {
       return;
     }
     // A single attempt: the caller owns the retry loop, so a failed start is handled exactly once.
-    acquireClient();
+    final Pipeline pipeline = pipelineRef.get();
+    acquireClient(pipeline);
     final StreamingReader reader = new StreamingReader(xceiverClient);
     LOG.debug("{}: new StreamingReader", getName(reader));
-    xceiverClient.initStreamRead(blockID, reader, failedStreamingDatanodes);
+    xceiverClient.initStreamRead(blockID, reader, failedStreamingDatanodes, pipeline);
     streamingReader = reader;
   }
 
