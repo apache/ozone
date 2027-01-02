@@ -45,11 +45,8 @@ public abstract class AwsChunkedInputStream extends InputStream {
   private final TrailerHeader trailerHeader;
   private final TrailerChecksum payloadChecksum;
 
-  /**
-   * Size of the chunk payload. If zero, the chunk header line should be parsed to
-   * retrieve the subsequent chunk payload size.
-   */
-  private long remainingData = 0;
+  /** Bytes left in the current chunk, initially -1 to distinguish an untouched stream from a chunk boundary (0). */
+  private long remainingData = -1;
 
   /**
    * Every chunked uploads (multiple chunks) contains an additional final zero-byte
@@ -208,10 +205,11 @@ public abstract class AwsChunkedInputStream extends InputStream {
   /**
    * Complete verification after the caller has consumed the decoded content length. This verifies the terminating
    * zero-byte chunk and rejects a decoded length that ends in the middle of a chunk.
-   * Required when verifying signatures or a declared trailer checksum.
+   * Required when verifying signatures or a declared trailer checksum. An empty payload is always completed, because
+   * its body is unread until then: the client would get no 100 Continue, and the connection could not be reused.
    */
   public void verifyComplete() throws IOException {
-    if (!requiresCompletion() || isFinalChunkEncountered) {
+    if (isFinalChunkEncountered || (remainingData >= 0 && !requiresCompletion())) {
       return;
     }
     if (read() != -1) {

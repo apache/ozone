@@ -460,6 +460,22 @@ class TestObjectPut {
     assertKeyWasNotCommitted();
   }
 
+  @ParameterizedTest
+  @CsvSource({BUCKET_NAME + "," + KEY_NAME + ",false", FSO_BUCKET_NAME + ",dir/,true"})
+  void testEmptyPutConsumesSignedBody(String bucketName, String key, boolean secure) throws Exception {
+    objectEndpoint.getOzoneConfiguration().setBoolean(OzoneConfigKeys.OZONE_SECURITY_ENABLED_KEY, secure);
+    configureSignedChunkHeaders(0);
+    byte[] payload = signedChunkedBody("").getBytes(StandardCharsets.UTF_8);
+    when(headers.getHeaderString(HttpHeaders.CONTENT_LENGTH)).thenReturn(String.valueOf(payload.length));
+    when(objectEndpoint.getContext().getMethod()).thenReturn(HttpMethod.PUT);
+
+    try (ByteArrayInputStream body = new ByteArrayInputStream(payload)) {
+      assertSucceeds(() -> objectEndpoint.put(bucketName, key, body));
+      assertThat(body.available()).isZero();
+    }
+    assertThat(objectEndpoint.getClient().getObjectStore().getS3Bucket(bucketName).getKey(key).getDataSize()).isZero();
+  }
+
   @Test
   void testPutObjectVerifiesEmptyFinalChunk() throws Exception {
     configureSignedChunks(0);

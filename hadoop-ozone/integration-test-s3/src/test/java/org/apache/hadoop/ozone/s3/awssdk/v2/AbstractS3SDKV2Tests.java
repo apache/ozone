@@ -106,6 +106,7 @@ import org.apache.hadoop.ozone.s3.S3GatewayConfigKeys;
 import org.apache.hadoop.ozone.s3.awssdk.S3SDKTestUtils;
 import org.apache.hadoop.ozone.s3.endpoint.S3Owner;
 import org.apache.hadoop.ozone.s3.exception.S3ErrorTable;
+import org.apache.hadoop.ozone.s3.signature.StringToSignProducer;
 import org.apache.hadoop.ozone.s3.util.RFC1123Util;
 import org.apache.hadoop.ozone.s3.util.S3Consts;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -1716,6 +1717,52 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
                     .minusSeconds(60))));
 
     assertEquals(412, exception.statusCode());
+  }
+
+  @Test
+  public void testEmptyChunkedPutWithExpectContinue() throws IOException {
+    String bucketName = getBucketName();
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    String path = "/" + bucketName + "/" + getKeyName();
+    String address = firstBackendAddress();
+    String[] hostPort = address.split(":");
+    String date = StringToSignProducer.TIME_FORMATTER.format(Instant.now());
+    String signature = "0".repeat(64);
+    String headers = "Host: " + address + "\r\n"
+        + "x-amz-date: " + date + "\r\n"
+        + "Authorization: AWS4-HMAC-SHA256 Credential=user/" + date.substring(0, 8) + "/us-east-1/s3/aws4_request, "
+        + "SignedHeaders=host;x-amz-content-sha256;x-amz-date%s, Signature=" + signature + "\r\n";
+    byte[] body = ("0;chunk-signature=" + signature + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
+
+    try (Socket socket = new Socket(hostPort[0], Integer.parseInt(hostPort[1]))) {
+      socket.setSoTimeout(30_000);
+      BufferedReader reader = new BufferedReader(
+          new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+      socket.getOutputStream().write(("PUT " + path + " HTTP/1.1\r\n"
+          + headers.formatted(";x-amz-decoded-content-length")
+          + "x-amz-content-sha256: " + S3Consts.STREAMING_AWS4_HMAC_SHA256_PAYLOAD + "\r\n"
+          + "x-amz-decoded-content-length: 0\r\n"
+          + "Content-Encoding: aws-chunked\r\n"
+          + "Content-Length: " + body.length + "\r\n"
+          + "Expect: 100-continue\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+      assertHttpStatus(reader, 100);
+      socket.getOutputStream().write(body);
+      assertHttpStatus(reader, SC_OK);
+
+      socket.getOutputStream().write(("HEAD " + path + " HTTP/1.1\r\n"
+          + headers.formatted("")
+          + "x-amz-content-sha256: UNSIGNED-PAYLOAD\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+      assertHttpStatus(reader, SC_OK);
+    }
+  }
+
+  private static void assertHttpStatus(BufferedReader reader, int status) throws IOException {
+    assertThat(reader.readLine()).startsWith("HTTP/1.1 " + status + " ");
+    String header;
+    do {
+      header = reader.readLine();
+      assertNotNull(header);
+    } while (!header.isEmpty());
   }
 
   @Test

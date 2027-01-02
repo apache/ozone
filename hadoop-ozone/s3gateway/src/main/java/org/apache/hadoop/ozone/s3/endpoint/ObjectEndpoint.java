@@ -240,10 +240,8 @@ public class ObjectEndpoint extends ObjectOperationHandler {
           StringUtils.endsWith(keyPath, "/")
       ) {
         context.setAction(S3GAction.CREATE_DIRECTORY);
-        if (payloadType == S3ContentSha256Type.STREAMING_UNSIGNED_PAYLOAD_TRAILER
-            || payloadType == S3ContentSha256Type.STREAMING_AWS4_HMAC_SHA256_PAYLOAD_TRAILER
-            || payloadType.isEcdsaSignedStreaming()) {
-          // Reject unsupported payloads and verify trailer framing and checksum without a chunk signing key.
+        if (payloadType.isStreaming()) {
+          // Directory creation opens no key, so only framing and any trailer checksum can be verified.
           S3ChunkInputStreamInfo info = getS3ChunkInputStreamInfo(body, length, amzDecodedLength, keyPath, false);
           multiDigestInputStream = info.getMultiDigestInputStream();
           validateContentLength(info.getEffectiveLength(), 0, keyPath).run();

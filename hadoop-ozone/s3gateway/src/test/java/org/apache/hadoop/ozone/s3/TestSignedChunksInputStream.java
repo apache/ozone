@@ -113,6 +113,16 @@ public class TestSignedChunksInputStream {
   }
 
   @Test
+  void rejectsDataForZeroDecodedLengthWithoutValidator() throws IOException {
+    byte[] body = SignatureTestUtils.signedChunkedBody("data").getBytes(UTF_8);
+    try (SignedChunksInputStream stream = new SignedChunksInputStream(new ByteArrayInputStream(body), KEY_PATH)) {
+      assertEquals(0, stream.read(new byte[0]));
+      OS3Exception error = assertThrows(OS3Exception.class, stream::verifyComplete);
+      assertThat(error.getCode()).isEqualTo(S3ErrorTable.INVALID_REQUEST.getCode());
+    }
+  }
+
+  @Test
   void chunkLengthSupportsLongRange() throws IOException {
     String header = "7fffffffffffffff;chunk-signature=" + FAKE_SIGNATURE;
     try (SignedChunksInputStream stream =

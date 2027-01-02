@@ -254,6 +254,20 @@ public class TestPartUpload {
   }
 
   @Test
+  void testEmptyPartConsumesSignedBody() throws Exception {
+    String key = OzoneConsts.KEY;
+    String uploadID = initiateMultipartUpload(rest, OzoneConsts.S3_BUCKET, key);
+    configureSignedChunkHeaders(0);
+    byte[] payload = signedChunkedBody("").getBytes(StandardCharsets.UTF_8);
+
+    try (ByteArrayInputStream body = new ByteArrayInputStream(payload)) {
+      assertSucceeds(() -> putPart(rest, OzoneConsts.S3_BUCKET, key, 1, uploadID, payload.length, body));
+      assertThat(body.available()).isZero();
+    }
+    assertContentLength(uploadID, key, 0);
+  }
+
+  @Test
   public void testPartUploadRejectsTamperedSignedChunk() throws Exception {
     String keyName = UUID.randomUUID().toString();
     String content = "1234567890abcde";
