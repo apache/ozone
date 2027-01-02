@@ -54,11 +54,9 @@ public class S3MultipartUploadCompleteRequestWithFSO
       OmBucketInfo omBucketInfo, String keyName,
       OMMetadataManager omMetadataManager) throws IOException {
 
-    Path keyPath = Paths.get(keyName);
     OMFileRequest.OMPathInfoWithFSO pathInfoFSO =
         OMFileRequest.verifyDirectoryKeysInPath(omMetadataManager,
-            omBucketInfo.getVolumeName(), omBucketInfo.getBucketName(),
-            keyName, keyPath);
+            omBucketInfo.getVolumeName(), omBucketInfo.getBucketName(), keyName);
     OMFileRequest.checkDirectoryResult(keyName, true, pathInfoFSO.getDirectoryResult());
   }
 
