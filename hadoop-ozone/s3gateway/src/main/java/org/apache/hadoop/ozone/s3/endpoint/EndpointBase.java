@@ -56,6 +56,7 @@ import static org.apache.hadoop.ozone.s3.util.S3Utils.validateMultiChunksUpload;
 import static org.apache.hadoop.ozone.s3.util.S3Utils.validateSignatureHeader;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Utf8;
 import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -170,6 +171,11 @@ public abstract class EndpointBase {
       RESERVED_METADATA_KEYS.entrySet().stream()
           .collect(Collectors.toUnmodifiableMap(
               Map.Entry::getValue, e -> e.getKey().toLowerCase()));
+
+  private static final Map<String, String> RESERVED_METADATA_LOWER_NAMES =
+      RESERVED_METADATA_KEYS.keySet().stream()
+          .collect(Collectors.toUnmodifiableMap(
+              Function.identity(), k -> k.toLowerCase()));
 
   private static final ThreadLocal<MessageDigest> MD5_PROVIDER;
   private static final ThreadLocal<MessageDigest> SHA_256_PROVIDER;
@@ -443,7 +449,8 @@ public abstract class EndpointBase {
 
     long sizeInBytes = 0;
     for (String key : requestHeaders.keySet()) {
-      if (!key.toLowerCase().startsWith(CUSTOM_METADATA_HEADER_PREFIX)) {
+      if (!key.regionMatches(true, 0, CUSTOM_METADATA_HEADER_PREFIX, 0,
+          CUSTOM_METADATA_HEADER_PREFIX.length())) {
         continue;
       }
       String mapKey = key.substring(CUSTOM_METADATA_HEADER_PREFIX.length());
@@ -459,8 +466,8 @@ public abstract class EndpointBase {
       }
       List<String> values = requestHeaders.get(key);
       String value = StringUtils.join(values, ",");
-      sizeInBytes += mapKey.getBytes(UTF_8).length;
-      sizeInBytes += value.getBytes(UTF_8).length;
+      sizeInBytes += Utf8.encodedLength(mapKey);
+      sizeInBytes += Utf8.encodedLength(value);
 
       if (sizeInBytes >
               OzoneConsts.S3_REQUEST_HEADER_METADATA_SIZE_LIMIT_KB * KB) {
@@ -471,7 +478,8 @@ public abstract class EndpointBase {
 
     // Remap user values that collide with a reserved system key.
     RESERVED_METADATA_KEYS.forEach((headerName, customKey) ->
-        remapReservedMetadataKey(customMetadata, headerName, customKey));
+        remapReservedMetadataKey(customMetadata, headerName,
+            RESERVED_METADATA_LOWER_NAMES.get(headerName), customKey));
 
     return customMetadata;
   }
@@ -481,8 +489,7 @@ public abstract class EndpointBase {
    * {@code customKey} so it does not collide with the system value.
    */
   private static void remapReservedMetadataKey(Map<String, String> metadata,
-      String headerName, String customKey) {
-    String lowerName = headerName.toLowerCase();
+      String headerName, String lowerName, String customKey) {
     if (metadata.containsKey(headerName) || metadata.containsKey(lowerName)) {
       String value = metadata.get(headerName) != null
           ? metadata.get(headerName) : metadata.get(lowerName);
