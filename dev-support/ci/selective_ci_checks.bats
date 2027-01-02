@@ -456,9 +456,20 @@ load ${TOOLS_DIR}/bats/bats-assert/load.bash
 }
 
 @test "dependency helper" {
-  run dev-support/ci/selective_ci_checks.sh 47a5671cc5
+  run dev-support/ci/selective_ci_checks.sh edf92a38bb
 
   assert_output -p 'basic-checks=["rat","bats"]'
+  assert_output -p needs-build=true
+  assert_output -p needs-compile=false
+  assert_output -p needs-compose-tests=false
+  assert_output -p needs-integration-tests=false
+  assert_output -p needs-kubernetes-tests=false
+}
+
+@test "binary license" {
+  run dev-support/ci/selective_ci_checks.sh 5734fcbbbc
+
+  assert_output -p 'basic-checks=["rat"]'
   assert_output -p needs-build=true
   assert_output -p needs-compile=false
   assert_output -p needs-compose-tests=false

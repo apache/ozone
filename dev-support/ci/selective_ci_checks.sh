@@ -352,8 +352,7 @@ function check_needs_build() {
         "^hadoop-ozone/dev-support/checks/_build.sh"
         "^hadoop-ozone/dev-support/checks/build.sh"
         "^hadoop-ozone/dev-support/checks/dependency.sh"
-        "^hadoop-ozone/dist/src/main/license/update-jar-report.sh"
-        "^hadoop-ozone/dist/src/main/license/jar-report.txt"
+        "^hadoop-ozone/dist/src/main/license/bin/LICENSE.txt"
         "src/main/java"
         "src/main/resources"
     )

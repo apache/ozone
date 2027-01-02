@@ -23,43 +23,17 @@ REPORT_DIR=${OUTPUT_DIR:-"$DIR/../../../target/dependency"}
 mkdir -p "$REPORT_DIR"
 REPORT_FILE="$REPORT_DIR/summary.txt"
 
-src_dir=hadoop-ozone/dist/src/main/license
+# Share OUTPUT_DIR with license.sh, or set LICENSE_REPORT_DIR to read from
+# a different directory while keeping OUTPUT_DIR for the dependency report.
+license_dir=${LICENSE_REPORT_DIR:-${OUTPUT_DIR:-target/license}}
+if [[ "$REPORT_DIR" -ef "$license_dir" ]]; then
+  REPORT_FILE="$REPORT_DIR/dependency-summary.txt"
+fi
 
-${src_dir}/update-jar-report.sh
-
-cp ${src_dir}/jar-report.txt "$REPORT_DIR"/
-cp ${src_dir}/current.txt "$REPORT_DIR"/
-
-#implementation of sort cli is not exactly the same everywhere. It's better to sort with the same command locally
-(diff -uw \
-  <(sort -u ${src_dir}/jar-report.txt) \
-  <(sort -u ${src_dir}/current.txt) \
-  || true) \
-  > "$REPORT_FILE"
-
-if [ -s "$REPORT_FILE" ]; then
-  cat <<-EOF
-Jar files under share/ozone/lib in the build have changed.
-
-Please update:
-
- * ${src_dir}/bin/LICENSE.txt
-   (add new dependencies with the appropriate license, delete any removed dependencies)
-
- * ${src_dir}/jar-report.txt
-   (based on the diff shown below)
-
-If you notice unexpected differences (can happen when the check is run in a
-fork), please first update your branch from upstream master to get any other
-recent dependency changes.
-
-If you are running this locally after build with -DskipShade, please ignore any
-ozone-filesystem jars reported to be missing.
-
-Changes detected:
-
-EOF
-
-  cat "$REPORT_FILE"
+third_party="$license_dir/THIRD-PARTY.txt"
+if [[ ! -f "$third_party" || -e "$third_party.invalid" ]]; then
+  echo "Missing or invalid $third_party. Run hadoop-ozone/dev-support/checks/license.sh first." | tee "$REPORT_FILE" >&2
   exit 1
 fi
+
+python3 dev-support/ci/dependency.py "$third_party" 2>&1 | tee "$REPORT_FILE"

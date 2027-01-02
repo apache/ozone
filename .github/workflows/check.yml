@@ -216,6 +216,13 @@ jobs:
           path: |
             ~/.m2/repository/org/apache/ratis
 
+      - name: Download third-party dependency list
+        if: ${{ inputs.script == 'dependency' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: license
+          path: target/license
+
       - name: Download Ozone binary tarball
         if: ${{ inputs.needs-ozone-binary-tarball }}
         uses: actions/download-artifact@v8

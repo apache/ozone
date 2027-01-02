@@ -244,6 +244,7 @@ jobs:
     needs:
       - build-info
       - build
+      - license
     uses: $/.github/workflows/check.yml
     secrets:
       DEVELOCITY_ACCESS_KEY: ${{ secrets.DEVELOCITY_ACCESS_KEY }}

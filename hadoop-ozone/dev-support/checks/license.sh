@@ -44,6 +44,14 @@ REPORT_FILE="${REPORT_DIR}/summary.txt"
 DEFAULT_SRC="target/generated-sources/license/THIRD-PARTY.txt"
 src="${1:-${DEFAULT_SRC}}"
 
+# Invalidate the previous result before Maven or validation can fail. An in-place
+# input must survive rejection, so readers also check the invalid marker.
+third_party="${REPORT_DIR}/THIRD-PARTY.txt"
+touch -- "${third_party}.invalid"
+if [[ ! "${src}" -ef "${third_party}" ]]; then
+  rm -f -- "${third_party}"
+fi
+
 if [[ ! -e ${src} ]]; then
   MAVEN_OPTIONS="-B -fae -DskipRecon ${MAVEN_OPTIONS:-}"
   ./mvnw ${MAVEN_OPTIONS} license:aggregate-add-third-party | tee "${REPORT_DIR}/output.log"
@@ -53,7 +61,7 @@ fi
 L='Licen[cs]e' # sometimes misspelled
 
 # filter all allowed licenses; any remaining item indicates a possible problem
-grep '(' ${src} \
+grep '(' "${src}" \
   | grep -v -f <(grep -v -e '^#' -e '^$' "${DIR}"/license.exceptions | cut -f1 -d' ') \
   | ( grep -i -v \
     -e "Apache ${L}" -e "Apache Software ${L}" -e "Apache v2" -e "Apache.2" \
@@ -73,5 +81,13 @@ grep '(' ${src} \
   | tee "${REPORT_FILE}"
 rc=$?
 
+# _post_process.sh exits the shell. Publish only after it succeeds.
 ERROR_PATTERN=""
-source "${DIR}/_post_process.sh"
+( source "${DIR}/_post_process.sh" )
+
+if [[ ! -s "${REPORT_FILE}" ]]; then
+  if [[ ! "${src}" -ef "${third_party}" ]]; then
+    cp -- "${src}" "${third_party}"
+  fi
+  rm -f -- "${third_party}.invalid"
+fi

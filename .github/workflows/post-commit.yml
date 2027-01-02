@@ -46,7 +46,7 @@ on:
       - '!**/src/main/resources/**'
       - '!**/src/test/resources/**'
       - '!dev-support/rat/rat-exclusions.txt'
-      - '!hadoop-ozone/dist/src/main/license/jar-report.txt'
+      - '!hadoop-ozone/dist/src/main/license/bin/LICENSE.txt'
       # ignore .github except this workflow and the ones used transitively
       - '.github/**'
       - '!.github/actions/setup-java-with-cache/**'
