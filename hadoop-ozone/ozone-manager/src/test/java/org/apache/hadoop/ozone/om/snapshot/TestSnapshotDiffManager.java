@@ -68,12 +68,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
+import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
@@ -105,6 +107,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -143,7 +146,10 @@ import org.apache.hadoop.ozone.om.helpers.WithParentObjectId;
 import org.apache.hadoop.ozone.om.lock.OmReadOnlyLock;
 import org.apache.hadoop.ozone.om.lock.OzoneManagerLock;
 import org.apache.hadoop.ozone.om.snapshot.SnapshotTestUtils.StubbedPersistentMap;
+import org.apache.hadoop.ozone.om.snapshot.diff.MergeJoinSnapDiffWriter;
 import org.apache.hadoop.ozone.om.snapshot.diff.ReportWriteResult;
+import org.apache.hadoop.ozone.om.snapshot.diff.SnapDiffJobStore;
+import org.apache.hadoop.ozone.om.snapshot.diff.delta.CompositeDeltaDiffComputer;
 import org.apache.hadoop.ozone.snapshot.CancelSnapshotDiffResponse;
 import org.apache.hadoop.ozone.snapshot.CancelSnapshotDiffResponse.CancelMessage;
 import org.apache.hadoop.ozone.snapshot.ListSnapshotDiffJobResponse;
@@ -417,8 +423,9 @@ public class TestSnapshotDiffManager {
     when(omMetadataManager.getLock()).thenReturn(lock);
     try (SnapshotCache cache = new SnapshotCache(mockCacheLoader(), 10, ozoneManager.getMetrics(), 0, true, lock)) {
       SnapshotDiffManager manager = spy(newSnapshotDiffManagerWithOptimizedEnabled(optimized));
+      String jobId = UUID.randomUUID().toString();
       doReturn(failOnOpen != 0, false).when(manager).areDiffJobAndSnapshotsActive(
-          VOLUME_NAME, BUCKET_NAME, from.getName(), to.getName());
+          VOLUME_NAME, BUCKET_NAME, from.getName(), to.getName(), jobId);
       AtomicInteger opens = new AtomicInteger();
       OmSnapshotManager omSnapshotManager = ozoneManager.getOmSnapshotManager();
       doAnswer(invocation -> {
@@ -442,7 +449,6 @@ public class TestSnapshotDiffManager {
         return handle;
       }).when(omSnapshotManager).getActiveSnapshot(anyString(), anyString(), anyString(), any(UUID.class));
       String jobKey = generateSnapDiffJobKey.apply(from, to);
-      String jobId = UUID.randomUUID().toString();
       manager.getSnapDiffJobTable().put(jobKey, new SnapshotDiffJob(System.currentTimeMillis(), jobId,
           IN_PROGRESS, VOLUME_NAME, BUCKET_NAME, from.getName(), to.getName(), false, false, 0, null, 0.0, ""));
       if (failOnOpen == 1 || failOnOpen == 2) {
@@ -471,8 +477,9 @@ public class TestSnapshotDiffManager {
     when(omMetadataManager.getLock()).thenReturn(lock);
     try (SnapshotCache cache = new SnapshotCache(mockCacheLoader(), 10, ozoneManager.getMetrics(), 0, true, lock)) {
       SnapshotDiffManager manager = spy(snapshotDiffManager);
+      String jobId = UUID.randomUUID().toString();
       doReturn(true, false).when(manager).areDiffJobAndSnapshotsActive(
-          VOLUME_NAME, BUCKET_NAME, from.getName(), to.getName());
+          VOLUME_NAME, BUCKET_NAME, from.getName(), to.getName(), jobId);
       Set<UUID> openedIds = new LinkedHashSet<>();
       Set<UUID> replacementIds = new LinkedHashSet<>();
       AtomicInteger opens = new AtomicInteger();
@@ -498,7 +505,6 @@ public class TestSnapshotDiffManager {
         return handle;
       }).when(omSnapshotManager).getActiveSnapshot(anyString(), anyString(), anyString(), any(UUID.class));
       String jobKey = generateSnapDiffJobKey.apply(from, to);
-      String jobId = UUID.randomUUID().toString();
       manager.getSnapDiffJobTable().put(jobKey, new SnapshotDiffJob(System.currentTimeMillis(), jobId,
           IN_PROGRESS, VOLUME_NAME, BUCKET_NAME, from.getName(), to.getName(), false, false, 0, null, 0.0, ""));
 
@@ -800,7 +806,7 @@ public class TestSnapshotDiffManager {
       SnapshotDiffManager spy = spy(snapshotDiffManager);
       doReturn(true).when(spy)
           .areDiffJobAndSnapshotsActive(volumeName, bucketName, fromSnapName,
-              toSnapName);
+              toSnapName, "jobId");
 
       ReportWriteResult totalDiffEntries = spy.generateDiffReport("jobId",
           fromSnapTable, toSnapTable, null, null,
@@ -1299,7 +1305,7 @@ public class TestSnapshotDiffManager {
     SnapshotDiffManager spy = spy(snapshotDiffManager);
     doReturn(true).when(spy)
         .areDiffJobAndSnapshotsActive(volumeName, bucketName,
-            fromSnapshotName, toSnapshotName);
+            fromSnapshotName, toSnapshotName, "jobId");
 
     IllegalStateException exception = assertThrows(IllegalStateException.class,
         () -> spy.generateDiffReport("jobId",
@@ -2128,6 +2134,100 @@ public class TestSnapshotDiffManager {
     SnapshotDiffJob updated = spy.getSnapDiffJobTable().get(ctx.diffJobKey);
     assertNotNull(updated);
     assertEquals(IN_PROGRESS, updated.getStatus());
+  }
+
+  /**
+   * Once a snapshot diff task stops, the report of its job is queued for cleanup unless the job is still IN_PROGRESS
+   * or DONE, which includes the case when the job was superseded by a resubmitted job.
+   */
+  @ParameterizedTest
+  @CsvSource({"IN_PROGRESS, false, false", "DONE, false, false", "CANCELLED, false, true", "FAILED, false, true",
+      "IN_PROGRESS, true, true", "DONE, true, true"})
+  public void testReportCleanupAfterTaskStops(JobStatus status, boolean superseded, boolean cleanupQueued)
+      throws Exception {
+    SnapDiffTestContext ctx = setupRandomSnapDiffTestContext();
+    SnapshotDiffManager spy = spy(snapshotDiffManager);
+    AtomicReference<String> jobId = new AtomicReference<>();
+    doAnswer(invocation -> {
+      jobId.set(invocation.getArgument(1));
+      if (status == CANCELLED) {
+        spy.cancelSnapshotDiff(ctx.volumeName, ctx.bucketName, ctx.fromSnapshotName, ctx.toSnapshotName);
+      } else {
+        spy.getSnapDiffJobTable().put(ctx.diffJobKey, new SnapshotDiffJob(0L,
+            superseded ? UUID.randomUUID().toString() : jobId.get(), status, ctx.volumeName, ctx.bucketName,
+            ctx.fromSnapshotName, ctx.toSnapshotName, false, false, 0L, null, 0.0, null));
+      }
+      // The report must not be queued while the task may still write to it.
+      assertNull(db.get().get(snapDiffPurgedJobTable, codecRegistry.asRawData(jobId.get())));
+      return null;
+    }).when(spy).generateSnapshotDiffReport(eq(ctx.diffJobKey), anyString(),
+        eq(ctx.volumeName), eq(ctx.bucketName), eq(ctx.fromSnapshotName),
+        eq(ctx.toSnapshotName), eq(false), eq(false), anyBoolean());
+
+    spy.submitSnapshotDiff(ctx.volumeName, ctx.bucketName, ctx.fromSnapshotName,
+        ctx.toSnapshotName, false, false, false);
+    // Closing the manager waits for the task to stop.
+    spy.close();
+
+    assertEquals(cleanupQueued,
+        db.get().get(snapDiffPurgedJobTable, codecRegistry.asRawData(jobId.get())) != null);
+  }
+
+  /**
+   * A job cancelled after the check at the start of a stage stops at the next write batch flush of that stage
+   * instead of running the whole stage.
+   */
+  @Test
+  public void testCancelStopsStageAtNextFlush() throws Exception {
+    int writeBatchSize = 10;
+    SnapDiffTestContext ctx = setupRandomSnapDiffTestContext();
+    SnapshotDiffManager spy = spy(newSnapshotDiffManagerWithOptimizedEnabled(true));
+    doReturn(OBJECT_STORE).when(spy).getBucketLayout(eq(ctx.volumeName), eq(ctx.bucketName), any());
+    String jobId = UUID.randomUUID().toString();
+    spy.getSnapDiffJobTable().put(ctx.diffJobKey, new SnapshotDiffJob(0L, jobId, IN_PROGRESS, ctx.volumeName,
+        ctx.bucketName, ctx.fromSnapshotName, ctx.toSnapshotName, false, false, 0L, null, 0.0, null));
+    AtomicInteger reportEntries = new AtomicInteger();
+
+    try (MockedConstruction<CompositeDeltaDiffComputer> ignored = mockConstruction(CompositeDeltaDiffComputer.class);
+         MockedStatic<SnapDiffJobStore> store = mockStatic(SnapDiffJobStore.class, Mockito.CALLS_REAL_METHODS);
+         MockedStatic<MergeJoinSnapDiffWriter> writer = mockStatic(MergeJoinSnapDiffWriter.class)) {
+      store.when(() -> SnapDiffJobStore.open(any(), any(), any(), eq(jobId), anyBoolean(), any(), isNull(), any(),
+          any())).thenAnswer(invocation -> SnapDiffJobStore.open(invocation.getArgument(0),
+              invocation.getArgument(1), invocation.getArgument(2), jobId, invocation.getArgument(4),
+              invocation.getArgument(5), writeBatchSize, invocation.getArgument(7), invocation.getArgument(8)));
+      writer.when(() -> MergeJoinSnapDiffWriter.writeReport(any(), any(), anyLong(), anyBoolean(), anyBoolean(),
+          any())).thenAnswer(invocation -> {
+            // The scan stages are done and the merge stage has started.
+            spy.cancelSnapshotDiff(ctx.volumeName, ctx.bucketName, ctx.fromSnapshotName, ctx.toSnapshotName);
+            SnapDiffJobStore jobStore = invocation.getArgument(1);
+            jobStore.beginReportWrite();
+            for (int i = 0; i < 3 * writeBatchSize; i++) {
+              reportEntries.incrementAndGet();
+              jobStore.putReportEntry(getTestDiffEntry(jobId, i));
+            }
+            return new ReportWriteResult(reportEntries.get(), "");
+          });
+
+      spy.generateSnapshotDiffReport(ctx.diffJobKey, jobId, ctx.volumeName, ctx.bucketName,
+          ctx.fromSnapshotName, ctx.toSnapshotName, true, false, false);
+    }
+
+    assertEquals(writeBatchSize, reportEntries.get());
+    assertEquals(CANCELLED, spy.getSnapDiffJobTable().get(ctx.diffJobKey).getStatus());
+  }
+
+  @Test
+  public void testSupersededJobIsNotActive() throws Exception {
+    SnapDiffTestContext ctx = setupRandomSnapDiffTestContext();
+    String jobId = UUID.randomUUID().toString();
+    snapshotDiffManager.getSnapDiffJobTable().put(ctx.diffJobKey, new SnapshotDiffJob(0L, jobId, IN_PROGRESS,
+        ctx.volumeName, ctx.bucketName, ctx.fromSnapshotName, ctx.toSnapshotName, false, false, 0L, null, 0.0, null));
+
+    assertTrue(snapshotDiffManager.areDiffJobAndSnapshotsActive(ctx.volumeName, ctx.bucketName,
+        ctx.fromSnapshotName, ctx.toSnapshotName, jobId));
+    // The job key is reused by a resubmitted job, so the task of the superseded job is not active.
+    assertFalse(snapshotDiffManager.areDiffJobAndSnapshotsActive(ctx.volumeName, ctx.bucketName,
+        ctx.fromSnapshotName, ctx.toSnapshotName, UUID.randomUUID().toString()));
   }
 
   @Test

@@ -217,6 +217,6 @@ class TestSnapDiffPathResolver {
       throws IOException {
     return SnapDiffJobStore.open(db, codecRegistry, columnFamilyOptions,
         "path-resolver-" + JOB_ID.incrementAndGet(), true, snapDiffReportCfh, null,
-        maxInMemoryEntries);
+        maxInMemoryEntries, () -> true);
   }
 }

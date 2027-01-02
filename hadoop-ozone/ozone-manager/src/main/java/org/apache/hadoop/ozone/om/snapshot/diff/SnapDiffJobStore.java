@@ -43,6 +43,7 @@ import java.util.NavigableSet;
 import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.CancellationException;
 import org.apache.hadoop.hdds.StringUtils;
 import org.apache.hadoop.hdds.utils.db.CodecRegistry;
 import org.apache.hadoop.hdds.utils.db.RocksDatabaseException;
@@ -111,6 +112,7 @@ public final class SnapDiffJobStore implements AutoCloseable {
   private final byte[] presentMarker;
   private final ManagedColumnFamilyOptions tmpCfFamilyOptions;
   private final int maxInMemoryEntries;
+  private final JobActiveCheck jobActiveCheck;
   private final List<ColumnFamilyHandle> temporaryColumnFamilies = new ArrayList<>();
 
   private ColumnFamilyHandle newListCf;
@@ -168,7 +170,7 @@ public final class SnapDiffJobStore implements AutoCloseable {
   @SuppressWarnings("checkstyle:ParameterNumber")
   private SnapDiffJobStore(ManagedRocksDB db, String jobId, CodecRegistry codecRegistry, boolean fso,
       int writeBatchSize, ManagedColumnFamilyOptions tmpCfFamilyOptions, int maxInMemoryEntries,
-      @Nonnull ColumnFamilyHandle reportCfh) throws IOException {
+      @Nonnull ColumnFamilyHandle reportCfh, @Nullable JobActiveCheck jobActiveCheck) throws IOException {
     this.db = db;
     this.jobId = jobId;
     this.fso = fso;
@@ -178,6 +180,7 @@ public final class SnapDiffJobStore implements AutoCloseable {
     this.tmpCfFamilyOptions = tmpCfFamilyOptions;
     this.tmpCfFamilyOptions.setDisableAutoCompactions(true);
     this.maxInMemoryEntries = maxInMemoryEntries;
+    this.jobActiveCheck = jobActiveCheck;
     this.presentMarker = codecRegistry.asRawData(Boolean.TRUE);
     this.writeBatch = new ManagedWriteBatch();
     this.writeOptions = new ManagedWriteOptions();
@@ -197,13 +200,14 @@ public final class SnapDiffJobStore implements AutoCloseable {
       boolean fso,
       @Nonnull ColumnFamilyHandle reportCfh,
       @Nullable Integer writeBatchSize,
-      @Nullable Integer maxInMemoryEntries) throws IOException {
+      @Nullable Integer maxInMemoryEntries,
+      JobActiveCheck jobActiveCheck) throws IOException {
     int resolvedWriteBatchSize = writeBatchSize != null ? writeBatchSize : DEFAULT_BATCH_SIZE;
     int resolvedMaxInMemoryEntries = maxInMemoryEntries != null ? maxInMemoryEntries
         : OZONE_OM_SNAPSHOT_DIFF_MAX_IN_MEMORY_ENTRIES_PER_JOB_DEFAULT;
     ManagedColumnFamilyOptions tmpCfFamilyOptions = new ManagedColumnFamilyOptions(familyOptions);
     SnapDiffJobStore store = new SnapDiffJobStore(db, jobId, codecRegistry, fso, resolvedWriteBatchSize,
-        tmpCfFamilyOptions, resolvedMaxInMemoryEntries, reportCfh);
+        tmpCfFamilyOptions, resolvedMaxInMemoryEntries, reportCfh, jobActiveCheck);
     try {
       store.initColumnFamilies();
       return store;
@@ -211,6 +215,12 @@ public final class SnapDiffJobStore implements AutoCloseable {
       store.closeQuietly();
       throw new IOException("Failed to open SnapDiff job store for job " + jobId, e);
     }
+  }
+
+  /** Tells whether the snapshot diff job that owns a {@link SnapDiffJobStore} is still active. */
+  @FunctionalInterface
+  public interface JobActiveCheck {
+    boolean isActive() throws IOException;
   }
 
   int getMaxInMemoryEntries() {
@@ -839,6 +849,9 @@ public final class SnapDiffJobStore implements AutoCloseable {
     }
     pendingOps++;
     if (pendingOps >= writeBatchSize) {
+      if (!jobActiveCheck.isActive()) {
+        throw new CancellationException("Snapshot diff job " + jobId + " is no longer active.");
+      }
       flushWrites();
     }
   }

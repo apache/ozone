@@ -226,7 +226,7 @@ class TestFullDiffSequentialReader {
     putKey(fromTable, "k3", keyInfo("c", 3L, 0L, 10L, 100L));
 
     SnapDiffJobStore store = spy(SnapDiffJobStore.open(db, codecRegistry, columnFamilyOptions,
-        "job" + JOB_ID.incrementAndGet(), false, snapDiffReportCfh, null, 2));
+        "job" + JOB_ID.incrementAndGet(), false, snapDiffReportCfh, null, 2, () -> true));
     try (SnapDiffJobStore ignored = store) {
       doAnswer(invocation -> invocation.callRealMethod()).when(store).spillDiffCandidates();
       doAnswer(invocation -> {
@@ -375,7 +375,7 @@ class TestFullDiffSequentialReader {
 
   private static SnapDiffJobStore newStore(boolean fso) throws IOException {
     return SnapDiffJobStore.open(db, codecRegistry, columnFamilyOptions,
-        "job" + JOB_ID.incrementAndGet(), fso, snapDiffReportCfh, null, null);
+        "job" + JOB_ID.incrementAndGet(), fso, snapDiffReportCfh, null, null, () -> true);
   }
 
   private static void putKey(Table<byte[], byte[]> table, String key, OmKeyInfo keyInfo)
