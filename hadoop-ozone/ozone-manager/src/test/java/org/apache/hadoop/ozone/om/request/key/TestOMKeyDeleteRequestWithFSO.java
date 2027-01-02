@@ -502,11 +502,13 @@ public class TestOMKeyDeleteRequestWithFSO extends TestOMKeyDeleteRequest {
     assertNotNull(omMetadataManager.getDirectoryTable().get(dirKey));
 
     for (String keyPath : new String[] {dir, dir + "/"}) {
-      OMClientResponse response = getOmKeyDeleteRequest(doPreExecute(createDeleteKeyRequest(keyPath, "*")))
-          .validateAndUpdateCache(ozoneManager, 100L);
+      for (String eTag : new String[] {"*", EMPTY_FILE_ETAG}) {
+        OMRequest request = withS3Authentication(doPreExecute(createDeleteKeyRequest(keyPath, eTag)));
+        OMClientResponse response = getOmKeyDeleteRequest(request).validateAndUpdateCache(ozoneManager, 100L);
 
-      assertEquals(OzoneManagerProtocolProtos.Status.ETAG_NOT_AVAILABLE, response.getOMResponse().getStatus());
-      assertNotNull(omMetadataManager.getDirectoryTable().get(dirKey));
+        assertEquals(OzoneManagerProtocolProtos.Status.ETAG_NOT_AVAILABLE, response.getOMResponse().getStatus());
+        assertNotNull(omMetadataManager.getDirectoryTable().get(dirKey));
+      }
     }
   }
 

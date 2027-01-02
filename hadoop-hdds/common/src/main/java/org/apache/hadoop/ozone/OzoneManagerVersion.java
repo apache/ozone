@@ -106,6 +106,9 @@ public enum OzoneManagerVersion implements ComponentVersion {
           + "so file system clients no longer need the client-side InfoBucket "
           + "layout check for rename"),
 
+  S3_COMPUTED_ETAG(107,
+      "OzoneManager version that computes an ETag for S3 requests if the file was stored without one"),
+
   UNKNOWN_VERSION(-1, "Used when a version cannot be deserialized to any version recognized by this" +
       " component, which may indicate it came from a component in a newer version");
 

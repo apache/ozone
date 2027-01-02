@@ -72,6 +72,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -466,31 +467,50 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
   }
 
   @Test
-  public void testGetObjectWithoutETag() throws Exception {
-    // Object uploaded using other protocols (e.g. ofs / ozone cli) will not have ETag.
-    // Ensure that GetObject does not validate the ETag if there is none.
+  public void testObjectStoredWithoutETag() throws Exception {
+    // Object uploaded using other protocols (e.g. ofs / ozone cli) has no ETag, so OM computes one for S3.
     final String bucketName = getBucketName();
     final String keyName = getKeyName();
-    final String value = "sample value";
-    final byte[] valueBytes = value.getBytes(StandardCharsets.UTF_8);
     s3Client.createBucket(b -> b.bucket(bucketName));
+    final Function<String, String> readRangeIfRange = eTag -> s3Client.getObjectAsBytes(b -> b
+        .bucket(bucketName).key(keyName).range("bytes=4-")
+        .overrideConfiguration(c -> c.putHeader(S3Consts.IF_RANGE_HEADER, eTag))).asUtf8String();
     try (OzoneClient ozoneClient = cluster.newClient()) {
       final OzoneBucket bucket = ozoneClient.getObjectStore().getS3Volume().getBucket(bucketName);
-      try (OzoneOutputStream out = bucket.createKey(keyName, valueBytes.length,
-          ReplicationConfig.fromTypeAndFactor(ReplicationType.RATIS, ReplicationFactor.ONE), Collections.emptyMap())) {
-        out.write(valueBytes);
-      }
+      createKeyWithoutETag(bucket, keyName, "old value");
+
+      final String oldETag = s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)).response().eTag();
+      assertThat(oldETag).matches("\"[0-9a-f]{32}-oz\"");
+      assertEquals(oldETag, s3Client.headObject(b -> b.bucket(bucketName).key(keyName)).eTag());
+      // The delimiter selects another OM request for the listing.
+      assertEquals(oldETag, s3Client.listObjectsV2(b -> b.bucket(bucketName)).contents().get(0).eTag());
+      assertEquals(oldETag, s3Client.listObjectsV2(b -> b.bucket(bucketName).delimiter("/")).contents().get(0).eTag());
+      assertEquals("value", readRangeIfRange.apply(oldETag));
+
+      createKeyWithoutETag(bucket, keyName, "new value");
+
+      final String newETag = s3Client.headObject(b -> b.bucket(bucketName).key(keyName)).eTag();
+      assertThat(newETag).matches("\"[0-9a-f]{32}-oz\"").isNotEqualTo(oldETag);
+      assertEquals("new value", readRangeIfRange.apply(oldETag));
+      final S3Exception stale = assertThrows(S3Exception.class, () -> s3Client.putObject(
+          b -> b.bucket(bucketName).key(keyName).ifMatch(oldETag), RequestBody.fromString("S3 value")));
+      assertEquals(412, stale.statusCode());
+
+      // A copy is stored with the MD5 of its content, like an object that is uploaded with the same content.
+      s3Client.copyObject(b -> b.sourceBucket(bucketName).sourceKey(keyName).destinationBucket(bucketName)
+          .destinationKey("copy"));
+      final String uploadedETag = s3Client.putObject(b -> b.bucket(bucketName).key(keyName).ifMatch(newETag),
+          RequestBody.fromString("new value")).eTag();
+      assertEquals(uploadedETag, s3Client.headObject(b -> b.bucket(bucketName).key("copy")).eTag());
     }
+  }
 
-    final ResponseBytes<GetObjectResponse> object = s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName));
-    assertNull(object.response().eTag());
-    assertEquals(value, object.asUtf8String());
-
-    final String lastModified = object.response().sdkHttpResponse().firstMatchingHeader("Last-Modified").orElse(null);
-    final ResponseBytes<GetObjectResponse> range = s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(keyName)
-        .range("bytes=7-")
-        .overrideConfiguration(c -> c.putHeader(S3Consts.IF_RANGE_HEADER, lastModified)));
-    assertEquals("value", range.asUtf8String());
+  private static void createKeyWithoutETag(OzoneBucket bucket, String keyName, String value) throws IOException {
+    final byte[] valueBytes = value.getBytes(StandardCharsets.UTF_8);
+    try (OzoneOutputStream out = bucket.createKey(keyName, valueBytes.length,
+        ReplicationConfig.fromTypeAndFactor(ReplicationType.RATIS, ReplicationFactor.ONE), Collections.emptyMap())) {
+      out.write(valueBytes);
+    }
   }
 
   @Test
@@ -2530,6 +2550,8 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
             Collections.emptyMap())) {
           out.write(valueBytes);
         }
+        keyToEtag.put(keyNameWithoutETag,
+            s3Client.headObject(b -> b.bucket(bucketName).key(keyNameWithoutETag)).eTag());
       }
     }
 

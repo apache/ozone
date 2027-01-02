@@ -3409,7 +3409,7 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
         listKeys(volumeName, bucketName, startKey, keyPrefix, maxKeys);
     List<OmKeyInfo> keys = listKeysResult.getKeys();
     List<BasicOmKeyInfo> basicKeysList =
-        keys.stream().map(BasicOmKeyInfo::fromOmKeyInfo)
+        keys.stream().map(key -> BasicOmKeyInfo.fromOmKeyInfo(S3ETag.addForRead(key, false, versionManager)))
             .collect(Collectors.toList());
 
     return new ListKeysLightResult(basicKeysList, listKeysResult.isTruncated());

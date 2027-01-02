@@ -35,6 +35,7 @@ import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.audit.OMAction;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.S3ETag;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.execution.flowcontrol.ExecutionContext;
 import org.apache.hadoop.ozone.om.helpers.BucketLayout;
@@ -199,6 +200,10 @@ public class S3MultipartUploadCommitPartRequest extends OMKeyRequest {
       List<OmKeyLocationInfo> uncommitted = omKeyInfo.updateLocationInfoList(locations, true);
       // Set Modification time
       omKeyInfo.setModificationTime(keyArgs.getModificationTime());
+      // Gateways 1.4.1 to 2.2.2 send the ETag of the source for a copied part, which is the same for every range.
+      if (S3ETag.isComputed(omKeyInfo.getMetadata().get(OzoneConsts.ETAG))) {
+        omKeyInfo = S3ETag.addForWrite(omKeyInfo, false, getOmRequest());
+      }
 
       int partNumber = keyArgs.getMultipartNumber();
       validatePartNumber(partNumber);

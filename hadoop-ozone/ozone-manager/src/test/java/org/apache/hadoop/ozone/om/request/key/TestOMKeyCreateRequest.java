@@ -114,6 +114,7 @@ import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.CreateKeyRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.KeyArgs;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.S3Authentication;
 import org.apache.hadoop.ozone.protocolPB.OMPBHelper;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.junit.jupiter.api.Test;
@@ -454,6 +455,30 @@ public class TestOMKeyCreateRequest extends OMKeyRequestTests {
     assertEquals(
         OzoneManagerProtocolProtos.Status.ETAG_NOT_AVAILABLE,
         response.getOMResponse().getStatus());
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true, OK", "false, KEY_ALREADY_EXISTS"})
+  public void testS3CreateOverFileStoredWithoutETag(boolean ifMatch, OzoneManagerProtocolProtos.Status expected)
+      throws Exception {
+    when(ozoneManager.getOzoneLockProvider()).thenReturn(new OzoneLockProvider(true, true));
+    addVolumeAndBucketToDB(volumeName, bucketName, omMetadataManager, getBucketLayout());
+    omMetadataManager.getKeyTable(getBucketLayout()).put(getOzoneKey(),
+        createOmKeyInfo(volumeName, bucketName, keyName, replicationConfig).setDataSize(0).setUpdateID(1L).build());
+
+    // OM computes this ETag, because the existing file is empty.
+    OMRequest.Builder request = doPreExecute(createKeyRequestWithExpectedETag(null)).toBuilder()
+        .setS3Authentication(S3Authentication.newBuilder().setAccessId("user"));
+    KeyArgs.Builder keyArgs = request.getCreateKeyRequestBuilder().getKeyArgsBuilder();
+    if (ifMatch) {
+      keyArgs.setExpectedETag("d41d8cd98f00b204e9800998ecf8427e");
+    } else {
+      keyArgs.setExcludedETag("d41d8cd98f00b204e9800998ecf8427e");
+    }
+
+    OMClientResponse response = getOMKeyCreateRequest(request.build()).validateAndUpdateCache(ozoneManager, 100L);
+
+    assertEquals(expected, response.getOMResponse().getStatus());
   }
 
   @ParameterizedTest

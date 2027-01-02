@@ -84,6 +84,19 @@ class TestOMThreadContext {
   }
 
   @Test
+  void readContextKeepsS3AuthenticationWithoutSecurity() throws Exception {
+    S3Authentication s3Auth = S3Authentication.newBuilder().setAccessId("request-access-id").build();
+    OMThreadContext context =
+        OMThreadContext.forRead(requestWithContext("request-user", s3Auth), mock(OzoneManager.class));
+
+    try (OMThreadContext.Scope ignored = context.applyToCurrentThread()) {
+      assertEquals("request-user", Server.getRemoteUser().getUserName());
+      assertEquals(s3Auth, OzoneManager.getS3Auth());
+    }
+    assertNull(OzoneManager.getS3Auth());
+  }
+
+  @Test
   void writeContextAppliesRequestAndRestoresPreviousContext() throws Exception {
     OzoneManager ozoneManager = secureOzoneManager();
     S3Authentication requestS3Auth = S3Authentication.newBuilder().setAccessId("request-access-id").build();
