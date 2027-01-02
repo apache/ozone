@@ -1815,21 +1815,61 @@ public class SCMClientProtocolServer implements
   public GetContainerIdExportStatusResponseProto getContainerIdExportStatus(String jobId) throws IOException {
     getScm().checkAdminAccess(getRemoteUser(), true);
     final Map<String, String> auditMap = Maps.newHashMap();
-    auditMap.put("jobId", jobId);
-    final GetContainerIdExportStatusResponseProto jobStatus =
-        scm.getContainerExportManager().getContainerExportStatus(jobId);
+    final boolean runningJob = jobId == null || jobId.isEmpty();
+    auditMap.put("jobId", String.valueOf(jobId));
+    final GetContainerIdExportStatusResponseProto jobStatus = runningJob
+        ? scm.getContainerExportManager().getRunningContainerExportStatus()
+        : scm.getContainerExportManager().getContainerExportStatus(jobId);
     if (jobStatus == null) {
-      // Jobs are kept in memory by the SCM leader that started them, so after a leader change the new leader does
-      // not know them either.
-      final IOException ex = new NonRetriableException("Container ID export job not found: " + jobId
-          + ". Only the SCM that ran a job knows it, so the job may have been evicted, or this SCM may have restarted"
-          + " or taken over as leader since. A finished export may still be on the SCM that ran it: before submitting"
-          + " the export again, look for a file named *_job" + jobId + ".tar.gz in the exports directory under the"
-          + " SCM DB directory of each SCM.");
+      final IOException ex = runningJob ? noExportRunning() : exportJobNotFound(jobId);
       AUDIT.logReadFailure(buildAuditMessageForFailure(SCMAction.GET_CONTAINER_ID_EXPORT_STATUS, auditMap, ex));
       throw ex;
     }
+    // For the running job, the audit record names the job that was found.
+    auditMap.put("jobId", jobStatus.getJobId());
     AUDIT.logReadSuccess(buildAuditMessageForSuccess(SCMAction.GET_CONTAINER_ID_EXPORT_STATUS, auditMap));
+    return withScmIdentity(jobStatus);
+  }
+
+  @Override
+  public GetContainerIdExportStatusResponseProto cancelContainerIdExport(String jobId) throws IOException {
+    getScm().checkAdminAccess(getRemoteUser(), false);
+    final Map<String, String> auditMap = Maps.newHashMap();
+    auditMap.put("jobId", String.valueOf(jobId));
+    if (jobId == null || jobId.isEmpty()) {
+      final IOException ex = new NonRetriableException("A job ID is required to cancel a container ID export.");
+      AUDIT.logWriteFailure(buildAuditMessageForFailure(SCMAction.CANCEL_CONTAINER_ID_EXPORT, auditMap, ex));
+      throw ex;
+    }
+    final GetContainerIdExportStatusResponseProto jobStatus =
+        scm.getContainerExportManager().cancelContainerExport(jobId);
+    if (jobStatus == null) {
+      final IOException ex = exportJobNotFound(jobId);
+      AUDIT.logWriteFailure(buildAuditMessageForFailure(SCMAction.CANCEL_CONTAINER_ID_EXPORT, auditMap, ex));
+      throw ex;
+    }
+    AUDIT.logWriteSuccess(buildAuditMessageForSuccess(SCMAction.CANCEL_CONTAINER_ID_EXPORT, auditMap));
+    return withScmIdentity(jobStatus);
+  }
+
+  private static IOException noExportRunning() {
+    return new NonRetriableException("No container ID export is running on this SCM. Only the SCM leader runs "
+        + "exports; if the export was submitted before a leader change, it is gone.");
+  }
+
+  /**
+   * Jobs are kept in memory by the SCM leader that started them, so after a leader change the new leader does not
+   * know them either.
+   */
+  private static IOException exportJobNotFound(String jobId) {
+    return new NonRetriableException("Container ID export job not found: " + jobId
+        + ". Only the SCM that ran a job knows it, so the job may have been evicted, or this SCM may have restarted"
+        + " or taken over as leader since. A finished export may still be on the SCM that ran it: before submitting"
+        + " the export again, look for a file named *_job" + jobId + ".tar.gz in the exports directory under the"
+        + " SCM DB directory of each SCM.");
+  }
+
+  private GetContainerIdExportStatusResponseProto withScmIdentity(GetContainerIdExportStatusResponseProto jobStatus) {
     final GetContainerIdExportStatusResponseProto.Builder status = jobStatus.toBuilder();
     if (scm.getHostname() != null) {
       status.setScmHostname(scm.getHostname());

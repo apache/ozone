@@ -267,12 +267,84 @@ class TestExportContainerCommands {
   }
 
   @Test
-  void testStatusRequiresAJobId() throws Exception {
-    final Result result = run(client -> { }, "status", "--scm", SCM);
+  void testStatusWithoutJobIdShowsTheRunningJob() throws Exception {
+    final Result result = run(client -> when(client.getContainerIdExportStatus("")).thenReturn(
+        status("job-7", ExecutionState.RUNNING).build()), "status", "--scm", SCM);
+
+    assertEquals(0, result.exitCode, err());
+    assertContains(out(), "jobId=job-7");
+    assertContains(out(), "state=RUNNING");
+  }
+
+  @Test
+  void testWatchFailsTheCommandWhenTheJobIsCancelled() throws Exception {
+    final Result result = run(client -> {
+      stubSubmit(client, "job-1");
+      when(client.getContainerIdExportStatus("job-1")).thenReturn(status("job-1", ExecutionState.CANCELLED)
+          .setIdsWritten(5).setTarPath("/data/exports/job-1.tar.gz").build());
+    }, "--scm", SCM, "--health-state", "MISSING", "--watch", "1");
 
     assertNotEquals(0, result.exitCode);
-    assertContains(err(), "--job-id");
-    assertTrue(result.clients.isEmpty());
+    assertContains(err(), "job-1 was cancelled, so the export is partial");
+    assertContains(out(), "state=CANCELLED");
+  }
+
+  @Test
+  void testCancelOfACancelledJobShowsThePartialTar() throws Exception {
+    final Result result = run(client -> when(client.cancelContainerIdExport("job-1")).thenReturn(
+        status("job-1", ExecutionState.CANCELLED).setIdsWritten(5).setTarPath("/data/exports/job-1.tar.gz").build()),
+        "cancel", "--scm", SCM, "--job-id", "job-1");
+
+    assertEquals(0, result.exitCode, err());
+    assertContains(out(), "tarPath=/data/exports/job-1.tar.gz");
+    assertContains(out(), "the export is partial");
+  }
+
+  @Test
+  void testCancelWithoutJobIdLooksUpTheRunningJobAndCancelsItByID() throws Exception {
+    final Result result = run(client -> {
+      when(client.getContainerIdExportStatus("")).thenReturn(status("job-7", ExecutionState.RUNNING).build());
+      when(client.cancelContainerIdExport("job-7")).thenReturn(status("job-7", ExecutionState.RUNNING).build());
+    }, "cancel", "--scm", SCM);
+
+    assertEquals(0, result.exitCode, err());
+    // The cancel RPC always names the job, so a retried request cannot reach another export.
+    verify(result.client()).cancelContainerIdExport("job-7");
+    verify(result.client(), never()).cancelContainerIdExport(isNull());
+    assertContains(out(), "Cancelling the running container ID export job job-7");
+    assertContains(out(), "--job-id job-7");
+  }
+
+  @Test
+  void testCancelWithoutJobIdFailsWhenNoExportIsRunning() throws Exception {
+    final Result result = run(client -> when(client.getContainerIdExportStatus("")).thenThrow(
+        new NonRetriableException("No container ID export is running on this SCM")),
+        "cancel", "--scm", SCM);
+
+    assertNotEquals(0, result.exitCode);
+    assertContains(err(), "No container ID export is running");
+    verify(result.client(), never()).cancelContainerIdExport(any());
+  }
+
+  @Test
+  void testCancelOfAJobThatIsArchivingSaysTheCancelHasNoEffect() throws Exception {
+    final Result result = run(client -> when(client.cancelContainerIdExport("job-1")).thenReturn(
+        status("job-1", ExecutionState.RUNNING).setArchiving(true).build()),
+        "cancel", "--scm", SCM, "--job-id", "job-1");
+
+    assertEquals(0, result.exitCode, err());
+    assertContains(out(), "writing its TAR, so the cancel has no effect");
+    assertFalse(out().contains("Cancel requested"), out());
+  }
+
+  @Test
+  void testCancelOfAFinishedJobSaysThereIsNothingToCancel() throws Exception {
+    final Result result = run(client -> when(client.cancelContainerIdExport("job-1")).thenReturn(
+        status("job-1", ExecutionState.SUCCEEDED).build()),
+        "cancel", "--scm", SCM, "--job-id", "job-1");
+
+    assertEquals(0, result.exitCode, err());
+    assertContains(out(), "already finished (SUCCEEDED); nothing to cancel");
   }
 
   private static void stubSubmit(ContainerOperationClient client, String jobId) throws Exception {

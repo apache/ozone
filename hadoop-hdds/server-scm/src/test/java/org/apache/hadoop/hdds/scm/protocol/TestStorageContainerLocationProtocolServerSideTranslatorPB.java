@@ -266,6 +266,18 @@ class TestStorageContainerLocationProtocolServerSideTranslatorPB {
     assertThat(e.getCause().getMessage()).contains("gone");
   }
 
+  @Test
+  void testCancelContainerIdExportRoundTrip() throws Exception {
+    GetContainerIdExportStatusResponseProto cancelled = GetContainerIdExportStatusResponseProto.newBuilder()
+        .setJobId("job-1")
+        .setState(GetContainerIdExportStatusResponseProto.ExecutionState.CANCELLED)
+        .setIdsWritten(4)
+        .build();
+    when(impl.cancelContainerIdExport("job-1")).thenReturn(cancelled);
+
+    assertEquals(cancelled, metadataClient().cancelContainerIdExport("job-1"));
+  }
+
   private StorageContainerLocationProtocolClientSideTranslatorPB metadataClient() throws Exception {
     StorageContainerLocationProtocolPB rpc = mock(StorageContainerLocationProtocolPB.class);
     when(rpc.submitRequest(any(), any()))

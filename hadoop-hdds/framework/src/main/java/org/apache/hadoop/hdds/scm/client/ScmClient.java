@@ -457,9 +457,20 @@ public interface ScmClient extends Closeable {
       String requestId) throws IOException;
 
   /**
-   * Returns the status of a container ID export job.
+   * Returns the status of a container ID export job, or of the one that is running now if {@code jobId} is empty.
+   *
+   * @throws IOException if the job is unknown (for example evicted, or SCM restarted), none is running when no
+   * {@code jobId} is given, or this is not the SCM leader
+   */
+  GetContainerIdExportStatusResponseProto getContainerIdExportStatus(String jobId) throws IOException;
+
+  /**
+   * Asks the SCM leader to cancel a container ID export job. The job stops listing containers at the end of the chunk
+   * it is scanning and archives the container IDs written so far, so the export is partial. A job that already
+   * finished scanning is left as it is. The returned status is the one at the time of the call: a job that is
+   * stopping is still RUNNING, and one that reports {@code archiving} is not stopped by the cancel.
    *
    * @throws IOException if the job is unknown (for example evicted, or SCM restarted) or this is not the SCM leader
    */
-  GetContainerIdExportStatusResponseProto getContainerIdExportStatus(String jobId) throws IOException;
+  GetContainerIdExportStatusResponseProto cancelContainerIdExport(String jobId) throws IOException;
 }

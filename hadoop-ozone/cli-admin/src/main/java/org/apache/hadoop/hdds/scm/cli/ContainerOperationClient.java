@@ -527,4 +527,9 @@ public class ContainerOperationClient implements ScmClient {
   public GetContainerIdExportStatusResponseProto getContainerIdExportStatus(String jobId) throws IOException {
     return storageContainerLocationClient.getContainerIdExportStatus(jobId);
   }
+
+  @Override
+  public GetContainerIdExportStatusResponseProto cancelContainerIdExport(String jobId) throws IOException {
+    return storageContainerLocationClient.cancelContainerIdExport(jobId);
+  }
 }

@@ -41,14 +41,13 @@ public class ExportContainerStatus extends AbstractSubcommand implements Callabl
 
   @CommandLine.Option(
       names = {"--job-id"},
-      required = true,
-      description = "Export job ID returned by the export command")
+      description = "Export job ID returned by the export command (default: the running job)")
   private String jobId;
 
   @Override
   public Void call() throws Exception {
     try (ScmClient client = scmOption.createScmClient()) {
-      printStatus(out(), client.getContainerIdExportStatus(jobId));
+      printStatus(out(), client.getContainerIdExportStatus(jobId == null ? "" : jobId));
     }
     return null;
   }
@@ -56,6 +55,9 @@ public class ExportContainerStatus extends AbstractSubcommand implements Callabl
   static void printStatus(PrintStream out, GetContainerIdExportStatusResponseProto status) {
     out.printf("jobId=%s%n", status.getJobId());
     out.printf("state=%s%n", status.getState());
+    if (status.getArchiving()) {
+      out.println("archiving=true");
+    }
     if (status.hasLifecycleState()) {
       out.printf("lifecycleState=%s%n", status.getLifecycleState());
     }
@@ -84,6 +86,12 @@ public class ExportContainerStatus extends AbstractSubcommand implements Callabl
           + "on its own.");
     } else if (status.getState() == ExecutionState.SUCCEEDED) {
       out.println("No TAR file was created because no container matched.");
+    } else if (status.getState() == ExecutionState.CANCELLED) {
+      out.println("No TAR file was created because the job was cancelled before any container ID was written.");
+    }
+    if (status.getState() == ExecutionState.CANCELLED) {
+      out.println("The job was cancelled, so the export is partial: it holds only the container IDs written before "
+          + "the cancel.");
     }
     if (status.hasErrorMessage()) {
       out.printf("errorMessage=%s%n", status.getErrorMessage());

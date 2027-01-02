@@ -43,6 +43,11 @@ public final class ExportLimits {
   public static final long MIN_FREE_SPACE_BYTES = 1L << 30;
   /** Maximum number of part files a single export job may write, which bounds its temporary files on the SCM disk. */
   public static final int MAX_PARTS = 999;
+  /**
+   * The most containers a listing looks at during one hold of the container state read lock, whether they match or
+   * not. An export also checks whether it was cancelled between two such scans.
+   */
+  public static final int MAX_SCANNED_PER_LOCK = 100_000;
 
   private ExportLimits() {
   }

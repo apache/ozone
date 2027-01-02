@@ -44,6 +44,9 @@ public final class ContainerExportMetrics {
   @Metric(about = "Number of export jobs failed")
   private MutableCounterLong numExportJobsFailed;
 
+  @Metric(about = "Number of export jobs cancelled")
+  private MutableCounterLong numExportJobsCancelled;
+
   @Metric(about = "Rows exported by the most recent successful export job.")
   private MutableGaugeLong lastExportRows;
 
@@ -77,6 +80,10 @@ public final class ContainerExportMetrics {
     numExportJobsFailed.incr();
   }
 
+  public void incrExportJobsCancelled() {
+    numExportJobsCancelled.incr();
+  }
+
   public void recordLastSuccessfulExport(long rows, long bytesWritten) {
     lastExportRows.set(rows);
     lastExportBytesWritten.set(bytesWritten);
@@ -94,6 +101,10 @@ public final class ContainerExportMetrics {
     return numExportJobsFailed.value();
   }
   
+  public long getNumExportJobsCancelled() {
+    return numExportJobsCancelled.value();
+  }
+
   public long getLastExportRows() {
     return lastExportRows.value();
   }

@@ -89,6 +89,8 @@ final class ExportFileManager {
   static final String EXPORT_JOB_DIR_PREFIX = "export_";
   static final String EXPORT_ARCHIVE_PREFIX = "container-ids_";
   static final String EXPORT_ARCHIVE_JOB_INFIX = "_job";
+  /** Ends the name of an archive of a cancelled export, before the suffix, so that a partial archive is visible. */
+  static final String EXPORT_ARCHIVE_PARTIAL_MARKER = "_partial";
   static final String EXPORT_ARCHIVE_SUFFIX = ".tar.gz";
   static final String EXPORT_ARCHIVE_TMP_SUFFIX = EXPORT_ARCHIVE_SUFFIX + AtomicFileOutputStream.TMP_EXTENSION;
   static final String EXPORT_LOCK_NAME = "in_use.lock";
@@ -176,8 +178,12 @@ final class ExportFileManager {
   }
 
   static String archiveFileName(ExportScope scope, String jobStartTime, ExportJob.Id jobId) {
-    return String.format("%s%s_%s%s%s%s",
-        EXPORT_ARCHIVE_PREFIX, scope, jobStartTime, EXPORT_ARCHIVE_JOB_INFIX, jobId, EXPORT_ARCHIVE_SUFFIX);
+    return archiveFileName(scope, jobStartTime, jobId, false);
+  }
+
+  static String archiveFileName(ExportScope scope, String jobStartTime, ExportJob.Id jobId, boolean partial) {
+    return String.format("%s%s_%s%s%s%s%s", EXPORT_ARCHIVE_PREFIX, scope, jobStartTime, EXPORT_ARCHIVE_JOB_INFIX,
+        jobId, partial ? EXPORT_ARCHIVE_PARTIAL_MARKER : "", EXPORT_ARCHIVE_SUFFIX);
   }
 
   void createJobDirectory(ExportJob.Id jobId) throws IOException {
@@ -276,7 +282,11 @@ final class ExportFileManager {
     if (!fileName.endsWith(EXPORT_ARCHIVE_SUFFIX)) {
       return null;
     }
-    final String nameWithoutSuffix = fileName.substring(0, fileName.length() - EXPORT_ARCHIVE_SUFFIX.length());
+    String nameWithoutSuffix = fileName.substring(0, fileName.length() - EXPORT_ARCHIVE_SUFFIX.length());
+    if (nameWithoutSuffix.endsWith(EXPORT_ARCHIVE_PARTIAL_MARKER)) {
+      nameWithoutSuffix = nameWithoutSuffix.substring(0, nameWithoutSuffix.length()
+          - EXPORT_ARCHIVE_PARTIAL_MARKER.length());
+    }
     final int jobIndex = nameWithoutSuffix.lastIndexOf(EXPORT_ARCHIVE_JOB_INFIX);
     if (jobIndex < 0) {
       return null;
