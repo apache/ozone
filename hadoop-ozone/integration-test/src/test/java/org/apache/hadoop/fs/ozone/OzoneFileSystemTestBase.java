@@ -377,16 +377,17 @@ public abstract class OzoneFileSystemTestBase {
     checkInvalidPath(new Path("../../../../../d1/d2/", "key1"));
 
     // Test for path with :
-    checkInvalidPath(new Path("/:/:"));
+    assertThat(checkInvalidPath(new Path("/:/:")).getMessage()).contains("':' is not supported");
 
     // Test for path with scheme and authority.
-    checkInvalidPath(new Path(getFs().getUri() + "/:/:"));
+    assertThat(checkInvalidPath(new Path(getFs().getUri() + "/:/:")).getMessage()).contains("':' is not supported");
   }
 
-  private void checkInvalidPath(Path testPath) {
+  private InvalidPathException checkInvalidPath(Path testPath) {
     InvalidPathException exception = assertThrows(InvalidPathException.class,
         () -> getFs().create(testPath, false));
-    assertThat(exception.getMessage()).contains("Invalid path Name");
+    assertThat(exception.getMessage()).contains("Invalid path");
+    return exception;
   }
 
   void fileSystemDeclaresCapability(Path testPath) throws Throwable {

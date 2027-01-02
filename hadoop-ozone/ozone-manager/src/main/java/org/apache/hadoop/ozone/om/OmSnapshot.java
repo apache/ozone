@@ -97,9 +97,9 @@ public class OmSnapshot implements IOmMetadataReader, Closeable {
     IAccessAuthorizer accessAuthorizer =
         OzoneAuthorizerFactory.forSnapshot(ozoneManager,
             keyManager, prefixManager);
-    omMetadataReader = new OmMetadataReader(keyManager, prefixManager,
-        ozoneManager, LOG, AUDIT,
-        OmSnapshotMetrics.getInstance(), accessAuthorizer);
+    // A snapshot cannot be changed, so it allows reading keys with ':' in their name that the active namespace rejects.
+    omMetadataReader = new OmMetadataReader(keyManager, prefixManager, ozoneManager, LOG, AUDIT,
+        OmSnapshotMetrics.getInstance(), accessAuthorizer, true);
     this.snapshotName = snapshotName;
     this.bucketName = bucketName;
     this.volumeName = volumeName;
