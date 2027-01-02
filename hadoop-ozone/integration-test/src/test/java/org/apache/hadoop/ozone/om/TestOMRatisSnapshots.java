@@ -499,8 +499,8 @@ public class TestOMRatisSnapshots {
     assertTrue(omDbDir.toFile().mkdir());
     moveCheckpointContentsToOmDbDir(leaderCheckpointLocation, omDbDir);
 
-    TermIndex newTermIndex = followerOM.installCheckpoint(
-        leaderOMNodeId, leaderCheckpointLocation);
+    TermIndex newTermIndex = new OmRatisCheckpointInstaller(followerOM)
+        .installCheckpoint(leaderOMNodeId, leaderCheckpointLocation);
 
     String errorMsg = "Cannot proceed with InstallSnapshot as OM is at " +
         "TermIndex " + followerTermIndex + " and checkpoint has lower " +
@@ -566,8 +566,8 @@ public class TestOMRatisSnapshots {
     LogCapturer logCapture = LogCapturer.captureLogs(OzoneManager.class);
     followerOM.setExitManagerForTesting(new DummyExitManager());
     // Install corrupted checkpoint
-    followerOM.installCheckpoint(leaderOMNodeId, leaderCheckpointLocation,
-        leaderCheckpointTrxnInfo);
+    new OmRatisCheckpointInstaller(followerOM)
+        .installCheckpoint(leaderOMNodeId, leaderCheckpointLocation, leaderCheckpointTrxnInfo);
 
     // Wait checkpoint installation to be finished.
     assertLogCapture(logCapture, "System Exit: " +
@@ -628,13 +628,12 @@ public class TestOMRatisSnapshots {
 
     // Fail the second of the two backup moves. The first has already succeeded,
     // so the DB directory is now missing whichever item was relocated first.
-    followerOM.setCheckpointBackupInjector(new ThrowOnNthPauseFaultInjector(2,
-        "Simulated backup move failure for test"));
+    OmRatisCheckpointInstaller installer = new OmRatisCheckpointInstaller(followerOM,
+        new ThrowOnNthPauseFaultInjector(2, "Simulated backup move failure for test"));
     followerOM.setExitManagerForTesting(new DummyExitManager());
     try {
       IOException exception = assertThrows(IOException.class, () ->
-          followerOM.installCheckpoint(leaderOMNodeId, leaderCheckpointLocation,
-              leaderCheckpointTrxnInfo));
+          installer.installCheckpoint(leaderOMNodeId, leaderCheckpointLocation, leaderCheckpointTrxnInfo));
       assertThat(exception).hasMessageContaining("Cannot replace DB");
 
       // Everything present before the aborted install must still be present.
@@ -646,7 +645,6 @@ public class TestOMRatisSnapshots {
       assertEquals(dbInodeBefore, getINode(followerDbDir),
           OM_DB_NAME + " was replaced rather than restored");
     } finally {
-      followerOM.setCheckpointBackupInjector(null);
       cluster.setupExitManagerForTesting();
     }
   }
@@ -695,15 +693,16 @@ public class TestOMRatisSnapshots {
       long leaderIndex = leaderOM.getOmRatisServer().getLastAppliedTermIndex().getIndex();
       GenericTestUtils.waitFor(
           () -> followerOM.getOmRatisServer().getLastAppliedTermIndex().getIndex() >= leaderIndex, 100, 30_000);
-      followerOM.setCheckpointBackupInjector(new ThrowOnNthPauseFaultInjector(1, "Simulated backup move failure"));
+      OmRatisCheckpointInstaller installer = new OmRatisCheckpointInstaller(followerOM,
+          new ThrowOnNthPauseFaultInjector(1, "Simulated backup move failure"));
       IOException exception = assertThrows(IOException.class,
-          () -> followerOM.installCheckpoint(leaderOMNodeId, leaderCheckpointLocation, aheadTrxnInfo));
+          () -> installer.installCheckpoint(leaderOMNodeId, leaderCheckpointLocation, aheadTrxnInfo));
       assertThat(exception).hasMessageContaining("Cannot replace DB");
       assertThat(exitManager.messages).isEmpty();
 
-      followerOM.setCheckpointBackupInjector(injector);
+      OmRatisCheckpointInstaller blockedInstaller = new OmRatisCheckpointInstaller(followerOM, injector);
       Future<TermIndex> install = executor.submit(
-          () -> followerOM.installCheckpoint(leaderOMNodeId, leaderCheckpointLocation, aheadTrxnInfo));
+          () -> blockedInstaller.installCheckpoint(leaderOMNodeId, leaderCheckpointLocation, aheadTrxnInfo));
       assertTrue(injector.paused.await(60, TimeUnit.SECONDS));
       String key = createKey(ozoneBucket);
       OmKeyArgs keyArgs = new OmKeyArgs.Builder().setVolumeName(volumeName).setBucketName(bucketName)
@@ -726,7 +725,6 @@ public class TestOMRatisSnapshots {
       injector.resume();
       executor.shutdownNow();
       updaterLog.stopCapturing();
-      followerOM.setCheckpointBackupInjector(null);
       cluster.setupExitManagerForTesting();
     }
   }
@@ -779,8 +777,8 @@ public class TestOMRatisSnapshots {
     // and is not what this test is about, so swallow the exit.
     followerOM.setExitManagerForTesting(new DummyExitManager());
 
-    TermIndex installed = followerOM.installCheckpoint(
-        leaderOMNodeId, leaderCheckpointLocation, leaderCheckpointTrxnInfo);
+    TermIndex installed = new OmRatisCheckpointInstaller(followerOM)
+        .installCheckpoint(leaderOMNodeId, leaderCheckpointLocation, leaderCheckpointTrxnInfo);
     assertNotNull(installed, "Install should have succeeded");
     assertEquals(leaderCheckpointTrxnInfo.getTransactionIndex(), installed.getIndex());
 
