@@ -42,6 +42,7 @@ import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.OPEN_FILE_TABLE;
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.OPEN_KEY_TABLE;
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.PREFIX_TABLE;
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.PRINCIPAL_TO_ACCESS_IDS_TABLE;
+import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.RETRY_CACHE_TABLE;
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.S3_REVOKED_STS_TOKEN_TABLE;
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.S3_SECRET_TABLE;
 import static org.apache.hadoop.ozone.om.codec.OMDBDefinition.SNAPSHOT_INFO_TABLE;
@@ -144,6 +145,7 @@ public class TestOmMetadataManager {
       DELEGATION_TOKEN_TABLE,
       PREFIX_TABLE,
       TRANSACTION_INFO_TABLE,
+      RETRY_CACHE_TABLE,
       DIRECTORY_TABLE,
       FILE_TABLE,
       DELETED_DIR_TABLE,

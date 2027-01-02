@@ -114,6 +114,8 @@ public final class OzoneManagerDoubleBuffer {
    */
   private volatile Runnable afterTransactionInfoRead = () -> { };
 
+  private final RetryCacheTableWriter retryCacheTableWriter;
+
   /** Entry for {@link #currentBuffer} and {@link #readyBuffer}. */
   private static class Entry {
     private final TermIndex termIndex;
@@ -143,6 +145,7 @@ public final class OzoneManagerDoubleBuffer {
     private FlushNotifier flushNotifier;
     private S3SecretManager s3SecretManager;
     private String threadPrefix = "";
+    private int retryCachePersistedCount = 0;
 
     private Builder() { }
 
@@ -176,6 +179,11 @@ public final class OzoneManagerDoubleBuffer {
       return this;
     }
 
+    public Builder setRetryCachePersistedCount(int retryCachePersistedCount) {
+      this.retryCachePersistedCount = retryCachePersistedCount;
+      return this;
+    }
+
     public OzoneManagerDoubleBuffer build() {
       Preconditions.assertTrue(maxUnFlushedTransactionCount > 0L,
           () -> "maxUnFlushedTransactionCount = " + maxUnFlushedTransactionCount);
@@ -204,6 +212,7 @@ public final class OzoneManagerDoubleBuffer {
     this.updateLastAppliedIndex = b.updateLastAppliedIndex;
     this.flushNotifier = b.flushNotifier;
     this.unFlushedTransactions = newSemaphore(b.maxUnFlushedTransactionCount);
+    this.retryCacheTableWriter = new RetryCacheTableWriter(omMetadataManager, b.retryCachePersistedCount);
 
     // Daemon thread which runs in background and flushes transactions to DB.
     daemon = new Daemon(this::flushTransactions);
@@ -376,6 +385,7 @@ public final class OzoneManagerDoubleBuffer {
 
       metrics.updateFlushTime(Time.monotonicNow() - startTime);
     }
+    retryCacheTableWriter.purgeRetryCacheTable(lastTransaction.getIndex());
 
     final long accumulativeCount = flushedTransactionCount.addAndGet(flushedTransactionsSize);
     final long flushedIterations = flushIterations.incrementAndGet();
@@ -400,6 +410,7 @@ public final class OzoneManagerDoubleBuffer {
 
       try {
         response.checkAndUpdateDB(omMetadataManager, batchOperation);
+        retryCacheTableWriter.addRetryCacheEntry(entry.getTermIndex().getIndex(), omResponse, batchOperation);
       } catch (IOException ex) {
         // During Adding to RocksDB batch entry got an exception.
         // We should terminate the OM.
@@ -408,6 +419,10 @@ public final class OzoneManagerDoubleBuffer {
         terminate(t, 2, omResponse);
       }
     }
+  }
+
+  public RetryCacheTableWriter getRetryCacheTableWriter() {
+    return retryCacheTableWriter;
   }
 
   /**

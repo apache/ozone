@@ -28,6 +28,8 @@ import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,9 +39,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.hadoop.hdds.tracing.TracingUtil;
 import org.apache.hadoop.hdds.utils.NettyMetrics;
 import org.apache.hadoop.hdds.utils.TransactionInfo;
+import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.AuditLoggerType;
 import org.apache.hadoop.ozone.audit.OMSystemAction;
@@ -55,12 +60,16 @@ import org.apache.hadoop.ozone.om.response.DummyOMClientResponse;
 import org.apache.hadoop.ozone.om.response.OMClientResponse;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.OMResponse;
+import org.apache.hadoop.ozone.protocol.proto.OzoneManagerProtocolProtos.Type;
 import org.apache.hadoop.ozone.protocolPB.OzoneManagerRequestHandler;
 import org.apache.hadoop.ozone.protocolPB.RequestHandler;
+import org.apache.hadoop.ozone.storage.proto.OzoneManagerStorageProtos.PersistedRetryCacheEntry;
 import org.apache.hadoop.util.Time;
 import org.apache.hadoop.util.concurrent.HadoopExecutors;
 import org.apache.ratis.proto.RaftProtos;
 import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
+import org.apache.ratis.protocol.ClientId;
+import org.apache.ratis.protocol.ClientInvocationId;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientRequest;
 import org.apache.ratis.protocol.RaftGroupId;
@@ -78,6 +87,7 @@ import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.apache.ratis.util.ExitUtils;
 import org.apache.ratis.util.IOUtils;
 import org.apache.ratis.util.LifeCycle;
+import org.apache.ratis.util.TimeDuration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -119,6 +129,27 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   private volatile long lastSkippedIndex = RaftLog.INVALID_LOG_INDEX;
 
   private final NettyMetrics nettyMetrics;
+  /** The replies to the last client calls applied before this OM last started or was reinitialized. */
+  private final AtomicReference<PersistedReplies> persistedReplies = new AtomicReference<>(PersistedReplies.EMPTY);
+
+  /** Replies loaded from the OM DB, and the time their expiry started. */
+  private static final class PersistedReplies {
+    private static final PersistedReplies EMPTY = new PersistedReplies(Collections.emptyMap());
+
+    /** The serialized replies, parsed only when a retry looks one up. */
+    private final Map<ClientInvocationId, com.google.protobuf.ByteString> replies;
+    /** From {@link Time#monotonicNow()} when the expiry started, or {@link Long#MIN_VALUE} before it. */
+    private final AtomicLong expiryStartTime = new AtomicLong(Long.MIN_VALUE);
+
+    private PersistedReplies(Map<ClientInvocationId, com.google.protobuf.ByteString> replies) {
+      this.replies = replies;
+    }
+
+    /** Start the expiry, unless it has started already. */
+    private void startExpiry() {
+      expiryStartTime.compareAndSet(Long.MIN_VALUE, Time.monotonicNow());
+    }
+  }
 
   public OzoneManagerStateMachine(OzoneManagerRatisServer ratisServer) throws IOException {
     this.ozoneManager = ratisServer.getOzoneManager();
@@ -173,6 +204,8 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   @Override
   public synchronized void reinitialize() throws IOException {
     loadSnapshotInfoFromDB();
+    // This OM is running and a leader is known, so the replies of the installed snapshot expire from now on.
+    persistedReplies.get().startExpiry();
     if (getLifeCycleState() == LifeCycle.State.PAUSED) {
       final TermIndex lastApplied = getLastAppliedTermIndex();
       unpause(lastApplied.getIndex(), lastApplied.getTerm());
@@ -221,6 +254,9 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
   @Override
   public void notifyLeaderChanged(RaftGroupMemberId groupMemberId,
                                   RaftPeerId newLeaderId) {
+    // From now on the cluster serves writes, so retries of the calls applied before this OM started come soon,
+    // whichever OM is the leader.
+    persistedReplies.get().startExpiry();
     RaftPeerId currentPeerId = groupMemberId.getPeerId();
     if (newLeaderId.equals(currentPeerId)) {
       // warmup cache
@@ -451,6 +487,11 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       try {
         //if there are too many pending requests, wait for doubleBuffer flushing
         ozoneManagerDoubleBuffer.acquireUnFlushedTransactions(1);
+        // Prepare is not added to the double buffer (see RequestHandler#handleWriteRequest), so its reply is not kept.
+        if (!trx.getStateMachineLogEntry().getClientId().isEmpty() && request.getCmdType() != Type.Prepare) {
+          ozoneManagerDoubleBuffer.getRetryCacheTableWriter()
+              .setInvocation(termIndex, ClientInvocationId.valueOf(trx.getStateMachineLogEntry()));
+        }
       } catch (Exception ex) {
         exitApplyTransaction(span, ex);
         throw ex;
@@ -466,6 +507,7 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
           }
         }, executorService);
       } catch (RuntimeException ex) {
+        ozoneManagerDoubleBuffer.getRetryCacheTableWriter().removeInvocation(termIndex);
         ozoneManagerDoubleBuffer.releaseUnFlushedTransactions(1);
         exitApplyTransaction(span, ex);
         throw ex;
@@ -596,6 +638,8 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
         .setMaxUnFlushedTransactionCount(maxUnFlushedTransactionCount)
         .setThreadPrefix(threadPrefix)
         .setS3SecretManager(ozoneManager.getS3SecretManager())
+        .setRetryCachePersistedCount(ozoneManager.getConfiguration().getObject(OzoneManagerRatisServerConfig.class)
+            .getRetryCachePersistedCount())
         .build()
         .start();
   }
@@ -762,6 +806,76 @@ public class OzoneManagerStateMachine extends BaseStateMachine {
       LOG.info("LastAppliedIndex is set from TransactionInfo from OM DB as {}", ti);
     } else {
       LOG.info("TransactionInfo not found in OM DB.");
+    }
+    loadPersistedReplies();
+  }
+
+  /**
+   * Load the replies that were flushed with the last transactions before this OM stopped. The Ratis retry cache
+   * has no entry for those calls after a restart, since Ratis does not apply their transactions again.
+   */
+  private void loadPersistedReplies() throws IOException {
+    final Table<Long, PersistedRetryCacheEntry> table = ozoneManager.getMetadataManager().getRetryCacheTable();
+    if (ozoneManager.getConfiguration().getObject(OzoneManagerRatisServerConfig.class)
+        .getRetryCachePersistedCount() <= 0) {
+      // Disabled: drop what an earlier run kept, so it is neither served now nor if this is enabled again.
+      try {
+        if (!table.isEmpty()) {
+          table.deleteRange(0L, Long.MAX_VALUE);
+        }
+      } catch (IOException e) {
+        LOG.warn("Failed to clear the persisted replies from OM DB", e);
+      }
+      persistedReplies.set(PersistedReplies.EMPTY);
+      return;
+    }
+    final Map<ClientInvocationId, com.google.protobuf.ByteString> replies = new HashMap<>();
+    try (Table.KeyValueIterator<Long, PersistedRetryCacheEntry> iterator = table.iterator()) {
+      while (iterator.hasNext()) {
+        final PersistedRetryCacheEntry entry = iterator.next().getValue();
+        final ClientId clientId = ClientId.valueOf(ByteString.copyFrom(entry.getClientId().toByteArray()));
+        replies.put(ClientInvocationId.valueOf(clientId, entry.getCallId()), entry.getResponse());
+      }
+    } catch (IOException | RuntimeException e) {
+      // The replies are only a cache: without them a retry is applied again, as it was before they were kept.
+      LOG.warn("Failed to load the persisted replies from OM DB, continuing without them", e);
+      persistedReplies.set(PersistedReplies.EMPTY);
+      return;
+    }
+    persistedReplies.set(new PersistedReplies(replies));
+    LOG.info("Loaded {} persisted replies from OM DB", replies.size());
+  }
+
+  /**
+   * Retries of the calls applied before this OM started come within the retry cache expiry time once a leader is
+   * known, so the time the OM takes to start does not count. The expiry starts then, or at the first lookup if that
+   * comes first, and it starts even while this OM is a follower, so the replies do not come back to life if it
+   * becomes the leader much later. After that, the Ratis retry cache covers every call, so the replies are dropped,
+   * and a call ID that the client reuses later is not mistaken for a retry.
+   *
+   * @return the reply to the given client call if it was applied before this OM last started, otherwise null.
+   */
+  public OMResponse getPersistedReply(ClientInvocationId invocationId, TimeDuration expiryTime) {
+    final PersistedReplies current = persistedReplies.get();
+    if (current.replies.isEmpty()) {
+      return null;
+    }
+    current.startExpiry();
+    if (Time.monotonicNow() - current.expiryStartTime.get() > expiryTime.toLong(TimeUnit.MILLISECONDS)) {
+      // only drop the replies checked here, not ones that a reload has just put in their place
+      persistedReplies.compareAndSet(current, PersistedReplies.EMPTY);
+      return null;
+    }
+    final com.google.protobuf.ByteString reply = current.replies.get(invocationId);
+    if (reply == null) {
+      return null;
+    }
+    try {
+      return OMResponse.parseFrom(reply);
+    } catch (IOException e) {
+      // The replies are only a cache: without this one the retry is applied again, as it was before they were kept.
+      LOG.warn("Failed to parse the persisted reply to {}, continuing without it", invocationId, e);
+      return null;
     }
   }
 
