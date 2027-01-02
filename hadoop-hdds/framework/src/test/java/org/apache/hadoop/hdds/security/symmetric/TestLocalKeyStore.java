@@ -22,7 +22,14 @@ import static com.google.common.collect.Sets.newHashSet;
 import static java.nio.file.attribute.PosixFilePermission.OWNER_READ;
 import static java.nio.file.attribute.PosixFilePermission.OWNER_WRITE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import com.google.common.collect.ImmutableList;
 import java.io.File;
@@ -31,6 +38,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
@@ -42,12 +50,15 @@ import java.util.stream.Stream;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
+import org.apache.ratis.util.AtomicFileOutputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedConstruction;
 
 /**
  * Test cases for {@link LocalSecretKeyStore}.
@@ -114,6 +125,60 @@ class TestLocalKeyStore {
     secretKeyStore.save(updatedKeys);
 
     assertEqualKeys(updatedKeys, secretKeyStore.load());
+  }
+
+  /**
+   * Rewriting the file in place would expose an empty or partial file to a
+   * crash, so a save must replace the file and leave the old one untouched.
+   */
+  @Test
+  void testSaveReplacesFile() throws Exception {
+    List<ManagedSecretKey> initialKeys = newArrayList(generateKey("HmacSHA256"));
+    secretKeyStore.save(initialKeys);
+    Path oldFile = Files.createLink(tempDir.resolve("old.json"), testSecretFile);
+
+    List<ManagedSecretKey> updatedKeys = newArrayList(generateKey("HmacSHA1"), generateKey("HmacSHA256"));
+    secretKeyStore.save(updatedKeys);
+
+    assertEqualKeys(updatedKeys, secretKeyStore.load());
+    assertEqualKeys(initialKeys, new LocalSecretKeyStore(oldFile).load());
+    assertFalse(AtomicFileOutputStream.getTemporaryFile(testSecretFile.toFile()).exists());
+  }
+
+  /**
+   * Closing the stream publishes what has been written so far, so any failure
+   * to write must abort it instead.
+   */
+  @ParameterizedTest
+  @ValueSource(classes = {IOException.class, OutOfMemoryError.class})
+  void testFailedWriteIsAborted(Class<? extends Throwable> failure) throws Exception {
+    List<ManagedSecretKey> keys = newArrayList(generateKey("HmacSHA256"));
+    try (MockedConstruction<AtomicFileOutputStream> streams = mockConstruction(AtomicFileOutputStream.class,
+        (out, context) -> doThrow(failure).when(out).write(any(byte[].class)))) {
+      assertThrows(Throwable.class, () -> secretKeyStore.save(keys));
+
+      AtomicFileOutputStream out = streams.constructed().get(0);
+      verify(out).abort();
+      verify(out, never()).close();
+    }
+  }
+
+  /**
+   * A temporary file left by a crash must neither block the next save nor
+   * pass its permissions on to the secret keys file.
+   */
+  @Test
+  void testSaveWithLeftoverTemporaryFile() throws Exception {
+    Path tmpFile = AtomicFileOutputStream.getTemporaryFile(testSecretFile.toFile()).toPath();
+    Files.write(tmpFile, new byte[1024]);
+    Files.setPosixFilePermissions(tmpFile, PosixFilePermissions.fromString("rw-r--r--"));
+
+    List<ManagedSecretKey> keys = newArrayList(generateKey("HmacSHA256"));
+    secretKeyStore.save(keys);
+
+    assertEqualKeys(keys, secretKeyStore.load());
+    assertEquals(newHashSet(OWNER_READ, OWNER_WRITE), Files.getPosixFilePermissions(testSecretFile));
+    assertFalse(Files.exists(tmpFile));
   }
 
   /**
