@@ -62,10 +62,6 @@ public class MultiDeleteRequest {
     this.objects = objects;
   }
 
-  public boolean hasDeletePrecondition() {
-    return objects != null && objects.stream().anyMatch(DeleteObject::hasDeletePrecondition);
-  }
-
   public String getBodyContentMD5() {
     return bodyContentMD5;
   }

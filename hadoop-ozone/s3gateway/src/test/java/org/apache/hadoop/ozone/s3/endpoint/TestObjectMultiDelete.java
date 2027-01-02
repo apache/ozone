@@ -27,8 +27,8 @@ import static org.apache.hadoop.ozone.OzoneConsts.ETAG;
 import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.ACCESS_DENIED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.BAD_DIGEST;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_DIGEST;
-import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_REQUEST;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.MALFORMED_XML;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
 import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NO_SUCH_KEY;
@@ -465,20 +465,82 @@ public class TestObjectMultiDelete {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"<ETag></ETag>", "<ETag/>", "<ETag> </ETag>"})
-  public void multiDeleteWithBlankETagIsRejected(String blankETag) throws Exception {
+  @CsvSource({
+      "<ETag></ETag>, false", "<ETag/>, false", "<ETag> </ETag>, false",
+      "<ETag></ETag>, true", "<ETag/>, true", "<ETag> </ETag>, true"})
+  public void multiDeleteReportsBlankETagOnlyOnAffectedKey(String blankETag, boolean quiet) throws Exception {
     OzoneClient client = new OzoneClientStub();
     OzoneBucket bucket = initTestData(client);
     BucketEndpoint rest = EndpointBuilder.newBucketEndpointBuilder().setClient(client).build();
     MultiDeleteRequest request = unmarshall(
-        ("<Delete><Object><Key>key1</Key></Object><Object><Key>key2</Key>" + blankETag + "</Object></Delete>")
-            .getBytes(UTF_8));
+        ("<Delete><Quiet>" + quiet + "</Quiet><Object><Key>key1</Key><VersionId>null</VersionId>" + blankETag
+            + "</Object><Object><Key>key2</Key></Object></Delete>").getBytes(UTF_8));
 
-    assertErrorResponse(INVALID_REQUEST, () -> rest.multiDelete("b1", "", request));
+    MultiDeleteResponse response = rest.multiDelete("b1", "", request);
 
-    // the whole request is rejected, including the key without ETag
-    assertThat(bucket.listKeys("")).toIterable().extracting(OzoneKey::getName)
-        .containsExactly("key1", "key2", "key3");
+    assertThat(response.getErrors())
+        .extracting(MultiDeleteResponse.Error::getKey, MultiDeleteResponse.Error::getVersionId,
+            MultiDeleteResponse.Error::getCode, MultiDeleteResponse.Error::getMessage)
+        .containsExactly(tuple("key1", NULL_VERSION_ID, INVALID_ARGUMENT.getCode(),
+            "The value provided for the ETag field cannot be empty for this API."));
+    assertThat(response.getDeletedObjects()).extracting(DeletedObject::getKey)
+        .containsExactlyElementsOf(quiet ? emptyList() : asList("key2"));
+    assertThat(bucket.listKeys("")).toIterable().extracting(OzoneKey::getName).containsExactly("key1", "key3");
+  }
+
+  @Test
+  public void multiDeleteWithBlankETagKeepsOtherErrorsOnTheirKeys() throws Exception {
+    OzoneClient client = new OzoneClientStub();
+    OzoneBucket bucket = initConditionalDeleteTestData(client);
+    BucketEndpoint rest = EndpointBuilder.newBucketEndpointBuilder().setClient(client).build();
+    MultiDeleteRequest request = new MultiDeleteRequest();
+    request.getObjects().add(new DeleteObject("key1", ""));
+    request.getObjects().add(new DeleteObject("key2", "mismatch"));
+    request.getObjects().add(new DeleteObject("key3", "match-3"));
+
+    MultiDeleteResponse response = rest.multiDelete("b1", "", request);
+
+    assertThat(response.getErrors())
+        .extracting(MultiDeleteResponse.Error::getKey, MultiDeleteResponse.Error::getCode)
+        .containsExactly(tuple("key1", INVALID_ARGUMENT.getCode()), tuple("key2", PRECOND_FAILED.getCode()));
+    assertThat(response.getDeletedObjects()).extracting(DeletedObject::getKey).containsExactly("key3");
+    assertThat(listKeyNames(bucket)).containsExactlyInAnyOrder("key1", "key2");
+  }
+
+  @Test
+  public void multiDeleteWithBlankETagDoesNotRequireConditionalDelete() throws Exception {
+    OzoneBucket bucket = mock(OzoneBucket.class);
+    MultiDeleteRequest request = new MultiDeleteRequest();
+    request.getObjects().add(new DeleteObject("key1", ""));
+    request.getObjects().add(new DeleteObject("key2"));
+
+    MultiDeleteResponse response = newEndpointFor(bucket, new HashMap<>()).multiDelete("b1", "", request);
+
+    // an OM without conditional delete support can still delete the valid key
+    verify(bucket).deleteKeys(asList("key2"), true);
+    verify(bucket, never()).deleteKeyEntries(any(), anyBoolean());
+    assertThat(response.getErrors())
+        .extracting(MultiDeleteResponse.Error::getKey, MultiDeleteResponse.Error::getCode)
+        .containsExactly(tuple("key1", INVALID_ARGUMENT.getCode()));
+    assertThat(response.getDeletedObjects()).extracting(DeletedObject::getKey).containsExactly("key2");
+  }
+
+  @Test
+  public void multiDeleteWithOnlyBlankETagsDeletesNothing() throws Exception {
+    OzoneClient client = new OzoneClientStub();
+    OzoneBucket bucket = initTestData(client);
+    BucketEndpoint rest = EndpointBuilder.newBucketEndpointBuilder().setClient(client).build();
+    MultiDeleteRequest request = new MultiDeleteRequest();
+    request.getObjects().add(new DeleteObject("key1", ""));
+    request.getObjects().add(new DeleteObject("key2", " "));
+
+    MultiDeleteResponse response = rest.multiDelete("b1", "", request);
+
+    assertThat(response.getErrors())
+        .extracting(MultiDeleteResponse.Error::getKey, MultiDeleteResponse.Error::getCode)
+        .containsExactly(tuple("key1", INVALID_ARGUMENT.getCode()), tuple("key2", INVALID_ARGUMENT.getCode()));
+    assertThat(response.getDeletedObjects()).isEmpty();
+    assertThat(listKeyNames(bucket)).containsExactlyInAnyOrder("key1", "key2", "key3");
   }
 
   @Test

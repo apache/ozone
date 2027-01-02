@@ -400,13 +400,6 @@ public class BucketEndpoint extends BucketOperationHandler {
       throw newError(S3ErrorTable.NOT_IMPLEMENTED, bucketName);
     }
 
-    // A blank ETag cannot match any object; ignoring it would delete the object without the check the client wants.
-    if (objects.stream().anyMatch(o -> o.hasDeletePrecondition() && StringUtils.isBlank(o.getETag()))) {
-      OS3Exception ex = newError(S3ErrorTable.INVALID_REQUEST, bucketName);
-      ex.setErrorMessage("ETag cannot be empty.");
-      throw ex;
-    }
-
     final OzoneBucket bucket;
     try {
       bucket = context.getBucket(bucketName);
@@ -416,10 +409,15 @@ public class BucketEndpoint extends BucketOperationHandler {
       throw newError(S3ErrorTable.INTERNAL_ERROR, bucketName, ex);
     }
     MultiDeleteResponse result = new MultiDeleteResponse();
-    boolean conditional = request.hasDeletePrecondition();
+    // Objects with a blank ETag are not sent to OM, so they must not require conditional delete support from it.
+    boolean conditional = objects.stream().anyMatch(o -> o.hasDeletePrecondition() && !hasBlankETag(o));
     List<String> keyNames = new ArrayList<>();
     List<OmKeyEntry> entries = new ArrayList<>();
     for (DeleteObject object : objects) {
+      // A blank ETag cannot match any object; ignoring it would delete the object without the check the client wants.
+      if (hasBlankETag(object)) {
+        continue;
+      }
       if (!conditional) {
         keyNames.add(object.getKey());
         continue;
@@ -452,9 +450,16 @@ public class BucketEndpoint extends BucketOperationHandler {
       }
     }
 
-    for (int i = 0; i < objects.size(); i++) {
-      DeleteObject object = objects.get(i);
-      ErrorInfo error = errors.get(conditional ? i : object.getKey());
+    // Errors are indexed by the entries sent to OM, which exclude objects with a blank ETag.
+    int entryIndex = 0;
+    for (DeleteObject object : objects) {
+      if (hasBlankETag(object)) {
+        failedDeletes.add(object.getKey());
+        addError(result, object, S3ErrorTable.INVALID_ARGUMENT.getCode(),
+            "The value provided for the ETag field cannot be empty for this API.");
+        continue;
+      }
+      ErrorInfo error = errors.get(conditional ? entryIndex++ : object.getKey());
       ResultCodes code = error == null ? null
           : EnumUtils.getEnum(ResultCodes.class, error.getCode(), ResultCodes.INTERNAL_ERROR);
       boolean missing = code == ResultCodes.KEY_NOT_FOUND;
@@ -491,6 +496,10 @@ public class BucketEndpoint extends BucketOperationHandler {
     if (clientContentMD5 != null) {
       S3Utils.validateContentMD5(clientContentMD5, request.getBodyContentMD5(), bucketName);
     }
+  }
+
+  private static boolean hasBlankETag(DeleteObject object) {
+    return object.hasDeletePrecondition() && StringUtils.isBlank(object.getETag());
   }
 
   private static void addError(MultiDeleteResponse result, DeleteObject deleteObject, String code, String message) {
