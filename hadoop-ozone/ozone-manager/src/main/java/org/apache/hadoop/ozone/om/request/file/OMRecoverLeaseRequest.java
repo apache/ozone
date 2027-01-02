@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import org.apache.hadoop.hdds.conf.ConfigurationSource;
 import org.apache.hadoop.hdds.scm.container.common.helpers.ContainerWithPipeline;
 import org.apache.hadoop.hdds.security.token.OzoneBlockTokenSecretManager;
 import org.apache.hadoop.ozone.ClientVersion;
@@ -79,8 +80,6 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
   private OmKeyInfo openKeyInfo;
   private String dbOpenFileKey;
   private boolean force;
-
-  private OMMetadataManager omMetadataManager;
 
   public OMRecoverLeaseRequest(OMRequest omRequest) {
     super(omRequest, BucketLayout.FILE_SYSTEM_OPTIMIZED);
@@ -145,7 +144,7 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
     OMResponse.Builder omResponse = OmResponseUtil.getOMResponseBuilder(
         getOmRequest());
 
-    omMetadataManager = ozoneManager.getMetadataManager();
+    OMMetadataManager omMetadataManager = ozoneManager.getMetadataManager();
     OMClientResponse omClientResponse = null;
     Exception exception = null;
     // increment metric
@@ -160,7 +159,8 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
       acquiredLock = getOmLockDetails().isLockAcquired();
       validateBucketAndVolume(omMetadataManager, volumeName, bucketName);
 
-      RecoverLeaseResponse recoverLeaseResponse = doWork(ozoneManager, context.getIndex());
+      RecoverLeaseResponse recoverLeaseResponse = doWork(omMetadataManager, ozoneManager.getConfiguration(),
+          context.getIndex());
 
       // Prepare response
       omResponse.setRecoverLeaseResponse(recoverLeaseResponse).setCmdType(RecoverLease);
@@ -195,7 +195,7 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
     return omClientResponse;
   }
 
-  private RecoverLeaseResponse doWork(OzoneManager ozoneManager,
+  private RecoverLeaseResponse doWork(OMMetadataManager omMetadataManager, ConfigurationSource configuration,
       long transactionLogIndex) throws IOException {
 
     String errMsg = "Cannot recover file : " + keyName
@@ -209,9 +209,7 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
         .setErrMsg(errMsg)
         .build();
 
-    String dbFileKey = fsoFile.getOzonePathKey();
-
-    OmKeyInfo keyInfo = getKey(dbFileKey);
+    OmKeyInfo keyInfo = omMetadataManager.getKeyTable(getBucketLayout()).get(fsoFile.getOzonePathKey());
     if (keyInfo == null) {
       throw new OMException("Key:" + keyName + " not found in keyTable.", KEY_NOT_FOUND);
     }
@@ -239,8 +237,8 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
       // Preserve apply-time behavior for entries written before modificationTime was added.
       final long modificationTime = recoverLeaseRequest.hasModificationTime() ?
           recoverLeaseRequest.getModificationTime() : Time.now();
-      final long leaseSoftLimit = ozoneManager.getConfiguration()
-          .getTimeDuration(OZONE_OM_LEASE_SOFT_LIMIT, OZONE_OM_LEASE_SOFT_LIMIT_DEFAULT, TimeUnit.MILLISECONDS);
+      final long leaseSoftLimit = configuration.getTimeDuration(OZONE_OM_LEASE_SOFT_LIMIT,
+          OZONE_OM_LEASE_SOFT_LIMIT_DEFAULT, TimeUnit.MILLISECONDS);
       if (!force && modificationTime < openKeyInfo.getModificationTime() + leaseSoftLimit) {
         throw new OMException("Open Key " + keyName + " updated recently and is inside soft limit period",
             KEY_UNDER_LEASE_SOFT_LIMIT_PERIOD);
@@ -331,9 +329,5 @@ public class OMRecoverLeaseRequest extends OMKeyRequest {
         throw new OMException(e.getMessage(), e, SCM_GET_PIPELINE_EXCEPTION);
       }
     }
-  }
-
-  private OmKeyInfo getKey(String dbOzoneKey) throws IOException {
-    return omMetadataManager.getKeyTable(getBucketLayout()).get(dbOzoneKey);
   }
 }
