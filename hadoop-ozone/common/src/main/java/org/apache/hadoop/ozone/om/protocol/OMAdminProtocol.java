@@ -65,4 +65,10 @@ public interface OMAdminProtocol extends Closeable {
    * are running the same software version before accepting a finalize command.
    */
   OzoneManagerVersion getPeerUpgradeStatus() throws IOException;
+
+  /**
+   * Returns the serialized apparent version of this OM peer.
+   * Intended for use by a bootstrapping OM to start at the apparent version of the ring it joins.
+   */
+  int getPeerApparentVersion() throws IOException;
 }

@@ -23,18 +23,16 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
-import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.scm.exceptions.SCMException;
 import org.apache.hadoop.hdds.utils.IOUtils;
 import org.apache.hadoop.hdds.utils.db.cache.CacheKey;
 import org.apache.hadoop.hdds.utils.db.cache.CacheValue;
+import org.apache.hadoop.ozone.OmUtils;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.audit.AuditLogger;
 import org.apache.hadoop.ozone.audit.OMAction;
-import org.apache.hadoop.ozone.conf.OMClientConfig;
-import org.apache.hadoop.ozone.om.OMConfigKeys;
 import org.apache.hadoop.ozone.om.OMMetadataManager;
 import org.apache.hadoop.ozone.om.OzoneManager;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
@@ -155,14 +153,8 @@ public abstract class OMFinalizeUpgradeRequestBase extends OMClientRequest {
     }
     OzoneManagerVersion leaderVersion = OzoneManagerVersion.SOFTWARE_VERSION;
     List<String> failedPeers = new ArrayList<>();
-    OzoneConfiguration peerCheckConfiguration = new OzoneConfiguration(configuration);
-    peerCheckConfiguration.setInt(OMConfigKeys.OZONE_OM_ADMIN_PROTOCOL_MAX_RETRIES_KEY,
-        PEER_VERSION_CHECK_MAX_RETRIES);
-    peerCheckConfiguration.setInt(CommonConfigurationKeysPublic.IPC_CLIENT_CONNECT_MAX_RETRIES_ON_SOCKET_TIMEOUTS_KEY,
-        PEER_VERSION_CHECK_MAX_RETRIES);
-    OMClientConfig peerCheckClientConfig = peerCheckConfiguration.getObject(OMClientConfig.class);
-    peerCheckClientConfig.setRpcTimeOut(TimeUnit.SECONDS.toMillis(PEER_VERSION_CHECK_RPC_TIMEOUT_SECONDS));
-    peerCheckConfiguration.setFromObject(peerCheckClientConfig);
+    OzoneConfiguration peerCheckConfiguration = OmUtils.createPeerProbeConfiguration(configuration,
+        PEER_VERSION_CHECK_MAX_RETRIES, TimeUnit.SECONDS.toMillis(PEER_VERSION_CHECK_RPC_TIMEOUT_SECONDS));
     for (OMNodeDetails peerDetails : peerNodes) {
       String peerId = peerDetails.getNodeId();
       OMAdminProtocolClientSideImpl client = null;

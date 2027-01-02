@@ -19,10 +19,12 @@ package org.apache.hadoop.ozone.protocolPB;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.google.protobuf.ServiceException;
 import org.apache.hadoop.ozone.OzoneManagerVersion;
 import org.apache.hadoop.ozone.om.OzoneManager;
+import org.apache.hadoop.ozone.om.upgrade.OMVersionManager;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerAdminProtocolProtos.GetPeerUpgradeStatusRequest;
 import org.apache.hadoop.ozone.protocol.proto.OzoneManagerAdminProtocolProtos.GetPeerUpgradeStatusResponse;
 import org.junit.jupiter.api.Test;
@@ -33,13 +35,17 @@ import org.junit.jupiter.api.Test;
 public class TestOMAdminProtocolServerSideImpl {
 
   @Test
-  public void testGetPeerUpgradeStatusReturnsSoftwareVersion() throws ServiceException {
+  public void testGetPeerUpgradeStatusReturnsSoftwareAndApparentVersion() throws ServiceException {
     OzoneManager om = mock(OzoneManager.class);
+    OMVersionManager versionManager = mock(OMVersionManager.class);
+    when(om.getVersionManager()).thenReturn(versionManager);
+    when(versionManager.getApparentVersion()).thenReturn(OzoneManagerVersion.ZDU);
 
     OMAdminProtocolServerSideImpl handler = new OMAdminProtocolServerSideImpl(om);
     GetPeerUpgradeStatusResponse response =
         handler.getPeerUpgradeStatus(null, GetPeerUpgradeStatusRequest.newBuilder().build());
 
     assertEquals(OzoneManagerVersion.SOFTWARE_VERSION.serialize(), response.getOmSoftwareVersion());
+    assertEquals(OzoneManagerVersion.ZDU.serialize(), response.getOmApparentVersion());
   }
 }
