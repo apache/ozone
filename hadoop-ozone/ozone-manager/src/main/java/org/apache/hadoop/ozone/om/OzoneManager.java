@@ -3381,8 +3381,19 @@ public final class OzoneManager extends ServiceRuntimeInfoImpl
   public KeyInfoWithVolumeContext getKeyInfo(final OmKeyArgs args,
                                              boolean assumeS3Context)
       throws IOException {
-    try (UncheckedAutoCloseableSupplier<IOmMetadataReader> rcReader = getReader(args)) {
-      return rcReader.get().getKeyInfo(args, assumeS3Context);
+    OmKeyArgs keyArgs = args;
+    S3VolumeContext s3VolumeContext = null;
+    if (assumeS3Context) {
+      // Resolve the S3 volume before getReader, which looks up the snapshot by volume name.
+      s3VolumeContext = getS3VolumeContext(true);
+      keyArgs = args.toBuilder().setVolumeName(s3VolumeContext.getOmVolumeArgs().getVolume()).build();
+    }
+    try (UncheckedAutoCloseableSupplier<IOmMetadataReader> rcReader = getReader(keyArgs)) {
+      KeyInfoWithVolumeContext keyInfo = rcReader.get().getKeyInfo(keyArgs, assumeS3Context);
+      return s3VolumeContext == null ? keyInfo : keyInfo.toBuilder()
+          .setVolumeArgs(s3VolumeContext.getOmVolumeArgs())
+          .setUserPrincipal(s3VolumeContext.getUserPrincipal())
+          .build();
     }
   }
 

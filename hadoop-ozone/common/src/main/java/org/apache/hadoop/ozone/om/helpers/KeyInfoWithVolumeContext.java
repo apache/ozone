@@ -115,6 +115,15 @@ public class KeyInfoWithVolumeContext {
     return new Builder();
   }
 
+  public Builder toBuilder() {
+    return new Builder()
+        .setVolumeArgs(volumeArgs.orElse(null))
+        .setUserPrincipal(userPrincipal.orElse(null))
+        .setKeyInfo(keyInfo)
+        .setBucketLayout(bucketLayout.orElse(null))
+        .setLifecycleExpiration(lifecycleExpiration.orElse(null));
+  }
+
   /**
    * Builder for KeyInfoWithVolumeContext.
    */
