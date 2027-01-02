@@ -79,7 +79,7 @@ public class OzoneFsShell extends FsShell {
     OzoneFsShell shell = newShellInstance();
     OzoneConfiguration conf = new OzoneConfiguration();
     String spanName = "ozone fs " + String.join(" ", argv);
-    int res = TracingUtil.execute("FsShell", spanName, conf, () -> {
+    int res = TracingUtil.executeSpanAndFlush("FsShell", spanName, conf, () -> {
       conf.setQuietMode(false);
       shell.setConf(conf);
       return shell.execute(argv);

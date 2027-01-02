@@ -248,7 +248,7 @@ class TestOMExecutionFlow {
         .build();
 
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
-      TracingUtil.executeInNewSpan("request", () -> new OMExecutionFlow(ozoneManager).submit(request, true));
+      TracingUtil.buildAndRunInSpan("request", () -> new OMExecutionFlow(ozoneManager).submit(request, true));
 
       collector.assertParent("preExecute", "request");
       collector.assertParent("submitToRatis", "request");

@@ -58,7 +58,7 @@ public class Freon extends GenericCli implements ExtensibleParentCommand {
     conf = getOzoneConf();
     HddsServerUtil.initializeMetrics(conf, "ozone-freon");
     String spanName = "ozone freon " + String.join(" ", argv);
-    return TracingUtil.execute("freon", spanName, conf, () -> super.execute(argv));
+    return TracingUtil.executeSpanAndFlush("freon", spanName, conf, () -> super.execute(argv));
   }
 
   @Override

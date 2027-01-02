@@ -40,13 +40,13 @@ public class OzoneFSOutputStream extends OutputStream
 
   @Override
   public void write(int b) throws IOException {
-    TracingUtil.executeInNewSpan("OzoneFSOutputStream.write",
+    TracingUtil.buildAndRunInSpan("OzoneFSOutputStream.write",
         () -> outputStream.write(b));
   }
 
   @Override
   public void write(byte[] b, int off, int len) throws IOException {
-    TracingUtil.executeInNewSpan("OzoneFSOutputStream.write",
+    TracingUtil.buildAndRunInSpan("OzoneFSOutputStream.write",
         () -> {
           TracingUtil.getActiveSpan().setAttribute("length", len);
           outputStream.write(b, off, len);
@@ -55,7 +55,7 @@ public class OzoneFSOutputStream extends OutputStream
 
   @Override
   public synchronized void flush() throws IOException {
-    TracingUtil.executeInNewSpan("OzoneFSOutputStream.flush",
+    TracingUtil.buildAndRunInSpan("OzoneFSOutputStream.flush",
         outputStream::flush);
   }
 
@@ -71,7 +71,7 @@ public class OzoneFSOutputStream extends OutputStream
 
   @Override
   public void hsync() throws IOException {
-    TracingUtil.executeInNewSpan("OzoneFSOutputStream.hsync",
+    TracingUtil.buildAndRunInSpan("OzoneFSOutputStream.hsync",
         outputStream::hsync);
   }
 

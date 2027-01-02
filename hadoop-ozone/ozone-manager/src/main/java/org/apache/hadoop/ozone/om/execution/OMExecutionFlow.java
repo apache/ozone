@@ -82,7 +82,7 @@ public class OMExecutionFlow {
         omClientRequest = createClientRequest(request);
         final OMClientRequest finalOmClientRequest = omClientRequest;
         OMRequest preExecuted = captureLatencyNs(perfMetrics.getPreExecuteLatencyNs(),
-            () -> TracingUtil.executeInNewSpan("preExecute", () -> finalOmClientRequest.preExecute(ozoneManager)));
+            () -> TracingUtil.buildAndRunInSpan("preExecute", () -> finalOmClientRequest.preExecute(ozoneManager)));
         requestToSubmit = preExecuted.hasAssumeS3Context()
             ? preExecuted.toBuilder().clearAssumeS3Context().build() : preExecuted;
       } catch (IOException ex) {

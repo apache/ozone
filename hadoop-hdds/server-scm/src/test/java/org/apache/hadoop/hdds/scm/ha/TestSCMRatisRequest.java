@@ -60,7 +60,7 @@ public class TestSCMRatisRequest {
   public void testEncodeAndDecodeTraceID() throws Exception {
     SCMRatisRequest request = SCMRatisRequest.of(PIPELINE, "test", new Class[0]);
     try (InMemorySpanCollectorForTesting ignored = InMemorySpanCollectorForTesting.install("test")) {
-      TracingUtil.executeInNewSpan("submit", () -> {
+      TracingUtil.buildAndRunInSpan("submit", () -> {
         String traceID = TracingUtil.exportCurrentSpan();
         Message message = request.encode();
         assertEquals(traceID, SCMRatisProtocol.SCMRatisRequestProto.parseFrom(

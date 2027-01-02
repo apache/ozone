@@ -36,7 +36,7 @@ public class TestAuditMessageTracing {
       params.put("owner", "om");
       params.put("skipped", null);
 
-      TracingUtil.executeInNewSpan("request", () -> build(params));
+      TracingUtil.buildAndRunInSpan("request", () -> build(params));
 
       collector.assertAttribute("request", "size", "128");
       collector.assertAttribute("request", "owner", "om");
@@ -47,7 +47,7 @@ public class TestAuditMessageTracing {
   @Test
   public void testNullParamsAreAllowed() {
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("test")) {
-      TracingUtil.executeInNewSpan("request", () -> build(null));
+      TracingUtil.buildAndRunInSpan("request", () -> build(null));
 
       collector.assertNoAttribute("request", "size");
     }

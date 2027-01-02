@@ -105,7 +105,7 @@ public abstract class Shell extends GenericCli {
     }
 
     String spanName = spec.name() + " " + String.join(" ", parseResult.originalArgs());
-    return TracingUtil.execute("shell", spanName, SpanKind.INTERNAL, getOzoneConf(),
+    return TracingUtil.executeSpanAndFlush("shell", spanName, SpanKind.INTERNAL, getOzoneConf(),
         () -> new CommandLine.RunLast().execute(parseResult));
   }
 

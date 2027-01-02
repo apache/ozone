@@ -370,7 +370,7 @@ public class TestSCMBlockProtocolServer {
   @Test
   void testAllocateBlockAuditParamsAreAddedToSpan() throws IOException {
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
-      TracingUtil.executeInNewSpan("allocateBlock", this::allocateBlock);
+      TracingUtil.buildAndRunInSpan("allocateBlock", this::allocateBlock);
 
       collector.assertAttribute("allocateBlock", "size", String.valueOf(128 * MB));
       collector.assertAttribute("allocateBlock", "num", "1");
@@ -628,7 +628,7 @@ public class TestSCMBlockProtocolServer {
     try (SCMBlockProtocolServer blockServer = new SCMBlockProtocolServer(new OzoneConfiguration(), mockScm);
          InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
       List<DeleteBlockGroupResult> results =
-          TracingUtil.executeInNewSpan("deleteKeyBlocks", () -> blockServer.deleteKeyBlocks(Collections.emptyList()));
+          TracingUtil.buildAndRunInSpan("deleteKeyBlocks", () -> blockServer.deleteKeyBlocks(Collections.emptyList()));
 
       assertThat(results).isEmpty();
       collector.assertError("deleteKeyBlocks", "SafeModePrecheck failed for deleteBlocks");

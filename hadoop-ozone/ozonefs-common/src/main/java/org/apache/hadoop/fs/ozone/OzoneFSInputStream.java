@@ -82,7 +82,7 @@ public class OzoneFSInputStream extends FSInputStream
 
   @Override
   public synchronized void close() throws IOException {
-    TracingUtil.executeInNewSpan("OzoneFSInputStream.close",
+    TracingUtil.buildAndRunInSpan("OzoneFSInputStream.close",
         inputStream::close);
   }
 
@@ -119,7 +119,7 @@ public class OzoneFSInputStream extends FSInputStream
    */
   @Override
   public int read(ByteBuffer buf) throws IOException {
-    return TracingUtil.executeInNewSpan("OzoneFSInputStream.read(ByteBuffer)",
+    return TracingUtil.buildAndRunInSpan("OzoneFSInputStream.read(ByteBuffer)",
         () -> readInTrace(buf));
   }
 

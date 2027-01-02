@@ -253,7 +253,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
     statistics.incrementReadOps(1);
     LOG.trace("open() path: {}", path);
     final String key = pathToKey(path);
-    return TracingUtil.executeInNewSpan("ofs open",
+    return TracingUtil.buildAndRunInSpan("ofs open",
         () -> {
           Span span = TracingUtil.getActiveSpan();
           span.setAttribute("path", key);
@@ -282,7 +282,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
     incrementCounter(Statistic.INVOCATION_CREATE, 1);
     statistics.incrementWriteOps(1);
     final String key = pathToKey(f);
-    return TracingUtil.executeInNewSpan("ofs create",
+    return TracingUtil.buildAndRunInSpan("ofs create",
         () -> createOutputStream(key, replication, overwrite, true));
   }
 
@@ -297,7 +297,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
     incrementCounter(Statistic.INVOCATION_CREATE_NON_RECURSIVE, 1);
     statistics.incrementWriteOps(1);
     final String key = pathToKey(path);
-    return TracingUtil.executeInNewSpan("ofs createNonRecursive",
+    return TracingUtil.buildAndRunInSpan("ofs createNonRecursive",
         () ->
             createOutputStream(key,
                 replication, flags.contains(CreateFlag.OVERWRITE), false));
@@ -401,7 +401,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
    */
   @Override
   public boolean rename(Path src, Path dst) throws IOException {
-    return TracingUtil.executeInNewSpan("ofs rename",
+    return TracingUtil.buildAndRunInSpan("ofs rename",
         () -> renameInSpan(src, dst));
   }
 
@@ -600,7 +600,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
   @Override
   public Path createSnapshot(Path path, String snapshotName)
           throws IOException {
-    String snapshot = TracingUtil.executeInNewSpan("ofs createSnapshot",
+    String snapshot = TracingUtil.buildAndRunInSpan("ofs createSnapshot",
         () -> getAdapter().createSnapshot(pathToKey(path), snapshotName));
     return new Path(OzoneFSUtils.trimPathToDepth(path, PATH_DEPTH_TO_BUCKET),
         OM_SNAPSHOT_INDICATOR + OZONE_URI_DELIMITER + snapshot);
@@ -615,7 +615,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
   @Override
   public void deleteSnapshot(Path path, String snapshotName)
       throws IOException {
-    TracingUtil.executeInNewSpan("ofs deleteSnapshot",
+    TracingUtil.buildAndRunInSpan("ofs deleteSnapshot",
         () -> adapter.deleteSnapshot(pathToKey(path), snapshotName));
   }
 
@@ -747,7 +747,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
    */
   @Override
   public boolean delete(Path f, boolean recursive) throws IOException {
-    return TracingUtil.executeInNewSpan("ofs delete",
+    return TracingUtil.buildAndRunInSpan("ofs delete",
         () -> deleteInSpan(f, recursive));
   }
 
@@ -967,7 +967,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
 
   @Override
   public FileStatus[] listStatus(Path f) throws IOException {
-    return TracingUtil.executeInNewSpan("ofs listStatus",
+    return TracingUtil.buildAndRunInSpan("ofs listStatus",
         () -> convertFileStatusArr(listStatusAdapter(f, true)));
   }
 
@@ -1037,7 +1037,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
 
   @Override
   public Token<?> getDelegationToken(String renewer) throws IOException {
-    return TracingUtil.executeInNewSpan("ofs getDelegationToken",
+    return TracingUtil.buildAndRunInSpan("ofs getDelegationToken",
         () -> adapter.getDelegationToken(renewer));
   }
 
@@ -1106,7 +1106,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
     if (isEmpty(key)) {
       return false;
     }
-    return TracingUtil.executeInNewSpan("ofs mkdirs",
+    return TracingUtil.buildAndRunInSpan("ofs mkdirs",
         () -> mkdir(f));
   }
 
@@ -1122,7 +1122,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
    */
   @Override
   public FileStatus getFileStatus(Path f) throws IOException {    
-    return TracingUtil.executeInNewSpan("ofs getFileStatus",
+    return TracingUtil.buildAndRunInSpan("ofs getFileStatus",
         () -> {
           FileStatusAdapter status = getFileStatusAdapter(f, true);
           return new FileStatusWithoutBlockLocations(convertFileStatus(status), status.isErasureCoded());
@@ -1186,7 +1186,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
   public BlockLocation[] getFileBlockLocations(Path p, long start, long len) throws IOException {
     BasicOzoneFileSystem.checkBlockLocationsRange(start, len);
     // One GetFileStatus with block locations, instead of getFileStatus followed by another for the locations.
-    FileStatus fileStatus = TracingUtil.executeInNewSpan("ofs getFileBlockLocations",
+    FileStatus fileStatus = TracingUtil.buildAndRunInSpan("ofs getFileBlockLocations",
         () -> convertFileStatus(getFileStatusAdapter(p, false)));
     if (fileStatus instanceof LocatedFileStatus) {
       return BasicOzoneFileSystem.getBlockLocationsInRange((LocatedFileStatus) fileStatus, start, len);
@@ -1228,7 +1228,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
   public FileChecksum getFileChecksum(Path f, long length) throws IOException {
     incrementCounter(Statistic.INVOCATION_GET_FILE_CHECKSUM);
     String key = pathToKey(f);
-    return TracingUtil.executeInNewSpan("ofs getFileChecksum",
+    return TracingUtil.buildAndRunInSpan("ofs getFileChecksum",
         () -> adapter.getFileChecksum(key, length));
   }
 
@@ -1669,7 +1669,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
 
   @Override
   public ContentSummary getContentSummary(Path f) throws IOException {
-    return TracingUtil.executeInNewSpan("ofs getContentSummary",
+    return TracingUtil.buildAndRunInSpan("ofs getContentSummary",
         () -> getContentSummaryInSpan(f));
   }
 
@@ -1774,7 +1774,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
     if (key.equals("NONE")) {
       throw new FileNotFoundException("File not found. path /NONE.");
     }
-    TracingUtil.executeInNewSpan("ofs setTimes",
+    TracingUtil.buildAndRunInSpan("ofs setTimes",
         () -> adapter.setTimes(key, mtime, atime));
   }
 
@@ -1787,7 +1787,7 @@ public class BasicRootedOzoneFileSystem extends FileSystem {
       statistics.incrementWriteOps(1);
     }
     LOG.trace("setSafeMode() action:{}", action);
-    return TracingUtil.executeInNewSpan("ofs setSafeMode",
+    return TracingUtil.buildAndRunInSpan("ofs setSafeMode",
         () -> getAdapter().setSafeMode(action, isChecked));
   }
 }

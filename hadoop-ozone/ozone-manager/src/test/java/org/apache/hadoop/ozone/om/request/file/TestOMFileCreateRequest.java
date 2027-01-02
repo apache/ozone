@@ -893,7 +893,7 @@ public class TestOMFileCreateRequest extends OMKeyRequestTests {
                     .build()));
 
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
-      TracingUtil.executeInNewSpan("request", () -> getOMFileCreateRequest(omRequest).preExecute(ozoneManager));
+      TracingUtil.buildAndRunInSpan("request", () -> getOMFileCreateRequest(omRequest).preExecute(ozoneManager));
 
       collector.assertParent("KeyProviderCryptoExtension.generateEncryptedKey", "request");
       collector.assertNotError("KeyProviderCryptoExtension.generateEncryptedKey");
@@ -925,7 +925,7 @@ public class TestOMFileCreateRequest extends OMKeyRequestTests {
                     .build()));
 
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
-      assertThrows(IOException.class, () -> TracingUtil.executeInNewSpan("request",
+      assertThrows(IOException.class, () -> TracingUtil.buildAndRunInSpan("request",
           () -> getOMFileCreateRequest(omRequest).preExecute(ozoneManager)));
 
       collector.assertExceptionRecorded("KeyProviderCryptoExtension.generateEncryptedKey",

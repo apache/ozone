@@ -1251,7 +1251,7 @@ public class TestOMMetadataReader {
     final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
 
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
-      TracingUtil.executeInNewSpan("request",
+      TracingUtil.buildAndRunInSpan("request",
           () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true));
 
       // The GetObjectAttributes check and its dependent GetObject check get a span each.
@@ -1271,7 +1271,7 @@ public class TestOMMetadataReader {
     final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
 
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
-      assertThrows(OMException.class, () -> TracingUtil.executeInNewSpan("request",
+      assertThrows(OMException.class, () -> TracingUtil.buildAndRunInSpan("request",
           () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true)));
 
       collector.assertError("OmMetadataReader.checkAccess", "authorizer down");
@@ -1293,7 +1293,7 @@ public class TestOMMetadataReader {
     final OmMetadataReader omMetadataReader = createMetadataReader(accessAuthorizer);
 
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("om")) {
-      assertThrows(OMException.class, () -> TracingUtil.executeInNewSpan("request",
+      assertThrows(OMException.class, () -> TracingUtil.buildAndRunInSpan("request",
           () -> omMetadataReader.checkAcls(createTestOzoneObj(), createTestRequestContextBuilder(), true)));
 
       collector.assertNotError("OmMetadataReader.checkAccess");

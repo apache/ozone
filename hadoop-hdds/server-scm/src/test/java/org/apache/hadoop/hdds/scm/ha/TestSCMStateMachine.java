@@ -506,7 +506,7 @@ public class TestSCMStateMachine {
     try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("scm-state-machine-test")) {
       // Encoded under a span like SCMRatisServerImpl#submitRequest does. Ratis then applies it on its own threads,
       // which is simulated here by applying outside of the span.
-      TransactionContext trx = TracingUtil.executeInNewSpan("submit", () -> newTransaction(RequestType.PIPELINE, 7));
+      TransactionContext trx = TracingUtil.buildAndRunInSpan("submit", () -> newTransaction(RequestType.PIPELINE, 7));
 
       applyingStateMachine.applyTransaction(trx).get();
 
@@ -536,7 +536,7 @@ public class TestSCMStateMachine {
     SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, invoker);
 
     try (InMemorySpanCollectorForTesting spans = InMemorySpanCollectorForTesting.install("scm-state-machine-test")) {
-      TransactionContext trx = TracingUtil.executeInNewSpan("submit", () -> newTransaction(RequestType.PIPELINE, 3));
+      TransactionContext trx = TracingUtil.buildAndRunInSpan("submit", () -> newTransaction(RequestType.PIPELINE, 3));
 
       assertTrue(applyingStateMachine.applyTransaction(trx).isCompletedExceptionally());
 
@@ -599,7 +599,7 @@ public class TestSCMStateMachine {
       SCMHADBTransactionBuffer buffer = mock(SCMHADBTransactionBuffer.class);
       doThrow(new IllegalStateException("injected flush failure")).when(buffer).flushIfPendingLimitReached();
       SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, succeedingInvoker());
-      TransactionContext trx = TracingUtil.executeInNewSpan("submit", () -> newTransaction(RequestType.PIPELINE, 9));
+      TransactionContext trx = TracingUtil.buildAndRunInSpan("submit", () -> newTransaction(RequestType.PIPELINE, 9));
 
       assertThrows(ExitUtils.ExitException.class, () -> applyingStateMachine.applyTransaction(trx));
 
@@ -618,7 +618,7 @@ public class TestSCMStateMachine {
       ScmInvoker<?> invoker = mock(ScmInvoker.class);
       when(invoker.invokeLocal(anyString(), any())).thenThrow(new IllegalStateException("unexpected"));
       SCMStateMachine applyingStateMachine = newStateMachine(buffer, RequestType.PIPELINE, invoker);
-      TransactionContext trx = TracingUtil.executeInNewSpan("submit", () -> newTransaction(RequestType.PIPELINE, 4));
+      TransactionContext trx = TracingUtil.buildAndRunInSpan("submit", () -> newTransaction(RequestType.PIPELINE, 4));
 
       assertThrows(ExitUtils.ExitException.class, () -> applyingStateMachine.applyTransaction(trx));
 

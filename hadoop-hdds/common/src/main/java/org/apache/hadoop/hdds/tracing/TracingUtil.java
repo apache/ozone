@@ -156,18 +156,18 @@ public final class TracingUtil {
   }
 
   /**
-   * This function initializes tracing, runs the command in a span, and exports spans before returning for CLI spans.
-   * Only for Ozone CLIs: it also installs the MDC context storage, see {@link #installMdcContextStorage()}.
+   * Initializes tracing, runs {@code supplier} in a span, and flushes exported spans before returning.
+   * Installs MDC context storage via {@link #installMdcContextStorage()}.
    */
-  public static <R, E extends Exception> R execute(
+  public static <R, E extends Exception> R executeSpanAndFlush(
       String serviceName,
       String spanName,
       ConfigurationSource conf,
       CheckedSupplier<R, E> supplier) throws E {
-    return execute(serviceName, spanName, SpanKind.INTERNAL, conf, supplier);
+    return executeSpanAndFlush(serviceName, spanName, SpanKind.INTERNAL, conf, supplier);
   }
 
-  public static <R, E extends Exception> R execute(
+  public static <R, E extends Exception> R executeSpanAndFlush(
       String serviceName,
       String spanName,
       SpanKind spanKind,
@@ -176,7 +176,7 @@ public final class TracingUtil {
     installMdcContextStorage();
     initTracing(serviceName, conf);
     try {
-      return executeInNewSpan(spanName, spanKind, supplier);
+      return buildAndRunInSpan(spanName, spanKind, supplier);
     } finally {
       flushTracing();
     }
@@ -431,10 +431,9 @@ public final class TracingUtil {
   }
 
   /**
-   * Export the active tracing span as a string.
-   * When tracing is disabled, not initialized, or no valid span is in scope,
-   * {@link Span#current()} returns an invalid span; there is nothing to encode and this
-   * method returns an empty string. Callers must accept that as "no context to propagate".
+   * Serializes the active span for RPC propagation.
+   * Returns an empty string when there is no valid span in scope.
+   * Callers must accept that as "no context to propagate".
    *
    * @return encoded W3C trace context, or empty string if there is no valid active span.
    */
@@ -501,8 +500,7 @@ public final class TracingUtil {
   }
 
   /**
-   * Creates a proxy of the implementation and trace all the method calls.
-   *
+   * Tracing proxy with {@link SpanKind#INTERNAL} spans per method call.
    * @param delegate the original class instance
    * @param itf the interface which should be implemented by the proxy
    * @param <T> the type of the interface
@@ -603,29 +601,29 @@ public final class TracingUtil {
   }
 
   /**
-   * Execute {@code runnable} inside an activated new span.
-   * If a parent span exists in the current context, this becomes a child span.
+   * Builds a span from the current context, runs {@code runnable}, then ends the span.
+   * Uses a child span when the context already has one; otherwise may start a root span.
    */
-  public static <E extends Exception> void executeInNewSpan(String spanName,
+  public static <E extends Exception> void buildAndRunInSpan(String spanName,
       CheckedRunnable<E> runnable) throws E {
-    executeInNewSpan(spanName, SpanKind.INTERNAL, runnable);
+    buildAndRunInSpan(spanName, SpanKind.INTERNAL, runnable);
   }
 
-  public static <E extends Exception> void executeInNewSpan(String spanName,
+  public static <E extends Exception> void buildAndRunInSpan(String spanName,
       SpanKind spanKind, CheckedRunnable<E> runnable) throws E {
     Span span = buildSpan(spanName, spanKind);
     executeInSpan(span, runnable);
   }
 
   /**
-   * Execute {@code supplier} inside an activated new span.
+   * Execute {@code supplier} inside an activated new span after building it.
    */
-  public static <R, E extends Exception> R executeInNewSpan(String spanName,
+  public static <R, E extends Exception> R buildAndRunInSpan(String spanName,
       CheckedSupplier<R, E> supplier) throws E {
-    return executeInNewSpan(spanName, SpanKind.INTERNAL, supplier);
+    return buildAndRunInSpan(spanName, SpanKind.INTERNAL, supplier);
   }
 
-  public static <R, E extends Exception> R executeInNewSpan(String spanName,
+  public static <R, E extends Exception> R buildAndRunInSpan(String spanName,
       SpanKind spanKind, CheckedSupplier<R, E> supplier) throws E {
     Span span = buildSpan(spanName, spanKind);
     return executeInSpan(span, supplier);
@@ -635,15 +633,14 @@ public final class TracingUtil {
    * Execute timer-driven internal work in a span gated by {@code ozone.tracing.internal.enabled}.
    * Without a current span and with internal tracing disabled, runs under {@link Span#getInvalid()}.
    */
-  public static <E extends Exception> void executeInternalSpan(String spanName,
+  public static <E extends Exception> void buildAndRunBackgroundSpan(String spanName,
       CheckedRunnable<E> runnable) throws E {
-    executeInSpan(buildInternalSpan(spanName), runnable);
+    executeInSpan(buildBackgroundSpan(spanName), runnable);
   }
 
-  /** Same as {@link #executeInternalSpan(String, CheckedRunnable)}, returning the value of {@code supplier}. */
-  public static <R, E extends Exception> R executeInternalSpan(String spanName,
+  public static <R, E extends Exception> R buildAndRunBackgroundSpan(String spanName,
       CheckedSupplier<R, E> supplier) throws E {
-    return executeInSpan(buildInternalSpan(spanName), supplier);
+    return executeInSpan(buildBackgroundSpan(spanName), supplier);
   }
 
   /**
@@ -679,10 +676,8 @@ public final class TracingUtil {
   }
 
   /**
-   * Create an active span with auto-close at finish.
-   * <p>
-   * This is a simplified way to use span as there is no way to add any tag
-   * in case of Exceptions.
+   * Builds a span and activates it until {@link TraceCloseable#close()}.
+   * Prefer {@link #buildAndRunInSpan} for a single try-block.
    */
   public static TraceCloseable createActivatedSpan(String spanName) {
     return createActivatedSpan(spanName, SpanKind.INTERNAL);
@@ -863,7 +858,7 @@ public final class TracingUtil {
    * Creates a span for timer-driven internal work: a child of the current span if valid; otherwise a root span
    * only when {@code ozone.tracing.internal.enabled=true}, else {@link Span#getInvalid()}.
    */
-  private static Span buildInternalSpan(String spanName) {
+  private static Span buildBackgroundSpan(String spanName) {
     if (!Span.current().getSpanContext().isValid() && !canStartInternalRootSpan()) {
       return Span.getInvalid();
     }

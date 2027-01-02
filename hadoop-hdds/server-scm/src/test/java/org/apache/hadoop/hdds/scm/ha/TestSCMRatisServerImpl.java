@@ -265,7 +265,7 @@ public class TestSCMRatisServerImpl {
     SCMRatisRequest request = SCMRatisRequest.of(RequestType.PIPELINE, "op", new Class<?>[0]);
 
     try (InMemorySpanCollectorForTesting collector = InMemorySpanCollectorForTesting.install("scm")) {
-      TracingUtil.executeInNewSpan("request", () -> scmRatisServer.submitRequest(request));
+      TracingUtil.buildAndRunInSpan("request", () -> scmRatisServer.submitRequest(request));
 
       collector.assertParent("SCMRatisServerImpl.submit.op", "request");
     }
