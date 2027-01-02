@@ -28,6 +28,7 @@ import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.io.InputStream;
+import java.security.MessageDigest;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -546,6 +547,17 @@ public class BaseFreonGenerator implements FreonSubcommand {
     DigestUtils dig = new DigestUtils(DIGEST_ALGORITHM);
     dig.getMessageDigest().reset();
     return dig.digest(stream);
+  }
+
+  /**
+   * Calculate checksum of an input stream, reading it in calls of the buffer's size.
+   */
+  public static byte[] getDigest(InputStream stream, byte[] buffer) throws IOException {
+    MessageDigest digest = DigestUtils.getDigest(DIGEST_ALGORITHM);
+    for (int n; (n = stream.read(buffer, 0, buffer.length)) != -1;) {
+      digest.update(buffer, 0, n);
+    }
+    return digest.digest();
   }
 
   /**

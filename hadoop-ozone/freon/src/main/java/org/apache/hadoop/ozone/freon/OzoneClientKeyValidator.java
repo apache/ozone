@@ -49,6 +49,9 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
   private static final Logger LOG =
       LoggerFactory.getLogger(OzoneClientKeyValidator.class);
 
+  /** Largest buffer that --skip-digest with --buffer 0 reads into: the first key's size, up to this. */
+  private static final int SKIP_DIGEST_BUFFER = 1 << 20;
+
   @Option(names = {"-v", "--volume"},
       description = "Name of the volume which contains the test data. Will be"
           + " created if missing.",
@@ -72,6 +75,22 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
   )
   private String omServiceID = null;
 
+  @Option(names = "--buffer",
+      description = "Read each key in calls of this many bytes into one reused buffer per thread, so memory per"
+          + " thread doesn't grow with the key size. The digest, unless --skip-digest, is then computed while"
+          + " reading, and --stream is ignored. 0 reads each key into one array of its size, or with --stream;"
+          + " with --skip-digest, 0 reads in calls of the first key's size, up to 1 MiB.",
+      defaultValue = "0")
+  private int readBufferSize;
+
+  @Option(names = "--skip-digest",
+      description = "Don't compute each key's digest; only check that its length matches the first key's. The"
+          + " timer is then key-read instead of key-validate, so it measures reading alone.",
+      defaultValue = "false")
+  private boolean skipDigest;
+
+  private final ThreadLocal<byte[]> readBuffer = ThreadLocal.withInitial(() -> new byte[readBufferSize]);
+
   private Timer timer;
 
   private byte[] referenceDigest;
@@ -81,6 +100,9 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
 
   @Override
   public Void call() throws Exception {
+    if (readBufferSize < 0) {
+      throw new IllegalArgumentException("--buffer must not be negative");
+    }
 
     init();
 
@@ -90,11 +112,20 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
         createOzoneClient(omServiceID, ozoneConfiguration)) {
       rpcClient = client;
 
-      readReference();
+      if (skipDigest) {
+        referenceKeySize = getKeySize(generateObjectName(0));
+        if (readBufferSize == 0) {
+          readBufferSize = (int) Math.max(1, Math.min(referenceKeySize, SKIP_DIGEST_BUFFER));
+        }
+        timer = getMetrics().timer("key-read");
+        runTests(this::readKeyLength);
+      } else {
+        readReference();
 
-      timer = getMetrics().timer("key-validate");
+        timer = getMetrics().timer("key-validate");
 
-      runTests(this::validateKey);
+        runTests(this::validateKey);
+      }
     }
 
     return null;
@@ -102,6 +133,11 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
 
   private void readReference() throws IOException {
     String name = generateObjectName(0);
+
+    if (readBufferSize > 0) {
+      referenceDigest = readKey(name, this::calculateDigestBuffered);
+      return;
+    }
 
     if (!stream) {
       // first obtain key size to be able to allocate exact buffer for keys
@@ -135,9 +171,33 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
     validateDigest(objectName, digest);
   }
 
+  private void readKeyLength(long counter) throws Exception {
+    String objectName = generateObjectName(counter);
+    long length = timer.time(() -> readKey(objectName, this::drain));
+    if (length != referenceKeySize) {
+      throw new IllegalStateException("Read " + length + " bytes of " + objectName + ", expected "
+          + referenceKeySize + " like the first key");
+    }
+  }
+
+  /**
+   * Read the stream to its end, discarding the data, in calls of --buffer bytes into the thread's reused buffer;
+   * with --buffer 0, of the first key's size up to {@link #SKIP_DIGEST_BUFFER}.
+   */
+  private long drain(InputStream in) throws IOException {
+    byte[] buffer = readBuffer.get();
+    long total = 0;
+    for (int n; (n = in.read(buffer, 0, buffer.length)) != -1;) {
+      total += n;
+    }
+    return total;
+  }
+
   private byte[] getDigest(String objectName) throws Exception {
     byte[] digest;
-    if (stream) {
+    if (readBufferSize > 0) {
+      digest = timer.time(() -> readKey(objectName, this::calculateDigestBuffered));
+    } else if (stream) {
       // Calculating the digest during stream read requires only constant
       // memory, but timing results include digest calculation time, too.
       digest = timer.time(() ->
@@ -147,6 +207,10 @@ public class OzoneClientKeyValidator extends BaseFreonGenerator
       digest = getDigest(data);
     }
     return digest;
+  }
+
+  private byte[] calculateDigestBuffered(InputStream in) throws IOException {
+    return getDigest(in, readBuffer.get());
   }
 
   private byte[] calculateDigestStreaming(String name) throws IOException {
