@@ -18,8 +18,10 @@
 package org.apache.hadoop.ozone.client;
 
 import jakarta.annotation.Nonnull;
+import jakarta.annotation.Nullable;
 import java.io.IOException;
 import java.net.URI;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -427,6 +429,12 @@ public class ClientProtocolStub implements ClientProtocol {
       throws IOException {
     ((OzoneBucketStub) getBucket(volumeName, bucketName))
         .deleteKey(keyName, expectedETag);
+  }
+
+  @Override
+  public void deleteKey(String volumeName, String bucketName, String keyName, boolean recursive,
+      @Nullable String expectedETag, @Nullable Instant expectedModificationTime) throws IOException {
+    ((OzoneBucketStub) getBucket(volumeName, bucketName)).deleteKey(keyName, expectedETag, expectedModificationTime);
   }
 
   @Override
