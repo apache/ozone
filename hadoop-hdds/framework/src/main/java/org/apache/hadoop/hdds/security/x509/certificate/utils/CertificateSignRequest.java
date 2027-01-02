@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.security.SecurityConfig;
 import org.apache.hadoop.hdds.security.exception.SCMSecurityException;
@@ -76,6 +77,9 @@ public final class CertificateSignRequest {
   private static final String DISTINGUISHED_NAME_FORMAT = "CN=%s,OU=%s,O=%s";
   private static final String DISTINGUISHED_NAME_WITH_SN_FORMAT =
       "CN=%s,OU=%s,O=%s,SERIALNUMBER=%s";
+  /** RFC 5280 ub-common-name. */
+  public static final int MAX_COMMON_NAME_LENGTH = 64;
+  private static final int COMMON_NAME_HASH_LENGTH = 8;
   private static final Logger LOG =
       LoggerFactory.getLogger(CertificateSignRequest.class);
   private final KeyPair keyPair;
@@ -124,8 +128,20 @@ public final class CertificateSignRequest {
   // used by client side DN generation
   public static X500Name getDistinguishedName(String subject, String scmID,
       String clusterID) {
-    return new X500Name(String.format(getDistinguishedNameFormat(), subject,
+    return new X500Name(String.format(getDistinguishedNameFormat(), shortenCommonName(subject),
         scmID, clusterID));
+  }
+
+  /**
+   * Returns {@code commonName} if it fits RFC 5280 ub-common-name ({@value #MAX_COMMON_NAME_LENGTH}), otherwise its
+   * beginning followed by "-" and a hash of the full value, e.g. {@code dn@ozone-dn-0.ozone-dn.ns.svc.clu-1a2b3c4d}.
+   */
+  public static String shortenCommonName(String commonName) {
+    if (commonName == null || commonName.length() <= MAX_COMMON_NAME_LENGTH) {
+      return commonName;
+    }
+    String hash = DigestUtils.sha256Hex(commonName).substring(0, COMMON_NAME_HASH_LENGTH);
+    return commonName.substring(0, MAX_COMMON_NAME_LENGTH - COMMON_NAME_HASH_LENGTH - 1) + "-" + hash;
   }
 
   public static Extensions getPkcs9Extensions(PKCS10CertificationRequest csr)

@@ -28,6 +28,7 @@ import static org.apache.hadoop.ozone.OzoneConsts.SCM_CA_CERT_STORAGE_DIR;
 import static org.apache.hadoop.ozone.OzoneConsts.SCM_CA_PATH;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -37,19 +38,25 @@ import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.KeyPair;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.security.cert.CertPath;
+import java.security.cert.CertPathValidator;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
+import java.security.cert.PKIXParameters;
+import java.security.cert.TrustAnchor;
 import java.security.cert.X509Certificate;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.TimeZone;
@@ -59,6 +66,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
 import org.apache.commons.lang3.RandomStringUtils;
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.apache.hadoop.hdds.HddsConfigKeys;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.hdds.security.SecurityConfig;
@@ -73,8 +81,19 @@ import org.apache.hadoop.hdds.security.x509.certificate.utils.SelfSignedCertific
 import org.apache.hadoop.hdds.security.x509.keys.HDDSKeyGenerator;
 import org.apache.hadoop.hdds.security.x509.keys.KeyStorage;
 import org.apache.hadoop.security.ssl.KeyStoreTestUtil;
+import org.bouncycastle.asn1.DERUTF8String;
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x500.X500NameBuilder;
+import org.bouncycastle.asn1.x500.style.BCStyle;
+import org.bouncycastle.asn1.x509.BasicConstraints;
+import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.GeneralName;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
+import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -201,6 +220,92 @@ public class TestDefaultCAServer {
     assertEquals(caInReturnedBundle.getSubjectX500Principal(),
         signedCert.getIssuerX500Principal());
 
+  }
+
+  /**
+   * A client without CN shortening, e.g. one on an older release, or a forged CSR, has a CN longer than 64 characters.
+   * SCM rejects the CSR.
+   */
+  @Test
+  public void testRequestCertificateRejectsLongCommonName() throws Exception {
+    String scmId = RandomStringUtils.secure().nextAlphabetic(4);
+    String clusterId = RandomStringUtils.secure().nextAlphabetic(4);
+    String longCn = "om@ozone-om-0.ozone-om-headless.ozone-namespace.svc.cluster.local";
+    KeyPair keyPair = new HDDSKeyGenerator(securityConfig).generateKey();
+    PKCS10CertificationRequest shortCsr = new CertificateSignRequest.Builder()
+        .setCA(false)
+        .setClusterID(clusterId)
+        .setScmID(scmId)
+        .setSubject("om@host")
+        .setConfiguration(securityConfig)
+        .setKey(keyPair)
+        .build()
+        .generateCSR();
+    // Same CSR, but with the long CN, built from typed values as BC 1.85+ rejects it in a DN string.
+    X500Name longSubject = new X500NameBuilder()
+        .addRDN(BCStyle.CN, new DERUTF8String(longCn))
+        .addRDN(BCStyle.OU, new DERUTF8String(scmId))
+        .addRDN(BCStyle.O, new DERUTF8String(clusterId))
+        .build();
+    PKCS10CertificationRequest csr = new JcaPKCS10CertificationRequestBuilder(longSubject, keyPair.getPublic())
+        .addAttribute(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest,
+            CertificateSignRequest.getPkcs9Extensions(shortCsr))
+        .build(new JcaContentSignerBuilder(securityConfig.getSignatureAlgo())
+            .setProvider(securityConfig.getProvider()).build(keyPair.getPrivate()));
+
+    CertificateServer testCA = new DefaultCAServer("testCA",
+        clusterId, scmId, caStore,
+        new DefaultProfile(),
+        Paths.get(SCM_CA_CERT_STORAGE_DIR, SCM_CA_PATH).toString());
+    testCA.init(securityConfig, CAType.ROOT);
+
+    Future<CertPath> holder = testCA.requestCertificate(
+        csr, CertificateApprover.ApprovalType.TESTING_AUTOMATIC, OM,
+        String.valueOf(System.nanoTime()));
+    ExecutionException e = assertThrows(ExecutionException.class, holder::get);
+    SCMSecurityException rejection = assertInstanceOf(SCMSecurityException.class, ExceptionUtils.getRootCause(e));
+    assertEquals(SCMSecurityException.ErrorCode.INVALID_CSR, rejection.getErrorCode());
+    assertThat(rejection.getMessage()).contains(longCn.length() + " characters");
+  }
+
+  /**
+   * A root CA created before Bouncy Castle 1.85 may have a CN longer than 64 characters. It still issues certificates
+   * that validate against it.
+   */
+  @Test
+  public void testCAWithLongCommonNameSignsCertificate() throws Exception {
+    String scmId = RandomStringUtils.secure().nextAlphabetic(4);
+    String clusterId = RandomStringUtils.secure().nextAlphabetic(4);
+    KeyPair caKeys = new HDDSKeyGenerator(securityConfig).generateKey();
+    X500Name caSubject = new X500NameBuilder()
+        .addRDN(BCStyle.CN, new DERUTF8String("scm@ozone-scm-0.ozone-scm-headless.ozone-namespace.svc.cluster.local"))
+        .addRDN(BCStyle.OU, new DERUTF8String(scmId))
+        .addRDN(BCStyle.O, new DERUTF8String(clusterId))
+        .build();
+    Date notBefore = new Date();
+    Date notAfter = Date.from(notBefore.toInstant().plus(Duration.ofDays(1)));
+    X509Certificate caCert = new JcaX509CertificateConverter().getCertificate(
+        new JcaX509v3CertificateBuilder(caSubject, BigInteger.ONE, notBefore, notAfter, caSubject, caKeys.getPublic())
+            .addExtension(Extension.basicConstraints, true, new BasicConstraints(true))
+            .build(new JcaContentSignerBuilder(securityConfig.getSignatureAlgo()).build(caKeys.getPrivate())));
+    PKCS10CertificationRequest csr = new CertificateSignRequest.Builder()
+        .setCA(false)
+        .setClusterID(clusterId)
+        .setScmID(scmId)
+        .setSubject("om@host1.example.com")
+        .setConfiguration(securityConfig)
+        .setKey(new HDDSKeyGenerator(securityConfig).generateKey())
+        .build()
+        .generateCSR();
+
+    X509Certificate signedCert = new DefaultApprover(new DefaultProfile(), securityConfig).sign(securityConfig,
+        caKeys.getPrivate(), caCert, notBefore, notAfter, csr, scmId, clusterId, String.valueOf(System.nanoTime()));
+
+    assertEquals(caCert.getSubjectX500Principal(), signedCert.getIssuerX500Principal());
+    PKIXParameters params = new PKIXParameters(Collections.singleton(new TrustAnchor(caCert, null)));
+    params.setRevocationEnabled(false);
+    CertPathValidator.getInstance("PKIX").validate(
+        CertificateFactory.getInstance("X.509").generateCertPath(Collections.singletonList(signedCert)), params);
   }
 
   /**
