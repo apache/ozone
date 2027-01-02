@@ -131,6 +131,7 @@ final class ObjectEndpointStreaming {
       md5Hash = Hex.encodeHexString(body.getMessageDigest(OzoneConsts.MD5_HASH).digest());
       perf.appendMetaLatencyNanos(metadataLatencyNs);
       writeGuard.getMetadata().put(OzoneConsts.ETAG, md5Hash);
+      ObjectChecksum.store(body, writeGuard.getMetadata());
 
       String clientContentMD5 = headers.getHeaderString(S3Consts.CHECKSUM_HEADER);
       if (clientContentMD5 != null) {

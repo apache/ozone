@@ -45,7 +45,7 @@ public enum TrailerHeader {
     this.checksumLength = checksumLength;
   }
 
-  String getHeaderName() {
+  public String getHeaderName() {
     return headerName;
   }
 

@@ -73,6 +73,7 @@ import org.apache.hadoop.fs.Seekable;
 import org.apache.hadoop.hdds.conf.OzoneConfiguration;
 import org.apache.hadoop.ozone.OzoneConsts;
 import org.apache.hadoop.ozone.client.OzoneBucket;
+import org.apache.hadoop.ozone.client.OzoneBucketStub;
 import org.apache.hadoop.ozone.client.OzoneClient;
 import org.apache.hadoop.ozone.client.OzoneClientStub;
 import org.apache.hadoop.ozone.client.OzoneClientTestUtils;
@@ -159,6 +160,29 @@ public class TestObjectGet {
 
     assertEquals("expiry-date=\"Fri, 27 Nov 2026 00:00:00 GMT\", rule-id=\"rule1\"",
         get(endpoint, BUCKET_NAME, KEY_NAME).getHeaderString(EXPIRATION_HEADER));
+  }
+
+  @ParameterizedTest
+  @CsvSource(nullValues = "null", value = {
+      // stored, x-amz-checksum-mode, Range, expected
+      "CRC32C:AAAAAA==:etag, ENABLED, null, AAAAAA==",
+      "CRC32C:AAAAAA==:etag, null, null, null",
+      "CRC32C:AAAAAA==:etag, ENABLED, bytes=0-9, null",
+      "UNKNOWN:AAAAAA==:etag, ENABLED, null, null",
+      // An older gateway stored the metadata of other content, sent back by a client.
+      "CRC32C:AAAAAA==:other, ENABLED, null, null"
+  })
+  void testGetStoredChecksum(String stored, String mode, String range, String expected) throws Exception {
+    ((OzoneBucketStub) bucket).putKeyMetadataForTest(KEY_NAME, OzoneConsts.ETAG, "etag");
+    // The name is stored with the object, so it must not change after a release.
+    ((OzoneBucketStub) bucket).putKeyMetadataForTest(KEY_NAME, "ozone-s3-internal-checksum-full-object", stored);
+    when(headers.getHeaderString("x-amz-checksum-mode")).thenReturn(mode);
+    when(headers.getHeaderString(RANGE_HEADER)).thenReturn(range);
+
+    Response response = get(rest, BUCKET_NAME, KEY_NAME);
+
+    assertEquals(expected, response.getHeaderString("x-amz-checksum-crc32c"));
+    assertThat(response.getHeaders().keySet()).noneMatch(name -> name.contains(ObjectChecksum.METADATA_KEY));
   }
 
   @ParameterizedTest

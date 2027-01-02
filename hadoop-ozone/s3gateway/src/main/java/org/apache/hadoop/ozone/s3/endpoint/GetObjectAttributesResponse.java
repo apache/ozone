@@ -29,10 +29,6 @@ import org.apache.hadoop.ozone.s3.util.S3Consts;
  * XML response for the GetObjectAttributes S3 API.
  *
  * <p>See https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectAttributes.html
- *
- * <p>The {@code Checksum} field is intentionally omitted: Ozone does not yet store
- * non-MD5 checksum algorithms in key metadata. When checksum storage is implemented,
- * this field can be added here without any API contract change.
  */
 @XmlAccessorType(XmlAccessType.FIELD)
 @XmlRootElement(name = "GetObjectAttributesResponse", namespace = S3Consts.S3_XML_NAMESPACE)
@@ -40,6 +36,9 @@ public class GetObjectAttributesResponse {
 
   @XmlElement(name = "ETag")
   private String eTag;
+
+  @XmlElement(name = "Checksum")
+  private ObjectChecksum checksum;
 
   @XmlElement(name = "ObjectSize")
   private Long objectSize;
@@ -56,6 +55,14 @@ public class GetObjectAttributesResponse {
 
   public void setETag(String tag) {
     this.eTag = tag;
+  }
+
+  public ObjectChecksum getChecksum() {
+    return checksum;
+  }
+
+  public void setChecksum(ObjectChecksum checksum) {
+    this.checksum = checksum;
   }
 
   public Long getObjectSize() {

@@ -447,7 +447,7 @@ public abstract class EndpointBase {
         continue;
       }
       String mapKey = key.substring(CUSTOM_METADATA_HEADER_PREFIX.length());
-      if (excludeMetadataFields.contains(mapKey)) {
+      if (excludeMetadataFields.contains(mapKey) || ObjectChecksum.isMetadataKey(mapKey)) {
         continue;
       }
       if (mapKey.regionMatches(true, 0, RESERVED_USER_METADATA_KEY_PREFIX, 0,
@@ -501,6 +501,7 @@ public abstract class EndpointBase {
       // System metadata is not user metadata; only remapped user values are rebuilt below.
       if (RESERVED_METADATA_KEYS.containsKey(metadataKey)
           || ServerSideEncryption.ALGORITHM_METADATA_KEY.equals(metadataKey)
+          || ObjectChecksum.isMetadataKey(metadataKey)
           || (metadataKey.startsWith(RESERVED_USER_METADATA_KEY_PREFIX)
               && !REBUILT_RESERVED_KEYS.containsKey(metadataKey))) {
         continue;
