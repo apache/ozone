@@ -153,6 +153,11 @@ public class ECBlockReconstructedInputStream extends BlockExtendedInputStream {
   }
 
   @Override
+  public synchronized void releaseBlockData() {
+    stripeReader.releaseBlockData();
+  }
+
+  @Override
   public synchronized void unbuffer() {
     stripeReader.unbuffer();
     freeBuffers();

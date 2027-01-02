@@ -485,13 +485,14 @@ public class BlockInputStream extends BlockExtendedInputStream {
       return EOF;
     }
 
-    if (!initialized) {
-      initialize();
-    }
     final long[] offsets;
     final List<ChunkInputStream> streams;
     final long blockLength;
     synchronized (this) {
+      // Initialize under the same lock, as releaseBlockData() may run in between otherwise.
+      if (!initialized) {
+        initialize();
+      }
       checkOpen();
       if (chunkOffsets == null || blockData == null || blockRelativePosition >= length) {
         return EOF;
@@ -730,6 +731,23 @@ public class BlockInputStream extends BlockExtendedInputStream {
     }
   }
 
+  @Override
+  public synchronized void releaseBlockData() {
+    // Keep a local replica, since concurrent positioned reads may be using its channel. Keep a block under
+    // construction too, since its length may change when it is initialized again.
+    if (!initialized || blockFileInputStream != null || blockInfo.isUnderConstruction()) {
+      return;
+    }
+    unbuffer();
+    // Concurrent positioned reads hold their own reference to the chunk streams, so do not close them.
+    chunkStreams = null;
+    chunkOffsets = null;
+    blockData = null;
+    chunkIndex = 0;
+    chunkIndexOfPrevPosition = 0;
+    initialized = false;
+  }
+
   private synchronized void storePosition() {
     blockPosition = getPos();
   }
@@ -778,6 +796,8 @@ public class BlockInputStream extends BlockExtendedInputStream {
     if (blockFileInputStream != null && chunkStreams != null && chunkStreams.get(index) == failed) {
       resetAllShortCircuitStream();
     }
+    // The block data may have been released if the block was reset to a remote read.
+    initialize();
     checkOpen();
     return chunkStreams.get(index);
   }

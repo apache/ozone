@@ -21,6 +21,7 @@ import static org.apache.hadoop.hdds.scm.storage.PositionedReadTestHelper.SOURCE
 import static org.apache.hadoop.hdds.scm.storage.TestChunkInputStream.generateRandomData;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -40,6 +41,11 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import org.apache.hadoop.hdds.client.BlockID;
@@ -175,6 +181,84 @@ public class TestMultipartInputStream {
       verify(part0, never()).getBlockData();
       verify(part1).getBlockData();
     }
+  }
+
+  @Test
+  public void testSequentialReadReleasesFinishedBlocks() throws Exception {
+    int numParts = 3;
+    byte[] keyData = generateRandomData(PART_SIZE * numParts);
+    List<BlockInputStream> parts = createBlockStreams(keyData, numParts);
+    try (MultipartInputStream multipartStream = new MultipartInputStream("test-key", parts)) {
+      byte[] buffer = new byte[PART_SIZE];
+      for (int i = 0; i < numParts; i++) {
+        assertEquals(PART_SIZE, multipartStream.read(buffer, 0, PART_SIZE));
+        assertArrayEquals(Arrays.copyOfRange(keyData, i * PART_SIZE, (i + 1) * PART_SIZE), buffer);
+        assertEquals((i + 1) * PART_SIZE, multipartStream.getPos());
+        for (int j = 0; j <= i && j < numParts - 1; j++) {
+          assertNull(parts.get(j).getChunkStreams(), "part " + j + " after reading part " + i);
+          assertNull(parts.get(j).getStreamBlockData(), "part " + j + " after reading part " + i);
+        }
+      }
+
+      // Released blocks can be read again, both by position and after seeking back.
+      int position = PART_SIZE - 10;
+      ByteBuffer positioned = ByteBuffer.allocate(20);
+      multipartStream.readFully(position, positioned);
+      assertArrayEquals(Arrays.copyOfRange(keyData, position, position + 20), positioned.array());
+      assertEquals(keyData.length, multipartStream.getPos());
+
+      multipartStream.seek(position);
+      assertEquals(position, multipartStream.getPos());
+      byte[] rest = new byte[keyData.length - position];
+      assertEquals(rest.length, multipartStream.read(rest, 0, rest.length));
+      assertArrayEquals(Arrays.copyOfRange(keyData, position, keyData.length), rest);
+    }
+  }
+
+  @Test
+  public void testPositionedReadDuringSequentialRead() throws Exception {
+    int numParts = 3;
+    byte[] keyData = generateRandomData(PART_SIZE * numParts);
+    List<BlockInputStream> parts = createBlockStreams(keyData, numParts);
+    AtomicBoolean done = new AtomicBoolean();
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try (MultipartInputStream multipartStream = new MultipartInputStream("test-key", parts)) {
+      Future<?> sequentialRead = executor.submit(() -> {
+        byte[] actual = new byte[keyData.length];
+        while (!done.get()) {
+          multipartStream.seek(0);
+          assertEquals(actual.length, multipartStream.read(actual, 0, actual.length));
+          assertArrayEquals(keyData, actual);
+        }
+        return null;
+      });
+      try {
+        for (int i = 0; i < 20; i++) {
+          PositionedReadTestHelper.runConcurrentPositionedReads(keyData, multipartStream::readFully);
+        }
+      } finally {
+        done.set(true);
+      }
+      sequentialRead.get(30, TimeUnit.SECONDS);
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  private static List<BlockInputStream> createBlockStreams(byte[] keyData, int numParts) throws Exception {
+    OzoneClientConfig clientConfig = new OzoneConfiguration().getObject(OzoneClientConfig.class);
+    clientConfig.setChecksumVerify(false);
+    Pipeline pipeline = MockPipeline.createSingleNodePipeline();
+    Function<BlockID, BlockLocationInfo> refreshFunction = mock(Function.class);
+    Checksum checksum = new Checksum(ChecksumType.NONE, 1024);
+    int partSize = keyData.length / numParts;
+    List<BlockInputStream> parts = new ArrayList<>();
+    for (int i = 0; i < numParts; i++) {
+      parts.add(createBlockStream(new BlockID(new ContainerBlockID(1, i + 1)),
+          Arrays.copyOfRange(keyData, i * partSize, (i + 1) * partSize), pipeline, refreshFunction, clientConfig,
+          checksum));
+    }
+    return parts;
   }
 
   @Test
