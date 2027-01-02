@@ -17,10 +17,15 @@
 
 package org.apache.hadoop.ozone.s3.endpoint;
 
+import static org.apache.hadoop.ozone.s3.endpoint.EndpointTestUtils.assertErrorResponse;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.INVALID_ARGUMENT;
+import static org.apache.hadoop.ozone.s3.exception.S3ErrorTable.NOT_IMPLEMENTED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.apache.hadoop.ozone.s3.exception.OS3Exception;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Test static utility methods of the ObjectEndpoint.
@@ -39,6 +44,26 @@ public class TestObjectEndpoint {
     CopySource copySource = ObjectEndpoint.parseSourceHeader("/bucket1/key1");
     assertEquals("bucket1", copySource.bucket());
     assertEquals("key1", copySource.key());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "?versionId=null"})
+  public void parseSourceHeaderWithEncodedQuestionMark(String query) throws OS3Exception {
+    CopySource copySource = ObjectEndpoint.parseSourceHeader("/bucket1/dir/key%3FversionId%3Dabc" + query);
+    assertEquals("bucket1", copySource.bucket());
+    assertEquals("dir/key?versionId=abc", copySource.key());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"versionId=abc", "other=value&versionId=abc"})
+  public void parseSourceHeaderWithUnsupportedVersionId(String query) {
+    assertErrorResponse(NOT_IMPLEMENTED, () -> ObjectEndpoint.parseSourceHeader("bucket1/key1?" + query));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"versionId=", "versionId"})
+  public void parseSourceHeaderWithEmptyVersionId(String query) {
+    assertErrorResponse(INVALID_ARGUMENT, () -> ObjectEndpoint.parseSourceHeader("bucket1/key1?" + query));
   }
 
 }

@@ -121,6 +121,7 @@ import org.apache.hadoop.ozone.s3.signature.ChunksValidator;
 import org.apache.hadoop.ozone.s3.signature.SignatureInfo;
 import org.apache.hadoop.ozone.s3.util.AuditUtils;
 import org.apache.hadoop.ozone.s3.util.ReadConsistencyContext;
+import org.apache.hadoop.ozone.s3.util.S3Consts.QueryParams;
 import org.apache.hadoop.ozone.s3.util.S3ContentSha256Type;
 import org.apache.hadoop.ozone.s3.util.S3GActionIamMapper;
 import org.apache.hadoop.ozone.s3.util.S3Utils;
@@ -831,9 +832,11 @@ public abstract class EndpointBase {
    * Parse the key and bucket name from copy header.
    */
   public static CopySource parseSourceHeader(String copyHeader) throws OS3Exception {
-    String header = copyHeader;
+    // Split before decoding so an encoded question mark stays part of the source key.
+    int queryStart = copyHeader.indexOf('?');
+    String header = queryStart < 0 ? copyHeader : copyHeader.substring(0, queryStart);
     if (header.startsWith("/")) {
-      header = copyHeader.substring(1);
+      header = header.substring(1);
     }
     int pos = header.indexOf('/');
     if (pos == -1) {
@@ -841,6 +844,16 @@ public abstract class EndpointBase {
       ex.setErrorMessage("Copy Source must mention the source bucket and " +
           "key: sourcebucket/sourcekey");
       throw ex;
+    }
+
+    if (queryStart >= 0) {
+      for (NameValuePair param : URLEncodedUtils.parse(copyHeader.substring(queryStart + 1), UTF_8, '&')) {
+        // A bare versionId has no value and must be rejected just like versionId=.
+        String value = StringUtils.defaultString(param.getValue());
+        if (QueryParams.VERSION_ID.equals(param.getName()) && isUnsupportedVersionId(value)) {
+          throw newError(S3ErrorTable.NOT_IMPLEMENTED, value);
+        }
+      }
     }
 
     try {

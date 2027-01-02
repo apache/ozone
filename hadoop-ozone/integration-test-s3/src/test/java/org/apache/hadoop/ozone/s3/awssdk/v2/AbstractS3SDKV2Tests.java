@@ -2624,6 +2624,29 @@ public abstract class AbstractS3SDKV2Tests extends OzoneTestBase implements Clus
     assertEquals("\"37b51d194a7513e45b56f6524f2d51f2\"", copyObjectResponse.copyObjectResult().eTag());
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"key", "dir/file?versionId=abc"})
+  public void testCopyWithNullSourceVersionId(String sourceKey) {
+    final String bucketName = getBucketName();
+    final String copyKey = getKeyName("copy");
+    final String partKey = getKeyName("part");
+    final String content = "copy-source-content";
+    s3Client.createBucket(b -> b.bucket(bucketName));
+    s3Client.putObject(b -> b.bucket(bucketName).key(sourceKey), RequestBody.fromString(content));
+
+    s3Client.copyObject(b -> b.sourceBucket(bucketName).sourceKey(sourceKey).sourceVersionId("null")
+        .destinationBucket(bucketName).destinationKey(copyKey));
+    assertEquals(content, s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(copyKey)).asUtf8String());
+
+    final String uploadId = s3Client.createMultipartUpload(b -> b.bucket(bucketName).key(partKey)).uploadId();
+    final UploadPartCopyResponse response = s3Client.uploadPartCopy(b -> b
+        .sourceBucket(bucketName).sourceKey(sourceKey).sourceVersionId("null")
+        .destinationBucket(bucketName).destinationKey(partKey).uploadId(uploadId).partNumber(1));
+    CompletedPart part = CompletedPart.builder().partNumber(1).eTag(response.copyPartResult().eTag()).build();
+    completeMultipartUpload(bucketName, partKey, uploadId, Collections.singletonList(part));
+    assertEquals(content, s3Client.getObjectAsBytes(b -> b.bucket(bucketName).key(partKey)).asUtf8String());
+  }
+
   @Test
   public void testCopyObjectLastModifiedMatchesOmDb() throws Exception {
     final String sourceBucketName = getBucketName();
