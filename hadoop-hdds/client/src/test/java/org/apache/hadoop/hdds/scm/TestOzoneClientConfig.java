@@ -136,6 +136,13 @@ class TestOzoneClientConfig {
   }
 
   @Test
+  void testGrpcWriteBufferWaterMarkLowAboveHigh() {
+    OzoneConfiguration conf = new OzoneConfiguration();
+    conf.set("ozone.client.grpc.write-buffer-water-mark.low", "2MB");
+    assertThrows(IllegalArgumentException.class, () -> conf.getObject(OzoneClientConfig.class));
+  }
+
+  @Test
   void testDatastreamPutBlockWithoutRaftEnabledDefault() {
     OzoneClientConfig subject = new OzoneConfiguration()
         .getObject(OzoneClientConfig.class);

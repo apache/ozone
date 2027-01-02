@@ -75,6 +75,8 @@ import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.grpc.stub.ClientCallStreamObserver;
 import org.apache.ratis.thirdparty.io.grpc.stub.ClientResponseObserver;
 import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
+import org.apache.ratis.thirdparty.io.netty.channel.ChannelOption;
+import org.apache.ratis.thirdparty.io.netty.channel.WriteBufferWaterMark;
 import org.apache.ratis.thirdparty.io.netty.handler.ssl.SslContextBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -107,6 +109,7 @@ public class XceiverClientGrpc extends XceiverClientSpi {
   private final SecurityConfig secConfig;
   private final boolean topologyAwareRead;
   private final ClientTrustManager trustManager;
+  private final WriteBufferWaterMark writeBufferWaterMark;
   private final ConcurrentMap<DatanodeID, ChannelInfo> dnChannelInfoMap;
   // Cache the DN which returned the GetBlock command so that the ReadChunk
   // command can be sent to the same DN.
@@ -131,6 +134,8 @@ public class XceiverClientGrpc extends XceiverClientSpi {
         OzoneConfigKeys.OZONE_CLIENT_READ_TIMEOUT_DEFAULT));
     final OzoneClientConfig clientConfig = config.getObject(OzoneClientConfig.class);
     this.streamReadTimeoutNanos = clientConfig.getStreamReadTimeout().toNanos();
+    this.writeBufferWaterMark = new WriteBufferWaterMark(clientConfig.getGrpcWriteBufferLowWaterMark(),
+        clientConfig.getGrpcWriteBufferHighWaterMark());
     final int configuredMaxStreams = clientConfig.getStreamReadMaxConcurrentStreams();
     // Non-positive inherits the request limit, matching the capacity streams had when they shared its semaphore.
     this.maxConcurrentStreams = configuredMaxStreams > 0 ? configuredMaxStreams
@@ -227,6 +232,7 @@ public class XceiverClientGrpc extends XceiverClientSpi {
     NettyChannelBuilder channelBuilder = NettyChannelBuilder.forAddress(dnHost, port)
             .maxInboundMessageSize(OzoneConsts.OZONE_SCM_CHUNK_MAX_SIZE)
             .proxyDetector(uri -> null)
+            .withOption(ChannelOption.WRITE_BUFFER_WATER_MARK, writeBufferWaterMark)
             .intercept(new GrpcClientInterceptor());
     // grpc-census is not bundled in ratis-thirdparty, so the lookup in build() always fails and is not cached.
     InternalNettyChannelBuilder.setStatsEnabled(channelBuilder, false);
