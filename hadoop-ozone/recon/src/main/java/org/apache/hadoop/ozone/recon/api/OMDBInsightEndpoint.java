@@ -607,30 +607,30 @@ public class OMDBInsightEndpoint {
 
   /**
    * Retrieves data pending deletion grouped by bucket, largest first.
-   * Keys are taken from the deletedTable and directories from the deletedDirTable; directory sizes come from
-   * NSSummary. All sizes are replicated bytes.
+   * Only the bucketTable is read: the pending deletion bytes and namespace of a bucket are its snapshotUsedBytes
+   * and snapshotUsedNamespace. Bytes are replicated sizes.
    *
    * Example response:
    *   [
    *     {
    *       "volumeName": "vol1",
    *       "bucketName": "bucket1",
-   *       "pendingDeletionKeys": 10,
-   *       "pendingDeletionKeyBytes": 31457280,
-   *       "pendingDeletionDirs": 2,
-   *       "pendingDeletionDirBytes": 3145728,
-   *       "totalPendingDeletionBytes": 34603008
+   *       "pendingDeletionBytes": 34603008,
+   *       "pendingDeletionNamespace": 12
    *     }
    *   ]
    *
    * @param limit maximum number of buckets to return.
+   * @param startPrefix if set, only buckets whose volume/bucket path starts with it, e.g. "vol1/buck".
+   *                    "vol1" also matches "vol10/...", use "vol1/" to limit the search to volume vol1.
    */
   @GET
   @Path("/deletePending/buckets")
   public Response getBucketPendingDeletion(
-      @DefaultValue(DEFAULT_FETCH_COUNT) @QueryParam(RECON_QUERY_LIMIT) int limit) {
+      @DefaultValue(DEFAULT_FETCH_COUNT) @QueryParam(RECON_QUERY_LIMIT) int limit,
+      @DefaultValue(StringUtils.EMPTY) @QueryParam(RECON_QUERY_START_PREFIX) String startPrefix) {
     try {
-      return Response.ok(reconGlobalMetricsService.getBucketPendingDeletion(limit)).build();
+      return Response.ok(reconGlobalMetricsService.getBucketPendingDeletion(limit, startPrefix)).build();
     } catch (IOException e) {
       LOG.error("Error while aggregating pending deletion data per bucket", e);
       return createInternalServerErrorResponse("Error aggregating pending deletion per bucket: " + e.getMessage());

@@ -8845,6 +8845,40 @@
       }
     ]
   },
+  "bucketdeletePending": [
+    {
+      "volumeName": "vol1",
+      "bucketName": "bucket1",
+      "pendingDeletionBytes": 35433480192,
+      "pendingDeletionNamespace": 1204
+    },
+    {
+      "volumeName": "vol1",
+      "bucketName": "bucket2",
+      "pendingDeletionBytes": 1073741824,
+      "pendingDeletionNamespace": 35
+    }
+  ],
+  "snapshotTrappedBytesJobs": [
+    {
+      "jobId": "4a0d6c3e-2f3c-4b8e-9b1a-7f3f7a1c2d10",
+      "volumeName": "vol1",
+      "bucketName": "bucket1",
+      "status": "COMPLETED",
+      "submittedAt": 1730000000000,
+      "startedAt": 1730000001000,
+      "completedAt": 1730000065000,
+      "errorMessage": null,
+      "result": {
+        "snapshotTrappedBytes": 21474836480,
+        "purgeableBytes": 13958643712,
+        "snapshotTrappedKeys": 800,
+        "purgeableKeys": 400,
+        "snapshotTrappedDirs": 1,
+        "purgeableDirs": 3
+      }
+    }
+  ],
   "dirdeletePending": {
     "replicatedDataSize": 0,
     "unreplicatedDataSize": 0,

@@ -240,8 +240,8 @@ public class LlmToolSpecFactory {
     specs.add(createSpec("api_v1_keys_deletePending_buckets",
         "Buckets ranked by pending deletion bytes (replicated sizes). Use for: which bucket has most delete-pending "
             + "data. Not for: individual pending keys (api_v1_keys_deletePending). Returns: volumeName, bucketName, "
-            + "pending byte counts. Notes: scans all delete-pending keys and directories on every call, so call it "
-            + "at most once per question; can be slow on large clusters.",
+            + "pendingDeletionBytes, pendingDeletionNamespace. Notes: read from the bucket table; linked buckets are "
+            + "not listed separately.",
         limitOnly));
   }
 

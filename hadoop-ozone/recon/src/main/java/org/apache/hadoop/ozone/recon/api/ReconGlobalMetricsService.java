@@ -34,8 +34,10 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import javax.ws.rs.WebApplicationException;
 import javax.ws.rs.core.Response;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.hadoop.hdds.utils.db.Table;
 import org.apache.hadoop.hdds.utils.db.TableIterator;
+import org.apache.hadoop.ozone.om.helpers.OmBucketInfo;
 import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.RepeatedOmKeyInfo;
 import org.apache.hadoop.ozone.recon.api.types.BucketPendingDeletion;
@@ -219,52 +221,40 @@ public class ReconGlobalMetricsService {
   }
 
   /**
-   * Aggregates pending deletion data per bucket from the deletedTable and deletedDirTable of the Recon OM DB copy.
-   * Directory sizes come from NSSummary, the same way as {@link #getPendingForDeletionDirInfo(int, String)}.
-   * Both tables are scanned fully on every call.
+   * Lists the buckets that have data pending deletion, using only the bucketTable of the Recon OM DB copy.
+   * The pending deletion bytes and namespace of a bucket are its snapshotUsedBytes and snapshotUsedNamespace.
+   * The split into snapshot trapped and purgeable data is calculated on demand by OM, see
+   * {@link SnapshotTrappedBytesJobManager}.
+   * Linked buckets are skipped: OM charges deleted data to the source bucket, so a link would list the same data
+   * as its source bucket.
    *
    * @param limit maximum number of buckets to return; a non-positive value returns all buckets.
-   * @return buckets that have data pending deletion, largest total pending deletion bytes first.
+   * @param startPrefix if not blank, only buckets whose volume/bucket path starts with it are returned;
+   *                    a leading '/' is ignored. The match is a prefix of the full path, so the volume name must
+   *                    come first: "vol1" also matches "vol10/...", while "vol1/" limits it to volume vol1.
+   * @return buckets that have data pending deletion, largest pending deletion bytes first.
    */
-  public List<BucketPendingDeletion> getBucketPendingDeletion(int limit) throws IOException {
-    Map<String, BucketPendingDeletion> buckets = new HashMap<>();
-
-    Table<String, RepeatedOmKeyInfo> deletedTable = omMetadataManager.getDeletedTable();
-    try (TableIterator<String, Table.KeyValue<String, RepeatedOmKeyInfo>> iter = deletedTable.iterator()) {
+  public List<BucketPendingDeletion> getBucketPendingDeletion(int limit, String startPrefix) throws IOException {
+    String keyPrefix = isNotBlank(startPrefix) ? OM_KEY_PREFIX + StringUtils.removeStart(startPrefix, OM_KEY_PREFIX)
+        : null;
+    List<BucketPendingDeletion> result = new ArrayList<>();
+    Table<String, OmBucketInfo> bucketTable = omMetadataManager.getBucketTable();
+    try (TableIterator<String, Table.KeyValue<String, OmBucketInfo>> iter = bucketTable.iterator(keyPrefix)) {
       while (iter.hasNext()) {
-        RepeatedOmKeyInfo repeatedOmKeyInfo = iter.next().getValue();
-        if (repeatedOmKeyInfo == null || repeatedOmKeyInfo.getOmKeyInfoList().isEmpty()) {
+        OmBucketInfo bucketInfo = iter.next().getValue();
+        if (bucketInfo == null || bucketInfo.isLink()
+            || (bucketInfo.getSnapshotUsedBytes() <= 0 && bucketInfo.getSnapshotUsedNamespace() <= 0)) {
           continue;
         }
-        getOrCreateBucketEntry(buckets, repeatedOmKeyInfo.getOmKeyInfoList().get(0)).addKeys(
-            repeatedOmKeyInfo.getOmKeyInfoList().size(), repeatedOmKeyInfo.getTotalSize().getReplicatedSize());
+        result.add(new BucketPendingDeletion(bucketInfo.getVolumeName(), bucketInfo.getBucketName(),
+            bucketInfo.getSnapshotUsedBytes(), bucketInfo.getSnapshotUsedNamespace()));
       }
     }
-
-    Table<String, OmKeyInfo> deletedDirTable = omMetadataManager.getDeletedDirTable();
-    try (TableIterator<String, Table.KeyValue<String, OmKeyInfo>> iter = deletedDirTable.iterator()) {
-      while (iter.hasNext()) {
-        OmKeyInfo dirInfo = iter.next().getValue();
-        if (dirInfo == null) {
-          continue;
-        }
-        getOrCreateBucketEntry(buckets, dirInfo).addDir(
-            fetchSizeForDeletedDirectory(dirInfo.getObjectID()).getReplicatedSize());
-      }
-    }
-
-    List<BucketPendingDeletion> result = new ArrayList<>(buckets.values());
-    result.sort(Comparator.comparingLong(BucketPendingDeletion::getTotalPendingDeletionBytes).reversed());
+    result.sort(Comparator.comparingLong(BucketPendingDeletion::getPendingDeletionBytes).reversed());
     if (limit > 0 && result.size() > limit) {
       return new ArrayList<>(result.subList(0, limit));
     }
     return result;
-  }
-
-  private static BucketPendingDeletion getOrCreateBucketEntry(
-      Map<String, BucketPendingDeletion> buckets, OmKeyInfo keyInfo) {
-    return buckets.computeIfAbsent(keyInfo.getVolumeName() + OM_KEY_PREFIX + keyInfo.getBucketName(),
-        k -> new BucketPendingDeletion(keyInfo.getVolumeName(), keyInfo.getBucketName()));
   }
 
   public Map<String, Long> calculatePendingSizes() {

@@ -166,7 +166,7 @@ public class ReconEndpointRouter {
     case "api_v1_keys_deletePending_summary":
       return omdbInsightEndpoint.getDeletedKeySummary();
     case "api_v1_keys_deletePending_buckets":
-      return omdbInsightEndpoint.getBucketPendingDeletion(limit);
+      return omdbInsightEndpoint.getBucketPendingDeletion(limit, "");
     case "api_v1_keys_deletePending":
       return omdbInsightEndpoint.getDeletedKeyInfo(limit, "", startPrefix);
     case "api_v1_keys_deletePending_dirs":
