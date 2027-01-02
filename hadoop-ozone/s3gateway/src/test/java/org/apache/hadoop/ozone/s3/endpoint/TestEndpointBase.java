@@ -42,6 +42,7 @@ import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -67,6 +68,7 @@ import org.apache.hadoop.ozone.s3.signature.SignatureTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -76,13 +78,17 @@ import org.junit.jupiter.params.provider.ValueSource;
  */
 public class TestEndpointBase {
 
-  @Test
-  public void testCompletedMultipartUploadMetadataIsNotReturned() {
+  @ParameterizedTest
+  @CsvSource({
+      "ozone-s3-internal-multipart-upload-id, ozone-s3-internal-multipart-parts, ozone-s3-internal-etag",
+      // after a copy with rclone through a gateway before 2.3
+      "Ozone-S3-Internal-Multipart-Upload-Id, Ozone-S3-Internal-Multipart-Parts, Ozone-S3-Internal-Etag"})
+  public void testCompletedMultipartUploadMetadataIsNotReturned(String uploadId, String parts, String userETag) {
     OzoneKey key = mock(OzoneKey.class);
     when(key.getMetadata()).thenReturn(Map.of(
-        RESERVED_USER_METADATA_KEY_PREFIX + "multipart-upload-id", "upload-id",
-        RESERVED_USER_METADATA_KEY_PREFIX + "multipart-parts", "parts-hash",
-        EndpointBase.ETAG_CUSTOM, "user-etag",
+        uploadId, "upload-id",
+        parts, "parts-hash",
+        userETag, "user-etag",
         "custom-key", "custom-value"));
     EndpointBase endpoint = new EndpointBase() { };
     Response.ResponseBuilder response = Response.ok();
@@ -92,6 +98,25 @@ public class TestEndpointBase {
     assertEquals("user-etag", headers.getFirst(CUSTOM_METADATA_HEADER_PREFIX + "etag"));
     assertEquals("custom-value", headers.getFirst(CUSTOM_METADATA_HEADER_PREFIX + "custom-key"));
     assertEquals(2, headers.size());
+  }
+
+  @Test
+  void testRemappedMetadataWinsOverPlainNameOnRead() {
+    Map<String, String> metadata = new LinkedHashMap<>();
+    metadata.put("content-type", "system");
+    metadata.put("Ozone-S3-Internal-Content-Type", "user");
+    metadata.put("ozone-s3-internal-cache-control", "user-cache");
+    metadata.put("CaChe-ConTrol", "system-cache");
+    metadata.put("content-language", "legacy");
+    OzoneKey key = mock(OzoneKey.class);
+    when(key.getMetadata()).thenReturn(metadata);
+    Response.ResponseBuilder response = Response.ok();
+    new EndpointBase() { }.addCustomMetadataHeaders(response, key);
+
+    MultivaluedMap<String, Object> headers = response.build().getHeaders();
+    assertThat(headers.get(CUSTOM_METADATA_HEADER_PREFIX + "content-type")).containsExactly("user");
+    assertThat(headers.get(CUSTOM_METADATA_HEADER_PREFIX + "cache-control")).containsExactly("user-cache");
+    assertThat(headers.get(CUSTOM_METADATA_HEADER_PREFIX + "content-language")).containsExactly("legacy");
   }
 
   /**
@@ -245,6 +270,29 @@ public class TestEndpointBase {
         .getCustomMetadataFromHeaders(s3requestHeaders));
     assertThat(e.getCode()).contains(INVALID_ARGUMENT.getCode());
     assertThat(e.getErrorMessage()).contains(RESERVED_USER_METADATA_KEY_PREFIX);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"ozone-s3-internal-multipart-upload-id", "Ozone-S3-Internal-Multipart-Parts",
+      "ozone-s3-internal-sse-algorithm"})
+  void testInternalMetadataReturnedByOlderGatewayIsIgnored(String metadataKey) {
+    MultivaluedMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+    requestHeaders.add(CUSTOM_METADATA_HEADER_PREFIX + metadataKey, "internal");
+    requestHeaders.add(CUSTOM_METADATA_HEADER_PREFIX + "owner", "me");
+
+    assertEquals(Map.of("owner", "me"), new EndpointBase() { }.getCustomMetadataFromHeaders(requestHeaders));
+  }
+
+  @Test
+  void testRemappedMetadataReturnedByOlderGatewayIsKept() {
+    MultivaluedMap<String, String> requestHeaders = new MultivaluedHashMap<>();
+    requestHeaders.add(CUSTOM_METADATA_HEADER_PREFIX + "Ozone-S3-Internal-Cache-Control", "user-control");
+    requestHeaders.add(CUSTOM_METADATA_HEADER_PREFIX + "ozone-s3-internal-content-type", "user-type");
+    requestHeaders.add(CUSTOM_METADATA_HEADER_PREFIX + "Content-Type", "system-type");
+
+    assertEquals(
+        Map.of(EndpointBase.CACHE_CONTROL_CUSTOM, "user-control", EndpointBase.CONTENT_TYPE_CUSTOM, "user-type"),
+        new EndpointBase() { }.getCustomMetadataFromHeaders(requestHeaders));
   }
 
   @Test
@@ -408,8 +456,8 @@ public class TestEndpointBase {
 
   private static Stream<String> reservedInternalMetadataKeyPrefixCases() {
     return Stream.of(
-        RESERVED_USER_METADATA_KEY_PREFIX + "cache-control",
-        RESERVED_USER_METADATA_KEY_PREFIX.toUpperCase(Locale.ROOT) + "cache-control");
+        RESERVED_USER_METADATA_KEY_PREFIX + "multipart-parts-extra",
+        RESERVED_USER_METADATA_KEY_PREFIX.toUpperCase(Locale.ROOT) + "unknown");
   }
 
   static Stream<Arguments> signedChunkOmVersionCases() {

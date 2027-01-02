@@ -70,6 +70,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -106,6 +107,7 @@ import org.apache.hadoop.ozone.client.OzoneVolume;
 import org.apache.hadoop.ozone.client.protocol.ClientProtocol;
 import org.apache.hadoop.ozone.om.exceptions.OMException;
 import org.apache.hadoop.ozone.om.exceptions.OMException.ResultCodes;
+import org.apache.hadoop.ozone.om.helpers.OmKeyInfo;
 import org.apache.hadoop.ozone.om.helpers.ReadConsistency;
 import org.apache.hadoop.ozone.om.protocol.S3Auth;
 import org.apache.hadoop.ozone.s3.MultiDigestInputStream;
@@ -170,6 +172,10 @@ public abstract class EndpointBase {
       RESERVED_METADATA_KEYS.entrySet().stream()
           .collect(Collectors.toUnmodifiableMap(
               Map.Entry::getValue, e -> e.getKey().toLowerCase()));
+
+  // Values that Ozone sets itself, ignored in requests.
+  private static final Set<String> INTERNAL_METADATA_KEYS = Set.of(
+      OmKeyInfo.COMPLETED_UPLOAD_ID, OmKeyInfo.COMPLETED_UPLOAD_PARTS, ServerSideEncryption.ALGORITHM_METADATA_KEY);
 
   private static final ThreadLocal<MessageDigest> MD5_PROVIDER;
   private static final ThreadLocal<MessageDigest> SHA_256_PROVIDER;
@@ -450,12 +456,18 @@ public abstract class EndpointBase {
       if (excludeMetadataFields.contains(mapKey)) {
         continue;
       }
-      if (mapKey.regionMatches(true, 0, RESERVED_USER_METADATA_KEY_PREFIX, 0,
-          RESERVED_USER_METADATA_KEY_PREFIX.length())) {
-        OS3Exception ex = newError(INVALID_ARGUMENT, key);
-        ex.setErrorMessage("User metadata keys must not start with the reserved prefix "
-            + RESERVED_USER_METADATA_KEY_PREFIX);
-        throw ex;
+      if (hasReservedPrefix(mapKey)) {
+        // Gateways before 2.3 return the stored keys, so clients that copy the metadata of an object send them back.
+        mapKey = mapKey.toLowerCase(Locale.ROOT);
+        if (INTERNAL_METADATA_KEYS.contains(mapKey)) {
+          continue;
+        }
+        if (!REBUILT_RESERVED_KEYS.containsKey(mapKey)) {
+          OS3Exception ex = newError(INVALID_ARGUMENT, key);
+          ex.setErrorMessage("User metadata keys must not start with the reserved prefix "
+              + RESERVED_USER_METADATA_KEY_PREFIX);
+          throw ex;
+        }
       }
       List<String> values = requestHeaders.get(key);
       String value = StringUtils.join(values, ",");
@@ -478,7 +490,8 @@ public abstract class EndpointBase {
 
   /**
    * Move a user value under {@code headerName} (canonical or lower-case) to
-   * {@code customKey} so it does not collide with the system value.
+   * {@code customKey} so it does not collide with the system value. A value sent as
+   * {@code customKey} wins, because gateways before 2.3 return the system value as {@code headerName}.
    */
   private static void remapReservedMetadataKey(Map<String, String> metadata,
       String headerName, String customKey) {
@@ -488,8 +501,13 @@ public abstract class EndpointBase {
           ? metadata.get(headerName) : metadata.get(lowerName);
       metadata.remove(headerName);
       metadata.remove(lowerName);
-      metadata.put(customKey, value);
+      metadata.putIfAbsent(customKey, value);
     }
+  }
+
+  private static boolean hasReservedPrefix(String metadataKey) {
+    return metadataKey.regionMatches(true, 0, RESERVED_USER_METADATA_KEY_PREFIX, 0,
+        RESERVED_USER_METADATA_KEY_PREFIX.length());
   }
 
   protected void addCustomMetadataHeaders(
@@ -498,11 +516,20 @@ public abstract class EndpointBase {
     Map<String, String> metadata = key.getMetadata();
     for (Map.Entry<String, String> entry : metadata.entrySet()) {
       String metadataKey = entry.getKey();
+      if (hasReservedPrefix(metadataKey)) {
+        // A client that copied the object through a gateway before 2.3 can have changed the case.
+        metadataKey = metadataKey.toLowerCase(Locale.ROOT);
+      }
       // System metadata is not user metadata; only remapped user values are rebuilt below.
       if (RESERVED_METADATA_KEYS.containsKey(metadataKey)
           || ServerSideEncryption.ALGORITHM_METADATA_KEY.equals(metadataKey)
           || (metadataKey.startsWith(RESERVED_USER_METADATA_KEY_PREFIX)
               && !REBUILT_RESERVED_KEYS.containsKey(metadataKey))) {
+        continue;
+      }
+      // A copy through a gateway before 2.3 can store both the plain and the remapped name. The remapped value wins.
+      if (REBUILT_RESERVED_KEYS.containsValue(metadataKey.toLowerCase(Locale.ROOT))
+          && metadata.keySet().stream().anyMatch((RESERVED_USER_METADATA_KEY_PREFIX + metadataKey)::equalsIgnoreCase)) {
         continue;
       }
       // Rebuild a remapped user value (e.g. ozone-s3-internal-content-type -> content-type).
