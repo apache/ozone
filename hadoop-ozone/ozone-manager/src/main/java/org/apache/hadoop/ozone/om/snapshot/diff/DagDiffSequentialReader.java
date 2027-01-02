@@ -138,6 +138,7 @@ public class DagDiffSequentialReader {
     if (progress != null) {
       progress.accept(SCAN_END);
     }
+    store.getStats().add(SnapDiffJobStats.Stat.DELTA_KEYS_ITERATED, processedKeys);
     LOG.info("SnapDiff job {} scan file delta stage elapsed: {}ms. Processed keys: {}", store.getJobId(),
         Time.monotonicNow() - start, processedKeys);
   }
@@ -186,6 +187,7 @@ public class DagDiffSequentialReader {
       progress.accept(DIRECTORY_DELTA_PROGRESS_END);
     }
     long scanDeltaEnd = Time.monotonicNow();
+    store.getStats().add(SnapDiffJobStats.Stat.DELTA_KEYS_ITERATED, processedDeltaKeys);
     LOG.info("SnapDiff job {} scan directory delta stage elapsed: {}ms. Processed keys: {}", store.getJobId(),
         scanDeltaEnd - start, processedDeltaKeys);
     scanFromDirectoryTable(fromDirectoryTable, keyPrefix, progress, estimatedFromDirectoryKeys);
@@ -372,6 +374,7 @@ public class DagDiffSequentialReader {
     }
     store.clearFromLookupKeys();
     store.flushWrites();
+    store.getStats().add(SnapDiffJobStats.Stat.TABLE_ROWS_SCANNED, processedRows);
     if (progress != null) {
       progress.accept(DIRECTORY_FROM_PROGRESS_END);
     }
@@ -407,6 +410,7 @@ public class DagDiffSequentialReader {
     }
     store.clearToLookupKeys();
     store.flushWrites();
+    store.getStats().add(SnapDiffJobStats.Stat.TABLE_ROWS_SCANNED, processedRows);
     if (progress != null) {
       progress.accept(SCAN_END);
     }
@@ -416,6 +420,7 @@ public class DagDiffSequentialReader {
       List<byte[]> keys, Table<byte[], byte[]> fileTable, boolean oldList)
       throws IOException {
     List<byte[]> values;
+    store.getStats().add(SnapDiffJobStats.Stat.RANDOM_LOOKUPS, keys.size());
     try {
       values = fileTable.multiGetSkipCache(keys);
     } catch (RocksDatabaseException | CodecException e) {

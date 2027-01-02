@@ -99,6 +99,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -150,6 +151,8 @@ import org.apache.hadoop.ozone.om.snapshot.diff.DagDiffSequentialReader;
 import org.apache.hadoop.ozone.om.snapshot.diff.FullDiffSequentialReader;
 import org.apache.hadoop.ozone.om.snapshot.diff.MergeJoinSnapDiffWriter;
 import org.apache.hadoop.ozone.om.snapshot.diff.ReportWriteResult;
+import org.apache.hadoop.ozone.om.snapshot.diff.SnapDiffJobStats;
+import org.apache.hadoop.ozone.om.snapshot.diff.SnapDiffJobStats.Stat;
 import org.apache.hadoop.ozone.om.snapshot.diff.SnapDiffJobStore;
 import org.apache.hadoop.ozone.om.snapshot.diff.delta.CompositeDeltaDiffComputer;
 import org.apache.hadoop.ozone.om.snapshot.diff.delta.DeltaFileComputer;
@@ -454,6 +457,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
     case  IN_PROGRESS:
       try {
         updateJobStatus(diffJobKey, IN_PROGRESS, CANCELLED);
+        getSnapDiffMetrics().incNumJobsCancelled();
         reason = CANCEL_SUCCEEDED.getMessage();
       } catch (IllegalStateException exception) {
         LOG.warn("Failed to update the job status.", exception);
@@ -475,6 +479,26 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
       break;
     }
     return new CancelSnapshotDiffResponse(reason);
+  }
+
+  /**
+   * Submits a snap diff task to the executor. Once the task stopped writing, the report of its job is queued for
+   * cleanup unless the job is still in progress or done.
+   *
+   * @throws RejectedExecutionException if the executor cannot accept the task.
+   */
+  private void executeJob(String jobKey, String jobId, Runnable job) {
+    snapDiffExecutor.execute(() -> {
+      try {
+        job.run();
+      } finally {
+        SnapshotDiffJob diffJob = snapDiffJobTable.get(jobKey);
+        if (!(diffJob != null && diffJob.getJobId().equals(jobId) &&
+            (diffJob.getStatus() == IN_PROGRESS || diffJob.getStatus() == DONE))) {
+          enqueueSnapshotDiffReportCleanup(jobId, 0L);
+        }
+      }
+    });
   }
 
   public ListSnapshotDiffJobResponse getSnapshotDiffJobList(
@@ -729,11 +753,12 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
           volumeName, bucketName, fromSnapshotName, toSnapshotName);
       try {
         updateJobStatus(snapDiffJobKey, QUEUED, IN_PROGRESS);
-        snapDiffExecutor.execute(() -> generateSnapshotDiffReport(snapDiffJobKey, submitJobId,
+        executeJob(snapDiffJobKey, submitJobId, () -> generateSnapshotDiffReport(snapDiffJobKey, submitJobId,
             volumeName, bucketName, fromSnapshotName, toSnapshotName,
             forceFullDiff, disableNativeDiff, effectiveOrderedReport));
       } catch (RejectedExecutionException exception) {
         updateJobStatus(snapDiffJobKey, IN_PROGRESS, REJECTED);
+        getSnapDiffMetrics().incNumJobsRejected();
         LOG.warn("Exceeded the snapDiff parallel requests processing " +
             "limit. Rejecting the snapDiff job: {}.", snapDiffJobKey);
         responseMsg = "Snapshot diff job was rejected because parallel processing of " +
@@ -935,7 +960,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
     // the Rejected Job status with wait time.
     try {
       updateJobStatus(jobKey, QUEUED, IN_PROGRESS);
-      snapDiffExecutor.execute(() -> generateSnapshotDiffReport(jobKey, jobId,
+      executeJob(jobKey, jobId, () -> generateSnapshotDiffReport(jobKey, jobId,
           volumeName, bucketName, fromSnapshotName, toSnapshotName,
           forceFullDiff, disableNativeDiff, orderedReport));
       return new SnapshotDiffResponse(
@@ -949,6 +974,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
       // removes the entry even tho there are resources to execute the request
       // before the cleanup kicks in.
       snapDiffJobTable.remove(jobKey);
+      getSnapDiffMetrics().incNumJobsRejected();
       LOG.info("Exceeded the snapDiff parallel requests progressing " +
           "limit. Removed the jobKey: {}. Please retry after {}.",
           jobKey, defaultWaitTime);
@@ -1003,7 +1029,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
                                                 JobStatus jobStatus,
                                                 SnapshotDiffJob previousJob) {
     if (previousJob != null) {
-      enqueueSnapshotDiffReportCleanup(previousJob);
+      enqueueSnapshotDiffReportCleanup(previousJob.getJobId(), previousJob.getTotalDiffEntries());
     }
     String jobId = UUID.randomUUID().toString();
     SnapshotDiffJob snapDiffJob = new SnapshotDiffJob(System.currentTimeMillis(), jobId,
@@ -1014,15 +1040,14 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
     return jobId;
   }
 
-  private void enqueueSnapshotDiffReportCleanup(SnapshotDiffJob previousJob) {
-    String jobId = previousJob.getJobId();
+  private void enqueueSnapshotDiffReportCleanup(String jobId, long totalDiffEntries) {
     if (isEmpty(jobId)) {
       return;
     }
     try {
       db.get().put(snapDiffPurgedJobCfh,
           codecRegistry.asRawData(jobId),
-          codecRegistry.asRawData(previousJob.getTotalDiffEntries()));
+          codecRegistry.asRawData(totalDiffEntries));
     } catch (IOException | RocksDBException exception) {
       LOG.warn("Failed to enqueue snapshot diff report cleanup for jobId: {}.",
           jobId, exception);
@@ -1032,7 +1057,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
   @VisibleForTesting
   boolean areDiffJobAndSnapshotsActive(
       final String volumeName, final String bucketName,
-      final String fromSnapshotName, final String toSnapshotName)
+      final String fromSnapshotName, final String toSnapshotName, final String jobId)
       throws IOException {
     SnapshotInfo fromSnapInfo = getSnapshotInfo(ozoneManager, volumeName,
         bucketName, fromSnapshotName);
@@ -1041,7 +1066,8 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
 
     String jobKey = generateSnapDiffJobKey.apply(fromSnapInfo, toSnapInfo);
     SnapshotDiffJob diffJob = snapDiffJobTable.get(jobKey);
-    if (diffJob == null || diffJob.getStatus() == CANCELLED) {
+    // The job key is reused by a resubmitted job, so a task of a superseded job must not take over the new job.
+    if (diffJob == null || !diffJob.getJobId().equals(jobId) || diffJob.getStatus() == CANCELLED) {
       return false;
     }
     checkSnapshotActive(fromSnapInfo, false);
@@ -1050,7 +1076,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
     return true;
   }
 
-  @SuppressWarnings({"parameternumber"})
+  @SuppressWarnings({"parameternumber", "checkstyle:MethodLength"})
   @VisibleForTesting
   void generateSnapshotDiffReport(final String jobKey,
                                   final String jobId,
@@ -1065,6 +1091,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
             "bucket: '{}', fromSnapshot: '{}', toSnapshot: '{}'",
         volumeName, bucketName, fromSnapshotName, toSnapshotName);
     ozoneManager.getMetrics().incNumSnapshotDiffJobs();
+    long jobStart = Time.monotonicNow();
 
     // Creates temporary unique dir for the snapDiff job to keep SST files
     // hardlinks. JobId is used as dir name for uniqueness.
@@ -1090,7 +1117,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
           volumeName, bucketName, toSnapshotName);
 
       if (!areDiffJobAndSnapshotsActive(volumeName, bucketName,
-          fromSnapshotName, toSnapshotName)) {
+          fromSnapshotName, toSnapshotName, jobId)) {
         return;
       }
       // Acquire both stripes in order before opening either snapshot to avoid inversion with checkpoint locking.
@@ -1109,6 +1136,11 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
       boolean isFso = getBucketLayout(volumeName, bucketName, fromMeta).isFileSystemOptimized();
       TablePrefixInfo tablePrefixes = toMeta.getTableBucketPrefix(volumeName, bucketName);
 
+      if (!areDiffJobAndSnapshotsActive(volumeName, bucketName,
+          fromSnapshotName, toSnapshotName, jobId)) {
+        return;
+      }
+
       if (!optimizedSnapshotDiffEnabled || (performNonNativeDiff && !useFullDiff)) {
         LOG.info("Either optimized diff: {} or native diff: {} is disabled. Falling back to legacy diff",
             optimizedSnapshotDiffEnabled, !performNonNativeDiff);
@@ -1118,7 +1150,9 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
       }
 
       try (SnapDiffJobStore store = SnapDiffJobStore.open(db, codecRegistry, familyOptions, jobId,
-          isFso, snapDiffReportCfh, null, maxInMemoryEntriesPerJob)) {
+          isFso, snapDiffReportCfh, null, maxInMemoryEntriesPerJob,
+          () -> areDiffJobAndSnapshotsActive(volumeName, bucketName, fromSnapshotName, toSnapshotName, jobId))) {
+        SnapDiffJobStats stats = store.getStats();
         Callable<Void>[] methodCalls = new Callable[]{
             () -> {
               String tableName;
@@ -1132,8 +1166,9 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
               long scanStart = Time.monotonicNow();
               scanTablesForDiff(deltaDiffComputer, useFullDiff, fsInfo, tsInfo, tableName, jobKey,
                   jobId, fromMeta, toMeta, tablePrefixes, store);
-              LOG.info("Optimized snapshot diff scan files stage elapsed: {}ms, jobId: {}",
-                  Time.monotonicNow() - scanStart, jobId);
+              long scanElapsed = Time.monotonicNow() - scanStart;
+              stats.add(Stat.SCAN_FILE_MS, scanElapsed);
+              LOG.info("Optimized snapshot diff scan files stage elapsed: {}ms, jobId: {}", scanElapsed, jobId);
               return null;
             },
             () -> {
@@ -1142,8 +1177,10 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
                 long scanStart = Time.monotonicNow();
                 scanTablesForDiff(deltaDiffComputer, useFullDiff, fsInfo, tsInfo, DIRECTORY_TABLE, jobKey,
                     jobId, fromMeta, toMeta, tablePrefixes, store);
+                long scanElapsed = Time.monotonicNow() - scanStart;
+                stats.add(Stat.SCAN_DIRECTORY_MS, scanElapsed);
                 LOG.info("Optimized snapshot diff scan directories stage elapsed: {}ms, jobId: {}",
-                    Time.monotonicNow() - scanStart, jobId);
+                    scanElapsed, jobId);
               }
               return null;
             },
@@ -1155,7 +1192,8 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
               ReportWriteResult reportMeta = MergeJoinSnapDiffWriter.writeReport(this, store,
                   fromMeta.getBucketId(volumeName, bucketName), isFso, orderedReport, reportProgress);
               if (reportMeta.entryCount() >= 0 && areDiffJobAndSnapshotsActive(volumeName,
-                  bucketName, fromSnapshotName, toSnapshotName)) {
+                  bucketName, fromSnapshotName, toSnapshotName, jobId)) {
+                stats.add(Stat.DIFF_ENTRIES, reportMeta.entryCount());
                 LOG.info("Generated optimized snapshot diff report, entry count: {}, elapsed: {}ms, jobId: {}",
                     reportMeta.entryCount(), Time.monotonicNow() - reportGenStart, jobId);
                 updateJobStatusToDone(jobKey, jobId, reportMeta.entryCount(), reportMeta.largestReportKey(),
@@ -1164,14 +1202,21 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
               return null;
             }
         };
-        for (Callable<Void> methodCall : methodCalls) {
-          if (!areDiffJobAndSnapshotsActive(volumeName, bucketName,
-              fromSnapshotName, toSnapshotName)) {
-            return;
+        try {
+          for (Callable<Void> methodCall : methodCalls) {
+            if (!areDiffJobAndSnapshotsActive(volumeName, bucketName,
+                fromSnapshotName, toSnapshotName, jobId)) {
+              return;
+            }
+            methodCall.call();
           }
-          methodCall.call();
+        } finally {
+          stats.add(Stat.JOB_TIME_MS, Time.monotonicNow() - jobStart);
+          getSnapDiffMetrics().addJobStats(stats);
         }
       }
+    } catch (CancellationException exception) {
+      LOG.info("Stopped snapshot diff report generation of jobId: {}. {}", jobId, exception.getMessage());
     } catch (IOException | RocksDBException exception) {
       LOG.error("Caught checked exception during diff report generation for " +
               "volume: {} bucket: {}, fromSnapshot: {} and toSnapshot: {}",
@@ -1222,10 +1267,6 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
     ColumnFamilyHandle objectIDsColumnFamily = null;
 
     try {
-      if (!areDiffJobAndSnapshotsActive(volumeName, bucketName,
-          fromSnapshotName, toSnapshotName)) {
-        return;
-      }
       // JobId is prepended to column families name to make them unique
       // for request.
       fromSnapshotColumnFamily =
@@ -1259,7 +1300,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
       TablePrefixInfo tablePrefixes = toMeta.getTableBucketPrefix(volumeName, bucketName);
 
       if (!areDiffJobAndSnapshotsActive(volumeName, bucketName,
-          fromSnapshotName, toSnapshotName)) {
+          fromSnapshotName, toSnapshotName, jobId)) {
         return;
       }
       Table<String, OmKeyInfo> fsKeyTable = fromMeta.getKeyTable(bucketLayout);
@@ -1355,7 +1396,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
             // If job is cancelled, totalDiffEntries will be equal to -1.
             if (reportEntries.entryCount() >= 0 &&
                 areDiffJobAndSnapshotsActive(volumeName, bucketName,
-                    fromSnapshotName, toSnapshotName)) {
+                    fromSnapshotName, toSnapshotName, jobId)) {
               if (LOG.isDebugEnabled()) {
                 LOG.debug("Generated snapshot diff report, entry count: {}, elapsed: {}ms, jobId: {}",
                     reportEntries.entryCount(), Time.monotonicNow() - reportGenStart, jobId);
@@ -1369,7 +1410,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
       // Check if the job is cancelled, before every method call.
       for (Callable<Void> methodCall : methodCalls) {
         if (!areDiffJobAndSnapshotsActive(volumeName, bucketName,
-            fromSnapshotName, toSnapshotName)) {
+            fromSnapshotName, toSnapshotName, jobId)) {
           return;
         }
         methodCall.call();
@@ -1387,8 +1428,20 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
       SnapshotInfo fsInfo, SnapshotInfo tsInfo, String tableName, String jobKey, String jobId,
       OMMetadataManager fromMeta, OMMetadataManager toMeta, TablePrefixInfo tablePrefixes, SnapDiffJobStore store)
       throws Exception {
+    SnapDiffJobStats stats = store.getStats();
+    long deltaFilesStart = Time.monotonicNow();
     List<Path> deltaFiles = getDeltaFiles(tableName, deltaDiffComputer, fsInfo, tsInfo, jobId)
         .stream().map(DeltaFile::path).collect(Collectors.toList());
+    stats.add(Stat.DELTA_FILES_MS, Time.monotonicNow() - deltaFilesStart);
+    stats.add(Stat.DELTA_SST_FILES, deltaFiles.size());
+    for (Path deltaFile : deltaFiles) {
+      stats.add(Stat.DELTA_SST_BYTES, getFileSize(deltaFile));
+    }
+    boolean fullDiff = useFullDiff || deltaDiffComputer.isFullDiff();
+    stats.add(fullDiff ? Stat.FULL_DIFFS : Stat.DAG_DIFFS, 1L);
+    if (fullDiff && !useFullDiff) {
+      stats.add(Stat.FULL_DIFF_FALLBACKS, 1L);
+    }
     // The directory stage also builds the path edges of the file entries, so it runs whenever there are any.
     if (deltaFiles.isEmpty() && !(DIRECTORY_TABLE.equals(tableName) && store.hasListEntries())) {
       updateProgress(jobKey, 1.0);
@@ -1402,7 +1455,6 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
     updateProgress(jobKey, 0.0);
     DoubleConsumer stageProgress = pct -> updateProgress(jobKey, pct);
 
-    boolean fullDiff = useFullDiff || deltaDiffComputer.isFullDiff();
     deltaDiffComputer.resetFullDiffFallback();
     // Raw RDBTable (DBStore#getTable): delta keys and values are byte[]; TypedTable would decode keys/values.
     Table<byte[], byte[]> fromTable;
@@ -1418,6 +1470,10 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
     long estimatedToTableKeys = Math.max(1L, toTable.getEstimatedKeyCount());
     long estimatedFromTableKeys = Math.max(1L, fromTable.getEstimatedKeyCount());
 
+    if (!areDiffJobAndSnapshotsActive(fsInfo.getVolumeName(), fsInfo.getBucketName(),
+        fsInfo.getName(), tsInfo.getName(), jobId)) {
+      return;
+    }
     if (fullDiff) {
       FullDiffSequentialReader reader =
           new FullDiffSequentialReader(store, resolveFullDiffUpdateIdGate(fsInfo, tsInfo));
@@ -1437,6 +1493,16 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
           estimatedDeltaKeys, estimatedFromTableKeys, estimatedToTableKeys);
     } else {
       reader.scanFileTables(tablePrefix, deltaFiles, fromTable, toTable, stageProgress, estimatedDeltaKeys);
+    }
+  }
+
+  /** Returns the size of a delta file for the job stats; a file that cannot be sized must not fail the job. */
+  private static long getFileSize(Path path) {
+    try {
+      return Files.size(path);
+    } catch (IOException e) {
+      LOG.debug("Failed to get the size of delta file {}.", path, e);
+      return 0L;
     }
   }
 
@@ -1784,7 +1850,7 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
         while (iterator.hasNext()) {
           if (counter % 100 == 0 &&
               !areDiffJobAndSnapshotsActive(volumeName, bucketName,
-                  fromSnapshotName, toSnapshotName)) {
+                  fromSnapshotName, toSnapshotName, jobId)) {
             return new ReportWriteResult(-1L, null);
           }
 
@@ -2047,6 +2113,11 @@ public class SnapshotDiffManager implements AutoCloseable, SnapshotDiffManagerMX
           + (orderedReportOutcome ? "ordered" : "unordered") + ".");
     }
     snapDiffJobTable.put(jobKey, snapshotDiffJob);
+    getSnapDiffMetrics().incNumJobsDone();
+  }
+
+  private SnapshotDiffMetrics getSnapDiffMetrics() {
+    return ozoneManager.getMetrics().getSnapshotDiffMetrics();
   }
 
   @VisibleForTesting

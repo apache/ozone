@@ -31,6 +31,7 @@ import org.apache.hadoop.metrics2.lib.MutableCounterLong;
 import org.apache.hadoop.metrics2.lib.MutableGaugeInt;
 import org.apache.hadoop.metrics2.lib.MutableGaugeLong;
 import org.apache.hadoop.ozone.om.snapshot.OMSnapshotDirectoryMetrics;
+import org.apache.hadoop.ozone.om.snapshot.SnapshotDiffMetrics;
 import org.apache.hadoop.util.Time;
 
 /**
@@ -256,6 +257,7 @@ public class OMMetrics implements OmMetadataReaderMetrics {
   private @Metric MutableCounterLong ecBucketCreateTotal;
   private @Metric MutableCounterLong ecBucketCreateFailsTotal;
   private final DBCheckpointMetrics dbCheckpointMetrics;
+  private final SnapshotDiffMetrics snapshotDiffMetrics;
   private OMSnapshotDirectoryMetrics snapshotDirectoryMetrics;
 
   // Bucket Tagging Metrics
@@ -268,6 +270,7 @@ public class OMMetrics implements OmMetadataReaderMetrics {
 
   public OMMetrics(int maxRatisEvents) {
     dbCheckpointMetrics = DBCheckpointMetrics.create("OM Metrics");
+    snapshotDiffMetrics = SnapshotDiffMetrics.create("OM Metrics");
     this.maxRatisEvents = maxRatisEvents;
   }
 
@@ -284,6 +287,10 @@ public class OMMetrics implements OmMetadataReaderMetrics {
 
   public DBCheckpointMetrics getDBCheckpointMetrics() {
     return dbCheckpointMetrics;
+  }
+
+  public SnapshotDiffMetrics getSnapshotDiffMetrics() {
+    return snapshotDiffMetrics;
   }
 
   /**
@@ -1631,6 +1638,9 @@ public class OMMetrics implements OmMetadataReaderMetrics {
   public void unRegister() {
     if (dbCheckpointMetrics != null) {
       dbCheckpointMetrics.unRegister();
+    }
+    if (snapshotDiffMetrics != null) {
+      snapshotDiffMetrics.unRegister();
     }
     if (snapshotDirectoryMetrics != null) {
       snapshotDirectoryMetrics.unRegister();

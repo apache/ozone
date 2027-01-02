@@ -581,6 +581,7 @@ public class TestOmMetrics {
     long initialNumSnapshotDeleteFails = getLongCounter("NumSnapshotDeleteFails", omMetrics);
     long initialNumSnapshotDiffJobs = getLongCounter("NumSnapshotDiffJobs", omMetrics);
     long initialNumSnapshotDiffJobFails = getLongCounter("NumSnapshotDiffJobFails", omMetrics);
+    long initialNumSnapDiffJobsDone = getLongCounter("NumSnapDiffJobsDone", getMetrics("SnapshotDiffMetrics"));
     long initialNumListSnapshotDiffJobs = getLongCounter("NumListSnapshotDiffJobs", omMetrics);
     long initialNumListSnapshotDiffJobFails = getLongCounter("NumListSnapshotDiffJobFails", omMetrics);
     long initialNumCancelSnapshotDiffs = getLongCounter("NumCancelSnapshotDiffs", omMetrics);
@@ -641,6 +642,8 @@ public class TestOmMetrics {
 
     assertEquals(initialNumSnapshotDiffJobs + 1, getLongCounter("NumSnapshotDiffJobs", omMetrics));
     assertEquals(initialNumSnapshotDiffJobFails, getLongCounter("NumSnapshotDiffJobFails", omMetrics));
+    assertEquals(initialNumSnapDiffJobsDone + 1,
+        getLongCounter("NumSnapDiffJobsDone", getMetrics("SnapshotDiffMetrics")));
 
     // List snapshot diff jobs
     writeClient.listSnapshotDiffJobs(volumeName, bucketName, "", true, null, 1000);

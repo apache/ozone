@@ -152,6 +152,11 @@ class TestFullDiffSequentialReader {
       EntryValue newModify = EntryValue.fromBytes(store.getNewList(2L));
       EntryValue oldModify = EntryValue.fromBytes(store.getOldList(2L));
       assertFalse(java.util.Arrays.equals(newModify.getSignature(), oldModify.getSignature()));
+
+      SnapDiffJobStats stats = store.getStats();
+      assertEquals(3L, stats.get(SnapDiffJobStats.Stat.UPDATE_ID_CANDIDATES));
+      assertEquals(1L, stats.get(SnapDiffJobStats.Stat.UPDATE_ID_GATED_OUT));
+      assertEquals(8L, stats.get(SnapDiffJobStats.Stat.TABLE_ROWS_SCANNED));
     }
   }
 
@@ -170,6 +175,9 @@ class TestFullDiffSequentialReader {
       assertTrue(isNewListCandidate(store, 2L));
       assertNotNull(store.getOldList(1L));
       assertEquals(0, store.getDiffCandidateCount());
+      assertFalse(store.getStats().isRecorded(SnapDiffJobStats.Stat.UPDATE_ID_CANDIDATES));
+      assertFalse(store.getStats().isRecorded(SnapDiffJobStats.Stat.UPDATE_ID_GATED_OUT));
+      assertEquals(3L, store.getStats().get(SnapDiffJobStats.Stat.TABLE_ROWS_SCANNED));
     }
   }
 
@@ -226,7 +234,7 @@ class TestFullDiffSequentialReader {
     putKey(fromTable, "k3", keyInfo("c", 3L, 0L, 10L, 100L));
 
     SnapDiffJobStore store = spy(SnapDiffJobStore.open(db, codecRegistry, columnFamilyOptions,
-        "job" + JOB_ID.incrementAndGet(), false, snapDiffReportCfh, null, 2));
+        "job" + JOB_ID.incrementAndGet(), false, snapDiffReportCfh, null, 2, () -> true));
     try (SnapDiffJobStore ignored = store) {
       doAnswer(invocation -> invocation.callRealMethod()).when(store).spillDiffCandidates();
       doAnswer(invocation -> {
@@ -375,7 +383,7 @@ class TestFullDiffSequentialReader {
 
   private static SnapDiffJobStore newStore(boolean fso) throws IOException {
     return SnapDiffJobStore.open(db, codecRegistry, columnFamilyOptions,
-        "job" + JOB_ID.incrementAndGet(), fso, snapDiffReportCfh, null, null);
+        "job" + JOB_ID.incrementAndGet(), fso, snapDiffReportCfh, null, null, () -> true);
   }
 
   private static void putKey(Table<byte[], byte[]> table, String key, OmKeyInfo keyInfo)
